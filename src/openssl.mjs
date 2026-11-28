@@ -37,6 +37,27 @@ export function openSslStack(program, workspace, fixture) {
   }
 
   const credentials = { current: issueSigner('current', '1'), replacement: issueSigner('replacement', '2') };
+  const revocationList = path('issuer-crl.pem');
+  const index = path('ca-index.txt');
+  const config = path('ca.cnf');
+  const configPath = value => value.replaceAll('\\', '/');
+  writeFileSync(index, '');
+  writeFileSync(config, [
+    '[ca]', 'default_ca=lab', '[lab]', `database="${configPath(index)}"`,
+    `certificate="${configPath(root)}"`, `private_key="${configPath(rootKey)}"`,
+    'default_md=default', 'default_crl_days=1',
+  ].join('\n') + '\n');
+  openssl(['ca', '-config', config, '-revoke', credentials.current.cert, '-crl_reason', 'keyCompromise', '-batch']);
+  openssl(['ca', '-config', config, '-gencrl', '-out', revocationList, '-batch']);
+
+  function checkRevocation(signer, crl) {
+    if (!crl) return true;
+    const result = openssl(['verify', '-CAfile', root, '-no-CApath', '-no-CAstore', '-crl_check',
+      '-CRLfile', crl, signer], { allowFailure: true });
+    if (result.status === 0) return true;
+    if (result.status === 2 && /error 23 at 0 depth/.test(result.stderr)) return false;
+    throw new Error(`OpenSSL CRL validation failed unexpectedly: ${result.stderr.trim()}`);
+  }
   const transportCert = path('transport.pem');
   const transportKey = path('transport-key.pem');
   openssl(['req', '-x509', '-newkey', 'rsa:3072', '-noenc', '-days', '1', '-subj', '/CN=localhost',
@@ -48,7 +69,7 @@ export function openSslStack(program, workspace, fixture) {
     '-passout', 'pass:trustspan-fixture', '-out', transportStore]);
 
   const stack = {
-    version, payload, invalidPayload, root, credentials, transportCert, transportKey, transportStore,
+    version, payload, invalidPayload, root, credentials, revocationList, transportCert, transportKey, transportStore,
     sign(output, credential = credentials.current, content = payload) {
       openssl(['cms', '-sign', '-binary', '-md', 'sha512', '-in', content, '-signer', credential.cert, '-inkey', credential.key,
         '-outform', 'DER', '-out', output]);
@@ -62,14 +83,14 @@ export function openSslStack(program, workspace, fixture) {
       if (result.status !== 4) throw new Error(`OpenSSL CMS verification failed unexpectedly: ${result.stderr.trim()}`);
       return false;
     },
-    verifyBytes(payloadBytes, signatureBytes, allowedSigners) {
+    verifyBytes(payloadBytes, signatureBytes, allowedSigners, crl) {
       const received = mkdtempSync(path('received-'));
       try {
         const receivedPayload = join(received, 'payment.xml');
         const receivedSignature = join(received, 'signature.der');
         writeFileSync(receivedPayload, payloadBytes);
         writeFileSync(receivedSignature, signatureBytes);
-        return allowedSigners.some(signer => stack.verify(receivedPayload, receivedSignature, signer));
+        return allowedSigners.some(signer => stack.verify(receivedPayload, receivedSignature, signer) && checkRevocation(signer, crl));
       } finally {
         rmSync(received, { recursive: true, force: true });
       }

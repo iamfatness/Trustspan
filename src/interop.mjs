@@ -83,10 +83,10 @@ async function run() {
       assert.ok(consumer.verify(openssl.payload, signatures.replacement, openssl.credentials.replacement.cert),
         `${direction} rejected the replacement signature with its own trust pin`);
 
-      function wireTest({ scenario, payment, expected, key, allowed, stage, ledger, signature }, number) {
+      function wireTest({ scenario, payment, expected, key, allowed, stage, ledger, signature, crl }, number) {
         const frame = join(workspace, `frame-${index}-${number}`);
         writeFileSync(frame, paymentFrame(readFileSync(payment), readFileSync(signature ?? signatures[key])));
-        return { direction, scenario, stage, key, frame, expected, ledger,
+        return { direction, scenario, stage, key, frame, expected, ledger, crl,
           allowedSigners: allowed.map(label => openssl.credentials[label].cert) };
       }
 
@@ -103,6 +103,10 @@ async function run() {
           signature: sameIdSignature, expected: 3, ledger: restartLedger, key: 'current', allowed: ['current'], stage: 'duplicate-control' },
         { scenario: 'two concurrent deliveries', payment: openssl.payload, expected: [0, 3], ledger: raceLedger,
           key: 'current', allowed: ['current'], stage: 'duplicate-control' },
+        { scenario: 'trusted pin whose certificate is on the issuer CRL', payment: openssl.payload, expected: 1,
+          key: 'current', allowed: ['current', 'replacement'], stage: 'certificate-revocation', crl: openssl.revocationList },
+        { scenario: 'replacement certificate with the same issuer CRL', payment: openssl.payload, expected: 0,
+          key: 'replacement', allowed: ['current', 'replacement'], stage: 'certificate-revocation', crl: openssl.revocationList },
         ...migrationPolicy.cases.map(test => ({
           ...test, payment: openssl.payload, expected: test.verdict === 'accepted' ? 0 : 1,
           allowed: migrationPolicy.stages[test.stage].allowed,
