@@ -5,7 +5,11 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
+import java.time.DateTimeException;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
+import java.util.Properties;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilderFactory;
 import org.w3c.dom.*;
@@ -17,7 +21,43 @@ final class PaymentPolicy {
     private static final String HEADER = "urn:iso:std:iso:20022:tech:xsd:head.001.001.02";
     private static final String BODY = "urn:iso:std:iso:20022:tech:xsd:pacs.008.001.08";
 
-    static int decide(byte[] payload, String ledger) throws Exception {
+    record Freshness(int maxAgeSeconds, int maxFutureSkewSeconds, Instant fixtureClock) {
+        static Freshness load() throws IOException {
+            var path = Path.of(System.getProperty("trustspan.freshness.policy", "fixtures/freshness.properties"));
+            var properties = new Properties();
+            try (var input = Files.newInputStream(path)) {
+                properties.load(input);
+            }
+            if (properties.getProperty("version", "").isBlank()) {
+                throw new IllegalArgumentException("Missing payment freshness policy version");
+            }
+            var fixtureTime = parseUtcSecond(properties.getProperty("fixtureReceivedAt", ""));
+            return new Freshness(interval(properties, "maxAgeSeconds"),
+                interval(properties, "maxFutureSkewSeconds"),
+                Boolean.getBoolean("trustspan.freshness.fixtureClock") ? fixtureTime : null);
+        }
+
+        private static int interval(Properties properties, String key) {
+            var value = properties.getProperty(key, "");
+            if (!value.matches("[0-9]+")) throw new IllegalArgumentException("Invalid payment freshness interval");
+            return Integer.parseInt(value);
+        }
+
+        Instant receivedAt() {
+            return fixtureClock == null ? Instant.now().truncatedTo(ChronoUnit.SECONDS) : fixtureClock;
+        }
+    }
+
+    private static Instant parseUtcSecond(String value) {
+        if (!value.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")) {
+            throw new IllegalArgumentException("Expected a whole-second UTC timestamp");
+        }
+        var timestamp = Instant.parse(value);
+        if (!timestamp.toString().equals(value)) throw new IllegalArgumentException("Invalid UTC timestamp");
+        return timestamp;
+    }
+
+    static int decide(byte[] payload, String ledger, Freshness freshness, Instant receivedAt) throws Exception {
         var factory = DocumentBuilderFactory.newInstance();
         factory.setNamespaceAware(true);
         factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
@@ -43,7 +83,10 @@ final class PaymentPolicy {
                 || !"pacs.008.001.08".equals(flow) || !id.matches("[A-Z0-9-]{1,35}") || !id.equals(bodyId)) {
                 return 2;
             }
-        } catch (IOException | SAXException | IllegalArgumentException exception) {
+            var createdAt = parseUtcSecond(text(child(header, HEADER, "CreDt")));
+            long ageSeconds = receivedAt.getEpochSecond() - createdAt.getEpochSecond();
+            if (ageSeconds > freshness.maxAgeSeconds() || ageSeconds < -freshness.maxFutureSkewSeconds()) return 4;
+        } catch (IOException | SAXException | DateTimeException | IllegalArgumentException exception) {
             return 2;
         }
         if (ledger.isEmpty()) return 0;

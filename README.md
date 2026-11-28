@@ -60,6 +60,7 @@ The Bouncy Castle CMS encoder can delegate ML-DSA-65 signing to an OpenSC `pkcs1
 
 ## Project documents
 
+- [Financial messaging release candidate review runbook](docs/financial-v0.1-review.md)
 - [Draft profile and threat model](docs/profile.md)
 - [Standards and requirements register](docs/standards-register.md)
 - [Bank and HSM pilot brief](docs/pilot-brief.md)

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { openSslStack, openSslVerifier } from './openssl.mjs';
 import { command } from './process.mjs';
+import { freshnessPolicy, freshnessPolicyPath } from './payment-policy.mjs';
 import { junit, summary, writeEvidence } from './evidence.mjs';
 import { liveCutoverEvidence, paymentFrame, strictGroupEvidence, tlsEvidence } from './tls.mjs';
 
@@ -25,7 +26,8 @@ function javaStack(workspace, material) {
   const compiler = process.env.TRUSTSPAN_JAVAC ?? 'javac';
   const program = process.env.TRUSTSPAN_JAVA ?? 'java';
   command(compiler, ['-cp', jars, '-d', workspace, ...javaSources]);
-  const base = ['-cp', workspace + delimiter + jars, 'Peer'];
+  const base = [`-Dtrustspan.freshness.policy=${freshnessPolicyPath}`, '-Dtrustspan.freshness.fixtureClock=true',
+    '-cp', workspace + delimiter + jars, 'Peer'];
   const java = (args, options) => command(program, [...base, ...args], options);
   return {
     program, base,
@@ -77,6 +79,18 @@ async function run() {
     }
     const wrongRecipient = changeHeaderParty('wrong-recipient', 'LAB-BANK-B', 'LAB-BANK-C');
     const wrongSender = changeHeaderParty('wrong-sender', 'LAB-BANK-A', 'LAB-BANK-C');
+    const { version, fixtureReceivedAt, fixtureReceivedAtMs, maxAgeSeconds, maxFutureSkewSeconds } = freshnessPolicy;
+    const originalCreatedAt = `<CreDt>${fixtureReceivedAt}</CreDt>`;
+    assert.ok(fixtureText.includes(originalCreatedAt), 'Fixture creation time must match the reference clock');
+    const at = seconds => new Date(fixtureReceivedAtMs + seconds * 1000).toISOString().replace('.000Z', 'Z');
+    const freshnessCases = [
+      { scenario: 'signed creation time at the oldest allowed second', time: at(-maxAgeSeconds), expected: 0 },
+      { scenario: 'signed creation time at the latest allowed second', time: at(maxFutureSkewSeconds), expected: 0 },
+      { scenario: 'stale signed creation time', time: at(-maxAgeSeconds - 1), expected: 4 },
+      { scenario: 'future signed creation time', time: at(maxFutureSkewSeconds + 1), expected: 4 },
+      { scenario: 'invalid signed creation date', time: '2026-02-30T12:00:00Z', expected: 2 },
+      { scenario: 'missing signed creation time', time: null, expected: 2 },
+    ];
     const wireCases = java ? cases.slice(1) : cases;
     const tests = wireCases.flatMap(({ direction, filename, producer, consumer }, index) => {
       const signatures = { current: join(workspace, filename) };
@@ -105,10 +119,21 @@ async function run() {
       function wireTest({ scenario, payment, expected, key, allowed, stage, ledger, signature, crl }, number) {
         const frame = join(workspace, `frame-${index}-${number}`);
         writeFileSync(frame, paymentFrame(readFileSync(payment), readFileSync(signature ?? signatures[key])));
-        return { direction, scenario, stage, key, frame, expected, ledger, crl,
+        return { direction, scenario, stage, key, frame, expected, ledger, crl, receivedAtMs: fixtureReceivedAtMs,
           allowedSigners: allowed.map(label => credentials[label].cert) };
       }
 
+      const freshnessLedger = join(workspace, `ledger-freshness-${index}`);
+      mkdirSync(freshnessLedger);
+      const freshTests = freshnessCases.map(({ scenario, time, expected }, number) => {
+        const payment = join(workspace, `freshness-${index}-${number}.xml`);
+        const signature = join(workspace, `freshness-${index}-${number}.der`);
+        const replacement = time === null ? '' : `<CreDt>${time}</CreDt>`;
+        writeFileSync(payment, fixtureText.replace(originalCreatedAt, replacement));
+        producer.sign(signature, credentials.current, payment);
+        return { scenario, payment, signature, expected, key: 'current', allowed: ['current'],
+          stage: 'freshness', ledger: expected === 0 ? undefined : freshnessLedger };
+      });
       const all = [
         { scenario: 'original payment', payment: openssl.payload, expected: 0, key: 'current', allowed: ['current'], stage: 'baseline' },
         { scenario: 'altered amount', payment: openssl.invalidPayload, expected: 1, key: 'current', allowed: ['current'], stage: 'baseline' },
@@ -134,6 +159,9 @@ async function run() {
           key: 'current', allowed: ['current', 'replacement'], stage: 'certificate-revocation', crl: openssl.revocationList },
         { scenario: 'replacement certificate with the same issuer CRL', payment: openssl.payload, expected: 0,
           key: 'replacement', allowed: ['current', 'replacement'], stage: 'certificate-revocation', crl: openssl.revocationList },
+        ...freshTests,
+        { scenario: 'fresh payment with the same ID after timestamp rejections', payment: openssl.payload, expected: 0,
+          key: 'current', allowed: ['current'], stage: 'freshness', ledger: freshnessLedger },
         ...migrationPolicy.cases.map(test => ({
           ...test, payment: openssl.payload, expected: test.verdict === 'accepted' ? 0 : 1,
           allowed: migrationPolicy.stages[test.stage].allowed,
@@ -148,6 +176,7 @@ async function run() {
       header: 'head.001.001.02',
       fixtureSha256: createHash('sha256').update(readFileSync(fixture)).digest('hex'),
       migrationPolicyVersion: migrationPolicy.version,
+      freshnessPolicy: { version, fixtureReceivedAt, maxAgeSeconds, maxFutureSkewSeconds },
       implementations: {
         cmsOpenSsl: openssl.version, tlsNodeOpenSsl: process.versions.openssl,
         ...(java && { bouncyCastle: java.version }),

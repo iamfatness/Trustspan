@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { openSslVerifier } from './openssl.mjs';
 import { command } from './process.mjs';
+import { freshnessPolicy } from './payment-policy.mjs';
 import { GROUP, memoryPaymentProbe, paymentFrame } from './tls.mjs';
 
 function classicalSigner(openssl, workspace) {
@@ -50,7 +51,7 @@ function setUpArm(openssl, workspace, transport, template, suite) {
   const verifier = openSslVerifier(openssl, workspace, suite.signer.root, suite.signer.cert);
   const deliver = memoryPaymentProbe({
     ...transport, group: suite.group, codePoint: suite.codePoint, verifier,
-    policy: { allowedSigners: [suite.signer.cert], ledger },
+    policy: { allowedSigners: [suite.signer.cert], ledger, receivedAtMs: freshnessPolicy.fixtureReceivedAtMs },
   });
 
   return async (number, inspectCms = false) => {
@@ -120,6 +121,7 @@ export async function benchmarkPayments({ openssl, workspace, stack, fixture, sa
   return {
     method: 'alternating sequential payments over fresh in-memory TLS 1.3 connections',
     path: 'Node TLS, OpenSSL CLI detached CMS, payment policy, and file-backed duplicate ledger',
+    freshnessPolicyVersion: freshnessPolicy.version, fixtureReceivedAt: freshnessPolicy.fixtureReceivedAt,
     tlsAuthentication: 'same pinned RSA-3072 server certificate in both arms',
     measurement: {
       cpuScope: 'Node harness process including TLS and application checks; excludes OpenSSL child processes',
