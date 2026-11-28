@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
@@ -12,23 +13,31 @@ import { writeEvidence } from './evidence.mjs';
 import { openSslStack } from './openssl.mjs';
 import { command } from './process.mjs';
 import { freshnessPolicy, freshnessPolicyPath } from './payment-policy.mjs';
-import { GROUP, paymentFrame } from './tls.mjs';
+import { GROUP, observedConnection, paymentFrame } from './tls.mjs';
 
 const { values: args } = parseArgs({ options: {
   'payments-per-stage': { type: 'string', default: '30' },
   output: { type: 'string' }, 'openssl-only': { type: 'boolean' },
+  adapter: { type: 'string' }, 'adapter-arg': { type: 'string', multiple: true },
+  'adapter-id': { type: 'string' },
 } });
+const external = args.adapter !== undefined;
+assert.ok(external || (!args['adapter-arg'] && !args['adapter-id']), 'Adapter options require --adapter');
+assert.ok(!external || !args['openssl-only'], 'Choose either --adapter or --openssl-only');
+assert.ok(!external || /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(args['adapter-id'] ?? ''),
+  'Supply a public implementation name and version with --adapter-id');
+const adapterContract = 'trustspan-payment-adapter-1';
 const perStage = Number(args['payments-per-stage']);
 assert.ok(Number.isInteger(perStage) && perStage >= 10 && perStage <= 1_000, 'Payments per stage must be 10–1000');
 const fixture = fileURLToPath(new URL('../fixtures/payment.xml', import.meta.url));
 const receiverModule = fileURLToPath(new URL('./load-receiver.mjs', import.meta.url));
 
-function startReceiver(program, commandArgs) {
+function startReceiver(program, commandArgs, options = {}) {
   const child = spawn(program, commandArgs, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
-    signal: AbortSignal.timeout(180_000) });
+    signal: AbortSignal.timeout(180_000), ...options });
   let stderr = '';
   let stdout = '';
-  child.stderr.setEncoding('utf8').on('data', text => { stderr += text; });
+  child.stderr.setEncoding('utf8').on('data', text => { if (!external) stderr = (stderr + text).slice(-8192); });
   const exit = new Promise((resolve, reject) => {
     child.once('error', reject);
     child.once('close', code => code === 0 ? resolve() : reject(new Error(`Receiver exited ${code}: ${stderr}`)));
@@ -37,8 +46,11 @@ function startReceiver(program, commandArgs) {
   const ready = new Promise(resolve => {
     child.stdout.setEncoding('utf8').on('data', text => {
       stdout += text;
-      const match = /^READY (\d+) (\d+)\r?\n/m.exec(stdout);
-      if (match) resolve({ port: Number(match[1]), pid: Number(match[2]) });
+      const match = /^READY (\d{1,5}) (\d{1,10})\r?\n/m.exec(stdout);
+      if (match && Number(match[1]) > 0 && Number(match[1]) <= 65535 && Number(match[2]) === child.pid) {
+        resolve({ port: Number(match[1]), pid: child.pid });
+      }
+      stdout = stdout.slice(-8192);
     });
   });
   return {
@@ -52,6 +64,14 @@ function startReceiver(program, commandArgs) {
 }
 
 async function deliver(port, ca, frame) {
+  if (external) {
+    const observed = await observedConnection(port, relayPort => exchange(relayPort, ca, frame));
+    return observed.verdictCode;
+  }
+  return exchange(port, ca, frame);
+}
+
+async function exchange(port, ca, frame) {
   const socket = tls.connect({ port, host: '127.0.0.1', servername: 'localhost', ca,
     minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3', ecdhCurve: GROUP });
   try {
@@ -74,6 +94,22 @@ function latency(values) {
   const ordered = [...values].sort((a, b) => a - b);
   const percentile = p => ordered[Math.ceil(p * ordered.length) - 1];
   return { samples: values.length, p95Ms: percentile(0.95), p99Ms: percentile(0.99) };
+}
+
+function externalReceiver(stack, workspace, ledger, policy, requestCount) {
+  const manifest = join(workspace, 'adapter-run.json');
+  writeFileSync(manifest, JSON.stringify({
+    contract: adapterContract,
+    bindHost: '127.0.0.1', serverName: 'localhost', tlsGroup: GROUP,
+    transportCertificate: stack.transportCert, transportPrivateKey: stack.transportKey,
+    transportPkcs12: stack.transportStore,
+    signingIssuer: stack.root, ledgerDirectory: ledger, signerPolicyFile: policy, requestCount,
+    freshnessPolicyVersion: freshnessPolicy.version, receivedAt: freshnessPolicy.fixtureReceivedAt,
+    maxAgeSeconds: freshnessPolicy.maxAgeSeconds, maxFutureSkewSeconds: freshnessPolicy.maxFutureSkewSeconds,
+  }), { mode: 0o600 });
+  return startReceiver(resolve(args.adapter), args['adapter-arg'] ?? [], {
+    env: { ...process.env, TRUSTSPAN_ADAPTER_MANIFEST: manifest },
+  });
 }
 
 async function exercise(stack, workspace, name, worker) {
@@ -102,14 +138,14 @@ async function exercise(stack, workspace, name, worker) {
   }
 
   const stages = [
-    { name: 'before', signer: current, signers: [current] },
-    { name: 'overlap', signer: replacement, signers: [current, replacement] },
+    { name: 'before', signer: current, signers: [current], ...(external && { rejectAlso: replacement }) },
+    { name: 'overlap', signer: replacement, signers: [current, replacement], ...(external && { acceptAlso: current }) },
     { name: 'retired', signer: replacement, signers: [replacement], probe: current },
     { name: 'revoked', signer: replacement, signers: [current, replacement], crl: stack.revocationList, probe: current },
   ];
 
   activate(stages[0].signers);
-  const receiver = worker(ledger, policy, stages.length * perStage + stages.filter(s => s.probe).length);
+  const receiver = worker(ledger, policy, stages.length * perStage + stages.filter(s => s.probe || s.acceptAlso || s.rejectAlso).length);
   let previous;
   let replay;
   const data = [];
@@ -136,7 +172,15 @@ async function exercise(stack, workspace, name, worker) {
           volume.rejects++;
         }
       }
+      if (stage.rejectAlso) {
+        assert.equal(await deliver(previous.port, ca, payment(stage.rejectAlso)), 1, 'Replacement must be rejected before activation');
+      }
+      if (stage.acceptAlso) {
+        assert.equal(await deliver(previous.port, ca, payment(stage.acceptAlso)), 0, 'Current key must be accepted during overlap');
+      }
       data.push({ stage: stage.name, accepted: full.length, rejectedOldKeyProbes: volume.rejects,
+        ...(stage.rejectAlso && { replacementRejectedBeforeActivation: true }),
+        ...(stage.acceptAlso && { currentKeyAcceptedDuringOverlap: true }),
         acceptedFrameBytes: volume.bytes, elapsedMs: performance.now() - stageStart,
         fullPayment: latency(full), tlsAndVerification: latency(wire) });
     }
@@ -145,8 +189,8 @@ async function exercise(stack, workspace, name, worker) {
     await receiver.dispose();
   }
 
-  const count = stages.length * perStage;
-  assert.equal(readdirSync(ledger).length, count);
+  const count = stages.length * perStage + stages.filter(stage => stage.acceptAlso).length;
+  if (!external) assert.equal(readdirSync(ledger).length, count);
   const restarted = worker(ledger, policy, 2);
   try {
     const fresh = await restarted.ready;
@@ -154,9 +198,9 @@ async function exercise(stack, workspace, name, worker) {
     assert.equal(await deliver(fresh.port, ca, replay), 3, 'Previously accepted payment must remain a duplicate');
     assert.equal(await deliver(fresh.port, ca, payment(replacement)), 0, 'Receiver must still accept a new payment');
     await restarted.exit;
-    assert.equal(readdirSync(ledger).length, count + 1);
+    if (!external) assert.equal(readdirSync(ledger).length, count + 1);
     return { receiver: name, stages: data, restart: { oldPid: previous.pid, newPid: fresh.pid,
-      replayVerdict: 'duplicate', newPaymentVerdict: 'accepted', finalLedgerEntries: count + 1 } };
+      replayVerdict: 'duplicate', newPaymentVerdict: 'accepted', ...(!external && { finalLedgerEntries: count + 1 }) } };
   } finally {
     await restarted.dispose();
   }
@@ -166,10 +210,13 @@ const workspace = mkdtempSync(join(tmpdir(), 'trustspan-traffic-'));
 try {
   const openssl = process.env.TRUSTSPAN_OPENSSL ?? 'openssl';
   const stack = openSslStack(openssl, workspace, fixture);
-  const receivers = [await exercise(stack, workspace, 'OpenSSL', (ledger, policy, count) =>
+  const receivers = external
+    ? [await exercise(stack, workspace, 'external', (ledger, policy, count) =>
+      externalReceiver(stack, workspace, ledger, policy, count))]
+    : [await exercise(stack, workspace, 'OpenSSL', (ledger, policy, count) =>
     startReceiver(process.execPath, [receiverModule, workspace, stack.transportCert, stack.transportKey,
       stack.root, ledger, policy, String(count)]))];
-  if (!args['openssl-only']) {
+  if (!external && !args['openssl-only']) {
     const jars = process.env.TRUSTSPAN_BC_CLASSPATH;
     assert.ok(jars, 'Set TRUSTSPAN_BC_CLASSPATH to the pinned Bouncy Castle dependencies');
     const sources = ['Peer.java', 'PaymentPolicy.java', 'PaymentSigner.java', 'Pkcs11PaymentSigner.java'].map(name => fileURLToPath(new URL(`../java/${name}`, import.meta.url)));
@@ -182,9 +229,19 @@ try {
   const result = JSON.stringify({ paymentsPerStage: perStage, offeredLoad: 'continuous sequential localhost connections',
     fullPaymentInterval: 'XML preparation and CMS signing through a fresh TLS handshake, recipient verification, and acknowledgment',
     sender: 'Node TLS and OpenSSL CMS', freshnessPolicyVersion: freshnessPolicy.version,
-    fixtureReceivedAt: freshnessPolicy.fixtureReceivedAt, node: process.version, openssl: stack.version, receivers }, null, 2) + '\n';
+    fixtureReceivedAt: freshnessPolicy.fixtureReceivedAt, node: process.version, openssl: stack.version, receivers,
+    ...(external && { adapterContract, implementation: args['adapter-id'],
+      fixtureSha256: createHash('sha256').update(readFileSync(fixture)).digest('hex'),
+      observedTlsGroup: GROUP, wireCodePoint: 4588, verdict: 'pass' }) }, null, 2) + '\n';
   writeEvidence(args.output, result);
   process.stdout.write(result);
+} catch (error) {
+  if (external) {
+    writeEvidence(args.output, JSON.stringify({
+      adapterContract, implementation: args['adapter-id'], verdict: 'fail',
+    }, null, 2) + '\n');
+  }
+  throw error;
 } finally {
   rmSync(workspace, { recursive: true, force: true });
 }
