@@ -58,6 +58,10 @@ The payment section reports payload, CMS, frame, and encrypted transport bytes t
 
 The Bouncy Castle CMS encoder can delegate ML-DSA-65 signing to an OpenSC `pkcs11-tool` compatible with your PKCS #11 module. The token key remains behind the module interface. Follow the [signer integration guide](docs/pkcs11-signer.md) for provisioning and verifying a detached CMS signature.
 
+## External payment adapters
+
+Run the same rollover, revocation, and restart scenarios against a receiver you implement. Start with the [adapter kit](docs/payment-adapter.md) and the [standards comparison](docs/standards-comparison.md).
+
 ## Project documents
 
 - [Financial messaging release candidate review runbook](docs/financial-v0.1-review.md)

@@ -40,6 +40,8 @@ jobs:
         run: |
           export TRUSTSPAN_BC_CLASSPATH="$PWD/java/target/dependency/*"
           node src/load.mjs --payments-per-stage 30 --output artifacts/traffic.json
+      - name: Check the external adapter contract against the reference receiver
+        run: node src/load.mjs --adapter "$(command -v node)" --adapter-arg test/adapter-reference.mjs --adapter-id reference-node --payments-per-stage 10 --output artifacts/adapter.json
       - name: Compare classical and post-quantum operations
         run: node src/benchmark.mjs --samples 100 --output artifacts/benchmark.json
       - name: Retain interoperability evidence
@@ -53,5 +55,6 @@ jobs:
             artifacts/summary.md
             artifacts/benchmark.json
             artifacts/traffic.json
+            artifacts/adapter.json
             artifacts/transport-profiles.json
           if-no-files-found: error
