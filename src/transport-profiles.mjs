@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import https from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,9 +25,11 @@ function identity(name, usage, issuer) {
   const common = ['-newkey', 'rsa:3072', '-noenc', '-subj', '/CN=' + name, '-keyout', key];
   if (issuer) {
     const csr = join(workspace, name + '.csr');
+    const extensions = join(workspace, name + '.cnf');
+    writeFileSync(extensions, 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\n');
     openssl('req', '-new', ...common, '-out', csr);
     openssl('x509', '-req', '-in', csr, '-CA', issuer.certPath, '-CAkey', issuer.keyPath,
-      '-set_serial', '1', '-days', '1', '-out', cert);
+      '-set_serial', '1', '-days', '1', '-extfile', extensions, '-out', cert);
   } else {
     const extensions = usage === 'ca'
       ? ['-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0', '-addext', 'keyUsage=critical,keyCertSign']
@@ -76,7 +78,9 @@ async function verifiedHop(port, client) {
   return { response: wire.verdictCode, group: wire.negotiatedGroup, codePoint: wire.wireCodePoint };
 }
 
-const handshakeRefused = error => /ERR_SSL_(NO_SUITABLE_KEY_SHARE|SSLV3_ALERT_HANDSHAKE_FAILURE|TLSV13_ALERT_CERTIFICATE_REQUIRED|TLSV1_ALERT_UNKNOWN_CA)/.test(error.code ?? '');
+const handshakeRefused = error =>
+  /^(ERR_SSL_NO_SUITABLE_KEY_SHARE|ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE|ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED|ERR_SSL_TLSV1_ALERT_UNKNOWN_CA)$/.test(error.code ?? '')
+    || (error.code === 'EPROTO' && /\bSSL alert number (40|48|116)\b/.test(error.message));
 
 async function websiteProfile() {
   const origin = identity('origin.trustspan.test', 'server');
