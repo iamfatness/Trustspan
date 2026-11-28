@@ -13,6 +13,8 @@ import { GROUP, listen, observeServerHello } from './tls.mjs';
 const managedHostname = 'trustspan-pilot.iamfatness.us';
 const workspace = process.env.TRUSTSPAN_PILOT_DIR ?? '/tmp/trustspan-website-pilot';
 const mode = process.argv[2];
+const quickHostname = process.env.TRUSTSPAN_QUICK_HOSTNAME;
+const activeOriginFile = join(workspace, 'active-origin');
 const profile = { minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3' };
 const modes = {
   hybrid: { port: 8443, groups: GROUP },
@@ -82,7 +84,7 @@ async function startOrigins() {
             publicKey: x509.publicKey.asymmetricKeyType },
         };
         console.log(JSON.stringify(result));
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(result));
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Connection': 'close' }).end(JSON.stringify(result));
       } catch {
         res.writeHead(500).end();
       }
@@ -104,6 +106,20 @@ async function startOrigins() {
     relay.listen(config.port, '127.0.0.1');
     await once(relay, 'listening');
   }));
+  if (process.env.TRUSTSPAN_USE_QUICK_ORIGIN === 'true') {
+    writeFileSync(activeOriginFile, 'compatible');
+    const relay = net.createServer(client => {
+      const selected = readFileSync(activeOriginFile, 'utf8');
+      const origin = Object.hasOwn(modes, selected) ? modes[selected] : null;
+      if (!origin) {
+        client.destroy();
+        return;
+      }
+      relaySockets(client, net.connect(origin.port, '127.0.0.1'));
+    });
+    relay.listen(8446, '127.0.0.1');
+    await once(relay, 'listening');
+  }
   console.log('TRUSTSPAN_ORIGINS_READY');
 }
 
@@ -232,12 +248,11 @@ async function measure() {
   const playwright = process.env.TRUSTSPAN_PLAYWRIGHT;
   assert.ok(playwright, 'Set TRUSTSPAN_PLAYWRIGHT to the installed Playwright index.mjs path');
   const { chromium, firefox } = await import(pathToFileURL(playwright));
-  const hostnames = JSON.parse(process.env.TRUSTSPAN_PILOT_HOSTNAMES ?? '{}');
-  const hostname = policy => {
-    const host = hostnames[policy] ?? managedHostname;
-    assert.ok(host === managedHostname || /^[a-z0-9-]+\.trycloudflare\.com$/.test(host),
-      'Unexpected Cloudflare pilot hostname');
-    return host;
+  const hostname = quickHostname ?? managedHostname;
+  assert.ok(hostname === managedHostname || /^[a-z0-9-]+\.trycloudflare\.com$/.test(hostname),
+    'Unexpected Cloudflare pilot hostname');
+  const selectOrigin = policy => {
+    if (quickHostname) writeFileSync(activeOriginFile, policy);
   };
   const result = {
     browsers: [],
@@ -252,16 +267,18 @@ async function measure() {
   record();
   for (const [engine, name] of [[chromium, 'Chrome'], [firefox, 'Firefox']]) {
     for (const policy of ['compatible', 'hybrid', 'classical']) {
+      selectOrigin(policy);
       try {
-        result.browsers.push(await browserCase(engine, name, policy, hostname(policy)));
+        result.browsers.push(await browserCase(engine, name, policy, hostname));
       } catch (error) {
-        result.browsers.push({ browser: name, policy, hostname: hostname(policy), error: error.message });
+        result.browsers.push({ browser: name, policy, hostname, error: error.message });
       }
       record();
     }
   }
   try {
-    result.classicalEdge = await probeClassicalClient(hostname('compatible'));
+    selectOrigin('compatible');
+    result.classicalEdge = await probeClassicalClient(hostname);
   } catch (error) {
     result.classicalEdge = { error: error.message };
   }
