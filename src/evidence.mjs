@@ -22,6 +22,7 @@ function suiteCases(report) {
         'business-policy': 'TS-ID-01',
         'certificate-trust': 'TS-ID-01',
         'duplicate-control': 'TS-REPLAY-01',
+        freshness: 'TS-FRESH-01',
         baseline: 'TS-MSG-01',
       };
       return { id: requirements[result.stage] ?? 'TS-KEY-01',
@@ -53,6 +54,7 @@ export function summary(report) {
     '# Trustspan conformance summary', '',
     `- Scope: ${report.scope}`,
     `- Profile: ${report.profile}`,
+    `- Freshness policy: ${report.freshnessPolicy.version} at ${report.freshnessPolicy.fixtureReceivedAt}`,
     `- Fixture SHA-256: \`${report.fixtureSha256}\``,
     `- Detached CMS comparisons: ${report.cms.cases.length}`,
     `- Signed payment wire outcomes: ${report.tls.cases.length}`,

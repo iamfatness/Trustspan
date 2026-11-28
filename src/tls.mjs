@@ -136,12 +136,13 @@ export function paymentFrame(payload, signature) {
   return Buffer.concat([header, payload, signature]);
 }
 
-export async function handlePayment(socket, stack, { allowedSigners, ledger, crl }) {
+export async function handlePayment(socket, stack, { allowedSigners, ledger, crl, receivedAtMs }) {
   const frame = await receive(socket, paymentFrameSize);
+  const receiptTime = receivedAtMs ?? Date.now();
   const boundary = 8 + frame.readUInt32BE(0);
   const payload = frame.subarray(8, boundary);
   const valid = stack.verifyBytes(payload, frame.subarray(boundary), allowedSigners, crl);
-  const verdict = valid ? paymentDecision(payload, ledger) : 1;
+  const verdict = valid ? paymentDecision(payload, ledger, receiptTime) : 1;
   socket.end(Buffer.from([verdict]));
 }
 
@@ -276,7 +277,7 @@ async function testConnection(stack, java, test) {
 
 export async function tlsEvidence(stack, java, tests) {
   const results = [];
-  const verdicts = ['accepted', 'signature or key rejected', 'business envelope rejected', 'duplicate'];
+  const verdicts = ['accepted', 'signature or key rejected', 'business envelope rejected', 'duplicate', 'freshness rejected'];
   for (const test of tests) {
     const expected = Array.isArray(test.expected) ? test.expected : [test.expected];
     const observed = await Promise.all(expected.map(() => testConnection(stack, java, test)));

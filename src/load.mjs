@@ -11,6 +11,7 @@ import { parseArgs } from 'node:util';
 import { writeEvidence } from './evidence.mjs';
 import { openSslStack } from './openssl.mjs';
 import { command } from './process.mjs';
+import { freshnessPolicy, freshnessPolicyPath } from './payment-policy.mjs';
 import { GROUP, paymentFrame } from './tls.mjs';
 
 const { values: args } = parseArgs({ options: {
@@ -174,12 +175,14 @@ try {
     const sources = ['Peer.java', 'PaymentPolicy.java', 'PaymentSigner.java', 'Pkcs11PaymentSigner.java'].map(name => fileURLToPath(new URL(`../java/${name}`, import.meta.url)));
     command(process.env.TRUSTSPAN_JAVAC ?? 'javac', ['-cp', jars, '-d', workspace, ...sources]);
     receivers.push(await exercise(stack, workspace, 'Bouncy-Castle', (ledger, policy, count) =>
-      startReceiver(process.env.TRUSTSPAN_JAVA ?? 'java', ['-cp', workspace + delimiter + jars, 'Peer', 'traffic',
+      startReceiver(process.env.TRUSTSPAN_JAVA ?? 'java', [`-Dtrustspan.freshness.policy=${freshnessPolicyPath}`,
+        '-Dtrustspan.freshness.fixtureClock=true', '-cp', workspace + delimiter + jars, 'Peer', 'traffic',
         stack.transportStore, stack.root, ledger, policy, String(count)])));
   }
   const result = JSON.stringify({ paymentsPerStage: perStage, offeredLoad: 'continuous sequential localhost connections',
     fullPaymentInterval: 'XML preparation and CMS signing through a fresh TLS handshake, recipient verification, and acknowledgment',
-    sender: 'Node TLS and OpenSSL CMS', node: process.version, openssl: stack.version, receivers }, null, 2) + '\n';
+    sender: 'Node TLS and OpenSSL CMS', freshnessPolicyVersion: freshnessPolicy.version,
+    fixtureReceivedAt: freshnessPolicy.fixtureReceivedAt, node: process.version, openssl: stack.version, receivers }, null, 2) + '\n';
   writeEvidence(args.output, result);
   process.stdout.write(result);
 } finally {

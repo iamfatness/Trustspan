@@ -121,6 +121,7 @@ public final class Peer {
 
     private static void server(String credentialFile, String rootFile, String ledger, String crlFile,
                                String[] allowedSignerFiles, Path policyFile, int requestCount, boolean traffic) throws Exception {
+        var freshness = PaymentPolicy.Freshness.load();
         var factory = tlsContext(credentialFile, true).getServerSocketFactory();
         try (var listener = (SSLServerSocket) factory.createServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))) {
             listener.setEnabledProtocols(new String[]{"TLSv1.3"});
@@ -139,14 +140,14 @@ public final class Peer {
                         activeCrl = revocationList(allowed.get(0), root);
                         allowed = allowed.subList(1, allowed.size());
                     }
-                    verifyPayment(socket, root, ledger, allowed, activeCrl);
+                    verifyPayment(socket, root, ledger, allowed, activeCrl, freshness);
                 }
             }
         }
     }
 
     private static void verifyPayment(SSLSocket socket, X509Certificate root, String ledger,
-                                      Iterable<String> allowedSignerFiles, X509CRL crl) throws Exception {
+                                      Iterable<String> allowedSignerFiles, X509CRL crl, PaymentPolicy.Freshness freshness) throws Exception {
         var stream = new DataInputStream(socket.getInputStream());
         int payloadLength = stream.readInt();
         int signatureLength = stream.readInt();
@@ -158,6 +159,7 @@ public final class Peer {
         byte[] signature = new byte[signatureLength];
         stream.readFully(payload);
         stream.readFully(signature);
+        var receivedAt = freshness.receivedAt();
         boolean accepted = false;
         for (String signerFile : allowedSignerFiles) {
             var signer = certificate(signerFile);
@@ -166,7 +168,7 @@ public final class Peer {
                 break;
             }
         }
-        socket.getOutputStream().write(accepted ? PaymentPolicy.decide(payload, ledger) : 1);
+        socket.getOutputStream().write(accepted ? PaymentPolicy.decide(payload, ledger, freshness, receivedAt) : 1);
         socket.getOutputStream().flush();
     }
 
