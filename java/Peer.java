@@ -85,7 +85,7 @@ public final class Peer {
         return context;
     }
 
-    private static void server(String credentialFile, String rootFile, String[] allowedSignerFiles) throws Exception {
+    private static void server(String credentialFile, String rootFile, String ledger, String[] allowedSignerFiles) throws Exception {
         var factory = tlsContext(credentialFile, true).getServerSocketFactory();
         try (var listener = (SSLServerSocket) factory.createServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             listener.setEnabledProtocols(new String[]{"TLSv1.3"});
@@ -113,13 +113,13 @@ public final class Peer {
                         break;
                     }
                 }
-                socket.getOutputStream().write(accepted ? 0 : 1);
+                socket.getOutputStream().write(accepted ? PaymentPolicy.decide(payload, ledger) : 1);
                 socket.getOutputStream().flush();
             }
         }
     }
 
-    private static void client(String certificateFile, int port, String frameFile, int expected) throws Exception {
+    private static void client(String certificateFile, int port, String frameFile) throws Exception {
         var factory = tlsContext(certificateFile, false).getSocketFactory();
         try (var underlying = new Socket("127.0.0.1", port);
              var socket = (SSLSocket) factory.createSocket(underlying, "localhost", port, true)) {
@@ -132,7 +132,8 @@ public final class Peer {
             socket.getOutputStream().write(bytes(frameFile));
             socket.getOutputStream().flush();
             int response = socket.getInputStream().read();
-            if (response != expected) throw new IOException("Unexpected payment result: " + response);
+            if (response < 0) throw new EOFException("Server closed before sending a payment verdict");
+            System.out.println("VERDICT " + response);
         }
     }
 
@@ -146,8 +147,8 @@ public final class Peer {
             case "verify" -> {
                 if (!verify(bytes(args[1]), bytes(args[2]), certificate(args[3]), certificate(args[4]))) System.exit(4);
             }
-            case "server" -> server(args[1], args[2], java.util.Arrays.copyOfRange(args, 3, args.length));
-            case "client" -> client(args[1], Integer.parseInt(args[2]), args[3], Integer.parseInt(args[4]));
+            case "server" -> server(args[1], args[2], args[3], java.util.Arrays.copyOfRange(args, 4, args.length));
+            case "client" -> client(args[1], Integer.parseInt(args[2]), args[3]);
             default -> throw new IllegalArgumentException("Unknown lab operation: " + args[0]);
         }
     }

@@ -13,7 +13,8 @@ const { values: args } = parseArgs({
   options: { output: { type: 'string' }, 'openssl-only': { type: 'boolean' } },
 });
 const fixture = fileURLToPath(new URL('../fixtures/payment.xml', import.meta.url));
-const javaSource = fileURLToPath(new URL('../java/Peer.java', import.meta.url));
+const javaSources = ['Peer.java', 'PaymentPolicy.java'].map(name =>
+  fileURLToPath(new URL(`../java/${name}`, import.meta.url)));
 const migrationPolicy = JSON.parse(readFileSync(new URL('../fixtures/migration.json', import.meta.url), 'utf8'));
 
 function javaStack(workspace, material) {
@@ -21,14 +22,14 @@ function javaStack(workspace, material) {
   if (!jars) throw new Error('Set TRUSTSPAN_BC_CLASSPATH to the Bouncy Castle dependency classpath');
   const compiler = process.env.TRUSTSPAN_JAVAC ?? 'javac';
   const program = process.env.TRUSTSPAN_JAVA ?? 'java';
-  command(compiler, ['-cp', jars, '-d', workspace, javaSource]);
+  command(compiler, ['-cp', jars, '-d', workspace, ...javaSources]);
   const base = ['-cp', workspace + delimiter + jars, 'Peer'];
   const java = (args, options) => command(program, [...base, ...args], options);
   return {
     program, base,
     version: java(['version']).stdout.trim(),
-    sign(output, credential = material.credentials.current) {
-      java(['sign', material.payload, credential.cert, credential.derKey, output]);
+    sign(output, credential = material.credentials.current, content = material.payload) {
+      java(['sign', content, credential.cert, credential.derKey, output]);
     },
     verify(content, signature, signer = material.credentials.current.cert) {
       const result = java(['verify', content, signature, signer, material.root], { allowFailure: true });
@@ -60,23 +61,48 @@ async function run() {
       assert.ok(!consumer.verify(openssl.invalidPayload, signature), `${direction} accepted the altered fixture`);
       return { direction, signatureBytes: readFileSync(signature).length, valid: 'accepted', modified: 'rejected' };
     });
+    const wrongRecipient = join(workspace, 'wrong-recipient.xml');
+    const fixtureText = readFileSync(openssl.payload, 'utf8');
+    const wrongRecipientText = fixtureText.replace('>LAB-BANK-B<', '>LAB-BANK-C<');
+    assert.notEqual(wrongRecipientText, fixtureText, 'Fixture recipient marker is missing');
+    writeFileSync(wrongRecipient, wrongRecipientText);
     const wireCases = java ? cases.slice(1) : cases;
     const tests = wireCases.flatMap(({ direction, filename, producer, consumer }, index) => {
       const signatures = { current: join(workspace, filename), replacement: join(workspace, `replacement-${index}.der`) };
+      const sameIdSignature = join(workspace, `same-id-${index}.der`);
+      const wrongRecipientSignature = join(workspace, `wrong-recipient-${index}.der`);
+      producer.sign(sameIdSignature, openssl.credentials.current, openssl.invalidPayload);
+      producer.sign(wrongRecipientSignature, openssl.credentials.current, wrongRecipient);
+      assert.ok(consumer.verify(openssl.invalidPayload, sameIdSignature), 'Re-signed duplicate must be cryptographically valid');
+      assert.ok(consumer.verify(wrongRecipient, wrongRecipientSignature), 'Wrong-recipient fixture must be cryptographically valid');
+      const restartLedger = join(workspace, `ledger-restart-${index}`);
+      const raceLedger = join(workspace, `ledger-race-${index}`);
+      mkdirSync(restartLedger);
+      mkdirSync(raceLedger);
       producer.sign(signatures.replacement, openssl.credentials.replacement);
       assert.ok(consumer.verify(openssl.payload, signatures.replacement, openssl.credentials.replacement.cert),
         `${direction} rejected the replacement signature with its own trust pin`);
 
-      function wireTest({ scenario, payment, expected, key, allowed, stage }, number) {
+      function wireTest({ scenario, payment, expected, key, allowed, stage, ledger, signature }, number) {
         const frame = join(workspace, `frame-${index}-${number}`);
-        writeFileSync(frame, paymentFrame(readFileSync(payment), readFileSync(signatures[key])));
-        return { direction, scenario, stage, key, frame, expected,
+        writeFileSync(frame, paymentFrame(readFileSync(payment), readFileSync(signature ?? signatures[key])));
+        return { direction, scenario, stage, key, frame, expected, ledger,
           allowedSigners: allowed.map(label => openssl.credentials[label].cert) };
       }
 
       const all = [
         { scenario: 'original payment', payment: openssl.payload, expected: 0, key: 'current', allowed: ['current'], stage: 'baseline' },
         { scenario: 'altered amount', payment: openssl.invalidPayload, expected: 1, key: 'current', allowed: ['current'], stage: 'baseline' },
+        { scenario: 'valid signature with wrong recipient', payment: wrongRecipient, signature: wrongRecipientSignature,
+          expected: 2, key: 'current', allowed: ['current'], stage: 'business-policy' },
+        { scenario: 'first delivery', payment: openssl.payload, expected: 0, ledger: restartLedger,
+          key: 'current', allowed: ['current'], stage: 'duplicate-control' },
+        { scenario: 'duplicate across receiver instances', payment: openssl.payload, expected: 3, ledger: restartLedger,
+          key: 'current', allowed: ['current'], stage: 'duplicate-control' },
+        { scenario: 're-signed changed amount with an accepted message ID', payment: openssl.invalidPayload,
+          signature: sameIdSignature, expected: 3, ledger: restartLedger, key: 'current', allowed: ['current'], stage: 'duplicate-control' },
+        { scenario: 'two concurrent deliveries', payment: openssl.payload, expected: [0, 3], ledger: raceLedger,
+          key: 'current', allowed: ['current'], stage: 'duplicate-control' },
         ...migrationPolicy.cases.map(test => ({
           ...test, payment: openssl.payload, expected: test.verdict === 'accepted' ? 0 : 1,
           allowed: migrationPolicy.stages[test.stage].allowed,

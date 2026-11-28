@@ -7,12 +7,13 @@ Trustspan is an open standards project for post-quantum interoperability in fina
 Use Node.js 24, OpenSSL 3.5 or later, Java 21, and Maven. The Bouncy Castle dependency version is pinned in [the Maven configuration](java/pom.xml).
 
 ```sh
+npm ci --ignore-scripts
 mvn -B -ntp -f java/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.9.0:copy-dependencies
 export TRUSTSPAN_BC_CLASSPATH="$PWD/java/target/dependency/*"
 node src/interop.mjs --output artifacts/interop.json
 ```
 
-The command exercises detached CMS ML-DSA-65 over the same synthetic payment bytes and checks rejection after a changed amount. It sends the original and modified payments with detached CMS signatures over TLS 1.3 in both directions. A [versioned scenario suite](fixtures/migration.json) exercises key policy before, during, and after rollover, as well as simulated revocation and recovery. The receiver verifies the bytes it receives, reports the verdict, and the harness records the selected group from the ServerHello. The transport uses a pinned RSA server credential, while message signing uses a separate lab signing chain. See the [draft profile](docs/profile.md) for framing and pending payment policy decisions.
+The command exercises detached CMS ML-DSA-65 over the same synthetic payment bytes and checks rejection after a changed amount. It sends the original and modified payments with detached CMS signatures over TLS 1.3 in both directions. A [versioned scenario suite](fixtures/migration.json) exercises key policy before, during, and after rollover, as well as simulated revocation and recovery. The receiver verifies the bytes it receives, checks the signed parties and message identity, and returns an explicit verdict. Duplicate tests cover a fresh receiver, re-signing altered bytes under the same business identifier, and concurrent delivery. The harness records the selected group from the ServerHello. The transport uses a pinned RSA server credential, while message signing uses a separate lab signing chain. See the [draft profile](docs/profile.md) for framing and pending payment policy decisions.
 
 For an OpenSSL-only diagnostic, run `node src/interop.mjs --openssl-only`. The report identifies its scope and runtime versions. Executables can be selected with `TRUSTSPAN_OPENSSL`, `TRUSTSPAN_JAVA`, and `TRUSTSPAN_JAVAC`. Generated credentials are ephemeral and are excluded from reports.
 

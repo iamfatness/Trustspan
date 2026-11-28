@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import net from 'node:net';
 import tls from 'node:tls';
 import { Duplex } from 'node:stream';
+import { paymentDecision } from './payment-policy.mjs';
 
 export const GROUP = 'X25519MLKEM768';
 const GROUP_ID = 0x11ec;
@@ -80,10 +81,10 @@ async function observedConnection(targetPort, connect) {
     downstream.pipe(upstream).pipe(downstream);
   });
   try {
-    await connect(await listen(relay));
+    const verdictCode = await connect(await listen(relay));
     if (state.error) throw state.error;
     assert.equal(state.group, GROUP_ID, 'ServerHello negotiated an unexpected TLS group');
-    return { negotiatedGroup: GROUP, wireCodePoint: state.group };
+    return { negotiatedGroup: GROUP, wireCodePoint: state.group, verdictCode };
   } finally {
     for (const socket of sockets) socket.destroy();
     if (relay.listening) await new Promise(resolve => relay.close(resolve));
@@ -133,11 +134,13 @@ export function paymentFrame(payload, signature) {
   return Buffer.concat([header, payload, signature]);
 }
 
-async function handlePayment(socket, stack, allowedSigners) {
+async function handlePayment(socket, stack, { allowedSigners, ledger }) {
   const frame = await receive(socket, paymentFrameSize);
   const boundary = 8 + frame.readUInt32BE(0);
-  const accepted = stack.verifyBytes(frame.subarray(8, boundary), frame.subarray(boundary), allowedSigners);
-  socket.end(Buffer.from([accepted ? 0 : 1]));
+  const payload = frame.subarray(8, boundary);
+  const valid = stack.verifyBytes(payload, frame.subarray(boundary), allowedSigners);
+  const verdict = valid ? paymentDecision(payload, ledger) : 1;
+  socket.end(Buffer.from([verdict]));
 }
 
 async function nodeClient(connection, certificate, test) {
@@ -148,19 +151,20 @@ async function nodeClient(connection, certificate, test) {
     assert.equal(socket.getProtocol(), 'TLSv1.3');
     const result = receive(socket, () => 1);
     socket.write(readFileSync(test.frame));
-    assert.equal((await result)[0], test.expected, 'Unexpected payment result');
+    const verdict = (await result)[0];
     socket.end();
+    return verdict;
   } finally {
     socket.destroy();
   }
 }
 
-async function nodeServer(stack, allowedSigners, connect) {
+async function nodeServer(stack, test, connect) {
   const sockets = new Set();
   const server = tls.createServer({ ...options, cert: readFileSync(stack.transportCert),
     key: readFileSync(stack.transportKey) }, socket => {
     sockets.add(socket);
-    handlePayment(socket, stack, allowedSigners).catch(() => socket.destroy());
+    handlePayment(socket, stack, test).catch(() => socket.destroy());
   });
   try {
     return await observedConnection(await listen(server), connect);
@@ -213,11 +217,11 @@ async function memoryTlsEvidence(stack, test) {
   const secureContext = tls.createSecureContext({ ...options, cert: readFileSync(stack.transportCert),
     key: readFileSync(stack.transportKey) });
   const server = new tls.TLSSocket(serverWire, { isServer: true, secureContext });
-  const replied = handlePayment(server, stack, test.allowedSigners);
+  const replied = handlePayment(server, stack, test);
   try {
-    await Promise.all([replied, nodeClient({ socket: clientWire }, stack.transportCert, test)]);
+    const [, verdictCode] = await Promise.all([replied, nodeClient({ socket: clientWire }, stack.transportCert, test)]);
     assert.equal(state.group, GROUP_ID, 'ServerHello negotiated an unexpected TLS group');
-    return { transport: 'in-memory duplex', negotiatedGroup: GROUP, wireCodePoint: state.group };
+    return { transport: 'in-memory duplex', negotiatedGroup: GROUP, wireCodePoint: state.group, verdictCode };
   } finally {
     server.destroy();
     clientWire.destroy();
@@ -226,7 +230,7 @@ async function memoryTlsEvidence(stack, test) {
 }
 
 async function toBouncyCastle(stack, java, test) {
-  const peer = javaChild(java, ['server', stack.transportStore, stack.root, ...test.allowedSigners]);
+  const peer = javaChild(java, ['server', stack.transportStore, stack.root, test.ledger ?? '', ...test.allowedSigners]);
   let stdout = '';
   const portReady = new Promise(resolve => {
     peer.child.stdout.setEncoding('utf8').on('data', chunk => {
@@ -246,23 +250,32 @@ async function toBouncyCastle(stack, java, test) {
   }
 }
 
+async function testConnection(stack, java, test) {
+  if (!java) return memoryTlsEvidence(stack, test);
+  if (test.direction !== 'Bouncy Castle → OpenSSL') return toBouncyCastle(stack, java, test);
+  return nodeServer(stack, test, async port => {
+    const peer = javaChild(java, ['client', stack.transportCert, String(port), test.frame]);
+    let stdout = '';
+    peer.child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+    await peer.finished;
+    const result = /^VERDICT (\d+)\r?$/m.exec(stdout);
+    if (!result) throw new Error('Bouncy Castle client omitted the payment verdict');
+    return Number(result[1]);
+  });
+}
+
 export async function tlsEvidence(stack, java, tests) {
   const results = [];
+  const verdicts = ['accepted', 'signature or key rejected', 'business envelope rejected', 'duplicate'];
   for (const test of tests) {
-    let observed;
-    if (!java) {
-      observed = await memoryTlsEvidence(stack, test);
-    } else if (test.direction === 'Bouncy Castle → OpenSSL') {
-      observed = await nodeServer(stack, test.allowedSigners, async port => {
-        const peer = javaChild(java, ['client', stack.transportCert, String(port), test.frame, String(test.expected)]);
-        peer.child.stdout.resume();
-        await peer.finished;
-      });
-    } else {
-      observed = await toBouncyCastle(stack, java, test);
+    const expected = Array.isArray(test.expected) ? test.expected : [test.expected];
+    const observed = await Promise.all(expected.map(() => testConnection(stack, java, test)));
+    assert.deepEqual(observed.map(result => result.verdictCode).sort(), expected,
+      `${test.direction}: ${test.scenario}`);
+    for (const result of observed) {
+      results.push({ direction: test.direction, scenario: test.scenario, stage: test.stage, signingKey: test.key,
+        verdict: verdicts[result.verdictCode], ...result });
     }
-    results.push({ direction: test.direction, scenario: test.scenario, stage: test.stage, signingKey: test.key,
-      verdict: test.expected === 0 ? 'accepted' : 'rejected', ...observed });
   }
   return results;
 }
