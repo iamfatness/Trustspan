@@ -30,6 +30,8 @@ jobs:
         run: |
           export TRUSTSPAN_BC_CLASSPATH="$PWD/java/target/dependency/*"
           node src/interop.mjs --output artifacts/interop.json --junit artifacts/interop.xml --summary artifacts/summary.md
+      - name: Check website and authenticated data transfer profiles
+        run: node src/transport-profiles.mjs --output artifacts/transport-profiles.json
       - name: Validate the PKCS #11 signer contract
         run: |
           export TRUSTSPAN_BC_CLASSPATH="$PWD/java/target/dependency/*"
@@ -51,4 +53,5 @@ jobs:
             artifacts/summary.md
             artifacts/benchmark.json
             artifacts/traffic.json
+            artifacts/transport-profiles.json
           if-no-files-found: error

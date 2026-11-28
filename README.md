@@ -1,8 +1,17 @@
 # Trustspan
 
-Trustspan is an open standards project for post-quantum interoperability in financial messaging. **Trustspan Interop Lab** is its first deliverable. The lab is a CLI and CI suite for testing independently implemented payment security behavior. Its results feed the draft Trustspan Post-Quantum Financial Messaging Profile.
+Trustspan is an open standards project for post-quantum interoperability across websites, data transport, and financial messaging. **Trustspan Interop Lab** is its first deliverable. The lab is a CLI and CI suite that produces observable evidence of post-quantum transport and application behavior. [Profile roadmap](docs/profiles.md)
 
-## Run the feasibility harness
+## Website and data transport profiles
+
+```sh
+npm ci --ignore-scripts
+node src/transport-profiles.mjs --output artifacts/transport-profiles.json
+```
+
+The website suite verifies direct HTTPS, each leg of an edge-to-origin request, certificate identity, and rejection of classical-only peers under strict policy. The data transport suite streams an upload and download over mutually authenticated HTTPS and checks content integrity, client authentication, and rejection of a mismatched digest. All endpoints bind to loopback.
+
+## Run the payment harness
 
 Use Node.js 24, OpenSSL 3.5 or later, Java 21, and Maven. The Bouncy Castle dependency version is pinned in [the Maven configuration](java/pom.xml).
 
@@ -25,7 +34,7 @@ To check the fixture header and body against the pinned ISO message editions, do
 java java/SchemaCheck.java fixtures/payment.xml head.001.001.02.xsd pacs.008.001.08.xsd
 ```
 
-The lab wrapper and rail-specific requirements are outside this schema check. The automated lab run is independent of the schema download service. [ISO 20022 message archive](https://www.iso20022.org/catalogue-messages/iso-20022-messages-archive)
+The fixture passed against both official archive XSDs. See the [recorded schema provenance](docs/payment-schema-evidence.md). The lab wrapper and rail-specific requirements are outside this schema check. The automated lab run is independent of the schema download service. [ISO 20022 message archive](https://www.iso20022.org/catalogue-messages/iso-20022-messages-archive)
 
 ## Sustained traffic and receiver restart
 
