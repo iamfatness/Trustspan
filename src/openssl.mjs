@@ -49,8 +49,8 @@ export function openSslStack(program, workspace, fixture) {
 
   const stack = {
     version, payload, invalidPayload, root, credentials, transportCert, transportKey, transportStore,
-    sign(output, credential = credentials.current) {
-      openssl(['cms', '-sign', '-binary', '-md', 'sha512', '-in', payload, '-signer', credential.cert, '-inkey', credential.key,
+    sign(output, credential = credentials.current, content = payload) {
+      openssl(['cms', '-sign', '-binary', '-md', 'sha512', '-in', content, '-signer', credential.cert, '-inkey', credential.key,
         '-outform', 'DER', '-out', output]);
     },
     verify(content, signature, signer = credentials.current.cert) {

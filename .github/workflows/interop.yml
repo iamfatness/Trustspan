@@ -20,6 +20,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Install the pinned XML parser
+        run: npm ci --ignore-scripts
       - name: Resolve pinned Bouncy Castle dependencies
         run: mvn -B -ntp -f java/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.9.0:copy-dependencies
       - name: Run the OpenSSL baseline
