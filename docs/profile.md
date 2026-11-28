@@ -14,11 +14,11 @@ Adversary assumptions cover modified messages, replay, unsupported suites, and u
 |---|---|---|
 | TS-MSG-01 | Pin fixture editions. Bind the entire lab XML byte sequence to the detached signature. Any change to protected bytes fails verification. | Feasibility probe |
 | TS-CMS-01 | Use one detached RFC 9882 CMS ML-DSA-65 signature over these bytes. Verify using the lab’s expected participant certificate and issuing key. Derive identity from configured test trust, with explicit participant/header binding required at integration. | Feasibility probe |
-| TS-TLS-01 | Use TLS 1.3 and observe group 4588 in the final ServerHello for both directions. Authenticate the server with its lab certificate. | Integrated lab scenario |
+| TS-TLS-01 | Use TLS 1.3 and observe group 4588 in the final ServerHello for both directions. Authenticate the server with its lab certificate. | Integrated lab scenario and an OpenSSL-only classical fallback rejection test |
 | TS-ID-01 | Verify the intended recipient and the expected sender against signed data and counterparty policy. Reject an unauthorised or expired signer. | Planned |
 | TS-REPLAY-01 | Make simulated acceptance idempotent by sender, receiver, flow, and authenticated message ID. Record the decision durably and atomically before acknowledgment. | Planned |
 | TS-KEY-01 | Test old, overlapping, and new signing-key windows, revocation, and strict-policy mismatch with explicit audit outcomes. | Lab key-policy snapshots. Stateful cutover and PKI revocation remain planned. |
-| TS-EVID-01 | Emit fixture digest, library versions, policy and profile versions, wire group, case outcomes, and separately measured transport and signature metrics. | Fixture, CMS, and TLS feasibility fields implemented |
+| TS-EVID-01 | Emit fixture digest, library versions, policy and profile versions, wire group, case outcomes, and separately measured transport and signature metrics. | Fixture, CMS, wire verdict and policy evidence, plus an isolated primitive and handshake benchmark |
 
 ## Encoding and trust decisions
 

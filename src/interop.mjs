@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { openSslStack } from './openssl.mjs';
 import { command } from './process.mjs';
-import { paymentFrame, tlsEvidence } from './tls.mjs';
+import { paymentFrame, strictGroupEvidence, tlsEvidence } from './tls.mjs';
 
 const { values: args } = parseArgs({
   options: { output: { type: 'string' }, 'openssl-only': { type: 'boolean' } },
@@ -99,6 +99,7 @@ async function run() {
       tls: {
         authentication: 'Lab-pinned RSA-3072 server certificate',
         cases: await tlsEvidence(openssl, java, tests),
+        strictGroup: await strictGroupEvidence(openssl),
       },
     };
   } finally {

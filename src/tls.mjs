@@ -185,8 +185,7 @@ function javaChild(java, args) {
   return { child, finished };
 }
 
-async function memoryTlsEvidence(stack, test) {
-  const state = { records: Buffer.alloc(0), handshakes: Buffer.alloc(0) };
+function memoryChannel(state) {
   const memoryStream = (peer, observe) => new Duplex({
     read() {},
     write(chunk, _encoding, callback) {
@@ -205,6 +204,12 @@ async function memoryTlsEvidence(stack, test) {
   });
   const clientWire = memoryStream(() => serverWire, false);
   const serverWire = memoryStream(() => clientWire, true);
+  return { clientWire, serverWire };
+}
+
+async function memoryTlsEvidence(stack, test) {
+  const state = { records: Buffer.alloc(0), handshakes: Buffer.alloc(0) };
+  const { clientWire, serverWire } = memoryChannel(state);
   const secureContext = tls.createSecureContext({ ...options, cert: readFileSync(stack.transportCert),
     key: readFileSync(stack.transportKey) });
   const server = new tls.TLSSocket(serverWire, { isServer: true, secureContext });
@@ -260,4 +265,40 @@ export async function tlsEvidence(stack, java, tests) {
       verdict: test.expected === 0 ? 'accepted' : 'rejected', ...observed });
   }
   return results;
+}
+
+export function memoryHandshakeProbe({ cert, key, group, codePoint, clientGroup = group }) {
+  const settings = { minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3', ecdhCurve: group };
+  const serverContext = tls.createSecureContext({ ...settings, cert, key });
+  const clientContext = tls.createSecureContext({ ...settings, ecdhCurve: clientGroup, ca: cert });
+  return async () => {
+    const state = { records: Buffer.alloc(0), handshakes: Buffer.alloc(0) };
+    const { clientWire, serverWire } = memoryChannel(state);
+    const server = new tls.TLSSocket(serverWire, { isServer: true, secureContext: serverContext });
+    const client = tls.connect({ socket: clientWire, secureContext: clientContext, servername: 'localhost' });
+    try {
+      const deadline = AbortSignal.timeout(10_000);
+      await Promise.all([once(client, 'secureConnect', { signal: deadline }),
+        once(server, 'secure', { signal: deadline })]);
+      assert.equal(client.getProtocol(), 'TLSv1.3');
+      if (state.error) throw state.error;
+      assert.equal(state.group, codePoint, 'Unexpected benchmark handshake group');
+    } finally {
+      client.destroy();
+      server.destroy();
+      clientWire.destroy();
+      serverWire.destroy();
+    }
+  };
+}
+
+export async function strictGroupEvidence(stack) {
+  const connect = memoryHandshakeProbe({ cert: readFileSync(stack.transportCert), key: readFileSync(stack.transportKey),
+    group: GROUP, codePoint: GROUP_ID, clientGroup: 'X25519' });
+  let reason;
+  await assert.rejects(connect, error => {
+    reason = error.code;
+    return ['ERR_SSL_NO_SUITABLE_KEY_SHARE', 'ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE'].includes(reason);
+  });
+  return { scope: 'OpenSSL in-memory', clientOffered: 'X25519', serverRequired: GROUP, verdict: 'rejected', reason };
 }
