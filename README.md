@@ -17,6 +17,16 @@ The command exercises detached CMS ML-DSA-65 over the same synthetic payment byt
 
 For an OpenSSL-only diagnostic, run `node src/interop.mjs --openssl-only`. The report identifies its scope and runtime versions. Executables can be selected with `TRUSTSPAN_OPENSSL`, `TRUSTSPAN_JAVA`, and `TRUSTSPAN_JAVAC`. Generated credentials are ephemeral and are excluded from reports.
 
+## ISO 20022 fixture validation
+
+To check the fixture header and body against the pinned ISO message editions, download the schemas from the ISO 20022 archive and provide their local paths. The validator reports their SHA-256 hashes.
+
+```sh
+java java/SchemaCheck.java fixtures/payment.xml head.001.001.02.xsd pacs.008.001.08.xsd
+```
+
+The lab wrapper and rail-specific requirements are outside this schema check. The automated lab run is independent of the schema download service. [ISO 20022 message archive](https://www.iso20022.org/catalogue-messages/iso-20022-messages-archive)
+
 ## Benchmark
 
 ```sh
