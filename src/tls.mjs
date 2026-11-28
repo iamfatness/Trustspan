@@ -135,7 +135,7 @@ export function paymentFrame(payload, signature) {
   return Buffer.concat([header, payload, signature]);
 }
 
-async function handlePayment(socket, stack, { allowedSigners, ledger, crl }) {
+export async function handlePayment(socket, stack, { allowedSigners, ledger, crl }) {
   const frame = await receive(socket, paymentFrameSize);
   const boundary = 8 + frame.readUInt32BE(0);
   const payload = frame.subarray(8, boundary);

@@ -1,0 +1,187 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import tls from 'node:tls';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { writeEvidence } from './evidence.mjs';
+import { openSslStack } from './openssl.mjs';
+import { command } from './process.mjs';
+import { GROUP, paymentFrame } from './tls.mjs';
+
+const { values: args } = parseArgs({ options: {
+  'payments-per-stage': { type: 'string', default: '30' },
+  output: { type: 'string' }, 'openssl-only': { type: 'boolean' },
+} });
+const perStage = Number(args['payments-per-stage']);
+assert.ok(Number.isInteger(perStage) && perStage >= 10 && perStage <= 1_000, 'Payments per stage must be 10–1000');
+const fixture = fileURLToPath(new URL('../fixtures/payment.xml', import.meta.url));
+const receiverModule = fileURLToPath(new URL('./load-receiver.mjs', import.meta.url));
+
+function startReceiver(program, commandArgs) {
+  const child = spawn(program, commandArgs, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+    signal: AbortSignal.timeout(180_000) });
+  let stderr = '';
+  let stdout = '';
+  child.stderr.setEncoding('utf8').on('data', text => { stderr += text; });
+  const exit = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', code => code === 0 ? resolve() : reject(new Error(`Receiver exited ${code}: ${stderr}`)));
+  });
+  exit.catch(() => {});
+  const ready = new Promise(resolve => {
+    child.stdout.setEncoding('utf8').on('data', text => {
+      stdout += text;
+      const match = /^READY (\d+) (\d+)\r?\n/m.exec(stdout);
+      if (match) resolve({ port: Number(match[1]), pid: Number(match[2]) });
+    });
+  });
+  return {
+    exit,
+    ready: Promise.race([ready, exit.then(() => { throw new Error('Receiver exited before it was ready'); })]),
+    async dispose() {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await exit.catch(() => {});
+    },
+  };
+}
+
+async function deliver(port, ca, frame) {
+  const socket = tls.connect({ port, host: '127.0.0.1', servername: 'localhost', ca,
+    minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3', ecdhCurve: GROUP });
+  try {
+    await once(socket, 'secureConnect', { signal: AbortSignal.timeout(10_000) });
+    assert.equal(socket.getProtocol(), 'TLSv1.3');
+    const response = Promise.race([
+      once(socket, 'data', { signal: AbortSignal.timeout(10_000) }).then(([data]) => data),
+      once(socket, 'end', { signal: AbortSignal.timeout(10_000) }).then(() => { throw new Error('Truncated verdict'); }),
+    ]);
+    socket.write(frame);
+    const bytes = await response;
+    assert.equal(bytes.length, 1, 'Receiver must return one verdict byte');
+    return bytes[0];
+  } finally {
+    socket.destroy();
+  }
+}
+
+function latency(values) {
+  const ordered = [...values].sort((a, b) => a - b);
+  const percentile = p => ordered[Math.ceil(p * ordered.length) - 1];
+  return { samples: values.length, p95Ms: percentile(0.95), p99Ms: percentile(0.99) };
+}
+
+async function exercise(stack, workspace, name, worker) {
+  const ledger = join(workspace, `${name}-ledger`);
+  const policy = join(workspace, `${name}-policy`);
+  const payloadPath = join(workspace, 'traffic-payment.xml');
+  const signaturePath = join(workspace, 'traffic-payment.der');
+  mkdirSync(ledger);
+  const ca = readFileSync(stack.transportCert);
+  const template = readFileSync(fixture, 'utf8');
+  const { current, replacement } = stack.credentials;
+
+  function activate(signers, crl = '') {
+    writeFileSync(policy + '.next', [crl, ...signers.map(signer => signer.cert)].join('\n') + '\n');
+    renameSync(policy + '.next', policy);
+  }
+
+  let next = 0;
+  function payment(signer) {
+    const id = `TRUSTSPAN-LOAD-${++next}`;
+    const body = template.replaceAll('TRUSTSPAN-LAB-0001', id);
+    assert.notEqual(body, template);
+    writeFileSync(payloadPath, body);
+    stack.sign(signaturePath, signer, payloadPath);
+    return paymentFrame(Buffer.from(body), readFileSync(signaturePath));
+  }
+
+  const stages = [
+    { name: 'before', signer: current, signers: [current] },
+    { name: 'overlap', signer: replacement, signers: [current, replacement] },
+    { name: 'retired', signer: replacement, signers: [replacement], probe: current },
+    { name: 'revoked', signer: replacement, signers: [current, replacement], crl: stack.revocationList, probe: current },
+  ];
+
+  activate(stages[0].signers);
+  const receiver = worker(ledger, policy, stages.length * perStage + stages.filter(s => s.probe).length);
+  let previous;
+  let replay;
+  const data = [];
+  try {
+    previous = await receiver.ready;
+    for (const stage of stages) {
+      activate(stage.signers, stage.crl);
+      const full = [];
+      const wire = [];
+      const volume = { bytes: 0, rejects: 0 };
+      const stageStart = performance.now();
+      for (let i = 0; i < perStage; i++) {
+        const started = performance.now();
+        const frame = payment(stage.signer);
+        const sent = performance.now();
+        assert.equal(await deliver(previous.port, ca, frame), 0, `${name} rejected valid payment in ${stage.name}`);
+        const finished = performance.now();
+        full.push(finished - started);
+        wire.push(finished - sent);
+        volume.bytes += frame.length;
+        replay = frame;
+        if (stage.probe && i === Math.floor(perStage / 2)) {
+          assert.equal(await deliver(previous.port, ca, payment(stage.probe)), 1, `${name} accepted old key in ${stage.name}`);
+          volume.rejects++;
+        }
+      }
+      data.push({ stage: stage.name, accepted: full.length, rejectedOldKeyProbes: volume.rejects,
+        acceptedFrameBytes: volume.bytes, elapsedMs: performance.now() - stageStart,
+        fullPayment: latency(full), tlsAndVerification: latency(wire) });
+    }
+    await receiver.exit;
+  } finally {
+    await receiver.dispose();
+  }
+
+  const count = stages.length * perStage;
+  assert.equal(readdirSync(ledger).length, count);
+  const restarted = worker(ledger, policy, 2);
+  try {
+    const fresh = await restarted.ready;
+    assert.notEqual(fresh.pid, previous.pid, 'Restart must start a different receiver process');
+    assert.equal(await deliver(fresh.port, ca, replay), 3, 'Previously accepted payment must remain a duplicate');
+    assert.equal(await deliver(fresh.port, ca, payment(replacement)), 0, 'Receiver must still accept a new payment');
+    await restarted.exit;
+    assert.equal(readdirSync(ledger).length, count + 1);
+    return { receiver: name, stages: data, restart: { oldPid: previous.pid, newPid: fresh.pid,
+      replayVerdict: 'duplicate', newPaymentVerdict: 'accepted', finalLedgerEntries: count + 1 } };
+  } finally {
+    await restarted.dispose();
+  }
+}
+
+const workspace = mkdtempSync(join(tmpdir(), 'trustspan-traffic-'));
+try {
+  const openssl = process.env.TRUSTSPAN_OPENSSL ?? 'openssl';
+  const stack = openSslStack(openssl, workspace, fixture);
+  const receivers = [await exercise(stack, workspace, 'OpenSSL', (ledger, policy, count) =>
+    startReceiver(process.execPath, [receiverModule, workspace, stack.transportCert, stack.transportKey,
+      stack.root, ledger, policy, String(count)]))];
+  if (!args['openssl-only']) {
+    const jars = process.env.TRUSTSPAN_BC_CLASSPATH;
+    assert.ok(jars, 'Set TRUSTSPAN_BC_CLASSPATH to the pinned Bouncy Castle dependencies');
+    const sources = ['Peer.java', 'PaymentPolicy.java'].map(name => fileURLToPath(new URL(`../java/${name}`, import.meta.url)));
+    command(process.env.TRUSTSPAN_JAVAC ?? 'javac', ['-cp', jars, '-d', workspace, ...sources]);
+    receivers.push(await exercise(stack, workspace, 'Bouncy-Castle', (ledger, policy, count) =>
+      startReceiver(process.env.TRUSTSPAN_JAVA ?? 'java', ['-cp', workspace + delimiter + jars, 'Peer', 'traffic',
+        stack.transportStore, stack.root, ledger, policy, String(count)])));
+  }
+  const result = JSON.stringify({ paymentsPerStage: perStage, offeredLoad: 'continuous sequential localhost connections',
+    fullPaymentInterval: 'XML preparation and CMS signing through a fresh TLS handshake, recipient verification, and acknowledgment',
+    sender: 'Node TLS and OpenSSL CMS', node: process.version, openssl: stack.version, receivers }, null, 2) + '\n';
+  writeEvidence(args.output, result);
+  process.stdout.write(result);
+} finally {
+  rmSync(workspace, { recursive: true, force: true });
+}
