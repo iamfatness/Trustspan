@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import net from 'node:net';
 import tls from 'node:tls';
 import { Duplex } from 'node:stream';
@@ -191,11 +192,12 @@ function javaChild(java, args) {
 }
 
 function memoryChannel(state) {
-  const memoryStream = (peer, observe) => new Duplex({
+  const memoryStream = (peer, observe, direction) => new Duplex({
     read() {},
     write(chunk, _encoding, callback) {
       try {
         if (observe) observeServerHello(state, chunk);
+        if (state.wireBytes) state.wireBytes[direction] += chunk.length;
         peer().push(Buffer.from(chunk));
         callback();
       } catch (error) {
@@ -207,8 +209,8 @@ function memoryChannel(state) {
       callback();
     },
   });
-  const clientWire = memoryStream(() => serverWire, false);
-  const serverWire = memoryStream(() => clientWire, true);
+  const clientWire = memoryStream(() => serverWire, false, 'clientToServer');
+  const serverWire = memoryStream(() => clientWire, true, 'serverToClient');
   return { clientWire, serverWire };
 }
 
@@ -336,6 +338,42 @@ export async function liveCutoverEvidence(stack, java, tests, workspace) {
   const bouncyCastle = await cutoverBouncyCastle(stack, java, selected(toBouncy), workspace);
   return [{ direction: toOpenSsl, receiverRestarts: 0, steps: openssl },
     { direction: toBouncy, receiverRestarts: 0, steps: bouncyCastle }];
+}
+
+export function memoryPaymentProbe({ cert, key, group, codePoint, verifier, policy }) {
+  const settings = { ...options, ecdhCurve: group };
+  const serverContext = tls.createSecureContext({ ...settings, cert, key });
+  const clientContext = tls.createSecureContext({ ...settings, ca: cert });
+
+  return async frame => {
+    const wireBytes = { clientToServer: 0, serverToClient: 0 };
+    const state = { records: Buffer.alloc(0), handshakes: Buffer.alloc(0), wireBytes };
+    const { clientWire, serverWire } = memoryChannel(state);
+    const started = performance.now();
+    const server = new tls.TLSSocket(serverWire, { isServer: true, secureContext: serverContext });
+    const client = tls.connect({ socket: clientWire, secureContext: clientContext, servername: 'localhost' });
+    try {
+      const deadline = AbortSignal.timeout(10_000);
+      await Promise.all([once(client, 'secureConnect', { signal: deadline }),
+        once(server, 'secure', { signal: deadline })]);
+      assert.equal(client.getProtocol(), 'TLSv1.3');
+      assert.equal(state.group, codePoint, 'Unexpected payment benchmark handshake group');
+      const handshakeMs = performance.now() - started;
+
+      const received = receive(client, () => 1);
+      const replied = handlePayment(server, verifier, policy);
+      const sent = performance.now();
+      client.write(frame);
+      const [verdict] = await Promise.all([received, replied]);
+      return { verdict: verdict[0], handshakeMs, verificationAndReceiptMs: performance.now() - sent,
+        wireBytes: { ...wireBytes } };
+    } finally {
+      client.destroy();
+      server.destroy();
+      clientWire.destroy();
+      serverWire.destroy();
+    }
+  };
 }
 
 export function memoryHandshakeProbe({ cert, key, group, codePoint, clientGroup = group }) {

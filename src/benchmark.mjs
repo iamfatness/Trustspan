@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { parseArgs } from 'node:util';
+import { benchmarkPayments } from './payment-benchmark.mjs';
 import { openSslStack } from './openssl.mjs';
 import { memoryHandshakeProbe } from './tls.mjs';
 
@@ -52,7 +53,8 @@ async function signatureBenchmark(name, keys, digest, options) {
 async function benchmark() {
   const workspace = mkdtempSync(join(tmpdir(), 'trustspan-bench-'));
   try {
-    const stack = openSslStack(process.env.TRUSTSPAN_OPENSSL ?? 'openssl', workspace, fixture);
+    const openssl = process.env.TRUSTSPAN_OPENSSL ?? 'openssl';
+    const stack = openSslStack(openssl, workspace, fixture);
     const cert = readFileSync(stack.transportCert);
     const key = readFileSync(stack.transportKey);
     const rsa = generateKeyPairSync('rsa', { modulusLength: 3072 });
@@ -67,21 +69,24 @@ async function benchmark() {
       const probe = memoryHandshakeProbe({ cert, key, group, codePoint });
       handshakes.push({ group, wireCodePoint: codePoint, ...await measure(probe) });
     }
+    const payments = await benchmarkPayments({ openssl, workspace, stack, fixture: payload, samples, warmup });
     return {
       method: 'sequential in-process primitives and in-memory TLS handshakes',
       fixtureSha256: createHash('sha256').update(payload).digest('hex'), payloadBytes: payload.length,
       platform: process.platform, architecture: process.arch, node: process.version,
-      openssl: process.versions.openssl, warmup, signatures, handshakes,
+      openssl: process.versions.openssl, opensslCli: stack.version, warmup, signatures, handshakes, payments,
     };
   } finally {
     rmSync(workspace, { recursive: true, force: true });
   }
 }
 
-const report = JSON.stringify(await benchmark(), null, 2) + '\n';
+const result = await benchmark();
+const report = JSON.stringify(result, null, 2) + '\n';
 if (args.output) {
   const output = resolve(args.output);
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, report);
 }
 process.stdout.write(report);
+if (result.payments.suites.some(suite => suite.errors > 0)) process.exitCode = 1;

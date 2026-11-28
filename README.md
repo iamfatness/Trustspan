@@ -50,7 +50,9 @@ The loopback test submits a stream of signed payments one at a time to each rece
 node src/benchmark.mjs --samples 100 --output artifacts/benchmark.json
 ```
 
-The baseline measures raw RSA-PSS and ML-DSA signing and verification on the same fixture, and X25519 and X25519MLKEM768 TLS handshakes with the same lab certificate. It reports payload and signature bytes, p50/p95/p99, operations per second, CPU time, and the runtime versions. Timings represent sequential in-process operations and in-memory handshakes. CMS overhead, network latency, and HSM capacity require separate measurements.
+The report includes raw signature and TLS handshake measurements plus a complete signed-payment comparison. The payment arms alternate between X25519 with detached RSA-PSS CMS and X25519MLKEM768 with detached ML-DSA-65 CMS. Both use the same synthetic payment content, pinned RSA TLS certificate, Node/OpenSSL receiver, and duplicate ledger implementation. The benchmark verifies the selected TLS group from the ServerHello and checks each CMS signature algorithm during warm-up.
+
+The payment section reports payload, CMS, frame, and encrypted transport bytes through receipt, along with p50/p95/p99 for preparation and signing, handshake, verification and receipt, and the full payment. It also includes throughput, error rate, host and runtime details, and Node harness CPU use. OpenSSL subprocess CPU is excluded. Timing uses fresh in-memory TLS connections and sequential payments. Network latency, HSM performance, and rail-specific load budgets require separate measurements.
 
 ## PKCS #11 pilot signer
 
