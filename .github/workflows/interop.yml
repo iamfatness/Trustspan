@@ -29,14 +29,17 @@ jobs:
       - name: Run and record two-stack conformance
         run: |
           export TRUSTSPAN_BC_CLASSPATH="$PWD/java/target/dependency/*"
-          node src/interop.mjs --output artifacts/interop.json
+          node src/interop.mjs --output artifacts/interop.json --junit artifacts/interop.xml --summary artifacts/summary.md
       - name: Compare classical and post-quantum operations
         run: node src/benchmark.mjs --samples 100 --output artifacts/benchmark.json
       - name: Retain interoperability evidence
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: interop-evidence
           path: |
             artifacts/interop.json
+            artifacts/interop.xml
+            artifacts/summary.md
             artifacts/benchmark.json
           if-no-files-found: error
