@@ -103,12 +103,12 @@ public final class Peer {
     }
 
     private static void server(String credentialFile, String rootFile, String ledger, String crlFile,
-                               String[] allowedSignerFiles, Path policyFile, int requestCount) throws Exception {
+                               String[] allowedSignerFiles, Path policyFile, int requestCount, boolean traffic) throws Exception {
         var factory = tlsContext(credentialFile, true).getServerSocketFactory();
-        try (var listener = (SSLServerSocket) factory.createServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+        try (var listener = (SSLServerSocket) factory.createServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))) {
             listener.setEnabledProtocols(new String[]{"TLSv1.3"});
             listener.setSoTimeout(10_000);
-            System.out.println("READY " + listener.getLocalPort());
+            System.out.println("READY " + listener.getLocalPort() + (traffic ? " " + ProcessHandle.current().pid() : ""));
             var root = certificate(rootFile);
             var crl = revocationList(crlFile, root);
             for (int i = 0; i < requestCount; i++) {
@@ -116,7 +116,13 @@ public final class Peer {
                     socket.setSoTimeout(10_000);
                     socket.startHandshake();
                     var allowed = policyFile == null ? java.util.Arrays.asList(allowedSignerFiles) : Files.readAllLines(policyFile);
-                    verifyPayment(socket, root, ledger, allowed, crl);
+                    var activeCrl = crl;
+                    if (traffic) {
+                        if (allowed.size() < 2) throw new IOException("Traffic policy is missing its signer set");
+                        activeCrl = revocationList(allowed.get(0), root);
+                        allowed = allowed.subList(1, allowed.size());
+                    }
+                    verifyPayment(socket, root, ledger, allowed, activeCrl);
                 }
             }
         }
@@ -176,8 +182,9 @@ public final class Peer {
                 if (!verify(bytes(args[1]), bytes(args[2]), certificate(args[3]), certificate(args[4]))) System.exit(4);
             }
             case "server" -> server(args[1], args[2], args[3], args[4],
-                java.util.Arrays.copyOfRange(args, 5, args.length), null, 1);
-            case "cutover" -> server(args[1], args[2], "", "", new String[0], Path.of(args[3]), Integer.parseInt(args[4]));
+                java.util.Arrays.copyOfRange(args, 5, args.length), null, 1, false);
+            case "cutover" -> server(args[1], args[2], "", "", new String[0], Path.of(args[3]), Integer.parseInt(args[4]), false);
+            case "traffic" -> server(args[1], args[2], args[3], "", new String[0], Path.of(args[4]), Integer.parseInt(args[5]), true);
             case "client" -> client(args[1], Integer.parseInt(args[2]), args[3]);
             default -> throw new IllegalArgumentException("Unknown lab operation: " + args[0]);
         }

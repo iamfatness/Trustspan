@@ -27,6 +27,14 @@ java java/SchemaCheck.java fixtures/payment.xml head.001.001.02.xsd pacs.008.001
 
 The lab wrapper and rail-specific requirements are outside this schema check. The automated lab run is independent of the schema download service. [ISO 20022 message archive](https://www.iso20022.org/catalogue-messages/iso-20022-messages-archive)
 
+## Sustained traffic and receiver restart
+
+```sh
+node src/load.mjs --payments-per-stage 30 --output artifacts/traffic.json
+```
+
+The loopback test submits a stream of signed payments one at a time to each receiver before rollover, during overlap, after retirement, and with an issuer CRL loaded. Policy switches happen between transactions while the same receiver stays up. Full-payment p95 and p99 include sender XML preparation, CMS signing, a new TLS connection, receiver validation and acknowledgment. A separate timing starts just before the TLS connection. The restart check launches a fresh receiver process with the same ledger, replays an accepted payment, and confirms acceptance of a new payment. These measurements describe the configured lab workload.
+
 ## Benchmark
 
 ```sh

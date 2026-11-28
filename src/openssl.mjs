@@ -50,14 +50,6 @@ export function openSslStack(program, workspace, fixture) {
   openssl(['ca', '-config', config, '-revoke', credentials.current.cert, '-crl_reason', 'keyCompromise', '-batch']);
   openssl(['ca', '-config', config, '-gencrl', '-out', revocationList, '-batch']);
 
-  function checkRevocation(signer, crl) {
-    if (!crl) return true;
-    const result = openssl(['verify', '-CAfile', root, '-no-CApath', '-no-CAstore', '-crl_check',
-      '-CRLfile', crl, signer], { allowFailure: true });
-    if (result.status === 0) return true;
-    if (result.status === 2 && /error 23 at 0 depth/.test(result.stderr)) return false;
-    throw new Error(`OpenSSL CRL validation failed unexpectedly: ${result.stderr.trim()}`);
-  }
   const transportCert = path('transport.pem');
   const transportKey = path('transport-key.pem');
   openssl(['req', '-x509', '-newkey', 'rsa:3072', '-noenc', '-days', '1', '-subj', '/CN=localhost',
@@ -68,13 +60,30 @@ export function openSslStack(program, workspace, fixture) {
   openssl(['pkcs12', '-export', '-inkey', transportKey, '-in', transportCert, '-name', 'localhost',
     '-passout', 'pass:trustspan-fixture', '-out', transportStore]);
 
-  const stack = {
+  return {
+    ...openSslVerifier(program, workspace, root, credentials.current.cert),
     version, payload, invalidPayload, root, credentials, revocationList, transportCert, transportKey, transportStore,
     sign(output, credential = credentials.current, content = payload) {
       openssl(['cms', '-sign', '-binary', '-md', 'sha512', '-in', content, '-signer', credential.cert, '-inkey', credential.key,
         '-outform', 'DER', '-out', output]);
     },
-    verify(content, signature, signer = credentials.current.cert) {
+  };
+}
+
+export function openSslVerifier(program, workspace, root, defaultSigner) {
+  const path = name => join(workspace, name);
+  const openssl = (args, options) => command(program, args, options);
+  function checkRevocation(signer, crl) {
+    if (!crl) return true;
+    const result = openssl(['verify', '-CAfile', root, '-no-CApath', '-no-CAstore', '-crl_check',
+      '-CRLfile', crl, signer], { allowFailure: true });
+    if (result.status === 0) return true;
+    if (result.status === 2 && /error 23 at 0 depth/.test(result.stderr)) return false;
+    throw new Error(`OpenSSL CRL validation failed unexpectedly: ${result.stderr.trim()}`);
+  }
+
+  const verifier = {
+    verify(content, signature, signer = defaultSigner) {
       const result = openssl(['cms', '-verify', '-binary', '-inform', 'DER', '-in', signature, '-content', content,
         '-CAfile', root, '-no-CApath', '-no-CAstore', '-nointern', '-certfile', signer, '-purpose', 'any',
         '-out', path('verified-content')], { allowFailure: true });
@@ -90,11 +99,11 @@ export function openSslStack(program, workspace, fixture) {
         const receivedSignature = join(received, 'signature.der');
         writeFileSync(receivedPayload, payloadBytes);
         writeFileSync(receivedSignature, signatureBytes);
-        return allowedSigners.some(signer => stack.verify(receivedPayload, receivedSignature, signer) && checkRevocation(signer, crl));
+        return allowedSigners.some(signer => verifier.verify(receivedPayload, receivedSignature, signer) && checkRevocation(signer, crl));
       } finally {
         rmSync(received, { recursive: true, force: true });
       }
     },
   };
-  return stack;
+  return verifier;
 }
