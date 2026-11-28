@@ -2,7 +2,9 @@ import java.io.*;
 import java.net.*;
 import java.nio.file.*;
 import java.security.*;
+import java.security.cert.CertificateExpiredException;
 import java.security.cert.CertificateFactory;
+import java.security.cert.CertificateNotYetValidException;
 import java.security.cert.X509Certificate;
 import java.security.cert.X509CRL;
 import java.util.Date;
@@ -55,10 +57,16 @@ public final class Peer {
 
     private static boolean verify(byte[] payload, byte[] signature,
                                   X509Certificate signer, X509Certificate root) throws Exception {
-        signer.checkValidity();
-        root.checkValidity();
-        signer.verify(root.getPublicKey(), "BC");
-        if (!signer.getKeyUsage()[0] || root.getBasicConstraints() < 0) return false;
+        boolean[] usage = signer.getKeyUsage();
+        if (usage == null || !usage[0] || root.getBasicConstraints() < 0
+            || !signer.getIssuerX500Principal().equals(root.getSubjectX500Principal())) return false;
+        try {
+            signer.checkValidity();
+            root.checkValidity();
+            signer.verify(root.getPublicKey(), "BC");
+        } catch (CertificateExpiredException | CertificateNotYetValidException | SignatureException exception) {
+            return false;
+        }
 
         var encoded = new CMSSignedData(signature);
         if (!encoded.isDetachedSignature()) return false;

@@ -20,6 +20,7 @@ function suiteCases(report) {
     ...report.tls.cases.map(result => {
       const requirements = {
         'business-policy': 'TS-ID-01',
+        'certificate-trust': 'TS-ID-01',
         'duplicate-control': 'TS-REPLAY-01',
         baseline: 'TS-MSG-01',
       };
