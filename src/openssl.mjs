@@ -1,4 +1,4 @@
-import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { command } from './process.mjs';
 
@@ -41,7 +41,7 @@ export function openSslStack(program, workspace, fixture) {
   openssl(['pkcs12', '-export', '-inkey', transportKey, '-in', transportCert, '-name', 'localhost',
     '-passout', 'pass:trustspan-fixture', '-out', transportStore]);
 
-  return {
+  const stack = {
     version, payload, invalidPayload, root, signer, signerDerKey, transportCert, transportKey, transportStore,
     sign(output) {
       openssl(['cms', '-sign', '-binary', '-md', 'sha512', '-in', payload, '-signer', signer, '-inkey', signerKey,
@@ -56,5 +56,18 @@ export function openSslStack(program, workspace, fixture) {
       if (result.status !== 4) throw new Error(`OpenSSL CMS verification failed unexpectedly: ${result.stderr.trim()}`);
       return false;
     },
+    verifyBytes(payloadBytes, signatureBytes) {
+      const received = mkdtempSync(path('received-'));
+      try {
+        const receivedPayload = join(received, 'payment.xml');
+        const receivedSignature = join(received, 'signature.der');
+        writeFileSync(receivedPayload, payloadBytes);
+        writeFileSync(receivedSignature, signatureBytes);
+        return stack.verify(receivedPayload, receivedSignature);
+      } finally {
+        rmSync(received, { recursive: true, force: true });
+      }
+    },
   };
+  return stack;
 }

@@ -14,13 +14,15 @@ Adversary assumptions cover modified messages, replay, unsupported suites, and u
 |---|---|---|
 | TS-MSG-01 | Pin fixture editions. Bind the entire lab XML byte sequence to the detached signature. Any change to protected bytes fails verification. | Feasibility probe |
 | TS-CMS-01 | Use one detached RFC 9882 CMS ML-DSA-65 signature over these bytes. Verify using the lab’s expected participant certificate and issuing key. Derive identity from configured test trust, with explicit participant/header binding required at integration. | Feasibility probe |
-| TS-TLS-01 | Use TLS 1.3 and observe group 4588 in the final ServerHello for both directions. Authenticate the server with its lab certificate. | Feasibility probe |
+| TS-TLS-01 | Use TLS 1.3 and observe group 4588 in the final ServerHello for both directions. Authenticate the server with its lab certificate. | Integrated lab scenario |
 | TS-ID-01 | Verify the intended recipient and the expected sender against signed data and counterparty policy. Reject an unauthorised or expired signer. | Planned |
 | TS-REPLAY-01 | Make simulated acceptance idempotent by sender, receiver, flow, and authenticated message ID. Record the decision durably and atomically before acknowledgment. | Planned |
 | TS-KEY-01 | Test old, overlapping, and new signing-key windows, revocation, and strict-policy mismatch with explicit audit outcomes. | Planned |
 | TS-EVID-01 | Emit fixture digest, library versions, policy and profile versions, wire group, case outcomes, and separately measured transport and signature metrics. | Fixture, CMS, and TLS feasibility fields implemented |
 
 ## Encoding and trust decisions
+
+The provisional lab frame starts with two unsigned 32-bit big-endian lengths, then the XML and detached CMS DER. Each field is limited to 65,536 bytes. The receiver verifies the received byte sequence against the received CMS and returns a one-byte lab result, 0 for accepted and 1 for a rejected signature. The same signature is sent with the original payment and the altered payment. This framing exists for the lab and remains subject to the network profile decision.
 
 Sign the exact UTF-8 fixture bytes including header and payment body. The test alters the amount and retains the original signature. Both stacks use generated lab signing material for a like-for-like encoding comparison. The initial tests exercise two implementations of the crypto operations while provisioning their certificates with OpenSSL. Distinct signing credentials issued for independently configured participants are required at integration.
 

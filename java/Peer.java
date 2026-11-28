@@ -5,7 +5,6 @@ import java.security.*;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.security.spec.PKCS8EncodedKeySpec;
-import java.util.Arrays;
 import javax.net.ssl.*;
 
 import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
@@ -18,8 +17,7 @@ import org.bouncycastle.operator.jcajce.*;
 public final class Peer {
     private static final String GROUP = "X25519MLKEM768";
     private static final char[] STORE_PASSWORD = "trustspan-fixture".toCharArray();
-    private static final byte[] REQUEST = "trustspan-lab\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-    private static final byte[] RESPONSE = "trustspan-ack\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    private static final int MAX_FIELD_BYTES = 65_536;
 
     private static X509Certificate certificate(String path) throws Exception {
         try (InputStream stream = Files.newInputStream(Path.of(path))) {
@@ -44,17 +42,16 @@ public final class Peer {
             .getEncoded("DER"));
     }
 
-    private static boolean verify(String[] args) throws Exception {
-        var signer = certificate(args[3]);
-        var root = certificate(args[4]);
+    private static boolean verify(byte[] payload, byte[] signature,
+                                  X509Certificate signer, X509Certificate root) throws Exception {
         signer.checkValidity();
         root.checkValidity();
         signer.verify(root.getPublicKey(), "BC");
         if (!signer.getKeyUsage()[0] || root.getBasicConstraints() < 0) return false;
 
-        var encoded = new CMSSignedData(bytes(args[2]));
+        var encoded = new CMSSignedData(signature);
         if (!encoded.isDetachedSignature()) return false;
-        var detached = new CMSSignedData(new CMSProcessableByteArray(bytes(args[1])), bytes(args[2]));
+        var detached = new CMSSignedData(new CMSProcessableByteArray(payload), signature);
         var signers = detached.getSignerInfos().getSigners();
         if (signers.size() != 1) return false;
         var identity = signers.iterator().next();
@@ -88,13 +85,7 @@ public final class Peer {
         return context;
     }
 
-    private static void requireMessage(SSLSocket socket, byte[] message) throws IOException {
-        if (!Arrays.equals(socket.getInputStream().readNBytes(message.length), message)) {
-            throw new IOException("Unexpected TLS application data");
-        }
-    }
-
-    private static void server(String credentialFile) throws Exception {
+    private static void server(String credentialFile, String signerFile, String rootFile) throws Exception {
         var factory = tlsContext(credentialFile, true).getServerSocketFactory();
         try (var listener = (SSLServerSocket) factory.createServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             listener.setEnabledProtocols(new String[]{"TLSv1.3"});
@@ -103,14 +94,25 @@ public final class Peer {
             try (var socket = (SSLSocket) listener.accept()) {
                 socket.setSoTimeout(10_000);
                 socket.startHandshake();
-                requireMessage(socket, REQUEST);
-                socket.getOutputStream().write(RESPONSE);
+                var stream = new DataInputStream(socket.getInputStream());
+                int payloadLength = stream.readInt();
+                int signatureLength = stream.readInt();
+                if (payloadLength < 1 || payloadLength > MAX_FIELD_BYTES
+                    || signatureLength < 1 || signatureLength > MAX_FIELD_BYTES) {
+                    throw new IOException("Invalid payment frame lengths");
+                }
+                byte[] payload = new byte[payloadLength];
+                byte[] signature = new byte[signatureLength];
+                stream.readFully(payload);
+                stream.readFully(signature);
+                boolean accepted = verify(payload, signature, certificate(signerFile), certificate(rootFile));
+                socket.getOutputStream().write(accepted ? 0 : 1);
                 socket.getOutputStream().flush();
             }
         }
     }
 
-    private static void client(String certificateFile, int port) throws Exception {
+    private static void client(String certificateFile, int port, String frameFile, int expected) throws Exception {
         var factory = tlsContext(certificateFile, false).getSocketFactory();
         try (var underlying = new Socket("127.0.0.1", port);
              var socket = (SSLSocket) factory.createSocket(underlying, "localhost", port, true)) {
@@ -120,9 +122,10 @@ public final class Peer {
             parameters.setEndpointIdentificationAlgorithm("HTTPS");
             socket.setSSLParameters(parameters);
             socket.startHandshake();
-            socket.getOutputStream().write(REQUEST);
+            socket.getOutputStream().write(bytes(frameFile));
             socket.getOutputStream().flush();
-            requireMessage(socket, RESPONSE);
+            int response = socket.getInputStream().read();
+            if (response != expected) throw new IOException("Unexpected payment result: " + response);
         }
     }
 
@@ -133,9 +136,11 @@ public final class Peer {
         switch (args[0]) {
             case "version" -> System.out.println(Security.getProvider("BC").getInfo());
             case "sign" -> sign(args);
-            case "verify" -> { if (!verify(args)) System.exit(4); }
-            case "server" -> server(args[1]);
-            case "client" -> client(args[1], Integer.parseInt(args[2]));
+            case "verify" -> {
+                if (!verify(bytes(args[1]), bytes(args[2]), certificate(args[3]), certificate(args[4]))) System.exit(4);
+            }
+            case "server" -> server(args[1], args[2], args[3]);
+            case "client" -> client(args[1], Integer.parseInt(args[2]), args[3], Integer.parseInt(args[4]));
             default -> throw new IllegalArgumentException("Unknown lab operation: " + args[0]);
         }
     }
