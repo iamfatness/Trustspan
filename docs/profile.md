@@ -2,7 +2,7 @@
 
 ## Scope
 
-The lab starts with a fictional FI-to-FI customer credit transfer. The message editions are `pacs.008.001.08` and `head.001.001.02`. The custom lab XML wrapper places the two documents in one byte sequence. Treat its XML as a lab fixture bearing the pinned namespaces. Schema validation against the applicable ISO and market-specific rules is a separate requirement.
+The lab starts with a fictional FI-to-FI customer credit transfer. The message editions are `pacs.008.001.08` and `head.001.001.02`. The custom lab XML wrapper places the two documents in one byte sequence. The header and body validate as separate documents against the two pinned ISO schemas. The lab wrapper and market-specific rules require their own profile decisions.
 
 ## Security objectives
 
