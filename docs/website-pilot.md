@@ -1,6 +1,6 @@
 # Website pilot
 
-The pilot uses a dedicated proxied hostname, a short-lived Cloudflare Tunnel connector, and three loopback HTTPS origins with one lab CA. Chrome and Firefox are tested with normal public certificate verification through a runner-local CONNECT observer restricted to the staging hostname. The observer records the TLS 1.3 ServerHello key exchange group. The origins independently record the group reported to the connector, plus the lab server certificate identity. Request identifiers correlate the observations.
+The pilot uses short-lived Cloudflare Tunnel connectors and three loopback HTTPS origins with one lab CA. The automated workflow defaults to temporary Cloudflare hostnames. A manual run can select the dedicated staging hostname. Chrome and Firefox are tested with normal public certificate verification through a runner-local CONNECT observer restricted to the staging hostname. The observer records the TLS 1.3 ServerHello key exchange group. The origins independently record the group reported to the connector, plus the lab server certificate identity. Request identifiers correlate the observations.
 
 | Leg | Evidence |
 |---|---|

@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { command } from './process.mjs';
 import { GROUP, listen, observeServerHello } from './tls.mjs';
 
-const hostname = 'trustspan-pilot.iamfatness.us';
+const managedHostname = 'trustspan-pilot.iamfatness.us';
 const workspace = process.env.TRUSTSPAN_PILOT_DIR ?? '/tmp/trustspan-website-pilot';
 const mode = process.argv[2];
 const profile = { minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3' };
@@ -107,7 +107,7 @@ async function startOrigins() {
   console.log('TRUSTSPAN_ORIGINS_READY');
 }
 
-async function withEdgeObserver(work) {
+async function withEdgeObserver(hostname, work) {
   const traces = [];
   const sockets = new Set();
   const server = http.createServer((_, response) => response.writeHead(403).end());
@@ -158,14 +158,12 @@ function originResult(status, responseBody, policy, name) {
     assert.ok(origin.certificate?.fingerprint256, 'Origin certificate is missing');
     if (policy === 'hybrid') assert.equal(origin.group.codePoint, 4588);
     if (policy === 'classical') assert.equal(origin.group.codePoint, 29);
-  } else {
-    assert.ok([502, 525].includes(status), `Unexpected intermediary status ${status}`);
   }
   return origin ?? null;
 }
 
-async function browserCase(engine, engineName, policy) {
-  return withEdgeObserver(async port => {
+async function browserCase(engine, engineName, policy, hostname) {
+  return withEdgeObserver(hostname, async port => {
     const browser = await engine.launch({ ...(engineName === 'Chrome' && { channel: 'chrome' }),
       proxy: { server: 'http://127.0.0.1:' + port } });
     try {
@@ -177,9 +175,12 @@ async function browserCase(engine, engineName, policy) {
       const auth = await response.securityDetails();
       assert.ok(auth?.protocol, 'Missing browser TLS version and certificate details');
       assert.match(auth.protocol, /1\.3/);
-      return { browser: engineName, version: browser.version(), policy, status: response.status(), edgeAuthentication: auth,
+      const status = response.status();
+      const headers = response.headers();
+      return { browser: engineName, version: browser.version(), policy, hostname, status, edgeAuthentication: auth,
+        cloudflare: { ray: headers['cf-ray'] ?? null, challenge: headers['cf-mitigated'] ?? null },
         browserConnectMs: timing.connectStart >= 0 && timing.connectEnd >= 0 ? timing.connectEnd - timing.connectStart : null,
-        origin: originResult(response.status(), await response.text(), policy, name) };
+        origin: status === 200 ? originResult(status, await response.text(), policy, name) : null };
     } finally {
       await browser.close();
     }
@@ -199,7 +200,7 @@ function httpsProbe(options) {
   });
 }
 
-async function probeClassicalClient() {
+async function probeClassicalClient(hostname) {
   const name = 'classical-edge-client';
   const started = performance.now();
   const options = { ...profile, ecdhCurve: 'X25519', hostname, path: '/__trustspan/compatible?case=' + name, agent: false };
@@ -207,8 +208,8 @@ async function probeClassicalClient() {
   const wire = command('openssl', ['s_client','-connect', hostname + ':443', '-servername', hostname,
     '-verify_hostname', hostname, '-verify_return_error', '-tls1_3', '-groups', 'X25519', '-brief']);
   assert.match(wire.stderr + wire.stdout, /X25519/i);
-  compatible({ ...result, origin: originResult(result.status, result.data, 'compatible', name) });
-  return { offeredGroup: 'X25519', status: result.status, elapsedMs: performance.now() - started };
+  const origin = result.status === 200 ? originResult(200, result.data, 'compatible', name) : null;
+  return { offeredGroup: 'X25519', status: result.status, origin, elapsedMs: performance.now() - started };
 }
 
 async function localOriginControls() {
@@ -226,21 +227,48 @@ async function measure() {
   const playwright = process.env.TRUSTSPAN_PLAYWRIGHT;
   assert.ok(playwright, 'Set TRUSTSPAN_PLAYWRIGHT to the installed Playwright index.mjs path');
   const { chromium, firefox } = await import(pathToFileURL(playwright));
-  const browsers = [];
-  for (const [engine, name] of [[chromium, 'Chrome'], [firefox, 'Firefox']]) {
-    for (const policy of ['compatible', 'hybrid', 'classical']) {
-      const result = await browserCase(engine, name, policy);
-      if (policy === 'compatible') compatible(result);
-      browsers.push(result);
-    }
-  }
+  const hostnames = JSON.parse(process.env.TRUSTSPAN_PILOT_HOSTNAMES ?? '{}');
+  const hostname = policy => {
+    const host = hostnames[policy] ?? managedHostname;
+    assert.ok(host === managedHostname || /^[a-z0-9-]+\.trycloudflare\.com$/.test(host),
+      'Unexpected Cloudflare pilot hostname');
+    return host;
+  };
   const result = {
-    hostname, browsers, classicalEdge: await probeClassicalClient(), directOriginControls: await localOriginControls(),
+    browsers: [],
+    classicalEdge: null,
+    directOriginControls: null,
     evidenceScope: 'Browser to edge and connector to origin were observed on the wire. Edge to connector uses a separate QUIC tunnel.',
   };
-  const text = JSON.stringify(result, null, 2) + '\n';
-  if (process.argv[3]) writeFileSync(process.argv[3], text);
-  process.stdout.write(text);
+  function record() {
+    if (process.argv[3]) writeFileSync(process.argv[3], JSON.stringify(result, null, 2) + '\n');
+  }
+  result.directOriginControls = await localOriginControls();
+  record();
+  for (const [engine, name] of [[chromium, 'Chrome'], [firefox, 'Firefox']]) {
+    for (const policy of ['compatible', 'hybrid', 'classical']) {
+      try {
+        result.browsers.push(await browserCase(engine, name, policy, hostname(policy)));
+      } catch (error) {
+        result.browsers.push({ browser: name, policy, hostname: hostname(policy), error: error.message });
+      }
+      record();
+    }
+  }
+  try {
+    result.classicalEdge = await probeClassicalClient(hostname('compatible'));
+  } catch (error) {
+    result.classicalEdge = { error: error.message };
+  }
+  record();
+  console.log(JSON.stringify(result, null, 2));
+  for (const browser of result.browsers) {
+    assert.ok(!browser.error, browser.error);
+    if (browser.policy === 'compatible') compatible(browser);
+    else assert.ok([200, 502, 525].includes(browser.status), `Unexpected intermediary status ${browser.status}`);
+  }
+  assert.ok(!result.classicalEdge.error, result.classicalEdge.error);
+  compatible(result.classicalEdge);
 }
 
 if (mode === 'origins') await startOrigins();

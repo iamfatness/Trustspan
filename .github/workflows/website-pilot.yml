@@ -7,6 +7,11 @@ on:
       - 'src/website-pilot.mjs'
       - 'src/tls.mjs'
   workflow_dispatch:
+    inputs:
+      managed:
+        description: Use the dedicated staging hostname and its sealed connector token
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -35,6 +40,7 @@ jobs:
           curl --fail --silent --show-error --location --retry 2 https://github.com/cloudflare/cloudflared/releases/download/2026.7.2/cloudflared-linux-amd64 -o "$RUNNER_TEMP/cloudflared"
           chmod 700 "$RUNNER_TEMP/cloudflared"
       - name: Generate a one-time handoff key
+        if: inputs.managed
         run: |
           umask 077
           mkdir -p "$TRUSTSPAN_PILOT_DIR" artifacts
@@ -43,11 +49,13 @@ jobs:
           echo "TRUSTSPAN_HANDOFF_PUBLIC_KEY $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $public"
           printf '%s %s %s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$public" > "$RUNNER_TEMP/trustspan-handoff-key.txt"
       - uses: actions/upload-artifact@v4
+        if: inputs.managed
         with:
           name: trustspan-handoff-public-key
           path: ${{ runner.temp }}/trustspan-handoff-key.txt
           retention-days: 1
       - name: Receive sealed connector token
+        if: inputs.managed
         run: |
           umask 077
           handoff="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/website-pilot-handoff/handoff/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.b64"
@@ -65,13 +73,17 @@ jobs:
           echo "No sealed token arrived for this run" >&2
           exit 1
       - name: Run the instrumented origins and browser matrix
+        env:
+          MANAGED_PILOT: ${{ inputs.managed }}
         run: |
           set -euo pipefail
+          umask 077
+          mkdir -p "$TRUSTSPAN_PILOT_DIR" artifacts
           node src/website-pilot.mjs origins > artifacts/origin-observations.jsonl 2> artifacts/origin-errors.log &
           origin_pid=$!
-          connector_pid=
+          connector_pids=()
           cleanup() {
-            if [ -n "$connector_pid" ]; then kill "$connector_pid" 2>/dev/null || true; fi
+            for pid in "${connector_pids[@]}"; do kill "$pid" 2>/dev/null || true; done
             kill "$origin_pid" 2>/dev/null || true
             rm -f "$TRUSTSPAN_PILOT_DIR/tunnel.token"
           }
@@ -82,19 +94,46 @@ jobs:
             sleep 1
           done
           grep -q TRUSTSPAN_ORIGINS_READY artifacts/origin-observations.jsonl
-          "$RUNNER_TEMP/cloudflared" tunnel --protocol quic run --post-quantum \
-            --token-file "$TRUSTSPAN_PILOT_DIR/tunnel.token" > "$TRUSTSPAN_PILOT_DIR/connector.log" 2>&1 &
-          connector_pid=$!
-          for attempt in $(seq 1 30); do
-            if grep -q "Registered tunnel connection" "$TRUSTSPAN_PILOT_DIR/connector.log"; then break; fi
-            kill -0 "$connector_pid" || break
-            sleep 2
+          if [ "$MANAGED_PILOT" = true ]; then
+            "$RUNNER_TEMP/cloudflared" tunnel --protocol quic run --post-quantum \
+              --token-file "$TRUSTSPAN_PILOT_DIR/tunnel.token" > "$TRUSTSPAN_PILOT_DIR/managed.log" 2>&1 &
+            connector_pids+=("$!")
+            routes=(managed)
+          else
+            routes=(hybrid classical compatible)
+            ports=(8443 8444 8445)
+            for i in "${!routes[@]}"; do
+              "$RUNNER_TEMP/cloudflared" tunnel --protocol quic --post-quantum \
+                --url "https://127.0.0.1:${ports[$i]}" \
+                --origin-server-name origin.trustspan.test --origin-ca-pool "$TRUSTSPAN_PILOT_DIR/origin-ca.pem" \
+                > "$TRUSTSPAN_PILOT_DIR/${routes[$i]}.log" 2>&1 &
+              connector_pids+=("$!")
+            done
+          fi
+          hostnames='{}'
+          for i in "${!routes[@]}"; do
+            route="${routes[$i]}"
+            log="$TRUSTSPAN_PILOT_DIR/$route.log"
+            for attempt in $(seq 1 45); do
+              if grep -q "Registered tunnel connection" "$log"; then break; fi
+              kill -0 "${connector_pids[$i]}" 2>/dev/null || break
+              sleep 2
+            done
+            grep -Ei "Registered tunnel connection|curve preferences|Unable to establish|Failed to dial|timeout|ERR |flag provided" \
+              "$log" > "artifacts/tunnel-$route.log" || true
+            cat "artifacts/tunnel-$route.log"
+            grep -q "Registered tunnel connection.*protocol=quic" "artifacts/tunnel-$route.log"
+            grep -q "curve preferences.*X25519MLKEM768" "artifacts/tunnel-$route.log"
+            if [ "$route" != managed ]; then
+              host=$(grep -oE '[a-z0-9-]+\.trycloudflare\.com' "$log" | head -1)
+              hostnames=$(jq -c --arg route "$route" --arg host "$host" '. + {($route): $host}' <<< "$hostnames")
+              for attempt in $(seq 1 20); do
+                if getent ahostsv4 "$host" >/dev/null; then break; fi
+                sleep 2
+              done
+            fi
           done
-          grep -E "Registered tunnel connection|curve preferences|Unable to establish|Failed to dial|timeout" \
-            "$TRUSTSPAN_PILOT_DIR/connector.log" > artifacts/tunnel-observations.log || true
-          cat artifacts/tunnel-observations.log
-          grep -q "Registered tunnel connection" artifacts/tunnel-observations.log
-          grep -q "protocol=quic" artifacts/tunnel-observations.log
+          export TRUSTSPAN_PILOT_HOSTNAMES="$hostnames"
           export TRUSTSPAN_PLAYWRIGHT="$RUNNER_TEMP/trustspan-browsers/node_modules/playwright/index.mjs"
           node src/website-pilot.mjs measure artifacts/website-pilot.json
       - name: Publish pilot evidence
