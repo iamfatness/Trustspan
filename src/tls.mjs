@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import net from 'node:net';
 import tls from 'node:tls';
 import { Duplex } from 'node:stream';
@@ -159,15 +160,15 @@ async function nodeClient(connection, certificate, test) {
   }
 }
 
-async function nodeServer(stack, test, connect) {
+async function withNodeListener(stack, currentTest, run) {
   const sockets = new Set();
   const server = tls.createServer({ ...options, cert: readFileSync(stack.transportCert),
     key: readFileSync(stack.transportKey) }, socket => {
     sockets.add(socket);
-    handlePayment(socket, stack, test).catch(() => socket.destroy());
+    handlePayment(socket, stack, currentTest()).catch(() => socket.destroy());
   });
   try {
-    return await observedConnection(await listen(server), connect);
+    return await run(await listen(server));
   } finally {
     for (const socket of sockets) socket.destroy();
     if (server.listening) await new Promise(resolve => server.close(resolve));
@@ -176,7 +177,7 @@ async function nodeServer(stack, test, connect) {
 
 function javaChild(java, args) {
   const child = spawn(java.program, [...java.base, ...args], {
-    stdio: ['ignore', 'pipe', 'pipe'], signal: AbortSignal.timeout(15_000), windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'], signal: AbortSignal.timeout(args[0] === 'cutover' ? 45_000 : 15_000), windowsHide: true,
   });
   let stderr = '';
   child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
@@ -229,8 +230,7 @@ async function memoryTlsEvidence(stack, test) {
   }
 }
 
-async function toBouncyCastle(stack, java, test) {
-  const peer = javaChild(java, ['server', stack.transportStore, stack.root, test.ledger ?? '', ...test.allowedSigners]);
+function waitForJavaPort(peer) {
   let stdout = '';
   const portReady = new Promise(resolve => {
     peer.child.stdout.setEncoding('utf8').on('data', chunk => {
@@ -239,8 +239,13 @@ async function toBouncyCastle(stack, java, test) {
       if (match) resolve(Number(match[1]));
     });
   });
+  return Promise.race([portReady, peer.finished.then(() => { throw new Error('Java exited before listen'); })]);
+}
+
+async function toBouncyCastle(stack, java, test) {
+  const peer = javaChild(java, ['server', stack.transportStore, stack.root, test.ledger ?? '', ...test.allowedSigners]);
   try {
-    const port = await Promise.race([portReady, peer.finished.then(() => { throw new Error('Java exited before listen'); })]);
+    const port = await waitForJavaPort(peer);
     const observed = await observedConnection(port, relayPort => nodeClient({ port: relayPort }, stack.transportCert, test));
     await peer.finished;
     return observed;
@@ -250,18 +255,21 @@ async function toBouncyCastle(stack, java, test) {
   }
 }
 
+async function bouncyCastleClient(stack, java, test, port) {
+  const peer = javaChild(java, ['client', stack.transportCert, String(port), test.frame]);
+  let stdout = '';
+  peer.child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+  await peer.finished;
+  const result = /^VERDICT (\d+)\r?$/m.exec(stdout);
+  if (!result) throw new Error('Bouncy Castle client omitted the payment verdict');
+  return Number(result[1]);
+}
+
 async function testConnection(stack, java, test) {
   if (!java) return memoryTlsEvidence(stack, test);
   if (test.direction !== 'Bouncy Castle → OpenSSL') return toBouncyCastle(stack, java, test);
-  return nodeServer(stack, test, async port => {
-    const peer = javaChild(java, ['client', stack.transportCert, String(port), test.frame]);
-    let stdout = '';
-    peer.child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
-    await peer.finished;
-    const result = /^VERDICT (\d+)\r?$/m.exec(stdout);
-    if (!result) throw new Error('Bouncy Castle client omitted the payment verdict');
-    return Number(result[1]);
-  });
+  return withNodeListener(stack, () => test,
+    port => observedConnection(port, relayPort => bouncyCastleClient(stack, java, test, relayPort)));
 }
 
 export async function tlsEvidence(stack, java, tests) {
@@ -278,6 +286,56 @@ export async function tlsEvidence(stack, java, tests) {
     }
   }
   return results;
+}
+
+async function cutoverSequence(tests, send) {
+  const steps = [];
+  for (const test of tests) {
+    const evidence = await send(test);
+    assert.equal(evidence.verdictCode, test.expected, `${test.direction}: ${test.scenario}`);
+    steps.push({ stage: test.stage, scenario: test.scenario, signingKey: test.key,
+      verdict: evidence.verdictCode === 0 ? 'accepted' : 'signature or key rejected', ...evidence });
+  }
+  return steps;
+}
+
+async function cutoverBouncyCastle(stack, java, tests, workspace) {
+  const path = join(workspace, 'live-cutover-policy');
+  function activate(allowedSigners) {
+    const next = path + '.next';
+    writeFileSync(next, allowedSigners.join('\n') + '\n');
+    renameSync(next, path);
+  }
+  activate(tests[0].allowedSigners);
+  const peer = javaChild(java, ['cutover', stack.transportStore, stack.root, path, String(tests.length)]);
+  try {
+    const port = await waitForJavaPort(peer);
+    const steps = await cutoverSequence(tests, test => {
+      activate(test.allowedSigners);
+      return observedConnection(port, relayPort => nodeClient({ port: relayPort }, stack.transportCert, test));
+    });
+    await peer.finished;
+    return steps;
+  } finally {
+    if (peer.child.exitCode === null) peer.child.kill();
+    await peer.finished.catch(() => {});
+  }
+}
+
+export async function liveCutoverEvidence(stack, java, tests, workspace) {
+  if (!java) return [];
+  const selected = direction => tests.filter(test => test.direction === direction
+    && ['before', 'overlap', 'after'].includes(test.stage));
+  const toOpenSsl = 'Bouncy Castle → OpenSSL';
+  const toBouncy = 'OpenSSL → Bouncy Castle';
+  let active;
+  const openssl = await withNodeListener(stack, () => active, port => cutoverSequence(selected(toOpenSsl), test => {
+    active = test;
+    return observedConnection(port, relayPort => bouncyCastleClient(stack, java, test, relayPort));
+  }));
+  const bouncyCastle = await cutoverBouncyCastle(stack, java, selected(toBouncy), workspace);
+  return [{ direction: toOpenSsl, receiverRestarts: 0, steps: openssl },
+    { direction: toBouncy, receiverRestarts: 0, steps: bouncyCastle }];
 }
 
 export function memoryHandshakeProbe({ cert, key, group, codePoint, clientGroup = group }) {

@@ -85,38 +85,47 @@ public final class Peer {
         return context;
     }
 
-    private static void server(String credentialFile, String rootFile, String ledger, String[] allowedSignerFiles) throws Exception {
+    private static void server(String credentialFile, String rootFile, String ledger, String[] allowedSignerFiles,
+                               Path policyFile, int requestCount) throws Exception {
         var factory = tlsContext(credentialFile, true).getServerSocketFactory();
         try (var listener = (SSLServerSocket) factory.createServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             listener.setEnabledProtocols(new String[]{"TLSv1.3"});
             listener.setSoTimeout(10_000);
             System.out.println("READY " + listener.getLocalPort());
-            try (var socket = (SSLSocket) listener.accept()) {
-                socket.setSoTimeout(10_000);
-                socket.startHandshake();
-                var stream = new DataInputStream(socket.getInputStream());
-                int payloadLength = stream.readInt();
-                int signatureLength = stream.readInt();
-                if (payloadLength < 1 || payloadLength > MAX_FIELD_BYTES
-                    || signatureLength < 1 || signatureLength > MAX_FIELD_BYTES) {
-                    throw new IOException("Invalid payment frame lengths");
+            var root = certificate(rootFile);
+            for (int i = 0; i < requestCount; i++) {
+                try (var socket = (SSLSocket) listener.accept()) {
+                    socket.setSoTimeout(10_000);
+                    socket.startHandshake();
+                    var allowed = policyFile == null ? java.util.Arrays.asList(allowedSignerFiles) : Files.readAllLines(policyFile);
+                    verifyPayment(socket, root, ledger, allowed);
                 }
-                byte[] payload = new byte[payloadLength];
-                byte[] signature = new byte[signatureLength];
-                stream.readFully(payload);
-                stream.readFully(signature);
-                boolean accepted = false;
-                var root = certificate(rootFile);
-                for (String signerFile : allowedSignerFiles) {
-                    if (verify(payload, signature, certificate(signerFile), root)) {
-                        accepted = true;
-                        break;
-                    }
-                }
-                socket.getOutputStream().write(accepted ? PaymentPolicy.decide(payload, ledger) : 1);
-                socket.getOutputStream().flush();
             }
         }
+    }
+
+    private static void verifyPayment(SSLSocket socket, X509Certificate root, String ledger,
+                                      Iterable<String> allowedSignerFiles) throws Exception {
+        var stream = new DataInputStream(socket.getInputStream());
+        int payloadLength = stream.readInt();
+        int signatureLength = stream.readInt();
+        if (payloadLength < 1 || payloadLength > MAX_FIELD_BYTES
+            || signatureLength < 1 || signatureLength > MAX_FIELD_BYTES) {
+            throw new IOException("Invalid payment frame lengths");
+        }
+        byte[] payload = new byte[payloadLength];
+        byte[] signature = new byte[signatureLength];
+        stream.readFully(payload);
+        stream.readFully(signature);
+        boolean accepted = false;
+        for (String signerFile : allowedSignerFiles) {
+            if (verify(payload, signature, certificate(signerFile), root)) {
+                accepted = true;
+                break;
+            }
+        }
+        socket.getOutputStream().write(accepted ? PaymentPolicy.decide(payload, ledger) : 1);
+        socket.getOutputStream().flush();
     }
 
     private static void client(String certificateFile, int port, String frameFile) throws Exception {
@@ -147,7 +156,8 @@ public final class Peer {
             case "verify" -> {
                 if (!verify(bytes(args[1]), bytes(args[2]), certificate(args[3]), certificate(args[4]))) System.exit(4);
             }
-            case "server" -> server(args[1], args[2], args[3], java.util.Arrays.copyOfRange(args, 4, args.length));
+            case "server" -> server(args[1], args[2], args[3], java.util.Arrays.copyOfRange(args, 4, args.length), null, 1);
+            case "cutover" -> server(args[1], args[2], "", new String[0], Path.of(args[3]), Integer.parseInt(args[4]));
             case "client" -> client(args[1], Integer.parseInt(args[2]), args[3]);
             default -> throw new IllegalArgumentException("Unknown lab operation: " + args[0]);
         }
