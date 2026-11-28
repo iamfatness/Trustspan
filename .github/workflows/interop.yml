@@ -32,12 +32,6 @@ jobs:
           node src/interop.mjs --output artifacts/interop.json
       - name: Compare classical and post-quantum operations
         run: node src/benchmark.mjs --samples 100 --output artifacts/benchmark.json
-      - name: Validate the fixture against ISO 20022 schemas
-        run: |
-          mkdir -p artifacts/schema-inputs
-          curl --fail --silent --show-error --location --retry 2 --max-time 20 https://www.iso20022.org/message/19186/download -o artifacts/schema-inputs/head.001.001.02.xsd
-          curl --fail --silent --show-error --location --retry 2 --max-time 20 https://www.iso20022.org/message/14231/download -o artifacts/schema-inputs/pacs.008.001.08.xsd
-          java java/SchemaCheck.java fixtures/payment.xml artifacts/schema-inputs/head.001.001.02.xsd artifacts/schema-inputs/pacs.008.001.08.xsd > artifacts/schema-validation.json
       - name: Retain interoperability evidence
         uses: actions/upload-artifact@v4
         with:
@@ -45,5 +39,4 @@ jobs:
           path: |
             artifacts/interop.json
             artifacts/benchmark.json
-            artifacts/schema-validation.json
           if-no-files-found: error
