@@ -16,9 +16,18 @@ The command exercises detached CMS ML-DSA-65 over the same synthetic payment byt
 
 For an OpenSSL-only diagnostic, run `node src/interop.mjs --openssl-only`. The report identifies its scope and runtime versions. Executables can be selected with `TRUSTSPAN_OPENSSL`, `TRUSTSPAN_JAVA`, and `TRUSTSPAN_JAVAC`. Generated credentials are ephemeral and are excluded from reports.
 
+## Benchmark
+
+```sh
+node src/benchmark.mjs --samples 100 --output artifacts/benchmark.json
+```
+
+The baseline measures raw RSA-PSS and ML-DSA signing and verification on the same fixture, and X25519 and X25519MLKEM768 TLS handshakes with the same lab certificate. It reports payload and signature bytes, p50/p95/p99, operations per second, CPU time, and the runtime versions. Timings represent sequential in-process operations and in-memory handshakes. CMS overhead, network latency, and HSM capacity require separate measurements.
+
 ## Project documents
 
 - [Draft profile and threat model](docs/profile.md)
 - [Standards and requirements register](docs/standards-register.md)
+- [Bank and HSM pilot brief](docs/pilot-brief.md)
 
 This is a synthetic conformance lab. A verification result represents a lab outcome. Payment-rail certification, production security review, and standards adoption are separate milestones.
