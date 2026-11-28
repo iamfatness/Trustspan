@@ -135,11 +135,11 @@ export function paymentFrame(payload, signature) {
   return Buffer.concat([header, payload, signature]);
 }
 
-async function handlePayment(socket, stack, { allowedSigners, ledger }) {
+async function handlePayment(socket, stack, { allowedSigners, ledger, crl }) {
   const frame = await receive(socket, paymentFrameSize);
   const boundary = 8 + frame.readUInt32BE(0);
   const payload = frame.subarray(8, boundary);
-  const valid = stack.verifyBytes(payload, frame.subarray(boundary), allowedSigners);
+  const valid = stack.verifyBytes(payload, frame.subarray(boundary), allowedSigners, crl);
   const verdict = valid ? paymentDecision(payload, ledger) : 1;
   socket.end(Buffer.from([verdict]));
 }
@@ -243,7 +243,7 @@ function waitForJavaPort(peer) {
 }
 
 async function toBouncyCastle(stack, java, test) {
-  const peer = javaChild(java, ['server', stack.transportStore, stack.root, test.ledger ?? '', ...test.allowedSigners]);
+  const peer = javaChild(java, ['server', stack.transportStore, stack.root, test.ledger ?? '', test.crl ?? '', ...test.allowedSigners]);
   try {
     const port = await waitForJavaPort(peer);
     const observed = await observedConnection(port, relayPort => nodeClient({ port: relayPort }, stack.transportCert, test));

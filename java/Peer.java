@@ -4,6 +4,8 @@ import java.nio.file.*;
 import java.security.*;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.security.cert.X509CRL;
+import java.util.Date;
 import java.security.spec.PKCS8EncodedKeySpec;
 import javax.net.ssl.*;
 
@@ -85,27 +87,43 @@ public final class Peer {
         return context;
     }
 
-    private static void server(String credentialFile, String rootFile, String ledger, String[] allowedSignerFiles,
-                               Path policyFile, int requestCount) throws Exception {
+    private static X509CRL revocationList(String file, X509Certificate root) throws Exception {
+        if (file.isEmpty()) return null;
+        try (var input = Files.newInputStream(Path.of(file))) {
+            var crl = (X509CRL) CertificateFactory.getInstance("X.509", "BC").generateCRL(input);
+            var now = new Date();
+            if (!crl.getIssuerX500Principal().equals(root.getSubjectX500Principal())
+                || crl.getThisUpdate().after(now) || crl.getNextUpdate() == null || !crl.getNextUpdate().after(now)
+                || !root.getKeyUsage()[6]) {
+                throw new IOException("CRL is outside the configured issuer or time policy");
+            }
+            crl.verify(root.getPublicKey(), "BC");
+            return crl;
+        }
+    }
+
+    private static void server(String credentialFile, String rootFile, String ledger, String crlFile,
+                               String[] allowedSignerFiles, Path policyFile, int requestCount) throws Exception {
         var factory = tlsContext(credentialFile, true).getServerSocketFactory();
         try (var listener = (SSLServerSocket) factory.createServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             listener.setEnabledProtocols(new String[]{"TLSv1.3"});
             listener.setSoTimeout(10_000);
             System.out.println("READY " + listener.getLocalPort());
             var root = certificate(rootFile);
+            var crl = revocationList(crlFile, root);
             for (int i = 0; i < requestCount; i++) {
                 try (var socket = (SSLSocket) listener.accept()) {
                     socket.setSoTimeout(10_000);
                     socket.startHandshake();
                     var allowed = policyFile == null ? java.util.Arrays.asList(allowedSignerFiles) : Files.readAllLines(policyFile);
-                    verifyPayment(socket, root, ledger, allowed);
+                    verifyPayment(socket, root, ledger, allowed, crl);
                 }
             }
         }
     }
 
     private static void verifyPayment(SSLSocket socket, X509Certificate root, String ledger,
-                                      Iterable<String> allowedSignerFiles) throws Exception {
+                                      Iterable<String> allowedSignerFiles, X509CRL crl) throws Exception {
         var stream = new DataInputStream(socket.getInputStream());
         int payloadLength = stream.readInt();
         int signatureLength = stream.readInt();
@@ -119,7 +137,8 @@ public final class Peer {
         stream.readFully(signature);
         boolean accepted = false;
         for (String signerFile : allowedSignerFiles) {
-            if (verify(payload, signature, certificate(signerFile), root)) {
+            var signer = certificate(signerFile);
+            if (verify(payload, signature, signer, root) && (crl == null || !crl.isRevoked(signer))) {
                 accepted = true;
                 break;
             }
@@ -156,8 +175,9 @@ public final class Peer {
             case "verify" -> {
                 if (!verify(bytes(args[1]), bytes(args[2]), certificate(args[3]), certificate(args[4]))) System.exit(4);
             }
-            case "server" -> server(args[1], args[2], args[3], java.util.Arrays.copyOfRange(args, 4, args.length), null, 1);
-            case "cutover" -> server(args[1], args[2], "", new String[0], Path.of(args[3]), Integer.parseInt(args[4]));
+            case "server" -> server(args[1], args[2], args[3], args[4],
+                java.util.Arrays.copyOfRange(args, 5, args.length), null, 1);
+            case "cutover" -> server(args[1], args[2], "", "", new String[0], Path.of(args[3]), Integer.parseInt(args[4]));
             case "client" -> client(args[1], Integer.parseInt(args[2]), args[3]);
             default -> throw new IllegalArgumentException("Unknown lab operation: " + args[0]);
         }
