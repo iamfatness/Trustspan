@@ -9,8 +9,7 @@ import { Duplex } from 'node:stream';
 export const GROUP = 'X25519MLKEM768';
 const GROUP_ID = 0x11ec;
 const options = { minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3', ecdhCurve: GROUP };
-const request = Buffer.from('trustspan-lab\n');
-const response = Buffer.from('trustspan-ack\n');
+const MAX_FIELD_BYTES = 65_536;
 const retryRandom = 'cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c';
 
 function serverHelloGroup(message) {
@@ -91,10 +90,9 @@ async function observedConnection(targetPort, connect) {
   }
 }
 
-function exchange(socket, send, expected) {
+function receive(socket, frameSize) {
   return new Promise((resolve, reject) => {
-    const chunks = [];
-    let bytes = 0;
+    let buffered = Buffer.alloc(0);
     const timer = setTimeout(() => socket.destroy(new Error('TLS data exchange timed out')), 10_000);
     socket.once('error', error => {
       clearTimeout(timer);
@@ -102,27 +100,55 @@ function exchange(socket, send, expected) {
     });
     socket.once('end', () => {
       clearTimeout(timer);
-      if (bytes < expected.length) reject(new Error('Truncated TLS response'));
+      reject(new Error('Truncated TLS application data'));
     });
     socket.on('data', chunk => {
-      chunks.push(chunk);
-      bytes += chunk.length;
-      if (bytes < expected.length) return;
-      clearTimeout(timer);
-      if (!Buffer.concat(chunks).equals(expected)) reject(new Error('Unexpected TLS application data'));
-      else resolve();
+      buffered = Buffer.concat([buffered, chunk]);
+      try {
+        const expected = frameSize(buffered);
+        if (expected === null || buffered.length < expected) return;
+        clearTimeout(timer);
+        assert.equal(buffered.length, expected, 'Unexpected TLS application data');
+        resolve(buffered);
+      } catch (error) {
+        clearTimeout(timer);
+        reject(error);
+      }
     });
-    if (send) socket.write(send);
   });
 }
 
-async function nodeClient(connection, certificate) {
+function paymentFrameSize(buffer) {
+  if (buffer.length < 8) return null;
+  const sizes = [buffer.readUInt32BE(0), buffer.readUInt32BE(4)];
+  assert.ok(sizes.every(size => size > 0 && size <= MAX_FIELD_BYTES), 'Invalid payment frame lengths');
+  return 8 + sizes[0] + sizes[1];
+}
+
+export function paymentFrame(payload, signature) {
+  const header = Buffer.alloc(8);
+  header.writeUInt32BE(payload.length, 0);
+  header.writeUInt32BE(signature.length, 4);
+  paymentFrameSize(header);
+  return Buffer.concat([header, payload, signature]);
+}
+
+async function handlePayment(socket, stack) {
+  const frame = await receive(socket, paymentFrameSize);
+  const boundary = 8 + frame.readUInt32BE(0);
+  const accepted = stack.verifyBytes(frame.subarray(8, boundary), frame.subarray(boundary));
+  socket.end(Buffer.from([accepted ? 0 : 1]));
+}
+
+async function nodeClient(connection, certificate, test) {
   const socket = tls.connect({ ...options, ...connection, host: '127.0.0.1',
     servername: 'localhost', ca: readFileSync(certificate) });
   try {
     await once(socket, 'secureConnect', { signal: AbortSignal.timeout(10_000) });
     assert.equal(socket.getProtocol(), 'TLSv1.3');
-    await exchange(socket, request, response);
+    const result = receive(socket, () => 1);
+    socket.write(readFileSync(test.frame));
+    assert.equal((await result)[0], test.expected, 'Unexpected payment result');
     socket.end();
   } finally {
     socket.destroy();
@@ -134,7 +160,7 @@ async function nodeServer(stack, connect) {
   const server = tls.createServer({ ...options, cert: readFileSync(stack.transportCert),
     key: readFileSync(stack.transportKey) }, socket => {
     sockets.add(socket);
-    exchange(socket, null, request).then(() => socket.end(response)).catch(() => socket.destroy());
+    handlePayment(socket, stack).catch(() => socket.destroy());
   });
   try {
     return await observedConnection(await listen(server), connect);
@@ -159,7 +185,7 @@ function javaChild(java, args) {
   return { child, finished };
 }
 
-async function memoryTlsEvidence(stack) {
+async function memoryTlsEvidence(stack, test) {
   const state = { records: Buffer.alloc(0), handshakes: Buffer.alloc(0) };
   const memoryStream = (peer, observe) => new Duplex({
     read() {},
@@ -182,11 +208,11 @@ async function memoryTlsEvidence(stack) {
   const secureContext = tls.createSecureContext({ ...options, cert: readFileSync(stack.transportCert),
     key: readFileSync(stack.transportKey) });
   const server = new tls.TLSSocket(serverWire, { isServer: true, secureContext });
-  const replied = exchange(server, null, request).then(() => { server.end(response); });
+  const replied = handlePayment(server, stack);
   try {
-    await Promise.all([replied, nodeClient({ socket: clientWire }, stack.transportCert)]);
+    await Promise.all([replied, nodeClient({ socket: clientWire }, stack.transportCert, test)]);
     assert.equal(state.group, GROUP_ID, 'ServerHello negotiated an unexpected TLS group');
-    return { direction: 'OpenSSL → OpenSSL', transport: 'in-memory duplex', negotiatedGroup: GROUP, wireCodePoint: state.group };
+    return { transport: 'in-memory duplex', negotiatedGroup: GROUP, wireCodePoint: state.group };
   } finally {
     server.destroy();
     clientWire.destroy();
@@ -194,15 +220,8 @@ async function memoryTlsEvidence(stack) {
   }
 }
 
-export async function tlsEvidence(stack, java) {
-  if (!java) return [await memoryTlsEvidence(stack)];
-  const fromJava = await nodeServer(stack, async port => {
-    const peer = javaChild(java, ['client', stack.transportCert, String(port)]);
-    peer.child.stdout.resume();
-    await peer.finished;
-  });
-
-  const peer = javaChild(java, ['server', stack.transportStore]);
+async function toBouncyCastle(stack, java, test) {
+  const peer = javaChild(java, ['server', stack.transportStore, stack.signer, stack.root]);
   let stdout = '';
   const portReady = new Promise(resolve => {
     peer.child.stdout.setEncoding('utf8').on('data', chunk => {
@@ -213,11 +232,32 @@ export async function tlsEvidence(stack, java) {
   });
   try {
     const port = await Promise.race([portReady, peer.finished.then(() => { throw new Error('Java exited before listen'); })]);
-    const toJava = await observedConnection(port, relayPort => nodeClient({ port: relayPort }, stack.transportCert));
+    const observed = await observedConnection(port, relayPort => nodeClient({ port: relayPort }, stack.transportCert, test));
     await peer.finished;
-    return [{ direction: 'Bouncy Castle → OpenSSL', ...fromJava }, { direction: 'OpenSSL → Bouncy Castle', ...toJava }];
+    return observed;
   } finally {
     if (peer.child.exitCode === null) peer.child.kill();
     await peer.finished.catch(() => {});
   }
+}
+
+export async function tlsEvidence(stack, java, tests) {
+  const results = [];
+  for (const test of tests) {
+    let observed;
+    if (!java) {
+      observed = await memoryTlsEvidence(stack, test);
+    } else if (test.direction === 'Bouncy Castle → OpenSSL') {
+      observed = await nodeServer(stack, async port => {
+        const peer = javaChild(java, ['client', stack.transportCert, String(port), test.frame, String(test.expected)]);
+        peer.child.stdout.resume();
+        await peer.finished;
+      });
+    } else {
+      observed = await toBouncyCastle(stack, java, test);
+    }
+    results.push({ direction: test.direction, payment: test.payment,
+      verdict: test.expected === 0 ? 'accepted' : 'rejected', ...observed });
+  }
+  return results;
 }

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { openSslStack } from './openssl.mjs';
 import { command } from './process.mjs';
-import { tlsEvidence } from './tls.mjs';
+import { paymentFrame, tlsEvidence } from './tls.mjs';
 
 const { values: args } = parseArgs({
   options: { output: { type: 'string' }, 'openssl-only': { type: 'boolean' } },
@@ -57,8 +57,17 @@ async function run() {
       assert.ok(!consumer.verify(openssl.invalidPayload, signature), `${direction} accepted the altered fixture`);
       return { direction, signatureBytes: readFileSync(signature).length, valid: 'accepted', modified: 'rejected' };
     });
+    const wireCases = java ? cases.slice(1) : cases;
+    const tests = wireCases.flatMap(({ direction, filename }, index) => {
+      const signature = readFileSync(join(workspace, filename));
+      return [openssl.payload, openssl.invalidPayload].map((payload, expected) => {
+        const frame = join(workspace, `frame-${index}-${expected}`);
+        writeFileSync(frame, paymentFrame(readFileSync(payload), signature));
+        return { direction, frame, expected, payment: expected === 0 ? 'original' : 'altered amount' };
+      });
+    });
     return {
-      profile: 'trustspan-spike-0',
+      profile: 'trustspan-lab-0.1-draft',
       scope: java ? 'two-stack' : 'openssl-only',
       message: 'pacs.008.001.08',
       header: 'head.001.001.02',
@@ -70,7 +79,7 @@ async function run() {
       cms: { algorithm: 'ML-DSA-65', format: 'detached CMS', cases: cms },
       tls: {
         authentication: 'Lab-pinned RSA-3072 server certificate',
-        cases: await tlsEvidence(openssl, java),
+        cases: await tlsEvidence(openssl, java, tests),
       },
     };
   } finally {
