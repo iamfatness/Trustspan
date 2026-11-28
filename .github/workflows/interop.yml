@@ -30,6 +30,10 @@ jobs:
         run: |
           export TRUSTSPAN_BC_CLASSPATH="$PWD/java/target/dependency/*"
           node src/interop.mjs --output artifacts/interop.json --junit artifacts/interop.xml --summary artifacts/summary.md
+      - name: Validate the PKCS #11 signer contract
+        run: |
+          export TRUSTSPAN_BC_CLASSPATH="$PWD/java/target/dependency/*"
+          bash test/pkcs11-contract.sh
       - name: Exercise sustained payment traffic and receiver restart
         run: |
           export TRUSTSPAN_BC_CLASSPATH="$PWD/java/target/dependency/*"

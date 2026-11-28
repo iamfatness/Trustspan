@@ -171,7 +171,7 @@ try {
   if (!args['openssl-only']) {
     const jars = process.env.TRUSTSPAN_BC_CLASSPATH;
     assert.ok(jars, 'Set TRUSTSPAN_BC_CLASSPATH to the pinned Bouncy Castle dependencies');
-    const sources = ['Peer.java', 'PaymentPolicy.java'].map(name => fileURLToPath(new URL(`../java/${name}`, import.meta.url)));
+    const sources = ['Peer.java', 'PaymentPolicy.java', 'PaymentSigner.java', 'Pkcs11PaymentSigner.java'].map(name => fileURLToPath(new URL(`../java/${name}`, import.meta.url)));
     command(process.env.TRUSTSPAN_JAVAC ?? 'javac', ['-cp', jars, '-d', workspace, ...sources]);
     receivers.push(await exercise(stack, workspace, 'Bouncy-Castle', (ledger, policy, count) =>
       startReceiver(process.env.TRUSTSPAN_JAVA ?? 'java', ['-cp', workspace + delimiter + jars, 'Peer', 'traffic',

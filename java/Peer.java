@@ -14,6 +14,7 @@ import org.bouncycastle.cms.*;
 import org.bouncycastle.cms.jcajce.*;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.jsse.provider.BouncyCastleJsseProvider;
+import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.jcajce.*;
 
 public final class Peer {
@@ -31,17 +32,25 @@ public final class Peer {
         return Files.readAllBytes(Path.of(path));
     }
 
+    private record SoftwarePaymentSigner(X509Certificate certificate, PrivateKey privateKey) implements PaymentSigner {
+        @Override
+        public ContentSigner contentSigner() throws Exception {
+            return new JcaContentSignerBuilder("ML-DSA-65").setProvider("BC").build(privateKey);
+        }
+    }
+
     private static void sign(String[] args) throws Exception {
-        X509Certificate signer = certificate(args[2]);
         PrivateKey privateKey = KeyFactory.getInstance("ML-DSA-65", "BC")
             .generatePrivate(new PKCS8EncodedKeySpec(bytes(args[3])));
+        signPayment(args[1], args[4], new SoftwarePaymentSigner(certificate(args[2]), privateKey));
+    }
+
+    private static void signPayment(String payload, String output, PaymentSigner signer) throws Exception {
         var generator = new CMSSignedDataGenerator();
         var digests = new JcaDigestCalculatorProviderBuilder().setProvider("BC").build();
-        var signature = new JcaContentSignerBuilder("ML-DSA-65").setProvider("BC").build(privateKey);
-        generator.addSignerInfoGenerator(new JcaSignerInfoGeneratorBuilder(digests).build(signature, signer));
-        generator.addCertificate(new org.bouncycastle.cert.jcajce.JcaX509CertificateHolder(signer));
-        Files.write(Path.of(args[4]), generator.generate(new CMSProcessableByteArray(bytes(args[1])), false)
-            .getEncoded("DER"));
+        generator.addSignerInfoGenerator(new JcaSignerInfoGeneratorBuilder(digests).build(signer.contentSigner(), signer.certificate()));
+        generator.addCertificate(new org.bouncycastle.cert.jcajce.JcaX509CertificateHolder(signer.certificate()));
+        Files.write(Path.of(output), generator.generate(new CMSProcessableByteArray(bytes(payload)), false).getEncoded("DER"));
     }
 
     private static boolean verify(byte[] payload, byte[] signature,
@@ -178,6 +187,7 @@ public final class Peer {
         switch (args[0]) {
             case "version" -> System.out.println(Security.getProvider("BC").getInfo());
             case "sign" -> sign(args);
+            case "sign-pkcs11" -> signPayment(args[1], args[3], new Pkcs11PaymentSigner(certificate(args[2])));
             case "verify" -> {
                 if (!verify(bytes(args[1]), bytes(args[2]), certificate(args[3]), certificate(args[4]))) System.exit(4);
             }

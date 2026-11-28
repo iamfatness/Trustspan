@@ -15,7 +15,7 @@ const { values: args } = parseArgs({
     'openssl-only': { type: 'boolean' } },
 });
 const fixture = fileURLToPath(new URL('../fixtures/payment.xml', import.meta.url));
-const javaSources = ['Peer.java', 'PaymentPolicy.java'].map(name =>
+const javaSources = ['Peer.java', 'PaymentPolicy.java', 'PaymentSigner.java', 'Pkcs11PaymentSigner.java'].map(name =>
   fileURLToPath(new URL(`../java/${name}`, import.meta.url)));
 const migrationPolicy = JSON.parse(readFileSync(new URL('../fixtures/migration.json', import.meta.url), 'utf8'));
 
