@@ -1,0 +1,29 @@
+# Trustspan financial messaging profile · feasibility draft
+
+## Scope
+
+The lab starts with a fictional FI-to-FI customer credit transfer. The message editions are `pacs.008.001.08` and `head.001.001.02`. The custom lab XML wrapper places the two documents in one byte sequence. Treat its XML as a lab fixture bearing the pinned namespaces. Schema validation against the applicable ISO and market-specific rules is a separate requirement.
+
+## Security objectives
+
+The sender identity and protected message bytes must be verifiable by an independent recipient. The strict lab transport selects X25519MLKEM768 and verifies the endpoint by a pinned localhost test certificate. TLS endpoint authentication and message signing use separate credentials. The current TLS server certificate uses RSA. The transport result establishes hybrid key agreement and an authenticated lab connection under the test trust model.
+
+Adversary assumptions cover modified messages, replay, unsupported suites, and use of staged or retired keys. The lab’s test trust roots, clocks, and endpoints are locally controlled. Endpoint compromise, production settlement, and historical proof of signing time require separate analysis.
+
+| ID | Requirement | Status |
+|---|---|---|
+| TS-MSG-01 | Pin fixture editions. Bind the entire lab XML byte sequence to the detached signature. Any change to protected bytes fails verification. | Feasibility probe |
+| TS-CMS-01 | Use one detached RFC 9882 CMS ML-DSA-65 signature over these bytes. Verify using the lab’s expected participant certificate and issuing key. Derive identity from configured test trust, with explicit participant/header binding required at integration. | Feasibility probe |
+| TS-TLS-01 | Use TLS 1.3 and observe group 4588 in the final ServerHello for both directions. Authenticate the server with its lab certificate. | Feasibility probe |
+| TS-ID-01 | Verify the intended recipient and the expected sender against signed data and counterparty policy. Reject an unauthorised or expired signer. | Planned |
+| TS-REPLAY-01 | Make simulated acceptance idempotent by sender, receiver, flow, and authenticated message ID. Record the decision durably and atomically before acknowledgment. | Planned |
+| TS-KEY-01 | Test old, overlapping, and new signing-key windows, revocation, and strict-policy mismatch with explicit audit outcomes. | Planned |
+| TS-EVID-01 | Emit fixture digest, library versions, policy and profile versions, wire group, case outcomes, and separately measured transport and signature metrics. | Fixture, CMS, and TLS feasibility fields implemented |
+
+## Encoding and trust decisions
+
+Sign the exact UTF-8 fixture bytes including header and payment body. The test alters the amount and retains the original signature. Both stacks use generated lab signing material for a like-for-like encoding comparison. The initial tests exercise two implementations of the crypto operations while provisioning their certificates with OpenSSL. Distinct signing credentials issued for independently configured participants are required at integration.
+
+Keep RFC 10024 key exchange and RFC 9882 CMS distinct. Evaluate RFC 10082 composite CMS and the active ML-DSA TLS authentication work for pilot choices. Preserve explicit policy for any compatibility route. Plan a future traceability exercise against network operator guidance before choosing a production wire envelope.
+
+[Standards register](standards-register.md)
