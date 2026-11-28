@@ -2,15 +2,17 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { openSslStack } from './openssl.mjs';
 import { command } from './process.mjs';
+import { junit, summary, writeEvidence } from './evidence.mjs';
 import { liveCutoverEvidence, paymentFrame, strictGroupEvidence, tlsEvidence } from './tls.mjs';
 
 const { values: args } = parseArgs({
-  options: { output: { type: 'string' }, 'openssl-only': { type: 'boolean' } },
+  options: { output: { type: 'string' }, junit: { type: 'string' }, summary: { type: 'string' },
+    'openssl-only': { type: 'boolean' } },
 });
 const fixture = fileURLToPath(new URL('../fixtures/payment.xml', import.meta.url));
 const javaSources = ['Peer.java', 'PaymentPolicy.java'].map(name =>
@@ -138,10 +140,15 @@ async function run() {
   }
 }
 
-const report = JSON.stringify(await run(), null, 2) + '\n';
-if (args.output) {
-  const output = resolve(args.output);
-  mkdirSync(dirname(output), { recursive: true });
-  writeFileSync(output, report);
+let result;
+try {
+  result = await run();
+} catch (error) {
+  if (args.junit) writeEvidence(args.junit, junit(null, error));
+  throw error;
 }
+const report = JSON.stringify(result, null, 2) + '\n';
+writeEvidence(args.output, report);
+if (args.junit) writeEvidence(args.junit, junit(result));
+if (args.summary) writeEvidence(args.summary, summary(result));
 process.stdout.write(report);
