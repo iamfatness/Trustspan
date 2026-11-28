@@ -17,14 +17,14 @@ Adversary assumptions cover modified messages, replay, unsupported suites, and u
 | TS-TLS-01 | Use TLS 1.3 and observe group 4588 in the final ServerHello for both directions. Authenticate the server with its lab certificate. | Integrated lab scenario |
 | TS-ID-01 | Verify the intended recipient and the expected sender against signed data and counterparty policy. Reject an unauthorised or expired signer. | Planned |
 | TS-REPLAY-01 | Make simulated acceptance idempotent by sender, receiver, flow, and authenticated message ID. Record the decision durably and atomically before acknowledgment. | Planned |
-| TS-KEY-01 | Test old, overlapping, and new signing-key windows, revocation, and strict-policy mismatch with explicit audit outcomes. | Planned |
+| TS-KEY-01 | Test old, overlapping, and new signing-key windows, revocation, and strict-policy mismatch with explicit audit outcomes. | Lab key-policy snapshots. Stateful cutover and PKI revocation remain planned. |
 | TS-EVID-01 | Emit fixture digest, library versions, policy and profile versions, wire group, case outcomes, and separately measured transport and signature metrics. | Fixture, CMS, and TLS feasibility fields implemented |
 
 ## Encoding and trust decisions
 
 The provisional lab frame starts with two unsigned 32-bit big-endian lengths, then the XML and detached CMS DER. Each field is limited to 65,536 bytes. The receiver verifies the received byte sequence against the received CMS and returns a one-byte lab result, 0 for accepted and 1 for a rejected signature. The same signature is sent with the original payment and the altered payment. This framing exists for the lab and remains subject to the network profile decision.
 
-Sign the exact UTF-8 fixture bytes including header and payment body. The test alters the amount and retains the original signature. Both stacks use generated lab signing material for a like-for-like encoding comparison. The initial tests exercise two implementations of the crypto operations while provisioning their certificates with OpenSSL. Distinct signing credentials issued for independently configured participants are required at integration.
+Sign the exact UTF-8 fixture bytes including header and payment body. The test alters the amount and retains the original signature. OpenSSL provisions both fixture signing certificates for the same fictional participant. Both stacks sign with the current and replacement keys and verify against receiver-configured pins. The harness runs each policy snapshot with a new connection. Simulated revocation removes the current certificate from the allowed set. Actual certificate revocation, a stateful cutover under traffic, and independent participant provisioning remain follow-on validation.
 
 Keep RFC 10024 key exchange and RFC 9882 CMS distinct. Evaluate RFC 10082 composite CMS and the active ML-DSA TLS authentication work for pilot choices. Preserve explicit policy for any compatibility route. Plan a future traceability exercise against network operator guidance before choosing a production wire envelope.
 

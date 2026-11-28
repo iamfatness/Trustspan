@@ -85,7 +85,7 @@ public final class Peer {
         return context;
     }
 
-    private static void server(String credentialFile, String signerFile, String rootFile) throws Exception {
+    private static void server(String credentialFile, String rootFile, String[] allowedSignerFiles) throws Exception {
         var factory = tlsContext(credentialFile, true).getServerSocketFactory();
         try (var listener = (SSLServerSocket) factory.createServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             listener.setEnabledProtocols(new String[]{"TLSv1.3"});
@@ -105,7 +105,14 @@ public final class Peer {
                 byte[] signature = new byte[signatureLength];
                 stream.readFully(payload);
                 stream.readFully(signature);
-                boolean accepted = verify(payload, signature, certificate(signerFile), certificate(rootFile));
+                boolean accepted = false;
+                var root = certificate(rootFile);
+                for (String signerFile : allowedSignerFiles) {
+                    if (verify(payload, signature, certificate(signerFile), root)) {
+                        accepted = true;
+                        break;
+                    }
+                }
                 socket.getOutputStream().write(accepted ? 0 : 1);
                 socket.getOutputStream().flush();
             }
@@ -139,7 +146,7 @@ public final class Peer {
             case "verify" -> {
                 if (!verify(bytes(args[1]), bytes(args[2]), certificate(args[3]), certificate(args[4]))) System.exit(4);
             }
-            case "server" -> server(args[1], args[2], args[3]);
+            case "server" -> server(args[1], args[2], java.util.Arrays.copyOfRange(args, 3, args.length));
             case "client" -> client(args[1], Integer.parseInt(args[2]), args[3], Integer.parseInt(args[4]));
             default -> throw new IllegalArgumentException("Unknown lab operation: " + args[0]);
         }

@@ -1,0 +1,93 @@
+{
+  "version": "fixture-cutover-1",
+  "stages": {
+    "before": {
+      "allowed": [
+        "current"
+      ]
+    },
+    "overlap": {
+      "allowed": [
+        "current",
+        "replacement"
+      ]
+    },
+    "after": {
+      "allowed": [
+        "replacement"
+      ]
+    },
+    "revoked": {
+      "allowed": [
+        "replacement"
+      ]
+    },
+    "recovery": {
+      "allowed": [
+        "replacement"
+      ]
+    }
+  },
+  "cases": [
+    {
+      "scenario": "current key before cutover",
+      "stage": "before",
+      "key": "current",
+      "verdict": "accepted"
+    },
+    {
+      "scenario": "replacement key before activation",
+      "stage": "before",
+      "key": "replacement",
+      "verdict": "rejected"
+    },
+    {
+      "scenario": "current key during overlap",
+      "stage": "overlap",
+      "key": "current",
+      "verdict": "accepted"
+    },
+    {
+      "scenario": "replacement key during overlap",
+      "stage": "overlap",
+      "key": "replacement",
+      "verdict": "accepted"
+    },
+    {
+      "scenario": "retired key after cutover",
+      "stage": "after",
+      "key": "current",
+      "verdict": "rejected"
+    },
+    {
+      "scenario": "replacement key after cutover",
+      "stage": "after",
+      "key": "replacement",
+      "verdict": "accepted"
+    },
+    {
+      "scenario": "removed key after simulated revocation",
+      "stage": "revoked",
+      "key": "current",
+      "verdict": "rejected"
+    },
+    {
+      "scenario": "replacement key after simulated revocation",
+      "stage": "revoked",
+      "key": "replacement",
+      "verdict": "accepted"
+    },
+    {
+      "scenario": "recovery within current key policy",
+      "stage": "recovery",
+      "key": "replacement",
+      "verdict": "accepted"
+    },
+    {
+      "scenario": "recovery does not restore the retired key",
+      "stage": "recovery",
+      "key": "current",
+      "verdict": "rejected"
+    }
+  ]
+}
