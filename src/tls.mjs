@@ -1,0 +1,223 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
+import net from 'node:net';
+import tls from 'node:tls';
+import { Duplex } from 'node:stream';
+
+export const GROUP = 'X25519MLKEM768';
+const GROUP_ID = 0x11ec;
+const options = { minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3', ecdhCurve: GROUP };
+const request = Buffer.from('trustspan-lab\n');
+const response = Buffer.from('trustspan-ack\n');
+const retryRandom = 'cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c';
+
+function serverHelloGroup(message) {
+  assert.ok(message.length >= 40, 'Truncated ServerHello');
+  if (message.subarray(2, 34).toString('hex') === retryRandom) return undefined;
+  const extensions = 38 + message[34];
+  assert.ok(extensions + 2 <= message.length, 'Truncated ServerHello extensions');
+  assert.equal(extensions + 2 + message.readUInt16BE(extensions), message.length);
+  for (let cursor = extensions + 2; cursor + 4 <= message.length;) {
+    const type = message.readUInt16BE(cursor);
+    const size = message.readUInt16BE(cursor + 2);
+    cursor += 4;
+    assert.ok(cursor + size <= message.length, 'Truncated ServerHello extension');
+    if (type === 51) {
+      assert.ok(size >= 4, 'Truncated TLS key share');
+      assert.equal(message.readUInt16BE(cursor + 2), size - 4);
+      return message.readUInt16BE(cursor);
+    }
+    cursor += size;
+  }
+  throw new Error('ServerHello omitted the TLS key share');
+}
+
+function observeServerHello(state, chunk) {
+  if (state.group !== undefined || state.error) return;
+  state.records = Buffer.concat([state.records, chunk]);
+  while (state.records.length >= 5) {
+    const end = 5 + state.records.readUInt16BE(3);
+    if (end > state.records.length) return;
+    const type = state.records[0];
+    if (type === 22) {
+      state.handshakes = Buffer.concat([state.handshakes, state.records.subarray(5, end)]);
+      while (state.handshakes.length >= 4) {
+        const messageEnd = 4 + state.handshakes.readUIntBE(1, 3);
+        if (messageEnd > state.handshakes.length) break;
+        if (state.handshakes[0] === 2) {
+          state.group = serverHelloGroup(state.handshakes.subarray(4, messageEnd));
+          if (state.group !== undefined) return;
+        }
+        state.handshakes = state.handshakes.subarray(messageEnd);
+      }
+    }
+    state.records = state.records.subarray(end);
+  }
+}
+
+async function listen(server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return server.address().port;
+}
+
+async function observedConnection(targetPort, connect) {
+  const state = { records: Buffer.alloc(0), handshakes: Buffer.alloc(0) };
+  const sockets = new Set();
+  const relay = net.createServer(downstream => {
+    const upstream = net.connect(targetPort, '127.0.0.1');
+    sockets.add(downstream).add(upstream);
+    downstream.on('error', () => upstream.destroy());
+    upstream.on('error', () => downstream.destroy());
+    upstream.on('data', chunk => {
+      try {
+        observeServerHello(state, chunk);
+      } catch (error) {
+        state.error = error;
+      }
+    });
+    downstream.pipe(upstream).pipe(downstream);
+  });
+  try {
+    await connect(await listen(relay));
+    if (state.error) throw state.error;
+    assert.equal(state.group, GROUP_ID, 'ServerHello negotiated an unexpected TLS group');
+    return { negotiatedGroup: GROUP, wireCodePoint: state.group };
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    if (relay.listening) await new Promise(resolve => relay.close(resolve));
+  }
+}
+
+function exchange(socket, send, expected) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let bytes = 0;
+    const timer = setTimeout(() => socket.destroy(new Error('TLS data exchange timed out')), 10_000);
+    socket.once('error', error => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    socket.once('end', () => {
+      clearTimeout(timer);
+      if (bytes < expected.length) reject(new Error('Truncated TLS response'));
+    });
+    socket.on('data', chunk => {
+      chunks.push(chunk);
+      bytes += chunk.length;
+      if (bytes < expected.length) return;
+      clearTimeout(timer);
+      if (!Buffer.concat(chunks).equals(expected)) reject(new Error('Unexpected TLS application data'));
+      else resolve();
+    });
+    if (send) socket.write(send);
+  });
+}
+
+async function nodeClient(connection, certificate) {
+  const socket = tls.connect({ ...options, ...connection, host: '127.0.0.1',
+    servername: 'localhost', ca: readFileSync(certificate) });
+  try {
+    await once(socket, 'secureConnect', { signal: AbortSignal.timeout(10_000) });
+    assert.equal(socket.getProtocol(), 'TLSv1.3');
+    await exchange(socket, request, response);
+    socket.end();
+  } finally {
+    socket.destroy();
+  }
+}
+
+async function nodeServer(stack, connect) {
+  const sockets = new Set();
+  const server = tls.createServer({ ...options, cert: readFileSync(stack.transportCert),
+    key: readFileSync(stack.transportKey) }, socket => {
+    sockets.add(socket);
+    exchange(socket, null, request).then(() => socket.end(response)).catch(() => socket.destroy());
+  });
+  try {
+    return await observedConnection(await listen(server), connect);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    if (server.listening) await new Promise(resolve => server.close(resolve));
+  }
+}
+
+function javaChild(java, args) {
+  const child = spawn(java.program, [...java.base, ...args], {
+    stdio: ['ignore', 'pipe', 'pipe'], signal: AbortSignal.timeout(15_000), windowsHide: true,
+  });
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const finished = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', code => code === 0 ? resolve() : reject(new Error(`Java ${args[0]} failed: ${stderr}`)));
+  });
+  // The caller may still be waiting for the server to announce its port.
+  finished.catch(() => {});
+  return { child, finished };
+}
+
+async function memoryTlsEvidence(stack) {
+  const state = { records: Buffer.alloc(0), handshakes: Buffer.alloc(0) };
+  const memoryStream = (peer, observe) => new Duplex({
+    read() {},
+    write(chunk, _encoding, callback) {
+      try {
+        if (observe) observeServerHello(state, chunk);
+        peer().push(Buffer.from(chunk));
+        callback();
+      } catch (error) {
+        callback(error);
+      }
+    },
+    final(callback) {
+      peer().push(null);
+      callback();
+    },
+  });
+  const clientWire = memoryStream(() => serverWire, false);
+  const serverWire = memoryStream(() => clientWire, true);
+  const secureContext = tls.createSecureContext({ ...options, cert: readFileSync(stack.transportCert),
+    key: readFileSync(stack.transportKey) });
+  const server = new tls.TLSSocket(serverWire, { isServer: true, secureContext });
+  const replied = exchange(server, null, request).then(() => { server.end(response); });
+  try {
+    await Promise.all([replied, nodeClient({ socket: clientWire }, stack.transportCert)]);
+    assert.equal(state.group, GROUP_ID, 'ServerHello negotiated an unexpected TLS group');
+    return { direction: 'OpenSSL → OpenSSL', transport: 'in-memory duplex', negotiatedGroup: GROUP, wireCodePoint: state.group };
+  } finally {
+    server.destroy();
+    clientWire.destroy();
+    serverWire.destroy();
+  }
+}
+
+export async function tlsEvidence(stack, java) {
+  if (!java) return [await memoryTlsEvidence(stack)];
+  const fromJava = await nodeServer(stack, async port => {
+    const peer = javaChild(java, ['client', stack.transportCert, String(port)]);
+    peer.child.stdout.resume();
+    await peer.finished;
+  });
+
+  const peer = javaChild(java, ['server', stack.transportStore]);
+  let stdout = '';
+  const portReady = new Promise(resolve => {
+    peer.child.stdout.setEncoding('utf8').on('data', chunk => {
+      stdout += chunk;
+      const match = /^READY (\d+)\r?\n/m.exec(stdout);
+      if (match) resolve(Number(match[1]));
+    });
+  });
+  try {
+    const port = await Promise.race([portReady, peer.finished.then(() => { throw new Error('Java exited before listen'); })]);
+    const toJava = await observedConnection(port, relayPort => nodeClient({ port: relayPort }, stack.transportCert));
+    await peer.finished;
+    return [{ direction: 'Bouncy Castle → OpenSSL', ...fromJava }, { direction: 'OpenSSL → Bouncy Castle', ...toJava }];
+  } finally {
+    if (peer.child.exitCode === null) peer.child.kill();
+    await peer.finished.catch(() => {});
+  }
+}

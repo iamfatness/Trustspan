@@ -1,0 +1,36 @@
+name: Interop Lab
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  interop:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Resolve pinned Bouncy Castle dependencies
+        run: mvn -B -ntp -f java/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.9.0:copy-dependencies
+      - name: Run the OpenSSL baseline
+        run: node src/interop.mjs --openssl-only
+      - name: Run and record two-stack conformance
+        run: |
+          export TRUSTSPAN_BC_CLASSPATH="$PWD/java/target/dependency/*"
+          node src/interop.mjs --output artifacts/interop.json
+      - name: Retain interoperability evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: interop-evidence
+          path: artifacts/interop.json
+          if-no-files-found: error

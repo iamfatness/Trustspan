@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lab:Payment xmlns:lab="urn:trustspan:lab:payment:0">
+  <AppHdr xmlns="urn:iso:std:iso:20022:tech:xsd:head.001.001.02">
+    <Fr><FIId><FinInstnId><Othr><Id>LAB-BANK-A</Id></Othr></FinInstnId></FIId></Fr>
+    <To><FIId><FinInstnId><Othr><Id>LAB-BANK-B</Id></Othr></FinInstnId></FIId></To>
+    <BizMsgIdr>TRUSTSPAN-LAB-0001</BizMsgIdr>
+    <MsgDefIdr>pacs.008.001.08</MsgDefIdr>
+    <CreDt>2026-11-28T12:00:00Z</CreDt>
+  </AppHdr>
+  <Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.008.001.08">
+    <FIToFICstmrCdtTrf>
+      <GrpHdr>
+        <MsgId>TRUSTSPAN-LAB-0001</MsgId>
+        <CreDtTm>2026-11-28T12:00:00Z</CreDtTm>
+        <NbOfTxs>1</NbOfTxs>
+        <SttlmInf><SttlmMtd>CLRG</SttlmMtd></SttlmInf>
+      </GrpHdr>
+      <CdtTrfTxInf>
+        <PmtId><EndToEndId>TRUSTSPAN-END-TO-END-1</EndToEndId></PmtId>
+        <IntrBkSttlmAmt Ccy="USD">42.00</IntrBkSttlmAmt>
+        <ChrgBr>SLEV</ChrgBr>
+        <Dbtr><Nm>Fictional Sender</Nm></Dbtr>
+        <DbtrAgt><FinInstnId><Othr><Id>LAB-BANK-A</Id></Othr></FinInstnId></DbtrAgt>
+        <CdtrAgt><FinInstnId><Othr><Id>LAB-BANK-B</Id></Othr></FinInstnId></CdtrAgt>
+        <Cdtr><Nm>Fictional Recipient</Nm></Cdtr>
+      </CdtTrfTxInf>
+    </FIToFICstmrCdtTrf>
+  </Document>
+</lab:Payment>
