@@ -133,10 +133,10 @@ export function paymentFrame(payload, signature) {
   return Buffer.concat([header, payload, signature]);
 }
 
-async function handlePayment(socket, stack) {
+async function handlePayment(socket, stack, allowedSigners) {
   const frame = await receive(socket, paymentFrameSize);
   const boundary = 8 + frame.readUInt32BE(0);
-  const accepted = stack.verifyBytes(frame.subarray(8, boundary), frame.subarray(boundary));
+  const accepted = stack.verifyBytes(frame.subarray(8, boundary), frame.subarray(boundary), allowedSigners);
   socket.end(Buffer.from([accepted ? 0 : 1]));
 }
 
@@ -155,12 +155,12 @@ async function nodeClient(connection, certificate, test) {
   }
 }
 
-async function nodeServer(stack, connect) {
+async function nodeServer(stack, allowedSigners, connect) {
   const sockets = new Set();
   const server = tls.createServer({ ...options, cert: readFileSync(stack.transportCert),
     key: readFileSync(stack.transportKey) }, socket => {
     sockets.add(socket);
-    handlePayment(socket, stack).catch(() => socket.destroy());
+    handlePayment(socket, stack, allowedSigners).catch(() => socket.destroy());
   });
   try {
     return await observedConnection(await listen(server), connect);
@@ -208,7 +208,7 @@ async function memoryTlsEvidence(stack, test) {
   const secureContext = tls.createSecureContext({ ...options, cert: readFileSync(stack.transportCert),
     key: readFileSync(stack.transportKey) });
   const server = new tls.TLSSocket(serverWire, { isServer: true, secureContext });
-  const replied = handlePayment(server, stack);
+  const replied = handlePayment(server, stack, test.allowedSigners);
   try {
     await Promise.all([replied, nodeClient({ socket: clientWire }, stack.transportCert, test)]);
     assert.equal(state.group, GROUP_ID, 'ServerHello negotiated an unexpected TLS group');
@@ -221,7 +221,7 @@ async function memoryTlsEvidence(stack, test) {
 }
 
 async function toBouncyCastle(stack, java, test) {
-  const peer = javaChild(java, ['server', stack.transportStore, stack.signer, stack.root]);
+  const peer = javaChild(java, ['server', stack.transportStore, stack.root, ...test.allowedSigners]);
   let stdout = '';
   const portReady = new Promise(resolve => {
     peer.child.stdout.setEncoding('utf8').on('data', chunk => {
@@ -248,7 +248,7 @@ export async function tlsEvidence(stack, java, tests) {
     if (!java) {
       observed = await memoryTlsEvidence(stack, test);
     } else if (test.direction === 'Bouncy Castle → OpenSSL') {
-      observed = await nodeServer(stack, async port => {
+      observed = await nodeServer(stack, test.allowedSigners, async port => {
         const peer = javaChild(java, ['client', stack.transportCert, String(port), test.frame, String(test.expected)]);
         peer.child.stdout.resume();
         await peer.finished;
@@ -256,7 +256,7 @@ export async function tlsEvidence(stack, java, tests) {
     } else {
       observed = await toBouncyCastle(stack, java, test);
     }
-    results.push({ direction: test.direction, payment: test.payment,
+    results.push({ direction: test.direction, scenario: test.scenario, stage: test.stage, signingKey: test.key,
       verdict: test.expected === 0 ? 'accepted' : 'rejected', ...observed });
   }
   return results;

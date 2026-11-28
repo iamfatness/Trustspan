@@ -14,6 +14,7 @@ const { values: args } = parseArgs({
 });
 const fixture = fileURLToPath(new URL('../fixtures/payment.xml', import.meta.url));
 const javaSource = fileURLToPath(new URL('../java/Peer.java', import.meta.url));
+const migrationPolicy = JSON.parse(readFileSync(new URL('../fixtures/migration.json', import.meta.url), 'utf8'));
 
 function javaStack(workspace, material) {
   const jars = process.env.TRUSTSPAN_BC_CLASSPATH;
@@ -26,9 +27,11 @@ function javaStack(workspace, material) {
   return {
     program, base,
     version: java(['version']).stdout.trim(),
-    sign(output) { java(['sign', material.payload, material.signer, material.signerDerKey, output]); },
-    verify(content, signature) {
-      const result = java(['verify', content, signature, material.signer, material.root], { allowFailure: true });
+    sign(output, credential = material.credentials.current) {
+      java(['sign', material.payload, credential.cert, credential.derKey, output]);
+    },
+    verify(content, signature, signer = material.credentials.current.cert) {
+      const result = java(['verify', content, signature, signer, material.root], { allowFailure: true });
       if (result.status === 0) return true;
       if (result.status !== 4) throw new Error(`Bouncy Castle CMS verification failed unexpectedly: ${result.stderr.trim()}`);
       return false;
@@ -58,13 +61,28 @@ async function run() {
       return { direction, signatureBytes: readFileSync(signature).length, valid: 'accepted', modified: 'rejected' };
     });
     const wireCases = java ? cases.slice(1) : cases;
-    const tests = wireCases.flatMap(({ direction, filename }, index) => {
-      const signature = readFileSync(join(workspace, filename));
-      return [openssl.payload, openssl.invalidPayload].map((payload, expected) => {
-        const frame = join(workspace, `frame-${index}-${expected}`);
-        writeFileSync(frame, paymentFrame(readFileSync(payload), signature));
-        return { direction, frame, expected, payment: expected === 0 ? 'original' : 'altered amount' };
-      });
+    const tests = wireCases.flatMap(({ direction, filename, producer, consumer }, index) => {
+      const signatures = { current: join(workspace, filename), replacement: join(workspace, `replacement-${index}.der`) };
+      producer.sign(signatures.replacement, openssl.credentials.replacement);
+      assert.ok(consumer.verify(openssl.payload, signatures.replacement, openssl.credentials.replacement.cert),
+        `${direction} rejected the replacement signature with its own trust pin`);
+
+      function wireTest({ scenario, payment, expected, key, allowed, stage }, number) {
+        const frame = join(workspace, `frame-${index}-${number}`);
+        writeFileSync(frame, paymentFrame(readFileSync(payment), readFileSync(signatures[key])));
+        return { direction, scenario, stage, key, frame, expected,
+          allowedSigners: allowed.map(label => openssl.credentials[label].cert) };
+      }
+
+      const all = [
+        { scenario: 'original payment', payment: openssl.payload, expected: 0, key: 'current', allowed: ['current'], stage: 'baseline' },
+        { scenario: 'altered amount', payment: openssl.invalidPayload, expected: 1, key: 'current', allowed: ['current'], stage: 'baseline' },
+        ...migrationPolicy.cases.map(test => ({
+          ...test, payment: openssl.payload, expected: test.verdict === 'accepted' ? 0 : 1,
+          allowed: migrationPolicy.stages[test.stage].allowed,
+        })),
+      ];
+      return all.map(wireTest);
     });
     return {
       profile: 'trustspan-lab-0.1-draft',
@@ -72,6 +90,7 @@ async function run() {
       message: 'pacs.008.001.08',
       header: 'head.001.001.02',
       fixtureSha256: createHash('sha256').update(readFileSync(fixture)).digest('hex'),
+      migrationPolicyVersion: migrationPolicy.version,
       implementations: {
         cmsOpenSsl: openssl.version, tlsNodeOpenSsl: process.versions.openssl,
         ...(java && { bouncyCastle: java.version }),
