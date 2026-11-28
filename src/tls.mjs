@@ -35,7 +35,7 @@ function serverHelloGroup(message) {
   throw new Error('ServerHello omitted the TLS key share');
 }
 
-function observeServerHello(state, chunk) {
+export function observeServerHello(state, chunk) {
   if (state.group !== undefined || state.error) return;
   state.records = Buffer.concat([state.records, chunk]);
   while (state.records.length >= 5) {

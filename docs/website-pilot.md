@@ -1,0 +1,13 @@
+# Website pilot
+
+The pilot uses a dedicated proxied hostname, a short-lived Cloudflare Tunnel connector, and three loopback HTTPS origins with one lab CA. Chrome and Firefox are tested with normal public certificate verification through a runner-local CONNECT observer restricted to the staging hostname. The observer records the TLS 1.3 ServerHello key exchange group. The origins independently record the group reported to the connector, plus the lab server certificate identity. Request identifiers correlate the observations.
+
+| Leg | Evidence |
+|---|---|
+| Browser to Cloudflare edge | Browser version, TLS and public certificate details, observed group, browser connection time, and HTTP result |
+| Cloudflare edge to connector | Strict post-quantum QUIC configuration and successful connector registration. Connector logs report the eligible curves if available. |
+| Connector to origin | Independently observed group and origin certificate metadata. The connector validates the local CA and host name. |
+
+The origin matrix covers hybrid-only, classical-only, and compatible TLS policy. A classical-only direct control verifies the strict origin refuses an incompatible client and the compatible origin accepts it. The staging edge is tested with its normal compatibility policy. The pilot leaves the domain-wide TLS settings alone.
+
+GitHub Actions creates each pilot origin and the connector for the duration of a run. The operator encrypts the dedicated connector token to a run-specific public key and hands off only ciphertext. The runner generates and retains the corresponding private key locally until decryption. The report artifact contains browser and origin observations and a filtered connector log. The staging hostname requires an active pilot connector to serve the routes.
