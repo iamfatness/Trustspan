@@ -58,13 +58,13 @@ function observeServerHello(state, chunk) {
   }
 }
 
-async function listen(server) {
+export async function listen(server) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   return server.address().port;
 }
 
-async function observedConnection(targetPort, connect) {
+export async function observedConnection(targetPort, connect) {
   const state = { records: Buffer.alloc(0), handshakes: Buffer.alloc(0) };
   const sockets = new Set();
   const relay = net.createServer(downstream => {
