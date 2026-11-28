@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { openSslStack } from './openssl.mjs';
+import { openSslStack, openSslVerifier } from './openssl.mjs';
 import { command } from './process.mjs';
 import { junit, summary, writeEvidence } from './evidence.mjs';
 import { liveCutoverEvidence, paymentFrame, strictGroupEvidence, tlsEvidence } from './tls.mjs';
@@ -45,7 +45,11 @@ function javaStack(workspace, material) {
 async function run() {
   const workspace = mkdtempSync(join(tmpdir(), 'trustspan-lab-'));
   try {
-    const openssl = openSslStack(process.env.TRUSTSPAN_OPENSSL ?? 'openssl', workspace, fixture);
+    const program = process.env.TRUSTSPAN_OPENSSL ?? 'openssl';
+    const openssl = openSslStack(program, workspace, fixture);
+    const { expired, untrusted, foreignRoot } = openssl.issueRejectionSigners();
+    const credentials = { ...openssl.credentials, expired, untrusted };
+    const foreignVerifier = openSslVerifier(program, workspace, foreignRoot, untrusted.cert);
     const java = args['openssl-only'] ? null : javaStack(workspace, openssl);
     const cases = [
       { direction: 'OpenSSL → OpenSSL', producer: openssl, consumer: openssl, filename: 'openssl.der' },
@@ -63,16 +67,30 @@ async function run() {
       assert.ok(!consumer.verify(openssl.invalidPayload, signature), `${direction} accepted the altered fixture`);
       return { direction, signatureBytes: readFileSync(signature).length, valid: 'accepted', modified: 'rejected' };
     });
-    const wrongRecipient = join(workspace, 'wrong-recipient.xml');
     const fixtureText = readFileSync(openssl.payload, 'utf8');
-    const wrongRecipientText = fixtureText.replace('>LAB-BANK-B<', '>LAB-BANK-C<');
-    assert.notEqual(wrongRecipientText, fixtureText, 'Fixture recipient marker is missing');
-    writeFileSync(wrongRecipient, wrongRecipientText);
+    function changeHeaderParty(name, from, to) {
+      const path = join(workspace, name + '.xml');
+      const altered = fixtureText.replace(`>${from}<`, `>${to}<`);
+      assert.notEqual(altered, fixtureText, 'Fixture party marker is missing');
+      writeFileSync(path, altered);
+      return path;
+    }
+    const wrongRecipient = changeHeaderParty('wrong-recipient', 'LAB-BANK-B', 'LAB-BANK-C');
+    const wrongSender = changeHeaderParty('wrong-sender', 'LAB-BANK-A', 'LAB-BANK-C');
     const wireCases = java ? cases.slice(1) : cases;
     const tests = wireCases.flatMap(({ direction, filename, producer, consumer }, index) => {
-      const signatures = { current: join(workspace, filename), replacement: join(workspace, `replacement-${index}.der`) };
+      const signatures = { current: join(workspace, filename) };
+      for (const key of ['replacement', 'expired', 'untrusted']) {
+        signatures[key] = join(workspace, `${key}-${index}.der`);
+        producer.sign(signatures[key], credentials[key]);
+      }
+      assert.ok(foreignVerifier.verify(openssl.payload, signatures.untrusted),
+        'Untrusted signer must produce valid CMS under its actual issuer');
       const sameIdSignature = join(workspace, `same-id-${index}.der`);
       const wrongRecipientSignature = join(workspace, `wrong-recipient-${index}.der`);
+      const wrongSenderSignature = join(workspace, `wrong-sender-${index}.der`);
+      producer.sign(wrongSenderSignature, credentials.current, wrongSender);
+      assert.ok(consumer.verify(wrongSender, wrongSenderSignature), 'Wrong-sender fixture must be cryptographically valid');
       producer.sign(sameIdSignature, openssl.credentials.current, openssl.invalidPayload);
       producer.sign(wrongRecipientSignature, openssl.credentials.current, wrongRecipient);
       assert.ok(consumer.verify(openssl.invalidPayload, sameIdSignature), 'Re-signed duplicate must be cryptographically valid');
@@ -81,7 +99,6 @@ async function run() {
       const raceLedger = join(workspace, `ledger-race-${index}`);
       mkdirSync(restartLedger);
       mkdirSync(raceLedger);
-      producer.sign(signatures.replacement, openssl.credentials.replacement);
       assert.ok(consumer.verify(openssl.payload, signatures.replacement, openssl.credentials.replacement.cert),
         `${direction} rejected the replacement signature with its own trust pin`);
 
@@ -89,12 +106,20 @@ async function run() {
         const frame = join(workspace, `frame-${index}-${number}`);
         writeFileSync(frame, paymentFrame(readFileSync(payment), readFileSync(signature ?? signatures[key])));
         return { direction, scenario, stage, key, frame, expected, ledger, crl,
-          allowedSigners: allowed.map(label => openssl.credentials[label].cert) };
+          allowedSigners: allowed.map(label => credentials[label].cert) };
       }
 
       const all = [
         { scenario: 'original payment', payment: openssl.payload, expected: 0, key: 'current', allowed: ['current'], stage: 'baseline' },
         { scenario: 'altered amount', payment: openssl.invalidPayload, expected: 1, key: 'current', allowed: ['current'], stage: 'baseline' },
+        { scenario: 'altered protected header', payment: wrongRecipient, expected: 1,
+          key: 'current', allowed: ['current'], stage: 'baseline' },
+        { scenario: 'valid signature with wrong sender', payment: wrongSender, signature: wrongSenderSignature,
+          expected: 2, key: 'current', allowed: ['current'], stage: 'business-policy' },
+        { scenario: 'expired signing certificate under the expected root', payment: openssl.payload, expected: 1,
+          key: 'expired', allowed: ['expired'], stage: 'certificate-trust' },
+        { scenario: 'pinned signing certificate under a different root key', payment: openssl.payload, expected: 1,
+          key: 'untrusted', allowed: ['untrusted'], stage: 'certificate-trust' },
         { scenario: 'valid signature with wrong recipient', payment: wrongRecipient, signature: wrongRecipientSignature,
           expected: 2, key: 'current', allowed: ['current'], stage: 'business-policy' },
         { scenario: 'first delivery', payment: openssl.payload, expected: 0, ledger: restartLedger,

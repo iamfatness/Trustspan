@@ -17,20 +17,23 @@ export function openSslStack(program, workspace, fixture) {
   const root = path('root.pem');
   const rootKey = path('root-key.pem');
   const signerExtensions = path('signer-extensions.cnf');
-  openssl(['req', '-x509', '-newkey', 'ML-DSA-65', '-noenc', '-days', '2', '-subj', '/CN=Trustspan Lab Root',
-    '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0', '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
-    '-keyout', rootKey, '-out', root]);
+  function issueRoot(certificate, key) {
+    openssl(['req', '-x509', '-newkey', 'ML-DSA-65', '-noenc', '-days', '2', '-subj', '/CN=Trustspan Lab Root',
+      '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0', '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
+      '-keyout', key, '-out', certificate]);
+  }
+  issueRoot(root, rootKey);
   writeFileSync(signerExtensions, '[payment_signer]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n'
     + 'subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n');
 
-  function issueSigner(label, serial) {
+  function issueSigner(label, serial, { issuer = root, issuerKey = rootKey, validity = ['-days', '1'] } = {}) {
     const cert = path(`${label}-signer.pem`);
     const key = path(`${label}-signer-key.pem`);
     const request = path(`${label}-signer.csr`);
     const derKey = path(`${label}-signer-key.der`);
     openssl(['req', '-new', '-newkey', 'ML-DSA-65', '-noenc', '-subj', '/CN=LAB-BANK-A',
       '-keyout', key, '-out', request]);
-    openssl(['x509', '-req', '-in', request, '-CA', root, '-CAkey', rootKey, '-set_serial', serial, '-days', '1',
+    openssl(['x509', '-req', '-in', request, '-CA', issuer, '-CAkey', issuerKey, '-set_serial', serial, ...validity,
       '-extfile', signerExtensions, '-extensions', 'payment_signer', '-out', cert]);
     openssl(['pkcs8', '-topk8', '-nocrypt', '-in', key, '-outform', 'DER', '-out', derKey]);
     return { cert, key, derKey };
@@ -63,6 +66,19 @@ export function openSslStack(program, workspace, fixture) {
   return {
     ...openSslVerifier(program, workspace, root, credentials.current.cert),
     version, payload, invalidPayload, root, credentials, revocationList, transportCert, transportKey, transportStore,
+    issueRejectionSigners() {
+      const foreignRoot = path('foreign-root.pem');
+      const foreignKey = path('foreign-root-key.pem');
+      issueRoot(foreignRoot, foreignKey);
+      return {
+        expired: issueSigner('expired', '3', {
+          validity: ['-not_before', '20200101000000Z', '-not_after', '20200102000000Z'],
+        }),
+        // Keep the issuer DN identical so that a name match cannot establish trust.
+        untrusted: issueSigner('untrusted', '4', { issuer: foreignRoot, issuerKey: foreignKey }),
+        foreignRoot,
+      };
+    },
     sign(output, credential = credentials.current, content = payload) {
       openssl(['cms', '-sign', '-binary', '-md', 'sha512', '-in', content, '-signer', credential.cert, '-inkey', credential.key,
         '-outform', 'DER', '-out', output]);
