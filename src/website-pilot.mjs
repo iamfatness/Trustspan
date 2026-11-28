@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -84,7 +84,8 @@ async function startOrigins() {
             publicKey: x509.publicKey.asymmetricKeyType },
         };
         console.log(JSON.stringify(result));
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Connection': 'close' }).end(JSON.stringify(result));
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Connection': 'close' })
+          .end(JSON.stringify(result));
       } catch {
         res.writeHead(500).end();
       }
@@ -178,14 +179,15 @@ function originResult(status, responseBody, policy, name) {
   return origin ?? null;
 }
 
-async function browserCase(engine, engineName, policy, hostname) {
+async function browserCase(engine, engineName, policy, hostname, attempt) {
   return withEdgeObserver(hostname, async port => {
     const browser = await engine.launch({ ...(engineName === 'Chrome' && { channel: 'chrome' }),
       proxy: { server: 'http://127.0.0.1:' + port } });
     try {
       const page = await browser.newPage();
-      const name = engineName.toLowerCase() + '-' + policy;
-      const response = await page.goto(`https://${hostname}/__trustspan/${policy}?case=${name}`, { timeout: 25_000 });
+      const name = `${engineName.toLowerCase()}-${policy}-${attempt}`;
+      const response = await page.goto(`https://${hostname}/__trustspan/${policy}?case=${name}`,
+        { waitUntil: 'commit', timeout: 20_000 });
       assert.ok(response, 'Browser navigation did not produce an HTTP response');
       const timing = response.request().timing();
       const auth = await response.securityDetails();
@@ -193,7 +195,7 @@ async function browserCase(engine, engineName, policy, hostname) {
       assert.match(auth.protocol, /1\.3/);
       const status = response.status();
       const headers = response.headers();
-      return { browser: engineName, version: browser.version(), policy, hostname, status, edgeAuthentication: auth,
+      return { browser: engineName, version: browser.version(), policy, hostname, attempt, status, edgeAuthentication: auth,
         cloudflare: { ray: headers['cf-ray'] ?? null, challenge: headers['cf-mitigated'] ?? null },
         browserConnectMs: timing.connectStart >= 0 && timing.connectEnd >= 0 ? timing.connectEnd - timing.connectStart : null,
         origin: status === 200 ? originResult(status, await response.text(), policy, name) : null };
@@ -252,7 +254,10 @@ async function measure() {
   assert.ok(hostname === managedHostname || /^[a-z0-9-]+\.trycloudflare\.com$/.test(hostname),
     'Unexpected Cloudflare pilot hostname');
   const selectOrigin = policy => {
-    if (quickHostname) writeFileSync(activeOriginFile, policy);
+    if (!quickHostname) return;
+    const next = activeOriginFile + '.next';
+    writeFileSync(next, policy);
+    renameSync(next, activeOriginFile);
   };
   const result = {
     browsers: [],
@@ -268,10 +273,20 @@ async function measure() {
   for (const [engine, name] of [[chromium, 'Chrome'], [firefox, 'Firefox']]) {
     for (const policy of ['compatible', 'hybrid', 'classical']) {
       selectOrigin(policy);
-      try {
-        result.browsers.push(await browserCase(engine, name, policy, hostname));
-      } catch (error) {
-        result.browsers.push({ browser: name, policy, hostname, error: error.message });
+      let firstTimeout;
+      for (const attempt of [1, 2]) {
+        try {
+          const observed = await browserCase(engine, name, policy, hostname, attempt);
+          result.browsers.push({ ...observed, ...(firstTimeout && { firstTimeout }) });
+          break;
+        } catch (error) {
+          if (attempt === 1 && error.name === 'TimeoutError') {
+            firstTimeout = error.message;
+            continue;
+          }
+          result.browsers.push({ browser: name, policy, hostname, attempt, error: error.message, firstTimeout });
+          break;
+        }
       }
       record();
     }
