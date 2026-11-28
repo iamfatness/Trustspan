@@ -205,11 +205,12 @@ async function probeClassicalClient(hostname) {
   const started = performance.now();
   const options = { ...profile, ecdhCurve: 'X25519', hostname, path: '/__trustspan/compatible?case=' + name, agent: false };
   const result = await httpsProbe(options);
+  const elapsedMs = performance.now() - started;
   const wire = command('openssl', ['s_client','-connect', hostname + ':443', '-servername', hostname,
     '-verify_hostname', hostname, '-verify_return_error', '-tls1_3', '-groups', 'X25519', '-brief']);
   assert.match(wire.stderr + wire.stdout, /X25519/i);
   const origin = result.status === 200 ? originResult(200, result.data, 'compatible', name) : null;
-  return { offeredGroup: 'X25519', status: result.status, origin, elapsedMs: performance.now() - started };
+  return { offeredGroup: 'X25519', status: result.status, origin, elapsedMs };
 }
 
 async function localOriginControls() {
@@ -220,7 +221,11 @@ async function localOriginControls() {
   const reply = await httpsProbe({ ...base, port: modes.compatible.port, path: '/__trustspan/compatible?case=local-classical-compat' });
   assert.equal(reply.status, 200);
   assert.equal(originResult(reply.status, reply.data, 'compatible', 'local-classical-compat').group.codePoint, 29);
-  return { classicalToStrictOrigin: 'refused', classicalToCompatibleOrigin: 'accepted' };
+  const strict = await httpsProbe({ ...base, ecdhCurve: GROUP, port: modes.hybrid.port,
+    path: '/__trustspan/hybrid?case=local-hybrid-strict' });
+  assert.equal(strict.status, 200);
+  assert.equal(originResult(strict.status, strict.data, 'hybrid', 'local-hybrid-strict').group.codePoint, 4588);
+  return { classicalToStrictOrigin: 'refused', classicalToCompatibleOrigin: 'accepted', hybridToStrictOrigin: 'accepted' };
 }
 
 async function measure() {
@@ -264,8 +269,10 @@ async function measure() {
   console.log(JSON.stringify(result, null, 2));
   for (const browser of result.browsers) {
     assert.ok(!browser.error, browser.error);
-    if (browser.policy === 'compatible') compatible(browser);
-    else assert.ok([200, 502, 525].includes(browser.status), `Unexpected intermediary status ${browser.status}`);
+    assert.equal(browser.status, 200, `${browser.browser} ${browser.policy} origin was not reached`);
+    assert.deepEqual(browser.edgeGroups.map(observed => observed.codePoint), [4588], 'Expected hybrid browser-to-edge key agreement');
+    const expectedOriginGroup = browser.policy === 'classical' ? 29 : 4588;
+    assert.equal(browser.origin?.group?.codePoint, expectedOriginGroup, `Unexpected key agreement on the ${browser.policy} origin`);
   }
   assert.ok(!result.classicalEdge.error, result.classicalEdge.error);
   compatible(result.classicalEdge);
