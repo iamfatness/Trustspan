@@ -27,11 +27,12 @@ function loadPolicy(path) {
   const policy = JSON.parse(bytes);
   if (policy?.profile === 'trust-chain-cutover') {
     const reference = JSON.parse(readFileSync(cutoverPolicy));
-    const { targetId, topology, ...rules } = policy;
+    const { targetId, topology, timingBudgetMs, ...rules } = policy;
     const { targetId: _, topology: expectedTopology, ...expectedRules } = reference;
     const hops = topology?.hops;
     const dns = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/;
-    if (typeof targetId !== 'string' || !safeName.test(targetId) ||
+    if ((timingBudgetMs !== undefined && (!Number.isSafeInteger(timingBudgetMs) || timingBudgetMs < 1)) ||
+      typeof targetId !== 'string' || !safeName.test(targetId) ||
       typeof topology?.id !== 'string' || !safeName.test(topology.id) ||
       !isDeepStrictEqual(rules, expectedRules) || !isDeepStrictEqual(Object.keys(hops ?? {}).sort(), Object.keys(expectedTopology.hops).sort()) ||
       Object.values(hops).some(hop => typeof hop !== 'string' || !dns.test(hop)) || new Set(Object.values(hops)).size !== 2 ||
@@ -178,7 +179,8 @@ function releaseSummary(report) {
   return [
     '# Trustspan release check', '', '**' + report.verdict + '**', '',
     ...(first ? ['First finding · ' + first.id + ' · ' + first.reason, '',
-      'Expected ' + JSON.stringify(first.expected ?? null), 'Observed ' + JSON.stringify(first.observed ?? null), '',
+      'Expected ' + JSON.stringify(first.expected ?? null), 'Observed ' + JSON.stringify(first.observed ?? null),
+      ...(first.timing ? ['Timing · ' + JSON.stringify(first.timing)] : []), '',
       'Evidence · ' + first.evidence.join(', '), ''] : []),
     ...(baseline ? ['## Baseline comparison', '', 'Status · ' + baseline.status,
       'Baseline run · ' + (baseline.baselineRunId ?? 'unavailable'), ...(baseline.reason ? ['Reason · ' + baseline.reason] : []), '',
@@ -224,6 +226,8 @@ try {
     const native = await collectCutover(policy, policyPath, values.fixture, report.runId);
     const rows = cutoverEvidence(native.rows, policy);
     report.adapter = native.adapter;
+    const goVersions = new Set(rows.map(row => row.goVersion));
+    if (native.adapter === 'reference' && goVersions.size === 1 && rows[0].goVersion) report.tools.go = rows[0].goVersion;
     writeEvidence(artifact(folder, 'cutover.json'), JSON.stringify(rows, null, 2) + '\n');
     report.rules = cutoverRules(rows, policy, values.fixture);
   } else {
