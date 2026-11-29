@@ -7,6 +7,9 @@ const files = {
   '/mark.svg': ['mark.svg', 'image/svg+xml'],
   '/trustspan-logo-dark.svg': ['trustspan-logo-dark.svg', 'image/svg+xml'],
   '/trustspan-logo-light.svg': ['trustspan-logo-light.svg', 'image/svg+xml'],
+  '/evidence/': ['evidence/index.html', 'text/html; charset=utf-8'],
+  '/evidence/https-pilot-v1.json': ['evidence/https-pilot-v1.json', 'application/json; charset=utf-8'],
+  '/evidence/data-retry-v1.json': ['evidence/data-retry-v1.json', 'application/json; charset=utf-8'],
   '/bridge.webp': ['bridge.webp', 'image/webp', true],
 };
 
