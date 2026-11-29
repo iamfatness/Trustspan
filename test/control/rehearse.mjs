@@ -19,6 +19,7 @@ mkdirSync(output, { recursive: true });
 const context = 'kind-trustspan-release';
 const service = 'http://127.0.0.1:' + (process.env.TRUSTSPAN_PORT ?? '8788');
 const reports = [];
+const payload = document => JSON.parse(Buffer.from(document.payload, 'base64url'));
 const continuity = {};
 const git = variant => readFileSync(join(location, variant + '.git'), 'utf8').trim();
 const stored = (target, name) => join(location, target, name);
@@ -163,6 +164,7 @@ async function gateway(target) {
   });
   await kubectl('-n', target, 'rollout', 'restart', 'deployment/preview-candidate', 'deployment/preview-missing', 'deployment/preview-stale');
   const baseline = await gatewayObserve(target, 'gateway', 'baseline', 'baseline');
+  expectPassingObservation(baseline, target + ' live baseline');
   const proposeVariant = async (variant, omit) => propose(target, {
     baseline, sourceCommit, baselineGit: git('baseline'), candidateGit: git(variant), expectedRevision: revisionFor(target, variant),
     candidate: await gatewayObserve(target, omit ? 'preview-missing' : 'preview-' + variant, variant, 'promotion', omit),
@@ -226,6 +228,12 @@ async function gateway(target) {
   reports.at(-1).rehearsalMs = Date.now() - started;
 }
 
+function expectPassingObservation(document, scope) {
+  const observed = payload(document);
+  const diagnostic = observed.checks.filter(item => item.verdict !== 'pass').map(item => item.id + ':' + item.reason).join(', ');
+  assert.equal(observed.verdict, 'pass', scope + ': ' + diagnostic);
+}
+
 async function native(target, policy, rejected) {
   const sample = async (fixture, phase, omit = false) => {
     const args = ['--policy', policy, '--source-commit', sourceCommit, '--fixture', fixture];
@@ -235,9 +243,7 @@ async function native(target, policy, rejected) {
     return { observation, rev };
   };
   const baseline = (await sample('reference', 'baseline')).observation;
-  const baselineResult = JSON.parse(Buffer.from(baseline.payload, 'base64url'));
-  const diagnostic = baselineResult.checks.filter(item => item.verdict !== 'pass').map(item => item.id + ':' + item.verdict).join(', ');
-  assert.equal(baselineResult.verdict, 'pass', target + ' baseline: ' + diagnostic);
+  expectPassingObservation(baseline, target + ' baseline');
   for (const [label, fixture, verdict, omit] of [
     ['passing', 'reference', 'pass', false], ['rejected', rejected, 'fail', false], ['missing', 'reference', 'unknown', true],
   ]) {
