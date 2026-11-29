@@ -169,3 +169,18 @@ summary:hover, details[open] summary { color: var(--mint); }
 @media (max-width: 400px) {
   .evidence div, .example div { grid-template-columns: 1fr; gap: 0; }
 }
+
+.report-link a, .report-body a { color: var(--mint); font-weight: 700; }
+.report-body { max-width: 1040px; }
+.report-body h1 { font-size: clamp(2.75rem, 7vw, 5rem); }
+.report-body h2 { font-size: clamp(2rem, 4.5vw, 3.6rem); }
+.report-body section { margin-top: 3rem; }
+.report-body p { color: var(--muted); max-width: 70ch; }
+.report-table { overflow: auto; margin-block: 1.25rem; border: 1px solid var(--line); border-radius: 6px; }
+.report-table table { width: 100%; border-collapse: collapse; }
+.report-table th, .report-table td { padding: .7rem .85rem; text-align: left; vertical-align: top; }
+.report-table thead { background: var(--panel); }
+.report-table tbody tr { border-top: 1px solid var(--line); }
+.report-table code { white-space: nowrap; }
+.report-body code { overflow-wrap: anywhere; }
+.report-actions { display: flex; flex-wrap: wrap; gap: .5rem 1.4rem; }

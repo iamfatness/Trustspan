@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Interoperability evidence — Trustspan</title>
+  <meta name="description" content="Observed TLS key exchange across Cloudflare and a verified cross-stack upload retry.">
+  <link rel="canonical" href="https://trustspan.iamfatness.us/evidence/">
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="wrap nav">
+      <a class="brand" href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" alt="" width="165" height="44"></a>
+      <a class="repo" href="/#lab">Interop Lab</a>
+    </div>
+  </header>
+  <main id="main" class="section">
+    <div class="wrap report-body">
+      <h1>Interoperability evidence</h1>
+      <p>These first measurements cover a public HTTPS route and a controlled, authenticated upload retry. Each report records the observed behavior and the evidence available to judge it.</p>
+      <section aria-labelledby="website-title">
+        <h2 id="website-title">Website HTTPS</h2>
+        <p>The trial policy requires <code>X25519MLKEM768</code> and verified peer identity on each connection. HTTP outcomes are recorded separately.</p>
+        <div class="report-table" tabindex="0" role="region" aria-label="Website HTTPS connection results">
+          <table>
+            <thead>
+              <tr><th scope="col">Client</th><th scope="col">Hop</th><th scope="col">Key exchange</th><th scope="col">Certificate identity</th><th scope="col">HTTP</th><th scope="col">TLS policy</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">Chromium · live browser</th><td>Client to Cloudflare</td><td><code>X25519MLKEM768</code></td><td>iamfatness.us (verified)</td><td>200</td><td><strong>Pass</strong></td></tr>
+              <tr><th scope="row">Chromium · live browser</th><td>Cloudflare to GitHub Raw</td><td><code>Unknown</code></td><td>Unknown</td><td>200</td><td><strong>Unknown</strong></td></tr>
+              <tr><th scope="row">Chromium · GitHub Actions</th><td>Client to Cloudflare</td><td><code>X25519MLKEM768</code></td><td>iamfatness.us (verified)</td><td>403</td><td><strong>Pass</strong></td></tr>
+              <tr><th scope="row">Chromium · GitHub Actions</th><td>Cloudflare to GitHub Raw</td><td><code>Unknown</code></td><td>Unknown</td><td>Unknown</td><td><strong>Unknown</strong></td></tr>
+              <tr><th scope="row">Node/OpenSSL · X25519 only</th><td>Client to Cloudflare</td><td><code>X25519</code></td><td>iamfatness.us (verified)</td><td>403</td><td><strong>Fail</strong></td></tr>
+              <tr><th scope="row">Node/OpenSSL · X25519 only</th><td>Cloudflare to GitHub Raw</td><td><code>Unknown</code></td><td>Unknown</td><td>Unknown</td><td><strong>Unknown</strong></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The live Chromium request fetched the pinned fixture. Both GitHub Actions requests received HTTP 403 after TLS negotiation. Cloudflare’s Worker fetch API did not expose the upstream TLS key exchange or certificate identity.</p>
+        <div class="report-actions">
+          <a href="/evidence/https-pilot-v1.json">HTTPS report JSON</a>
+          <a href="https://github.com/iamfatness/Trustspan/actions/runs/46210236277">View the HTTPS workflow run</a>
+          <a href="https://trustspan-https.iamfatness.us/">Open the test hostname</a>
+        </div>
+      </section>
+      <section aria-labelledby="data-title">
+        <h2 id="data-title">Authenticated upload retry</h2>
+        <p>curl and the Node HTTPS receiver negotiated <code>X25519MLKEM768</code> with mutual certificate authentication. The lab cut the first upload after 540,479 bytes and confirmed HTTP 404 on readback. The full retry committed one object and returned all 4,194,304 bytes with the expected SHA-256 digest.</p>
+        <dl class="evidence">
+          <div><dt>Verdict</dt><dd>Pass</dd></div>
+          <div><dt>SHA-256</dt><dd><code>4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3</code></dd></div>
+        </dl>
+        <div class="report-actions">
+          <a href="/evidence/data-retry-v1.json">Upload-retry report JSON</a>
+          <a href="https://github.com/iamfatness/Trustspan/actions/runs/46210379213/job/141182523113">View the retry workflow run</a>
+        </div>
+      </section>
+      <section aria-labelledby="reproduce-title">
+        <h2 id="reproduce-title">Reproduce the runs</h2>
+        <p>Both commands produce versioned JSON and a readable summary with the TLS and application outcomes.</p>
+        <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/https-pilot.md">Open the reproduction guide</a>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
