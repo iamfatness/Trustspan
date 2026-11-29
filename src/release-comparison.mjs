@@ -5,7 +5,8 @@ const fields = ['schemaVersion', 'profile', 'scenarioVersion', 'targetId', 'topo
 const isProductRule = rule => !['baseline.comparison', 'release.execution'].includes(rule.id);
 
 function groupRules(report) {
-  const rules = report.rules.filter(isProductRule);
+  const rules = report.rules.filter(rule => isProductRule(rule) &&
+    (report.profile !== 'trust-chain-cutover' || rule.id !== 'trust-chain.cutover-b.recovery'));
   const byId = new Map(rules.map(rule => [rule.id, rule]));
   return byId.size === rules.length ? byId : null;
 }
@@ -29,7 +30,10 @@ export function compareReports(baseline, candidate) {
   const before = groupRules(baseline);
   const after = groupRules(candidate);
   if (!before?.size || !after?.size || before.size !== after.size ||
-    [...after.keys()].some(id => !before.has(id))) return incompatible('baseline-rule-set-mismatch');
+    [...after.keys()].some(id => !before.has(id) || (candidate.profile === 'trust-chain-cutover' &&
+      (!isDeepStrictEqual(before.get(id).expected, after.get(id).expected) ||
+       before.get(id).scenarioId !== after.get(id).scenarioId ||
+       !isDeepStrictEqual(before.get(id).hopIds, after.get(id).hopIds))))) return incompatible('baseline-rule-set-mismatch');
 
   const differences = [];
   for (const [id, rule] of after) {
