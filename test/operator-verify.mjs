@@ -12,7 +12,7 @@ const trust = trustPolicy(config, selected);
 const profile = bundle.kind === 'profile-matrix';
 const verifier = profile ? verifyProfileBundle : verifyBundle;
 const verify = (value, scope = selected, keys = trust, now = Date.now()) => verifier(value, scope, keys, now);
-assert.deepEqual(verify(bundle).decisions.map(item => item.verdict), profile ? ['pass', 'fail', 'unknown'] : ['fail', 'pass', 'pass']);
+assert.deepEqual(verify(bundle).decisions.map(item => item.verdict), profile ? ['pass', 'fail', 'unknown'] : ['fail', 'pass', 'unknown', 'pass']);
 
 const tampered = structuredClone(bundle);
 const changed = profile ? 'candidate' : 'deployment';

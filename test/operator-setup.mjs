@@ -21,7 +21,7 @@ if (mode === 'prepare') {
     maxObservationAgeSeconds: 86400, maxApprovalAgeSeconds: 7 * 86400,
     evidenceKeys: [signer('publisher')], approvalKeys: [signer('reviewer')] });
 } else if (mode === 'bundle') {
-  const contents = Object.fromEntries(['baseline', 'approval', 'blocked', 'deployment', 'rollback']
+  const contents = Object.fromEntries(['baseline', 'approval', 'blocked', 'deployment', 'unknown', 'rollback']
     .map(name => [name, readJson(join(output, name + '.json'))]));
   const actual = decode => JSON.parse(Buffer.from(decode.payload, 'base64url'));
   assert.equal(actual(contents.blocked).checks.find(row => row.id === 'upstream-tls').reason, 'untrusted-chain');

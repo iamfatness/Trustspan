@@ -4,6 +4,10 @@
 
 Trustspan is an open standards project for post-quantum interoperability across websites, data transport, and financial messaging. **Trustspan Interop Lab** is its first deliverable. The lab is a CLI and CI suite that produces observable evidence of post-quantum transport and application behavior. [Profile roadmap](docs/profiles.md)
 
+## v0.5 operator-owned staging
+
+Rehearse an Envoy trust-chain cutover in Docker or Kubernetes. Approve a baseline, block a stale candidate, verify the corrected deployment, and verify rollback. The same signed evidence contract covers authenticated upload rotation and synthetic ISO 20022 signing. [Install guide](docs/release-v0.5.md) · [Public evidence](https://trustspan.iamfatness.us/evidence/#operator-staging)
+
 ## v0.4 staging release gate
 
 The same release workflow compares an Envoy trust-chain cutover, an authenticated upload retry, and a synthetic ISO 20022 signing-key cutover against approved baselines. [Quickstart](docs/release-v0.4.md) · [Public evidence](https://trustspan.iamfatness.us/evidence/#staging-release)

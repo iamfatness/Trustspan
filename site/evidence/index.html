@@ -22,6 +22,28 @@
       <h1>Interoperability evidence</h1>
       <p>Each report records the connection and workload observations that support the release decision.</p>
 
+      <section id="operator-staging" aria-labelledby="operator-title">
+        <h2 id="operator-title">v0.5 operator-owned staging</h2>
+        <p>Trustspan used the same manifest schema and signature policy across four clean runs. An independent runner verified the bundles.</p>
+        <div class="report-table" tabindex="0" role="region" aria-label="Operator staging profiles and verified outcomes">
+          <table>
+            <thead><tr><th scope="col">Profile</th><th scope="col">Fixture</th><th scope="col">Verified outcomes</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Website and API TLS</th><td>Standalone Envoy and two TLS origins</td><td>Approved baseline, blocked stale trust, corrected cutover, and verified rollback.</td></tr>
+              <tr><th scope="row">Website and API TLS</th><td>Envoy and two TLS origins in Kubernetes</td><td>The same lifecycle verified on a Kubernetes runner. Both gateway runs also blocked promotion when the upstream observation was withheld.</td></tr>
+              <tr><th scope="row">Authenticated uploads</th><td>Mutual TLS upload and readback</td><td>The replacement credential committed one verified object. Accepting a retired credential blocked promotion. Withholding readback evidence also blocked promotion.</td></tr>
+              <tr><th scope="row">Synthetic ISO 20022</th><td>OpenSSL and Java/Bouncy Castle receivers</td><td>Both receivers verified rollover and rejected a replay after restart. Accepting a retired key or withholding replay evidence blocked promotion.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The bundles contain coded checks and digests. The verifier checks both signature roles, the target environment, freshness, and the approved revision. The release includes an explicit timestamp for verifying historical evidence.</p>
+        <div class="report-actions">
+          <a href="https://github.com/iamfatness/Trustspan/blob/v0.5.0/docs/release-v0.5.md">Install and verify v0.5</a>
+          <a href="https://github.com/iamfatness/Trustspan/releases/download/v0.5.0/trustspan-v0.5.0-evidence.zip">Download signed evidence</a>
+          <a href="https://github.com/iamfatness/Trustspan/releases/tag/v0.5.0">View tagged release and CI run</a>
+        </div>
+      </section>
+
       <section id="staging-release" aria-labelledby="staging-title">
         <h2 id="staging-title">v0.4 staging release gate</h2>
         <p>Three profiles ran on clean CI runners. Each passed against an approved baseline, failed when the fixture changed a required behavior, and returned unknown when a required observation was withheld.</p>

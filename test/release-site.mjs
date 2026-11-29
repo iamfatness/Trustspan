@@ -48,3 +48,10 @@ for (const name of ['envoy-trust-chain-cutover.json', 'upload-rotation.json', 'p
   assert.ok(html.includes('/releases/download/v0.4.0/' + name), 'Missing staging release asset ' + name);
 }
 console.log('The v0.4 evidence, quickstart, and legacy reports are linked.');
+
+assert.match(home, /href="\/evidence\/#operator-staging"/);
+assert.match(html, /id="operator-staging"/);
+assert.match(html, /\/blob\/v0\.5\.0\/docs\/release-v0\.5\.md/);
+assert.match(html, /\/releases\/download\/v0\.5\.0\/trustspan-v0\.5\.0-evidence\.zip/);
+assert.match(html, /verified rollback/);
+console.log('The v0.5 install guide and signed evidence are linked.');

@@ -42,9 +42,21 @@ jobs:
         run: go -C staging/https-gate test ./...
       - name: Rehearse the gateway release lifecycle
         run: |
-          date -u
-          bash test/operator-gateway.sh "$TOPOLOGY" "artifacts/operator/$TOPOLOGY"
-          date -u
+          dir="artifacts/operator/$TOPOLOGY"
+          started=$SECONDS
+          bash test/operator-gateway.sh "$TOPOLOGY" "$dir"
+          elapsed=$((SECONDS-started))
+          {
+            node --version
+            go version
+            docker version --format 'Docker {{.Server.Version}}'
+            cat staging/https-gate/envoy-image.txt
+            if [[ "$TOPOLOGY" == kubernetes-envoy ]]; then
+              kind version
+              kubectl version
+            fi
+            echo "Rehearsal seconds: $elapsed"
+          } | tee "$dir/runtime.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: operator-${{ matrix.topology }}
@@ -87,7 +99,23 @@ jobs:
         run: |
           mvn -B -ntp -f java/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.9.0:copy-dependencies
           echo "TRUSTSPAN_BC_CLASSPATH=$PWD/java/target/dependency/*" >> "$GITHUB_ENV"
-      - run: bash test/operator-profile.sh "$STAGE_PROFILE" "artifacts/operator/$STAGE_PROFILE"
+      - name: Run adapter conformance
+        run: |
+          dir="artifacts/operator/$STAGE_PROFILE"
+          started=$SECONDS
+          bash test/operator-profile.sh "$STAGE_PROFILE" "$dir"
+          elapsed=$((SECONDS-started))
+          {
+            node --version
+            openssl version
+            if [[ "$STAGE_PROFILE" == upload-rotation ]]; then
+              go version
+            else
+              java -version 2>&1
+              find java/target/dependency -maxdepth 1 -name 'bc*.jar' -printf '%f\n' | sort
+            fi
+            echo "Conformance seconds: $elapsed"
+          } | tee "$dir/runtime.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: operator-${{ matrix.profile }}

@@ -1,0 +1,114 @@
+name: Publish Trustspan v0.5.0
+on:
+  pull_request:
+    paths: ['.github/workflows/publish-v05.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-v05.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: trustspan-v05-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  verify:
+    uses: ./.github/workflows/operator-staging.yml
+  package:
+    runs-on: ubuntu-26.04
+    needs: verify
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: operator-*
+          path: artifacts
+      - name: Package signed evidence and verify the site
+        run: |
+          test "$(node -p 'require("./package.json").version')" = 0.5.0
+          mkdir dist
+          date -u +%Y-%m-%dT%H:%M:%S.%3NZ > artifacts/verified-at.txt
+          node test/operator-release.mjs artifacts "$GITHUB_SHA"
+          (cd artifacts && zip -qr ../dist/trustspan-v0.5.0-evidence.zip operator-* verified-at.txt)
+          (cd dist && sha256sum trustspan-v0.5.0-evidence.zip > SHA256SUMS)
+          node site/build-worker.mjs dist/site-worker.mjs
+          node test/release-site.mjs dist/site-worker.mjs
+          sha256sum dist/site-worker.mjs
+          cat > dist/release-notes.md <<'NOTES'
+          Trustspan v0.5 rehearses a staged Envoy trust-chain cutover on standalone Docker and Kubernetes. Both runs approve a baseline, block stale upstream trust, verify the corrected deployment and workload, and verify rollback to the approved revision. Withheld upstream evidence blocks promotion as unknown.
+
+          Authenticated upload rotation and synthetic ISO 20022 signing use the same versioned target and signed evidence contract. Separate runners verify passing, blocked and unknown outcomes and reject tampered, stale, or incorrectly scoped evidence.
+
+          [Install guide](https://github.com/iamfatness/Trustspan/blob/v0.5.0/docs/release-v0.5.md) · [Public evidence](https://trustspan.iamfatness.us/evidence/#operator-staging)
+
+          The runs use Trustspan-controlled staging and synthetic workloads. The archive contains the signed envelopes, published verification keys, runtime and timing metadata, and the reference time for historical verification.
+          NOTES
+          printf '\nVerified source %s. [Clean runners and independent verification](%s/%s/actions/runs/%s).\n' \
+            "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> dist/release-notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-v05-release
+          path: dist/
+          if-no-files-found: error
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    needs: package
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: trustspan-v05-release
+          path: dist
+      - name: Tag and publish the verified source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag=v0.5.0
+          (cd dist && sha256sum -c SHA256SUMS)
+          existing="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")"
+          if [[ -z "$existing" ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"
+          else
+            [[ "$existing" == "$GITHUB_SHA" ]]
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          if ! gh release view "$tag" --json tagName >/dev/null 2>&1; then
+            gh release create "$tag" dist/trustspan-v0.5.0-evidence.zip dist/SHA256SUMS \
+              --verify-tag --title "Trustspan v0.5.0 operator staging" --notes-file dist/release-notes.md
+          fi
+          test "$(gh release view "$tag" --json assets --jq '.assets | length')" = 2
+  verify-public:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    needs: publish
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Download and verify the public release from a separate runner
+        run: |
+          base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v0.5.0"
+          for name in trustspan-v0.5.0-evidence.zip SHA256SUMS; do
+            curl --fail --silent --show-error --location --retry 4 --retry-all-errors --max-time 25 "$base/$name" -o "$name"
+          done
+          sha256sum -c SHA256SUMS
+          unzip -q trustspan-v0.5.0-evidence.zip -d proof
+          node test/operator-release.mjs proof "$GITHUB_SHA"
+          for dir in proof/operator-*; do
+            node src/operator-stage.mjs verify --manifest "$dir/target.json" --trust "$dir/trust.json" \
+              --bundle "$dir/bundle.json" --at "$(cat proof/verified-at.txt)"
+          done

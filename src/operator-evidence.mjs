@@ -189,20 +189,21 @@ export function compare({ baseline, approval, candidate }, selected, trust, now,
 }
 
 export function verifyBundle(bundle, selected, trust, now) {
-  shape(bundle, ['schemaVersion', 'baseline', 'approval', 'blocked', 'deployment', 'rollback'], 'Invalid evidence bundle');
+  shape(bundle, ['schemaVersion', 'baseline', 'approval', 'blocked', 'deployment', 'unknown', 'rollback'], 'Invalid evidence bundle');
   assert.equal(bundle.schemaVersion, 1, 'Unsupported bundle version');
-  const decisions = ['blocked', 'deployment', 'rollback'].map(key => compare({
+  assert.equal(selected.profile, 'gateway-tls', 'Gateway bundle requires the gateway profile');
+  const labels = ['blocked', 'deployment', 'unknown', 'rollback'];
+  const measurements = labels.map(key => validateObservation(bundle[key], selected, trust, now));
+  const decisions = labels.map(key => compare({
     baseline: bundle.baseline, approval: bundle.approval, candidate: bundle[key],
-  }, selected, trust, now, key === 'blocked' ? 'promotion' : key));
-  const [blocked, deployment, rollback] = ['blocked', 'deployment', 'rollback'].map(key => validateObservation(bundle[key], selected, trust, now));
-  assert.equal(new Set([blocked.requestId, deployment.requestId, rollback.requestId]).size, 3, 'Replayed observations');
-  assert.ok(timed(blocked.recordedAt, 'blocked timestamp') <= timed(deployment.recordedAt, 'deployment timestamp') &&
-    timed(deployment.recordedAt, 'deployment timestamp') <= timed(rollback.recordedAt, 'rollback timestamp'), 'Out-of-order observations');
-  assert.equal(decisions[0].verdict, 'fail', 'Blocked candidate must fail');
-  assert.equal(decisions[1].verdict, 'pass', 'Applied candidate must pass');
-  assert.notEqual(deployment.observedRevision, decisions[1].approvedRevision, 'Deployment must demonstrate a configuration change');
-  assert.equal(decisions[2].verdict, 'pass', 'Rollback must restore the approved revision and workload');
-  return { environment: selected.environment, targetSha256: selected.targetSha256, decisions };
+  }, selected, trust, now, ['blocked', 'unknown'].includes(key) ? 'promotion' : key));
+  assert.equal(new Set(measurements.map(item => item.requestId)).size, labels.length, 'Replayed observations');
+  const times = measurements.map(item => timed(item.recordedAt, 'observation timestamp'));
+  assert.ok(times.every((time, index) => index === 0 || time >= times[index - 1]), 'Out-of-order observations');
+  assert.deepEqual(decisions.map(item => item.verdict), ['fail', 'pass', 'unknown', 'pass'], 'Unverified gateway outcomes');
+  assert.notEqual(measurements[1].observedRevision, decisions[1].approvedRevision, 'Deployment must demonstrate a configuration change');
+  return { environment: selected.environment, targetSha256: selected.targetSha256,
+    decisions: labels.map((name, index) => ({ case: name, ...decisions[index] })) };
 }
 
 export function verifyProfileBundle(bundle, selected, trust, now) {
