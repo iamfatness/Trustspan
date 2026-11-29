@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Interoperability evidence — Trustspan</title>
-  <meta name="description" content="Observed TLS key exchange across Cloudflare and a verified cross-stack upload retry.">
+  <meta name="description" content="Reproducible Trustspan evidence for a TLS trust-chain cutover, the public HTTPS path, and authenticated upload retries.">
   <link rel="canonical" href="https://trustspan.iamfatness.us/evidence/">
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
@@ -20,8 +20,31 @@
   <main id="main" class="section">
     <div class="wrap report-body">
       <h1>Interoperability evidence</h1>
-      <p>These first measurements cover a public HTTPS route and a controlled, authenticated upload retry. Each report records the observed behavior and the evidence available to judge it.</p>
+      <p>Each report records the connection and workload observations that support the release decision.</p>
 
+      <section id="cutover" aria-labelledby="cutover-title">
+        <h2 id="cutover-title">v0.3 trust-chain cutover</h2>
+        <p>The origin switched from trust root A to B. The client still reached the proxy, but a stale proxy bundle rejected the origin chain. Recovery applied the approved bundle and delivered the expected bytes with a verified digest.</p>
+        <div class="report-table" tabindex="0" role="region" aria-label="Trust-chain cutover baseline, failure, recovery, and unknown">
+          <table>
+            <thead><tr><th scope="col">Reference run</th><th scope="col">Client to proxy</th><th scope="col">Proxy to origin</th><th scope="col">Workload</th><th scope="col">Release check</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><a href="https://github.com/iamfatness/Trustspan/releases/download/v0.3.0/trustspan-cutover-baseline.json">Baseline</a></th><td>Verified</td><td>Verified</td><td>Bytes and digest verified</td><td><strong>Pass</strong></td></tr>
+              <tr><th scope="row"><a href="https://github.com/iamfatness/Trustspan/releases/download/v0.3.0/trustspan-cutover-stale.json">Stale trust</a></th><td>Verified</td><td>Untrusted chain</td><td>Gateway error</td><td><strong>Fail</strong></td></tr>
+              <tr><th scope="row"><a href="https://github.com/iamfatness/Trustspan/releases/download/v0.3.0/trustspan-cutover-recovery.json">Recovery</a></th><td>Verified</td><td>Verified with approved bundle</td><td>Bytes and digest verified</td><td><strong>Pass</strong></td></tr>
+              <tr><th scope="row"><a href="https://github.com/iamfatness/Trustspan/releases/download/v0.3.0/trustspan-cutover-hidden.json">Hidden upstream</a></th><td>Verified</td><td>Unknown</td><td>Bytes and digest verified</td><td><strong>Unknown</strong></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>These controlled runs cover two loopback TLS 1.3 connections and a synthetic workload. Independent staging reproduction is open.</p>
+        <div class="report-actions">
+          <a href="https://github.com/iamfatness/Trustspan/blob/v0.3.0/docs/release-v0.3.md">Reproduce the cutover</a>
+          <a href="https://github.com/iamfatness/Trustspan/releases/download/v0.3.0/trustspan-cutover-demo.mp4">Watch the 72-second demo</a>
+          <a href="https://github.com/iamfatness/Trustspan/releases/download/v0.3.0/trustspan-cutover-v0.3.0.zip">Download reports and native evidence</a>
+          <a href="https://github.com/iamfatness/Trustspan/releases/tag/v0.3.0">View release and source revision</a>
+          <a href="https://github.com/iamfatness/Trustspan/issues/new?template=trustspan-staging.yml">Report a staging run</a>
+        </div>
+      </section>
       <section aria-labelledby="release-check-title">
         <h2 id="release-check-title">v0.2 release check</h2>
         <p>The reference run interrupted an upload, rotated its client credential, then verified a single complete object. An intentional regression let the retired credential commit data. The release check blocked promotion and identified the changed rule.</p>
