@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Trustspan v0.3 | Test a trust-chain cutover</title>
+  <meta name="description" content="Rehearse a TLS trust-chain change across a client, proxy, and origin. See the failed connection and verify recovery with Trustspan v0.3.">
+  <meta name="theme-color" content="#0a1220">
+  <meta property="og:title" content="Trustspan v0.3 | Test a trust-chain cutover">
+  <meta property="og:description" content="See which TLS connection failed during a staged trust change, then verify that the workload recovers.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://trustspan.iamfatness.us/">
+  <meta property="og:image" content="https://trustspan.iamfatness.us/bridge.webp">
+  <link rel="canonical" href="https://trustspan.iamfatness.us/">
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/site.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="wrap nav">
+      <a class="brand" href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" alt="" width="165" height="44"></a>
+      <nav aria-label="Main navigation">
+        <a href="#why">Why it matters</a>
+        <a href="#lab">Interop Lab</a>
+        <a href="#contribute">Get involved</a>
+      </nav>
+      <a class="repo" href="https://github.com/iamfatness/Trustspan">GitHub</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="headline">
+      <div class="wrap hero-inner">
+        <p class="eyebrow">v0.3 TECHNICAL PREVIEW</p>
+        <h1 id="headline">Test a trust-chain cutover <em>before you ship it.</em></h1>
+        <p class="lead">Trustspan exercises a staged workload, shows which TLS connection failed its policy, and verifies recovery under the approved trust bundle.</p>
+        <div class="actions">
+          <a class="button primary" href="https://github.com/iamfatness/Trustspan/blob/v0.3.0/docs/release-v0.3.md">Run the release check</a>
+          <a class="button secondary" href="/evidence/#cutover">See the cutover evidence</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section why" id="why" aria-labelledby="why-title">
+      <div class="wrap split">
+        <div>
+          <p class="eyebrow">WHY IT MATTERS</p>
+          <h2 id="why-title">Upgrades happen on different schedules.</h2>
+        </div>
+        <div class="body-copy">
+          <p>A browser, CDN, and origin server can each support different cryptography. A successful page load tells you little about what the edge negotiated with the origin. A payment can arrive through a hybrid TLS connection and still fail the receiver's signing-key policy.</p>
+          <p>Trustspan uses existing standards to make these rollout decisions visible. The open conformance suite records three things you can reproduce in a lab or CI.</p>
+          <dl class="evidence">
+            <div><dt>Key exchange</dt><dd>What each connection negotiated</dd></div>
+            <div><dt>Peer identity</dt><dd>How each endpoint was authenticated</dd></div>
+            <div><dt>Application verdict</dt><dd>What the system accepted or rejected</dd></div>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <section class="section lab" id="lab" aria-labelledby="lab-title">
+      <div class="wrap">
+        <p class="eyebrow">TRUSTSPAN INTEROP LAB</p>
+        <h2 id="lab-title">One lab. Three profiles.</h2>
+        <p class="section-intro">Open a profile to see a concrete test and the question a pilot would answer next.</p>
+        <div class="profile-rows" id="profiles">
+          <details name="trustspan-profiles" open>
+            <summary><span>Website HTTPS</span></summary>
+            <div class="detail">
+              <div>
+                <h3>Check both sides of the edge.</h3>
+                <p>The lab tests direct HTTPS and an edge-to-origin route. It verifies certificate identity and observes the negotiated group independently on each hop.</p>
+                <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/profiles.md">Read the website profile</a>
+              </div>
+              <dl class="example">
+                <div><dt>Lab scenario</dt><dd>A classical-only peer connects under a strict hybrid policy.</dd></div>
+                <div><dt>Expected verdict</dt><dd>The TLS handshake fails.</dd></div>
+                <div><dt>Pilot question</dt><dd>How do actual browser and CDN combinations behave during a phased rollout?</dd></div>
+              </dl>
+            </div>
+          </details>
+          <details name="trustspan-profiles">
+            <summary><span>Authenticated data transport</span></summary>
+            <div class="detail">
+              <div>
+                <h3>Verify the service and the bytes.</h3>
+                <p>The lab streams uploads and downloads over mutually authenticated HTTPS and checks byte counts and content digests in both directions.</p>
+                <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/profiles.md">Read the data transport profile</a>
+              </div>
+              <dl class="example">
+                <div><dt>Lab scenario</dt><dd>An authenticated client uploads a stream with a mismatched digest.</dd></div>
+                <div><dt>Expected verdict</dt><dd>The receiver rejects the upload.</dd></div>
+                <div><dt>Pilot question</dt><dd>What happens when a large transfer is interrupted and retried across different stacks?</dd></div>
+              </dl>
+            </div>
+          </details>
+          <details name="trustspan-profiles">
+            <summary><span>Financial messaging</span></summary>
+            <div class="detail">
+              <div>
+                <h3>Keep valid payments moving through a key change.</h3>
+                <p>Two implementations exchange signed synthetic ISO 20022 payments and test signing-key rollover, revocation, and duplicate handling across receiver restarts.</p>
+                <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/payment-adapter.md">Read the payment adapter guide</a>
+              </div>
+              <dl class="example">
+                <div><dt>Lab scenario</dt><dd>A previously accepted payment is delivered again after the receiver restarts.</dd></div>
+                <div><dt>Expected verdict</dt><dd>The receiver recognizes the duplicate.</dd></div>
+                <div><dt>Pilot question</dt><dd>Can independently operated endpoints and hardware-backed signers meet a payment operator's requirements?</dd></div>
+              </dl>
+            </div>
+          </details>
+        </div>
+        <p class="lab-note">These profiles run in a controlled lab with test credentials and synthetic payment data. Pilot work extends coverage to independently operated systems.</p>
+        <p class="report-link"><a href="/evidence/">Read the HTTPS and upload-retry evidence</a></p>
+      </div>
+    </section>
+
+    <section class="section contribute" id="contribute" aria-labelledby="contribute-title">
+      <div class="wrap">
+        <p class="eyebrow">GET INVOLVED</p>
+        <h2 id="contribute-title">Bring a rollout question.</h2>
+        <div class="participate">
+          <article>
+            <h3>Run a profile</h3>
+            <p>Reproduce a lab test, compare the results, and report where your environment behaves differently.</p>
+            <a href="https://github.com/iamfatness/Trustspan#readme">Follow the quickstart</a>
+          </article>
+          <article>
+            <h3>Contribute a test case</h3>
+            <p>Describe the systems involved, the migration policy, and the behavior an implementation should verify.</p>
+            <a href="https://github.com/iamfatness/Trustspan/issues">Browse or open an issue</a>
+          </article>
+          <article>
+            <h3>Propose a pilot</h3>
+            <p>Bring a browser, CDN, service gateway, payment adapter, or hardware signer to a controlled test.</p>
+            <a href="https://github.com/iamfatness/Trustspan/issues/new?title=Trustspan%20pilot%20proposal&amp;body=Profile%3A%0A%0AStack%20or%20environment%3A%0A%0AMigration%20behavior%20to%20verify%3A%0A%0AExpected%20outcome%3A">Start a pilot discussion</a>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap foot">
+      <a class="brand" href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" alt="" width="165" height="44"></a>
+      <nav aria-label="Footer navigation">
+        <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/standards-comparison.md">Standards comparison</a>
+        <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/brand.md">Brand guide</a>
+        <a href="/trustspan-logo-dark.svg" download>Download logo</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

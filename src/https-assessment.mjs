@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import https from 'node:https';
 import { performance } from 'node:perf_hooks';
-import { GROUP, observedConnection } from './tls.mjs';
+import { GROUP, GROUP_ID, observedConnection } from './tls.mjs';
 
 const modes = [
-  { name: 'hybrid', curve: GROUP, group: 4588 },
+  { name: 'hybrid', curve: GROUP, group: GROUP_ID },
   { name: 'classical', curve: 'X25519', group: 29 },
 ];
 
@@ -19,16 +19,21 @@ function head(port, url, trust, mode) {
       minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3', ecdhCurve: mode.curve,
       signal: AbortSignal.timeout(8000), ...trust,
     }, response => {
+      const peer = response.socket.getPeerCertificate();
+      const tlsVersion = response.socket.getProtocol();
       response.on('error', reject);
-      response.on('end', () => resolve({ status: response.statusCode, elapsedMs: Math.round(performance.now() - started) }));
+      response.on('end', () => resolve({
+        status: response.statusCode, tlsVersion, peerCertificateSha256: peer.fingerprint256,
+        elapsedMs: Math.round(performance.now() - started),
+      }));
       response.resume();
     });
     request.on('socket', socket => socket.once('secureConnect', () => { handshakeCompleted = true; }));
     request.on('error', err => {
       // Some TLS 1.3 certificate alerts arrive after the client reports secureConnect.
-      const groupAlert = /^ERR_SSL_(NO_SUITABLE_KEY_SHARE|SSLV3_ALERT_HANDSHAKE_FAILURE)$/.test(err.code ?? '')
+      const handshakeRefusal = /^ERR_SSL_(NO_SUITABLE_KEY_SHARE|SSLV3_ALERT_HANDSHAKE_FAILURE)$/.test(err.code ?? '')
         || (err.code === 'EPROTO' && /SSL alert number 40\b/.test(err.message));
-      reject(Object.assign(err, { groupAlert, handshakeCompleted }));
+      reject(Object.assign(err, { handshakeRefusal, handshakeCompleted }));
     });
     request.end();
   });
@@ -64,7 +69,7 @@ async function probe(endpoint, mode) {
       codePoint: observed.wireCodePoint, ...observed.verdictCode };
   } catch (err) {
     return { mode: mode.name,
-      outcome: err.groupAlert && !err.handshakeCompleted ? 'handshake-refused' : 'probe-error',
+      outcome: err.handshakeRefusal && !err.handshakeCompleted ? 'handshake-refused' : 'probe-error',
       errorCode: err.code ?? 'UNKNOWN' };
   }
 }

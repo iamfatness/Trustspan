@@ -1,0 +1,154 @@
+name: Publish v0.3.0 technical preview
+on:
+  pull_request:
+    paths: ['.github/workflows/publish-v03.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-v03.yml']
+  workflow_dispatch:
+    inputs:
+      candidate_commit:
+        description: Verified main commit to publish
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: trustspan-v03-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: staging/https-gate/go.mod
+          cache: false
+      - name: Verify the candidate revision
+        env:
+          CANDIDATE_COMMIT: ${{ inputs.candidate_commit }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_SHA" == "$CANDIDATE_COMMIT" ]]
+          fi
+          test "$(node -p 'require("./package.json").version')" = 0.3.0
+      - run: npm ci --ignore-scripts
+      - name: Reproduce cutover and legacy release checks from a clean checkout
+        run: |
+          started="$SECONDS"
+          go -C staging/https-gate test -race ./...
+          go -C staging/https-gate build -o "$RUNNER_TEMP/https-gate" .
+          TRUSTSPAN_HTTPS_GATE="$RUNNER_TEMP/https-gate" bash test/release-check.sh
+          node test/cutover-adapter.mjs
+          printf 'Release check reproduction completed in %s seconds after setup.\n' "$((SECONDS - started))" >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify preview site and existing downloads
+        run: |
+          node site/build-worker.mjs "$RUNNER_TEMP/trustspan-worker.mjs"
+          node test/release-site.mjs "$RUNNER_TEMP/trustspan-worker.mjs"
+          sha256sum "$RUNNER_TEMP/trustspan-worker.mjs"
+      - name: Verify the approved main baseline and legacy Interop Lab
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_COMMIT: 1c732067bc12489ef79a43e3fc5f8ee73c3e650b
+        run: |
+          baseline=""
+          for attempt in {1..36}; do
+            baseline="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release-check.yml/runs" \
+              -f branch=main -f head_sha="$APPROVED_COMMIT" -f event=push -f status=success \
+              --jq '.workflow_runs[0].id // empty')"
+            [[ -n "$baseline" ]] && break
+            sleep 5
+          done
+          test -n "$baseline"
+          bash test/fetch-approved-baseline.sh "$baseline" "$RUNNER_TEMP/known-good" trust-chain-cutover
+          TRUSTSPAN_HTTPS_GATE="$RUNNER_TEMP/https-gate" node src/release-check.mjs --policy policies/trust-chain-cutover.v1.json \
+            --require-baseline --baseline "$RUNNER_TEMP/known-good/release-check.json" --output-dir artifacts/approved-cutover
+          jq -e '.comparison.status == "compatible" and (.comparison.differences | length == 0)' \
+            artifacts/approved-cutover/release-check.json
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then exit 0; fi
+          interop=""
+          for attempt in {1..60}; do
+            interop="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/interop.yml/runs" \
+              -f branch=main -f head_sha="$GITHUB_SHA" -f event=push \
+              --jq '.workflow_runs[0].conclusion // empty')"
+            [[ -n "$interop" && "$interop" != null ]] && break
+            sleep 5
+          done
+          test "$interop" = success
+      - name: Verify and package public evidence
+        run: |
+          source=artifacts/release-check/cutover
+          mkdir dist
+          for pair in baseline:baseline stale-origin-trust:stale approved-origin-trust:recovery missing-upstream-evidence:hidden; do
+            name="${pair%:*}"
+            label="${pair#*:}"
+            jq -e --arg commit "$GITHUB_SHA" '.sourceCommit == $commit and .targetId == "trustspan-reference" and .adapter == "reference"' \
+              "$source/$name/release-check.json" >/dev/null
+            cp "$source/$name/release-check.json" "dist/trustspan-cutover-$label.json"
+          done
+          if ! command -v ffmpeg >/dev/null || ! test -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg fonts-dejavu-core
+          fi
+          node site/render-cutover-demo.mjs "$source" dist
+          ffprobe -v error -show_entries format=duration -of csv=p=0 dist/trustspan-cutover-demo.mp4 | awk '$1 >= 71 && $1 <= 73 { ok=1 } END { exit !ok }'
+          cp "$RUNNER_TEMP/trustspan-worker.mjs" dist/site-worker.mjs
+          work="$RUNNER_TEMP/trustspan-public"
+          mkdir "$work"
+          for dirname in baseline stale-origin-trust approved-origin-trust missing-upstream-evidence; do
+            mkdir "$work/$dirname"
+            cp "$source/$dirname/"{release-check.json,cutover.json,summary.md} "$work/$dirname/"
+          done
+          cp artifacts/approved-cutover/release-check.json "$work/approved-comparison.json"
+          cp policies/trust-chain-cutover.v1.json "$work/"
+          dist="$PWD/dist"
+          (cd "$work" && zip -qr "$dist/trustspan-cutover-v0.3.0.zip" .)
+          (cd dist && sha256sum trustspan-cutover-* > SHA256SUMS)
+          awk '/^## GitHub release$/ {notes=1; next} /^## / && notes {exit} notes' docs/launch-v0.3.md > dist/release-notes.md
+          printf '\nVerified source %s. [Clean-checkout CI run](%s/%s/actions/runs/%s).\n' \
+            "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> dist/release-notes.md
+      - name: Retain the verified preview and site build
+        uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-v03-preview
+          path: dist/
+          if-no-files-found: error
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-26.04
+    timeout-minutes: 4
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: trustspan-v03-preview
+          path: dist
+      - name: Publish the verified tag and preview package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag=v0.3.0
+          (cd dist && sha256sum -c SHA256SUMS)
+          existing="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")"
+          if [[ -z "$existing" ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"
+          else
+            [[ "$existing" == "$GITHUB_SHA" ]]
+          fi
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          if ! gh release view "$tag" --json isPrerelease >/dev/null 2>&1; then
+            gh release create "$tag" dist/trustspan-cutover-* dist/SHA256SUMS --verify-tag --prerelease \
+              --title "Trustspan v0.3.0 technical preview" --notes-file dist/release-notes.md
+          fi
+          gh release view "$tag" --json isPrerelease,assets --jq 'select(.isPrerelease) | .assets | length' | grep -qx 8

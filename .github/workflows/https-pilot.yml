@@ -1,0 +1,61 @@
+name: Website and data transport evidence
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['src/https-pilot.mjs', 'src/data-retry.mjs', 'src/data-rotation.mjs', 'src/transfer-fixture.mjs', 'src/profile-report.mjs', 'src/tls.mjs', '.github/workflows/https-pilot.yml']
+  push:
+    branches: [main]
+    paths: ['src/https-pilot.mjs', 'src/data-retry.mjs', 'src/data-rotation.mjs', 'src/transfer-fixture.mjs', 'src/profile-report.mjs', 'src/tls.mjs', '.github/workflows/https-pilot.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Install Chromium runner
+        run: |
+          npm ci --ignore-scripts
+          npm install --no-save --package-lock=false --ignore-scripts playwright@1.58.2
+          npx playwright install --with-deps chromium
+      - name: Observe the public HTTPS fixture
+        run: |
+          node src/https-pilot.mjs
+          cat artifacts/https-pilot.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain HTTPS evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: https-pilot
+          path: artifacts/https-pilot.*
+          if-no-files-found: error
+  upload-retry:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Install the pinned XML parser
+        run: npm ci --ignore-scripts
+      - name: Run the interrupted upload across curl and Node
+        run: node src/data-retry.mjs
+      - name: Verify interrupted upload across certificate rotation
+        run: node src/data-rotation.mjs
+      - name: Retain retry evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-retry
+          path: |
+            artifacts/data-retry.*
+            artifacts/data-rotation.*
+          if-no-files-found: error

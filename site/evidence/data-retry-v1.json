@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "profile": "authenticated-data-transport",
+  "recordedAt": "2026-11-29T01:16:16.493Z",
+  "sender": "curl 8.18.0 (x86_64-pc-linux-gnu) libcurl/8.18.0 OpenSSL/3.5.5 zlib/1.3.1 brotli/1.2.0 zstd/1.5.7 libidn2/2.3.8 libpsl/0.21.2 libssh2/1.11.1 nghttp2/1.68.0 librtmp/2.3 mit-krb5/1.22.1 OpenLDAP/2.6.10",
+  "receiver": "Node v24.22.3 / OpenSSL 3.5.9",
+  "keyExchangeGroup": "X25519MLKEM768",
+  "clientIdentity": "Trustspan retry client",
+  "serverIdentity": "retry.trustspan.test",
+  "interrupted": {
+    "receivedBytes": 540479,
+    "curlExit": 56,
+    "readbackStatus": 404
+  },
+  "retry": {
+    "httpStatus": 201,
+    "readbackStatus": 200,
+    "verifiedBytes": 4194304,
+    "contentDigest": "sha-256=:Tx+LYFuP1LqLmhYjSlTaWkyxUmjQi8x9yKzYSg2QvqM=:",
+    "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3",
+    "committedObjects": 1
+  },
+  "verdict": "pass",
+  "provenance": {
+    "ciRun": "https://github.com/iamfatness/Trustspan/actions/runs/46210379213/job/141182523113"
+  }
+}

@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+const { default: site } = await import(pathToFileURL(process.argv[2]).href);
+const get = path => site.fetch(new Request('https://trustspan.iamfatness.us' + path));
+const evidence = get('/evidence/');
+assert.equal(evidence.status, 200);
+const html = await evidence.text();
+assert.match(html, /href="\/evidence\/v0\.2-baseline\.json"/);
+assert.match(html, /href="\/evidence\/v0\.2-regression\.json"/);
+const baseline = await get('/evidence/v0.2-baseline.json').json();
+const regression = await get('/evidence/v0.2-regression.json').json();
+assert.equal(baseline.verdict, 'pass');
+assert.equal(regression.verdict, 'fail');
+assert.equal(regression.comparison.baselineRunId, baseline.runId);
+const delta = regression.comparison.differences.find(rule => rule.id === 'rotation.retired-credential-denied');
+assert.equal(delta.previous.observed.status, 403);
+assert.equal(delta.current.observed.status, 201);
+assert.equal(delta.current.observed.commits, 1);
+console.log('Public baseline and regression are linked and refer to the same comparison.');
+
+const home = await get('/').text();
+assert.match(home, /Test a trust-chain cutover/);
+assert.match(home, /href="\/evidence\/#cutover"/);
+assert.match(html, /id="cutover"/);
+assert.match(html, /tabindex="0".*Trust-chain cutover baseline/);
+assert.match(html, /Independent staging reproduction is open/);
+assert.match(html, /\/blob\/v0\.3\.0\/docs\/release-v0\.3\.md/);
+for (const name of ['baseline.json', 'stale.json', 'recovery.json', 'hidden.json', 'demo.mp4', 'v0.3.0.zip']) {
+  assert.ok(html.includes('/releases/download/v0.3.0/trustspan-cutover-' + name), 'Missing preview asset ' + name);
+}
+console.log('The cutover evidence is accessible and preserves v0.2 evidence routes.');

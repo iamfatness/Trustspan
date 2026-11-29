@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "profile": "trust-chain-cutover",
+  "scenarioVersion": 1,
+  "targetId": "trustspan-reference",
+  "topology": {
+    "id": "tls-terminating-proxy-v1",
+    "hops": {
+      "client-to-proxy": "proxy.trustspan.test",
+      "proxy-to-origin": "origin.trustspan.test"
+    }
+  },
+  "transport": {
+    "tlsVersion": "TLSv1.3",
+    "requiredGroup": "X25519MLKEM768",
+    "connectionMode": "fresh"
+  },
+  "application": {
+    "bytes": 41,
+    "sha256": "f661585ca8843bd0ed89a3a7aa4d4dd8b20ea88971d647fa59a449710bfee999"
+  },
+  "scenarios": [
+    { "id": "known-good-a", "trustRevision": "a-only", "anchor": "A", "upstream": "verified", "workload": "delivered" },
+    { "id": "overlap-a", "trustRevision": "a-and-b", "anchor": "A", "upstream": "verified", "workload": "delivered" },
+    { "id": "overlap-b", "trustRevision": "a-and-b", "anchor": "B", "upstream": "verified", "workload": "delivered" },
+    { "id": "cutover-b", "trustRevision": "a-and-b", "anchor": "B", "upstream": "verified", "workload": "delivered" },
+    { "id": "retained-b", "trustRevision": "b-only", "anchor": "B", "upstream": "verified", "workload": "delivered" },
+    { "id": "retired-a", "trustRevision": "b-only", "anchor": null, "upstream": "untrusted-chain", "workload": "gateway-error" },
+    { "id": "wrong-name", "trustRevision": "b-only", "anchor": null, "upstream": "identity-mismatch", "workload": "gateway-error" },
+    { "id": "disallowed-group", "trustRevision": "b-only", "anchor": "B", "upstream": "disallowed-group", "workload": "gateway-error" },
+    { "id": "http-denial", "trustRevision": "b-only", "anchor": "B", "upstream": "verified", "workload": "access-denied" },
+    { "id": "bad-receipt", "trustRevision": "b-only", "anchor": "B", "upstream": "verified", "workload": "integrity-failed" }
+  ]
+}

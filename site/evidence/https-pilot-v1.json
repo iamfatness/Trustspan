@@ -1,0 +1,114 @@
+{
+  "schemaVersion": 1,
+  "profile": "website-https",
+  "recordedAt": "2026-11-29T01:14:57.312Z",
+  "target": "https://trustspan-https.iamfatness.us/",
+  "policy": {
+    "requiredGroup": "X25519MLKEM768",
+    "verifiedPeerIdentity": true
+  },
+  "cases": [
+    {
+      "client": "Chromium (live browser)",
+      "probe": "trustspan-browser-20261129-a",
+      "observedAt": "2026-11-29T01:11:22.212Z",
+      "edge": {
+        "httpStatus": 200,
+        "httpProtocol": "h3",
+        "tlsProtocol": "QUIC",
+        "edgeReportedTlsVersion": "TLSv1.3",
+        "keyExchangeGroup": "X25519MLKEM768",
+        "certificate": {
+          "subject": "iamfatness.us",
+          "issuer": "YE1",
+          "sans": [
+            "*.iamfatness.us",
+            "iamfatness.us"
+          ],
+          "verified": true
+        },
+        "verdict": "pass",
+        "source": "Chromium DevTools Network.responseReceived",
+        "note": null
+      },
+      "origin": {
+        "hostname": "raw.githubusercontent.com",
+        "httpStatus": 200,
+        "fixtureSha256": "33b712ce56ddcfa39753527a82ed87907d751525535da89a49733276924d29f9",
+        "fixtureVerified": true,
+        "keyExchangeGroup": null,
+        "certificate": null,
+        "verdict": "unknown"
+      }
+    },
+    {
+      "client": "Chromium 145.0.7632.6",
+      "probe": "45daa8b6-ed62-4dd2-ba35-ba9c2e177af8",
+      "observedAt": "2026-11-29T01:14:57.204Z",
+      "edge": {
+        "httpStatus": 403,
+        "httpProtocol": "h2",
+        "tlsProtocol": "TLS 1.3",
+        "edgeReportedTlsVersion": null,
+        "keyExchangeGroup": "X25519MLKEM768",
+        "certificate": {
+          "subject": "iamfatness.us",
+          "issuer": "WE1",
+          "sans": [
+            "iamfatness.us",
+            "trustspan-https.iamfatness.us",
+            "*.trustspan-https.iamfatness.us"
+          ],
+          "verified": true
+        },
+        "verdict": "pass",
+        "source": "Chromium DevTools Network.responseReceived",
+        "note": null
+      },
+      "origin": {
+        "hostname": "raw.githubusercontent.com",
+        "httpStatus": null,
+        "fixtureSha256": null,
+        "fixtureVerified": false,
+        "keyExchangeGroup": null,
+        "certificate": null,
+        "verdict": "unknown"
+      }
+    },
+    {
+      "client": "Node v24.22.3 / OpenSSL 3.5.9 (X25519 only)",
+      "probe": "5ba785fe-f336-4cb7-a8cf-650a895d87cc",
+      "observedAt": "2026-11-29T01:14:57.312Z",
+      "edge": {
+        "httpStatus": 403,
+        "httpProtocol": "HTTP/1.1",
+        "tlsProtocol": "TLSv1.3",
+        "edgeReportedTlsVersion": null,
+        "keyExchangeGroup": "X25519",
+        "certificate": {
+          "subject": "CN=iamfatness.us",
+          "issuer": "C=US\nO=Google Trust Services\nCN=WE1",
+          "sans": "DNS:iamfatness.us, DNS:trustspan-https.iamfatness.us, DNS:*.trustspan-https.iamfatness.us",
+          "fingerprint256": "6F:AE:F9:EB:0D:61:67:68:1F:72:63:41:A6:59:48:09:16:D2:DF:35:CD:45:FB:1E:C8:51:AA:3D:6A:EB:DD:3A",
+          "verified": true
+        },
+        "verdict": "fail",
+        "source": "Node TLS getEphemeralKeyInfo, configured X25519 only",
+        "note": "Negotiated a group outside the hybrid policy."
+      },
+      "origin": {
+        "hostname": "raw.githubusercontent.com",
+        "httpStatus": null,
+        "fixtureSha256": null,
+        "fixtureVerified": false,
+        "keyExchangeGroup": null,
+        "certificate": null,
+        "verdict": "unknown"
+      }
+    }
+  ],
+  "provenance": {
+    "ciRun": "https://github.com/iamfatness/Trustspan/actions/runs/46210236277",
+    "liveBrowser": "Chromium navigation with a matching probe ID captured by DevTools"
+  }
+}

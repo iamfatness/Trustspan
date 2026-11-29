@@ -1,0 +1,24 @@
+# Trustspan brand guide
+
+## Identity
+
+**Trustspan** is an open interoperability project. **Trustspan Interop Lab** is the CLI and CI suite. Set the name as one word with a capital T. The short description is "Open, reproducible tests for post-quantum migration." The launch headline is "Make the post-quantum transition testable."
+
+[Bridge mark](../site/mark.svg) � [Logo for dark backgrounds](../site/trustspan-logo-dark.svg) � [Logo for light backgrounds](../site/trustspan-logo-light.svg) � [Website](https://trustspan.iamfatness.us/)
+
+The bridge mark uses two paths to represent a transition shared across different implementations. Its artwork includes a dark tile and works on light or dark surroundings. Use it at 24 px or larger. Leave at least one quarter of the mark's width as clear space in standalone uses. Use the horizontal lockup for navigation, presentations, and outreach at 160 px wide or larger. Choose the light wordmark for dark backgrounds and the ink wordmark for light backgrounds. Both SVG lockups are transparent and use outlined lettering. Use the bridge mark by itself for a favicon or social avatar.
+
+| Color | Hex | Use |
+|---|---|---|
+| Ink | `#0A1220` | Page background |
+| Slate | `#101B2B` | Surfaces and mark tile |
+| Mint | `#62EBC4` | Actions, links on dark surfaces, and primary mark stroke |
+| Pale mint | `#B5FAE7` | Secondary mark stroke |
+| Cloud | `#F1F6FB` | Primary text |
+| Steel | `#B9C9DA` | Supporting text |
+
+Use Space Grotesk for headlines and the supplied lockups for the wordmark. Use DM Sans for body text and controls. Use blue-hour infrastructure photography as editorial imagery. Keep motion brief and optional.
+
+## Voice
+
+Lead with an observable behavior. Say what was tested, where it ran, and what the result establishes. Refer to existing standards by name when useful. Identify what still needs a pilot or an independent implementation. Reserve claims of operational readiness for evidence from the intended environment.

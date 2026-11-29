@@ -236,6 +236,10 @@ async function assessmentProfile() {
       assert.deepEqual(pass.endpoints.map(row => row.hybrid.codePoint), [4588, 4588, 4588]);
       assert.equal(pass.endpoints[1].classical.codePoint, 29);
       assert.equal(pass.endpoints[2].clientCertificateConfigured, true);
+      for (const row of pass.endpoints) {
+        assert.equal(row.hybrid.tlsVersion, 'TLSv1.3');
+        assert.match(row.hybrid.peerCertificateSha256, /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/);
+      }
       assert.ok(!JSON.stringify(pass).includes('synthetic=private'));
       writeFileSync(input, JSON.stringify({ endpoints: [
         endpoint('classical-only', classical, 'hybrid-required'),
@@ -248,6 +252,7 @@ async function assessmentProfile() {
       const fail = JSON.parse(readFileSync(output, 'utf8'));
       assert.equal(fail.verdict, 'fail');
       assert.ok(fail.endpoints.every(row => row.verdict === 'fail'));
+      assert.equal(fail.endpoints.find(row => row.id === 'untrusted').hybrid.outcome, 'probe-error');
       return { passingPolicies: pass.endpoints, rejectedPolicies: fail.endpoints };
     }, { requestCert: true, rejectUnauthorized: true, ca: issuer.cert }),
     { ecdhCurve: 'X25519' }), { ecdhCurve: GROUP + ':X25519' }));

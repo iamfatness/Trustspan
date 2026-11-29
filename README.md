@@ -1,12 +1,24 @@
 # Trustspan
 
+[Project website](https://trustspan.iamfatness.us/) · [Brand guide](docs/brand.md)
+
 Trustspan is an open standards project for post-quantum interoperability across websites, data transport, and financial messaging. **Trustspan Interop Lab** is its first deliverable. The lab is a CLI and CI suite that produces observable evidence of post-quantum transport and application behavior. [Profile roadmap](docs/profiles.md)
+
+## v0.3 trust-chain cutover preview
+
+See a healthy client connection, a stale upstream trust bundle, and recovery with the expected workload result. [Run the check](docs/release-v0.3.md) · [Verified evidence](https://trustspan.iamfatness.us/evidence/#cutover)
+
+## v0.2 release check
+
+[Reproduce the release check](docs/release-v0.2.md) · [Passing and regression evidence](https://trustspan.iamfatness.us/evidence/)
 
 ## Assess websites and service APIs
 
-Check a list of HTTPS endpoints you operate from your own network or CI runner. Verify hybrid TLS support, test classical compatibility or enforcement, and capture an HTTP readiness result. Private services can use a custom trust root and client certificates. See the [HTTPS assessment guide](docs/https-assessment.md).
+From your network or CI runner, check endpoints you operate for hybrid TLS support, classical compatibility, and HTTP readiness. Private services can use a custom trust root and client certificates. [HTTPS assessment guide](docs/https-assessment.md)
 
 ## Website and data transport profiles
+
+[Reproduce the public HTTPS and upload-retry reports](docs/https-pilot.md) or [run the HTTPS migration gate in CI](docs/https-gate.md).
 
 ```sh
 npm ci --ignore-scripts
@@ -74,3 +86,7 @@ Run the same rollover, revocation, and restart scenarios against a receiver you 
 - [Bank and HSM pilot brief](docs/pilot-brief.md)
 
 This is a synthetic conformance lab. A verification result represents a lab outcome. Payment-rail certification, production security review, and standards adoption are separate milestones.
+
+## License
+
+Trustspan's original software is licensed under the [Apache License, Version 2.0](LICENSE). Third-party components are covered by their [upstream terms](THIRD_PARTY_NOTICES.md). The project name, logos, and artwork are governed by separate permissions.

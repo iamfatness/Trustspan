@@ -1,0 +1,24 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+
+const files = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  '/site.js': ['site.js', 'text/javascript; charset=utf-8'],
+  '/mark.svg': ['mark.svg', 'image/svg+xml'],
+  '/trustspan-logo-dark.svg': ['trustspan-logo-dark.svg', 'image/svg+xml'],
+  '/trustspan-logo-light.svg': ['trustspan-logo-light.svg', 'image/svg+xml'],
+  '/evidence/': ['evidence/index.html', 'text/html; charset=utf-8'],
+  '/evidence/https-pilot-v1.json': ['evidence/https-pilot-v1.json', 'application/json; charset=utf-8'],
+  '/evidence/data-retry-v1.json': ['evidence/data-retry-v1.json', 'application/json; charset=utf-8'],
+  '/evidence/v0.2-baseline.json': ['evidence/v0.2-baseline.json', 'application/json; charset=utf-8'],
+  '/evidence/v0.2-regression.json': ['evidence/v0.2-regression.json', 'application/json; charset=utf-8'],
+  '/bridge.webp': ['bridge.webp', 'image/webp', true],
+};
+
+const assets = Object.fromEntries(Object.entries(files).map(([route, [name, mime, binary = false]]) => [
+  route,
+  { mime, binary, content: readFileSync(new URL(name, import.meta.url), binary ? 'base64' : 'utf8') },
+]));
+const template = readFileSync(new URL('worker.template.js', import.meta.url), 'utf8');
+if (!process.argv[2]) throw new Error('Usage: node site/build-worker.mjs <output.mjs>');
+writeFileSync(process.argv[2], template.replace('__TRUSTSPAN_ASSETS__', () => JSON.stringify(assets)));

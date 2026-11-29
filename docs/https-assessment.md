@@ -1,6 +1,6 @@
 # Assess HTTPS endpoints you operate
 
-Trustspan checks whether websites and service APIs meet an intended post-quantum migration policy. An assessment runs one hybrid TLS 1.3 request and one classical TLS 1.3 request per configured endpoint. It observes the selected group from the ServerHello, verifies the certificate and hostname, checks a configured HTTP status, and produces a JSON report for CI or release review.
+Trustspan checks whether websites and service APIs meet an intended post-quantum migration policy. An assessment runs one hybrid TLS 1.3 request and one classical TLS 1.3 request per configured endpoint. It observes the selected group from the ServerHello, verifies the certificate and hostname, checks a configured HTTP status, and produces a JSON report for CI or release review. Each completed probe includes the TLS version, verified peer leaf SHA-256 fingerprint, negotiated group, and elapsed request time.
 
 Use Node.js 24 and run `npm ci --ignore-scripts` in the Trustspan checkout. Save an inventory like this as `endpoints.json`.
 
