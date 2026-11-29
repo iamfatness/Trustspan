@@ -1,0 +1,36 @@
+name: Public HTTPS evidence
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['src/https-pilot.mjs', 'src/profile-report.mjs', '.github/workflows/https-pilot.yml']
+  push:
+    branches: [main]
+    paths: ['src/https-pilot.mjs', 'src/profile-report.mjs', '.github/workflows/https-pilot.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Install Chromium runner
+        run: |
+          npm ci --ignore-scripts
+          npm install --no-save --package-lock=false --ignore-scripts playwright@1.58.2
+          npx playwright install --with-deps chromium
+      - name: Observe the public HTTPS fixture
+        run: |
+          node src/https-pilot.mjs
+          cat artifacts/https-pilot.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain HTTPS evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: https-pilot
+          path: artifacts/https-pilot.*
+          if-no-files-found: error

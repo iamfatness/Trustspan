@@ -6,6 +6,8 @@ Trustspan is an open standards project for post-quantum interoperability across 
 
 ## Website and data transport profiles
 
+[Reproduce the public HTTPS and upload-retry reports](docs/https-pilot.md).
+
 ```sh
 npm ci --ignore-scripts
 node src/transport-profiles.mjs --output artifacts/transport-profiles.json
