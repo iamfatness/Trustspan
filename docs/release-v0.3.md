@@ -30,6 +30,12 @@ Open `summary.md` for a readable result, `release-check.json` for CI and baselin
 
 A confirmed failure takes priority over missing evidence. Codes 1 and 2 both block promotion in an enforcing job. Preserve artifacts even on failure. Use a report-only job during adoption, then enforce the approved baseline in a separate job. The release test checks the [v0.2 upload rotation](release-v0.2.md) and the new profile in the same workflow.
 
+## Enforce an optional workload timing budget
+
+The release check on `main` accepts a positive integer `timingBudgetMs` at the top level of a copy of the trust-chain policy. For each scenario expected to deliver the workload, it measures one sample from client request initiation through receipt and body verification. The reference runner records its Go version alongside the Node version. The rule reports the sample count, elapsed time, and configured limit. A successful workload above the limit fails its timing rule. Missing timing yields an unknown timing rule.
+
+Keep the same budget in the approved baseline and candidate policy. Comparison uses the within-budget outcome and retains the measured time for diagnosis. The single sample describes that rehearsal and its environment. Collect repeated runs before setting a rollout limit.
+
 ## Use an approved CI baseline
 
 The Release check workflow publishes `trustspan-cutover-known-good` from a passing push to `main`. Review the run's source revision, profile, and evidence before approving its run ID. The [retrieval helper](../test/fetch-approved-baseline.sh) checks workflow identity, repository, branch, event, success, source commit, and profile before accepting its report.
