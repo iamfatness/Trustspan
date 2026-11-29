@@ -88,4 +88,24 @@ cutover.workload.sha256 = 'a'.repeat(64);
 const rules = check(changed);
 assert.equal(rules.find(rule => rule.id.endsWith('proxy-to-origin')).verdict, 'unknown');
 assert.equal(rules.find(rule => rule.id.endsWith('workload')).verdict, 'fail');
+
+const timed = structuredClone(baseline);
+const sample = timed.find(row => row.scenarioId === 'cutover-b').workload;
+const timingRule = elapsedMs => {
+  sample.elapsedMs = elapsedMs;
+  const timedPolicy = { ...policy, timingBudgetMs: 250 };
+  return cutoverRules(cutoverEvidence(timed, timedPolicy), timedPolicy, 'reference')
+    .find(rule => rule.id === 'trust-chain.cutover-b.workload-timing');
+};
+assert.equal(timingRule(250).verdict, 'pass');
+assert.equal(timingRule(251).reason, 'workload-timing-budget-exceeded');
+assert.equal(timingRule(null).verdict, 'unknown');
+assert.equal(timingRule(null).timing.samples, 0);
 NODE
+
+jq '.timingBudgetMs = 60000' "$policy" > "$cutover/timed-policy.json"
+node src/release-check.mjs --policy "$cutover/timed-policy.json" --output-dir "$cutover/timed"
+jq -e '(.tools.go | startswith("go")) and
+  ([.rules[] | select(.timing != null)] | length == 5 and
+    all(.[]; .verdict == "pass" and .timing.samples == 1 and .timing.maxElapsedMs == 60000))' \
+  "$cutover/timed/release-check.json"
