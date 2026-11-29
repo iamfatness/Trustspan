@@ -1,0 +1,26 @@
+name: Trustspan staging reproduction
+description: Report a synthetic cutover run on an authorized staging route
+title: "[Staging] "
+body:
+  - type: markdown
+    attributes:
+      value: Share only sanitized results. Keep credentials, private hostnames, and production data out of the issue.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment and ownership
+      description: Which stack and versions ran at each TLS boundary, and who operated those boundaries?
+    validations:
+      required: true
+  - type: textarea
+    id: outcomes
+    attributes:
+      label: Cutover results
+      description: Include the baseline, stale trust, and recovery outcomes, the distinct failed rule if observed, and any unknown evidence. Link sanitized reports when available.
+    validations:
+      required: true
+  - type: textarea
+    id: friction
+    attributes:
+      label: Reproduction experience
+      description: How long did the first result take after prerequisites, and what did the report help you decide?
