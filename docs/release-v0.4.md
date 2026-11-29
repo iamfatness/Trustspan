@@ -33,7 +33,7 @@ Each test command exits zero after checking the expected passing, failing, and u
 
 ## Use an approved baseline in CI
 
-The [Staging release gate workflow](../.github/workflows/staging-release.yml) runs the three profiles for pull requests and pushes to main. The check summary identifies the case and rule. The run retains a sanitized evidence artifact for each profile. Successful main push runs retain an eligible baseline for each profile. Select a run after review and use its ID for the approved comparison.
+The [Staging release gate workflow](../.github/workflows/staging-release.yml) runs the three profiles for pull requests and pushes to main. The check summary identifies the case and rule and links to the sanitized evidence artifact for each profile. Successful main push runs retain an eligible baseline for each profile. Select a run after review and use its ID for the approved comparison. Set the repository Actions variable `TRUSTSPAN_APPROVED_BASELINE_RUN_ID` to use that reviewed run automatically in pull-request checks. Without a configured run, the PR matrix compares its controlled fixtures with a fresh reference run from the same CI job.
 
 Run **Staging release gate** manually with that ID. Start with **report-only** to record the decision in the job summary. Use **enforce** to make any fail or unknown block the check. The download helper checks the repository, specific workflow, main push event, source commit, and passing reference report. The release checker also checks target, topology, policy, fixture and rule compatibility. A candidate cannot approve its own run.
 

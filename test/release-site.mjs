@@ -20,7 +20,7 @@ assert.equal(delta.current.observed.commits, 1);
 console.log('Public baseline and regression are linked and refer to the same comparison.');
 
 const home = await get('/').text();
-assert.match(home, /Test a trust-chain cutover/);
+assert.match(home, /Test cryptographic changes/);
 assert.match(home, /href="\/evidence\/#cutover"/);
 assert.match(html, /id="cutover"/);
 assert.match(html, /tabindex="0".*Trust-chain cutover baseline/);
@@ -40,3 +40,11 @@ assert.match(captions.headers.get('Content-Type'), /^text\/vtt/);
 const cues = await captions.text();
 assert.match(cues, /^WEBVTT/);
 assert.equal([...cues.matchAll(/-->/g)].length, 4);
+
+assert.match(home, /href="\/evidence\/#staging-release"/);
+assert.match(html, /id="staging-release"/);
+assert.match(html, /\/blob\/v0\.4\.0\/docs\/release-v0\.4\.md/);
+for (const name of ['envoy-trust-chain-cutover.json', 'upload-rotation.json', 'payment-signing-cutover.json', 'trustspan-v0.4.0-evidence.zip']) {
+  assert.ok(html.includes('/releases/download/v0.4.0/' + name), 'Missing staging release asset ' + name);
+}
+console.log('The v0.4 evidence, quickstart, and legacy reports are linked.');

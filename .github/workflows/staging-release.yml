@@ -71,10 +71,10 @@ jobs:
           mvn -B -ntp -f java/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.9.0:copy-dependencies
           echo "TRUSTSPAN_BC_CLASSPATH=$PWD/java/target/dependency/*" >> "$GITHUB_ENV"
       - name: Retrieve the approved baseline
-        if: inputs.baseline_run_id != ''
+        if: inputs.baseline_run_id != '' || vars.TRUSTSPAN_APPROVED_BASELINE_RUN_ID != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
+          BASELINE_RUN_ID: ${{ inputs.baseline_run_id || vars.TRUSTSPAN_APPROVED_BASELINE_RUN_ID }}
         run: |
           bash test/fetch-staging-baseline.sh "$BASELINE_RUN_ID" "$PROFILE" "$RUNNER_TEMP/approved"
           echo "TRUSTSPAN_APPROVED_BASELINE=$RUNNER_TEMP/approved/release-check.json" >> "$GITHUB_ENV"
@@ -101,12 +101,18 @@ jobs:
             echo "Trustspan did not produce a candidate report. Review the runner log." >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Retain sanitized staging evidence
+        id: public-evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: staging-evidence-${{ matrix.profile }}
           path: artifacts/public/${{ matrix.profile }}/
           if-no-files-found: warn
+      - name: Link the evidence artifact
+        if: always() && steps.public-evidence.outputs.artifact-url != ''
+        env:
+          EVIDENCE_URL: ${{ steps.public-evidence.outputs.artifact-url }}
+        run: printf '\n[Download the sanitized evidence artifact](%s)\n' "$EVIDENCE_URL" >> "$GITHUB_STEP_SUMMARY"
       - name: Retain an eligible baseline from main
         if: success() && github.event_name == 'push' && inputs.baseline_run_id == ''
         uses: actions/upload-artifact@v4

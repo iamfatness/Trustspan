@@ -1,0 +1,98 @@
+name: Publish Trustspan v0.4.0
+on:
+  pull_request:
+    paths: ['.github/workflows/publish-v04.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-v04.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: trustspan-v04-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  verify:
+    uses: ./.github/workflows/staging-release.yml
+    with:
+      baseline_run_id: '46279215812'
+  package:
+    runs-on: ubuntu-26.04
+    needs: verify
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: staging-evidence-*
+          path: artifacts
+      - name: Verify the staged decision reports and site build
+        run: |
+          test "$(node -p 'require("./package.json").version')" = 0.4.0
+          mkdir dist
+          for profile in envoy-trust-chain-cutover upload-rotation payment-signing-cutover; do
+            report="artifacts/staging-evidence-$profile/report.json"
+            jq -e --arg profile "$profile" --arg source "$GITHUB_SHA" '
+              .profile == $profile and all(.cases[]; .sourceCommit == $source) and
+              any(.cases[]; .case == "candidate" and .verdict == "pass" and .comparison.status == "compatible" and
+                  .comparison.baselineRunId != null and .comparison.changes == []) and
+              any(.cases[]; .case == "failure" and .verdict == "fail" and .comparison.status == "compatible" and .firstFinding != null) and
+              any(.cases[]; .case == "unknown" and .verdict == "unknown" and .comparison.status == "compatible") and
+              ($profile != "envoy-trust-chain-cutover" or any(.cases[]; .case == "recovery" and .verdict == "pass"))' "$report"
+            cp "$report" "dist/$profile.json"
+          done
+          (cd artifacts && zip -qr ../dist/trustspan-v0.4.0-evidence.zip staging-evidence-*)
+          node site/build-worker.mjs dist/site-worker.mjs
+          node test/release-site.mjs dist/site-worker.mjs
+          sha256sum dist/site-worker.mjs
+          (cd dist && sha256sum *-cutover.json upload-rotation.json trustspan-v0.4.0-evidence.zip > SHA256SUMS)
+          cat > dist/release-notes.md <<'NOTES'
+          Trustspan v0.4 runs three staging profiles through a shared release gate. It tests an Envoy upstream trust-chain cutover, authenticated upload rotation, and synthetic payment signing-key cutover with OpenSSL and Java/Bouncy Castle. A candidate can pass, fail a required rule, or return unknown when evidence is missing.
+
+          [Quickstart](https://github.com/iamfatness/Trustspan/blob/v0.4.0/docs/release-v0.4.md) · [Published evidence](https://trustspan.iamfatness.us/evidence/#staging-release)
+
+          The bundled reports use controlled fixtures and synthetic workloads. They record the first blocking rule and compare the candidate with an earlier reviewed main run.
+          NOTES
+          printf '\nVerified source %s. [Clean-run verification](%s/%s/actions/runs/%s) · [Approved baseline run](%s/%s/actions/runs/46279215812).\n' \
+            "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" >> dist/release-notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-v04-release
+          path: dist/
+          if-no-files-found: error
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    needs: package
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: trustspan-v04-release
+          path: dist
+      - name: Tag and publish the verified source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag=v0.4.0
+          (cd dist && sha256sum -c SHA256SUMS)
+          existing="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")"
+          if [[ -z "$existing" ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"
+          else
+            [[ "$existing" == "$GITHUB_SHA" ]]
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          if ! gh release view "$tag" --json tagName >/dev/null 2>&1; then
+            gh release create "$tag" dist/*-cutover.json dist/upload-rotation.json dist/trustspan-v0.4.0-evidence.zip dist/SHA256SUMS \
+              --verify-tag --title "Trustspan v0.4.0 staging release gate" --notes-file dist/release-notes.md
+          fi
+          test "$(gh release view "$tag" --json assets --jq '.assets | length')" = 5

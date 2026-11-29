@@ -22,6 +22,28 @@
       <h1>Interoperability evidence</h1>
       <p>Each report records the connection and workload observations that support the release decision.</p>
 
+      <section id="staging-release" aria-labelledby="staging-title">
+        <h2 id="staging-title">v0.4 staging release gate</h2>
+        <p>Three profiles ran on clean CI runners. Each passed against an approved baseline, failed when the fixture changed a required behavior, and returned unknown when a required observation was withheld.</p>
+        <div class="report-table" tabindex="0" role="region" aria-label="The three v0.4 release profiles and their observed decisions">
+          <table>
+            <thead><tr><th scope="col">Profile</th><th scope="col">Passing candidate</th><th scope="col">Seeded failure</th><th scope="col">Evidence</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Envoy trust-chain cutover</th><td>The gateway verifies the origin and the workload arrives.</td><td>The client reaches Envoy. Stale gateway trust rejects the origin chain. Recovery restores the workload.</td><td><a href="https://github.com/iamfatness/Trustspan/releases/download/v0.4.0/envoy-trust-chain-cutover.json">Envoy JSON</a></td></tr>
+              <tr><th scope="row">Authenticated upload rotation</th><td>The replacement credential retries and commits one verified object.</td><td>A retired credential commits an object and the gate fails.</td><td><a href="https://github.com/iamfatness/Trustspan/releases/download/v0.4.0/upload-rotation.json">Upload JSON</a></td></tr>
+              <tr><th scope="row">Synthetic payment signing</th><td>Both receivers accept the replacement key, reject the retired key, and reject a replay after restart.</td><td>A retired signing key remains allowed and both receivers accept its payment.</td><td><a href="https://github.com/iamfatness/Trustspan/releases/download/v0.4.0/payment-signing-cutover.json">Payment JSON</a></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>These results cover the controlled staging fixtures and synthetic workloads documented in the quickstart.</p>
+        <div class="report-actions">
+          <a href="https://github.com/iamfatness/Trustspan/blob/v0.4.0/docs/release-v0.4.md">Run the v0.4 quickstart</a>
+          <a href="https://github.com/iamfatness/Trustspan/releases/download/v0.4.0/trustspan-v0.4.0-evidence.zip">Download the evidence bundle</a>
+          <a href="https://github.com/iamfatness/Trustspan/releases/tag/v0.4.0">View the verified release and CI run</a>
+          <a href="https://github.com/iamfatness/Trustspan/issues/new?template=trustspan-staging.yml">Report a staging run</a>
+        </div>
+      </section>
+
       <section id="cutover" aria-labelledby="cutover-title">
         <h2 id="cutover-title">v0.3 trust-chain cutover</h2>
         <p>The origin switched from trust root A to B. The client still reached the proxy, but a stale proxy bundle rejected the origin chain. Recovery applied the approved bundle and delivered the expected bytes with a verified digest.</p>
