@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "profile": "gateway-tls",
+  "suite": "envoy-controlled-https-v1",
+  "transport": {
+    "tlsVersion": "TLSv1.3",
+    "group": "X25519MLKEM768",
+    "gateway": "proxy.trustspan.test",
+    "origin": "origin.trustspan.test"
+  },
+  "workload": {
+    "sha256": "f661585ca8843bd0ed89a3a7aa4d4dd8b20ea88971d647fa59a449710bfee999"
+  },
+  "configurationScope": [
+    "origin-route-address",
+    "origin-route-port",
+    "inline-ca"
+  ]
+}

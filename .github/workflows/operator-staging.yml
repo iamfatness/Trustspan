@@ -1,0 +1,73 @@
+name: Operator staging
+on:
+  pull_request:
+    paths: ['src/operator-*.mjs', 'staging/https-gate/**', 'test/operator-*', 'policies/operator-*.json', '.github/workflows/operator-staging.yml']
+  push:
+    branches: [main]
+    paths: ['src/operator-*.mjs', 'staging/https-gate/**', 'test/operator-*', 'policies/operator-*.json', '.github/workflows/operator-staging.yml']
+permissions:
+  contents: read
+jobs:
+  gateway:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        topology: [standalone-envoy, kubernetes-envoy]
+    env:
+      TOPOLOGY: ${{ matrix.topology }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: staging/https-gate/go.mod
+          cache: false
+      - run: npm ci --ignore-scripts
+      - name: Provision an isolated Kubernetes cluster
+        if: matrix.topology == 'kubernetes-envoy'
+        run: |
+          go install sigs.k8s.io/kind@v0.33.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/kind" create cluster --name trustspan --wait 90s
+          "$(go env GOPATH)/bin/kind" version
+          kubectl version
+      - name: Verify native binaries
+        run: go -C staging/https-gate test ./...
+      - name: Rehearse the gateway release lifecycle
+        run: |
+          date -u
+          bash test/operator-gateway.sh "$TOPOLOGY" "artifacts/operator/$TOPOLOGY"
+          date -u
+      - uses: actions/upload-artifact@v4
+        with:
+          name: operator-${{ matrix.topology }}
+          path: artifacts/operator/${{ matrix.topology }}/
+          if-no-files-found: error
+  verify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 4
+    needs: gateway
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: operator-*
+          path: artifacts/operator
+      - name: Verify both bundles on a separate runner
+        run: |
+          for topology in standalone-envoy kubernetes-envoy; do
+            dir="artifacts/operator/operator-$topology"
+            node src/operator-stage.mjs verify --manifest "$dir/target.json" --trust "$dir/trust.json" --bundle "$dir/bundle.json"
+            node test/operator-verify.mjs "$dir"
+          done
