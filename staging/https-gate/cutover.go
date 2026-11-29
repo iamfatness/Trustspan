@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"time"
 )
 
@@ -173,15 +174,16 @@ func cutoverRequest(ctx context.Context, endpoint, attempt, source, identity str
 				var verifyErr *tls.CertificateVerificationError
 				var unknown x509.UnknownAuthorityError
 				var hostname x509.HostnameError
+				verifiedRejection := errors.As(err, &verifyErr)
 				switch {
 				case errors.As(err, &unknown):
 					obs.Outcome = "untrusted-chain"
 				case errors.As(err, &hostname):
 					obs.Outcome = "identity-mismatch"
-				case errors.As(err, &verifyErr):
+				case verifiedRejection:
 					obs.Outcome = "certificate-rejected"
 				}
-				if verifyErr != nil && len(verifyErr.UnverifiedCertificates) != 0 {
+				if verifiedRejection && len(verifyErr.UnverifiedCertificates) != 0 {
 					obs.Leaf = fingerprint(verifyErr.UnverifiedCertificates[0])
 				}
 				result <- obs
@@ -267,38 +269,40 @@ func (lab cutoverLab) run(tc cutoverCase, fixture string) (cutoverObservation, e
 	}
 	defer closeOrigin()
 
-	revision := tc.revision
+	revision, priorAttempt := tc.revision, ""
 	if tc.id == "cutover-b" {
 		switch fixture {
 		case "stale-origin-trust":
 			revision = "a-only"
 		case "approved-origin-trust":
-			// Rehearse the stale attempt against the very same origin before applying the approved bundle.
 			priorToken := make([]byte, 16)
 			if _, err := rand.Read(priorToken); err != nil {
 				return obs, err
 			}
-			prior, res, _ := cutoverRequest(context.Background(), origin+"/fixture", hex.EncodeToString(priorToken),
-				"proxy", cutoverOriginName, lab.bundles["a-only"], upstreamOffer, lab.roots, true)
-			if res != nil {
-				res.Body.Close()
-			}
-			obs.Prior = &cutoverUpstream{cutoverTLS: prior, Revision: "a-only"}
-			if prior.Outcome != "untrusted-chain" {
-				return obs, errors.New("the recovery rehearsal did not observe the stale-chain rejection")
-			}
+			priorAttempt = hex.EncodeToString(priorToken)
 		}
 	}
 
+	var approved atomic.Bool
+	approved.Store(priorAttempt == "")
 	upstream := make(chan cutoverUpstream, 1)
 	proxy, closeProxy, err := referenceServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/fixture" || r.Header.Get(cutoverChallenge) != obs.Attempt {
+		attempt := r.Header.Get(cutoverChallenge)
+		if r.Method != http.MethodGet || r.URL.Path != "/fixture" ||
+			(attempt != obs.Attempt && (priorAttempt == "" || attempt != priorAttempt)) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		tlsObs, res, err := cutoverRequest(r.Context(), origin+"/fixture", obs.Attempt, "proxy", cutoverOriginName,
-			lab.bundles[revision], upstreamOffer, lab.roots, true)
-		upstream <- cutoverUpstream{cutoverTLS: tlsObs, Revision: revision}
+		applied := revision
+		if !approved.Load() {
+			applied = "a-only"
+		}
+		tlsObs, res, err := cutoverRequest(r.Context(), origin+"/fixture", attempt, "proxy", cutoverOriginName,
+			lab.bundles[applied], upstreamOffer, lab.roots, true)
+		select {
+		case upstream <- cutoverUpstream{cutoverTLS: tlsObs, Revision: applied}:
+		default:
+		}
 		if err != nil {
 			w.WriteHeader(http.StatusBadGateway)
 			return
@@ -312,6 +316,24 @@ func (lab cutoverLab) run(tc cutoverCase, fixture string) (cutoverObservation, e
 		return obs, err
 	}
 	defer closeProxy()
+	if priorAttempt != "" {
+		priorClient, priorResponse, err := cutoverRequest(context.Background(), proxy+"/fixture", priorAttempt,
+			"client", cutoverProxyName, lab.client, hybrid, nil, false)
+		if err != nil {
+			return obs, err
+		}
+		priorResponse.Body.Close()
+		select {
+		case seen := <-upstream:
+			obs.Prior = &seen
+		default:
+		}
+		if obs.Prior == nil || obs.Prior.AttemptID != priorAttempt || obs.Prior.Outcome != "untrusted-chain" ||
+			priorClient.Outcome != "verified" || priorResponse.StatusCode != http.StatusBadGateway {
+			return obs, errors.New("the recovery rehearsal did not observe the stale-chain rejection")
+		}
+		approved.Store(true)
+	}
 
 	start := time.Now()
 	var response *http.Response
