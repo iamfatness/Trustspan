@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 mode="$1"
+started=$SECONDS
 out="$(realpath -m "$2")"
 repo="$(pwd)"
 scratch="$(mktemp -d)"
@@ -16,7 +17,7 @@ image="$(cat staging/https-gate/envoy-image.txt)"
 mkdir -p "$out" "$scratch/build"
 cleanup() {
   if [[ -n "$port_forward" ]]; then kill "$port_forward" 2>/dev/null || true; fi
-  if [[ -n "$namespace" ]]; then kubectl delete namespace "$namespace" --wait=false >/dev/null 2>&1 || true; fi
+  if [[ -n "$namespace" ]]; then "${kube[@]}" delete namespace "$namespace" --wait=false >/dev/null 2>&1 || true; fi
   if [[ -n "$network" ]]; then
     docker rm -f "$name-a" "$name-b" "$name-gateway" >/dev/null 2>&1 || true
     docker network rm "$network" >/dev/null 2>&1 || true
@@ -27,6 +28,10 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ "$mode" != standalone-envoy && "$mode" != kubernetes-envoy ]]; then exit 2; fi
+if [[ "$mode" == kubernetes-envoy ]]; then
+  kube=(kubectl --context kind-trustspan)
+  "${kube[@]}" cluster-info >/dev/null
+fi
 CGO_ENABLED=0 go -C staging/https-gate build -o "$scratch/build/https-gate" .
 fixture="$scratch/build/https-gate"
 "$fixture" operator-fixture --output "$scratch/pki"
@@ -44,12 +49,12 @@ if [[ "$mode" == standalone-envoy ]]; then
       --cert "/fixture/origin-$role.pem" --key "/fixture/origin-$role.key" >/dev/null
   done
 else
-  kubectl create namespace "$name" >/dev/null
+  "${kube[@]}" create namespace "$name" >/dev/null
   namespace="$name"
   kind load docker-image "$origin_image" --name trustspan
-  kubectl -n "$namespace" create secret generic fixture-pki --from-file="$scratch/pki" >/dev/null
+  "${kube[@]}" -n "$namespace" create secret generic fixture-pki --from-file="$scratch/pki" >/dev/null
   for role in a b; do
-    kubectl -n "$namespace" apply -f - <<EOF
+    "${kube[@]}" -n "$namespace" apply -f - <<EOF
 apiVersion: v1
 kind: Pod
 metadata:
@@ -77,7 +82,7 @@ spec:
   ports:
     - { port: 8443, targetPort: 8443 }
 EOF
-    kubectl -n "$namespace" wait --for=condition=Ready "pod/origin-$role" --timeout=60s
+    "${kube[@]}" -n "$namespace" wait --for=condition=Ready "pod/origin-$role" --timeout=60s
   done
 fi
 
@@ -99,9 +104,9 @@ stage_gateway() {
       kill "$port_forward" 2>/dev/null || true
       wait "$port_forward" 2>/dev/null || true
     fi
-    kubectl -n "$namespace" delete pod gateway --ignore-not-found --wait=true --timeout=45s >/dev/null
-    kubectl -n "$namespace" create configmap "gateway-$stage" --from-file="envoy.json=$scratch/$stage.json" >/dev/null
-    kubectl -n "$namespace" apply -f - <<EOF
+    "${kube[@]}" -n "$namespace" delete pod gateway --ignore-not-found --wait=true --timeout=45s >/dev/null
+    "${kube[@]}" -n "$namespace" create configmap "gateway-$stage" --from-file="envoy.json=$scratch/$stage.json" >/dev/null
+    "${kube[@]}" -n "$namespace" apply -f - <<EOF
 apiVersion: v1
 kind: Pod
 metadata:
@@ -121,10 +126,10 @@ spec:
     - { name: pki, secret: { secretName: fixture-pki } }
     - { name: config, configMap: { name: gateway-$stage } }
 EOF
-    kubectl -n "$namespace" wait --for=condition=Ready pod/gateway --timeout=90s
-    kubectl -n "$namespace" port-forward pod/gateway "$https_port:8444" "$admin_port:9901" > "$scratch/forward.log" 2>&1 &
+    "${kube[@]}" -n "$namespace" wait --for=condition=Ready pod/gateway --timeout=90s
+    "${kube[@]}" -n "$namespace" port-forward pod/gateway "$https_port:8444" "$admin_port:9901" > "$scratch/forward.log" 2>&1 &
     port_forward=$!
-    log_args=(--log-program kubectl --log-arg=-n --log-arg "$namespace" --log-arg logs --log-arg gateway)
+    log_args=(--log-program kubectl --log-arg=--context --log-arg=kind-trustspan --log-arg=-n --log-arg "$namespace" --log-arg logs --log-arg gateway)
   fi
   for _ in {1..45}; do
     if curl -fsS --max-time 1 "http://127.0.0.1:$admin_port/ready" >/dev/null 2>&1; then return; fi
@@ -154,6 +159,7 @@ gate() {
 }
 
 stage_gateway baseline a a
+baseline_ready=$((SECONDS-started))
 collect baseline baseline
 node src/operator-stage.mjs approve --manifest "$scratch/target.json" --trust "$scratch/trust.json" \
   --baseline "$scratch/baseline.json" --key "$scratch/reviewer.key" --out "$scratch/approval.json"
@@ -161,6 +167,7 @@ stage_gateway stale b a
 collect blocked promotion
 gate blocked promotion 1
 jq -e '.finding == "upstream-tls"' "$scratch/blocked-decision.json"
+failure_found=$((SECONDS-started))
 stage_gateway deployment b b
 collect deployment deployment
 gate deployment deployment 0
@@ -172,4 +179,6 @@ gate rollback rollback 0
 node test/operator-setup.mjs bundle "$scratch"
 node src/operator-stage.mjs verify --manifest "$scratch/target.json" --trust "$scratch/trust.json" \
   --bundle "$scratch/bundle.json" --out "$out/verification.json"
-cp "$scratch"/{target,trust,bundle,unknown-decision}.json "$out/"
+cp "$scratch"/{target,trust,bundle}.json "$out/"
+printf 'Seconds until the baseline gateway was ready: %s\nSeconds until the first blocking rule: %s\n' \
+  "$baseline_ready" "$failure_found" | tee "$out/timing.txt"

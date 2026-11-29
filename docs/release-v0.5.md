@@ -13,16 +13,17 @@ npm ci --ignore-scripts
 bash test/operator-gateway.sh standalone-envoy artifacts/operator/standalone-envoy
 ```
 
-The standalone runner starts two TLS origins and a gateway in a disposable Docker network. The Kubernetes runner creates a temporary namespace with two origin Pods and Services and an Envoy Pod. Use a fresh kind context. The runner expects the cluster name `trustspan` and free loopback ports 18444 and 19901. Run the two gateway rehearsals sequentially on a shared host.
+The standalone runner starts two TLS origins and a gateway in a disposable Docker network. The Kubernetes runner creates a temporary namespace with two origin Pods and Services and an Envoy Pod. The Kubernetes runner pins the `kind-trustspan` context. It expects the cluster name `trustspan` and free loopback ports 18444 and 19901. Run the two gateway rehearsals sequentially on a shared host.
 
 ```sh
 go install sigs.k8s.io/kind@v0.33.0
 export PATH="$(go env GOPATH)/bin:$PATH"
 kind create cluster --name trustspan --wait 90s
-kubectl config use-context kind-trustspan
 bash test/operator-gateway.sh kubernetes-envoy artifacts/operator/kubernetes-envoy
 kind delete cluster --name trustspan
 ```
+
+The fixture setup requires Docker access for image builds and, in Kubernetes, permission to create and delete a namespace and to manage its Pods, Services, Secrets, and ConfigMaps. The observer only reads Envoy's scoped admin data and gateway logs and calls the dedicated workload route. A Kubernetes operator can give the observer access to read gateway Pod logs within the target namespace and port-forward to the gateway Pod. The fixture deployment grants no service account token to its Pods.
 
 Run the upload and payment conformance suites from the checkout. Both generate their own synthetic workloads and ephemeral credentials.
 
@@ -58,7 +59,7 @@ for name in standalone-envoy kubernetes-envoy upload-rotation payment-signing; d
 done
 ```
 
-The release demonstrates historical verification at the time recorded by its publishing workflow. For fresh operational verification omit `--at`; the verifier uses the current clock. The example policy allows observations up to 24 hours old and approvals up to seven days old. The approver signs the exact baseline envelope. The verifier uses separate allowed Ed25519 public keys for observations and approvals and rejects stale evidence, a wrong signer or environment, changed signatures, and replayed observations. Obtain the demo trust files through the authenticated GitHub release. For your environment, distribute the expected manifest and trust policy independently of any evidence under review.
+The release demonstrates historical verification at the time recorded by its publishing workflow. For fresh operational verification, omit `--at` to use the current clock. The example policy allows observations up to 24 hours old and approvals up to seven days old. The approver signs the exact baseline envelope. The verifier uses separate allowed Ed25519 public keys for observations and approvals and rejects stale evidence, a wrong signer or environment, changed signatures, and replayed observations. Obtain the demo trust files through the authenticated GitHub release. For your environment, distribute the expected manifest and trust policy independently of any evidence under review. To rehearse an evidence key rotation, add the replacement observer public key to the trusted set, confirm fresh observations signed by either key, then remove the retired key and confirm its signatures are rejected. The conformance suite checks acceptance during the overlap and rejects a signer outside the trusted set.
 
 ## Connect an operator-owned target
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { join } from 'node:path';
-import { readJson, target, trustPolicy, verifyBundle, verifyProfileBundle } from '../src/operator-evidence.mjs';
+import { readJson, seal, target, trustPolicy, verifyBundle, verifyProfileBundle } from '../src/operator-evidence.mjs';
 
 const directory = process.argv[2];
 const manifest = readJson(join(directory, 'target.json'));
@@ -21,7 +21,13 @@ contents.observedRevision = 'a'.repeat(64);
 tampered[changed].payload = Buffer.from(JSON.stringify(contents)).toString('base64url');
 assert.throws(() => verify(tampered), /signature/i);
 
-const impostor = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' });
+const rotation = generateKeyPairSync('ed25519');
+const impostor = rotation.publicKey.export({ type: 'spki', format: 'pem' });
+const overlap = trustPolicy({ ...config, evidenceKeys: [...config.evidenceKeys, impostor] }, selected);
+const original = JSON.parse(Buffer.from(bundle[changed].payload, 'base64url'));
+const renewed = { ...bundle, [changed]: seal(original, rotation.privateKey.export({ type: 'pkcs8', format: 'pem' })) };
+assert.throws(() => verify(renewed), /untrusted signer/i);
+assert.deepEqual(verify(renewed, selected, overlap).decisions, verify(bundle).decisions);
 const wrongPublisher = trustPolicy({ ...config, evidenceKeys: [impostor] }, selected);
 assert.throws(() => verify(bundle, selected, wrongPublisher), /untrusted signer/i);
 const wrongApprover = trustPolicy({ ...config, approvalKeys: [impostor] }, selected);

@@ -33,11 +33,13 @@ jobs:
       - name: Provision an isolated Kubernetes cluster
         if: matrix.topology == 'kubernetes-envoy'
         run: |
+          started=$SECONDS
           go install sigs.k8s.io/kind@v0.33.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           "$(go env GOPATH)/bin/kind" create cluster --name trustspan --wait 90s
           "$(go env GOPATH)/bin/kind" version
-          kubectl version
+          kubectl --context kind-trustspan version
+          echo "Cluster setup seconds: $((SECONDS-started))" | tee "$RUNNER_TEMP/cluster-setup.txt"
       - name: Verify native binaries
         run: go -C staging/https-gate test ./...
       - name: Rehearse the gateway release lifecycle
@@ -53,7 +55,8 @@ jobs:
             cat staging/https-gate/envoy-image.txt
             if [[ "$TOPOLOGY" == kubernetes-envoy ]]; then
               kind version
-              kubectl version
+              kubectl --context kind-trustspan version
+              cat "$RUNNER_TEMP/cluster-setup.txt"
             fi
             echo "Rehearsal seconds: $elapsed"
           } | tee "$dir/runtime.txt"
