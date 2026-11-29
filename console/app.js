@@ -3,9 +3,21 @@ let token = '';
 let selected = '';
 let generation = 0;
 let releases = [];
+let role = '';
+let approval = null;
 
-async function request(path, credential = token) {
-  const response = await fetch('/api/v1/releases' + path, { headers: { authorization: 'Bearer ' + credential } });
+async function request(path, credential = token, body, route = '/releases') {
+  const headers = { authorization: 'Bearer ' + credential };
+  const options = { headers };
+  if (body !== undefined) {
+    const key = new Uint8Array(32);
+    crypto.getRandomValues(key);
+    headers['idempotency-key'] = Array.from(key, byte => byte.toString(16).padStart(2, '0')).join('');
+    headers['content-type'] = 'application/json';
+    options.method = 'POST';
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch('/api/v1' + route + path, options);
   const data = await response.json();
   if (!response.ok) throw new Error(data.error);
   return data;
@@ -45,6 +57,10 @@ async function show(id) {
   selected = id;
   paintList();
   byId('details').hidden = false;
+  byId('approval').hidden = role !== 'approver' || review.status !== 'awaiting-approval';
+  byId('approval-file').value = '';
+  byId('approve').disabled = true;
+  approval = null;
   byId('environment').textContent = review.environment + ' / ' + label(review.profile);
   byId('release-title').textContent = review.target;
   const summary = byId('summary');
@@ -79,9 +95,10 @@ async function refresh(credential) {
     selected = '';
     token = '';
   }
-  const data = await request('', credential);
+  const [data, session] = await Promise.all([request('', credential), request('', credential, undefined, '/session')]);
   if (version !== generation) return;
   token = credential;
+  role = session.role;
   releases = data.releases;
   byId('refresh').disabled = false;
   byId('workspace').hidden = !releases.length;
@@ -104,13 +121,55 @@ byId('export').addEventListener('click', async () => {
   try {
     const id = selected;
     const data = await request('/' + id + '/export');
-    const href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2) + '\n'], { type: 'application/json' }));
-    const link = document.createElement('a');
-    link.href = href;
-    link.download = 'trustspan-' + id + '.json';
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(href), 1000);
+    download(data, 'trustspan-' + id + '.json');
   } catch (error) {
     displayError(error);
+  }
+});
+
+function download(data, name) {
+  const href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2) + '\n'], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
+
+byId('approval-request').addEventListener('click', async () => {
+  try {
+    const id = selected;
+    download(await request('/' + id + '/approval-request'), 'trustspan-' + id + '-approval-request.json');
+  } catch (error) {
+    displayError(error);
+  }
+});
+byId('approval-file').addEventListener('change', async event => {
+  approval = null;
+  byId('approve').disabled = true;
+  const file = event.target.files[0];
+  if (!file) return;
+  const id = selected;
+  try {
+    if (file.size > 512 * 1024) throw new Error('The signed approval file is too large.');
+    const data = JSON.parse(await file.text());
+    if (id !== selected) return;
+    if (!data?.approval || !data?.baselineApproval) throw new Error('Choose a signed Trustspan approval.');
+    approval = data;
+    byId('approve').disabled = false;
+  } catch (error) {
+    displayError(error);
+  }
+});
+byId('approve').addEventListener('click', async () => {
+  if (!approval) return;
+  byId('approve').disabled = true;
+  try {
+    await request('/' + selected + '/approve', token, approval);
+    await refresh(token);
+    byId('notice').textContent = 'Approval recorded.';
+  } catch (error) {
+    displayError(error);
+    byId('approve').disabled = false;
   }
 });

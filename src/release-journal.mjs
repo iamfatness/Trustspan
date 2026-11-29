@@ -1,18 +1,20 @@
 import assert from 'node:assert/strict';
 import { createPublicKey } from 'node:crypto';
-import { openSignedEnvelope, seal } from './operator-evidence.mjs';
-import { hash, releaseScope, requireShape, reduceRelease } from './release-state.mjs';
+import { openSignedEnvelope } from './operator-evidence.mjs';
+import { hash, releaseScope, requireShape, reduceRelease, sha256 } from './release-state.mjs';
 
 export function verificationScope(config) {
-  requireShape(config, ['manifest', 'trust', 'mode', 'coordinatorKey']);
+  requireShape(config, ['manifest', 'trust', 'mode', 'coordinatorKey', 'deploymentBinding']);
   const scope = releaseScope(config.manifest, config.trust, config.mode);
+  if (scope.mode === 'deploy') assert.match(config.deploymentBinding, sha256, 'Expected the pinned deployment identity');
+  else assert.equal(config.deploymentBinding, null);
   assert.match(config.coordinatorKey, /^-----BEGIN PUBLIC KEY-----\r?\n/, 'Expected the trusted coordinator public key');
   const coordinator = createPublicKey(config.coordinatorKey);
   assert.equal(coordinator.asymmetricKeyType, 'ed25519', 'Expected an Ed25519 coordinator key');
   for (const key of [...scope.trust.approvalKeys, ...scope.trust.evidenceKeys]) {
     assert.ok(!key.equals(coordinator), 'The coordinator requires a separate signing key');
   }
-  return { ...scope, coordinator };
+  return { ...scope, coordinator, deploymentBinding: config.deploymentBinding, verification: config };
 }
 
 export function replay(events, scope) {
@@ -51,12 +53,6 @@ export function verifyReleaseExport(bundle, scope, now = Date.now()) {
   assert.ok(Number.isFinite(exportedAt) && new Date(exportedAt).toISOString() === signed.exportedAt &&
     signed.exportedAt >= history.timeline.at(-1).at && exportedAt <= now + 5000, 'Invalid export time');
   return { ...summary(history.state), timeline: history.timeline, exportedAt: signed.exportedAt };
-}
-
-export function makeExport(events, scope, privateKey, at) {
-  const history = replay(events, scope);
-  return { schemaVersion: 1, events,
-    checkpoint: seal(checkpoint(history.state, events.length, history.head, at), privateKey) };
 }
 
 export function summary(state) {

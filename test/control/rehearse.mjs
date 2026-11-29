@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -80,7 +80,7 @@ async function request(target, role, route = '', body, idempotency = hash(nonce(
 async function approve(target, id) {
   const path = '/' + id;
   const req = await request(target, 'approver', path + '/approval-request');
-  const file = join(output, 'approval-request.json');
+  const file = join(location, 'approval-request.json');
   writeFileSync(file, JSON.stringify(req), { mode: 0o600 });
   const { stdout } = await run(process.execPath, ['src/release-cli.mjs', 'sign-approval', '--config',
     stored(target, 'verification.json'), '--request', file, '--key', stored(target, 'approver.key')]);
@@ -146,10 +146,11 @@ async function gateway(target) {
     const app = await application(target);
     return app.status?.sync?.revision === git('baseline') && app.status.sync.status === 'Synced';
   });
+  await kubectl('-n', target, 'rollout', 'restart', 'deployment/preview-candidate', 'deployment/preview-missing', 'deployment/preview-stale');
   const baseline = await gatewayObserve(target, 'gateway', 'baseline', 'baseline');
   const proposeVariant = async (variant, omit) => propose(target, {
     baseline, sourceCommit, baselineGit: git('baseline'), candidateGit: git(variant), expectedRevision: revisionFor(target, variant),
-    candidate: await gatewayObserve(target, 'preview-' + variant, variant, 'promotion', omit),
+    candidate: await gatewayObserve(target, omit ? 'preview-missing' : 'preview-' + variant, variant, 'promotion', omit),
   });
   const blocked = await proposeVariant('stale');
   assert.equal(blocked.verdict, 'fail');
@@ -162,7 +163,7 @@ async function gateway(target) {
   const candidate = await proposeVariant('candidate');
   const id = candidate.releaseId;
   const proposalRoute = '/' + id;
-  assert.equal(candidate.status, 'awaiting-approval');
+  assert.equal(candidate.status, 'awaiting-approval', target + ' corrected preview: ' + candidate.verdict + ' at ' + candidate.finding);
   const other = target === 'stage-east' ? 'stage-west' : 'stage-east';
   await request(other, 'reviewer', proposalRoute, undefined, undefined, 403);
   assert.equal((await approve(target, id)).status, 'approved');
@@ -244,11 +245,6 @@ try {
     await native('payment-staging', 'policies/payment-signing-cutover.v1.json', 'retired-key-accepted');
   }
   writeFileSync(join(output, 'matrix.json'), JSON.stringify({ ordinal: Number(ordinal), sourceCommit, reports }, null, 2) + '\n');
-  if (process.env.GITHUB_STEP_SUMMARY) {
-    const rows = reports.map(item => '| ' + item.target + ' | ' + item.label + ' | ' + item.status + ' | ' + (item.finding ?? '—') + ' |');
-    appendFileSync(process.env.GITHUB_STEP_SUMMARY, '### Staging rehearsal ' + ordinal +
-      '\n\n| Target | Case | Decision | Blocking check |\n| --- | --- | --- | --- |\n' + rows.join('\n') + '\n\n');
-  }
 } finally {
   await stop(forward);
   await stop(coordinator);

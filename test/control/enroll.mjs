@@ -2,6 +2,7 @@ import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { digest, target } from '../../src/operator-evidence.mjs';
+import { hash } from '../../src/release-state.mjs';
 
 const [directory, context, repoURL] = process.argv.slice(2);
 const policies = [
@@ -35,6 +36,7 @@ for (const [id, profile, policy] of policies) {
   } };
   const argo = deploy ? { context, namespace: 'argocd', project: 'trustspan', application: id, repoURL, path: id,
     destinationNamespace: id } : null;
+  verification.deploymentBinding = argo ? hash(argo) : null;
   config.targets.push({ verification, coordinatorKeyPath: coordinator.path, argo });
   for (const role of ['operator', 'approver', 'reviewer']) {
     const token = randomBytes(32).toString('hex');

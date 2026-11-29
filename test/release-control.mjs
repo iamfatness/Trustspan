@@ -16,7 +16,7 @@ const reviewer = key();
 const coordinator = key();
 const manifest = { schemaVersion: 1, targetId: 'stage-east', environment: 'east', topology: 'kubernetes-envoy',
   profile: 'gateway-tls', policySha256: '1'.repeat(64) };
-const config = { manifest, mode: 'deploy', coordinatorKey: coordinator.publicKey, trust: {
+const config = { manifest, mode: 'deploy', deploymentBinding: hash('fixture Argo CD application'), coordinatorKey: coordinator.publicKey, trust: {
   schemaVersion: 1, environment: manifest.environment, targetSha256: target(manifest).targetSha256,
   evidenceKeys: [observer.publicKey], approvalKeys: [reviewer.publicKey], maxObservationAgeSeconds: 30, maxApprovalAgeSeconds: 90,
 } };
@@ -109,7 +109,7 @@ try {
     outcome: 'applied' }, { id, actor: 'deployment-worker' });
   now += 1;
   assert.equal(submit('observe', { observation: observation('rollback', beforeRev) }, { id }).status, 'rolled-back');
-  const bundle = store.export(id, now);
+  const bundle = store.export(id);
   assert.equal(verifyReleaseExport(bundle, scope, now).status, 'rolled-back');
   assert.throws(() => verifyReleaseExport({ ...bundle, events: bundle.events.slice(0, -1) }, scope, now), /checkpoint/i);
   const tamper = structuredClone(bundle);

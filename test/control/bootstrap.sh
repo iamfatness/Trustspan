@@ -116,6 +116,7 @@ EOF
     "$fixture" operator-template --origin "origin-$origin" --ca "$dir/pki/root-$ca.pem" --revision > "$dir/$stage.rev"
   done
   gateway "$env" preview-stale stale | "${kube[@]}" -n "$env" apply -f -
+  gateway "$env" preview-missing candidate | "${kube[@]}" -n "$env" apply -f -
   gateway "$env" preview-candidate candidate | "${kube[@]}" -n "$env" apply -f -
   "${kube[@]}" -n "$env" rollout status deployment/origin-a --timeout=90s
   "${kube[@]}" -n "$env" rollout status deployment/origin-b --timeout=90s

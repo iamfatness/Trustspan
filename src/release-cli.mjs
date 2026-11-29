@@ -1,18 +1,28 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { approvalFor, readJson, seal } from './operator-evidence.mjs';
-import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
-import { approvalRequest, releaseId, requireShape, sha256 } from './release-state.mjs';
+import { approvalFor, readJson, seal, validateObservation } from './operator-evidence.mjs';
+import { replay, verificationScope, verifyReleaseExport } from './release-journal.mjs';
+import { approvalRequest, gitCommit, releaseId, requireShape, sha256, validateApproval } from './release-state.mjs';
 import assert from 'node:assert/strict';
 
 const [command, ...args] = process.argv.slice(2);
 try {
   const { values: options } = parseArgs({ args,
-    options: Object.fromEntries(['config', 'bundle', 'request', 'key', 'out'].map(key => [key, { type: 'string' }])) });
+    options: Object.fromEntries(['config', 'bundle', 'request', 'key', 'out', 'source-commit'].map(key => [key, { type: 'string' }])) });
   const scope = verificationScope(readJson(options.config));
   let result;
   if (command === 'verify') {
     result = verifyReleaseExport(readJson(options.bundle), scope);
+  } else if (command === 'check') {
+    const bundle = readJson(options.bundle);
+    result = verifyReleaseExport(bundle, scope);
+    const source = options['source-commit'];
+    assert.match(source, gitCommit, 'Specify the proposed source commit');
+    const { state } = replay(bundle.events, scope);
+    assert.equal(state.proposal.sourceCommit, source, 'The report refers to a different source commit');
+    validateObservation(state.proposal.candidate, scope.selected, scope.trust, Date.now());
+    if (state.approval) validateApproval(state, state.approval, scope, Date.now());
+    if (!['approved', 'report-verified'].includes(result.status)) process.exitCode = result.verdict === 'fail' ? 1 : 2;
   } else if (command === 'sign-approval') {
     const request = readJson(options.request);
     requireShape(request, ['releaseId', 'targetSha256', 'proposalSha256', 'baseline']);
@@ -26,7 +36,7 @@ try {
       approval: seal(approvalRequest(request, new Date(now).toISOString()), key),
     };
   } else {
-    throw new Error('Choose verify or sign-approval');
+    throw new Error('Choose verify, check, or sign-approval');
   }
   const formatted = JSON.stringify(result, null, 2) + '\n';
   if (options.out) writeFileSync(options.out, formatted);

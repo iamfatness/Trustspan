@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {
-  approvalFor, canonicalJSON, digest, openSignedEnvelope, target, trustPolicy, validateObservation,
+  approvalFor, canonicalJSON, digest, freshness, openSignedEnvelope, target, trustPolicy, validateObservation,
 } from './operator-evidence.mjs';
 
 export const identifier = /^[a-z][a-z0-9-]{0,62}$/;
@@ -26,7 +26,7 @@ export function approvalRequest(state, at) {
     targetSha256: state.targetSha256, proposalSha256: state.proposalSha256, approvedAt: at };
 }
 
-function approve(state, data, scope, now) {
+export function validateApproval(state, data, scope, now) {
   requireShape(data, ['baselineApproval', 'approval']);
   const { payload, signer } = openSignedEnvelope(data.approval, 'release-approval', scope.trust.approvalKeys);
   assert.deepEqual(payload, approvalRequest(state, payload.approvedAt), 'Approval is for a different proposal');
@@ -63,7 +63,7 @@ function proposal(event, scope, now) {
   const finding = candidate.checks.find(item => item.verdict === 'fail') ?? candidate.checks.find(item => item.verdict === 'unknown');
   return { releaseId: event.releaseId, target: scope.selected.targetId, targetSha256: scope.selected.targetSha256,
     profile: scope.selected.profile, environment: scope.selected.environment, mode: scope.mode, proposal: data,
-    proposalSha256: hash(data), proposedAt: now, operator: event.actor, baselineRevision: baseline.observedRevision,
+    proposalSha256: hash({ contents: data, deploymentBinding: scope.deploymentBinding, mode: scope.mode }), proposedAt: now, operator: event.actor, baselineRevision: baseline.observedRevision,
     observations: [baseline.requestId, candidate.requestId], status: candidate.verdict === 'pass' ? 'awaiting-approval' : 'blocked',
     finding: finding?.id ?? null, verdict: candidate.verdict };
 }
@@ -95,6 +95,7 @@ function liveObservation(state, event, scope, now) {
   const finding = observation.checks.find(item => item.verdict === 'fail') ?? observation.checks.find(item => item.verdict === 'unknown');
   return { ...state, observations: [...state.observations, observation.requestId], verdict: observation.verdict,
     status: observation.verdict === 'pass' ? rollback ? 'rolled-back' : 'monitoring' : 'rollback-required',
+    lastLiveAt: observation.recordedAt,
     finding: finding?.id ?? null };
 }
 
@@ -114,7 +115,7 @@ export function reduceRelease(state, event, scope) {
   if (event.action === 'approve') {
     assert.equal(state.status, 'awaiting-approval', 'Release is not awaiting approval');
     assert.notEqual(event.actor, state.operator, 'The proposing operator cannot approve the release');
-    const signer = approve(state, event.data, scope, now);
+    const signer = validateApproval(state, event.data, scope, now);
     return { ...state, approval: event.data, approver: event.actor, approvalSigner: signer,
       status: scope.mode === 'report' ? 'report-verified' : 'approved' };
   }
@@ -122,7 +123,7 @@ export function reduceRelease(state, event, scope) {
     requireShape(event.data, []);
     const rollback = event.action === 'rollback';
     assert.equal(state.status, rollback ? 'rollback-required' : 'approved', 'Release cannot start this operation');
-    if (!rollback) approve(state, state.approval, scope, now);
+    if (!rollback) validateApproval(state, state.approval, scope, now);
     const direction = rollback ? 'rollback' : 'promotion';
     return { ...state, status: 'deploying',
       intent: { direction, operationId: state.releaseId + '-' + event.sequence,
@@ -138,6 +139,7 @@ export function reduceRelease(state, event, scope) {
   if (event.action === 'complete') {
     requireShape(event.data, []);
     assert.equal(state.status, 'monitoring', 'A verified live observation is required');
+    freshness(state.lastLiveAt, now, scope.trust.maxObservationAgeSeconds);
     return { ...state, status: 'verified' };
   }
   if (event.action === 'expire') {

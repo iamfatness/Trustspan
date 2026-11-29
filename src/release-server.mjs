@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createPublicKey, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { digest, readJson } from './operator-evidence.mjs';
+import { digest, openSignedEnvelope, readJson } from './operator-evidence.mjs';
 import { argoConfig, reconcileArgo } from './release-argo.mjs';
 import { verificationScope, summary } from './release-journal.mjs';
 import { hash, identifier, releaseId, requireShape, sha256 } from './release-state.mjs';
@@ -45,7 +45,9 @@ function loadConfig(filename) {
     const id = scope.selected.targetId;
     assert.ok(!targets.has(id), 'Duplicate target ID');
     assert.equal(Boolean(entry.argo), scope.mode === 'deploy', 'Deployment targets require a pinned Argo CD application');
-    targets.set(id, { ...scope, privateKey: key, argo: entry.argo && argoConfig(entry.argo) });
+    const argo = entry.argo && argoConfig(entry.argo);
+    if (argo) assert.equal(hash(argo), scope.deploymentBinding, 'Argo CD application differs from its enrollment');
+    targets.set(id, { ...scope, privateKey: key, argo });
   }
   for (const entry of config.principals) {
     requireShape(entry, ['id', 'role', 'targets', 'tokenSha256', 'approvalKeyId']);
@@ -115,6 +117,7 @@ async function handle(req, res) {
   if (path === '/health' && req.method === 'GET') return json(res, 200, { status: 'ready' });
   if (!path.startsWith('/api/v1/')) problem(404, 'Unknown endpoint');
   const principal = authenticate(req, principals);
+  if (path === '/api/v1/session' && req.method === 'GET') return json(res, 200, { role: principal.role });
   if (path === '/api/v1/releases' && req.method === 'GET') {
     return json(res, 200, { releases: store.list().filter(item => principal.targets.includes(item.target)) });
   }
@@ -138,6 +141,7 @@ async function handle(req, res) {
       expectedRevision: state.proposal.expectedRevision, baselineRevision: state.baselineRevision,
     } });
     if (action === 'export') return json(res, 200, store.export(id));
+    if (action === 'verification') return json(res, 200, history.scope.verification);
     if (action === 'approval-request') {
       allow(principal, state.target, 'approver');
       return json(res, 200, { releaseId: id, targetSha256: state.targetSha256, proposalSha256: state.proposalSha256,
@@ -148,7 +152,6 @@ async function handle(req, res) {
     allow(principal, state.target, permissions[action]);
     const data = await body(req);
     if (action === 'approve') {
-      const { openSignedEnvelope } = await import('./operator-evidence.mjs');
       const { signer } = openSignedEnvelope(data.approval, 'release-approval', history.scope.trust.approvalKeys);
       if (signer !== principal.approvalKeyId) problem(403, 'Approval used a different reviewer key');
     }

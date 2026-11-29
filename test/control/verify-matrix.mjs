@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readdirSync } from 'node:fs';
+import { appendFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson } from '../../src/operator-evidence.mjs';
 import { verificationScope, verifyReleaseExport } from '../../src/release-journal.mjs';
@@ -49,4 +49,9 @@ for (const ordinal of [1, 2, 3]) {
   assert.equal(matrix.reports.length, 12);
   assert.deepEqual(readdirSync(dir).sort(), allowed.sort(), 'The public export contains unexpected files');
   console.log('Rehearsal ' + ordinal + ' verified 12 distinct releases across three profiles.');
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    const rows = matrix.reports.map(item => '| ' + item.target + ' | ' + item.label + ' | ' + item.status + ' | ' + (item.finding ?? '—') + ' |');
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, '### Staging rehearsal ' + ordinal +
+      '\n\n| Target | Case | Decision | Blocking check |\n| --- | --- | --- | --- |\n' + rows.join('\n') + '\n\n');
+  }
 }

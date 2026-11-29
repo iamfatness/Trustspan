@@ -46,3 +46,6 @@ dd { margin: 0; overflow-wrap: anywhere; }
   .session { flex-wrap: wrap; }
   .detail-title { align-items: start; flex-wrap: wrap; }
 }
+.approval { margin-bottom: 1.5rem; }
+.approval-actions { display: flex; gap: .65rem; align-items: center; flex-wrap: wrap; }
+.approval-actions input { max-width: 100%; }
