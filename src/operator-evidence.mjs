@@ -57,6 +57,17 @@ export function freshness(observedAt, now, maxAgeSeconds) {
   return time;
 }
 
+function revisionCheck(observed, expected) {
+  return { id: 'applied-revision', verdict: !observed ? 'unknown' : observed === expected ? 'pass' : 'fail',
+    reason: !observed ? 'missing-observation' : observed === expected ? 'verified' : 'unexpected-result' };
+}
+
+function totalVerdict(checks) {
+  if (checks.some(item => item.verdict === 'fail')) return 'fail';
+  if (checks.some(item => item.verdict === 'unknown')) return 'unknown';
+  return 'pass';
+}
+
 export function measurement(raw, selected, requestId, revision, observedAt, sourceCommit, phase) {
   assert.match(requestId, challenge, 'Invalid request challenge');
   assert.match(revision, sha, 'Invalid expected revision');
@@ -70,13 +81,11 @@ export function measurement(raw, selected, requestId, revision, observedAt, sour
     const item = matches.length === 1 ? matches[0] : null;
     if (!item || !decisions.has(item.verdict)) return { id: name, verdict: 'unknown', reason: 'missing-observation' };
     return { id: name, verdict: item.verdict,
-      reason: item.verdict === 'pass' ? 'verified' : outcomes.has(item.reason) ? item.reason : 'unexpected-result' };
+      reason: item.verdict === 'pass' ? 'verified' : outcomes.has(item.reason) && item.reason !== 'verified' ? item.reason : 'unexpected-result' };
   });
   const observedRevision = typeof raw.revision === 'string' && sha.test(raw.revision) ? raw.revision : null;
-  checks.unshift({ id: 'applied-revision', verdict: !observedRevision ? 'unknown' : observedRevision === revision ? 'pass' : 'fail',
-    reason: !observedRevision ? 'missing-observation' : observedRevision === revision ? 'verified' : 'unexpected-result' });
-  const verdict = checks.some(item => item.verdict === 'fail') ? 'fail'
-    : checks.some(item => item.verdict === 'unknown') ? 'unknown' : 'pass';
+  checks.unshift(revisionCheck(observedRevision, revision));
+  const verdict = totalVerdict(checks);
   return { schemaVersion: 1, kind: 'observation', environment: selected.environment, targetSha256: selected.targetSha256,
     policySha256: selected.policySha256, profile: selected.profile, sourceCommit, recordedAt: observedAt,
     requestId, phase, expectedRevision: revision, observedRevision, verdict, checks };
@@ -147,13 +156,27 @@ function checkTarget(payload, selected) {
 
 export function validateObservation(document, selected, trust, now, maxAge = trust.maxObservationAgeSeconds) {
   const payload = open(document, 'observation', trust.evidenceKeys);
+  shape(payload, ['schemaVersion', 'kind', 'environment', 'targetSha256', 'policySha256', 'profile', 'sourceCommit',
+    'recordedAt', 'requestId', 'phase', 'expectedRevision', 'observedRevision', 'verdict', 'checks'], 'Invalid observation fields');
   checkTarget(payload, selected);
   freshness(payload.recordedAt, now, maxAge);
   assert.match(payload.requestId, challenge, 'Invalid observation ID');
   assert.equal(payload.profile, selected.profile, 'Wrong evidence profile');
+  assert.match(payload.sourceCommit, /^[0-9a-f]{40}$/, 'Invalid source commit');
+  assert.ok(['baseline', 'promotion', 'deployment', 'rollback'].includes(payload.phase), 'Invalid observation phase');
   assert.ok(decisions.has(payload.verdict), 'Invalid observation verdict');
   assert.match(payload.expectedRevision, sha, 'Invalid expected configuration revision');
   assert.ok(payload.observedRevision === null || sha.test(payload.observedRevision), 'Invalid observed configuration revision');
+  const required = ['applied-revision', ...profiles[selected.profile]];
+  assert.ok(Array.isArray(payload.checks), 'Missing observation checks');
+  payload.checks.forEach(item => {
+    shape(item, ['id', 'verdict', 'reason'], 'Invalid observation check');
+    assert.ok(decisions.has(item.verdict) && outcomes.has(item.reason) &&
+      (item.verdict === 'pass') === (item.reason === 'verified'), 'Inconsistent observation check');
+  });
+  assert.deepEqual(payload.checks.map(item => item.id), required, 'Missing or unexpected observation checks');
+  assert.deepEqual(payload.checks[0], revisionCheck(payload.observedRevision, payload.expectedRevision), 'Inconsistent revision check');
+  assert.equal(payload.verdict, totalVerdict(payload.checks), 'Inconsistent observation verdict');
   return payload;
 }
 
@@ -168,6 +191,8 @@ export function approvalFor(baselineDoc, selected, trust, now) {
 
 export function compare({ baseline, approval, candidate }, selected, trust, now, phase = 'promotion', expectedRevision) {
   const approved = open(approval, 'approval', trust.approvalKeys);
+  shape(approved, ['schemaVersion', 'kind', 'environment', 'targetSha256', 'policySha256', 'approvedAt', 'baselineSha256', 'revision'],
+    'Invalid approval fields');
   checkTarget(approved, selected);
   const approvedTime = freshness(approved.approvedAt, now, trust.maxApprovalAgeSeconds);
   const before = validateObservation(baseline, selected, trust, now, trust.maxApprovalAgeSeconds);

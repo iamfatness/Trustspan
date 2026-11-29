@@ -28,6 +28,8 @@ const original = JSON.parse(Buffer.from(bundle[changed].payload, 'base64url'));
 const renewed = { ...bundle, [changed]: seal(original, rotation.privateKey.export({ type: 'pkcs8', format: 'pem' })) };
 assert.throws(() => verify(renewed), /untrusted signer/i);
 assert.deepEqual(verify(renewed, selected, overlap).decisions, verify(bundle).decisions);
+const incomplete = seal({ ...original, checks: original.checks.slice(0, -1) }, rotation.privateKey.export({ type: 'pkcs8', format: 'pem' }));
+assert.throws(() => verify({ ...bundle, [changed]: incomplete }, selected, overlap), /observation checks/i);
 const wrongPublisher = trustPolicy({ ...config, evidenceKeys: [impostor] }, selected);
 assert.throws(() => verify(bundle, selected, wrongPublisher), /untrusted signer/i);
 const wrongApprover = trustPolicy({ ...config, approvalKeys: [impostor] }, selected);
