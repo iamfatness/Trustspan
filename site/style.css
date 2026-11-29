@@ -184,3 +184,33 @@ summary:hover, details[open] summary { color: var(--mint); }
 .report-table code { white-space: nowrap; }
 .report-body code { overflow-wrap: anywhere; }
 .report-actions { display: flex; flex-wrap: wrap; gap: .5rem 1.4rem; }
+
+.cutover-demo {
+  margin-top: 2rem;
+}
+.cutover-demo video {
+  display: block;
+  width: 100%;
+  max-width: 48rem;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: #0a1220;
+}
+.cutover-demo ol {
+  padding-left: 1.5rem;
+}
+
+.staging-link {
+  margin-top: 1.1rem;
+}
+.staging-link a {
+  color: var(--mint);
+}
+.cutover-faq dt {
+  font-weight: 700;
+}
+.cutover-faq dd {
+  margin: .25rem 0 1rem;
+}

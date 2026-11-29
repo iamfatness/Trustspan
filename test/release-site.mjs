@@ -30,3 +30,13 @@ for (const name of ['baseline.json', 'stale.json', 'recovery.json', 'hidden.json
   assert.ok(html.includes('/releases/download/v0.3.0/trustspan-cutover-' + name), 'Missing preview asset ' + name);
 }
 console.log('The cutover evidence is accessible and preserves v0.2 evidence routes.');
+
+assert.ok(home.includes('issues/new?template=trustspan-staging.yml'), 'Missing staging intake from the homepage');
+assert.match(html, /<track kind="captions" srclang="en"[^>]+src="\/evidence\/cutover-demo\.en\.vtt"/);
+assert.match(html, /id="cutover-transcript"/);
+const captions = get('/evidence/cutover-demo.en.vtt');
+assert.equal(captions.status, 200);
+assert.match(captions.headers.get('Content-Type'), /^text\/vtt/);
+const cues = await captions.text();
+assert.match(cues, /^WEBVTT/);
+assert.equal([...cues.matchAll(/-->/g)].length, 4);
