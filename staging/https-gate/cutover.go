@@ -393,6 +393,7 @@ func cutoverReports(fixture string) ([]cutoverObservation, error) {
 func cutover(args []string) error {
 	flags := flag.NewFlagSet("cutover", flag.ContinueOnError)
 	fixture := flags.String("fixture", "reference", "cutover reference or seeded evidence variation")
+	envoy := flags.Bool("envoy", false, "run the controlled fixture through Envoy")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -404,7 +405,11 @@ func cutover(args []string) error {
 	default:
 		return errors.New("unknown cutover fixture")
 	}
-	rows, err := cutoverReports(*fixture)
+	collect := cutoverReports
+	if *envoy {
+		collect = envoyCutoverReports
+	}
+	rows, err := collect(*fixture)
 	if err != nil {
 		return err
 	}

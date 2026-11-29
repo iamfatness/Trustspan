@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "profile": "payment-signing-cutover",
+  "scenarioVersion": 1,
+  "targetId": "trustspan-payment-reference",
+  "topology": {
+    "id": "payment-two-receivers-v1",
+    "hops": [
+      "sender-to-receiver"
+    ]
+  },
+  "application": {
+    "samplesPerStage": 10,
+    "receivers": [
+      "OpenSSL",
+      "Bouncy-Castle"
+    ],
+    "tlsGroup": "X25519MLKEM768"
+  },
+  "scenarios": [
+    "before",
+    "overlap",
+    "retired",
+    "revoked",
+    "restart"
+  ]
+}

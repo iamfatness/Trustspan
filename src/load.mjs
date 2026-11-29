@@ -19,9 +19,12 @@ const { values: args } = parseArgs({ options: {
   'payments-per-stage': { type: 'string', default: '30' },
   output: { type: 'string' }, 'openssl-only': { type: 'boolean' },
   adapter: { type: 'string' }, 'adapter-arg': { type: 'string', multiple: true },
-  'adapter-id': { type: 'string' },
+  'adapter-id': { type: 'string' }, 'release-fixture': { type: 'string' },
 } });
 const external = args.adapter !== undefined;
+const releaseFixture = args['release-fixture'];
+assert.ok(releaseFixture === undefined || (!external && !args['openssl-only'] &&
+  ['reference', 'retired-key-accepted'].includes(releaseFixture)), 'Release evidence requires both reference receivers');
 assert.ok(external || (!args['adapter-arg'] && !args['adapter-id']), 'Adapter options require --adapter');
 assert.ok(!external || !args['openssl-only'], 'Choose either --adapter or --openssl-only');
 assert.ok(!external || /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(args['adapter-id'] ?? ''),
@@ -64,7 +67,7 @@ function startReceiver(program, commandArgs, options = {}) {
 }
 
 async function deliver(port, ca, frame) {
-  if (external) {
+  if (external || releaseFixture) {
     const observed = await observedConnection(port, relayPort => exchange(relayPort, ca, frame));
     return observed.verdictCode;
   }
@@ -138,9 +141,9 @@ async function exercise(stack, workspace, name, worker) {
   }
 
   const stages = [
-    { name: 'before', signer: current, signers: [current], ...(external && { rejectAlso: replacement }) },
-    { name: 'overlap', signer: replacement, signers: [current, replacement], ...(external && { acceptAlso: current }) },
-    { name: 'retired', signer: replacement, signers: [replacement], probe: current },
+    { name: 'before', signer: current, signers: [current], ...((external || releaseFixture) && { rejectAlso: replacement }) },
+    { name: 'overlap', signer: replacement, signers: [current, replacement], ...((external || releaseFixture) && { acceptAlso: current }) },
+    { name: 'retired', signer: replacement, signers: releaseFixture === 'retired-key-accepted' ? [current, replacement] : [replacement], probe: current },
     { name: 'revoked', signer: replacement, signers: [current, replacement], crl: stack.revocationList, probe: current },
   ];
 
@@ -149,6 +152,7 @@ async function exercise(stack, workspace, name, worker) {
   let previous;
   let replay;
   const data = [];
+  let acceptedOldKeys = 0;
   try {
     previous = await receiver.ready;
     for (const stage of stages) {
@@ -157,6 +161,7 @@ async function exercise(stack, workspace, name, worker) {
       const wire = [];
       const volume = { bytes: 0, rejects: 0 };
       const stageStart = performance.now();
+      let oldKeyVerdict;
       for (let i = 0; i < perStage; i++) {
         const started = performance.now();
         const frame = payment(stage.signer);
@@ -168,8 +173,10 @@ async function exercise(stack, workspace, name, worker) {
         volume.bytes += frame.length;
         replay = frame;
         if (stage.probe && i === Math.floor(perStage / 2)) {
-          assert.equal(await deliver(previous.port, ca, payment(stage.probe)), 1, `${name} accepted old key in ${stage.name}`);
-          volume.rejects++;
+          oldKeyVerdict = await deliver(previous.port, ca, payment(stage.probe));
+          if (!releaseFixture) assert.equal(oldKeyVerdict, 1, `${name} accepted old key in ${stage.name}`);
+          if (oldKeyVerdict === 1) volume.rejects++;
+          if (oldKeyVerdict === 0) acceptedOldKeys++;
         }
       }
       if (stage.rejectAlso) {
@@ -181,6 +188,7 @@ async function exercise(stack, workspace, name, worker) {
       data.push({ stage: stage.name, accepted: full.length, rejectedOldKeyProbes: volume.rejects,
         ...(stage.rejectAlso && { replacementRejectedBeforeActivation: true }),
         ...(stage.acceptAlso && { currentKeyAcceptedDuringOverlap: true }),
+        ...(releaseFixture && stage.probe && { oldKeyVerdict }),
         acceptedFrameBytes: volume.bytes, elapsedMs: performance.now() - stageStart,
         fullPayment: latency(full), tlsAndVerification: latency(wire) });
     }
@@ -189,7 +197,7 @@ async function exercise(stack, workspace, name, worker) {
     await receiver.dispose();
   }
 
-  const count = stages.length * perStage + stages.filter(stage => stage.acceptAlso).length;
+  const count = stages.length * perStage + stages.filter(stage => stage.acceptAlso).length + acceptedOldKeys;
   if (!external) assert.equal(readdirSync(ledger).length, count);
   const restarted = worker(ledger, policy, 2);
   try {
@@ -230,6 +238,7 @@ try {
     fullPaymentInterval: 'XML preparation and CMS signing through a fresh TLS handshake, recipient verification, and acknowledgment',
     sender: 'Node TLS and OpenSSL CMS', freshnessPolicyVersion: freshnessPolicy.version,
     fixtureReceivedAt: freshnessPolicy.fixtureReceivedAt, node: process.version, openssl: stack.version, receivers,
+    ...(releaseFixture && { observedTlsGroup: GROUP }),
     ...(external && { adapterContract, implementation: args['adapter-id'],
       fixtureSha256: createHash('sha256').update(readFileSync(fixture)).digest('hex'),
       observedTlsGroup: GROUP, wireCodePoint: 4588, verdict: 'pass' }) }, null, 2) + '\n';
