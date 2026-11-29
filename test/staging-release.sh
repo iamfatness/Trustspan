@@ -29,6 +29,7 @@ command=(node src/release-check.mjs --policy "policies/$profile.v1.json")
 baseline="$out/baseline/release-check.json"
 "${command[@]}" --output-dir "$out/baseline"
 jq -e '.verdict == "pass" and all(.rules[]; .verdict == "pass")' "$baseline" >/dev/null || { cat "$out/baseline/summary.md" >&2; exit 1; }
+baseline="${TRUSTSPAN_APPROVED_BASELINE:-$baseline}"
 
 check() {
   local label="$1" fixture="$2" expected="$3" decision="$4" rule="$5" status=0
@@ -57,4 +58,4 @@ if [[ "$profile" == envoy-trust-chain-cutover ]]; then
     "$out/failure/release-check.json" >/dev/null
 fi
 
-echo "$profile reproduced approved baseline comparison and the expected pass, failure, and unknown cases."
+echo "$profile reproduced baseline comparison and the expected pass, failure, and unknown cases."

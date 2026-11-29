@@ -5,6 +5,12 @@ on:
   push:
     branches: [main]
     paths: ['src/**', 'staging/https-gate/**', 'policies/**', 'test/staging-release.sh', 'test/export-staging-evidence.mjs', 'test/fetch-staging-baseline.sh', '.github/workflows/staging-release.yml']
+  workflow_call:
+    inputs:
+      baseline_run_id:
+        description: Approved earlier successful main run of Staging release gate
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       baseline_run_id:
@@ -56,23 +62,25 @@ jobs:
       - name: Pull the versioned Envoy fixture
         if: matrix.profile == 'envoy-trust-chain-cutover'
         run: |
-          docker pull envoyproxy/envoy:v1.39.3
-          echo "TRUSTSPAN_ENVOY_IMAGE=$(docker image inspect --format '{{.Id}}' envoyproxy/envoy:v1.39.3)" >> "$GITHUB_ENV"
-          docker image inspect --format '{{index .RepoDigests 0}}' envoyproxy/envoy:v1.39.3
+          image="$(cat staging/https-gate/envoy-image.txt)"
+          docker pull "$image"
+          docker image inspect --format '{{index .RepoDigests 0}}' "$image"
       - name: Prepare the Bouncy Castle receiver
         if: matrix.profile == 'payment-signing-cutover'
         run: |
           mvn -B -ntp -f java/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.9.0:copy-dependencies
           echo "TRUSTSPAN_BC_CLASSPATH=$PWD/java/target/dependency/*" >> "$GITHUB_ENV"
-      - name: Reproduce the reference matrix
-        if: github.event_name != 'workflow_dispatch'
-        run: bash test/staging-release.sh "$PROFILE" "artifacts/staging/$PROFILE"
       - name: Retrieve the approved baseline
-        if: github.event_name == 'workflow_dispatch'
+        if: inputs.baseline_run_id != ''
         env:
           GH_TOKEN: ${{ github.token }}
           BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
-        run: bash test/fetch-staging-baseline.sh "$BASELINE_RUN_ID" "$PROFILE" "$RUNNER_TEMP/approved"
+        run: |
+          bash test/fetch-staging-baseline.sh "$BASELINE_RUN_ID" "$PROFILE" "$RUNNER_TEMP/approved"
+          echo "TRUSTSPAN_APPROVED_BASELINE=$RUNNER_TEMP/approved/release-check.json" >> "$GITHUB_ENV"
+      - name: Reproduce the reference matrix
+        if: github.event_name != 'workflow_dispatch'
+        run: bash test/staging-release.sh "$PROFILE" "artifacts/staging/$PROFILE"
       - name: Evaluate the candidate
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -82,7 +90,6 @@ jobs:
           output="artifacts/staging/$PROFILE/candidate"
           node src/release-check.mjs --policy "policies/$PROFILE.v1.json" --require-baseline \
             --baseline "$RUNNER_TEMP/approved/release-check.json" --output-dir "$output" || status=$?
-          echo "$status" > "$RUNNER_TEMP/trustspan-decision"
           if [[ "$MODE" == enforce || "$status" -gt 2 ]]; then exit "$status"; fi
       - name: Publish the check summary and sanitized files
         if: always()
@@ -101,7 +108,7 @@ jobs:
           path: artifacts/public/${{ matrix.profile }}/
           if-no-files-found: warn
       - name: Retain an eligible baseline from main
-        if: success() && github.event_name == 'push'
+        if: success() && github.event_name == 'push' && inputs.baseline_run_id == ''
         uses: actions/upload-artifact@v4
         with:
           name: staging-baseline-${{ matrix.profile }}
