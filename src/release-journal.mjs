@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import { createPublicKey } from 'node:crypto';
+import { openSignedEnvelope, seal } from './operator-evidence.mjs';
+import { hash, releaseScope, requireShape, reduceRelease } from './release-state.mjs';
+
+export function verificationScope(config) {
+  requireShape(config, ['manifest', 'trust', 'mode', 'coordinatorKey']);
+  const scope = releaseScope(config.manifest, config.trust, config.mode);
+  assert.match(config.coordinatorKey, /^-----BEGIN PUBLIC KEY-----\r?\n/, 'Expected the trusted coordinator public key');
+  const coordinator = createPublicKey(config.coordinatorKey);
+  assert.equal(coordinator.asymmetricKeyType, 'ed25519', 'Expected an Ed25519 coordinator key');
+  for (const key of [...scope.trust.approvalKeys, ...scope.trust.evidenceKeys]) {
+    assert.ok(!key.equals(coordinator), 'The coordinator requires a separate signing key');
+  }
+  return { ...scope, coordinator };
+}
+
+export function replay(events, scope) {
+  assert.ok(Array.isArray(events), 'Expected a signed release history');
+  let state = null;
+  let previous = null;
+  let lastTime = '';
+  const timeline = [];
+  for (const [index, document] of events.entries()) {
+    const event = openSignedEnvelope(document, 'release-event', [scope.coordinator]).payload;
+    assert.equal(event.sequence, index + 1, 'Missing or reordered release event');
+    assert.equal(event.previous, previous, 'Broken release history chain');
+    assert.ok(event.at >= lastTime, 'Out-of-order event time');
+    state = reduceRelease(state, event, scope);
+    timeline.push({ sequence: event.sequence, action: event.action, actor: event.actor, at: event.at,
+      status: state.status, finding: state.finding });
+    previous = hash(document);
+    lastTime = event.at;
+  }
+  return { state, timeline, head: previous };
+}
+
+export function checkpoint(state, count, head, at) {
+  return { schemaVersion: 1, kind: 'release-checkpoint', releaseId: state.releaseId,
+    targetSha256: state.targetSha256, count, head, status: state.status, exportedAt: at };
+}
+
+export function verifyReleaseExport(bundle, scope, now = Date.now()) {
+  requireShape(bundle, ['schemaVersion', 'events', 'checkpoint']);
+  assert.equal(bundle.schemaVersion, 1);
+  const history = replay(bundle.events, scope);
+  assert.ok(history.state, 'Missing release history');
+  const signed = openSignedEnvelope(bundle.checkpoint, 'release-checkpoint', [scope.coordinator]).payload;
+  assert.deepEqual(signed, checkpoint(history.state, bundle.events.length, history.head, signed.exportedAt), 'Export differs from the signed checkpoint');
+  const exportedAt = Date.parse(signed.exportedAt);
+  assert.ok(Number.isFinite(exportedAt) && new Date(exportedAt).toISOString() === signed.exportedAt &&
+    signed.exportedAt >= history.timeline.at(-1).at && exportedAt <= now + 5000, 'Invalid export time');
+  return { ...summary(history.state), timeline: history.timeline, exportedAt: signed.exportedAt };
+}
+
+export function makeExport(events, scope, privateKey, at) {
+  const history = replay(events, scope);
+  return { schemaVersion: 1, events,
+    checkpoint: seal(checkpoint(history.state, events.length, history.head, at), privateKey) };
+}
+
+export function summary(state) {
+  const { releaseId, target, profile, environment, status, finding, verdict, proposalSha256 } = state;
+  return { releaseId, target, profile, environment, status, finding, verdict, proposalSha256 };
+}

@@ -1,0 +1,19 @@
+name: Release control plane
+on:
+  pull_request:
+    paths: ['src/release-*.mjs', 'src/operator-evidence.mjs', 'console/**', 'test/release-control*', '.github/workflows/release-control.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  control:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: node test/release-control.mjs

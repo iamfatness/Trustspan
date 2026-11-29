@@ -247,3 +247,11 @@ export function verifyProfileBundle(bundle, selected, trust, now) {
   return { environment: selected.environment, targetSha256: selected.targetSha256,
     decisions: labels.map((name, index) => ({ case: name, ...decisions[index] })) };
 }
+
+export { canonical as canonicalJSON };
+
+export function openSignedEnvelope(document, kind, keys) {
+  const payload = open(document, kind, keys);
+  const { kid } = JSON.parse(decode(document.protected));
+  return { payload, signer: kid };
+}
