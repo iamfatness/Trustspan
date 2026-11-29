@@ -141,6 +141,16 @@ async function waitRelease(target, id, desired) {
   });
 }
 
+async function restartAfterSubmission(target, id, action, sequence, idempotency) {
+  await until('the durable Argo CD submission marker', async () => {
+    const app = await application(target);
+    return app.metadata.annotations?.['trustspan.iamfatness.us/operation'] === id + '-' + sequence;
+  });
+  await stop(coordinator, 'SIGKILL');
+  await startCoordinator();
+  assert.equal((await request(target, 'operator', '/' + id + '/' + action, {}, idempotency)).releaseId, id);
+}
+
 async function gateway(target) {
   const started = Date.now();
   const namespace = JSON.parse((await kubectl('get', 'namespace', target, '-o', 'json')).stdout);
@@ -178,13 +188,7 @@ async function gateway(target) {
   const idem = digest(id + '/promote');
   const start = await request(target, 'operator', proposalRoute + '/promote', {}, idem);
   assert.equal(start.status, 'deploying');
-  await until('the durable Argo CD submission marker', async () => {
-    const app = await application(target);
-    return app.metadata.annotations?.['trustspan.iamfatness.us/operation'] === id + '-3';
-  });
-  await stop(coordinator, 'SIGKILL');
-  await startCoordinator();
-  assert.equal((await request(target, 'operator', proposalRoute + '/promote', {}, idem)).releaseId, id);
+  await restartAfterSubmission(target, id, 'promote', 3, idem);
   await waitRelease(target, id, 'awaiting-observation');
   assert.equal(count(await application(target), git('candidate')), beforePromotion + 1);
 
@@ -202,7 +206,9 @@ async function gateway(target) {
     assert.equal(fail.status, 'rollback-required');
     assert.equal(fail.verdict, 'fail');
     const previous = count(await application(target), git('baseline'));
-    await request(target, 'operator', proposalRoute + '/rollback', {});
+    const rollbackIdempotency = digest(id + '/rollback');
+    await request(target, 'operator', proposalRoute + '/rollback', {}, rollbackIdempotency);
+    await restartAfterSubmission(target, id, 'rollback', 7, rollbackIdempotency);
     await waitRelease(target, id, 'awaiting-observation');
     assert.equal(count(await application(target), git('baseline')), previous + 1);
     assert.equal((await observe('baseline', 'rollback')).status, 'rolled-back');
@@ -229,6 +235,9 @@ async function native(target, policy, rejected) {
     return { observation, rev };
   };
   const baseline = (await sample('reference', 'baseline')).observation;
+  const baselineResult = JSON.parse(Buffer.from(baseline.payload, 'base64url'));
+  const diagnostic = baselineResult.checks.filter(item => item.verdict !== 'pass').map(item => item.id + ':' + item.verdict).join(', ');
+  assert.equal(baselineResult.verdict, 'pass', target + ' baseline: ' + diagnostic);
   for (const [label, fixture, verdict, omit] of [
     ['passing', 'reference', 'pass', false], ['rejected', rejected, 'fail', false], ['missing', 'reference', 'unknown', true],
   ]) {

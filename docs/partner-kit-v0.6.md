@@ -24,7 +24,7 @@ node src/release-cli.mjs sign-approval --config verification.json \
 
 ## Publish a GitHub pull-request check
 
-Run the following in a protected, operator-triggered workflow once the evidence is collected and signed. Set SOURCE_COMMIT to the exact candidate commit the pull request is proposing. Provide verification.json from the operator's trusted configuration and evidence.json from the approved exporter.
+Use the [reusable GitHub Actions check](../.github/workflows/release-decision.yml) pinned to v0.6.0. Supply the evidence artifact name and the run ID that published it. Configure the caller's independently distributed verification JSON as verification_configuration. For a manual check, run the following in a protected, operator-triggered workflow once the evidence is collected and signed. Set SOURCE_COMMIT to the exact candidate commit the pull request is proposing. Provide verification.json from the operator's trusted configuration and evidence.json from the approved exporter.
 
 ~~~sh
 set +e

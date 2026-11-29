@@ -1,0 +1,64 @@
+name: Trustspan release decision
+on:
+  workflow_call:
+    inputs:
+      source_commit:
+        description: Exact source commit proposed in the pull request
+        type: string
+        required: true
+      evidence_run_id:
+        description: Workflow run in the caller repository that exported signed evidence
+        type: string
+        required: true
+      evidence_artifact:
+        description: Artifact containing evidence.json
+        type: string
+        required: true
+    secrets:
+      verification_configuration:
+        description: Trusted target and signer configuration in JSON
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  trustspan:
+    name: Trustspan promotion check
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: iamfatness/Trustspan
+          ref: v0.6.0
+          path: trustspan-verifier
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.evidence_artifact }}
+          run-id: ${{ inputs.evidence_run_id }}
+          github-token: ${{ github.token }}
+          path: trustspan-evidence
+      - name: Enforce the signed release decision
+        env:
+          EXPECTED_SOURCE: ${{ inputs.source_commit }}
+          EXPECTED_CONFIGURATION: ${{ secrets.verification_configuration }}
+        run: |
+          umask 077
+          printf '%s' "$EXPECTED_CONFIGURATION" > "$RUNNER_TEMP/trustspan-verification.json"
+          status=0
+          node trustspan-verifier/src/release-cli.mjs check --source-commit "$EXPECTED_SOURCE" \
+            --config "$RUNNER_TEMP/trustspan-verification.json" --bundle trustspan-evidence/evidence.json \
+            --out "$RUNNER_TEMP/trustspan-decision.json" || status=$?
+          {
+            printf '%s\n\n' '### Trustspan staging decision'
+            if test -f "$RUNNER_TEMP/trustspan-decision.json"; then
+              jq -r '"Decision: " + .status + "\n\nBlocking check: " + (.finding // "none")' "$RUNNER_TEMP/trustspan-decision.json"
+            else
+              printf '%s\n' 'Evidence was rejected. See the verifier diagnostic.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

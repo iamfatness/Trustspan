@@ -24,7 +24,7 @@ done
 node test/control/verify-matrix.mjs rehearsal "$(git rev-parse HEAD)"
 ~~~
 
-The gateway path observes a healthy baseline, rejects stale upstream trust, rejects missing upstream evidence, accepts the corrected candidate, and verifies Argo CD applied the approved change. The operator stops the active upstream, verifies that the workload fails, then uses Argo CD to restore the last approved Git revision. A fresh TLS and response-digest observation confirms recovery. The test restarts the coordinator after submitting a sync and retries the promotion with the same idempotency key. Argo CD history must show exactly one sync of that revision during the attempt.
+The gateway path observes a healthy baseline, rejects stale upstream trust, rejects missing upstream evidence, accepts the corrected candidate, and verifies Argo CD applied the approved change. The operator stops the active upstream, verifies that the workload fails, then uses Argo CD to restore the last approved Git revision. A fresh TLS and response-digest observation confirms recovery. The test restarts the coordinator after submitting promotion and rollback operations. It resends each request with the same idempotency key. Argo CD history must show exactly one sync of that revision during the attempt.
 
 The upload and synthetic ISO 20022 cases use the existing native harnesses as read-only candidate evaluations. Upload tests exercise the interrupted transfer and authenticated readback. Payment tests exercise both OpenSSL and Java/Bouncy Castle, with a synthetic credit transfer. Both produce signed passing, blocked, and missing-evidence histories. They exercise report-only enrollment.
 
