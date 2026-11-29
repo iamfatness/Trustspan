@@ -15,7 +15,7 @@ function head(port, url, trust, mode) {
     const started = performance.now();
     const request = https.request({
       host: '127.0.0.1', port, servername: url.hostname, method: 'HEAD',
-      path: url.pathname + url.search, headers: { Host: url.host }, agent: false,
+      path: url.pathname + url.search, headers: { Host: url.host }, agent: false, rejectUnauthorized: true,
       minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3', ecdhCurve: mode.curve,
       signal: AbortSignal.timeout(8000), ...trust,
     }, response => {
