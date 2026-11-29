@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "profile": "upload-rotation",
+  "scenarioVersion": 1,
+  "targetId": "trustspan-reference",
+  "topology": {
+    "id": "direct-loopback-v1",
+    "httpsHops": [
+      "edge",
+      "origin"
+    ],
+    "uploadHops": [
+      "client-to-receiver"
+    ]
+  },
+  "transport": {
+    "tlsVersion": "TLSv1.3",
+    "requiredGroup": "X25519MLKEM768"
+  },
+  "identity": {
+    "principal": "uploader.trustspan.test",
+    "overlap": [
+      "A",
+      "B"
+    ],
+    "afterRetirement": [
+      "B"
+    ]
+  },
+  "application": {
+    "bytes": 4194304,
+    "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3",
+    "interruptAfterBytes": 524288
+  },
+  "scenarios": {
+    "rotation": [
+      "rotation.incomplete-not-committed",
+      "rotation.retry-committed-once",
+      "rotation.retired-credential-denied",
+      "rotation.readback-integrity",
+      "rotation.replay-and-conflict",
+      "rotation.concurrent-and-lost-response",
+      "rotation.invalid-principal-and-digest"
+    ],
+    "https": [
+      {
+        "id": "hybrid",
+        "verdict": "pass",
+        "httpOutcome": "delivered",
+        "edgeGroup": "X25519MLKEM768",
+        "originGroup": "X25519MLKEM768"
+      },
+      {
+        "id": "permitted-fallback",
+        "verdict": "pass",
+        "httpOutcome": "delivered",
+        "edgeGroup": "X25519",
+        "originGroup": "X25519"
+      },
+      {
+        "id": "strict-classical-rejected",
+        "verdict": "fail",
+        "httpOutcome": "no-response",
+        "edgeGroup": null,
+        "originGroup": null
+      },
+      {
+        "id": "http-access-blocked",
+        "verdict": "unknown",
+        "httpOutcome": "access-blocked",
+        "edgeGroup": "X25519MLKEM768",
+        "originGroup": null
+      },
+      {
+        "id": "strict-classical-origin",
+        "verdict": "fail",
+        "httpOutcome": "delivered",
+        "edgeGroup": "X25519MLKEM768",
+        "originGroup": "X25519"
+      },
+      {
+        "id": "unobserved-tunnel-transit",
+        "verdict": "unknown",
+        "httpOutcome": "delivered",
+        "edgeGroup": "X25519MLKEM768",
+        "originGroup": "X25519MLKEM768",
+        "transit": "unknown"
+      }
+    ]
+  }
+}
