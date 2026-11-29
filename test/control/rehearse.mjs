@@ -19,6 +19,7 @@ mkdirSync(output, { recursive: true });
 const context = 'kind-trustspan-release';
 const service = 'http://127.0.0.1:' + (process.env.TRUSTSPAN_PORT ?? '8788');
 const reports = [];
+const continuity = {};
 const git = variant => readFileSync(join(location, variant + '.git'), 'utf8').trim();
 const stored = (target, name) => join(location, target, name);
 let coordinator;
@@ -142,6 +143,10 @@ async function waitRelease(target, id, desired) {
 
 async function gateway(target) {
   const started = Date.now();
+  const namespace = JSON.parse((await kubectl('get', 'namespace', target, '-o', 'json')).stdout);
+  const initial = await request(target, 'reviewer');
+  assert.equal(initial.releases.length, (Number(ordinal) - 1) * 3, 'Release history must persist between rehearsals');
+  continuity[target] = { namespace: digest(namespace.metadata.uid), priorReleases: initial.releases.length };
   await until('Argo synchronizes the baseline', async () => {
     const app = await application(target);
     return app.status?.sync?.revision === git('baseline') && app.status.sync.status === 'Synced';
@@ -244,7 +249,12 @@ try {
     await native('upload-staging', 'policies/upload-rotation.v1.json', 'retired-credential-accepted');
     await native('payment-staging', 'policies/payment-signing-cutover.v1.json', 'retired-key-accepted');
   }
-  writeFileSync(join(output, 'matrix.json'), JSON.stringify({ ordinal: Number(ordinal), sourceCommit, reports }, null, 2) + '\n');
+  const version = async (command, args) => (await run(command, args)).stdout.trim();
+  const java = await run('java', ['-version']);
+  const runtime = { node: process.version, openssl: await version('openssl', ['version']),
+    java: java.stderr.split('\n')[0], argoCD: '3.5.8',
+    kubernetes: JSON.parse(await version('kubectl', ['--context', context, 'version', '-o', 'json'])).serverVersion.gitVersion };
+  writeFileSync(join(output, 'matrix.json'), JSON.stringify({ ordinal: Number(ordinal), sourceCommit, reports, continuity, runtime }, null, 2) + '\n');
 } finally {
   await stop(forward);
   await stop(coordinator);

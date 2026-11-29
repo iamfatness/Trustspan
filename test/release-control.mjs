@@ -60,7 +60,8 @@ try {
 
   const proposal = proposalFor(observation('promotion', afterRev));
   const { releaseId: id } = submit('propose', proposal);
-  assert.throws(() => submit('propose', proposal), /active release/i);
+  assert.throws(() => submit('propose', proposal), /challenge was already used/i);
+  assert.throws(() => submit('propose', proposalFor(observation('promotion', afterRev))), /active release/i);
   const state = store.read(id).state;
   now += 2;
   const baselineApproval = seal(approvalFor(baseline, scope.selected, scope.trust, now), reviewer.privateKey);
@@ -118,7 +119,12 @@ try {
   tamper.events[0].payload = Buffer.from(JSON.stringify(payload)).toString('base64url');
   assert.throws(() => verifyReleaseExport(tamper, scope, now), /signature/i);
   assert.throws(() => verifyReleaseExport(bundle, verificationScope({ ...config, coordinatorKey: key().publicKey }), now), /signer/i);
-  console.log('Passed approval, expiry, environment isolation, Argo operation recovery, duplicate/replayed delivery, rollback, and offline export checks.');
+  const replacement = key();
+  const changedConfig = { ...config, coordinatorKey: replacement.publicKey };
+  targets.set(manifest.targetId, { ...verificationScope(changedConfig), privateKey: replacement.privateKey });
+  assert.equal(verifyReleaseExport(store.export(id), scope, now).status, 'rolled-back');
+  assert.throws(() => verifyReleaseExport(store.export(id), verificationScope(changedConfig), now), /signer/i);
+  console.log('Passed approval, expiry, environment isolation, Argo operation recovery, duplicate/replayed delivery, key rotation, rollback, and offline export checks.');
 } finally {
   store.close();
   rmSync(directory, { recursive: true, force: true });

@@ -13,7 +13,8 @@ export class ReleaseStore {
       'CREATE TABLE IF NOT EXISTS releases (id TEXT PRIMARY KEY, target TEXT NOT NULL, status TEXT NOT NULL, active INTEGER NOT NULL, verification TEXT NOT NULL, checkpoint TEXT NOT NULL);' +
       'CREATE UNIQUE INDEX IF NOT EXISTS one_active_release ON releases (target) WHERE active = 1;' +
       'CREATE TABLE IF NOT EXISTS events (release_id TEXT NOT NULL REFERENCES releases(id), sequence INTEGER NOT NULL,' +
-      ' idempotency TEXT NOT NULL UNIQUE, request_hash TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY (release_id, sequence));'
+      ' idempotency TEXT NOT NULL UNIQUE, request_hash TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY (release_id, sequence));' +
+      'CREATE TABLE IF NOT EXISTS observations (target TEXT NOT NULL, challenge TEXT NOT NULL, PRIMARY KEY (target, challenge));'
     );
   }
 
@@ -22,12 +23,12 @@ export class ReleaseStore {
   }
 
   read(id) {
-    const release = this.db.prepare('SELECT verification, checkpoint FROM releases WHERE id=?').get(id);
-    if (!release) return null;
-    const scope = verificationScope(JSON.parse(release.verification));
-    const documents = this.db.prepare('SELECT document FROM events WHERE release_id=? ORDER BY sequence').all(id)
-      .map(row => JSON.parse(row.document));
-    return { ...replay(documents, scope), documents, scope, checkpoint: JSON.parse(release.checkpoint) };
+    const rows = this.db.prepare('SELECT verification, checkpoint, document FROM releases JOIN events ON releases.id=events.release_id' +
+      ' WHERE releases.id=? ORDER BY sequence').all(id);
+    if (!rows.length) return null;
+    const scope = verificationScope(JSON.parse(rows[0].verification));
+    const documents = rows.map(row => JSON.parse(row.document));
+    return { ...replay(documents, scope), documents, scope, checkpoint: JSON.parse(rows[0].checkpoint) };
   }
 
   list() {
@@ -70,6 +71,12 @@ export class ReleaseStore {
       const event = { schemaVersion: 1, kind: 'release-event', releaseId: releaseIdentifier, targetSha256: scope.selected.targetSha256,
         sequence: (before?.documents.length ?? 0) + 1, previous: before?.head ?? null, action, actor, at, data };
       const after = reduceRelease(before?.state ?? null, event, scope);
+      if (creating || action === 'observe') {
+        const challenge = after.observations.at(-1);
+        const inserted = this.db.prepare('INSERT OR IGNORE INTO observations (target,challenge) VALUES (?,?)')
+          .run(target, challenge);
+        assert.equal(inserted.changes, 1, 'Observation challenge was already used for this target');
+      }
       const active = finished.has(after.status) ? 0 : 1;
       const document = seal(event, scope.privateKey);
       const signedCheckpoint = JSON.stringify(seal(checkpoint(after, event.sequence, hash(document), at), scope.privateKey));

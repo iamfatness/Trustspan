@@ -8,6 +8,7 @@ import { gitCommit } from '../../src/release-state.mjs';
 const [root, source] = process.argv.slice(2);
 assert.match(source, gitCommit, 'Specify the exact source commit');
 const allReleases = new Set();
+const namespaces = new Map();
 const expected = {
   'stage-east': { lifecycle: ['rolled-back', 'pass'], stale: ['blocked', 'fail'], missing: ['blocked', 'unknown'] },
   'stage-west': { lifecycle: ['rolled-back', 'pass'], stale: ['blocked', 'fail'], missing: ['blocked', 'unknown'] },
@@ -20,6 +21,15 @@ for (const ordinal of [1, 2, 3]) {
   const matrix = readJson(join(dir, 'matrix.json'));
   assert.equal(matrix.ordinal, ordinal);
   assert.equal(matrix.sourceCommit, source);
+  assert.ok(matrix.runtime.node && matrix.runtime.java && matrix.runtime.kubernetes && matrix.runtime.argoCD);
+  for (const target of ['stage-east', 'stage-west']) {
+    const marker = matrix.continuity[target];
+    assert.equal(marker.priorReleases, (ordinal - 1) * 3);
+    assert.match(marker.namespace, /^[a-f0-9]{64}$/);
+    if (namespaces.has(target)) assert.equal(marker.namespace, namespaces.get(target), 'Staging was recreated between rehearsals');
+    else namespaces.set(target, marker.namespace);
+  }
+  assert.notEqual(namespaces.get('stage-east'), namespaces.get('stage-west'));
   const allowed = ['matrix.json'];
   for (const [target, results] of Object.entries(expected)) {
     const trust = target + '-trust.json';

@@ -22,6 +22,28 @@
       <h1>Interoperability evidence</h1>
       <p>Each report records the connection and workload observations that support the release decision.</p>
 
+      <section id="release-control" aria-labelledby="release-control-title">
+        <h2 id="release-control-title">v0.6 release control plane</h2>
+        <p>Trustspan tracks a proposed cryptographic change from signed approval through Argo CD staging, live verification, and rollback. Each decision remains in an offline-verifiable release history.</p>
+        <div class="report-table" tabindex="0" role="region" aria-label="Release control profiles and outcomes">
+          <table>
+            <thead><tr><th scope="col">Profile</th><th scope="col">Staged change</th><th scope="col">Verified result</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Website and API TLS</th><td>Envoy trust-chain cutover on two Argo CD staging targets</td><td>Stale trust and missing evidence blocked promotion. A corrected change passed deployment checks. After a separate upstream regression, rollback restored the approved revision and workload.</td></tr>
+              <tr><th scope="row">Authenticated uploads</th><td>Interrupted transfer followed by a credential retry</td><td>Digest readback confirmed a single commit. A retired credential and missing readback evidence both blocked promotion.</td></tr>
+              <tr><th scope="row">Synthetic ISO 20022</th><td>Signing-key rollover under OpenSSL and Java/Bouncy Castle</td><td>The replacement key passed and replay after receiver restart was rejected. Accepting a retired key or withholding replay evidence blocked promotion.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Three clean runner containers used the same two independently enrolled staging environments. During each lifecycle, the coordinator recovered from restart and duplicate delivery while Argo CD recorded one sync per approved operation. A separate runner downloaded and verified the public exports.</p>
+        <div class="report-actions">
+          <a href="https://github.com/iamfatness/Trustspan/blob/v0.6.0/docs/release-v0.6.md">Install and verify v0.6</a>
+          <a href="https://github.com/iamfatness/Trustspan/blob/v0.6.0/docs/partner-kit-v0.6.md">Use the staging partner kit</a>
+          <a href="https://github.com/iamfatness/Trustspan/releases/download/v0.6.0/trustspan-v0.6.0-evidence.zip">Download signed histories</a>
+          <a href="https://github.com/iamfatness/Trustspan/releases/tag/v0.6.0">View the tagged release and clean runs</a>
+        </div>
+      </section>
+
       <section id="operator-staging" aria-labelledby="operator-title">
         <h2 id="operator-title">v0.5 operator-owned staging</h2>
         <p>Trustspan used the same manifest schema and signature policy across four clean runs. An independent runner verified the bundles.</p>
