@@ -215,7 +215,7 @@ func cutoverRequest(ctx context.Context, endpoint, attempt, source, identity str
 	}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 6 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Response) error { return http.ErrUseLastResponse }}
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return observation, nil, err
