@@ -24,7 +24,7 @@ function tls(raw) {
 export function cutoverEvidence(rows, policy) {
   if (!Array.isArray(rows)) return [];
   return rows.filter(row => policy.scenarios.some(scenario => scenario.id === row?.scenarioId)).map(row => ({
-    scenarioId: row.scenarioId, attemptId: text(row.attemptId, token),
+    scenarioId: row.scenarioId, attemptId: text(row.attemptId, token), goVersion: text(row.goVersion, /^go\d[\w. -]{1,49}$/),
     clientToProxy: tls(row.clientToProxy), proxyToOrigin: tls(row.proxyToOrigin),
     priorUpstream: tls(row.priorUpstream),
     workload: row.workload && {
@@ -107,13 +107,24 @@ export function cutoverRules(rows, policy, fixture) {
     };
     const revision = row?.proxyToOrigin?.source === 'proxy' && row.proxyToOrigin.attemptId === row.attemptId
       ? row.proxyToOrigin.trustRevision : null;
+    const workloadRule = rule('workload', hopIds, workload(scenario, row, policy.application));
     const rules = [
       rule(hopIds[0], [hopIds[0]], transport(scenario, policy, row, 'client')),
       rule(hopIds[1], [hopIds[1]], transport(scenario, policy, row, 'proxy')),
       rule('trust-revision', [hopIds[1]], { expected: scenario.trustRevision, observed: revision,
         reason: revision === null ? 'missing-proxy-trust-revision' : 'unexpected-proxy-trust-revision' }),
-      rule('workload', hopIds, workload(scenario, row, policy.application)),
+      workloadRule,
     ];
+    if (policy.timingBudgetMs !== undefined && scenario.workload === 'delivered') {
+      const elapsedMs = workloadRule.verdict === 'pass' ? row.workload.elapsedMs : null;
+      const missing = elapsedMs === null;
+      rules.push({
+        ...rule('workload-timing', hopIds, { expected: { withinBudget: true },
+          observed: missing ? null : { withinBudget: elapsedMs <= policy.timingBudgetMs },
+          reason: missing ? 'missing-successful-workload-timing' : 'workload-timing-budget-exceeded' }),
+        timing: { stage: 'client-request-through-receipt', samples: missing ? 0 : 1, elapsedMs, maxElapsedMs: policy.timingBudgetMs },
+      });
+    }
     if (scenario.id === 'cutover-b' && fixture === 'approved-origin-trust') {
       const before = row?.priorUpstream;
       const verified = Boolean(before?.source === 'proxy' && before.attemptId && before.attemptId !== row.attemptId &&

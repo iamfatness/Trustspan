@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"sync/atomic"
 	"time"
 )
@@ -58,6 +59,7 @@ type cutoverWorkload struct {
 
 type cutoverObservation struct {
 	ID       string            `json:"scenarioId"`
+	Go       string            `json:"goVersion"`
 	Attempt  string            `json:"attemptId"`
 	Client   cutoverTLS        `json:"clientToProxy"`
 	Upstream *cutoverUpstream  `json:"proxyToOrigin"`
@@ -255,7 +257,7 @@ func (lab cutoverLab) run(tc cutoverCase, fixture string) (cutoverObservation, e
 	if _, err := rand.Read(token); err != nil {
 		return cutoverObservation{}, err
 	}
-	obs := cutoverObservation{ID: tc.id, Attempt: hex.EncodeToString(token)}
+	obs := cutoverObservation{ID: tc.id, Attempt: hex.EncodeToString(token), Go: runtime.Version()}
 	hybrid := []tls.CurveID{tls.X25519MLKEM768}
 	originGroups := hybrid
 	upstreamOffer := hybrid
