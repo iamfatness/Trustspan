@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
-import { createHash, X509Certificate } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { X509Certificate } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import https from 'node:https';
 import { tmpdir } from 'node:os';
@@ -8,33 +8,17 @@ import { join } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { retrySummary, saveReport } from './profile-report.mjs';
 import { GROUP, listen, observedConnection } from './tls.mjs';
+import { blockSize, contentDigest as digest, createCredentials as credentials, sha256, uploadFixture as fixture } from './transfer-fixture.mjs';
 
 const paths = parseArgs({ options: {
   output: { type: 'string', default: 'artifacts/data-retry.json' },
   summary: { type: 'string', default: 'artifacts/data-retry.md' },
 } }).values;
-const openssl = process.env.TRUSTSPAN_OPENSSL ?? 'openssl';
 const curl = process.env.TRUSTSPAN_CURL ?? 'curl';
 const run = promisify(execFile);
-const blockSize = 65536;
-const fixture = Buffer.concat(Array.from({ length: 64 }, (_, index) => Buffer.alloc(blockSize, index)));
-const hash = data => createHash('sha256').update(data);
-const digest = data => 'sha-256=:' + hash(data).digest('base64') + ':';
 const expected = digest(fixture);
 const hostname = 'retry.trustspan.test';
 const interruptedAt = 8 * blockSize;
-
-function credentials(workspace, id, usage) {
-  const cert = join(workspace, id + '.crt');
-  const key = join(workspace, id + '.key');
-  const args = ['req', '-new', '-x509', '-newkey', 'rsa:2048', '-noenc', '-days', '1',
-    '-subj', '/CN=' + id, '-keyout', key, '-out', cert,
-    '-addext', 'basicConstraints=critical,CA:FALSE',
-    '-addext', 'extendedKeyUsage=' + usage];
-  if (usage === 'serverAuth') args.push('-addext', 'subjectAltName=DNS:' + id);
-  execFileSync(openssl, args, { stdio: 'ignore', timeout: 10000 });
-  return { cert, key, pem: readFileSync(cert) };
-}
 
 async function exercise(workspace) {
   const sender = (await run(curl, ['--version'], { timeout: 5000 })).stdout.split(/\r?\n/)[0];
@@ -135,7 +119,7 @@ async function exercise(workspace) {
       keyExchangeGroup: retry.negotiatedGroup, clientIdentity: 'Trustspan retry client', serverIdentity: hostname,
       interrupted: { receivedBytes: receivedBeforeCut, curlExit: first.verdictCode.exitCode, readbackStatus: 404 },
       retry: { httpStatus: 201, readbackStatus: 200, verifiedBytes: retrieved.length,
-        contentDigest: digest(retrieved), sha256: hash(retrieved).digest('hex'), committedObjects: writes },
+        contentDigest: digest(retrieved), sha256: sha256(retrieved), committedObjects: writes },
     };
   } finally {
     server.closeAllConnections();
