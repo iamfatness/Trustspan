@@ -82,3 +82,7 @@ Run the same rollover, revocation, and restart scenarios against a receiver you 
 - [Bank and HSM pilot brief](docs/pilot-brief.md)
 
 This is a synthetic conformance lab. A verification result represents a lab outcome. Payment-rail certification, production security review, and standards adoption are separate milestones.
+
+## License
+
+Trustspan's original software is licensed under the [Apache License, Version 2.0](LICENSE). Third-party components are covered by their [upstream terms](THIRD_PARTY_NOTICES.md). The project name, logos, and artwork are governed by separate permissions.
