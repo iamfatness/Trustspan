@@ -12,7 +12,7 @@ go test -race -v ./...
 go build -o https-gate .
 ```
 
-The [GitHub Actions workflow](../.github/workflows/https-gate.yml) also creates an ephemeral Cloudflare hostname and a Trustspan HTTPS origin with a short-lived fixture certificate. It verifies the public edge and the connector-to-origin hop independently. The connector-to-Cloudflare TLS connection stays unknown because the per-request observation does not cover that span. The hostname expires when the workflow stops.
+The [GitHub Actions workflow](../.github/workflows/https-gate.yml) also creates an ephemeral Cloudflare hostname and a Trustspan HTTPS origin with a short-lived fixture certificate. It verifies the public edge and the connector-to-origin hop independently. The connector-to-Cloudflare TLS connection stays unknown because the per-request observation does not cover that span. The hostname expires when the workflow stops. If the health request cannot reach the fixture, the script stops that connector and makes one attempt with a fresh Quick Tunnel. A failed readiness attempt with an assigned hostname produces numbered JSON and Markdown diagnostics. Once readiness succeeds, each policy check runs once and retains its measured verdict.
 
 To reproduce the tunneled run locally, install [cloudflared](https://developers.cloudflare.com/tunnel/downloads/), OpenSSL, curl, and jq. Run `bash cloudflare-staging.sh` from `staging/https-gate`. Reports go under `artifacts/cdn-gate/`.
 

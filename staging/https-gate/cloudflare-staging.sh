@@ -6,10 +6,16 @@ origin_name=origin.trustspan.test
 scratch="$(mktemp -d)"
 origin_pid=
 tunnel_pid=
+stop_tunnel() {
+  if [[ -z "$tunnel_pid" ]]; then return; fi
+  kill "$tunnel_pid" 2>/dev/null || true
+  wait "$tunnel_pid" 2>/dev/null || true
+  tunnel_pid=
+}
 cleanup() {
-  if [[ -n "$tunnel_pid" ]]; then kill "$tunnel_pid" 2>/dev/null || true; fi
+  stop_tunnel
   if [[ -n "$origin_pid" ]]; then kill "$origin_pid" 2>/dev/null || true; fi
-  rm -f "$scratch/origin.key" "$scratch/origin.pem" "$scratch/cloudflared.log" "$scratch/https-gate"
+  rm -f "$scratch/origin.key" "$scratch/origin.pem" "$scratch/cloudflared.log" "$scratch/readiness.log" "$scratch/https-gate"
   rmdir "$scratch"
 }
 trap cleanup EXIT
@@ -27,34 +33,58 @@ export TRUSTSPAN_ORIGIN_EVIDENCE_KEY
 "$scratch/https-gate" origin -listen 127.0.0.1:8443 -cert "$scratch/origin.pem" -key "$scratch/origin.key" &
 origin_pid=$!
 
-"${TRUSTSPAN_CLOUDFLARED:-cloudflared}" tunnel --no-autoupdate --protocol http2 \
-  --url https://127.0.0.1:8443 --origin-server-name "$origin_name" --origin-ca-pool "$scratch/origin.pem" \
-  > "$scratch/cloudflared.log" 2>&1 &
-tunnel_pid=$!
+start_tunnel() {
+  "${TRUSTSPAN_CLOUDFLARED:-cloudflared}" tunnel --no-autoupdate --protocol http2 \
+    --url https://127.0.0.1:8443 --origin-server-name "$origin_name" --origin-ca-pool "$scratch/origin.pem" \
+    > "$scratch/cloudflared.log" 2>&1 &
+  tunnel_pid=$!
+}
 
-endpoint=
-ready=false
-for attempt in {1..55}; do
-  endpoint="$(grep -Eom1 'https://[a-z0-9-]+\.trycloudflare\.com' "$scratch/cloudflared.log" || true)"
-  if [[ -n "$endpoint" ]] && curl --max-time 3 --silent --output /dev/null --write-out '%{http_code}' \
-    "$endpoint/__trustspan/tls" | grep -qx '400'; then
-    ready=true
-    break
+wait_for_tunnel() {
+  local deadline=$((SECONDS + 50))
+  endpoint=
+  readiness_status=
+  while (( SECONDS < deadline )) && kill -0 "$tunnel_pid" 2>/dev/null; do
+    endpoint="$(grep -Eom1 'https://[a-z0-9-]+\.trycloudflare\.com' "$scratch/cloudflared.log" || true)"
+    if [[ -n "$endpoint" ]] &&
+      readiness_status="$(curl --max-time 3 --silent --show-error --output /dev/null --write-out '%{http_code}' \
+        "$endpoint/__trustspan/tls" 2>"$scratch/readiness.log")" &&
+      [[ "$readiness_status" == 400 ]]; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+record_readiness_failure() {
+  local attempt="$1"
+  printf 'Quick Tunnel attempt %s did not reach the staging origin (last HTTP status: %s).\n' \
+    "$attempt" "${readiness_status:-none}" >&2
+  cat "$scratch/cloudflared.log" >&2
+  if [[ -s "$scratch/readiness.log" ]]; then
+    cat "$scratch/readiness.log" >&2
   fi
-  if ! kill -0 "$tunnel_pid" 2>/dev/null; then
-    cat "$scratch/cloudflared.log"
-    exit 1
-  fi
-  sleep 2
-done
-if [[ "$ready" != "true" ]]; then
-  cat "$scratch/cloudflared.log"
   if [[ -n "$endpoint" ]]; then
     "$scratch/https-gate" check -url "$endpoint/__trustspan/tls" -route tunnel \
       -origin-name "$origin_name" -origin-cert "$scratch/origin.pem" \
-      -output "$output_dir/readiness.json" -summary "$output_dir/readiness.md" || true
+      -output "$output_dir/readiness-$attempt.json" -summary "$output_dir/readiness-$attempt.md" || true
   fi
-  echo 'Cloudflare did not deliver the staging health request before the readiness deadline' >&2
+}
+
+ready=false
+for attempt in 1 2; do
+  : > "$scratch/readiness.log"
+  start_tunnel
+  if wait_for_tunnel; then
+    ready=true
+    break
+  fi
+  record_readiness_failure "$attempt"
+  stop_tunnel
+done
+if [[ "$ready" != true ]]; then
+  echo 'Cloudflare did not deliver the staging health request after two Quick Tunnel attempts' >&2
   exit 1
 fi
 
