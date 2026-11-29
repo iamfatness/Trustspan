@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { runDataRotation, rotationFixture } from './data-rotation.mjs';
 import { saveReport } from './profile-report.mjs';
 import { writeEvidence } from './evidence.mjs';
+import { compareReports } from './release-comparison.mjs';
 
 const run = promisify(execFile);
 const checkout = fileURLToPath(new URL('..', import.meta.url));
@@ -140,21 +141,37 @@ async function collect(policy, policyPath, fixture) {
 
 function releaseSummary(report) {
   const first = report.rules.find(rule => rule.verdict === 'fail') ?? report.rules.find(rule => rule.verdict === 'unknown');
+  const baseline = report.comparison;
   return [
     '# Trustspan release check', '', '**' + report.verdict + '**', '',
     ...(first ? ['First finding · ' + first.id + ' · ' + first.reason, '',
       'Expected ' + JSON.stringify(first.expected ?? null), 'Observed ' + JSON.stringify(first.observed ?? null), '',
       'Evidence · ' + first.evidence.join(', '), ''] : []),
+    ...(baseline ? ['## Baseline comparison', '', 'Status · ' + baseline.status,
+      'Baseline run · ' + (baseline.baselineRunId ?? 'unavailable'), ...(baseline.reason ? ['Reason · ' + baseline.reason] : []), '',
+      ...baseline.differences.flatMap(change => [
+        '- **' + change.id + '** · ' + change.hopIds.join(', ') + ' · ' + change.previous.verdict + ' → ' + change.current.verdict,
+        '  - Previous ' + JSON.stringify(change.previous.observed),
+        '  - Current ' + JSON.stringify(change.current.observed),
+        '  - Evidence ' + change.evidence.join(', '),
+      ]), ''] : []),
     '| Rule | Verdict | Reason |', '| --- | --- | --- |',
     ...report.rules.map(rule => '| ' + rule.id + ' | ' + rule.verdict + ' | ' + rule.reason + ' |'),
   ].join('\n');
 }
 
-const { values } = parseArgs({ options: {
+let values;
+try {
+  ({ values } = parseArgs({ options: {
   policy: { type: 'string', default: defaultPolicy },
   'output-dir': { type: 'string', default: 'artifacts/release-check' },
-  fixture: { type: 'string', default: 'reference' },
-} });
+    fixture: { type: 'string', default: 'reference' },
+    baseline: { type: 'string' },
+    'require-baseline': { type: 'boolean', default: false },
+  } }));
+} catch {
+  values = { 'output-dir': 'artifacts/release-check', fixture: null };
+}
 const folder = resolve(values['output-dir']);
 const report = { schemaVersion: 1, runId: randomUUID(), recordedAt: new Date().toISOString(),
   sourceCommit: await sourceCommit(), tools: { node: process.version }, rules: [] };
@@ -178,6 +195,17 @@ try {
 } catch {
   report.rules.push({ id: 'release.execution', verdict: 'unknown', reason: 'configuration-or-execution-error',
     observed: 'Check the versioned policy, adapter, and runner prerequisites.', evidence: [] });
+}
+if (values.baseline || values['require-baseline']) {
+  try {
+    if (!values.baseline) throw new Error('No baseline was supplied');
+    report.comparison = compareReports(JSON.parse(readFileSync(resolve(values.baseline))), report);
+  } catch {
+    report.comparison = { status: 'incompatible', reason: 'baseline-missing-or-unreadable', baselineRunId: null, differences: [] };
+  }
+  const compatible = report.comparison.status === 'compatible';
+  report.rules.push({ id: 'baseline.comparison', verdict: compatible ? 'pass' : 'unknown',
+    reason: compatible ? 'matched' : report.comparison.reason, evidence: [] });
 }
 report.verdict = report.rules.find(rule => rule.verdict === 'fail') ? 'fail'
   : report.rules.find(rule => rule.verdict === 'unknown') ? 'unknown' : 'pass';
