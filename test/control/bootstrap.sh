@@ -193,4 +193,47 @@ for env in stage-east stage-west; do
   "${kube[@]}" -n argocd wait application "$env" --for=jsonpath='{.status.operationState.phase}'=Succeeded --timeout=150s
   "${kube[@]}" -n "$env" rollout status deployment/gateway --timeout=90s
 done
+"${kube[@]}" -n argocd apply -f - <<'EOF'
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: trustspan-coordinator
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: trustspan-coordinator
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [applications]
+    resourceNames: [stage-east, stage-west]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: trustspan-coordinator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: trustspan-coordinator
+subjects:
+  - kind: ServiceAccount
+    name: trustspan-coordinator
+    namespace: argocd
+EOF
+(
+  umask 077
+  token="$("${kube[@]}" -n argocd create token trustspan-coordinator --duration=4h)"
+  "${kube[@]}" config view --minify --flatten --raw -o json |
+    jq --arg token "$token" '
+      .contexts[0].context.user = "trustspan-coordinator" |
+      .users = [{name:"trustspan-coordinator",user:{token:$token}}]
+    ' > "$work/coordinator-kubeconfig"
+)
+limited=(kubectl --kubeconfig "$work/coordinator-kubeconfig" --context "$TRUSTSPAN_CONTEXT" -n argocd)
+"${limited[@]}" auth can-i --quiet get applications.argoproj.io/stage-east
+"${limited[@]}" auth can-i --quiet patch applications.argoproj.io/stage-west
+! "${limited[@]}" auth can-i --quiet patch applications.argoproj.io/other
+! "${limited[@]}" auth can-i --quiet get secrets
 node test/control/enroll.mjs "$work" "$TRUSTSPAN_CONTEXT" "$giturl"

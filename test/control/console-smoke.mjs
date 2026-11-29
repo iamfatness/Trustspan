@@ -77,7 +77,15 @@ try {
   assert.match(await page.locator('#timeline').innerText(), /approve · report verified/);
   await page.setViewportSize({ width: 390, height: 840 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  console.log('Chrome verified role login, signed approval, decision history, and mobile layout.');
+  const bundled = await fetch(endpoint + '/' + record.releaseId + '/export', { headers: { authorization: 'Bearer ' + roles.approver } });
+  assert.equal(bundled.status, 200);
+  const evidence = put('evidence.json', await bundled.json());
+  const check = ['src/release-cli.mjs', 'check', '--config', verify, '--bundle', evidence, '--source-commit'];
+  const verified = execFileSync(process.execPath, [...check, source], { encoding: 'utf8' });
+  assert.equal(JSON.parse(verified).status, 'report-verified');
+  assert.throws(() => execFileSync(process.execPath, [...check, 'f'.repeat(40)], { stdio: 'pipe' }),
+    error => error.status === 2 && /different source commit/.test(error.stderr.toString()));
+  console.log('Chrome verified role login, signed approval, decision history, and mobile layout. The PR check verified the exact source revision.');
 } finally {
   await browser?.close();
   server.kill();

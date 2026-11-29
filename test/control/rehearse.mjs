@@ -27,8 +27,8 @@ let coordinator;
 let forward;
 const children = new Set();
 
-function child(command, args, capture = false) {
-  const process = spawn(command, args, { stdio: capture ? ['ignore', 'ignore', 'inherit'] : 'ignore' });
+function child(command, args, capture = false, env) {
+  const process = spawn(command, args, { env, stdio: capture ? ['ignore', 'ignore', 'inherit'] : 'ignore' });
   children.add(process);
   process.once('exit', () => children.delete(process));
   process.once('error', () => children.delete(process));
@@ -53,7 +53,8 @@ async function until(label, check, timeout = 80000) {
 }
 
 async function startCoordinator() {
-  coordinator = child(process.execPath, ['src/release-server.mjs', join(location, 'coordinator.json'), join(location, 'release.sqlite')], true);
+  coordinator = child(process.execPath, ['src/release-server.mjs', join(location, 'coordinator.json'), join(location, 'release.sqlite')], true,
+    { ...process.env, KUBECONFIG: join(location, 'coordinator-kubeconfig') });
   await until('the release coordinator', async () => {
     const response = await fetch(service + '/health', { signal: AbortSignal.timeout(1200) }).catch(() => null);
     return response?.ok;

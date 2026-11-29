@@ -4,7 +4,7 @@ Trustspan connects a proposed cryptographic change to its staging baseline, appr
 
 ## Reproduce the release
 
-Use a disposable Linux host with Docker, Node.js 24, Go 1.25, Java 21, Maven, OpenSSL 3.5 or later, Git, curl, kubectl and Bash. The rehearsal creates a dedicated kind v0.33.0 cluster called **trustspan-release** and installs Argo CD v3.5.8. It uses two separately enrolled staging namespaces and retains their gateway applications, Git history, identities, and release database across all three repetitions. Keep ports 8788, 28444, and 29901 free on loopback.
+Use a disposable Linux host with Docker, Node.js 24, Go 1.25, Java 21, Maven, OpenSSL 3.5 or later, Git, curl, jq, kubectl and Bash. The rehearsal creates a dedicated kind v0.33.0 cluster called **trustspan-release** and installs Argo CD v3.5.8. It uses two separately enrolled staging namespaces and retains their gateway applications, Git history, identities, and release database across all three repetitions. The coordinator uses a different Kubernetes credential from the fixture installer, and the rehearsal checks that it can read and patch only its two named applications. Keep ports 8788, 28444, and 29901 free on loopback.
 
 ~~~sh
 git clone --branch v0.6.0 --depth 1 https://github.com/iamfatness/Trustspan.git
