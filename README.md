@@ -26,7 +26,7 @@ See a healthy client connection, a stale upstream trust bundle, and recovery wit
 
 ## Assess websites and service APIs
 
-From your network or CI runner, check endpoints you operate for hybrid TLS support, classical compatibility, and HTTP readiness. Private services can use a custom trust root and client certificates. [HTTPS assessment guide](docs/https-assessment.md)
+From your network or CI runner, check endpoints you operate for hybrid TLS support, classical compatibility, and HTTP readiness. Private services can use a custom trust root and client certificates. The assessor can inventory RSA server authentication on each observed certificate path or enforce its removal in CI. [HTTPS assessment guide](docs/https-assessment.md) · [RSA incident runbook](docs/rsa-response.md)
 
 ## Website and data transport profiles
 
