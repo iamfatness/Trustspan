@@ -2,6 +2,10 @@
 
 Trustspan is an open standards project for post-quantum interoperability across websites, data transport, and financial messaging. **Trustspan Interop Lab** is its first deliverable. The lab is a CLI and CI suite that produces observable evidence of post-quantum transport and application behavior. [Profile roadmap](docs/profiles.md)
 
+## Assess websites and service APIs
+
+Check a list of HTTPS endpoints you operate from your own network or CI runner. Verify hybrid TLS support, test classical compatibility or enforcement, and capture an HTTP readiness result. Private services can use a custom trust root and client certificates. See the [HTTPS assessment guide](docs/https-assessment.md).
+
 ## Website and data transport profiles
 
 ```sh

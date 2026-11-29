@@ -1,0 +1,39 @@
+# Assess HTTPS endpoints you operate
+
+Trustspan checks whether websites and service APIs meet an intended post-quantum migration policy. An assessment runs one hybrid TLS 1.3 request and one classical TLS 1.3 request per configured endpoint. It observes the selected group from the ServerHello, verifies the certificate and hostname, checks a configured HTTP status, and produces a JSON report for CI or release review.
+
+Use Node.js 24 and run `npm ci --ignore-scripts` in the Trustspan checkout. Save an inventory like this as `endpoints.json`.
+
+```json
+{
+  "endpoints": [
+    {
+      "id": "public-website",
+      "url": "https://www.example.com/health",
+      "policy": "dual-compatible"
+    },
+    {
+      "id": "private-service",
+      "url": "https://api.example.com/health",
+      "policy": "hybrid-required",
+      "expectedStatus": 204,
+      "caFile": "./certificates/internal-ca.pem",
+      "clientCertFile": "./certificates/service-client.pem",
+      "clientKeyFile": "./certificates/service-client-key.pem"
+    }
+  ]
+}
+```
+
+```sh
+node src/assess.mjs --config endpoints.json --output artifacts/https-assessment.json
+```
+
+| Policy | Pass condition |
+|---|---|
+| `dual-compatible` | Both X25519MLKEM768 and X25519 complete TLS 1.3 and return the expected HTTP status. |
+| `hybrid-required` | X25519MLKEM768 completes and returns the expected status. The X25519 attempt receives a handshake refusal before TLS completes. A timeout, local trust error, or HTTP error fails the gate. |
+
+Use a DNS name and a read-only route that supports HEAD. Each configuration accepts up to 30 endpoints. Certificate file paths resolve relative to the configuration. The operating environment must be able to reach the endpoints and read the configured credentials. The expected status defaults to 200. The assessment neither follows redirects nor sends application credentials. It omits URL paths, queries, and certificate and key paths from the report. Exit status 1 indicates a failed assessment or invalid configuration.
+
+Each result describes the endpoint reached from the runner, such as the edge of a public site or an internal API. Assess a directly reachable origin as a separate endpoint. Evidence from that run describes the runner-to-origin path. The loopback website profile independently checks both hops in its controlled edge-to-origin setup. The endpoint assessment records whether a client certificate was configured. Use a separate test without it to verify whether the service requires mTLS.

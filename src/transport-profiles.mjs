@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import https from 'node:https';
@@ -6,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { parseArgs } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { writeEvidence } from './evidence.mjs';
 import { command } from './process.mjs';
 import { GROUP, listen, observedConnection } from './tls.mjs';
@@ -201,9 +203,60 @@ async function dataTransportProfile() {
   }, { requestCert: true, rejectUnauthorized: true, ca: issuer.cert });
 }
 
+async function assessmentProfile() {
+  const service = identity('localhost', 'server');
+  const issuer = identity('Trustspan-Assessment-CA', 'ca');
+  const client = identity('Trustspan-Assessment-Client', 'client', issuer);
+  const handler = (request, response) => {
+    assert.equal(request.method, 'HEAD');
+    response.writeHead(204).end();
+  };
+  const input = join(workspace, 'assessment-config.json');
+  const output = join(workspace, 'assessment-report.json');
+  const cli = fileURLToPath(new URL('./assess.mjs', import.meta.url));
+  const run = promisify(execFile);
+  const endpoint = (id, port, policy, extra = {}) => ({
+    id, policy, expectedStatus: 204, url: `https://localhost:${port}/health?synthetic=private`,
+    caFile: 'localhost.pem', ...extra,
+  });
+  return serve(service, handler, strict => serve(service, handler, dual =>
+    serve(service, handler, classical => serve(service, handler, async mtls => {
+      const endpoints = [
+        endpoint('strict-website', strict, 'hybrid-required'),
+        endpoint('compatible-website', dual, 'dual-compatible'),
+        endpoint('private-api', mtls, 'hybrid-required', {
+          clientCertFile: client.name + '.pem', clientKeyFile: client.name + '-key.pem',
+        }),
+      ];
+      writeFileSync(input, JSON.stringify({ endpoints }));
+      const args = [cli, '--config', input, '--output', output];
+      await run(process.execPath, args);
+      const pass = JSON.parse(readFileSync(output, 'utf8'));
+      assert.equal(pass.verdict, 'pass');
+      assert.deepEqual(pass.endpoints.map(row => row.hybrid.codePoint), [4588, 4588, 4588]);
+      assert.equal(pass.endpoints[1].classical.codePoint, 29);
+      assert.equal(pass.endpoints[2].clientCertificateConfigured, true);
+      assert.ok(!JSON.stringify(pass).includes('synthetic=private'));
+      writeFileSync(input, JSON.stringify({ endpoints: [
+        endpoint('classical-only', classical, 'hybrid-required'),
+        endpoint('dual-under-strict-policy', dual, 'hybrid-required'),
+        endpoint('private-api-without-identity', mtls, 'hybrid-required'),
+        { ...endpoint('untrusted', strict, 'hybrid-required'), caFile: undefined },
+        { ...endpoint('unexpected-http-status', strict, 'hybrid-required'), expectedStatus: 200 },
+      ] }));
+      await assert.rejects(run(process.execPath, args), { code: 1 });
+      const fail = JSON.parse(readFileSync(output, 'utf8'));
+      assert.equal(fail.verdict, 'fail');
+      assert.ok(fail.endpoints.every(row => row.verdict === 'fail'));
+      return { passingPolicies: pass.endpoints, rejectedPolicies: fail.endpoints };
+    }, { requestCert: true, rejectUnauthorized: true, ca: issuer.cert }),
+    { ecdhCurve: 'X25519' }), { ecdhCurve: GROUP + ':X25519' }));
+}
+
 try {
   const report = JSON.stringify({ environment: 'isolated loopback HTTPS using Node/OpenSSL, RSA lab authentication',
-    website: await websiteProfile(), dataTransport: await dataTransportProfile() }, null, 2) + '\n';
+    website: await websiteProfile(), dataTransport: await dataTransportProfile(),
+    configuredEndpointAssessment: await assessmentProfile() }, null, 2) + '\n';
   writeEvidence(values.output, report);
   process.stdout.write(report);
 } finally {

@@ -65,11 +65,11 @@ export async function listen(server) {
   return server.address().port;
 }
 
-export async function observedConnection(targetPort, connect) {
+export async function observedConnection(targetPort, connect, { host = '127.0.0.1', expectedGroup = GROUP_ID } = {}) {
   const state = { records: Buffer.alloc(0), handshakes: Buffer.alloc(0) };
   const sockets = new Set();
   const relay = net.createServer(downstream => {
-    const upstream = net.connect(targetPort, '127.0.0.1');
+    const upstream = net.connect(targetPort, host);
     sockets.add(downstream).add(upstream);
     downstream.on('error', () => upstream.destroy());
     upstream.on('error', () => downstream.destroy());
@@ -85,8 +85,9 @@ export async function observedConnection(targetPort, connect) {
   try {
     const verdictCode = await connect(await listen(relay));
     if (state.error) throw state.error;
-    assert.equal(state.group, GROUP_ID, 'ServerHello negotiated an unexpected TLS group');
-    return { negotiatedGroup: GROUP, wireCodePoint: state.group, verdictCode };
+    assert.ok(Number.isInteger(state.group), 'ServerHello did not provide an observable TLS group');
+    if (expectedGroup !== null) assert.equal(state.group, expectedGroup, 'ServerHello negotiated an unexpected TLS group');
+    return { negotiatedGroup: ({ 29: 'X25519', [GROUP_ID]: GROUP })[state.group] ?? `group-${state.group}`, wireCodePoint: state.group, verdictCode };
   } finally {
     for (const socket of sockets) socket.destroy();
     if (relay.listening) await new Promise(resolve => relay.close(resolve));
