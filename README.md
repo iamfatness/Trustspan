@@ -12,6 +12,10 @@ See a healthy client connection, a stale upstream trust bundle, and recovery wit
 
 [Reproduce the release check](docs/release-v0.2.md) · [Passing and regression evidence](https://trustspan.iamfatness.us/evidence/)
 
+## Assess websites and service APIs
+
+From your network or CI runner, check endpoints you operate for hybrid TLS support, classical compatibility, and HTTP readiness. Private services can use a custom trust root and client certificates. [HTTPS assessment guide](docs/https-assessment.md)
+
 ## Website and data transport profiles
 
 [Reproduce the public HTTPS and upload-retry reports](docs/https-pilot.md) or [run the HTTPS migration gate in CI](docs/https-gate.md).

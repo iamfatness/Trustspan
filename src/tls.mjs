@@ -10,7 +10,8 @@ import { Duplex } from 'node:stream';
 import { paymentDecision } from './payment-policy.mjs';
 
 export const GROUP = 'X25519MLKEM768';
-const GROUP_ID = 0x11ec;
+export const GROUP_ID = 0x11ec;
+const MAX_HELLO_BUFFER = 128 * 1024;
 const options = { minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3', ecdhCurve: GROUP };
 const MAX_FIELD_BYTES = 65_536;
 const retryRandom = 'cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c';
@@ -38,6 +39,8 @@ function serverHelloGroup(message) {
 
 function observeServerHello(state, chunk) {
   if (state.group !== undefined || state.error) return;
+  assert.ok(state.records.length + state.handshakes.length + chunk.length <= MAX_HELLO_BUFFER,
+    'TLS ServerHello exceeded the observation buffer');
   state.records = Buffer.concat([state.records, chunk]);
   while (state.records.length >= 5) {
     const end = 5 + state.records.readUInt16BE(3);
@@ -65,11 +68,11 @@ export async function listen(server) {
   return server.address().port;
 }
 
-export async function observedConnection(targetPort, connect) {
+export async function observedConnection(targetPort, connect, { host = '127.0.0.1', expectedGroup = GROUP_ID } = {}) {
   const state = { records: Buffer.alloc(0), handshakes: Buffer.alloc(0) };
   const sockets = new Set();
   const relay = net.createServer(downstream => {
-    const upstream = net.connect(targetPort, '127.0.0.1');
+    const upstream = net.connect(targetPort, host);
     sockets.add(downstream).add(upstream);
     downstream.on('error', () => upstream.destroy());
     upstream.on('error', () => downstream.destroy());
@@ -78,6 +81,7 @@ export async function observedConnection(targetPort, connect) {
         observeServerHello(state, chunk);
       } catch (error) {
         state.error = error;
+        upstream.destroy(error);
       }
     });
     downstream.pipe(upstream).pipe(downstream);
@@ -85,8 +89,9 @@ export async function observedConnection(targetPort, connect) {
   try {
     const verdictCode = await connect(await listen(relay));
     if (state.error) throw state.error;
-    assert.equal(state.group, GROUP_ID, 'ServerHello negotiated an unexpected TLS group');
-    return { negotiatedGroup: GROUP, wireCodePoint: state.group, verdictCode };
+    assert.ok(Number.isInteger(state.group), 'ServerHello did not provide an observable TLS group');
+    assert.equal(state.group, expectedGroup, 'ServerHello negotiated an unexpected TLS group');
+    return { negotiatedGroup: ({ 29: 'X25519', [GROUP_ID]: GROUP })[state.group] ?? `group-${state.group}`, wireCodePoint: state.group, verdictCode };
   } finally {
     for (const socket of sockets) socket.destroy();
     if (relay.listening) await new Promise(resolve => relay.close(resolve));
