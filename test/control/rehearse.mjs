@@ -128,7 +128,7 @@ async function gatewayObserve(target, workload, variant, phase, omit = false) {
     return await collect(target, 'policies/operator-gateway.v1.json', phase, revisionFor(target, variant), 'src/operator-envoy.mjs',
       ['--endpoint', 'https://127.0.0.1:28444/fixture', '--admin', 'http://127.0.0.1:29901/', '--gateway-ca',
         stored(target, 'pki/gateway.pem'), '--log-program', 'kubectl', '--log-arg=--context', '--log-arg=' + context,
-        '--log-arg=-n', '--log-arg=' + target, '--log-arg=logs', '--log-arg=deployment/' + workload, ...(omit ? ['--omit-upstream'] : [])]);
+        '--log-arg=-n', '--log-arg=' + target, '--log-arg=logs', '--log-arg=--tail=300', '--log-arg=deployment/' + workload, ...(omit ? ['--omit-upstream'] : [])]);
   } finally {
     await stop(forward);
     forward = null;

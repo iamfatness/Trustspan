@@ -58,7 +58,7 @@ spec:
         - name: envoy
           image: $envoy
           command: ["/usr/local/bin/envoy"]
-          args: [-c, /config/envoy.json, --disable-hot-restart, --concurrency, "1", --log-level, warning]
+          args: [-c, /config/envoy.json, --disable-hot-restart, --concurrency, "1", --file-flush-interval-msec, "100", --log-level, warning]
           readinessProbe: { tcpSocket: { port: 8444 }, periodSeconds: 1 }
           ports: [{ containerPort: 8444 }, { containerPort: 9901 }]
           volumeMounts:

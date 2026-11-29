@@ -79,14 +79,16 @@ function request(port) {
 }
 
 async function correlatedLog() {
-  for (let i = 0; i < 12; i++) {
+  // Envoy's default access-log flush may take up to 10 seconds on a warm process.
+  const deadline = Date.now() + 12000;
+  while (Date.now() < deadline) {
     const { stdout } = await run(args['log-program'], args['log-arg'] ?? [], { timeout: 2500, maxBuffer: 512 * 1024 });
     const rows = stdout.split('\n').flatMap(line => {
       try { return [JSON.parse(line)]; } catch { return []; }
     }).filter(row => row?.attempt === challenge);
     if (rows.length > 1) return null;
     if (rows.length === 1) return rows[0];
-    await new Promise(resolve => setTimeout(resolve, 85));
+    await new Promise(resolve => setTimeout(resolve, 150));
   }
   return null;
 }
