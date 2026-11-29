@@ -93,7 +93,14 @@ const cases = ['baseline', 'candidate', 'failure', 'recovery', 'unknown'].flatMa
 });
 assert.ok(cases.some(item => item.case === 'candidate'), 'Missing candidate release report');
 mkdirSync(output, { recursive: true });
-writeFileSync(join(output, 'report.json'), JSON.stringify({ schemaVersion: 1, profile, cases }, null, 2) + '\n');
+const approvedPath = process.env.TRUSTSPAN_APPROVED_BASELINE;
+const approvedBaseline = approvedPath ? expose(JSON.parse(readFileSync(approvedPath)), 'approved-baseline') : null;
+if (approvedBaseline) {
+  assert.ok(approvedBaseline.runId && approvedBaseline.sourceCommit && approvedBaseline.verdict === 'pass');
+  const candidate = cases.find(item => item.case === 'candidate');
+  assert.equal(candidate.comparison?.baselineRunId, approvedBaseline.runId, 'Candidate comparison used a different baseline');
+}
+writeFileSync(join(output, 'report.json'), JSON.stringify({ schemaVersion: 1, profile, approvedBaseline, cases }, null, 2) + '\n');
 const summary = [
   '## Trustspan staging release gate', '',
   'Profile · ' + profile, '',
