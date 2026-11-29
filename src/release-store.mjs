@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { nonce, seal } from './operator-evidence.mjs';
+import { finished, hash, reduceRelease, sha256 } from './release-state.mjs';
+import { checkpoint, replay, summary, verificationScope } from './release-journal.mjs';
+
+export class ReleaseStore {
+  constructor(path, targets) {
+    this.targets = targets;
+    this.db = new DatabaseSync(path);
+    this.db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
+    this.db.exec(
+      'CREATE TABLE IF NOT EXISTS releases (id TEXT PRIMARY KEY, target TEXT NOT NULL, status TEXT NOT NULL, active INTEGER NOT NULL, verification TEXT NOT NULL, checkpoint TEXT NOT NULL);' +
+      'CREATE UNIQUE INDEX IF NOT EXISTS one_active_release ON releases (target) WHERE active = 1;' +
+      'CREATE TABLE IF NOT EXISTS events (release_id TEXT NOT NULL REFERENCES releases(id), sequence INTEGER NOT NULL,' +
+      ' idempotency TEXT NOT NULL UNIQUE, request_hash TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY (release_id, sequence));' +
+      'CREATE TABLE IF NOT EXISTS observations (target TEXT NOT NULL, challenge TEXT NOT NULL, PRIMARY KEY (target, challenge));'
+    );
+  }
+
+  close() {
+    this.db.close();
+  }
+
+  read(id) {
+    const rows = this.db.prepare('SELECT verification, checkpoint, document FROM releases JOIN events ON releases.id=events.release_id' +
+      ' WHERE releases.id=? ORDER BY sequence').all(id);
+    if (!rows.length) return null;
+    const scope = verificationScope(JSON.parse(rows[0].verification));
+    const documents = rows.map(row => JSON.parse(row.document));
+    return { ...replay(documents, scope), documents, scope, checkpoint: JSON.parse(rows[0].checkpoint) };
+  }
+
+  list() {
+    return this.db.prepare('SELECT id FROM releases ORDER BY rowid DESC').all().map(({ id }) => summary(this.read(id).state));
+  }
+
+  pending() {
+    return this.db.prepare("SELECT id FROM releases WHERE status='deploying' ORDER BY rowid").all()
+      .map(({ id }) => this.read(id)).filter(item => {
+        const current = this.targets.get(item.state.target);
+        return current && hash(current.verification) === hash(item.scope.verification);
+      }).map(item => item.state);
+  }
+
+  append({ id = null, target, actor, action, data, idempotency, now = Date.now() }) {
+    assert.match(idempotency, sha256, 'An idempotency key must be a SHA-256 hex value');
+    const scope = this.targets.get(target);
+    assert.ok(scope, 'Target configuration is unavailable');
+    const requestHash = hash({ id, target, actor, action, data });
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const prior = this.db.prepare('SELECT release_id, request_hash FROM events WHERE idempotency=?').get(idempotency);
+      if (prior) {
+        assert.equal(prior.request_hash, requestHash, 'Idempotency key was reused for a different request');
+        const result = summary(this.read(prior.release_id).state);
+        this.db.exec('COMMIT');
+        return result;
+      }
+      const creating = action === 'propose';
+      assert.equal(creating, id === null, 'Proposal/release ID mismatch');
+      const releaseIdentifier = id ?? nonce();
+      const before = creating ? null : this.read(id);
+      if (!creating) {
+        assert.ok(before, 'Unknown release');
+        assert.equal(before.state.target, target, 'Wrong release target');
+        assert.equal(hash(scope.verification), hash(before.scope.verification), 'Active target enrollment changed');
+      }
+      const at = new Date(now).toISOString();
+      assert.ok(!before || at >= before.timeline.at(-1).at, 'Clock moved behind the last event');
+      const event = { schemaVersion: 1, kind: 'release-event', releaseId: releaseIdentifier, targetSha256: scope.selected.targetSha256,
+        sequence: (before?.documents.length ?? 0) + 1, previous: before?.head ?? null, action, actor, at, data };
+      const after = reduceRelease(before?.state ?? null, event, scope);
+      if (creating || action === 'observe') {
+        const challenge = after.observations.at(-1);
+        const inserted = this.db.prepare('INSERT OR IGNORE INTO observations (target,challenge) VALUES (?,?)')
+          .run(target, challenge);
+        assert.equal(inserted.changes, 1, 'Observation challenge was already used for this target');
+      }
+      const active = finished.has(after.status) ? 0 : 1;
+      const document = seal(event, scope.privateKey);
+      const signedCheckpoint = JSON.stringify(seal(checkpoint(after, event.sequence, hash(document), at), scope.privateKey));
+      if (creating) {
+        const current = this.db.prepare('SELECT id FROM releases WHERE target=? AND active=1').get(target);
+        assert.ok(!active || !current, 'This target already has an active release');
+        this.db.prepare('INSERT INTO releases (id,target,status,active,verification,checkpoint) VALUES (?,?,?,?,?,?)')
+          .run(releaseIdentifier, target, after.status, active, JSON.stringify(scope.verification), signedCheckpoint);
+      } else {
+        this.db.prepare('UPDATE releases SET status=?, active=?, checkpoint=? WHERE id=?').run(after.status, active, signedCheckpoint, id);
+      }
+      this.db.prepare('INSERT INTO events (release_id,sequence,idempotency,request_hash,document) VALUES (?,?,?,?,?)')
+        .run(releaseIdentifier, event.sequence, idempotency, requestHash, JSON.stringify(document));
+      this.db.exec('COMMIT');
+      return summary(after);
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  export(id) {
+    const history = this.read(id);
+    assert.ok(history, 'Unknown release');
+    return { schemaVersion: 1, events: history.documents, checkpoint: history.checkpoint };
+  }
+}

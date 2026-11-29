@@ -1,0 +1,277 @@
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import { digest, nonce, readJson } from '../../src/operator-evidence.mjs';
+import { gitCommit, hash } from '../../src/release-state.mjs';
+
+const run = promisify(execFile);
+const [root, destination, ordinal, mode = 'all'] = process.argv.slice(2);
+assert.ok(['1', '2', '3'].includes(ordinal));
+const sourceCommit = process.env.GITHUB_SHA ?? (await run('git', ['rev-parse', 'HEAD'])).stdout.trim();
+assert.match(sourceCommit, gitCommit);
+const location = resolve(root);
+const output = resolve(destination);
+mkdirSync(output, { recursive: true });
+const context = 'kind-trustspan-release';
+const service = 'http://127.0.0.1:' + (process.env.TRUSTSPAN_PORT ?? '8788');
+const reports = [];
+const payload = document => JSON.parse(Buffer.from(document.payload, 'base64url'));
+const continuity = {};
+const git = variant => readFileSync(join(location, variant + '.git'), 'utf8').trim();
+const stored = (target, name) => join(location, target, name);
+let coordinator;
+let forward;
+const children = new Set();
+
+function child(command, args, capture = false, env) {
+  const process = spawn(command, args, { env, stdio: capture ? ['ignore', 'ignore', 'inherit'] : 'ignore' });
+  children.add(process);
+  process.once('exit', () => children.delete(process));
+  process.once('error', () => children.delete(process));
+  return process;
+}
+
+async function stop(process, signal = 'SIGTERM') {
+  if (!process || process.exitCode !== null || process.signalCode !== null) return;
+  const ended = once(process, 'exit');
+  process.kill(signal);
+  await ended;
+}
+
+async function until(label, check, timeout = 80000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    const found = await check();
+    if (found) return found;
+    await delay(300);
+  }
+  throw new Error('Timed out waiting for ' + label);
+}
+
+async function startCoordinator() {
+  coordinator = child(process.execPath, ['src/release-server.mjs', join(location, 'coordinator.json'), join(location, 'release.sqlite')], true,
+    { ...process.env, KUBECONFIG: join(location, 'coordinator-kubeconfig') });
+  await until('the release coordinator', async () => {
+    const response = await fetch(service + '/health', { signal: AbortSignal.timeout(1200) }).catch(() => null);
+    return response?.ok;
+  }, 12000);
+}
+
+function kubectl(...args) {
+  return run('kubectl', ['--context', context, ...args], { timeout: 100000, maxBuffer: 1024 * 1024 });
+}
+
+async function application(target) {
+  return JSON.parse((await kubectl('-n', 'argocd', 'get', 'application', target, '-o', 'json')).stdout);
+}
+
+async function request(target, role, route = '', body, idempotency = hash(nonce()), status = 200) {
+  const token = readFileSync(stored(target, role + '.token'), 'utf8').trim();
+  const headers = { authorization: 'Bearer ' + token };
+  if (body !== undefined) Object.assign(headers, { 'content-type': 'application/json', 'idempotency-key': idempotency });
+  const response = await fetch(service + '/api/v1/releases' + route, { headers, method: body === undefined ? 'GET' : 'POST',
+    body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(12000) });
+  const data = await response.json();
+  assert.equal(response.status, status, route + ': ' + (data.error ?? 'unexpected HTTP status'));
+  return data;
+}
+
+async function approve(target, id) {
+  const path = '/' + id;
+  const req = await request(target, 'approver', path + '/approval-request');
+  const file = join(location, 'approval-request.json');
+  writeFileSync(file, JSON.stringify(req), { mode: 0o600 });
+  const { stdout } = await run(process.execPath, ['src/release-cli.mjs', 'sign-approval', '--config',
+    stored(target, 'verification.json'), '--request', file, '--key', stored(target, 'approver.key')]);
+  return request(target, 'approver', path + '/approve', JSON.parse(stdout));
+}
+
+async function save(target, item, expected, label) {
+  const id = item.releaseId;
+  const exported = await request(target, 'reviewer', '/' + id + '/export');
+  const verified = await request(target, 'reviewer', '/' + id);
+  assert.equal(verified.status, expected);
+  const prefix = target + '-' + label;
+  const ready = stored(target, 'verification.json');
+  const file = join(output, prefix + '.json');
+  writeFileSync(file, JSON.stringify(exported, null, 2) + '\n');
+  writeFileSync(join(output, target + '-trust.json'), readFileSync(ready));
+  const { stdout } = await run(process.execPath, ['src/release-cli.mjs', 'verify', '--config', ready, '--bundle', file]);
+  assert.equal(JSON.parse(stdout).status, expected);
+  reports.push({ target, label, profile: verified.profile, status: verified.status, finding: verified.finding, verdict: verified.verdict });
+}
+
+async function collect(target, policy, phase, revision, adapter, args) {
+  const { stdout } = await run(process.execPath, ['src/operator-stage.mjs', 'collect', '--manifest', stored(target, 'manifest.json'),
+    '--policy', policy, '--source-commit', sourceCommit, '--phase', phase, '--revision', revision, '--key', stored(target, 'observer.key'),
+    '--adapter', process.execPath, '--adapter-arg=' + resolve(adapter), ...args.map(value => '--adapter-arg=' + value)],
+  { timeout: 195000, maxBuffer: 2 * 1024 * 1024 });
+  return JSON.parse(stdout);
+}
+
+const propose = (target, proposal, idem) => request(target, 'operator', '', { target, proposal }, idem);
+const revisionFor = (target, name) => readFileSync(stored(target, name + '.rev'), 'utf8').trim();
+
+async function gatewayObserve(target, workload, variant, phase, omit = false) {
+  await kubectl('-n', target, 'rollout', 'status', 'deployment/' + workload, '--timeout=70s');
+  forward = child('kubectl', ['--context', context, '-n', target, 'port-forward', 'deployment/' + workload,
+    '28444:8444', '29901:9901']);
+  try {
+    await until('the loopback gateway observer port', async () => {
+      const res = await fetch('http://127.0.0.1:29901/ready', { signal: AbortSignal.timeout(1200) }).catch(() => null);
+      return res?.ok;
+    }, 10000);
+    return await collect(target, 'policies/operator-gateway.v1.json', phase, revisionFor(target, variant), 'src/operator-envoy.mjs',
+      ['--endpoint', 'https://127.0.0.1:28444/fixture', '--admin', 'http://127.0.0.1:29901/', '--gateway-ca',
+        stored(target, 'pki/gateway.pem'), '--log-program', 'kubectl', '--log-arg=--context', '--log-arg=' + context,
+        '--log-arg=-n', '--log-arg=' + target, '--log-arg=logs', '--log-arg=--tail=300', '--log-arg=deployment/' + workload, ...(omit ? ['--omit-upstream'] : [])]);
+  } finally {
+    await stop(forward);
+    forward = null;
+  }
+}
+
+async function waitRelease(target, id, desired) {
+  return until(desired, async () => {
+    const record = await request(target, 'reviewer', '/' + id);
+    if (record.status === 'rollback-required' && desired !== 'rollback-required') throw new Error('Argo CD reported ' + record.finding);
+    return record.status === desired ? record : null;
+  });
+}
+
+async function restartAfterSubmission(target, id, action, sequence, idempotency) {
+  await until('the durable Argo CD submission marker', async () => {
+    const app = await application(target);
+    return app.metadata.annotations?.['trustspan.iamfatness.us/operation'] === id + '-' + sequence;
+  });
+  await stop(coordinator, 'SIGKILL');
+  await startCoordinator();
+  assert.equal((await request(target, 'operator', '/' + id + '/' + action, {}, idempotency)).releaseId, id);
+}
+
+async function gateway(target) {
+  const started = Date.now();
+  const namespace = JSON.parse((await kubectl('get', 'namespace', target, '-o', 'json')).stdout);
+  const initial = await request(target, 'reviewer');
+  assert.equal(initial.releases.length, (Number(ordinal) - 1) * 3, 'Release history must persist between rehearsals');
+  continuity[target] = { namespace: digest(namespace.metadata.uid), priorReleases: initial.releases.length };
+  await until('Argo synchronizes the baseline', async () => {
+    const app = await application(target);
+    return app.status?.sync?.revision === git('baseline') && app.status.sync.status === 'Synced';
+  });
+  await kubectl('-n', target, 'rollout', 'restart', 'deployment/preview-candidate', 'deployment/preview-missing', 'deployment/preview-stale');
+  const baseline = await gatewayObserve(target, 'gateway', 'baseline', 'baseline');
+  expectPassingObservation(baseline, target + ' live baseline');
+  const proposeVariant = async (variant, omit) => propose(target, {
+    baseline, sourceCommit, baselineGit: git('baseline'), candidateGit: git(variant), expectedRevision: revisionFor(target, variant),
+    candidate: await gatewayObserve(target, omit ? 'preview-missing' : 'preview-' + variant, variant, 'promotion', omit),
+  });
+  const blocked = await proposeVariant('stale');
+  assert.equal(blocked.verdict, 'fail');
+  assert.equal(blocked.finding, 'upstream-tls');
+  await request(target, 'operator', '/' + blocked.releaseId + '/promote', {}, undefined, 409);
+  await save(target, blocked, 'blocked', 'stale');
+  const missing = await proposeVariant('candidate', true);
+  assert.equal(missing.verdict, 'unknown');
+  await save(target, missing, 'blocked', 'missing');
+  const candidate = await proposeVariant('candidate');
+  const id = candidate.releaseId;
+  const proposalRoute = '/' + id;
+  assert.equal(candidate.status, 'awaiting-approval', target + ' corrected preview: ' + candidate.verdict + ' at ' + candidate.finding);
+  const other = target === 'stage-east' ? 'stage-west' : 'stage-east';
+  await request(other, 'reviewer', proposalRoute, undefined, undefined, 403);
+  assert.equal((await approve(target, id)).status, 'approved');
+
+  const count = (app, commit) => (app.status?.history ?? []).filter(row => row.revision === commit).length;
+  const beforePromotion = count(await application(target), git('candidate'));
+  const idem = digest(id + '/promote');
+  const start = await request(target, 'operator', proposalRoute + '/promote', {}, idem);
+  assert.equal(start.status, 'deploying');
+  await restartAfterSubmission(target, id, 'promote', 3, idem);
+  await waitRelease(target, id, 'awaiting-observation');
+  assert.equal(count(await application(target), git('candidate')), beforePromotion + 1);
+
+  const observe = async (variant, phase) => request(target, 'operator', proposalRoute + '/observe',
+    { observation: await gatewayObserve(target, 'gateway', variant, phase) });
+  assert.equal((await observe('candidate', 'deployment')).status, 'monitoring');
+  const disrupted = Date.now();
+  await kubectl('-n', target, 'scale', 'deployment/origin-b', '--replicas=0');
+  try {
+    await until('the upstream replica is removed', async () => {
+      const list = JSON.parse((await kubectl('-n', target, 'get', 'pods', '-l', 'app=origin-b', '-o', 'json')).stdout);
+      return list.items.length === 0;
+    });
+    const fail = await observe('candidate', 'deployment');
+    assert.equal(fail.status, 'rollback-required');
+    assert.equal(fail.verdict, 'fail');
+    const previous = count(await application(target), git('baseline'));
+    const rollbackIdempotency = digest(id + '/rollback');
+    await request(target, 'operator', proposalRoute + '/rollback', {}, rollbackIdempotency);
+    await restartAfterSubmission(target, id, 'rollback', 7, rollbackIdempotency);
+    await waitRelease(target, id, 'awaiting-observation');
+    assert.equal(count(await application(target), git('baseline')), previous + 1);
+    assert.equal((await observe('baseline', 'rollback')).status, 'rolled-back');
+  } finally {
+    await kubectl('-n', target, 'scale', 'deployment/origin-b', '--replicas=1');
+    await kubectl('-n', target, 'rollout', 'status', 'deployment/origin-b', '--timeout=70s');
+  }
+  await save(target, candidate, 'rolled-back', 'lifecycle');
+  await until('the Argo CD rollback revision', async () => {
+    const app = await application(target);
+    return app.status?.sync?.revision === git('baseline') && app.status.sync.status === 'Synced';
+  });
+  console.log(target + ' rolled back after a live regression and recovered duplicate delivery after coordinator restart');
+  reports.at(-1).recoveryMs = Date.now() - disrupted;
+  reports.at(-1).rehearsalMs = Date.now() - started;
+}
+
+function expectPassingObservation(document, scope) {
+  const observed = payload(document);
+  const diagnostic = observed.checks.filter(item => item.verdict !== 'pass').map(item => item.id + ':' + item.reason).join(', ');
+  assert.equal(observed.verdict, 'pass', scope + ': ' + diagnostic);
+}
+
+async function native(target, policy, rejected) {
+  const sample = async (fixture, phase, omit = false) => {
+    const args = ['--policy', policy, '--source-commit', sourceCommit, '--fixture', fixture];
+    const command = 'src/operator-native.mjs';
+    const rev = (await run(process.execPath, [command, ...args, '--show-revision'])).stdout.trim();
+    const observation = await collect(target, policy, phase, rev, command, [...args, ...(omit ? ['--omit-required'] : [])]);
+    return { observation, rev };
+  };
+  const baseline = (await sample('reference', 'baseline')).observation;
+  expectPassingObservation(baseline, target + ' baseline');
+  for (const [label, fixture, verdict, omit] of [
+    ['passing', 'reference', 'pass', false], ['rejected', rejected, 'fail', false], ['missing', 'reference', 'unknown', true],
+  ]) {
+    const { observation, rev } = await sample(fixture, 'promotion', omit);
+    const item = await propose(target, { baseline, candidate: observation, baselineGit: sourceCommit, candidateGit: sourceCommit,
+      sourceCommit, expectedRevision: rev });
+    assert.equal(item.verdict, verdict);
+    if (verdict === 'pass') assert.equal((await approve(target, item.releaseId)).status, 'report-verified');
+    await save(target, item, verdict === 'pass' ? 'report-verified' : 'blocked', label);
+  }
+}
+
+try {
+  await startCoordinator();
+  await gateway('stage-east');
+  await gateway('stage-west');
+  if (mode === 'all') {
+    await native('upload-staging', 'policies/upload-rotation.v1.json', 'retired-credential-accepted');
+    await native('payment-staging', 'policies/payment-signing-cutover.v1.json', 'retired-key-accepted');
+  }
+  const version = async (command, args) => (await run(command, args)).stdout.trim();
+  const java = await run('java', ['-version']);
+  const runtime = { node: process.version, openssl: await version('openssl', ['version']),
+    java: java.stderr.split('\n')[0], argoCD: '3.5.8',
+    kubernetes: JSON.parse(await version('kubectl', ['--context', context, 'version', '-o', 'json'])).serverVersion.gitVersion };
+  writeFileSync(join(output, 'matrix.json'), JSON.stringify({ ordinal: Number(ordinal), sourceCommit, reports, continuity, runtime }, null, 2) + '\n');
+} finally {
+  await stop(forward);
+  await stop(coordinator);
+}

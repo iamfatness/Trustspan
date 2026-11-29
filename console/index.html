@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Releases · Trustspan</title>
+  <link rel="stylesheet" href="/console.css">
+  <script type="module" src="/console.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="wordmark">Trustspan <span>Staging</span></div>
+    <div class="session">
+      <label for="token">Role token</label>
+      <input id="token" type="password" spellcheck="false" autocomplete="off">
+      <button id="connect" type="button">Connect</button>
+    </div>
+  </header>
+  <main>
+    <section aria-labelledby="list-title">
+      <div class="title-row">
+        <div>
+          <p class="section-label">Release control</p>
+          <h1 id="list-title">Staging releases</h1>
+        </div>
+        <button id="refresh" class="plain" type="button" disabled>Refresh</button>
+      </div>
+      <p id="notice" class="notice" role="status">Enter a role token to view your staging releases.</p>
+      <div class="workbench" id="workspace" hidden>
+        <div class="list" aria-label="Release list">
+          <ul id="releases"></ul>
+        </div>
+        <article class="details" id="details" aria-labelledby="release-title" hidden>
+          <div class="title-row detail-title">
+            <div><p class="section-label" id="environment"></p><h2 id="release-title"></h2></div>
+            <button id="export" type="button" class="plain">Export evidence</button>
+          </div>
+          <dl id="summary"></dl>
+          <section class="approval" id="approval" aria-labelledby="approval-title" hidden>
+            <h3 id="approval-title">Approve this proposal</h3>
+            <p>Download the request, sign it with the reviewer key, then submit the signed approval.</p>
+            <div class="approval-actions">
+              <button id="approval-request" type="button" class="plain">Download request</button>
+              <label for="approval-file">Signed approval file</label>
+              <input id="approval-file" type="file" accept="application/json,.json">
+              <button id="approve" type="button" disabled>Submit approval</button>
+            </div>
+          </section>
+          <section class="history" aria-labelledby="history-title">
+            <h3 id="history-title">Decision history</h3>
+            <ol id="timeline"></ol>
+          </section>
+        </article>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

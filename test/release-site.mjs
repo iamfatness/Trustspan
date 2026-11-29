@@ -55,3 +55,11 @@ assert.match(html, /\/blob\/v0\.5\.0\/docs\/release-v0\.5\.md/);
 assert.match(html, /\/releases\/download\/v0\.5\.0\/trustspan-v0\.5\.0-evidence\.zip/);
 assert.match(html, /verified rollback/);
 console.log('The v0.5 install guide and signed evidence are linked.');
+
+assert.match(home, /href="\/evidence\/#release-control"/);
+assert.match(html, /id="release-control"/);
+assert.match(html, /\/blob\/v0\.6\.0\/docs\/release-v0\.6\.md/);
+assert.match(html, /\/blob\/v0\.6\.0\/docs\/partner-kit-v0\.6\.md/);
+assert.match(html, /\/download\/v0\.6\.0\/trustspan-v0\.6\.0-evidence\.zip/);
+assert.match(html, /Argo CD staging targets/);
+console.log('The v0.6 release, install guide, partner kit and offline evidence are linked.');

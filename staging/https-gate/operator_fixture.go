@@ -77,6 +77,8 @@ func operatorOrigin(args []string) error {
 		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
 			SessionTicketsDisabled: true, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}},
 	}
+	// Each signed observation requires a new upstream handshake, including after rollback.
+	server.SetKeepAlivesEnabled(false)
 	return server.ListenAndServeTLS(*cert, *key)
 }
 
