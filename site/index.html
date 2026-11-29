@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Trustspan - Post-quantum interoperability</title>
-  <meta name="description" content="Open, reproducible tests for post-quantum migration across website HTTPS, service-to-service data transport, and financial messaging.">
+  <title>Trustspan v0.3 | Test a trust-chain cutover</title>
+  <meta name="description" content="Rehearse a TLS trust-chain change across a client, proxy, and origin. See the failed connection and verify recovery with Trustspan v0.3.">
   <meta name="theme-color" content="#0a1220">
-  <meta property="og:title" content="Trustspan - Post-quantum interoperability">
-  <meta property="og:description" content="Test what happens when real systems upgrade their cryptography on different schedules.">
+  <meta property="og:title" content="Trustspan v0.3 | Test a trust-chain cutover">
+  <meta property="og:description" content="See which TLS connection failed during a staged trust change, then verify that the workload recovers.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://trustspan.iamfatness.us/">
   <meta property="og:image" content="https://trustspan.iamfatness.us/bridge.webp">
@@ -33,12 +33,12 @@
   <main id="main">
     <section class="hero" aria-labelledby="headline">
       <div class="wrap hero-inner">
-        <p class="eyebrow">OPEN INTEROPERABILITY PROJECT</p>
-        <h1 id="headline">Make the post-quantum transition <em>testable.</em></h1>
-        <p class="lead">Trustspan Interop Lab tests whether websites, data transfers, and payments still work as the systems that carry them upgrade their cryptography.</p>
+        <p class="eyebrow">v0.3 TECHNICAL PREVIEW</p>
+        <h1 id="headline">Test a trust-chain cutover <em>before you ship it.</em></h1>
+        <p class="lead">Trustspan exercises a staged workload, shows which TLS connection failed its policy, and verifies recovery under the approved trust bundle.</p>
         <div class="actions">
-          <a class="button primary" href="#lab">Explore the lab</a>
-          <a class="button secondary" href="https://github.com/iamfatness/Trustspan#readme">Run the lab</a>
+          <a class="button primary" href="https://github.com/iamfatness/Trustspan/blob/v0.3.0/docs/release-v0.3.md">Run the release check</a>
+          <a class="button secondary" href="/evidence/#cutover">See the cutover evidence</a>
         </div>
       </div>
     </section>
