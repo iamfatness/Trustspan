@@ -18,3 +18,15 @@ assert.equal(delta.previous.observed.status, 403);
 assert.equal(delta.current.observed.status, 201);
 assert.equal(delta.current.observed.commits, 1);
 console.log('Public baseline and regression are linked and refer to the same comparison.');
+
+const home = await get('/').text();
+assert.match(home, /Test a trust-chain cutover/);
+assert.match(home, /href="\/evidence\/#cutover"/);
+assert.match(html, /id="cutover"/);
+assert.match(html, /tabindex="0".*Trust-chain cutover baseline/);
+assert.match(html, /Independent staging reproduction is open/);
+assert.match(html, /\/blob\/v0\.3\.0\/docs\/release-v0\.3\.md/);
+for (const name of ['baseline.json', 'stale.json', 'recovery.json', 'hidden.json', 'demo.mp4', 'v0.3.0.zip']) {
+  assert.ok(html.includes('/releases/download/v0.3.0/trustspan-cutover-' + name), 'Missing preview asset ' + name);
+}
+console.log('The cutover evidence is accessible and preserves v0.2 evidence routes.');

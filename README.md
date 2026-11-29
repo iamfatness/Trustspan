@@ -4,6 +4,10 @@
 
 Trustspan is an open standards project for post-quantum interoperability across websites, data transport, and financial messaging. **Trustspan Interop Lab** is its first deliverable. The lab is a CLI and CI suite that produces observable evidence of post-quantum transport and application behavior. [Profile roadmap](docs/profiles.md)
 
+## v0.3 trust-chain cutover preview
+
+See a healthy client connection, a stale upstream trust bundle, and recovery with the expected workload result. [Run the check](docs/release-v0.3.md) · [Verified evidence](https://trustspan.iamfatness.us/evidence/#cutover)
+
 ## v0.2 release check
 
 [Reproduce the release check](docs/release-v0.2.md) · [Passing and regression evidence](https://trustspan.iamfatness.us/evidence/)
