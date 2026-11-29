@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { join } from 'node:path';
-import { readJson, target, trustPolicy, verifyBundle } from '../src/operator-evidence.mjs';
+import { readJson, target, trustPolicy, verifyBundle, verifyProfileBundle } from '../src/operator-evidence.mjs';
 
 const directory = process.argv[2];
 const manifest = readJson(join(directory, 'target.json'));
@@ -9,13 +9,16 @@ const selected = target(manifest);
 const config = readJson(join(directory, 'trust.json'));
 const bundle = readJson(join(directory, 'bundle.json'));
 const trust = trustPolicy(config, selected);
-const verify = (value, scope = selected, keys = trust, now = Date.now()) => verifyBundle(value, scope, keys, now);
-assert.deepEqual(verify(bundle).decisions.map(item => item.verdict), ['fail', 'pass', 'pass']);
+const profile = bundle.kind === 'profile-matrix';
+const verifier = profile ? verifyProfileBundle : verifyBundle;
+const verify = (value, scope = selected, keys = trust, now = Date.now()) => verifier(value, scope, keys, now);
+assert.deepEqual(verify(bundle).decisions.map(item => item.verdict), profile ? ['pass', 'fail', 'unknown'] : ['fail', 'pass', 'pass']);
 
 const tampered = structuredClone(bundle);
-const contents = JSON.parse(Buffer.from(tampered.deployment.payload, 'base64url'));
+const changed = profile ? 'candidate' : 'deployment';
+const contents = JSON.parse(Buffer.from(tampered[changed].payload, 'base64url'));
 contents.observedRevision = 'a'.repeat(64);
-tampered.deployment.payload = Buffer.from(JSON.stringify(contents)).toString('base64url');
+tampered[changed].payload = Buffer.from(JSON.stringify(contents)).toString('base64url');
 assert.throws(() => verify(tampered), /signature/i);
 
 const impostor = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' });
@@ -31,5 +34,7 @@ const otherPolicy = target({ ...manifest, policySha256: 'b'.repeat(64) });
 const otherTrust = trustPolicy({ ...config, targetSha256: otherPolicy.targetSha256 }, otherPolicy);
 assert.throws(() => verify(bundle, otherPolicy, otherTrust), /target|policy/i);
 assert.throws(() => verify(bundle, selected, trust, Date.now() + 8 * 86400 * 1000), /stale/i);
-assert.throws(() => verify({ ...bundle, rollback: bundle.deployment }), /phase|replay/i);
+const replay = profile ? { ...bundle, unknown: bundle.candidate } : { ...bundle, rollback: bundle.deployment };
+assert.throws(() => verify(replay), /phase|replay/i);
+assert.throws(() => verify({ ...bundle, approval: bundle.baseline }), /role/i);
 console.log('Verified release lifecycle and rejected tampering, wrong roles, wrong environment or policy, stale evidence, and replay.');

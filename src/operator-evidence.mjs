@@ -204,3 +204,20 @@ export function verifyBundle(bundle, selected, trust, now) {
   assert.equal(decisions[2].verdict, 'pass', 'Rollback must restore the approved revision and workload');
   return { environment: selected.environment, targetSha256: selected.targetSha256, decisions };
 }
+
+export function verifyProfileBundle(bundle, selected, trust, now) {
+  shape(bundle, ['schemaVersion', 'kind', 'baseline', 'approval', 'candidate', 'blocked', 'unknown'], 'Invalid profile bundle');
+  assert.equal(bundle.schemaVersion, 1, 'Unsupported profile bundle version');
+  assert.equal(bundle.kind, 'profile-matrix', 'Unknown profile bundle type');
+  assert.notEqual(selected.profile, 'gateway-tls', 'The gateway profile must verify the full release lifecycle');
+  const labels = ['candidate', 'blocked', 'unknown'];
+  const measurements = labels.map(key => validateObservation(bundle[key], selected, trust, now));
+  assert.equal(new Set(measurements.map(item => item.requestId)).size, labels.length, 'Replayed profile observations');
+  const decisions = labels.map(key => compare({
+    baseline: bundle.baseline, approval: bundle.approval, candidate: bundle[key],
+  }, selected, trust, now));
+  assert.deepEqual(decisions.map(item => item.verdict), ['pass', 'fail', 'unknown'], 'Unverified profile outcomes');
+  assert.notEqual(measurements[0].observedRevision, measurements[1].observedRevision, 'Regression must use a different revision');
+  return { environment: selected.environment, targetSha256: selected.targetSha256,
+    decisions: labels.map((name, index) => ({ case: name, ...decisions[index] })) };
+}

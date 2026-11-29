@@ -5,6 +5,7 @@ on:
   push:
     branches: [main]
     paths: ['src/operator-*.mjs', 'staging/https-gate/**', 'test/operator-*', 'policies/operator-*.json', '.github/workflows/operator-staging.yml']
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -49,10 +50,53 @@ jobs:
           name: operator-${{ matrix.topology }}
           path: artifacts/operator/${{ matrix.topology }}/
           if-no-files-found: error
+  profiles:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [upload-rotation, payment-signing]
+    env:
+      STAGE_PROFILE: ${{ matrix.profile }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v6
+        if: matrix.profile == 'upload-rotation'
+        with:
+          go-version-file: staging/https-gate/go.mod
+          cache: false
+      - uses: actions/setup-java@v5
+        if: matrix.profile == 'payment-signing'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci --ignore-scripts
+      - name: Build the observer
+        if: matrix.profile == 'upload-rotation'
+        run: |
+          go -C staging/https-gate build -o "$RUNNER_TEMP/https-gate" .
+          echo "TRUSTSPAN_HTTPS_GATE=$RUNNER_TEMP/https-gate" >> "$GITHUB_ENV"
+      - name: Prepare the Java receiver
+        if: matrix.profile == 'payment-signing'
+        run: |
+          mvn -B -ntp -f java/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.9.0:copy-dependencies
+          echo "TRUSTSPAN_BC_CLASSPATH=$PWD/java/target/dependency/*" >> "$GITHUB_ENV"
+      - run: bash test/operator-profile.sh "$STAGE_PROFILE" "artifacts/operator/$STAGE_PROFILE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: operator-${{ matrix.profile }}
+          path: artifacts/operator/${{ matrix.profile }}/
+          if-no-files-found: error
   verify:
     runs-on: ubuntu-26.04
     timeout-minutes: 4
-    needs: gateway
+    needs: [gateway, profiles]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -64,9 +108,9 @@ jobs:
         with:
           pattern: operator-*
           path: artifacts/operator
-      - name: Verify both bundles on a separate runner
+      - name: Verify all bundles on a separate runner
         run: |
-          for topology in standalone-envoy kubernetes-envoy; do
+          for topology in standalone-envoy kubernetes-envoy upload-rotation payment-signing; do
             dir="artifacts/operator/operator-$topology"
             node src/operator-stage.mjs verify --manifest "$dir/target.json" --trust "$dir/trust.json" --bundle "$dir/bundle.json"
             node test/operator-verify.mjs "$dir"

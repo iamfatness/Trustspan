@@ -142,7 +142,7 @@ collect() {
   local adapter_args=(--adapter "$(command -v node)" --adapter-arg "$repo/src/operator-envoy.mjs")
   for param in "${params[@]}"; do adapter_args+=("--adapter-arg=$param"); done
   node src/operator-stage.mjs collect --manifest "$scratch/target.json" --source-commit "${GITHUB_SHA:-$(git rev-parse HEAD)}" \
-    --key "$scratch/publisher.key" --out "$scratch/$output.json" --revision "$revision" --phase "$phase" "${adapter_args[@]}"
+    --policy policies/operator-gateway.v1.json --key "$scratch/publisher.key" --out "$scratch/$output.json" --revision "$revision" --phase "$phase" "${adapter_args[@]}"
 }
 
 gate() {
