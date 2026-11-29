@@ -10,12 +10,15 @@ import { saveReport } from './profile-report.mjs';
 import { writeEvidence } from './evidence.mjs';
 import { compareReports } from './release-comparison.mjs';
 import { cutoverEvidence, cutoverFixtures, cutoverRules } from './release-cutover.mjs';
+import { paymentEvidence, paymentRules } from './release-payment.mjs';
 
 const run = promisify(execFile);
 const checkout = fileURLToPath(new URL('..', import.meta.url));
 const goRoot = join(checkout, 'staging', 'https-gate');
 const defaultPolicy = join(checkout, 'policies', 'upload-rotation.v1.json');
 const cutoverPolicy = join(checkout, 'policies', 'trust-chain-cutover.v1.json');
+const envoyPolicy = join(checkout, 'policies', 'envoy-trust-chain-cutover.v1.json');
+const paymentPolicy = join(checkout, 'policies', 'payment-signing-cutover.v1.json');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const statusCodes = { pass: 0, fail: 1, unknown: 2 };
 const artifact = (folder, name) => join(folder, name);
@@ -25,7 +28,15 @@ const fixtures = new Set(['reference', 'retired-credential-accepted', 'missing-o
 function loadPolicy(path) {
   const bytes = readFileSync(path);
   const policy = JSON.parse(bytes);
+  if (policy?.profile === 'payment-signing-cutover') {
+    if (!isDeepStrictEqual(policy, JSON.parse(readFileSync(paymentPolicy)))) throw new Error('Unsupported payment policy');
+    return { policy, digest: sha256(bytes) };
+  }
   if (policy?.profile === 'trust-chain-cutover') {
+    if (policy.targetId === 'trustspan-envoy') {
+      if (!isDeepStrictEqual(policy, JSON.parse(readFileSync(envoyPolicy)))) throw new Error('Unsupported Envoy policy');
+      return { policy, digest: sha256(bytes) };
+    }
     const reference = JSON.parse(readFileSync(cutoverPolicy));
     const { targetId, topology, timingBudgetMs, ...rules } = policy;
     const { targetId: _, topology: expectedTopology, ...expectedRules } = reference;
@@ -67,7 +78,7 @@ async function readGate(args) {
   try {
     const binary = configured || join(scratch, process.platform === 'win32' ? 'https-gate.exe' : 'https-gate');
     if (!configured) await run('go', ['build', '-o', binary, '.'], { cwd: goRoot, timeout: 90000 });
-    const { stdout } = await run(binary, args, { cwd: goRoot, timeout: 30000 });
+    const { stdout } = await run(binary, args, { cwd: goRoot, timeout: args.includes('--envoy') ? 180_000 : 30_000, maxBuffer: 1024 * 1024 });
     return JSON.parse(stdout);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -159,6 +170,10 @@ async function collect(policy, policyPath, fixture) {
 
 async function collectCutover(policy, policyPath, fixture, runId) {
   const adapter = process.env.TRUSTSPAN_RELEASE_ADAPTER;
+  if (policy.targetId === 'trustspan-envoy') {
+    if (adapter) throw new Error('The Envoy reference topology uses its built-in collector');
+    return { rows: await readGate(['cutover', '-fixture', fixture, '--envoy']), adapter: 'envoy' };
+  }
   if (!adapter) return { rows: await readGate(['cutover', '-fixture', fixture]), adapter: 'reference' };
   if (fixture !== 'reference' || !/^(?:[A-Za-z]:[\\/]|\/)/.test(adapter) || policy.targetId === 'trustspan-reference') {
     throw new Error('An external adapter needs reference mode, an absolute executable path, and a distinct targetId');
@@ -171,6 +186,20 @@ async function collectCutover(policy, policyPath, fixture, runId) {
     throw new Error('External cutover evidence does not match the current run and policy');
   }
   return { rows: evidence.cutover, adapter: 'operator' };
+}
+
+async function collectPayment(policy, fixture) {
+  if (process.env.TRUSTSPAN_RELEASE_ADAPTER) throw new Error('The payment profile uses its built-in reference receivers');
+  const omit = fixture === 'missing-payment-evidence';
+  const { stdout } = await run(process.execPath, [join(checkout, 'src', 'load.mjs'),
+    '--payments-per-stage', String(policy.application.samplesPerStage),
+    '--release-fixture', omit ? 'reference' : fixture], { cwd: checkout, timeout: 150_000, maxBuffer: 1024 * 1024 });
+  const raw = JSON.parse(stdout);
+  if (omit) {
+    const receiver = raw.receivers.find(row => row.receiver === 'Bouncy-Castle');
+    if (receiver) delete receiver.restart;
+  }
+  return paymentEvidence(raw, policy);
 }
 
 function releaseSummary(report) {
@@ -215,21 +244,31 @@ try {
   const policyPath = resolve(values.policy);
   const { policy, digest } = loadPolicy(policyPath);
   const cutover = policy.profile === 'trust-chain-cutover';
-  if (!(cutover ? cutoverFixtures : fixtures).has(values.fixture)) throw new Error('Unknown reference fixture variant');
-  if (policy.targetId !== 'trustspan-reference' && !process.env.TRUSTSPAN_RELEASE_ADAPTER) {
+  const payment = policy.profile === 'payment-signing-cutover';
+  const variants = payment ? new Set(['reference', 'retired-key-accepted', 'missing-payment-evidence'])
+    : cutover ? cutoverFixtures : fixtures;
+  if (!variants.has(values.fixture)) throw new Error('Unknown reference fixture variant');
+  if (!payment && !['trustspan-reference', 'trustspan-envoy'].includes(policy.targetId) && !process.env.TRUSTSPAN_RELEASE_ADAPTER) {
     throw new Error('The selected target needs an operator adapter');
   }
   Object.assign(report, { profile: policy.profile, scenarioVersion: policy.scenarioVersion,
     targetId: policy.targetId, topologyId: policy.topology.id, policySha256: digest,
-    fixtureSha256: policy.application.sha256, fixture: values.fixture });
+    fixtureSha256: payment ? sha256(readFileSync(join(checkout, 'fixtures', 'payment.xml'))) : policy.application.sha256,
+    fixture: values.fixture });
   if (cutover) {
     const native = await collectCutover(policy, policyPath, values.fixture, report.runId);
     const rows = cutoverEvidence(native.rows, policy);
     report.adapter = native.adapter;
     const goVersions = new Set(rows.map(row => row.goVersion));
-    if (native.adapter === 'reference' && goVersions.size === 1 && rows[0].goVersion) report.tools.go = rows[0].goVersion;
+    if (['reference', 'envoy'].includes(native.adapter) && goVersions.size === 1 && rows[0].goVersion) report.tools.go = rows[0].goVersion;
     writeEvidence(artifact(folder, 'cutover.json'), JSON.stringify(rows, null, 2) + '\n');
     report.rules = cutoverRules(rows, policy, values.fixture);
+  } else if (payment) {
+    const evidence = await collectPayment(policy, values.fixture);
+    report.adapter = 'reference';
+    report.tools.openssl = process.versions.openssl;
+    writeEvidence(artifact(folder, 'payment.json'), JSON.stringify(evidence, null, 2) + '\n');
+    report.rules = paymentRules(evidence, policy);
   } else {
     const native = await collect(policy, policyPath, values.fixture);
     report.adapter = native.adapter;
@@ -238,7 +277,8 @@ try {
     writeEvidence(artifact(folder, 'https.json'), JSON.stringify(native.https, null, 2) + '\n');
     report.rules = [...rotationRules(native.rotation, policy), ...httpsRules(native.https, policy.scenarios.https)];
   }
-} catch {
+} catch (error) {
+  if (process.env.TRUSTSPAN_RELEASE_DEBUG === '1') console.error(error.stderr || error.message);
   report.rules.push({ id: 'release.execution', verdict: 'unknown', reason: 'configuration-or-execution-error',
     observed: 'Check the versioned policy, adapter, and runner prerequisites.', evidence: [] });
 }
@@ -255,7 +295,7 @@ if (values.baseline || values['require-baseline']) {
 }
 report.verdict = report.rules.find(rule => rule.verdict === 'fail') ? 'fail'
   : report.rules.find(rule => rule.verdict === 'unknown') ? 'unknown' : 'pass';
-if (report.profile === 'trust-chain-cutover') {
+if (['trust-chain-cutover', 'payment-signing-cutover'].includes(report.profile)) {
   report.firstFinding = report.verdict === 'pass' ? null : report.rules.find(rule => rule.verdict === report.verdict);
 }
 saveReport(report, releaseSummary(report), { output: artifact(folder, 'release-check.json'), summary: artifact(folder, 'summary.md') });

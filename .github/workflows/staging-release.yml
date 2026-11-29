@@ -1,0 +1,109 @@
+name: Staging release gate
+on:
+  pull_request:
+    paths: ['src/**', 'staging/https-gate/**', 'policies/**', 'test/staging-release.sh', 'test/export-staging-evidence.mjs', 'test/fetch-staging-baseline.sh', '.github/workflows/staging-release.yml']
+  push:
+    branches: [main]
+    paths: ['src/**', 'staging/https-gate/**', 'policies/**', 'test/staging-release.sh', 'test/export-staging-evidence.mjs', 'test/fetch-staging-baseline.sh', '.github/workflows/staging-release.yml']
+  workflow_dispatch:
+    inputs:
+      baseline_run_id:
+        description: Approved earlier successful main run of Staging release gate
+        type: string
+        required: true
+      mode:
+        description: Record the decision or enforce it
+        type: choice
+        options: [report-only, enforce]
+        default: report-only
+permissions:
+  contents: read
+  actions: read
+jobs:
+  profiles:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [envoy-trust-chain-cutover, upload-rotation, payment-signing-cutover]
+    env:
+      PROFILE: ${{ matrix.profile }}
+      TRUSTSPAN_RELEASE_DEBUG: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v6
+        if: matrix.profile != 'payment-signing-cutover'
+        with:
+          go-version-file: staging/https-gate/go.mod
+          cache: false
+      - uses: actions/setup-java@v5
+        if: matrix.profile == 'payment-signing-cutover'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci --ignore-scripts
+      - name: Build the HTTPS observer
+        if: matrix.profile != 'payment-signing-cutover'
+        run: |
+          go -C staging/https-gate build -o "$RUNNER_TEMP/https-gate" .
+          echo "TRUSTSPAN_HTTPS_GATE=$RUNNER_TEMP/https-gate" >> "$GITHUB_ENV"
+      - name: Pull the versioned Envoy fixture
+        if: matrix.profile == 'envoy-trust-chain-cutover'
+        run: |
+          docker pull envoyproxy/envoy:v1.39.3
+          echo "TRUSTSPAN_ENVOY_IMAGE=$(docker image inspect --format '{{.Id}}' envoyproxy/envoy:v1.39.3)" >> "$GITHUB_ENV"
+          docker image inspect --format '{{index .RepoDigests 0}}' envoyproxy/envoy:v1.39.3
+      - name: Prepare the Bouncy Castle receiver
+        if: matrix.profile == 'payment-signing-cutover'
+        run: |
+          mvn -B -ntp -f java/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.9.0:copy-dependencies
+          echo "TRUSTSPAN_BC_CLASSPATH=$PWD/java/target/dependency/*" >> "$GITHUB_ENV"
+      - name: Reproduce the reference matrix
+        if: github.event_name != 'workflow_dispatch'
+        run: bash test/staging-release.sh "$PROFILE" "artifacts/staging/$PROFILE"
+      - name: Retrieve the approved baseline
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
+        run: bash test/fetch-staging-baseline.sh "$BASELINE_RUN_ID" "$PROFILE" "$RUNNER_TEMP/approved"
+      - name: Evaluate the candidate
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          status=0
+          output="artifacts/staging/$PROFILE/candidate"
+          node src/release-check.mjs --policy "policies/$PROFILE.v1.json" --require-baseline \
+            --baseline "$RUNNER_TEMP/approved/release-check.json" --output-dir "$output" || status=$?
+          echo "$status" > "$RUNNER_TEMP/trustspan-decision"
+          if [[ "$MODE" == enforce || "$status" -gt 2 ]]; then exit "$status"; fi
+      - name: Publish the check summary and sanitized files
+        if: always()
+        run: |
+          if [[ -f "artifacts/staging/$PROFILE/candidate/release-check.json" ]]; then
+            node test/export-staging-evidence.mjs "$PROFILE" "artifacts/staging/$PROFILE" "artifacts/public/$PROFILE"
+            cat "artifacts/public/$PROFILE/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Trustspan did not produce a candidate report. Review the runner log." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Retain sanitized staging evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-evidence-${{ matrix.profile }}
+          path: artifacts/public/${{ matrix.profile }}/
+          if-no-files-found: warn
+      - name: Retain an eligible baseline from main
+        if: success() && github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-baseline-${{ matrix.profile }}
+          path: artifacts/staging/${{ matrix.profile }}/baseline/release-check.json
+          if-no-files-found: error

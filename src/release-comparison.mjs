@@ -30,7 +30,7 @@ export function compareReports(baseline, candidate) {
   const before = groupRules(baseline);
   const after = groupRules(candidate);
   if (!before?.size || !after?.size || before.size !== after.size ||
-    [...after.keys()].some(id => !before.has(id) || (candidate.profile === 'trust-chain-cutover' &&
+    [...after.keys()].some(id => !before.has(id) || (['trust-chain-cutover', 'payment-signing-cutover'].includes(candidate.profile) &&
       (!isDeepStrictEqual(before.get(id).expected, after.get(id).expected) ||
        before.get(id).scenarioId !== after.get(id).scenarioId ||
        !isDeepStrictEqual(before.get(id).hopIds, after.get(id).hopIds))))) return incompatible('baseline-rule-set-mismatch');
