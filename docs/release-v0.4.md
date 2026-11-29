@@ -29,7 +29,7 @@ for profile in envoy-trust-chain-cutover upload-rotation payment-signing-cutover
 done
 ```
 
-Each test command exits zero after checking the expected passing, failing, and unknown cases. The underlying release check exits `0` for pass, `1` for fail, and `2` for unknown. Inspect `artifacts/public/<profile>/summary.md` and `report.json` for the comparisons, expected and observed values, and the first blocking rule. The native local output remains under `artifacts/staging`.
+Each test command exits zero after checking the expected passing, failing, and unknown cases. The underlying release check exits `0` for pass, `1` for fail, and `2` for unknown. Inspect `artifacts/public/<profile>/summary.md` and `report.json` for the comparisons, expected and observed values, and the first blocking rule. The native local output remains under `artifacts/staging`. Payment verdict bytes in the report use 0 for accepted and 1 for signature or key rejection. The published package also retains the exact approved baseline projection with its original source revision.
 
 ## Use an approved baseline in CI
 

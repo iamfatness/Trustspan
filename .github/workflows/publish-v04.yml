@@ -37,10 +37,12 @@ jobs:
           mkdir dist
           for profile in envoy-trust-chain-cutover upload-rotation payment-signing-cutover; do
             report="artifacts/staging-evidence-$profile/report.json"
-            jq -e --arg profile "$profile" --arg source "$GITHUB_SHA" '
+            jq -e --arg profile "$profile" --arg source "$GITHUB_SHA" --arg approved "ba12c180909cfcd03d31ea7f1683e04e02fa6cb9" '
+              .approvedBaseline.runId as $baseline |
               .profile == $profile and all(.cases[]; .sourceCommit == $source) and
+              .approvedBaseline.sourceCommit == $approved and .approvedBaseline.verdict == "pass" and $baseline != null and
               any(.cases[]; .case == "candidate" and .verdict == "pass" and .comparison.status == "compatible" and
-                  .comparison.baselineRunId != null and .comparison.changes == []) and
+                  .comparison.baselineRunId == $baseline and .comparison.changes == []) and
               any(.cases[]; .case == "failure" and .verdict == "fail" and .comparison.status == "compatible" and .firstFinding != null) and
               any(.cases[]; .case == "unknown" and .verdict == "unknown" and .comparison.status == "compatible") and
               ($profile != "envoy-trust-chain-cutover" or any(.cases[]; .case == "recovery" and .verdict == "pass"))' "$report"
