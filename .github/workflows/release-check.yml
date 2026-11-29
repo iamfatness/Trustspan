@@ -6,11 +6,16 @@ on:
         description: Approved successful main-branch Release check run ID
         required: false
         type: string
+      profile:
+        description: Profile to compare with the approved main baseline
+        type: choice
+        options: [upload-rotation, trust-chain-cutover]
+        default: upload-rotation
   pull_request:
-    paths: ['src/**', 'staging/https-gate/**', 'policies/**', 'test/release-check.sh', 'test/fetch-approved-baseline.sh', '.github/workflows/release-check.yml', 'package*.json']
+    paths: ['src/**', 'staging/https-gate/**', 'policies/**', 'test/release-check.sh', 'test/cutover-adapter.mjs', 'test/fetch-approved-baseline.sh', '.github/workflows/release-check.yml', 'package*.json']
   push:
     branches: [main]
-    paths: ['src/**', 'staging/https-gate/**', 'policies/**', 'test/release-check.sh', 'test/fetch-approved-baseline.sh', '.github/workflows/release-check.yml', 'package*.json']
+    paths: ['src/**', 'staging/https-gate/**', 'policies/**', 'test/release-check.sh', 'test/cutover-adapter.mjs', 'test/fetch-approved-baseline.sh', '.github/workflows/release-check.yml', 'package*.json']
 permissions:
   contents: read
   actions: read
@@ -37,6 +42,8 @@ jobs:
           go build -o "$RUNNER_TEMP/https-gate" .
       - name: Verify all three release outcomes
         run: TRUSTSPAN_HTTPS_GATE="$RUNNER_TEMP/https-gate" bash test/release-check.sh
+      - name: Verify the operator adapter evidence contract
+        run: node test/cutover-adapter.mjs
       - name: Retain release check evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -50,6 +57,13 @@ jobs:
         with:
           name: trustspan-known-good
           path: artifacts/release-check/baseline/release-check.json
+          if-no-files-found: error
+      - name: Retain an eligible trust-chain baseline from main
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-cutover-known-good
+          path: artifacts/release-check/cutover/baseline/release-check.json
           if-no-files-found: error
   compare-approved-baseline:
     if: github.event_name == 'workflow_dispatch' && inputs.baseline_run_id != ''
@@ -71,12 +85,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BASELINE_RUN: ${{ inputs.baseline_run_id }}
+          BASELINE_PROFILE: ${{ inputs.profile }}
         run: |
           [[ "$GITHUB_REF" == "refs/heads/main" ]]
-          bash test/fetch-approved-baseline.sh "$BASELINE_RUN" "$RUNNER_TEMP/known-good"
+          bash test/fetch-approved-baseline.sh "$BASELINE_RUN" "$RUNNER_TEMP/known-good" "$BASELINE_PROFILE"
       - name: Enforce the approved baseline
+        env:
+          BASELINE_PROFILE: ${{ inputs.profile }}
         run: |
-          node src/release-check.mjs --require-baseline --baseline "$RUNNER_TEMP/known-good/release-check.json"             --output-dir artifacts/candidate
+          node src/release-check.mjs --policy "policies/${BASELINE_PROFILE}.v1.json" --require-baseline \
+            --baseline "$RUNNER_TEMP/known-good/release-check.json" --output-dir artifacts/candidate
       - name: Retain comparison evidence
         if: always()
         uses: actions/upload-artifact@v4
