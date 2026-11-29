@@ -1,0 +1,17 @@
+WEBVTT
+
+00:00.000 --> 00:18.000
+Baseline passes. Both TLS connections verify.
+The workload returns the expected bytes and digest.
+
+00:18.000 --> 00:36.000
+Stale trust blocks promotion. The client reaches the proxy.
+The proxy rejects the origin chain and returns a gateway error.
+
+00:36.000 --> 00:54.000
+Approved recovery passes. The same origin leaf verifies
+after the proxy applies the approved trust bundle.
+
+00:54.000 --> 01:12.000
+Hidden upstream evidence yields an unknown result.
+The workload arrives, but missing evidence blocks promotion.

@@ -47,6 +47,66 @@ node src/release-check.mjs --policy policies/trust-chain-cutover.v1.json --requi
 
 Set `GITHUB_REPOSITORY` to the expected owner and repository and supply Actions read access to `gh` when running the retrieval helper outside Actions. Keep the approved run ID in the review record. The comparison requires policy and fixture digests, target and topology IDs, adapter type, and matching rule definitions. Ephemeral case identifiers and leaf fingerprints are retained in native evidence and excluded from stable comparisons.
 
+## Copyable GitHub Actions job
+
+Save this example under `.github/workflows/` in a Trustspan checkout that runs the existing Release check workflow. Supply an explicitly approved baseline run ID for this repository and the trust-chain profile. Start in `report-only` to retain results for review. Use `enforce` after the project verifies a known-good baseline and the expected negative controls. Both modes require successful baseline retrieval.
+
+~~~yaml
+name: Trust-chain promotion check
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_run_id:
+        description: Approved successful main-branch Release check run ID
+        type: string
+        required: true
+      mode:
+        description: Record the decision or enforce it
+        type: choice
+        options: [report-only, enforce]
+        default: report-only
+permissions:
+  contents: read
+  actions: read
+jobs:
+  candidate:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: staging/https-gate/go.mod
+          cache: false
+      - run: npm ci --ignore-scripts
+      - name: Retrieve the approved baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
+        run: bash test/fetch-approved-baseline.sh "$BASELINE_RUN_ID" "$RUNNER_TEMP/known-good" trust-chain-cutover
+      - name: Evaluate the candidate
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          status=0
+          node src/release-check.mjs --policy policies/trust-chain-cutover.v1.json --require-baseline \
+            --baseline "$RUNNER_TEMP/known-good/release-check.json" --output-dir artifacts/candidate || status=$?
+          printf 'Trustspan release check exit code is %s.\n' "$status" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$MODE" == enforce || "$status" -gt 2 ]]; then exit "$status"; fi
+      - name: Retain candidate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-cutover-candidate
+          path: artifacts/candidate/
+          if-no-files-found: warn
+~~~
+
 ## Operator-owned staging
 
 Run only on a staging route you operate or have permission to exercise. Use synthetic traffic and an isolated trust bundle. Keep production credentials outside the fixture. An operator adapter is a trusted local executable. It runs the actual requests and supplies observations gathered on the client and proxy sides. Use an explicit staging target and service identities in a copy of the policy. Keep the policy version, payload, and matrix unchanged.
