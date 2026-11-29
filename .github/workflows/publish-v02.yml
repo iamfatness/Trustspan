@@ -1,0 +1,81 @@
+name: Publish v0.2.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-v02.yml']
+  pull_request:
+    paths: ['.github/workflows/publish-v02.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: staging/https-gate/go.mod
+          cache: false
+      - run: npm ci --ignore-scripts
+      - name: Verify the release gate and static site
+        run: |
+          test "$(node -p 'require("./package.json").version')" = 0.2.0
+          go -C staging/https-gate test -race ./...
+          go -C staging/https-gate build -o "$RUNNER_TEMP/https-gate" .
+          TRUSTSPAN_HTTPS_GATE="$RUNNER_TEMP/https-gate" bash test/release-check.sh
+          node site/build-worker.mjs "$RUNNER_TEMP/trustspan-worker.mjs"
+          node test/release-site.mjs "$RUNNER_TEMP/trustspan-worker.mjs"
+      - name: Compare with the approved main-branch baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_COMMIT: 1904d0fafd6d0cecec07e1e2abad918e3bed8105
+        run: |
+          baseline=""
+          for attempt in {1..18}; do
+            baseline="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release-check.yml/runs" \
+              -f branch=main -f head_sha="$BASELINE_COMMIT" -f event=push -f status=success \
+              --jq '.workflow_runs[0].id // empty')"
+            [[ -n "$baseline" ]] && break
+            sleep 5
+          done
+          test -n "$baseline"
+          bash test/fetch-approved-baseline.sh "$baseline" "$RUNNER_TEMP/known-good"
+          TRUSTSPAN_HTTPS_GATE="$RUNNER_TEMP/https-gate" node src/release-check.mjs --require-baseline \
+            --baseline "$RUNNER_TEMP/known-good/release-check.json" --output-dir artifacts/approved-comparison
+          jq -e '.comparison.status == "compatible" and (.comparison.differences | length == 0)' \
+            artifacts/approved-comparison/release-check.json
+      - name: Retain verified comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-main-baseline-comparison
+          path: artifacts/approved-comparison/
+          if-no-files-found: warn
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-26.04
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    steps:
+      - name: Tag the verified main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          existing="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v0.2.0" --jq '.[] | select(.ref == "refs/tags/v0.2.0") | .object.sha')"
+          if [[ -n "$existing" ]]; then
+            [[ "$existing" == "$GITHUB_SHA" ]]
+          else
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref=refs/tags/v0.2.0 -f sha="$GITHUB_SHA"
+          fi
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v0.2.0" --jq .object.sha)" == "$GITHUB_SHA" ]]
