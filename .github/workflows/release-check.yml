@@ -1,0 +1,40 @@
+name: Release check
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['src/**', 'staging/https-gate/**', 'policies/**', 'test/release-check.sh', '.github/workflows/release-check.yml', 'package*.json']
+  push:
+    branches: [main]
+    paths: ['src/**', 'staging/https-gate/**', 'policies/**', 'test/release-check.sh', '.github/workflows/release-check.yml', 'package*.json']
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: staging/https-gate/go.mod
+          cache: false
+      - run: npm ci --ignore-scripts
+      - name: Verify the shared HTTPS gate
+        working-directory: staging/https-gate
+        run: |
+          go test -race ./...
+          go build -o "$RUNNER_TEMP/https-gate" .
+      - name: Verify all three release outcomes
+        run: TRUSTSPAN_HTTPS_GATE="$RUNNER_TEMP/https-gate" bash test/release-check.sh
+      - name: Retain release check evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-check
+          path: artifacts/release-check/
+          if-no-files-found: error

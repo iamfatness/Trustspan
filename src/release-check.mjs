@@ -1,0 +1,185 @@
+import { isDeepStrictEqual, parseArgs, promisify } from 'node:util';
+import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runDataRotation, rotationFixture } from './data-rotation.mjs';
+import { saveReport } from './profile-report.mjs';
+import { writeEvidence } from './evidence.mjs';
+
+const run = promisify(execFile);
+const checkout = fileURLToPath(new URL('..', import.meta.url));
+const goRoot = join(checkout, 'staging', 'https-gate');
+const defaultPolicy = join(checkout, 'policies', 'upload-rotation.v1.json');
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const statusCodes = { pass: 0, fail: 1, unknown: 2 };
+const artifact = (folder, name) => join(folder, name);
+const safeName = /^[a-z][a-z0-9._-]{0,79}$/;
+const fixtures = new Set(['reference', 'retired-credential-accepted', 'missing-origin-evidence']);
+
+function loadPolicy(path) {
+  const bytes = readFileSync(path);
+  const policy = JSON.parse(bytes);
+  const reference = JSON.parse(readFileSync(defaultPolicy));
+  if (policy.schemaVersion !== 1 || policy.profile !== reference.profile ||
+    policy.scenarioVersion !== 1 || !safeName.test(policy.targetId ?? '') || !safeName.test(policy.topology?.id ?? '') ||
+    !isDeepStrictEqual(policy.topology.httpsHops, reference.topology.httpsHops) ||
+    !isDeepStrictEqual(policy.topology.uploadHops, reference.topology.uploadHops) ||
+    !isDeepStrictEqual(policy.application, rotationFixture) || !isDeepStrictEqual(policy.transport, reference.transport) ||
+    !isDeepStrictEqual(policy.identity, reference.identity) || !isDeepStrictEqual(policy.scenarios, reference.scenarios)) {
+    throw new Error('Unsupported policy or scenario configuration');
+  }
+  return { policy, digest: sha256(bytes) };
+}
+
+async function sourceCommit() {
+  if (/^[a-f0-9]{40}$/.test(process.env.GITHUB_SHA ?? '')) return process.env.GITHUB_SHA;
+  try {
+    const { stdout } = await run('git', ['rev-parse', 'HEAD'], { cwd: checkout, timeout: 3000 });
+    return stdout.trim();
+  } catch { return null; }
+}
+
+async function readHTTPS() {
+  const scratch = mkdtempSync(join(tmpdir(), 'trustspan-https-reference-'));
+  const configured = process.env.TRUSTSPAN_HTTPS_GATE;
+  try {
+    const binary = configured || join(scratch, process.platform === 'win32' ? 'https-gate.exe' : 'https-gate');
+    if (!configured) await run('go', ['build', '-o', binary, '.'], { cwd: goRoot, timeout: 90000 });
+    const { stdout } = await run(binary, ['reference'], { cwd: goRoot, timeout: 30000 });
+    return JSON.parse(stdout);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function httpsRules(cases, policies) {
+  return policies.map(expected => {
+    const matches = cases.filter(item => item.id === expected.id);
+    const report = matches.length === 1 ? matches[0].report : null;
+    const observed = report?.schemaVersion === 1 ? {
+      id: expected.id,
+      verdict: report.verdict, httpOutcome: report.httpOutcome,
+      edgeGroup: report.clientToEdge.keyExchangeGroup ?? null,
+      originGroup: report.originTLS.keyExchangeGroup ?? null,
+      ...(report.cdnTunnelTransit ? { transit: report.cdnTunnelTransit.verdict } : {}),
+    } : null;
+    const attested = observed && (!expected.edgeGroup || report.clientToEdge?.certificateSha256) &&
+      (!expected.originGroup || report.originTLS?.certificateSha256);
+    const conforms = attested && isDeepStrictEqual(expected, observed) &&
+      (expected.id !== 'strict-classical-rejected' || report.connectionError?.includes('remote error: tls: handshake failure'));
+    return { id: 'https.' + expected.id, scenarioId: expected.id, hopIds: ['edge', 'origin'],
+      verdict: !attested ? 'unknown' : conforms ? 'pass' : 'fail',
+      reason: !attested ? 'missing-https-evidence' : conforms ? 'matched' : 'https-outcome-changed',
+      expected, observed, evidence: report ? ['https.json#' + expected.id] : [] };
+  });
+}
+
+function rotationRules(report, policy) {
+  const normalized = policy.scenarios.rotation.map(id => {
+    const matches = report?.rules?.filter(rule => rule.id === id) ?? [];
+    const rule = matches.length === 1 ? matches[0] : null;
+    const attempts = report?.attempts ?? [];
+    const observations = rule?.evidence?.every(attempt => attempts.some(e => e.attempt === attempt && e.observed));
+    const usable = rule && rule.evidence?.length > 0 && observations && Object.hasOwn(statusCodes, rule.verdict);
+    return usable
+      ? { ...rule, scenarioId: 'upload-rotation', hopIds: policy.topology.uploadHops,
+        reason: rule.verdict === 'pass' ? 'matched' : 'upload-outcome-changed',
+        evidence: rule.evidence.map(attempt => 'rotation.json#' + attempt) }
+      : { id, scenarioId: 'upload-rotation', hopIds: policy.topology.uploadHops, verdict: 'unknown', reason: 'missing-upload-evidence', evidence: [] };
+  });
+  const attempts = report?.attempts ?? [];
+  const requiredGroup = policy.transport.requiredGroup;
+  const versions = [...new Set(attempts.map(attempt => attempt.tlsVersion ?? null))].sort();
+  const groups = [...new Set(attempts.map(attempt => attempt.group ?? null))].sort();
+  const observed = { groups, versions };
+  const expected = { groups: [requiredGroup], versions: [policy.transport.tlsVersion] };
+  const disallowed = groups.some(group => group !== null && group !== requiredGroup) ||
+    versions.some(version => version !== null && version !== policy.transport.tlsVersion);
+  const missing = attempts.length === 0 || groups.includes(null) || versions.includes(null) ||
+    attempts.some(attempt => !policy.topology.uploadHops.includes(attempt.hopId));
+  normalized.push({ id: 'rotation.required-tls', scenarioId: 'upload-rotation', hopIds: policy.topology.uploadHops,
+    verdict: disallowed ? 'fail' : missing ? 'unknown' : 'pass',
+    reason: disallowed ? 'tls-outside-policy' : missing ? 'missing-tls-evidence' : 'matched',
+    expected, observed, evidence: attempts.map(attempt => 'rotation.json#' + attempt.attempt) });
+  return normalized;
+}
+
+async function collect(policy, policyPath, fixture) {
+  const adapter = process.env.TRUSTSPAN_RELEASE_ADAPTER;
+  if (adapter && fixture !== 'reference') throw new Error('Fixture variants are limited to the local reference lab');
+  if (!adapter) {
+    const [rotation, https] = await Promise.allSettled([
+      runDataRotation({ policy: policy.application, variant: fixture }), readHTTPS(),
+    ]);
+    const observations = https.status === 'fulfilled' ? https.value : [];
+    if (fixture === 'missing-origin-evidence') {
+      const hybrid = observations.find(item => item.id === 'hybrid');
+      if (hybrid) {
+        hybrid.report.verdict = 'unknown';
+        hybrid.report.originTLS = { verdict: 'unknown', detail: 'Origin observation omitted in the reference fixture' };
+      }
+    }
+    return { rotation: rotation.status === 'fulfilled' ? rotation.value : null,
+      https: observations, adapter: 'reference' };
+  }
+  if (!/^(?:[A-Za-z]:[\\/]|\/)/.test(adapter) || policy.targetId === 'trustspan-reference') {
+    throw new Error('An external adapter needs an absolute executable path and distinct targetId');
+  }
+  const { stdout } = await run(adapter, ['collect', policyPath], { cwd: dirname(policyPath), timeout: 180000,
+    maxBuffer: 512 * 1024, windowsHide: true });
+  const observations = JSON.parse(stdout);
+  if (observations.schemaVersion !== 1 || observations.targetId !== policy.targetId ||
+    observations.topologyId !== policy.topology.id || !Array.isArray(observations.https) ||
+    observations.rotation?.schemaVersion !== 1 || !Array.isArray(observations.rotation.attempts) ||
+    !Array.isArray(observations.rotation.rules)) throw new Error('External evidence does not match the policy contract');
+  return { ...observations, adapter: 'operator' };
+}
+
+function releaseSummary(report) {
+  const first = report.rules.find(rule => rule.verdict === 'fail') ?? report.rules.find(rule => rule.verdict === 'unknown');
+  return [
+    '# Trustspan release check', '', '**' + report.verdict + '**', '',
+    ...(first ? ['First finding · ' + first.id + ' · ' + first.reason, '',
+      'Expected ' + JSON.stringify(first.expected ?? null), 'Observed ' + JSON.stringify(first.observed ?? null), '',
+      'Evidence · ' + first.evidence.join(', '), ''] : []),
+    '| Rule | Verdict | Reason |', '| --- | --- | --- |',
+    ...report.rules.map(rule => '| ' + rule.id + ' | ' + rule.verdict + ' | ' + rule.reason + ' |'),
+  ].join('\n');
+}
+
+const { values } = parseArgs({ options: {
+  policy: { type: 'string', default: defaultPolicy },
+  'output-dir': { type: 'string', default: 'artifacts/release-check' },
+  fixture: { type: 'string', default: 'reference' },
+} });
+const folder = resolve(values['output-dir']);
+const report = { schemaVersion: 1, runId: randomUUID(), recordedAt: new Date().toISOString(),
+  sourceCommit: await sourceCommit(), tools: { node: process.version }, rules: [] };
+try {
+  if (!fixtures.has(values.fixture)) throw new Error('Unknown reference fixture variant');
+  mkdirSync(folder, { recursive: true });
+  const policyPath = resolve(values.policy);
+  const { policy, digest } = loadPolicy(policyPath);
+  if (policy.targetId !== 'trustspan-reference' && !process.env.TRUSTSPAN_RELEASE_ADAPTER) {
+    throw new Error('The selected target needs an operator adapter');
+  }
+  Object.assign(report, { profile: policy.profile, scenarioVersion: policy.scenarioVersion,
+    targetId: policy.targetId, topologyId: policy.topology.id, policySha256: digest,
+    fixtureSha256: policy.application.sha256, fixture: values.fixture });
+  const native = await collect(policy, policyPath, values.fixture);
+  report.adapter = native.adapter;
+  report.tools = { ...report.tools, ...native.rotation?.stacks };
+  writeEvidence(artifact(folder, 'rotation.json'), JSON.stringify(native.rotation, null, 2) + '\n');
+  writeEvidence(artifact(folder, 'https.json'), JSON.stringify(native.https, null, 2) + '\n');
+  report.rules = [...rotationRules(native.rotation, policy), ...httpsRules(native.https, policy.scenarios.https)];
+} catch {
+  report.rules.push({ id: 'release.execution', verdict: 'unknown', reason: 'configuration-or-execution-error',
+    observed: 'Check the versioned policy, adapter, and runner prerequisites.', evidence: [] });
+}
+report.verdict = report.rules.find(rule => rule.verdict === 'fail') ? 'fail'
+  : report.rules.find(rule => rule.verdict === 'unknown') ? 'unknown' : 'pass';
+saveReport(report, releaseSummary(report), { output: artifact(folder, 'release-check.json'), summary: artifact(folder, 'summary.md') });
+process.exitCode = statusCodes[report.verdict];
