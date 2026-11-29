@@ -9,11 +9,13 @@ import { runDataRotation, rotationFixture } from './data-rotation.mjs';
 import { saveReport } from './profile-report.mjs';
 import { writeEvidence } from './evidence.mjs';
 import { compareReports } from './release-comparison.mjs';
+import { cutoverEvidence, cutoverFixtures, cutoverRules } from './release-cutover.mjs';
 
 const run = promisify(execFile);
 const checkout = fileURLToPath(new URL('..', import.meta.url));
 const goRoot = join(checkout, 'staging', 'https-gate');
 const defaultPolicy = join(checkout, 'policies', 'upload-rotation.v1.json');
+const cutoverPolicy = join(checkout, 'policies', 'trust-chain-cutover.v1.json');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const statusCodes = { pass: 0, fail: 1, unknown: 2 };
 const artifact = (folder, name) => join(folder, name);
@@ -23,6 +25,21 @@ const fixtures = new Set(['reference', 'retired-credential-accepted', 'missing-o
 function loadPolicy(path) {
   const bytes = readFileSync(path);
   const policy = JSON.parse(bytes);
+  if (policy?.profile === 'trust-chain-cutover') {
+    const reference = JSON.parse(readFileSync(cutoverPolicy));
+    const { targetId, topology, ...rules } = policy;
+    const { targetId: _, topology: expectedTopology, ...expectedRules } = reference;
+    const hops = topology?.hops;
+    const dns = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/;
+    if (typeof targetId !== 'string' || !safeName.test(targetId) ||
+      typeof topology?.id !== 'string' || !safeName.test(topology.id) ||
+      !isDeepStrictEqual(rules, expectedRules) || !isDeepStrictEqual(Object.keys(hops ?? {}).sort(), Object.keys(expectedTopology.hops).sort()) ||
+      Object.values(hops).some(hop => typeof hop !== 'string' || !dns.test(hop)) || new Set(Object.values(hops)).size !== 2 ||
+      (targetId === reference.targetId && !isDeepStrictEqual(topology, expectedTopology))) {
+      throw new Error('Unsupported trust-chain cutover policy or topology');
+    }
+    return { policy, digest: sha256(bytes) };
+  }
   const reference = JSON.parse(readFileSync(defaultPolicy));
   if (policy.schemaVersion !== 1 || policy.profile !== reference.profile ||
     policy.scenarioVersion !== 1 || !safeName.test(policy.targetId ?? '') || !safeName.test(policy.topology?.id ?? '') ||
@@ -43,13 +60,13 @@ async function sourceCommit() {
   } catch { return null; }
 }
 
-async function readHTTPS() {
+async function readGate(args) {
   const scratch = mkdtempSync(join(tmpdir(), 'trustspan-https-reference-'));
   const configured = process.env.TRUSTSPAN_HTTPS_GATE;
   try {
     const binary = configured || join(scratch, process.platform === 'win32' ? 'https-gate.exe' : 'https-gate');
     if (!configured) await run('go', ['build', '-o', binary, '.'], { cwd: goRoot, timeout: 90000 });
-    const { stdout } = await run(binary, ['reference'], { cwd: goRoot, timeout: 30000 });
+    const { stdout } = await run(binary, args, { cwd: goRoot, timeout: 30000 });
     return JSON.parse(stdout);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -113,7 +130,7 @@ async function collect(policy, policyPath, fixture) {
   if (adapter && fixture !== 'reference') throw new Error('Fixture variants are limited to the local reference lab');
   if (!adapter) {
     const [rotation, https] = await Promise.allSettled([
-      runDataRotation({ policy: policy.application, variant: fixture }), readHTTPS(),
+      runDataRotation({ policy: policy.application, variant: fixture }), readGate(['reference']),
     ]);
     const observations = https.status === 'fulfilled' ? https.value : [];
     if (fixture === 'missing-origin-evidence') {
@@ -137,6 +154,22 @@ async function collect(policy, policyPath, fixture) {
     observations.rotation?.schemaVersion !== 1 || !Array.isArray(observations.rotation.attempts) ||
     !Array.isArray(observations.rotation.rules)) throw new Error('External evidence does not match the policy contract');
   return { ...observations, adapter: 'operator' };
+}
+
+async function collectCutover(policy, policyPath, fixture, runId) {
+  const adapter = process.env.TRUSTSPAN_RELEASE_ADAPTER;
+  if (!adapter) return { rows: await readGate(['cutover', '-fixture', fixture]), adapter: 'reference' };
+  if (fixture !== 'reference' || !/^(?:[A-Za-z]:[\\/]|\/)/.test(adapter) || policy.targetId === 'trustspan-reference') {
+    throw new Error('An external adapter needs reference mode, an absolute executable path, and a distinct targetId');
+  }
+  const { stdout } = await run(adapter, ['collect', policyPath], { cwd: dirname(policyPath), timeout: 180000,
+    maxBuffer: 512 * 1024, windowsHide: true, env: { ...process.env, TRUSTSPAN_RUN_CHALLENGE: runId } });
+  const evidence = JSON.parse(stdout);
+  if (evidence.schemaVersion !== 1 || evidence.profile !== policy.profile || evidence.targetId !== policy.targetId ||
+    evidence.topologyId !== policy.topology.id || evidence.runChallenge !== runId || !Array.isArray(evidence.cutover)) {
+    throw new Error('External cutover evidence does not match the current run and policy');
+  }
+  return { rows: evidence.cutover, adapter: 'operator' };
 }
 
 function releaseSummary(report) {
@@ -176,22 +209,31 @@ const folder = resolve(values['output-dir']);
 const report = { schemaVersion: 1, runId: randomUUID(), recordedAt: new Date().toISOString(),
   sourceCommit: await sourceCommit(), tools: { node: process.version }, rules: [] };
 try {
-  if (!fixtures.has(values.fixture)) throw new Error('Unknown reference fixture variant');
   mkdirSync(folder, { recursive: true });
   const policyPath = resolve(values.policy);
   const { policy, digest } = loadPolicy(policyPath);
+  const cutover = policy.profile === 'trust-chain-cutover';
+  if (!(cutover ? cutoverFixtures : fixtures).has(values.fixture)) throw new Error('Unknown reference fixture variant');
   if (policy.targetId !== 'trustspan-reference' && !process.env.TRUSTSPAN_RELEASE_ADAPTER) {
     throw new Error('The selected target needs an operator adapter');
   }
   Object.assign(report, { profile: policy.profile, scenarioVersion: policy.scenarioVersion,
     targetId: policy.targetId, topologyId: policy.topology.id, policySha256: digest,
     fixtureSha256: policy.application.sha256, fixture: values.fixture });
-  const native = await collect(policy, policyPath, values.fixture);
-  report.adapter = native.adapter;
-  report.tools = { ...report.tools, ...native.rotation?.stacks };
-  writeEvidence(artifact(folder, 'rotation.json'), JSON.stringify(native.rotation, null, 2) + '\n');
-  writeEvidence(artifact(folder, 'https.json'), JSON.stringify(native.https, null, 2) + '\n');
-  report.rules = [...rotationRules(native.rotation, policy), ...httpsRules(native.https, policy.scenarios.https)];
+  if (cutover) {
+    const native = await collectCutover(policy, policyPath, values.fixture, report.runId);
+    const rows = cutoverEvidence(native.rows, policy);
+    report.adapter = native.adapter;
+    writeEvidence(artifact(folder, 'cutover.json'), JSON.stringify(rows, null, 2) + '\n');
+    report.rules = cutoverRules(rows, policy, values.fixture);
+  } else {
+    const native = await collect(policy, policyPath, values.fixture);
+    report.adapter = native.adapter;
+    report.tools = { ...report.tools, ...native.rotation?.stacks };
+    writeEvidence(artifact(folder, 'rotation.json'), JSON.stringify(native.rotation, null, 2) + '\n');
+    writeEvidence(artifact(folder, 'https.json'), JSON.stringify(native.https, null, 2) + '\n');
+    report.rules = [...rotationRules(native.rotation, policy), ...httpsRules(native.https, policy.scenarios.https)];
+  }
 } catch {
   report.rules.push({ id: 'release.execution', verdict: 'unknown', reason: 'configuration-or-execution-error',
     observed: 'Check the versioned policy, adapter, and runner prerequisites.', evidence: [] });
@@ -209,5 +251,8 @@ if (values.baseline || values['require-baseline']) {
 }
 report.verdict = report.rules.find(rule => rule.verdict === 'fail') ? 'fail'
   : report.rules.find(rule => rule.verdict === 'unknown') ? 'unknown' : 'pass';
+if (report.profile === 'trust-chain-cutover') {
+  report.firstFinding = report.verdict === 'pass' ? null : report.rules.find(rule => rule.verdict === report.verdict);
+}
 saveReport(report, releaseSummary(report), { output: artifact(folder, 'release-check.json'), summary: artifact(folder, 'summary.md') });
 process.exitCode = statusCodes[report.verdict];
