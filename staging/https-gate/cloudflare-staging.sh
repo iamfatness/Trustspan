@@ -33,10 +33,12 @@ origin_pid=$!
 tunnel_pid=$!
 
 endpoint=
-for attempt in {1..25}; do
+ready=false
+for attempt in {1..55}; do
   endpoint="$(grep -Eom1 'https://[a-z0-9-]+\.trycloudflare\.com' "$scratch/cloudflared.log" || true)"
   if [[ -n "$endpoint" ]] && curl --max-time 3 --silent --output /dev/null --write-out '%{http_code}' \
     "$endpoint/__trustspan/tls" | grep -qx '400'; then
+    ready=true
     break
   fi
   if ! kill -0 "$tunnel_pid" 2>/dev/null; then
@@ -45,8 +47,14 @@ for attempt in {1..25}; do
   fi
   sleep 2
 done
-if [[ -z "$endpoint" ]]; then
+if [[ "$ready" != "true" ]]; then
   cat "$scratch/cloudflared.log"
+  if [[ -n "$endpoint" ]]; then
+    "$scratch/https-gate" check -url "$endpoint/__trustspan/tls" -route tunnel \
+      -origin-name "$origin_name" -origin-cert "$scratch/origin.pem" \
+      -output "$output_dir/readiness.json" -summary "$output_dir/readiness.md" || true
+  fi
+  echo 'Cloudflare did not deliver the staging health request before the readiness deadline' >&2
   exit 1
 fi
 
@@ -60,9 +68,12 @@ observe() {
     cat "$scratch/cloudflared.log"
     return 1
   fi
-  jq -e --arg group "$expected_group" \
+  if ! jq -e --arg group "$expected_group" \
     '.httpOutcome == "delivered" and .clientToEdge.keyExchangeGroup == $group
-      and .originTLS.verdict == "pass" and .cdnTunnelTransit.verdict == "unknown"' "$output_dir/$name.json"
+      and .originTLS.verdict == "pass" and .cdnTunnelTransit.verdict == "unknown"' "$output_dir/$name.json"; then
+    cat "$scratch/cloudflared.log"
+    return 1
+  fi
 }
 
 observe hybrid fallback hybrid 2 X25519MLKEM768

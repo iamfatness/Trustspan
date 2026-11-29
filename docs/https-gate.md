@@ -1,6 +1,6 @@
 # Trustspan HTTPS migration gate
 
-Use the gate to verify the TLS key exchange and certificate identity on the client-to-edge and origin hops. The origin signs an observation for each fresh request ID with a per-environment evidence key. The checker verifies that observation against the expected origin certificate, SNI, and time window. Keep the evidence key between the origin and checker. Use a different key for each staging environment.
+Use the gate to verify the TLS key exchange and certificate identity on the client-to-edge and origin hops. The origin authenticates an observation with HMAC-SHA256 for each fresh request ID and a per-environment evidence key. The checker verifies that observation against the expected origin certificate, SNI, and time window. Keep the evidence key between the origin and checker. Use a different key for each staging environment.
 
 ## Run the staging matrix
 
@@ -49,7 +49,7 @@ Commit the public origin certificate and build or install the checker on the run
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Both TLS hops met policy, and the request returned authenticated origin evidence. |
-| `1` | At least one hop failed TLS policy. An authenticated TLS rejection is recorded separately from a negotiated but disallowed group. |
+| `1` | At least one hop failed TLS policy. A peer TLS handshake alert is recorded separately from a negotiated but disallowed group. |
 | `2` | At least one required observation is missing, or execution/configuration failed. |
 
 The check writes `artifacts/https-gate.json` and `artifacts/https-gate.md`. Use `-output` and `-summary` to select paths. The `strict` policy requires X25519MLKEM768. The `fallback` policy explicitly permits X25519 as well. Use `-client classical` to offer only X25519.

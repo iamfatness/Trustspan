@@ -172,8 +172,12 @@ func (r report) summary() string {
 	for _, row := range rows {
 		table += fmt.Sprintf("| %s | %s | %s | %s |\n", row.name, orUnknown(row.Group), orUnknown(row.CertSHA256), row.Verdict)
 	}
-	return fmt.Sprintf("# Trustspan HTTPS migration gate\n\n**%s** · %s policy · %s route\n\n%s\nHTTP outcome **%s** (%d). Request ID %s.\n\n- Client to edge · %s\n- Origin TLS · %s\n",
-		r.Verdict, r.Policy, r.Route, table, r.HTTPOutcome, r.HTTPStatus, r.Probe, r.Edge.Detail, r.Origin.Detail)
+	status := ""
+	if r.HTTPStatus != 0 {
+		status = fmt.Sprintf(" (HTTP %d)", r.HTTPStatus)
+	}
+	return fmt.Sprintf("# Trustspan HTTPS migration gate\n\n**%s** · %s policy · %s route\n\n%s\nHTTP outcome **%s**%s. Request ID %s.\n\n- Client to edge · %s\n- Origin TLS · %s\n",
+		r.Verdict, r.Policy, r.Route, table, r.HTTPOutcome, status, r.Probe, r.Edge.Detail, r.Origin.Detail)
 }
 
 func orUnknown(s string) string {
