@@ -20,6 +20,16 @@ https://trustspan.iamfatness.us/evidence/#cutover
 
 We are inviting operators to reproduce the v0.3 trust-chain cutover on a staging route they operate. Start from known-good trust, introduce a stale proxy bundle, and verify the workload after recovery. Please share the stack versions, time to the first result after prerequisites, the observations available at each hop, and what the report helped you decide. Use synthetic workloads and a sanitized report.
 
+## Shareable evidence
+
+| Asset | Description for sharing |
+| --- | --- |
+| [Release summary screenshot](https://github.com/iamfatness/Trustspan/releases/download/v0.3.0/trustspan-cutover-preview.png) | The stale-trust run shows verified client TLS, an untrusted origin chain, a gateway error, and a failed release check. |
+| [Reference comparison image](media/cutover-comparison.png) | Baseline and recovery pass. Stale upstream trust fails while the client connection remains verified. A hidden upstream observation produces an unknown release verdict. |
+| [Captioned 72-second demo and transcript](https://trustspan.iamfatness.us/evidence/#cutover-demo-title) | Four scenes show the baseline, stale trust, recovery, and hidden-upstream control using the published v0.3.0 reports. |
+
+The [tagged clean-checkout run](https://github.com/iamfatness/Trustspan/actions/runs/46220151871) spent 37 seconds in the combined release reproduction step after setup. A later [clean runner on main](https://github.com/iamfatness/Trustspan/actions/runs/46228986710) reran the reference matrix. Both runs used Trustspan's synthetic loopback fixture. The 37-second measurement describes a CI step and excludes time to read the guide, install tools, and interpret the finding.
+
 ## Publication and follow-through
 
 | Milestone | Evidence or action |
