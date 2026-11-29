@@ -234,6 +234,9 @@ EOF
 limited=(kubectl --kubeconfig "$work/coordinator-kubeconfig" --context "$TRUSTSPAN_CONTEXT" -n argocd)
 "${limited[@]}" auth can-i --quiet get applications.argoproj.io/stage-east
 "${limited[@]}" auth can-i --quiet patch applications.argoproj.io/stage-west
-! "${limited[@]}" auth can-i --quiet patch applications.argoproj.io/other
-! "${limited[@]}" auth can-i --quiet get secrets
+if "${limited[@]}" auth can-i --quiet patch applications.argoproj.io/other ||
+   "${limited[@]}" auth can-i --quiet get secrets; then
+  echo 'The coordinator credential has access outside its staging applications.' >&2
+  exit 1
+fi
 node test/control/enroll.mjs "$work" "$TRUSTSPAN_CONTEXT" "$giturl"
