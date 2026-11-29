@@ -260,7 +260,7 @@ func main() {
 	var err error
 	switch {
 	case len(os.Args) < 2:
-		err = errors.New("usage: https-gate origin|check|reference|cutover [flags]")
+		err = errors.New("usage: https-gate origin|check|reference|cutover|operator-fixture|operator-template|operator-origin [flags]")
 	case os.Args[1] == "origin":
 		err = serve(os.Args[2:])
 	case os.Args[1] == "check":
@@ -270,13 +270,21 @@ func main() {
 		if err == nil {
 			code = 0
 		}
+	case os.Args[1] == "operator-fixture":
+		err = operatorFixture(os.Args[2:])
+		if err == nil { code = 0 }
+	case os.Args[1] == "operator-template":
+		err = operatorTemplate(os.Args[2:])
+		if err == nil { code = 0 }
+	case os.Args[1] == "operator-origin":
+		err = operatorOrigin(os.Args[2:])
 	case os.Args[1] == "cutover":
 		err = cutover(os.Args[2:])
 		if err == nil {
 			code = 0
 		}
 	default:
-		err = errors.New("unknown command; use origin, check, reference, or cutover")
+		err = errors.New("unknown https-gate command or invalid arguments")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
