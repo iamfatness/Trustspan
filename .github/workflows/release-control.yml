@@ -1,8 +1,9 @@
 name: Release control plane
 on:
   pull_request:
-    paths: ['src/release-*.mjs', 'src/operator-evidence.mjs', 'console/**', 'test/release-control*', '.github/workflows/release-control.yml']
+    paths: ['src/release-*.mjs', 'src/operator-evidence.mjs', 'console/**', 'test/release-control*', 'test/control/**', '.github/workflows/release-control.yml']
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -17,3 +18,62 @@ jobs:
         with:
           node-version: '24'
       - run: node test/release-control.mjs
+  staging:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: staging/https-gate/go.mod
+          cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install observer and staging dependencies
+        run: |
+          npm ci --ignore-scripts
+          go install sigs.k8s.io/kind@v0.33.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          mvn -B -ntp -f java/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.9.0:copy-dependencies
+          echo "TRUSTSPAN_BC_CLASSPATH=$PWD/java/target/dependency/*" >> "$GITHUB_ENV"
+          echo "TRUSTSPAN_HTTPS_GATE=$RUNNER_TEMP/trustspan-release/build/https-gate" >> "$GITHUB_ENV"
+      - name: Provision two independently configured staging environments
+        run: bash test/control/bootstrap.sh "$RUNNER_TEMP/trustspan-release"
+      - name: Rehearsal one
+        run: node test/control/rehearse.mjs "$RUNNER_TEMP/trustspan-release" rehearsal/1 1
+      - name: Rehearsal two
+        run: node test/control/rehearse.mjs "$RUNNER_TEMP/trustspan-release" rehearsal/2 2
+      - name: Rehearsal three
+        run: node test/control/rehearse.mjs "$RUNNER_TEMP/trustspan-release" rehearsal/3 3
+      - name: Check the public export allowlist
+        run: |
+          rm -f rehearsal/{1,2,3}/approval-request.json
+          node test/control/verify-matrix.mjs rehearsal "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-release-rehearsals
+          path: rehearsal/
+          if-no-files-found: error
+  independent-verification:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    needs: [control, staging]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: trustspan-release-rehearsals
+          path: rehearsal
+      - run: node test/control/verify-matrix.mjs rehearsal "$GITHUB_SHA"
