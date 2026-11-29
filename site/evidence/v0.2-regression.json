@@ -1,0 +1,469 @@
+{
+  "schemaVersion": 1,
+  "runId": "eeddcc89-bece-43d2-a6c7-5a7fd6f189ac",
+  "recordedAt": "2026-11-29T02:13:31.913Z",
+  "sourceCommit": "21892e709c73667b5c387ea9586ca632aa85779f",
+  "tools": {
+    "node": "v24.22.3",
+    "sender": "curl 8.18.0 (x86_64-pc-linux-gnu) libcurl/8.18.0 OpenSSL/3.5.5 zlib/1.3.1 brotli/1.2.0 zstd/1.5.7 libidn2/2.3.8 libpsl/0.21.2 libssh2/1.11.1 nghttp2/1.68.0 librtmp/2.3 mit-krb5/1.22.1 OpenLDAP/2.6.10",
+    "receiver": "Node v24.22.3 / OpenSSL 3.5.9"
+  },
+  "rules": [
+    {
+      "id": "rotation.incomplete-not-committed",
+      "verdict": "pass",
+      "expected": {
+        "readback": 404,
+        "commits": 0
+      },
+      "observed": {
+        "receivedBytes": 540442,
+        "firstResponse": null,
+        "readback": 404,
+        "commits": 0
+      },
+      "evidence": [
+        "rotation.json#1",
+        "rotation.json#2"
+      ],
+      "scenarioId": "upload-rotation",
+      "hopIds": [
+        "client-to-receiver"
+      ],
+      "reason": "matched"
+    },
+    {
+      "id": "rotation.retry-committed-once",
+      "verdict": "pass",
+      "expected": {
+        "roles": [
+          "A",
+          "B"
+        ],
+        "status": 201,
+        "commits": 1
+      },
+      "observed": {
+        "principalBefore": "uploader.trustspan.test",
+        "principalAfter": "uploader.trustspan.test",
+        "roles": [
+          "A",
+          "B"
+        ],
+        "distinctLeaves": true,
+        "group": "X25519MLKEM768",
+        "status": 201,
+        "commits": 1
+      },
+      "evidence": [
+        "rotation.json#1",
+        "rotation.json#3",
+        "rotation.json#4"
+      ],
+      "scenarioId": "upload-rotation",
+      "hopIds": [
+        "client-to-receiver"
+      ],
+      "reason": "matched"
+    },
+    {
+      "id": "rotation.retired-credential-denied",
+      "verdict": "fail",
+      "expected": {
+        "verdict": "credential-denied",
+        "status": 403,
+        "commits": 0,
+        "heldStatus": 403,
+        "heldCommits": 0
+      },
+      "observed": {
+        "verdict": "committed",
+        "status": 201,
+        "commits": 1,
+        "heldStatus": 201,
+        "heldCommits": 1
+      },
+      "evidence": [
+        "rotation.json#6",
+        "rotation.json#5"
+      ],
+      "scenarioId": "upload-rotation",
+      "hopIds": [
+        "client-to-receiver"
+      ],
+      "reason": "upload-outcome-changed"
+    },
+    {
+      "id": "rotation.readback-integrity",
+      "verdict": "pass",
+      "expected": {
+        "status": 200,
+        "bytes": 4194304,
+        "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3",
+        "role": "B"
+      },
+      "observed": {
+        "status": 200,
+        "bytes": 4194304,
+        "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3",
+        "role": "B"
+      },
+      "evidence": [
+        "rotation.json#7"
+      ],
+      "scenarioId": "upload-rotation",
+      "hopIds": [
+        "client-to-receiver"
+      ],
+      "reason": "matched"
+    },
+    {
+      "id": "rotation.replay-and-conflict",
+      "verdict": "pass",
+      "expected": {
+        "replayStatus": 200,
+        "conflictStatus": 409,
+        "commits": 1,
+        "sameReceipt": true,
+        "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+      },
+      "observed": {
+        "replayStatus": 200,
+        "conflictStatus": 409,
+        "commits": 1,
+        "sameReceipt": true,
+        "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+      },
+      "evidence": [
+        "rotation.json#8",
+        "rotation.json#9",
+        "rotation.json#10"
+      ],
+      "scenarioId": "upload-rotation",
+      "hopIds": [
+        "client-to-receiver"
+      ],
+      "reason": "matched"
+    },
+    {
+      "id": "rotation.concurrent-and-lost-response",
+      "verdict": "pass",
+      "expected": {
+        "lostCommits": 1,
+        "restoredStatus": 200,
+        "raceStatuses": [
+          200,
+          201
+        ],
+        "raceCommits": 1,
+        "sameReceipt": true
+      },
+      "observed": {
+        "lostCommits": 1,
+        "restoredStatus": 200,
+        "lostOutcome": "commit-response-lost",
+        "raceStatuses": [
+          200,
+          201
+        ],
+        "raceCommits": 1,
+        "sameReceipt": true
+      },
+      "evidence": [
+        "rotation.json#11",
+        "rotation.json#12",
+        "rotation.json#13",
+        "rotation.json#14"
+      ],
+      "scenarioId": "upload-rotation",
+      "hopIds": [
+        "client-to-receiver"
+      ],
+      "reason": "matched"
+    },
+    {
+      "id": "rotation.invalid-principal-and-digest",
+      "verdict": "pass",
+      "expected": {
+        "principalStatus": 403,
+        "digestStatus": 422,
+        "commits": 0
+      },
+      "observed": {
+        "principalStatus": 403,
+        "digestStatus": 422,
+        "commits": 0
+      },
+      "evidence": [
+        "rotation.json#15",
+        "rotation.json#16"
+      ],
+      "scenarioId": "upload-rotation",
+      "hopIds": [
+        "client-to-receiver"
+      ],
+      "reason": "matched"
+    },
+    {
+      "id": "rotation.required-tls",
+      "scenarioId": "upload-rotation",
+      "hopIds": [
+        "client-to-receiver"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "groups": [
+          "X25519MLKEM768"
+        ],
+        "versions": [
+          "TLSv1.3"
+        ]
+      },
+      "observed": {
+        "groups": [
+          "X25519MLKEM768"
+        ],
+        "versions": [
+          "TLSv1.3"
+        ]
+      },
+      "evidence": [
+        "rotation.json#1",
+        "rotation.json#2",
+        "rotation.json#3",
+        "rotation.json#4",
+        "rotation.json#5",
+        "rotation.json#6",
+        "rotation.json#7",
+        "rotation.json#8",
+        "rotation.json#9",
+        "rotation.json#10",
+        "rotation.json#11",
+        "rotation.json#12",
+        "rotation.json#13",
+        "rotation.json#14",
+        "rotation.json#15",
+        "rotation.json#16"
+      ]
+    },
+    {
+      "id": "https.hybrid",
+      "scenarioId": "hybrid",
+      "hopIds": [
+        "edge",
+        "origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "id": "hybrid",
+        "verdict": "pass",
+        "httpOutcome": "delivered",
+        "edgeGroup": "X25519MLKEM768",
+        "originGroup": "X25519MLKEM768"
+      },
+      "observed": {
+        "id": "hybrid",
+        "verdict": "pass",
+        "httpOutcome": "delivered",
+        "edgeGroup": "X25519MLKEM768",
+        "originGroup": "X25519MLKEM768"
+      },
+      "evidence": [
+        "https.json#hybrid"
+      ]
+    },
+    {
+      "id": "https.permitted-fallback",
+      "scenarioId": "permitted-fallback",
+      "hopIds": [
+        "edge",
+        "origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "id": "permitted-fallback",
+        "verdict": "pass",
+        "httpOutcome": "delivered",
+        "edgeGroup": "X25519",
+        "originGroup": "X25519"
+      },
+      "observed": {
+        "id": "permitted-fallback",
+        "verdict": "pass",
+        "httpOutcome": "delivered",
+        "edgeGroup": "X25519",
+        "originGroup": "X25519"
+      },
+      "evidence": [
+        "https.json#permitted-fallback"
+      ]
+    },
+    {
+      "id": "https.strict-classical-rejected",
+      "scenarioId": "strict-classical-rejected",
+      "hopIds": [
+        "edge",
+        "origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "id": "strict-classical-rejected",
+        "verdict": "fail",
+        "httpOutcome": "no-response",
+        "edgeGroup": null,
+        "originGroup": null
+      },
+      "observed": {
+        "id": "strict-classical-rejected",
+        "verdict": "fail",
+        "httpOutcome": "no-response",
+        "edgeGroup": null,
+        "originGroup": null
+      },
+      "evidence": [
+        "https.json#strict-classical-rejected"
+      ]
+    },
+    {
+      "id": "https.http-access-blocked",
+      "scenarioId": "http-access-blocked",
+      "hopIds": [
+        "edge",
+        "origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "id": "http-access-blocked",
+        "verdict": "unknown",
+        "httpOutcome": "access-blocked",
+        "edgeGroup": "X25519MLKEM768",
+        "originGroup": null
+      },
+      "observed": {
+        "id": "http-access-blocked",
+        "verdict": "unknown",
+        "httpOutcome": "access-blocked",
+        "edgeGroup": "X25519MLKEM768",
+        "originGroup": null
+      },
+      "evidence": [
+        "https.json#http-access-blocked"
+      ]
+    },
+    {
+      "id": "https.strict-classical-origin",
+      "scenarioId": "strict-classical-origin",
+      "hopIds": [
+        "edge",
+        "origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "id": "strict-classical-origin",
+        "verdict": "fail",
+        "httpOutcome": "delivered",
+        "edgeGroup": "X25519MLKEM768",
+        "originGroup": "X25519"
+      },
+      "observed": {
+        "id": "strict-classical-origin",
+        "verdict": "fail",
+        "httpOutcome": "delivered",
+        "edgeGroup": "X25519MLKEM768",
+        "originGroup": "X25519"
+      },
+      "evidence": [
+        "https.json#strict-classical-origin"
+      ]
+    },
+    {
+      "id": "https.unobserved-tunnel-transit",
+      "scenarioId": "unobserved-tunnel-transit",
+      "hopIds": [
+        "edge",
+        "origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "id": "unobserved-tunnel-transit",
+        "verdict": "unknown",
+        "httpOutcome": "delivered",
+        "edgeGroup": "X25519MLKEM768",
+        "originGroup": "X25519MLKEM768",
+        "transit": "unknown"
+      },
+      "observed": {
+        "id": "unobserved-tunnel-transit",
+        "verdict": "unknown",
+        "httpOutcome": "delivered",
+        "edgeGroup": "X25519MLKEM768",
+        "originGroup": "X25519MLKEM768",
+        "transit": "unknown"
+      },
+      "evidence": [
+        "https.json#unobserved-tunnel-transit"
+      ]
+    },
+    {
+      "id": "baseline.comparison",
+      "verdict": "pass",
+      "reason": "matched",
+      "evidence": []
+    }
+  ],
+  "profile": "upload-rotation",
+  "scenarioVersion": 1,
+  "targetId": "trustspan-reference",
+  "topologyId": "direct-loopback-v1",
+  "policySha256": "8ace1f232b518c8007d48c2e13f845a4197a878017d7adf37e957b31685f3dd7",
+  "fixtureSha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3",
+  "fixture": "retired-credential-accepted",
+  "adapter": "reference",
+  "comparison": {
+    "status": "compatible",
+    "baselineRunId": "20da2ce7-1a5f-439b-89b6-6285562f8849",
+    "differences": [
+      {
+        "id": "rotation.retired-credential-denied",
+        "scenarioId": "upload-rotation",
+        "hopIds": [
+          "client-to-receiver"
+        ],
+        "previous": {
+          "verdict": "pass",
+          "reason": "matched",
+          "observed": {
+            "verdict": "credential-denied",
+            "status": 403,
+            "commits": 0,
+            "heldStatus": 403,
+            "heldCommits": 0
+          }
+        },
+        "current": {
+          "verdict": "fail",
+          "reason": "upload-outcome-changed",
+          "observed": {
+            "verdict": "committed",
+            "status": 201,
+            "commits": 1,
+            "heldStatus": 201,
+            "heldCommits": 1
+          }
+        },
+        "evidence": [
+          "rotation.json#6",
+          "rotation.json#5"
+        ]
+      }
+    ]
+  },
+  "verdict": "fail"
+}

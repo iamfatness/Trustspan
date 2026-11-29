@@ -7,10 +7,10 @@ on:
         required: false
         type: string
   pull_request:
-    paths: ['src/**', 'staging/https-gate/**', 'policies/**', 'test/release-check.sh', '.github/workflows/release-check.yml', 'package*.json']
+    paths: ['src/**', 'staging/https-gate/**', 'policies/**', 'test/release-check.sh', 'test/fetch-approved-baseline.sh', '.github/workflows/release-check.yml', 'package*.json']
   push:
     branches: [main]
-    paths: ['src/**', 'staging/https-gate/**', 'policies/**', 'test/release-check.sh', '.github/workflows/release-check.yml', 'package*.json']
+    paths: ['src/**', 'staging/https-gate/**', 'policies/**', 'test/release-check.sh', 'test/fetch-approved-baseline.sh', '.github/workflows/release-check.yml', 'package*.json']
 permissions:
   contents: read
   actions: read
@@ -72,14 +72,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BASELINE_RUN: ${{ inputs.baseline_run_id }}
         run: |
-          [[ "$GITHUB_REF" == "refs/heads/main" && "$BASELINE_RUN" =~ ^[0-9]+$ ]]
-          metadata="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BASELINE_RUN")"
-          jq -e --arg repo "$GITHUB_REPOSITORY" '
-            .path == ".github/workflows/release-check.yml" and .head_repository.full_name == $repo and
-            .event == "push" and .head_branch == "main" and .conclusion == "success"' <<< "$metadata"
-          gh run download "$BASELINE_RUN" --name trustspan-known-good --dir "$RUNNER_TEMP/known-good"
-          jq -e --arg commit "$(jq -r .head_sha <<< "$metadata")" '
-            .sourceCommit == $commit and .fixture == "reference" and .verdict == "pass"'             "$RUNNER_TEMP/known-good/release-check.json"
+          [[ "$GITHUB_REF" == "refs/heads/main" ]]
+          bash test/fetch-approved-baseline.sh "$BASELINE_RUN" "$RUNNER_TEMP/known-good"
       - name: Enforce the approved baseline
         run: |
           node src/release-check.mjs --require-baseline --baseline "$RUNNER_TEMP/known-good/release-check.json"             --output-dir artifacts/candidate
