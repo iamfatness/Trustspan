@@ -7,7 +7,7 @@ import { freshness, openSignedEnvelope } from './operator-evidence.mjs';
 const certSerial = /^[a-f0-9]{2}(?:[:-][a-f0-9]{2}){1,63}$/i;
 export const digiId = /^[1-9][0-9]{0,14}$/;
 const maxRecords = 500;
-const knownProviders = ['vault-pki', 'digicert', 'adcs'];
+const knownProviders = ['vault-pki', 'digicert', 'adcs', 'aws-acm'];
 const day = 86400000;
 
 async function get(fetcher, origin, path, headers, pem = false, body, method = 'POST') {
@@ -57,7 +57,7 @@ export function vaultMountRequest(provider, token, path, fetcher, body) {
 }
 
 export function certificateMetadata(encoded, fields) {
-  const cert = new X509Certificate(encoded);
+  const cert = encoded instanceof X509Certificate ? encoded : new X509Certificate(encoded);
   return {
     fingerprint: cert.fingerprint256.replaceAll(':', '').toLowerCase(),
     serial: cert.serialNumber.toLowerCase(),
@@ -147,13 +147,35 @@ export async function readIssuer(provider, token, fetcher = fetch) {
   return { ...inventory, total: available, complete: available <= maxRecords && !inventory.skipped };
 }
 
+function acmInventory(records, previous) {
+  const certificates = records.flatMap(({ resource, leaf }) => {
+    const matches = (previous?.certificates ?? []).filter(row => row.externalId === resource.arn);
+    const status = resource.state?.toLowerCase();
+    const fields = { externalId: resource.arn, providerStatus: status, reason: resource.reason, revokedAt: resource.revokedAt,
+      renewalStatus: resource.renewalStatus };
+    const current = leaf ? certificateMetadata(leaf, fields) : null;
+    const old = matches.filter(row => row.fingerprint !== current?.fingerprint).slice(0, 4).map(row => {
+      if (!current && resource.state === 'REVOKED' && resource.serial && row.serial.replace(/^0+(?=.)/, '') === resource.serial &&
+        row.validFrom === resource.validFrom && row.expiresAt === resource.expiresAt) {
+        return { ...row, ...fields, acmUnverified: false };
+      }
+      return { ...row, ...(current && { historical: true, acmSuperseded: true }), acmUnverified: !current };
+    });
+    return current ? [current, ...old] : old;
+  });
+  const resources = records.map(record => record.resource);
+  const skipped = resources.filter(resource => resource.coverage !== 'current').length;
+  return { certificates, resources, total: resources.length, skipped, complete: skipped === 0 };
+}
+
 export class IssuerLifecycle {
-  constructor(trust, setup, readTopology, writable) {
+  constructor(trust, setup, readTopology, writable, acm) {
     this.trust = trust;
     this.setup = setup;
     this.db = trust.db;
     this.readTopology = readTopology;
     this.writable = writable;
+    this.acm = acm;
     this.running = new Map();
     this.nextTickAt = 0;
     this.db.exec('CREATE TABLE IF NOT EXISTS trust_issuers (scope TEXT NOT NULL,id TEXT NOT NULL,revision TEXT NOT NULL,' +
@@ -194,7 +216,8 @@ export class IssuerLifecycle {
         this.setup.audit(target, actor, 'remove-issuer', input.id);
         return;
       }
-      requireShape(input.provider, ['kind', 'label', 'origin', 'scope', 'namespace', 'intervalMinutes', 'renewalDays']);
+      const isAcm = input.provider.kind === 'aws-acm';
+      requireShape(input.provider, ['kind', 'label', 'origin', 'scope', 'namespace', 'intervalMinutes', 'renewalDays', ...(isAcm ? ['aws'] : [])]);
       const { kind, label, scope, namespace, intervalMinutes, renewalDays } = input.provider;
       assert.ok(knownProviders.includes(kind), 'Choose a supported provider');
       assert.ok(typeof label === 'string' && label.trim() && label.length <= 160, 'Enter a provider label');
@@ -202,7 +225,11 @@ export class IssuerLifecycle {
       assert.ok(Number.isSafeInteger(renewalDays) && renewalDays >= 1 && renewalDays <= 90, 'Use a renewal warning of 1–90 days');
       let origin = '';
       let secret = '';
-      if (kind === 'adcs') {
+      let aws;
+      if (isAcm) {
+        assert.ok(this.acm && !input.provider.origin && !input.token && !namespace && !scope, 'ACM uses a scoped AWS role and Region');
+        aws = this.acm.validate(target, input.provider.aws);
+      } else if (kind === 'adcs') {
         assert.match(scope, caConfigName, 'Enter the AD CS machine\\CA name');
         assert.ok(!input.provider.origin && !input.token && !namespace, 'AD CS uses a signed collector and its Windows identity');
       } else {
@@ -227,7 +254,7 @@ export class IssuerLifecycle {
         assert.ok(input.token || (prior && !changedConnection), 'Enter the provider credential');
         secret = input.token ? this.setup.secretBox(target, { token: input.token }) : prior.secret;
       }
-      const config = { kind, label: label.trim(), origin, scope, namespace: namespace || '', intervalMinutes, renewalDays };
+      const config = { kind, label: label.trim(), origin, scope, namespace: namespace || '', intervalMinutes, renewalDays, ...(aws && { aws }) };
       const revision = hash({ config, secret, prior: prior?.revision ?? null });
       this.db.prepare('INSERT INTO trust_issuers VALUES (?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET' +
         ' revision=excluded.revision,config=excluded.config,secret=excluded.secret')
@@ -274,7 +301,8 @@ export class IssuerLifecycle {
       const current = source.inventory;
       const coverage = !current ? 'unverified' : source.error || now - Date.parse(current.observedAt) > source.intervalMinutes * 120000 ?
         'stale' : current.complete ? 'current' : 'partial';
-      const inventory = new Map((current?.certificates ?? []).map(certificate => [certificate.fingerprint, certificate]));
+      const inventory = new Map((current?.certificates ?? []).map(certificate => [source.kind === 'aws-acm' ?
+        certificate.externalId + ':' + certificate.fingerprint : certificate.fingerprint, certificate]));
       for (const record of this.managedHistory?.(target, source.id, source.revision) ?? []) {
         if (record.providerStatus === 'revoked' || !inventory.has(record.fingerprint)) inventory.set(record.fingerprint, record);
       }
@@ -283,13 +311,19 @@ export class IssuerLifecycle {
         const linked = observed.get(certificate.fingerprint)?.services.filter(service => !service.suppressed) ?? [];
         const remaining = Math.ceil((Date.parse(certificate.expiresAt) - now) / day);
         const findings = [];
-        if (certificate.reason) findings.push('compromise-reported');
-        if (certificate.providerStatus === 'revoked') findings.push('revoked');
+        if (certificate.reason && !certificate.acmUnverified) findings.push('compromise-reported');
+        if (certificate.providerStatus === 'revoked' && !certificate.acmUnverified) findings.push('revoked');
         else if (remaining <= 0) findings.push('expired');
         else if (remaining <= source.renewalDays) findings.push('renewal-window');
         if (paths.some(item => item.status === 'broken' && item.trust === 'rejected')) findings.push('client-rejected');
         if (certificate.renewed && paths.some(item => item.source === 'observed' && item.status === 'healthy')) {
           findings.push('renewed-order-prior-certificate-observed');
+        }
+        if (!certificate.acmUnverified && !certificate.historical && certificate.renewalStatus === 'FAILED' && certificate.providerStatus === 'issued') {
+          findings.push('acm-renewal-failed');
+        }
+        if (certificate.acmSuperseded && !certificate.acmUnverified && paths.some(item => item.source === 'observed' && item.status === 'healthy')) {
+          findings.push('acm-replaced-leaf-observed');
         }
         return { ...certificate, remaining, findings, paths, services: linked };
       });
@@ -303,7 +337,8 @@ export class IssuerLifecycle {
     const insert = this.db.prepare('INSERT OR IGNORE INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)');
     const scope = this.scope(target);
     for (const certificate of source.inventory.certificates) {
-      const signal = ['compromise-reported', 'revoked', 'expired', 'renewal-window'].find(value => certificate.findings.includes(value));
+      const signal = ['compromise-reported', 'revoked', 'expired', 'acm-renewal-failed', 'acm-replaced-leaf-observed', 'renewal-window']
+        .find(value => certificate.findings.includes(value));
       if (!signal) continue;
       const byWorkflow = new Map();
       for (const path of certificate.paths) {
@@ -334,7 +369,10 @@ export class IssuerLifecycle {
       let result;
       let error;
       try {
-        result = await readIssuer(provider.config, this.setup.open(target, provider.secret).token, fetcher);
+        if (provider.config.kind === 'aws-acm') {
+          const previous = this.snapshots(target).find(source => source.id === id)?.inventory;
+          result = acmInventory(await this.acm.read(target, provider.config.aws), previous);
+        } else result = await readIssuer(provider.config, this.setup.open(target, provider.secret).token, fetcher);
       } catch (cause) {
         error = cause.status ? 'Issuer returned HTTP ' + cause.status + '.' : 'Could not read the issuer inventory. Check its access and scope.';
       }

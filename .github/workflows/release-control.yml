@@ -36,6 +36,7 @@ jobs:
       - run: node test/control/windows-fleet.mjs
       - run: node test/control/managed-keys.mjs
       - run: node test/control/aws-kms.mjs
+      - run: node test/control/aws-acm.mjs
       - run: node test/control/dns-providers.mjs
       - run: node test/control/route53.mjs
       - run: node test/control/emergency-rotation.mjs

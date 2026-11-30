@@ -418,6 +418,50 @@ try {
   await page.unroute(issuersPath);
   await page.unroute('**' + adcsAccessAPI);
   await page.unroute('**' + adcsActionAPI + '?*');
+  const acmRole = 'arn:aws:iam::123456789012:role/acm-browser-inventory';
+  const acmArn = 'arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012';
+  const acmDiscoveryAPI = '/api/v1/trust-settings/' + selected.targetId + '/acm-discovery';
+  const acmContext = { roleArn: acmRole, region: 'us-east-1' };
+  assert.equal((await keyRequest('approver', acmDiscoveryAPI, acmContext)).status, 403);
+  assert.equal((await keyRequest('admin', acmDiscoveryAPI, acmContext)).status, 409);
+  let acmSource = null;
+  await page.route('**' + acmDiscoveryAPI, async route => {
+    assert.deepEqual(route.request().postDataJSON(), acmContext);
+    await route.fulfill({ json: { certificates: [{ arn: acmArn, domain: 'checkout.acm.example', state: 'ISSUED' }], partial: true } });
+  });
+  await page.route(issuersPath, async route => {
+    if (route.request().method() === 'POST') {
+      const payload = route.request().postDataJSON();
+      assert.deepEqual(payload, { id: 'checkout-acm', revision: null, token: '', provider: {
+        kind: 'aws-acm', label: 'Checkout ACM', origin: '', scope: '', namespace: '', intervalMinutes: 15, renewalDays: 30,
+        aws: { ...acmContext, certificates: [acmArn] },
+      } });
+      acmSource = { ...payload.provider, id: payload.id, revision: hash('ACM browser issuer'), coverage: 'current', inventory: {
+        resources: [{ arn: acmArn, domain: 'checkout.acm.example', state: 'ISSUED', coverage: 'current', renewalStatus: 'FAILED' }],
+        certificates: [{ subject: 'checkout.acm.example prior leaf', providerStatus: 'issued', fingerprint: hash('ACM prior leaf'),
+          expiresAt: new Date().toISOString(), paths: [], findings: ['acm-replaced-leaf-observed'] }],
+      } };
+    }
+    await route.fulfill({ json: { ...initialIssuers, acmRoles: [acmRole], issuers: acmSource ? [acmSource] : [] } });
+  });
+  await settingsView.selectOption('topology');
+  await settingsView.selectOption('issuers');
+  await page.getByText('Add AWS Certificate Manager connection', { exact: true }).click();
+  await page.getByLabel('ACM connection ID').fill('checkout-acm');
+  await page.getByLabel('ACM connection name').fill('Checkout ACM');
+  await page.getByLabel('ACM inventory role').selectOption(acmRole);
+  await page.getByLabel('ACM AWS Region').fill(acmContext.region);
+  await page.getByRole('button', { name: 'Find ACM certificates' }).click();
+  await page.getByText('1 certificates found · partial discovery', { exact: true }).waitFor();
+  await page.getByLabel('checkout.acm.example · ISSUED · ' + acmArn).check();
+  assert.equal(await page.getByLabel('Enrolled ACM certificate ARNs').inputValue(), acmArn);
+  await page.getByRole('button', { name: 'Save ACM connection' }).click();
+  await page.getByText('checkout.acm.example · ISSUED', { exact: true }).click();
+  await page.getByText('Managed renewal · FAILED', { exact: true }).waitFor();
+  await page.getByText('checkout.acm.example prior leaf · issued', { exact: true }).click();
+  await page.getByText('ACM leaf replaced · prior certificate still observed', { exact: true }).waitFor();
+  await page.unroute(issuersPath);
+  await page.unroute('**' + acmDiscoveryAPI);
   await settingsView.selectOption('windows-fleet');
   await page.getByText('Add Windows directory scope', { exact: true }).click();
   await page.getByLabel('Directory scope ID').fill('web-ou');

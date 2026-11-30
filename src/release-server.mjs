@@ -24,6 +24,7 @@ import { AwsKmsInventory } from './trust-aws-kms.mjs';
 import { DnsProviders } from './trust-dns-providers.mjs';
 import { DnsActions } from './trust-dns-actions.mjs';
 import { Route53Dns } from './trust-route53.mjs';
+import { AwsAcmInventory } from './trust-aws-acm.mjs';
 import { AdcsActions } from './trust-adcs-actions.mjs';
 import { WindowsFleet } from './trust-windows-fleet.mjs';
 import { IisDeployments } from './trust-iis-deployment.mjs';
@@ -108,7 +109,8 @@ function writable() {
   return !guard || Boolean(guard.reconciled_at);
 }
 const discovery = discoveryWorker(trust, () => targets.keys(), target => setup.effective(target), writable);
-const issuerLifecycle = new IssuerLifecycle(trust, setup, target => topology.map(target), writable);
+const acmInventory = new AwsAcmInventory(process.env.TRUSTSPAN_AWS_ACM_ROLES);
+const issuerLifecycle = new IssuerLifecycle(trust, setup, target => topology.map(target), writable, acmInventory);
 topology.issuerInventory = target => issuerLifecycle.snapshots(target);
 const issuerActions = new IssuerActions(trust, issuerLifecycle, setup, topology, writable);
 const adcsActions = new AdcsActions(trust, setup, issuerLifecycle, topology, writable);
@@ -229,7 +231,7 @@ async function handle(req, res) {
     if (req.method === 'GET') return json(res, 200, { workflows: trust.list(transitionsTarget).map(({ id, name, policy }) => ({ id, name, policy })) });
     return json(res, 200, transitionReport(trust, transitionsTarget, await body(req)));
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-enroll|windows-fleet-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-provider-association|dns-write-access|dns-action)$/.exec(path);
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|acm-discovery|issuer-action|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-enroll|windows-fleet-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-provider-association|dns-write-access|dns-action)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
@@ -281,7 +283,7 @@ async function handle(req, res) {
         });
         return json(res, 200, { storageReady: Boolean(setup.key), targetSha256: setup.scope(target), issuers: providers,
           actions: issuerActions.list(target), adcsActions: adcsActions.list(target),
-          ...(canEdit && { adcsRunnerKeys: trust.scope(target).trust.evidenceKeys.map(evidenceKeyId) }) });
+          ...(canEdit && { adcsRunnerKeys: trust.scope(target).trust.evidenceKeys.map(evidenceKeyId), acmRoles: acmInventory.roles(target) }) });
       }
       if (action === 'issuer-action') return json(res, 200, issuerActions.report(target, url.searchParams.get('id')));
       if (action === 'adcs-action') return json(res, 200, adcsActions.report(target, url.searchParams.get('id')));
@@ -293,7 +295,7 @@ async function handle(req, res) {
       if (action === 'adcs-observation') allow(principal, target, 'operator');
       if (action === 'windows-fleet' && !setup.can(principal, target, 'integrations')) problem(403, 'Integration management access is required');
       if (action === 'windows-fleet-enroll' && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
-      if (['issuers', 'refresh-issuer', 'issuer-write-access', 'adcs-action-access', 'managed-keys', 'refresh-key', 'managed-key-access', 'managed-key-discovery'].includes(action) &&
+      if (['issuers', 'refresh-issuer', 'acm-discovery', 'issuer-write-access', 'adcs-action-access', 'managed-keys', 'refresh-key', 'managed-key-access', 'managed-key-discovery'].includes(action) &&
         !setup.can(principal, target, 'integrations')) {
         problem(403, 'Integration management access is required');
       }
@@ -460,6 +462,14 @@ async function handle(req, res) {
       if (action === 'access') return json(res, 200, { principals: setup.grant(target, principal.id, input, principals) });
       if (action === 'topology') return json(res, 200, topology.edit(target, principal.id, input));
       if (action === 'adcs-observation') return json(res, 200, issuerLifecycle.publishAdcs(target, input));
+      if (action === 'acm-discovery') {
+        try {
+          return json(res, 200, await acmInventory.discover(target, input));
+        } catch (error) {
+          if (error.code === 'ERR_ASSERTION') throw error;
+          problem(502, 'Could not discover ACM certificates. Check the enrolled role and Region.');
+        }
+      }
       if (action === 'issuers') {
         issuerLifecycle.configure(target, principal.id, input);
         if (input.provider && input.provider.kind !== 'adcs') void issuerLifecycle.refresh(target, input.id).catch(() => {});
