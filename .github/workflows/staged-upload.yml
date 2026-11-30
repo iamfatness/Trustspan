@@ -1,0 +1,27 @@
+name: Deployed authenticated upload
+on:
+  pull_request:
+    paths: ['src/staged-upload-receiver.mjs', 'src/transfer-fixture.mjs', 'src/tls-observation.mjs', 'test/staged-upload-*.mjs', 'test/staged-upload-live.sh', '.github/workflows/staged-upload.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  upload:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: staging/https-gate/go.mod
+          cache: false
+      - name: Rehearse interrupted upload, rotation, and recovery through a Kubernetes workload
+        run: |
+          go install sigs.k8s.io/kind@v0.33.0
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          bash test/staged-upload-live.sh "$RUNNER_TEMP/trustspan-upload"
