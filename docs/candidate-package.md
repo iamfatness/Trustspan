@@ -1,11 +1,11 @@
-# Verify and install Trustspan 1.0
+# Verify and install Trustspan 1.1
 
 The release contains the Linux amd64 coordinator image, Helm chart, CLI archive and SPDX inventory of locked CLI dependencies. The evidence archives contain the signed control-plane rehearsals, signed RSA cutover and rollback histories, and live trust overlap observations from the same source commit. A second runner verifies both signed histories offline and installs the packaged image and chart on a clean Kubernetes cluster.
 
-Download the assets from the [v1.0.0 release](https://github.com/iamfatness/Trustspan/releases/tag/v1.0.0) into one directory. Resolve the published tag to the expected source commit. Use GitHub CLI to verify the manifest signature and then verify every package against it.
+Download the assets from the [v1.1.0 release](https://github.com/iamfatness/Trustspan/releases/tag/v1.1.0) into one directory. Resolve the published tag to the expected source commit. Use GitHub CLI to verify the manifest signature and then verify every package against it.
 
 ```sh
-expected_commit="$(gh api repos/iamfatness/Trustspan/commits/v1.0.0 --jq .sha)"
+expected_commit="$(gh api repos/iamfatness/Trustspan/commits/v1.1.0 --jq .sha)"
 gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --repo iamfatness/Trustspan --signer-workflow iamfatness/Trustspan/.github/workflows/candidate-package.yml \
   --source-ref refs/heads/main --source-digest "$expected_commit" --deny-self-hosted-runners
