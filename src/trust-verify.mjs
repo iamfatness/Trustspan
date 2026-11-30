@@ -199,14 +199,24 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   }
   if (kind === 'dns-change-report') {
     verifyDnsChangeRecord(payload, scope);
-    const seen = new Set();
-    for (const proof of payload.observations) {
-      assert.ok(payload.result && proof.at === payload.at && proof.since >= payload.result.at && proof.lane === 'live' &&
-        !seen.has(proof.workflow) && payload.proposal.impact.some(row =>
-          row.workflow === proof.workflow && row.version === proof.version && row.policy === proof.policy),
-      'DNS change evidence is outside the approved workflow or observation period');
-      seen.add(proof.workflow);
-      verifyPaths(proof.paths, scope, proof);
+    const validateObservations = (observations, at, since) => {
+      const seen = new Set();
+      for (const proof of observations) {
+        assert.ok(since && proof.at === at && proof.since >= since && proof.lane === 'live' &&
+          !seen.has(proof.workflow) && payload.proposal.impact.some(row =>
+            row.workflow === proof.workflow && row.version === proof.version && row.policy === proof.policy),
+        'DNS change evidence is outside the approved workflow or observation period');
+        seen.add(proof.workflow);
+        verifyPaths(proof.paths, scope, proof);
+      }
+    };
+    validateObservations(payload.observations, payload.at, payload.result?.at);
+    const retirement = payload.proposal.retirement;
+    if (retirement) {
+      const { publication, checkpoint, review } = retirement;
+      validateObservations(checkpoint.initial, checkpoint.at, publication.result.at);
+      validateObservations(review, payload.proposal.at, checkpoint.readyAt);
+      if (payload.dispatchedAt) validateObservations(payload.dispatchProof, payload.dispatchedAt, checkpoint.readyAt);
     }
     assert.equal(payload.client, dnsChangeClient(payload, payload.observations), 'DNS client result differs from signed workflow evidence');
     return { kind, provider: payload.status, client: payload.client, at: payload.at };

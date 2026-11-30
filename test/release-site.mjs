@@ -28,8 +28,7 @@ assert.match(home, /Illustrative scenario/);
 assert.match(home, /shapes how clients see you/);
 assert.match(home, /Decide if a change is ready\. Verify rollback\./);
 assert.match(home, /an enrolled Windows listener still serves the old certificate/);
-assert.match(home, /publish overlapping DNSSEC delegation records with independent approval/);
-assert.match(home, /Check which published ECDSA keys sign the zone during a rollover/);
+assert.match(home, /verify successor signatures and independently approve retirement of old delegation records during a same-algorithm ECDSA rollover/);
 assert.match(home, /href="\/evidence\/#trust-operations"/);
 assert.match(html, /id="trust-operations"/);
 assert.match(html, /Live Dynatrace and ServiceNow tenants and customer notification destinations still need validation/);
@@ -49,6 +48,14 @@ assert.equal(verifyTrustExport(fleet.oldLeafStillServed, 'windows-fleet-report',
 assert.equal(verifyTrustExport(fleet.afterLocalCutover, 'windows-fleet-report', fleetScope).matchingLocalListeners, 0);
 assert.match(home, /what changed in Cloudflare or Route 53/);
 assert.match(html, /href="\/evidence\/route53-checkout\.json"/);
+assert.match(html, /href="\/evidence\/dnssec-retirement\.json"/);
+const retirementResponse = get('/evidence/dnssec-retirement.json');
+assert.equal(retirementResponse.status, 200);
+const retirement = await retirementResponse.json();
+const retirementResult = verifyTrustExport(retirement.report, 'dns-change-report', verificationScope(retirement.verification), new Map(),
+  Date.parse(retirement.verifiedAt));
+assert.equal(retirementResult.client, 'verified');
+assert.equal(retirementResult.provider, 'provider-observed');
 const route53Response = get('/evidence/route53-checkout.json');
 assert.equal(route53Response.status, 200);
 const route53 = await route53Response.json();

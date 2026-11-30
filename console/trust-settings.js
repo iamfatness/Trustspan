@@ -1669,7 +1669,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           'provider-rejected': proposal.provider === 'route53' ? 'Route 53 rejected the change' : 'Cloudflare denied access', cancelled: 'Withdrawn' };
         const query = 'dns-action?id=' + encodeURIComponent(proposal.id);
         const detail = node(group, 'details', '', 'trust-draft');
-        node(detail, 'summary', [proposal.name, proposal.type, statuses[status]].join(' · '));
+        node(detail, 'summary', [proposal.name, proposal.retirement ? 'DNSSEC predecessor retirement' : proposal.type, statuses[status]].join(' · '));
+        if (proposal.retirement) node(detail, 'p', 'Cache waiting period ended ' +
+          new Date(proposal.retirement.checkpoint.readyAt).toLocaleString() + ' · Successor signing verified for approval', 'meta');
         for (const [label, rows] of [['Before', proposal.before], ['After', proposal.after]]) {
           const values = proposal.operation === 'record-set' ? rows.map(row => recordText(row) + ' (' + ttlText(row.ttl, proposal.provider) + ')') :
             rows.map(recordText);
@@ -1715,6 +1717,33 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             } catch (error) {
               proof.textContent = error.message;
             }
+          });
+        }
+        if (target.dnsActions === 'operator' && record.result && proposal.type === 'DS' && proposal.delegation && !proposal.retirement && proposal.before.length) {
+          const panel = node(detail, 'details', '', 'trust-draft');
+          node(panel, 'summary', 'Retire predecessor DS records');
+          if (record.retirementWindow?.operator === target.principal) {
+            node(panel, 'p', 'Request approval after ' + new Date(record.retirementWindow.readyAt).toLocaleString() +
+              ' and after each affected location submits a fresh successor check.', 'meta');
+            perform(node(panel, 'form', '', 'trust-form'), 'Request DS retirement approval', async () => {
+              await api(query + '&operation=request-retirement', {});
+              await render();
+            });
+          }
+          const form = node(panel, 'form', '', 'trust-settings-form');
+          const candidateRows = proposal.before.map(row => [recordText(row), field(form, 'Retire DS ' + recordText(row), { type: 'checkbox' })]);
+          const ttl = field(form, 'Prior DNSKEY TTL in seconds', { type: 'number', hint: 'Use the child zone’s prior DNSKEY TTL or a documented upper bound.' });
+          const propagation = field(form, 'DNS propagation allowance in seconds', { type: 'number',
+            hint: 'Use the combined propagation allowance for the parent and child providers.' });
+          for (const input of [ttl, propagation]) {
+            input.min = '0';
+            input.max = '2147483647';
+          }
+          perform(form, 'Start DS retirement waiting period', async () => {
+            const predecessors = candidateRows.filter(([, choice]) => choice.checked).map(([value]) => value);
+            await api(query + '&operation=prepare-retirement', { predecessors, priorDnskeyTtl: ttl.valueAsNumber,
+              propagationSeconds: propagation.valueAsNumber });
+            await render();
           });
         }
         perform(node(detail, 'form', '', 'trust-form'), 'Download signed DNS change report', async () => {
