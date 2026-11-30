@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
+import { verificationScope } from '../../src/release-journal.mjs';
+import { hash, sha256 } from '../../src/release-state.mjs';
+import { verifyTrustExport } from '../../src/trust-verify.mjs';
+
+export function verifyDelegatedAction(report, expectedSource) {
+  assert.equal(report.schemaVersion, 1);
+  assert.equal(report.scenario, 'delegated-agent-action');
+  if (expectedSource !== undefined) assert.equal(report.sourceRevision, expectedSource);
+  if (report.sourceRevision !== null) assert.match(report.sourceRevision, /^[a-f0-9]{40}$/);
+  const scope = verificationScope(report.verification);
+  const { manifest } = report;
+  for (const digest of [manifest.affected, manifest.control, manifest.baselineVersion, manifest.version, manifest.retired]) assert.match(digest, sha256);
+  assert.notEqual(manifest.affected, manifest.control);
+  assert.notEqual(manifest.baselineVersion, manifest.version);
+  assert.equal(manifest.policy, hash({ workflow: manifest.workflow, scenario: report.scenario, sourceRevision: report.sourceRevision }));
+  const signed = (document, kind) => openSignedEnvelope(document, kind, [scope.coordinator]).payload;
+  const [baseline, denied, awaiting] = [report.baseline, report.denied, report.awaitingRetiredCheck].map((document, index) => {
+    verifyTrustExport(document, 'workflow-health', scope);
+    const snapshot = signed(document, 'workflow-health');
+    assert.equal(snapshot.workflow, manifest.workflow);
+    assert.equal(snapshot.policy, manifest.policy);
+    assert.equal(snapshot.version, index === 0 ? manifest.baselineVersion : manifest.version);
+    assert.equal(snapshot.requiredDecisions[manifest.affected].retiredCredentialSha256, index === 0 ? null : manifest.retired);
+    assert.equal(snapshot.requiredDecisions[manifest.control].retiredCredentialSha256, null);
+    return snapshot;
+  });
+  const check = (snapshot, path) => {
+    const result = snapshot.paths.find(item => item.path.id === path);
+    assert.ok(result?.evidence, 'Missing workflow path evidence');
+    return result;
+  };
+  const decisionFor = (path, purpose, status) => {
+    const entry = path.decisions.find(item => item.purpose === purpose);
+    assert.equal(entry.status, status);
+    if (entry.decision) {
+      assert.equal(entry.decision.profile, 'delegated-action');
+      for (const field of ['action', 'actorSha256', 'principalSha256', 'issuerSha256', 'audienceSha256']) {
+        assert.equal(entry.decision[field], manifest[field], 'The delegated action is outside the approved customer or audience');
+      }
+      assert.equal(entry.decision.operationSha256, path.operationSha256);
+    }
+    return entry.decision;
+  };
+  const completed = path => {
+    assert.equal(path.trust, 'accepted');
+    assert.equal(path.outcome.status, 'passed');
+    assert.equal(path.outcome.assertion, manifest.outcome);
+  };
+  const initialPath = check(baseline, manifest.affected);
+  assert.equal(baseline.state, 'healthy');
+  assert.ok(!baseline.incident?.open);
+  completed(initialPath);
+  assert.equal(decisionFor(initialPath, 'operation', 'accepted').credentialSha256, manifest.retired);
+  const deniedPath = check(denied, manifest.affected);
+  assert.equal(denied.state, 'broken');
+  const rejected = decisionFor(deniedPath, 'operation', 'denied');
+  assert.equal(rejected.reason, 'revoked');
+  assert.equal(rejected.credentialSha256, manifest.retired);
+  assert.equal(deniedPath.outcome.status, 'missing');
+  const awaitingPath = check(awaiting, manifest.affected);
+  assert.equal(awaiting.state, 'unverified');
+  completed(awaitingPath);
+  const successor = decisionFor(awaitingPath, 'operation', 'accepted');
+  assert.notEqual(successor.credentialSha256, manifest.retired);
+  assert.equal(decisionFor(awaitingPath, 'retirement', 'missing'), null);
+  assert.equal(new Set([initialPath.operationSha256, deniedPath.operationSha256, awaitingPath.operationSha256]).size, 3);
+  const incident = signed(report.recovered, 'trust-incident');
+  const summary = verifyTrustExport(report.recovered, 'trust-incident', scope);
+  assert.equal(summary.recoveryVerified, true);
+  assert.equal(summary.missingEvidenceEvents, 0);
+  assert.equal(incident.workflow, manifest.workflow);
+  assert.equal(incident.events[0].findings[0].path, manifest.affected);
+  assert.ok(baseline.at <= denied.at && denied.at <= awaiting.at && awaiting.at <= incident.events.at(-1).at);
+  for (const state of [denied, awaiting]) assert.deepEqual(state.incident, { id: incident.id, open: true });
+  const final = incident.checks.at(-1);
+  assert.equal(final.version, manifest.version);
+  assert.equal(final.policy, manifest.policy);
+  const recovery = check(final, manifest.affected);
+  completed(recovery);
+  assert.equal(recovery.operationSha256, awaitingPath.operationSha256);
+  assert.equal(decisionFor(recovery, 'operation', 'accepted').credentialSha256, successor.credentialSha256);
+  const retired = decisionFor(recovery, 'retirement', 'rejected');
+  assert.equal(retired.credentialSha256, manifest.retired);
+  assert.equal(retired.reason, 'revoked');
+  const controlGrant = decisionFor(check(baseline, manifest.control), 'operation', 'accepted').credentialSha256;
+  assert.ok(![manifest.retired, successor.credentialSha256].includes(controlGrant));
+  for (const state of [baseline, denied, awaiting, final]) {
+    const control = check(state, manifest.control);
+    assert.equal(control.status, 'healthy');
+    completed(control);
+    assert.equal(decisionFor(control, 'operation', 'accepted').credentialSha256, controlGrant);
+  }
+  for (const [reportKey, credential, observed] of [['credentialImpact', successor.credentialSha256, 1], ['retiredImpact', manifest.retired, 0]]) {
+    const impact = signed(report[reportKey], 'trust-impact');
+    assert.deepEqual({ id: impact.subject.id, kind: impact.subject.kind }, { id: credential, kind: 'credential' });
+    assert.equal(verifyTrustExport(report[reportKey], 'trust-impact', scope).observed, observed);
+  }
+  const transition = verifyTrustExport(report.transition, 'trust-transition', scope);
+  const transitionEvidence = signed(report.transition, 'trust-transition');
+  assert.equal(transitionEvidence.workflow.id, manifest.workflow);
+  assert.equal(transitionEvidence.workflow.version, manifest.version);
+  assert.equal(transitionEvidence.policy, manifest.policy);
+  assert.deepEqual(transitionEvidence.selections.legacy, [manifest.retired]);
+  assert.deepEqual(transitionEvidence.selections.successor, [successor.credentialSha256]);
+  assert.equal(transition.totals.legacy, 1);
+  assert.equal(transition.totals.successor, 1);
+  return { workflow: manifest.workflow, controlStayedHealthy: true, retiredGrantRejected: true, recoveryVerified: true };
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const [report, source, ...extra] = process.argv.slice(2);
+  assert.ok(report && !extra.length, 'Usage: node test/control/verify-delegated-action.mjs report.json [source-commit]');
+  console.log(JSON.stringify(verifyDelegatedAction(JSON.parse(readFileSync(report, 'utf8')), source)));
+}

@@ -63,6 +63,12 @@
             <dd>The team restores HTTPS and replaces the rejected credential. The incident stays open until the internal service acknowledges that same order. A later missed observer check still appears as a coverage gap.</dd>
             <dd class="report-actions"><a href="/evidence/partner-order-outage.json">Signed partner outage report</a></dd>
           </div>
+          <div id="delegated-agent-action">
+            <dt>When an AI agent loses authorization</dt>
+            <dd>In a controlled test, an agent settles a customer’s order. Its grant is revoked, and the downstream verifier rejects the next attempt while a separate authorized grant still works.</dd>
+            <dd>Trustspan links the denial to the failed customer action. A replacement grant lets the order settle, and the incident closes after a signed check confirms the retired grant is still rejected.</dd>
+            <dd class="report-actions"><a href="/evidence/delegated-agent-action.json">Signed delegated action report</a></dd>
+          </div>
           <div>
             <dt>Emergency rotation across two environments</dt>
             <dd>A pinned verifier, a process that missed its reload, and an external partner with unknown runtime state show up before the change. The next wave waits for evidence from the first environment. The signed drill preserves the manual response and the external coverage gap, then verifies replacement use and retired identity rejection on the required paths.</dd>

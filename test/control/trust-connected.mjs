@@ -62,6 +62,8 @@ const body = async request => {
 };
 const workflowResponse = 'Checkout authorized and settlement queued';
 const expectedBodySha256 = createHash('sha256').update(workflowResponse).digest('hex');
+const delegatedResponse = 'Settlement verifier received the request';
+const delegatedBodySha256 = createHash('sha256').update(delegatedResponse).digest('hex');
 const applicationOperations = new Set();
 const partnerWorkflowId = 'partner-orders';
 const partnerAttempts = new Map();
@@ -74,8 +76,9 @@ const delegatedAttempts = new Map();
 const checkoutGrant = { schemaVersion: 1, kind: 'fixture-grant', action: 'settle-order', actorSha256: hash('checkout-agent'),
   principalSha256: hash('checkout-customer'), issuerSha256: evidenceKeyId(grantIssuer.publicKey), audienceSha256: hash('settlement-audience') };
 const retiredGrant = seal({ ...checkoutGrant, credentialSha256: hash('fixture-original-grant') }, grantIssuer.privateKey);
-const successorGrant = seal({ ...checkoutGrant, credentialSha256: hash('fixture-successor-grant') }, grantIssuer.privateKey);
+const controlGrant = seal({ ...checkoutGrant, credentialSha256: hash('fixture-control-grant') }, grantIssuer.privateKey);
 const retiredGrantDigest = hash('fixture-original-grant');
+const revokedGrants = new Set();
 let paymentsSupport = 'payments operations';
 const receipts = [];
 const teamsReceipts = [];
@@ -147,13 +150,14 @@ try {
           assert.equal(payload.audienceSha256, checkoutGrant.audienceSha256);
           assert.equal(payload.actorSha256, checkoutGrant.actorSha256);
           assert.equal(payload.principalSha256, checkoutGrant.principalSha256);
-          const revoked = payload.credentialSha256 === retiredGrantDigest;
+          const revoked = revokedGrants.has(payload.credentialSha256);
           const { schemaVersion, kind, ...attributes } = payload;
           return { ...attributes, purpose, result: revoked ? 'denied' : 'accepted', reason: revoked ? 'revoked' : 'authorized',
             observedAt: new Date().toISOString() };
         };
         attempt.observed = [verifyGrant(attempt.presented, 'operation'), verifyGrant(retiredGrant, 'retirement')];
-        return res.end(workflowResponse);
+        attempt.settled = attempt.observed[0].result === 'accepted';
+        return res.end(delegatedResponse);
       }
       if (['/sso/oauth2/token', '/oauth_token.do'].includes(url.pathname)) {
         assert.equal(req.method, 'POST');
@@ -589,51 +593,84 @@ try {
   tampered.checks.at(-1).paths.find(path => path.path.id === payments.id).outcome.evidence = unrelated;
   assert.throws(() => verifyTrustExport(seal(tampered, coordinator.privateKey), 'trust-incident', verifying), /another operation/);
 
-  const current = await api('');
+  const delegatedSource = process.env.GITHUB_SHA ?? null;
+  const delegatedPolicy = hash({ workflow: workflow.id, scenario: 'delegated-agent-action', sourceRevision: delegatedSource });
   const delegation = { profile: 'delegated-action', action: checkoutGrant.action, source: 'downstream-settlement-verifier',
     signer: evidenceKeyId(verifier.publicKey), issuerSha256: checkoutGrant.issuerSha256, audienceSha256: checkoutGrant.audienceSha256,
     retiredCredentialSha256: retiredGrantDigest };
-  const confirmedDelegation = await api('/checkout/confirm', { snapshot: current.snapshotHash, requiredPaths: workflow.paths.map(path => path.id),
-    successCriterion: workflowResponse, maxAgeSeconds: 90, decisions: { [payments.id]: delegation } });
+  const controlRule = { ...delegation, retiredCredentialSha256: null };
+  const confirmDelegation = async rule => api('/checkout/confirm', { snapshot: (await api('')).snapshotHash,
+    requiredPaths: workflow.paths.map(path => path.id), successCriterion: 'An authorized agent settles the customer order', maxAgeSeconds: 90,
+    decisions: { [payments.id]: rule, [settlement.id]: controlRule }, outcomes: { [payments.id]: outcomeRule, [settlement.id]: outcomeRule } });
+  let confirmedDelegation = await confirmDelegation(controlRule);
+  await api('/checkout/monitor', { version: confirmedDelegation.version, policy: delegatedPolicy });
   const observeDelegated = async (path, operationSha256) => api('/checkout/check', await runTrustProbe({ workflow: workflow.id,
-    version: confirmedDelegation.version, targetSha256: selected.targetSha256, path, policy: oldPolicy, lane: 'live',
-    url: origin + (operationSha256 ? '/checkout-delegated' : '/checkout'), expectedStatus: 200, expectedBodySha256,
-    disallowedIdentities: [], caFile: trusted.cert, signingKeyFile, ...(operationSha256 && { dns, operationSha256 }),
+    version: confirmedDelegation.version, targetSha256: selected.targetSha256, path, policy: delegatedPolicy, lane: 'live',
+    url: origin + (operationSha256 ? '/checkout-delegated' : '/checkout'), expectedStatus: 200,
+    expectedBodySha256: operationSha256 ? delegatedBodySha256 : expectedBodySha256,
+    disallowedIdentities: [], caFile: trusted.cert, signingKeyFile, ...(path === payments.id && { dns }), ...(operationSha256 && { operationSha256 }),
   }, { networkLookup }));
-  for (const path of workflow.paths.filter(path => path.id !== payments.id)) await observeDelegated(path.id);
-  const delegate = async presented => {
+  const observeSupportingPaths = async () => {
+    for (const path of workflow.paths.filter(path => path.id !== payments.id && path.id !== settlement.id)) await observeDelegated(path.id);
+  };
+  const delegate = async (presented, path = payments.id) => {
     const operation = randomBytes(32).toString('hex');
     const attempt = { presented };
     delegatedAttempts.set(operation, attempt);
-    const probe = await observeDelegated(payments.id, operation);
+    const probe = await observeDelegated(path, operation);
     assert.equal(probe.trust, 'accepted');
     assert.equal(probe.operation, 'passed');
-    const shared = { targetSha256: selected.targetSha256, workflow: workflow.id, version: confirmedDelegation.version, path: payments.id,
-      policy: oldPolicy, lane: 'live', operationSha256: operation };
+    const shared = { targetSha256: selected.targetSha256, workflow: workflow.id, version: confirmedDelegation.version, path,
+      policy: delegatedPolicy, lane: 'live', operationSha256: operation };
     const events = attempt.observed.map(event => ({ ...shared, source: delegation.source, profile: delegation.profile,
       eventSha256: randomBytes(32).toString('hex'), ...event }));
-    return { shared, events };
+    return { shared, events, settled: attempt.settled };
   };
+  const publishDelegatedOutcome = async attempt => {
+    assert.ok(attempt.settled, 'The fixture order has not settled');
+    return api('/checkout/outcome', signWorkflowOutcome({ ...attempt.shared, assertion: outcomeRule.assertion, source: outcomeRule.source,
+      provenance: outcomeRule.provenance, eventSha256: randomBytes(32).toString('hex'), observedAt: new Date().toISOString(), result: 'passed',
+    }, application.privateKey));
+  };
+  const acceptDelegated = async (grant, path) => {
+    const attempt = await delegate(grant, path);
+    await api('/checkout/verifier', signDecision(attempt.events[0], verifier.privateKey));
+    await publishDelegatedOutcome(attempt);
+  };
+  await observeSupportingPaths();
+  await acceptDelegated(retiredGrant, payments.id);
+  await acceptDelegated(controlGrant, settlement.id);
+  const delegationBaseline = await api('/checkout/health-export');
+  assert.equal(verifyTrustExport(delegationBaseline, 'workflow-health', verifying).status, 'healthy');
+  const baselineVersion = confirmedDelegation.version;
+  revokedGrants.add(retiredGrantDigest);
+  confirmedDelegation = await confirmDelegation(delegation);
+  assert.notEqual(confirmedDelegation.version, baselineVersion);
+  await observeSupportingPaths();
+  await acceptDelegated(controlGrant, settlement.id);
   const deniedAction = await delegate(retiredGrant);
+  assert.equal(deniedAction.settled, false);
   const beforeDelegationIncident = teamsReceipts.length;
   await api('/checkout/verifier', signDecision(deniedAction.events[0], verifier.privateKey));
   await api('/checkout/verifier', signDecision(deniedAction.events[1], verifier.privateKey));
   const deniedWorkflow = (await api('')).workflows[0];
   assert.equal(deniedWorkflow.health.state, 'broken');
   assert.ok(deniedWorkflow.incident.open);
+  assert.equal(deniedWorkflow.health.paths.find(path => path.path.id === settlement.id).status, 'healthy');
+  const delegationDenied = await api('/checkout/health-export');
   await until('Teams receiver got the delegated denial', () => teamsReceipts.slice(beforeDelegationIncident).some(card =>
     card.attachments[0].content.body.some(block => block.text?.includes('Verifier denied · downstream-settlement-verifier · settle-order · revoked'))));
   await delay(5);
+  const successorGrant = seal({ ...checkoutGrant, credentialSha256: hash('fixture-successor-grant') }, grantIssuer.privateKey);
   const restoredAction = await delegate(successorGrant);
   const accepted = signDecision(restoredAction.events[0], verifier.privateKey);
   const verifierConfig = files('verifier-config.json', { event: restoredAction.events[0], signingKeyFile: files('verifier.pem', verifier.privateKey) });
   const cliDecision = JSON.parse(execFileSync(process.execPath, ['src/trust-decisions.mjs', verifierConfig], { encoding: 'utf8' }));
   assert.deepEqual(cliDecision, accepted);
   await api('/checkout/verifier', cliDecision);
-  await api('/checkout/outcome', signWorkflowOutcome({ ...restoredAction.shared, assertion: outcomeRule.assertion, source: outcomeRule.source,
-    provenance: outcomeRule.provenance, eventSha256: randomBytes(32).toString('hex'), observedAt: new Date().toISOString(), result: 'passed',
-  }, application.privateKey));
+  await publishDelegatedOutcome(restoredAction);
   assert.ok((await api('')).workflows[0].incident.open, 'A passing business outcome cannot waive a required negative control');
+  const delegationAwaitingRetiredCheck = await api('/checkout/health-export');
   await api('/checkout/verifier', signDecision(restoredAction.events[1], verifier.privateKey));
   await until('Teams receiver got the delegated recovery', () => teamsReceipts.slice(beforeDelegationIncident).some(card =>
     card.attachments[0].content.body[0].text.includes('trust-incident-recovered')));
@@ -653,12 +690,12 @@ try {
   const graphReport = await graphResponse.json();
   assert.equal(verifyTrustExport(graphReport.evidence, 'trust-graph-impact', verifying).rootAffected, true);
   const expandedCbom = await (await setup('cbom', 'operator')).json();
-  assert.equal(expandedCbom.coverage.verifierRequired, 2);
-  assert.equal(expandedCbom.coverage.verifierObserved, 2);
+  assert.equal(expandedCbom.coverage.verifierRequired, 3);
+  assert.equal(expandedCbom.coverage.verifierObserved, 3);
   const credentials = expandedCbom.bom.components.filter(item => item.cryptoProperties?.relatedCryptoMaterialProperties?.type === 'credential');
-  assert.equal(credentials.length, 2);
+  assert.equal(credentials.length, 3);
   const observedCredentials = new Set(expandedCbom.bom.dependencies.flatMap(item => item.dependsOn).filter(ref => ref.includes(':credential:')));
-  assert.equal(observedCredentials.size, 1, 'A retirement control is evidence without an active credential dependency');
+  assert.equal(observedCredentials.size, 2, 'The affected and control paths use separate grants. The retired grant is evidence only.');
   assert.ok(!JSON.stringify(expandedCbom.bom).includes(retiredGrantDigest));
   if (process.env.TRUSTSPAN_VERIFIER_CBOM) writeFileSync(process.env.TRUSTSPAN_VERIFIER_CBOM, JSON.stringify(expandedCbom.bom, null, 2) + '\n');
   const transitionResponse = await setup('transitions', 'operator', { workflow: workflow.id, purpose: 'delegated-credential',
@@ -666,12 +703,27 @@ try {
     selections: { legacy: [retiredGrantDigest], successor: [restoredAction.events[0].credentialSha256], hybrid: [] } });
   assert.equal(transitionResponse.status, 200);
   const transition = await transitionResponse.json();
-  assert.deepEqual(transition.totals, { attempts: 2, legacy: 1, successor: 1, hybrid: 0, other: 0, unknown: 0,
-    succeeded: 1, failed: 1, inconclusive: 0 });
+  assert.deepEqual(transition.totals, { attempts: 3, legacy: 1, successor: 1, hybrid: 0, other: 1, unknown: 0,
+    succeeded: 2, failed: 1, inconclusive: 0 });
   assert.deepEqual(verifyTrustExport(transition.evidence, 'trust-transition', verifying).totals, transition.totals);
   const modifiedTransition = openSignedEnvelope(transition.evidence, 'trust-transition', [verifying.coordinator]).payload;
   modifiedTransition.totals.successor++;
   assert.throws(() => verifyTrustExport(seal(modifiedTransition, coordinator.privateKey), 'trust-transition', verifying), /totals differ/);
+
+  if (process.env.TRUSTSPAN_DELEGATED_ACTION_EVIDENCE) {
+    writeFileSync(process.env.TRUSTSPAN_DELEGATED_ACTION_EVIDENCE, JSON.stringify({
+      schemaVersion: 1, scenario: 'delegated-agent-action', environment: 'Local HTTPS verifier and application outcome fixture',
+      sourceRevision: delegatedSource, verification, manifest: { workflow: workflow.id, policy: delegatedPolicy,
+        baselineVersion, version: confirmedDelegation.version, affected: payments.id, control: settlement.id,
+        action: checkoutGrant.action, actorSha256: checkoutGrant.actorSha256, principalSha256: checkoutGrant.principalSha256,
+        issuerSha256: checkoutGrant.issuerSha256, audienceSha256: checkoutGrant.audienceSha256, retired: retiredGrantDigest,
+        outcome: outcomeRule.assertion, fault: 'Revoke the tested customer grant while a separate grant remains authorized.',
+        expected: 'Keep the incident open until the successor settles the order and the revoked grant is explicitly rejected.',
+        verifier: 'node test/control/verify-delegated-action.mjs report.json [source-commit]' },
+      baseline: delegationBaseline, denied: delegationDenied, awaitingRetiredCheck: delegationAwaitingRetiredCheck,
+      recovered: delegationIncident, credentialImpact: grantImpact.evidence, retiredImpact: retiredImpact.evidence, transition: transition.evidence,
+    }, null, 2) + '\n');
+  }
 
   const integrationState = await (await setup('integrations', 'operator')).json();
   const partnerOwner = ciId('partner on-call');
