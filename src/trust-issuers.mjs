@@ -350,14 +350,17 @@ function acmInventory(records, previous) {
     const matches = (previous?.certificates ?? []).filter(row => row.externalId === resource.arn);
     const status = resource.state?.toLowerCase();
     const fields = { externalId: resource.arn, providerStatus: status, reason: resource.reason, revokedAt: resource.revokedAt,
-      renewalStatus: resource.renewalStatus, acmRenewable: Boolean(leaf && acmRenewable(resource)), acmCertificateType: resource.type };
+      renewalStatus: resource.renewalStatus, acmRenewable: Boolean(leaf && acmRenewable(resource)), acmCertificateType: resource.type,
+      acmPublicRevocationCandidate: Boolean(leaf && resource.state === 'ISSUED' && resource.type === 'AMAZON_ISSUED' &&
+        resource.keyOrigin === 'AWS_MANAGED' && resource.exportEnabled && resource.inUse === 0) };
     const current = leaf ? certificateMetadata(leaf, fields) : null;
     const old = matches.filter(row => row.fingerprint !== current?.fingerprint).slice(0, 4).map(row => {
       if (!current && resource.state === 'REVOKED' && resource.serial && row.serial.replace(/^0+(?=.)/, '') === resource.serial &&
         row.validFrom === resource.validFrom && row.expiresAt === resource.expiresAt) {
         return { ...row, ...fields, acmUnverified: false };
       }
-      return { ...row, ...(current && { historical: true, acmSuperseded: true }), acmUnverified: !current, acmRenewable: false };
+      return { ...row, ...(current && { historical: true, acmSuperseded: true }), acmUnverified: !current,
+        acmRenewable: false, acmPublicRevocationCandidate: false };
     });
     return current ? [current, ...old] : old;
   });

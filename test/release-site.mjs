@@ -219,6 +219,18 @@ assert.equal(new X509Certificate(acmResult.providerResult.certificate).fingerpri
   acmResult.providerResult.fingerprint);
 assert.match(html, /href="\/evidence\/aws-private-ca-revocation\.json"/);
 const pcaResponse = get('/evidence/aws-private-ca-revocation.json');
+const publicAcmPath = '/evidence/public-acm-revocation.json';
+assert.ok(html.includes('href="' + publicAcmPath + '"'));
+const publicAcmResponse = get(publicAcmPath);
+assert.equal(publicAcmResponse.status, 200);
+const publicAcm = await publicAcmResponse.json();
+const publicAcmScope = verificationScope(publicAcm.verification);
+assert.equal(verifyTrustExport(publicAcm.pendingClient, 'issuer-action-report', publicAcmScope).client, 'unverified');
+assert.equal(verifyTrustExport(publicAcm.report, 'issuer-action-report', publicAcmScope).client, 'verified');
+const { payload: publicAcmResult } = openSignedEnvelope(publicAcm.report, 'issuer-action-report', [publicAcmScope.coordinator]);
+assert.equal(publicAcmResult.proposal.providerKind, 'aws-acm-public');
+assert.notEqual(publicAcmResult.proposal.certificateArn, publicAcmResult.proposal.replacementArn);
+assert.equal(publicAcmResult.providerResult.acmRevocationCode, 'KEY_COMPROMISE');
 assert.equal(pcaResponse.status, 200);
 const pca = await pcaResponse.json();
 const pcaScope = verificationScope(pca.verification);

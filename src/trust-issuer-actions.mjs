@@ -25,6 +25,7 @@ const pem = (text, label) => typeof text === 'string' && text.length <= 16384 &&
   new RegExp('^-----BEGIN ' + label + '-----\\r?\\n(?:[A-Za-z0-9+/=]+\\r?\\n)+-----END ' + label + '-----(?:\\r?\\n)?$').test(text);
 const reads = ['pending', 'approved', 'dispatching', 'uncertain', 'provider-pending', 'provider-applied'];
 const privateCaReasons = ['KEY_COMPROMISE', 'SUPERSEDED', 'CESSATION_OF_OPERATION'];
+const acmCertificateArn = /^arn:(aws|aws-cn|aws-us-gov):acm:[a-z0-9-]+:[0-9]{12}:certificate\/[0-9a-f-]{36}$/;
 const require = createRequire(import.meta.url);
 
 function x509() {
@@ -101,6 +102,23 @@ export function usage(cert) {
 
 export function expectedLeaf(cert, issuer) {
   assert.ok(!cert.ca && cert.checkIssued(issuer) && cert.verify(issuer.publicKey), 'Certificate is outside the pinned leaf issuer');
+}
+
+function checkPublicAcmPair(original, successor, issuer, at) {
+  expectedLeaf(original, issuer);
+  expectedLeaf(successor, issuer);
+  assert.notEqual(rawSerial(original.serialNumber), rawSerial(successor.serialNumber), 'Choose a separately issued ACM leaf');
+  assert.notEqual(keyHash(original), keyHash(successor), 'The ACM replacement must use a separate key');
+  assert.deepEqual(leafNames(original, true), leafNames(successor, true), 'The ACM replacement must cover the approved subject and DNS names');
+  assert.ok(successor.validFromDate.getTime() <= at && successor.validToDate.getTime() > at, 'The ACM replacement is outside its validity period');
+}
+
+function checkPublicAcmReadback(proposal, proof, acmRevokedAt, dispatchedAt, at) {
+  const from = Date.parse(dispatchedAt) - 1000;
+  const until = Date.parse(at) + 5000;
+  assert.ok(proof?.revocationCode === proposal.revocationReason &&
+    [proof.revokedAt, acmRevokedAt].every(value => typeof value === 'string' && Date.parse(value) >= from && Date.parse(value) <= until),
+  'ACM and the signed issuer CRL must confirm the approved revocation');
 }
 
 function checkReplacement(cert, previous, issuer, proposal, now) {
@@ -246,8 +264,10 @@ export class IssuerActions {
         this.#saveAccess(scope, provider, { providerRevision: provider.revision, clientId, issuerCertificate: issuer.toString(),
           issuerFingerprint: fingerprint(issuer) }, secret, existing);
       } else if (provider.config.kind === 'aws-acm') {
-        requireShape(input.configuration, ['awsRole', 'issuerCertificate', ...(Object.hasOwn(input.configuration, 'privateCa') ? ['privateCa'] : [])]);
-        const { awsRole, issuerCertificate, privateCa } = input.configuration;
+        requireShape(input.configuration, ['awsRole', 'issuerCertificate', ...(Object.hasOwn(input.configuration, 'privateCa') ? ['privateCa'] : []),
+          ...(Object.hasOwn(input.configuration, 'publicAcm') ? ['publicAcm'] : [])]);
+        const { awsRole, issuerCertificate, privateCa, publicAcm } = input.configuration;
+        assert.ok(publicAcm === undefined || typeof publicAcm === 'boolean', 'Select whether to enable public ACM revocation');
         assert.equal(input.token, '', 'ACM action access uses the registered AWS role');
         assert.ok(this.issuers.acm.actionRoles(target, provider.config.aws).includes(awsRole), 'Choose a separate approved ACM renewal role');
         const issuer = certificate(issuerCertificate);
@@ -259,7 +279,7 @@ export class IssuerActions {
           revocation = { authority: privateCa.authority, crlUrl: validateCrlUrl(privateCa.crlUrl, this.setup.allowed, []) };
         }
         this.#saveAccess(scope, provider, { providerRevision: provider.revision, awsRole, issuerCertificate: issuer.toString(),
-          issuerFingerprint: fingerprint(issuer), ...(revocation && { privateCa: revocation }) }, '', existing);
+          issuerFingerprint: fingerprint(issuer), ...(revocation && { privateCa: revocation }), ...(publicAcm && { publicAcm }) }, '', existing);
       } else {
         const digi = provider.config.kind === 'digicert';
         requireShape(input.configuration, ['role', 'ttlHours', 'issuerCertificate', 'allowRevoke', ...(digi ? ['allowReissue', 'crlUrl'] : [])]);
@@ -326,7 +346,7 @@ export class IssuerActions {
 
   #managedHistory(target, provider, revision) {
     const rows = this.db.prepare("SELECT document FROM trust_issuer_actions WHERE scope=? AND provider=? AND status='provider-applied'" +
-      " AND json_extract(document,'$.proposal.providerKind') IN ('digicert','aws-pca') AND json_extract(document,'$.proposal.providerRevision')=?" +
+      " AND json_extract(document,'$.proposal.providerKind') IN ('digicert','aws-pca','aws-acm-public') AND json_extract(document,'$.proposal.providerRevision')=?" +
       ' ORDER BY rowid DESC LIMIT 500').all(this.setup.scope(target), provider, revision);
     const leaves = new Map();
     for (const row of rows) {
@@ -364,7 +384,7 @@ export class IssuerActions {
     return this.db.prepare('SELECT hold_id FROM restore_guard WHERE singleton=1').get()?.hold_id ?? null;
   }
 
-  #azureImpact(target, previous, now) {
+  #retirementImpact(target, previous, now) {
     const previousIdentity = fingerprint(previous);
     const affected = new Set(this.#impact(target, previousIdentity, now).map(row => row.workflow + ':' + row.path));
     const scope = this.trust.scope(target);
@@ -383,7 +403,7 @@ export class IssuerActions {
         policy: workflow.policy, path: path.path.id, vantage: check.vantage ?? null, owner: path.owner?.id ?? null,
         monitored: Boolean(workflow.policy) }))));
     assert.ok(impact.length && impact.length <= 64 && impact.every(row => row.owner && row.monitored),
-      'Link the selected Key Vault certificate to an owned and monitored workflow');
+      'Link the selected certificate to an owned and monitored workflow');
     return impact.sort((a, b) => hash(a).localeCompare(hash(b)));
   }
 
@@ -434,7 +454,7 @@ export class IssuerActions {
         vaultOrigin: provider.config.origin, fingerprint: input.fingerprint, serial: original.leaf.serialNumber,
         replacementVersion: replacement.version, replacementFingerprint: fingerprint(replacement.leaf),
         operator: principal.id, reason: input.reason.trim(), at: date(now), generation: this.#generation(),
-        impact: this.#azureImpact(target, original.leaf, now) };
+        impact: this.#retirementImpact(target, original.leaf, now) };
       this.#azurePreparation(target, body, now);
       return this.#insertAction(target, body, null);
     });
@@ -481,7 +501,7 @@ export class IssuerActions {
         action: 'renew', providerKind: 'azure-key-vault', certificateName: input.certificateName, certificateVersion: original.version,
         vaultOrigin: provider.config.origin, fingerprint: input.fingerprint, serial: original.leaf.serialNumber,
         azureRenewal: review, operator: principal.id, reason: input.reason.trim(), at: date(now), generation: this.#generation(),
-        impact: this.#azureImpact(target, original.leaf, now) }, null);
+        impact: this.#retirementImpact(target, original.leaf, now) }, null);
     });
   }
 
@@ -554,6 +574,52 @@ export class IssuerActions {
     });
   }
 
+  async #checkPublicAcm(target, provider, access, request, crlUrl) {
+    assert.ok(access.publicAcm, 'Enable public ACM revocation on this source');
+    assert.notEqual(request.certificateArn, request.replacementArn, 'Choose a replacement on a separate ACM ARN');
+    const acm = this.issuers.acm;
+    const [original, successor] = await Promise.all([
+      acm.revocablePublic(target, provider.config.aws, request.certificateArn),
+      acm.inspect(target, provider.config.aws, request.replacementArn),
+    ]);
+    assert.equal(fingerprint(original.leaf), request.fingerprint, 'The approved predecessor leaf changed on its ACM ARN');
+    assert.ok(successor.leaf && successor.resource.state === 'ISSUED' && successor.resource.type === 'AMAZON_ISSUED' &&
+      fingerprint(successor.leaf) === request.replacementFingerprint, 'The replacement ACM leaf is no longer issued on its enrolled ARN');
+    const issuer = certificate(access.issuerCertificate);
+    checkPublicAcmPair(original.leaf, successor.leaf, issuer, Date.now());
+    const crl = await fetchDigiCrl(crlUrl, this.fetcher);
+    assert.equal(issuerCrlEvidence(crl, issuer, original.leaf, Date.now(), crlUrl), null, 'The predecessor already appears in the issuer CRL');
+    return { original: original.leaf, successor: successor.leaf };
+  }
+
+  #publicAcmPreparation(target, proposal, now) {
+    const observations = this.#workflowProof(target, proposal, now);
+    assert.ok(!observations.unresolved.length && azureVersionClients(proposal, observations.proofs, date(now)),
+      'Verify the exact ACM replacement at every affected location before revoking the predecessor');
+    return observations.proofs;
+  }
+
+  async #proposePublicAcm(target, principal, input, provider, access) {
+    requireShape(input, ['provider', 'fingerprint', 'action', 'reason', 'csr', 'certificateArn',
+      'replacementArn', 'replacementFingerprint', 'revocationReason', 'crlUrl']);
+    assert.ok(input.csr === null && privateCaReasons.includes(input.revocationReason), 'Choose a supported public ACM revocation reason');
+    assert.match(input.replacementFingerprint, sha256);
+    const crlUrl = validateCrlUrl(input.crlUrl, this.setup.allowed, []);
+    const { original } = await this.#checkPublicAcm(target, provider, access, input, crlUrl);
+    return this.trust.transaction(() => {
+      const now = Date.now();
+      assert.equal(this.#connection(target, provider.id).access.revision, access.revision, 'Issuer action settings changed');
+      const body = { targetSha256: this.setup.scope(target), provider: provider.id, providerRevision: provider.revision, accessRevision: access.revision,
+        issuerFingerprint: access.issuerFingerprint, action: 'revoke', fingerprint: input.fingerprint, serial: original.serialNumber,
+        operator: principal.id, reason: input.reason.trim(), at: date(now), replacement: null, ttlHours: null, signingRole: null,
+        impact: this.#retirementImpact(target, original, now), providerKind: 'aws-acm-public', certificateArn: input.certificateArn,
+        replacementArn: input.replacementArn, replacementFingerprint: input.replacementFingerprint, revocationReason: input.revocationReason,
+        crlUrl, awsRole: access.awsRole, generation: this.#generation() };
+      this.#publicAcmPreparation(target, body, now);
+      return this.#insertAction(target, body, null);
+    });
+  }
+
   async propose(target, principal, input, now = Date.now()) {
     assert.equal(principal.role, 'operator', 'Operator access is required');
     assert.ok(input && typeof input === 'object', 'Enter an issuer action request');
@@ -564,7 +630,8 @@ export class IssuerActions {
     if (provider.config.kind === 'azure-key-vault') return input.action === 'renew' ?
       this.#proposeAzureRenewal(target, principal, input, provider, access) : this.#proposeAzureVersion(target, principal, input, provider, access);
     const acm = provider.config.kind === 'aws-acm';
-    if (acm && input.action === 'revoke') return this.#proposePca(target, principal, input, provider, access);
+    if (acm && input.action === 'revoke') return Object.hasOwn(input, 'replacementArn') ?
+      this.#proposePublicAcm(target, principal, input, provider, access) : this.#proposePca(target, principal, input, provider, access);
     requireShape(input, ['provider', 'fingerprint', 'action', 'reason', 'csr', ...(acm ? ['certificateArn'] : [])]);
     assert.ok(input.action === 'renew' && (access.role || access.allowReissue || acm) || input.action === 'revoke' && access.allowRevoke,
       'This issuer action is not enabled');
@@ -662,6 +729,7 @@ export class IssuerActions {
     assert.equal(record.status, 'approved', 'Independent approval is required');
     const { access, provider } = this.#checkedConnection(target, proposal);
     if (proposal.providerKind === 'aws-pca') return this.#executePca(target, record, provider, access);
+    if (proposal.providerKind === 'aws-acm-public') return this.#executePublicAcm(target, record, provider, access);
     if (proposal.providerKind === 'azure-key-vault') return proposal.action === 'renew' ?
       this.#executeAzureRenewal(target, record, provider, access) : this.#executeAzureVersion(target, record, provider, access);
     const acm = proposal.providerKind === 'aws-acm';
@@ -750,6 +818,10 @@ export class IssuerActions {
       assert.equal(serial, null, 'AWS Private CA revocation is reconciled against the approved serial');
       return this.#reconcilePca(target, id);
     }
+    if (record.proposal.providerKind === 'aws-acm-public') {
+      assert.equal(serial, null, 'Public ACM revocation is reconciled on the approved certificate ARN');
+      return this.#reconcilePublicAcm(target, id);
+    }
     if (record.proposal.providerKind === 'aws-acm') {
       assert.equal(serial, null, 'ACM renewal is reconciled on the approved certificate ARN');
       return this.#reconcileAcm(target, id);
@@ -789,6 +861,31 @@ export class IssuerActions {
     () => this.#reconcilePca(target, proposal.id), 'AWS Private CA revocation');
   }
 
+  async #executePublicAcm(target, record, provider, access) {
+    const { proposal } = record;
+    const { original, successor } = await this.#checkPublicAcm(target, provider, access, proposal, proposal.crlUrl);
+    const claimed = this.trust.transaction(() => {
+      const current = this.read(target, proposal.id);
+      if (current.status !== 'approved') return false;
+      assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+      assert.equal(this.#generation(), proposal.generation, 'Request new approval after coordinator restoration');
+      this.#checkedConnection(target, proposal);
+      const now = Date.now();
+      validatedApproval(current.approval.document, proposal, this.trust.scope(target), now);
+      assert.deepEqual(this.#retirementImpact(target, original, now), proposal.impact, 'The affected ACM workflow scope changed');
+      const preparation = this.#publicAcmPreparation(target, proposal, now);
+      this.#assertAcmAvailable(proposal);
+      this.#save({ ...current, status: 'dispatching', dispatchedAt: date(now), preparation,
+        dispatchedCertificate: original.toString(), dispatchedReplacement: successor.toString(), dispatchedIssuer: access.issuerCertificate });
+      return true;
+    });
+    if (!claimed) return this.read(target, proposal.id);
+    return this.#submitProviderAction(target, proposal.id, () => this.issuers.acm.revokePublic(target, provider.config.aws,
+      access.awsRole, proposal.certificateArn, proposal.revocationReason), () => this.#reconcilePublicAcm(target, proposal.id),
+    'Public ACM revocation', error => ['AccessDeniedException', 'InvalidArnException', 'ResourceNotFoundException',
+      'ValidationException', 'ResourceInUseException'].includes(error.name));
+  }
+
   async #executeAzureVersion(target, record, provider, access) {
     const { proposal } = record;
     const token = await azureVaultToken(provider.config, this.setup.open(target, access.secret).token, this.fetcher, access.clientId);
@@ -799,7 +896,7 @@ export class IssuerActions {
       assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
       assert.equal(this.#generation(), proposal.generation, 'Request new approval after coordinator restoration');
       this.#checkedConnection(target, proposal);
-      assert.deepEqual(this.#azureImpact(target, original.leaf, Date.now()), proposal.impact,
+      assert.deepEqual(this.#retirementImpact(target, original.leaf, Date.now()), proposal.impact,
         'The affected Key Vault workflow scope changed; review a new request');
       const now = Date.now();
       validatedApproval(current.approval.document, proposal, this.trust.scope(target), now);
@@ -836,7 +933,7 @@ export class IssuerActions {
       this.#checkedConnection(target, proposal);
       const now = Date.now();
       validatedApproval(current.approval.document, proposal, this.trust.scope(target), now);
-      assert.deepEqual(this.#azureImpact(target, original.leaf, now), proposal.impact, 'The affected Key Vault workflow scope changed');
+      assert.deepEqual(this.#retirementImpact(target, original.leaf, now), proposal.impact, 'The affected Key Vault workflow scope changed');
       this.#assertAzureAvailable(proposal);
       this.#save({ ...current, status: 'dispatching', dispatchedAt: date(now), dispatchedCertificate: original.leaf.toString() });
       return true;
@@ -920,7 +1017,7 @@ export class IssuerActions {
       this.#checkedConnection(target, proposal);
       const now = Date.now();
       validatedApproval(current.mergeApproval.document, mergeProposal, this.trust.scope(target), now);
-      assert.deepEqual(this.#azureImpact(target, original.leaf, now), proposal.impact, 'The affected Key Vault workflow scope changed');
+      assert.deepEqual(this.#retirementImpact(target, original.leaf, now), proposal.impact, 'The affected Key Vault workflow scope changed');
       this.#assertAzureAvailable(proposal);
       this.#save({ ...current, status: 'dispatching', mergeDispatchedAt: date(now) });
       return true;
@@ -1003,7 +1100,8 @@ export class IssuerActions {
 
   #assertAcmAvailable(proposal) {
     const busy = this.db.prepare("SELECT 1 FROM trust_issuer_actions WHERE id!=? AND status IN ('dispatching','uncertain','provider-pending') AND" +
-      " json_extract(document,'$.proposal.certificateArn')=?").get(proposal.id, proposal.certificateArn);
+      " (json_extract(document,'$.proposal.certificateArn') IN (?,?) OR json_extract(document,'$.proposal.replacementArn')=?)")
+      .get(proposal.id, proposal.certificateArn, proposal.replacementArn ?? null, proposal.certificateArn);
     assert.ok(!busy, 'Another ACM or Private CA action on this certificate is awaiting provider confirmation');
   }
 
@@ -1031,6 +1129,38 @@ export class IssuerActions {
       const { dispatchedCertificate, diagnostic, ...evidence } = current;
       return this.#save({ ...evidence, status: 'provider-applied', providerResult: { at: date(now), serial: proposal.serial,
         fingerprint: proposal.fingerprint, issuerCertificate: issuer.toString(), originalCertificate: original.toString(), ...proof } });
+    });
+    this.issuers.notify(target, proposal.provider, now, proposal);
+    return saved;
+  }
+
+  async #reconcilePublicAcm(target, id) {
+    const record = this.read(target, id);
+    if (['provider-applied', 'provider-rejected'].includes(record.status)) return record;
+    const { proposal } = record;
+    const { access, provider } = this.#checkedConnection(target, proposal);
+    const original = certificate(record.dispatchedCertificate);
+    const issuer = certificate(access.issuerCertificate);
+    const current = await this.issuers.acm.inspect(target, provider.config.aws, proposal.certificateArn);
+    if (current.resource.state !== 'REVOKED') return this.read(target, id);
+    assert.ok(current.resource.serial === rawSerial(proposal.serial) && current.resource.validFrom === date(original.validFromDate) &&
+      current.resource.expiresAt === date(original.validToDate) && (!current.leaf || fingerprint(current.leaf) === proposal.fingerprint) &&
+      current.resource.revocationCode === proposal.revocationReason, 'ACM read-back differs from the approved revocation');
+    const encoded = await fetchDigiCrl(proposal.crlUrl, this.fetcher);
+    const now = Date.now();
+    const proof = issuerCrlEvidence(encoded, issuer, original, now, proposal.crlUrl);
+    if (!proof) return this.read(target, id);
+    checkPublicAcmReadback(proposal, proof, current.resource.revokedAt, record.dispatchedAt, date(now));
+    const saved = this.trust.transaction(() => {
+      const latest = this.read(target, id);
+      if (!['dispatching', 'uncertain', 'provider-pending'].includes(latest.status)) return latest;
+      assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+      this.#checkedConnection(target, proposal);
+      const { dispatchedCertificate, dispatchedReplacement, dispatchedIssuer, diagnostic, ...evidence } = latest;
+      return this.#save({ ...evidence, status: 'provider-applied', providerResult: { at: date(now), serial: proposal.serial,
+        fingerprint: proposal.fingerprint, issuerCertificate: issuer.toString(), originalCertificate: original.toString(),
+        replacementCertificate: dispatchedReplacement, certificateArn: proposal.certificateArn,
+        acmRevokedAt: current.resource.revokedAt, acmRevocationCode: current.resource.revocationCode, ...proof } });
     });
     this.issuers.notify(target, proposal.provider, now, proposal);
     return saved;
@@ -1169,8 +1299,8 @@ export class IssuerActions {
     this.nextPollAt = now + 60_000;
     const configured = new Map([...targets].map(target => [this.setup.scope(target), target]));
     const query = this.db.prepare("SELECT id,scope,rowid AS sequence,json_extract(document,'$.proposal.providerKind') AS kind FROM trust_issuer_actions WHERE rowid>? AND" +
-      " ((status IN ('provider-pending','uncertain') AND json_extract(document,'$.proposal.providerKind') IN ('digicert','aws-acm','aws-pca','azure-key-vault')) OR" +
-      " (status='dispatching' AND json_extract(document,'$.proposal.providerKind') IN ('aws-acm','aws-pca','azure-key-vault') AND json_extract(document,'$.dispatchedAt')<=?))" +
+      " ((status IN ('provider-pending','uncertain') AND json_extract(document,'$.proposal.providerKind') IN ('digicert','aws-acm','aws-pca','aws-acm-public','azure-key-vault')) OR" +
+      " (status='dispatching' AND json_extract(document,'$.proposal.providerKind') IN ('aws-acm','aws-pca','aws-acm-public','azure-key-vault') AND json_extract(document,'$.dispatchedAt')<=?))" +
       ' ORDER BY rowid LIMIT 16');
     const candidates = query.all(this.pollCursor, date(now - 60_000));
     if (!candidates.length) this.pollCursor = 0;
@@ -1180,7 +1310,7 @@ export class IssuerActions {
       if (this.polling.has(id) || !configured.has(scope)) continue;
       this.polling.add(id);
       const target = configured.get(scope);
-      const result = kind === 'aws-pca' ? this.#reconcilePca(target, id) : kind === 'aws-acm' ?
+      const result = kind === 'aws-pca' ? this.#reconcilePca(target, id) : kind === 'aws-acm-public' ? this.#reconcilePublicAcm(target, id) : kind === 'aws-acm' ?
         this.#reconcileAcm(target, id) : kind === 'azure-key-vault' ? this.#reconcileAzure(target, id) : this.#reconcileDigi(target, id);
       void result.catch(() => {}).finally(() => this.polling.delete(id));
     }
@@ -1233,7 +1363,7 @@ export class IssuerActions {
     const scope = this.setup.scope(target);
     return this.db.prepare('SELECT document FROM trust_issuer_actions WHERE scope=? ORDER BY rowid DESC LIMIT 30').all(scope)
       .map(row => {
-        const { dispatchedCertificate, dispatchedReplacement, replacementProof, preparation, mergeCertificate, ...record } = JSON.parse(row.document);
+        const { dispatchedCertificate, dispatchedReplacement, dispatchedIssuer, replacementProof, preparation, mergeCertificate, ...record } = JSON.parse(row.document);
         if (record.providerResult?.crlPem) {
           const { crlPem, ...providerResult } = record.providerResult;
           return { ...record, providerResult };
@@ -1300,7 +1430,8 @@ export function issuerClientState(record, observations, unresolved) {
       check.decisions?.some(decision => decision.observedAt <= record.providerResult.at)) return false;
     if (record.proposal.action === 'renew') return check.identitySha256 === record.providerResult.fingerprint;
     const retired = check.retirement?.identitySha256 === record.proposal.fingerprint && check.retirement.outcome === 'rejected';
-    return retired && (record.proposal.providerKind !== 'aws-pca' || check.identitySha256 === record.proposal.replacementFingerprint);
+    return retired && (!['aws-pca', 'aws-acm-public'].includes(record.proposal.providerKind) ||
+      check.identitySha256 === record.proposal.replacementFingerprint);
   }) ? 'verified' : 'unverified';
 }
 
@@ -1370,6 +1501,26 @@ export function verifyIssuerApproval(record, scope) {
       assert.deepEqual(renewal.proposal.impact, proposal.impact);
     }
   }
+  if (proposal.providerKind === 'aws-acm-public') {
+    assert.ok(proposal.action === 'revoke' && proposal.replacement === null && proposal.impact.length &&
+      proposal.impact.every(row => row.monitored && row.owner && row.policy) && privateCaReasons.includes(proposal.revocationReason));
+    assert.match(proposal.certificateArn, acmCertificateArn);
+    assert.match(proposal.replacementArn, acmCertificateArn);
+    assert.equal(proposal.replacementArn.split(':certificate/')[0], proposal.certificateArn.split(':certificate/')[0]);
+    assert.notEqual(proposal.replacementArn, proposal.certificateArn);
+    assert.match(proposal.replacementFingerprint, sha256);
+    assert.notEqual(proposal.replacementFingerprint, proposal.fingerprint);
+    if (dispatchedAt) {
+      const result = record.providerResult;
+      const original = certificate(result?.originalCertificate ?? record.dispatchedCertificate);
+      const successor = certificate(result?.replacementCertificate ?? record.dispatchedReplacement);
+      const issuer = certificate(result?.issuerCertificate ?? record.dispatchedIssuer);
+      assert.equal(fingerprint(issuer), proposal.issuerFingerprint);
+      assert.equal(fingerprint(original), proposal.fingerprint);
+      assert.equal(fingerprint(successor), proposal.replacementFingerprint);
+      checkPublicAcmPair(original, successor, issuer, Date.parse(dispatchedAt));
+    }
+  }
   if (dispatchedAt) {
     assert.ok(approval && approval.actor !== proposal.operator && approval.at <= dispatchedAt, 'Issuer dispatch lacks independent approval');
     validatedApproval(approval.document, proposal, scope, Date.parse(dispatchedAt));
@@ -1426,12 +1577,18 @@ export function verifyIssuerApproval(record, scope) {
         assert.equal(proof?.crlSha256, record.providerResult.crlSha256);
         assert.equal(proof?.revokedAt, record.providerResult.revokedAt);
         assert.equal(proof?.revocationReason, record.providerResult.revocationReason);
-      } else if (proposal.providerKind === 'aws-pca') {
-        const proof = issuerCrlEvidence(Buffer.from(record.providerResult.crlPem), issuer, original, Date.parse(record.providerResult.at), proposal.privateCa.crlUrl);
+      } else if (proposal.providerKind === 'aws-pca' || proposal.providerKind === 'aws-acm-public') {
+        const proof = issuerCrlEvidence(Buffer.from(record.providerResult.crlPem), issuer, original, Date.parse(record.providerResult.at),
+          proposal.privateCa?.crlUrl ?? proposal.crlUrl);
         assert.equal(proof?.crlSha256, record.providerResult.crlSha256);
         assert.equal(proof?.revokedAt, record.providerResult.revokedAt);
         assert.equal(proof?.revocationCode, proposal.revocationReason);
         assert.equal(proof?.revocationReason, record.providerResult.revocationReason);
+        if (proposal.providerKind === 'aws-acm-public') {
+          assert.equal(record.providerResult.certificateArn, proposal.certificateArn);
+          assert.equal(record.providerResult.acmRevocationCode, proposal.revocationReason);
+          checkPublicAcmReadback(proposal, proof, record.providerResult.acmRevokedAt, dispatchedAt, record.providerResult.at);
+        }
       }
     }
   }
