@@ -30,6 +30,70 @@ export function azureDnsToken(config, secret, fetcher) {
   return azureBearer(config, secret, origin + '/.default', fetcher);
 }
 
+export function azureDnsChangeType(visibility, type) {
+  return ['A', 'AAAA'].includes(type) || visibility === 'public' && type === 'CAA';
+}
+
+export const azureDnsEtag = /^(?:W\/)?(?:"[a-zA-Z0-9._:{}=-]{1,128}"|[a-zA-Z0-9._:{}=-]{1,128})$/;
+
+function recordUrl(zone, name, type) {
+  assert.ok(azureDnsChangeType(zone.visibility, type), 'Choose a supported Azure DNS record type');
+  assert.ok(name === zone.name || name.endsWith('.' + zone.name), 'Choose a name inside the Azure zone');
+  assert.match(name, /^[a-z0-9.-]+$/);
+  const relative = name === zone.name ? '@' : name.slice(0, -(zone.name.length + 1));
+  return new URL(zone.id + '/' + type + '/' + relative + '?api-version=' + version[zone.visibility], origin);
+}
+
+export async function readAzureDnsRecordSet(zone, name, type, token, fetcher) {
+  const url = recordUrl(zone, name, type);
+  let result;
+  try {
+    result = await request(url.href, null, token, fetcher, AbortSignal.timeout(12_000));
+  } catch (error) {
+    if (error.status === 404) return { etag: null, rows: [] };
+    throw error;
+  }
+  assert.equal(result?.id?.toLowerCase(), url.pathname.toLowerCase(), 'Azure returned a different record set');
+  assert.match(result.etag, azureDnsEtag, 'Azure must report a record set ETag');
+  const { metadata } = result.properties;
+  return { etag: result.etag, rows: records([result], zone), metadata };
+}
+
+export async function changeAzureDnsRecordSet(zone, proposal, reviewed, token, fetcher) {
+  const url = recordUrl(zone, proposal.name, proposal.type);
+  assert.equal(reviewed.etag, proposal.etag, 'Azure DNS record set version changed after approval');
+  const removing = !proposal.after.length;
+  assert.ok(!removing || reviewed.etag, 'Azure DNS deletion requires a reviewed ETag');
+  const headers = { authorization: 'Bearer ' + token, accept: 'application/json',
+    ...(reviewed.etag ? { 'If-Match': reviewed.etag } : { 'If-None-Match': '*' }) };
+  let body;
+  if (!removing) {
+    const type = proposal.type;
+    const privateZone = zone.visibility === 'private';
+    const recordField = type === 'CAA' ? 'caaRecords' : (privateZone ? type.toLowerCase() : type) + 'Records';
+    const ttlField = privateZone ? 'ttl' : 'TTL';
+    const rows = proposal.after.map(({ content }) => {
+      if (type === 'A') return { ipv4Address: content };
+      if (type === 'AAAA') return { ipv6Address: content };
+      const match = /^(\d+) ([a-z0-9]+) (.*)$/i.exec(content);
+      assert.ok(match, 'Invalid approved Azure CAA value');
+      return { flags: Number(match[1]), tag: match[2], value: match[3] };
+    });
+    headers['content-type'] = 'application/json';
+    body = JSON.stringify({ properties: { [ttlField]: proposal.after[0].ttl,
+      ...(reviewed.metadata !== undefined && { metadata: reviewed.metadata }), [recordField]: rows } });
+  }
+  const response = await fetcher(url, { method: removing ? 'DELETE' : 'PUT', headers, body,
+    signal: AbortSignal.timeout(12_000), redirect: 'error' });
+  if (!response.ok) {
+    const error = new Error('Azure DNS returned HTTP ' + response.status);
+    error.status = response.status;
+    await response.body?.cancel();
+    throw error;
+  }
+  await response.body?.cancel();
+}
+
 function request(path, query, token, fetcher, deadline) {
   const url = new URL(path, origin);
   if (query) url.search = new URLSearchParams(query).toString();
@@ -97,10 +161,13 @@ function ds(keyTag, algorithm, digestType, digest) {
 }
 
 function values(type, data) {
-  if (type === 'A' || type === 'AAAA') return (data[type + 'Records'] ?? []).map(item =>
+  if (type === 'A' || type === 'AAAA') return (data[type + 'Records'] ?? data[type.toLowerCase() + 'Records'] ?? []).map(item =>
     normalizeCloudflareDnsValue(type, type === 'A' ? item.ipv4Address : item.ipv6Address));
   if (type === 'NS') return (data.NSRecords ?? []).map(item => providerName(item.nsdname));
-  if (type === 'CNAME') return data.CNAMERecord ? [providerName(data.CNAMERecord.cname, false, true)] : [];
+  if (type === 'CNAME') {
+    const record = data.CNAMERecord ?? data.cnameRecord;
+    return record ? [providerName(record.cname, false, true)] : [];
+  }
   if (type === 'CAA') return (data.caaRecords ?? data.CAARecords ?? []).map(item =>
     normalizeCloudflareDnsValue(type, item.flags + ' ' + item.tag + ' ' + item.value));
   return (data.DSRecords ?? []).map(item => ds(item.keyTag, item.algorithm, item.digest.algorithmType, item.digest.value));
