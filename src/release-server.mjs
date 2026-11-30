@@ -7,6 +7,7 @@ import { reconcileArgo } from './release-argo.mjs';
 import { loadConfig } from './release-config.mjs';
 import { identityVerifier } from './release-identity.mjs';
 import { summary } from './release-journal.mjs';
+import { getInventory, inventorySchema, saveInventory } from './release-inventory.mjs';
 import { hash, releaseId, requireShape } from './release-state.mjs';
 import { ReleaseStore } from './release-store.mjs';
 
@@ -68,6 +69,7 @@ const keyFile = process.env.TRUSTSPAN_TLS_KEY;
 assert.equal(Boolean(certFile), Boolean(keyFile), 'Supply both TLS credential files');
 assert.ok(host === '127.0.0.1' || (oidc && certFile), 'Container ingress requires an OIDC configuration and TLS');
 const store = new ReleaseStore(dbPath, targets);
+store.db.exec(inventorySchema);
 const port = Number(process.env.TRUSTSPAN_PORT ?? 8788);
 assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid listener port');
 
@@ -89,6 +91,17 @@ async function handle(req, res) {
   if (path === '/api/v1/session' && req.method === 'GET') return json(res, 200, { role: principal.role });
   if (path === '/api/v1/releases' && req.method === 'GET') {
     return json(res, 200, { releases: store.list().filter(item => principal.targets.includes(item.target)) });
+  }
+  if (path === '/api/v1/inventory' && req.method === 'GET') {
+    return json(res, 200, { targets: principal.targets.map(target => getInventory(store.db, targets.get(target))) });
+  }
+  const inventoryTarget = /^\/api\/v1\/inventory\/([a-z][a-z0-9-]{0,62})$/.exec(path)?.[1];
+  if (inventoryTarget && req.method === 'POST') {
+    allow(principal, inventoryTarget, 'operator');
+    const document = await body(req);
+    const guard = store.restoration();
+    if (guard && !guard.reconciled_at) problem(409, 'Restored coordinator is in reconcile-only mode');
+    return json(res, 200, saveInventory(store.db, targets.get(inventoryTarget), document));
   }
   const idempotency = req.headers['idempotency-key'];
   if (path === '/api/v1/releases' && req.method === 'POST') {
