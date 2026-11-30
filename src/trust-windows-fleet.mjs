@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { windowsCollector } from './trust-adcs.mjs';
 import { evidenceKeyId, freshness, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { validateWindowsStores, windowsHostname } from './trust-windows-store.mjs';
+import { validateWindowsStores, windowsHostname, windowsListenerKinds } from './trust-windows-store.mjs';
 
 const toDate = now => new Date(now).toISOString();
 const domainName = /^(?=.{1,253}$)[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
@@ -55,20 +55,23 @@ function hostFindings(row, fingerprint, at, scope) {
   }
   const { payload, signer } = openSignedEnvelope(row.evidence, 'windows-stores', scope.trust.evidenceKeys);
   assert.ok(payload.targetSha256 === scope.selected.targetSha256 && payload.enrollment === row.id && payload.revision === row.revision &&
-    payload.inventory.host === row.host && (!row.signer || signer === row.signer) && (!payload.inventory.iis || signer === row.signer),
+    payload.inventory.host === row.host && (!row.signer || signer === row.signer) && (!windowsListenerKinds.some(kind => payload.inventory[kind]) || signer === row.signer),
   'The Windows receipt does not match the enrolled host and signing key');
   const inventory = validateWindowsStores(payload.inventory);
   const age = Date.parse(at) - Date.parse(payload.observedAt);
   assert.ok(Number.isFinite(age) && age >= -5000, 'Windows collection was outside the report period');
   const current = age <= row.maxAgeSeconds * 1000;
-  const coverage = current ? inventory.iis?.state ?? 'unverified' : 'stale';
+  const states = windowsListenerKinds.flatMap(kind => inventory[kind] ? [inventory[kind].state] : []);
+  const coverage = !current ? 'stale' : new Set(states).size <= 1 ? states[0] ?? 'unverified' :
+    states.some(state => ['current', 'partial'].includes(state)) ? 'partial' : 'unverified';
   const stores = inventory.stores.map(store => ({ name: store.name, state: current ? store.state : 'stale',
     certificate: store.certificates.some(leaf => leaf.sha256 === fingerprint) ? 'found' : store.state === 'current' ? 'absent' : 'unverified' }));
-  const listeners = (inventory.iis?.bindings ?? []).map(binding => {
+  const listeners = windowsListenerKinds.flatMap(kind => (inventory[kind]?.bindings ?? []).map(binding => {
     const result = leaf => leaf ? (leaf.sha256 === fingerprint ? 'match' : 'other-certificate') : 'unverified';
     return { site: binding.site, ip: binding.ip, port: binding.port, hostname: binding.hostname, mode: binding.mode,
-      configured: result(binding.configured), local: result(binding.local), state: current ? 'observed' : 'stale' };
-  });
+      configured: result(binding.configured), local: result(binding.local), state: current ? 'observed' : 'stale',
+      ...(kind === 'winrm' && { enabled: binding.enabled, probeAddress: binding.probeAddress }) };
+  }));
   return { host: row.host, service: row.service, owner: row.owner, observedAt: payload.observedAt, coverage, stores, listeners };
 }
 
@@ -176,7 +179,8 @@ export class WindowsFleet {
     return { targetSha256: topology.targetSha256, revision: topology.revision,
       ...(canEdit && { keys: this.keys(target) }), services: services.map(row => ({ id: row.id, name: row.name, owner: row.ci?.support ?? null })),
       enrolled: topology.windowsStores.map(row => ({ id: row.id, revision: row.revision, ...metadata(row), observedAt: row.observedAt,
-        ...(row.iis && { iis: { state: row.iis.state, count: row.iis.bindings.length } }) })), sources: this.#sources(target).map(source => {
+        ...Object.fromEntries(windowsListenerKinds.filter(kind => row[kind]).map(kind => [kind, { state: row[kind].state,
+          count: row[kind].bindings.length }])) })), sources: this.#sources(target).map(source => {
         const observation = this.#observation(target, source, now);
         return { ...source, state: observation.state, observedAt: observation.observedAt,
           hosts: observation.hosts.map(host => ({ host, enrolled: enrolled.get(host) ?? [],

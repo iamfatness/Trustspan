@@ -589,13 +589,17 @@ try {
     enrollment: windowsEnrollment.id, revision: windowsEnrollment.revision, observedAt: new Date().toISOString(),
     inventory: { host: fleetHost, stores: [{ name: 'My', state: 'current', certificates: [{ sha256: oldWindowsLeaf, expiresAt: expiry }] },
       { name: 'Root', state: 'current', certificates: [] }], iis: { state: 'current', bindings: [{ site: 'Checkout', ip: '*', port: 443, hostname: fleetHost,
-        mode: 'sni', store: 'My', configured: { sha256: hash('new Windows TLS leaf'), expiresAt: expiry }, local: { sha256: oldWindowsLeaf, expiresAt: expiry } }] } } };
+        mode: 'sni', store: 'My', configured: { sha256: hash('new Windows TLS leaf'), expiresAt: expiry }, local: null }] },
+      winrm: { state: 'current', bindings: [{ site: 'WinRM HTTPS', ip: '127.0.0.1', port: 5986, hostname: fleetHost, mode: 'ip', store: 'My',
+        enabled: true, probeAddress: '127.0.0.1', configured: { sha256: hash('new Windows TLS leaf'), expiresAt: expiry },
+        local: { sha256: oldWindowsLeaf, expiresAt: expiry } }] } } };
   assert.equal((await keyRequest('collector', windowsObservationAPI, seal(hostPayload, graphObserver.privateKey))).status, 409);
   assert.equal((await keyRequest('collector', windowsObservationAPI, seal(hostPayload, partnerObserver.privateKey))).status, 200);
   await page.getByLabel('Certificate SHA-256 fingerprint', { exact: true }).fill(oldWindowsLeaf);
   await page.getByRole('button', { name: 'Find certificate in fleet' }).click();
-  const fleetMismatch = page.getByText('IIS is configured for a different certificate while local TLS still presents the selected one.', { exact: true });
+  const fleetMismatch = page.getByText('A listener is configured for a different certificate while local TLS still presents the selected one.', { exact: true });
   await fleetMismatch.waitFor();
+  await page.getByText('WinRM HTTPS · ' + fleetHost + ' · Port 5986', { exact: true }).waitFor();
   const fleetResult = await (await keyRequest('operator', fleetAPI + '-report?fingerprint=' + oldWindowsLeaf)).json();
   assert.equal(verifyTrustExport(fleetResult.evidence, 'windows-fleet-report', verificationScope(verification)).matchingLocalListeners, 1);
   for (const width of [390, 1440]) {

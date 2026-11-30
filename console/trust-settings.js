@@ -2183,13 +2183,15 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const mismatch = row.listeners.some(item => item.configured === 'other-certificate' && item.local === 'match' && item.state === 'observed');
         node(details, 'summary', [row.host, row.owner?.name, localMatch ? 'Serves selected certificate' : words(row.coverage)].filter(Boolean).join(' · '));
         details.open = localMatch;
-        if (mismatch) node(details, 'p', 'IIS is configured for a different certificate while local TLS still presents the selected one.');
+        if (mismatch) node(details, 'p', 'A listener is configured for a different certificate while local TLS still presents the selected one.');
         if (row.observedAt) node(details, 'p', 'Collected ' + new Date(row.observedAt).toLocaleString(), 'meta');
         for (const store of row.stores) node(details, 'p', store.name + ' store · ' + labels[store.certificate] + ' · ' + words(store.state), 'meta');
         for (const binding of row.listeners) {
           const item = node(details, 'div', '', 'trust-path');
           node(item, 'strong', [binding.site, binding.hostname || binding.ip, 'Port ' + binding.port].join(' · '));
-          node(item, 'p', ['Configured · ' + labels[binding.configured], 'Local TLS · ' + labels[binding.local], words(binding.state)].join(' · '), 'meta');
+          node(item, 'p', ['Configured · ' + labels[binding.configured], 'Local TLS · ' + labels[binding.local],
+            binding.enabled === false ? 'Listener disabled' : '', binding.probeAddress ? 'Probed ' + binding.probeAddress : '',
+            words(binding.state)].filter(Boolean).join(' · '), 'meta');
         }
       }
     }
@@ -2313,6 +2315,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       node(details, 'summary', [row.host, service?.name ?? row.service, service?.owner?.name].filter(Boolean).join(' · '));
       node(details, 'p', row.observedAt ? 'Last collected ' + new Date(row.observedAt).toLocaleString() : 'Awaiting signed collection', 'meta');
       if (row.iis) node(details, 'p', 'IIS coverage · ' + words(row.iis.state) + ' · ' + row.iis.count + ' bindings', 'meta');
+      if (row.winrm) node(details, 'p', 'WinRM HTTPS coverage · ' + words(row.winrm.state) + ' · ' + row.winrm.count + ' listeners', 'meta');
       const config = node(details, 'details', '', 'trust-draft');
       node(config, 'summary', 'Host collector configuration');
       node(config, 'pre', JSON.stringify(collector({ enrollment: row.id, revision: row.revision },

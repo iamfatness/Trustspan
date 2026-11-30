@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { validateDnsPolicy } from './trust-dns.mjs';
 import { evidenceKeyId, freshness, openSignedEnvelope } from './operator-evidence.mjs';
-import { validateWindowsStores, windowsHostname } from './trust-windows-store.mjs';
+import { validateWindowsStores, windowsHostname, windowsListenerKinds } from './trust-windows-store.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 
 const entityId = /^[a-zA-Z0-9:_./-]{1,180}$/;
@@ -160,12 +160,15 @@ export class TrustTopology {
           certificate.services.push({ id: enrollment.service, source, host: enrollment.host });
         }
       }
-      for (const binding of enrollment.iis?.bindings ?? []) {
-        for (const [kind, leaf] of [['windows-iis-binding', binding.configured], ['windows-local-tls', binding.local]]) {
-          if (!leaf) continue;
-          const certificate = add(leaf, kind, enrollment.observedAt, enrollment.iis.state);
-          certificate.services.push({ id: enrollment.service, source: kind, host: enrollment.host, site: binding.site,
-            port: binding.port, hostname: binding.hostname });
+      for (const kind of windowsListenerKinds) {
+        const local = kind === 'iis' ? 'windows-local-tls' : 'windows-winrm-local-tls';
+        for (const binding of enrollment[kind]?.bindings ?? []) {
+          for (const [source, leaf] of [['windows-' + kind + '-binding', binding.configured], [local, binding.local]]) {
+            if (!leaf) continue;
+            const certificate = add(leaf, source, enrollment.observedAt, enrollment[kind].state);
+            certificate.services.push({ id: enrollment.service, source, host: enrollment.host, site: binding.site,
+              port: binding.port, hostname: binding.hostname });
+          }
         }
       }
     }
@@ -317,9 +320,11 @@ export class TrustTopology {
       const inventory = current ? JSON.parse(current.document).inventory : null;
       const stores = (inventory?.stores ?? []).map(store =>
         ({ ...store, state: stale && store.state !== 'unverified' ? 'stale' : store.state }));
-      const iis = inventory?.iis && { ...inventory.iis,
-        state: stale && ['current', 'partial'].includes(inventory.iis.state) ? 'stale' : inventory.iis.state };
-      return { id, ...value, observedAt: current?.observed_at ?? null, stores, ...(iis && { iis }) };
+      const listeners = Object.fromEntries(windowsListenerKinds.filter(kind => inventory?.[kind]).map(kind => {
+        const { state, bindings } = inventory[kind];
+        return [kind, { state: stale && ['current', 'partial'].includes(state) ? 'stale' : state, bindings }];
+      }));
+      return { id, ...value, observedAt: current?.observed_at ?? null, stores, ...listeners };
     });
   }
 
@@ -335,7 +340,7 @@ export class TrustTopology {
       const enrollment = this.corrections(target).find(item => item.kind === 'windows-store' && item.id === payload.enrollment)?.value;
       assert.equal(enrollment?.revision, payload.revision, 'Windows enrollment changed');
       assert.ok(enrollment && enrollment.host === inventory.host, 'Windows collection is for a different host');
-      if (requirePin || enrollment.signer || inventory.iis) assert.equal(signer, enrollment.signer, 'Use the host’s pinned Windows signing key');
+      if (requirePin || enrollment.signer || windowsListenerKinds.some(kind => inventory[kind])) assert.equal(signer, enrollment.signer, 'Use the host’s pinned Windows signing key');
       const saved = this.db.prepare('SELECT revision,observed_at,document FROM trust_windows_stores WHERE scope=? AND id=?')
         .get(scope, payload.enrollment);
       if (saved?.revision === payload.revision && saved.observed_at >= payload.observedAt) {

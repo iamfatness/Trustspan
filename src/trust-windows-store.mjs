@@ -7,6 +7,8 @@ import { requireShape, sha256 } from './release-state.mjs';
 import { windowsCollector } from './trust-adcs.mjs';
 
 export const windowsHostname = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+export const windowsListenerKinds = ['iis', 'winrm'];
+const listenerKinds = inventory => windowsListenerKinds.filter(kind => Object.hasOwn(inventory, kind));
 const time = value => Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 
 function certificate(encoded) {
@@ -15,34 +17,44 @@ function certificate(encoded) {
   return { sha256: leaf.fingerprint256.replaceAll(':', '').toLowerCase(), expiresAt: leaf.validToDate.toISOString() };
 }
 
-function validateListeners(listeners) {
+function validateListeners(listeners, kind) {
   requireShape(listeners, ['state', 'bindings']);
   assert.ok(['current', 'partial', 'unverified', 'unavailable'].includes(listeners.state));
   assert.ok(Array.isArray(listeners.bindings) && listeners.bindings.length <= 64 &&
-    (['current', 'partial'].includes(listeners.state) || listeners.bindings.length === 0), 'Invalid IIS listener coverage');
+    (['current', 'partial'].includes(listeners.state) || listeners.bindings.length === 0), 'Invalid Windows listener coverage');
   const seen = new Set();
   for (const row of listeners.bindings) {
-    requireShape(row, ['site', 'ip', 'port', 'hostname', 'mode', 'store', 'configured', 'local']);
-    assert.ok(typeof row.site === 'string' && row.site.trim().length && /^[^\p{Cc}]{1,160}$/u.test(row.site), 'Invalid IIS site name');
+    requireShape(row, listenerFields(kind));
+    assert.ok(typeof row.site === 'string' && row.site.trim().length && /^[^\p{Cc}]{1,160}$/u.test(row.site), 'Invalid listener name');
     assert.ok(row.ip === '*' || isIP(row.ip) && !row.ip.includes('%'), 'Invalid listener address');
     assert.ok(Number.isInteger(row.port) && row.port >= 1 && row.port <= 65535, 'Invalid listener port');
     if (row.hostname !== '') assert.match(row.hostname, windowsHostname);
     assert.ok(['ip', 'sni', 'central'].includes(row.mode), 'Invalid IIS certificate source');
     assert.ok(row.store === null || typeof row.store === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(row.store));
     assert.ok(row.mode !== 'central' || row.configured === null, 'Central Certificate Store bindings cannot assert a local certificate hash');
+    if (kind === 'winrm') {
+      assert.ok(row.site === 'WinRM HTTPS' && row.mode === 'ip' && row.store === 'My' && typeof row.enabled === 'boolean',
+        'Invalid WinRM HTTPS listener');
+      assert.ok(row.local === null ? row.probeAddress === null : row.enabled && typeof row.probeAddress === 'string' &&
+        isIP(row.probeAddress) && !row.probeAddress.includes('%') && (row.ip === '*' || row.ip === row.probeAddress),
+      'WinRM TLS evidence must match an enabled listener address');
+    }
     for (const leaf of [row.configured, row.local]) if (leaf !== null) {
       requireShape(leaf, ['sha256', 'expiresAt']);
       assert.match(leaf.sha256, sha256);
       assert.ok(time(leaf.expiresAt));
     }
     const id = JSON.stringify([row.site, row.ip, row.port, row.hostname]);
-    assert.ok(!seen.has(id), 'Duplicate IIS HTTPS listener');
+    assert.ok(!seen.has(id), 'Duplicate Windows HTTPS listener');
     seen.add(id);
   }
 }
 
+const listenerFields = kind => ['site', 'ip', 'port', 'hostname', 'mode', 'store', 'configured', 'local',
+  ...(kind === 'winrm' ? ['enabled', 'probeAddress'] : [])];
+
 export function validateWindowsStores(inventory) {
-  requireShape(inventory, ['host', 'stores', ...(Object.hasOwn(inventory, 'iis') ? ['iis'] : [])]);
+  requireShape(inventory, ['host', 'stores', ...listenerKinds(inventory)]);
   assert.match(inventory.host, windowsHostname);
   assert.ok(Array.isArray(inventory.stores) && inventory.stores.length === 2 &&
     new Set(inventory.stores.map(item => item.name)).size === 2, 'Expected My and Root certificate stores');
@@ -60,13 +72,12 @@ export function validateWindowsStores(inventory) {
       assert.ok(time(certificate.expiresAt), 'Invalid certificate expiry');
     }
   }
-  if (inventory.iis) validateListeners(inventory.iis);
-  else assert.ok(!Object.hasOwn(inventory, 'iis'));
+  for (const kind of listenerKinds(inventory)) validateListeners(inventory[kind], kind);
   return inventory;
 }
 
 export function signWindowsStores(config, raw, key) {
-  requireShape(raw, ['host', 'stores', ...(Object.hasOwn(raw, 'iis') ? ['iis'] : [])]);
+  requireShape(raw, ['host', 'stores', ...listenerKinds(raw)]);
   assert.match(config.targetSha256, sha256);
   assert.match(config.enrollment, sha256);
   assert.match(config.revision, sha256);
@@ -81,18 +92,17 @@ export function signWindowsStores(config, raw, key) {
     }
     return { name: store.name, state: store.state, certificates: [...certificates.values()] };
   });
-  let iis;
-  if (Object.hasOwn(raw, 'iis')) {
-    requireShape(raw.iis, ['state', 'bindings']);
-    assert.ok(Array.isArray(raw.iis.bindings) && raw.iis.bindings.length <= 64);
-    const bindings = raw.iis.bindings.map(row => {
-      requireShape(row, ['site', 'ip', 'port', 'hostname', 'mode', 'store', 'configured', 'local']);
+  const listeners = Object.fromEntries(listenerKinds(raw).map(kind => {
+    requireShape(raw[kind], ['state', 'bindings']);
+    const { state, bindings } = raw[kind];
+    assert.ok(Array.isArray(bindings) && bindings.length <= 64);
+    return [kind, { state, bindings: bindings.map(row => {
+      requireShape(row, listenerFields(kind));
       return { ...row, configured: row.configured === null ? null : certificate(row.configured),
         local: row.local === null ? null : certificate(row.local) };
-    });
-    iis = { state: raw.iis.state, bindings };
-  }
-  const inventory = validateWindowsStores({ host: raw.host, stores, ...(iis && { iis }) });
+    }) }];
+  }));
+  const inventory = validateWindowsStores({ host: raw.host, stores, ...listeners });
   return seal({ schemaVersion: 1, kind: 'windows-stores', targetSha256: config.targetSha256, enrollment: config.enrollment,
     revision: config.revision, observedAt: new Date().toISOString(), inventory }, key);
 }
