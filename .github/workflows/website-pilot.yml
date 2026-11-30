@@ -36,7 +36,7 @@ jobs:
           curl --fail --silent --show-error --location --retry 3 \
             'https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-linux-amd64' \
             --output "$RUNNER_TEMP/cloudflared"
-          echo "56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf2  $RUNNER_TEMP/cloudflared" | sha256sum -c -
+          echo "56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf  $RUNNER_TEMP/cloudflared" | sha256sum -c -
           chmod 0755 "$RUNNER_TEMP/cloudflared"
       - name: Publish a one-time handoff request
         env:
