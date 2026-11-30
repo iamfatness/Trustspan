@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { validateDnsPolicy } from './trust-dns.mjs';
+import { freshness, openSignedEnvelope } from './operator-evidence.mjs';
+import { validateWindowsStores, windowsHostname } from './trust-windows-store.mjs';
 
 const entityId = /^[a-zA-Z0-9:_./-]{1,180}$/;
 const ciId = /^[a-f0-9]{32}$/;
@@ -13,7 +15,9 @@ export class TrustTopology {
     this.db.exec('CREATE TABLE IF NOT EXISTS trust_topology_edits (scope TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL,' +
       ' document TEXT NOT NULL, PRIMARY KEY(scope,kind,id));' +
       'CREATE TABLE IF NOT EXISTS trust_topology_history (scope TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,' +
-      ' document TEXT NOT NULL, at TEXT NOT NULL);');
+      ' document TEXT NOT NULL, at TEXT NOT NULL);' +
+      'CREATE TABLE IF NOT EXISTS trust_windows_stores (scope TEXT NOT NULL,id TEXT NOT NULL,observed_at TEXT NOT NULL,' +
+      ' revision TEXT NOT NULL,document TEXT NOT NULL,PRIMARY KEY(scope,id));');
   }
 
   scope(target) {
@@ -144,6 +148,16 @@ export class TrustTopology {
       }
     }
     const corrections = this.corrections(target);
+    const windowsStores = this.windowsStores(target, corrections);
+    for (const enrollment of windowsStores) {
+      for (const store of enrollment.stores) {
+        const source = store.name === 'My' ? 'windows-installed-certificate' : 'windows-installed-trust-anchor';
+        for (const item of store.certificates) {
+          const certificate = add(item, source, enrollment.observedAt, store.state);
+          certificate.services.push({ id: enrollment.service, source, host: enrollment.host });
+        }
+      }
+    }
     for (const { id, kind, value } of corrections) {
       if (kind !== 'certificate') continue;
       const certificate = add({ sha256: value.fingerprint }, 'manual', null);
@@ -152,7 +166,8 @@ export class TrustTopology {
       } else certificate.services.push({ id: value.service, source: 'manual', correction: id });
     }
     return { revision: hash({ snapshot, corrections }), services: snapshot?.services ?? [],
-      workflows: snapshot?.workflows ?? [], cis: snapshot?.ciOptions ?? [], certificates: [...certificates.values()], corrections };
+      workflows: snapshot?.workflows ?? [], cis: snapshot?.ciOptions ?? [], certificates: [...certificates.values()], corrections,
+      targetSha256: this.scope(target), windowsStores };
   }
 
   edit(target, actor, input) {
@@ -161,7 +176,7 @@ export class TrustTopology {
       const map = this.map(target);
       assert.equal(input.revision, map.revision, 'Topology changed. Reload before editing.');
       const { kind, value } = input;
-      assert.ok(['service', 'workflow', 'path', 'certificate', 'dns'].includes(kind), 'Unsupported topology correction');
+      assert.ok(['service', 'workflow', 'path', 'certificate', 'dns', 'windows-store'].includes(kind), 'Unsupported topology correction');
       const exists = id => map.services.some(item => item.id === id);
       let id = input.id;
       if (value === null) {
@@ -175,6 +190,17 @@ export class TrustTopology {
             'Choose a discovered workflow path');
           id = hash({ workflow: value.workflow, path: value.path });
           persisted = { ...value, config: validateDnsPolicy(value.config), updatedAt: new Date().toISOString() };
+        }
+        if (kind === 'windows-store') {
+          requireShape(value, ['host', 'service', 'maxAgeSeconds']);
+          assert.ok(typeof value.host === 'string' && exists(value.service) && !value.service.startsWith('entry:'), 'Choose the service for this host');
+          const host = value.host.toLowerCase().replace(/\.$/, '');
+          assert.match(host, windowsHostname, 'Enter the Windows DNS hostname');
+          assert.ok(Number.isInteger(value.maxAgeSeconds) && value.maxAgeSeconds >= 300 && value.maxAgeSeconds <= 604800,
+            'Store freshness must be between 300 seconds and seven days');
+          id = hash({ host, service: value.service });
+          const prior = map.corrections.find(item => item.kind === kind && item.id === id)?.value.revision;
+          persisted = { ...value, host, revision: hash({ value, prior, at: new Date().toISOString() }) };
         }
         if (kind === 'service') {
           requireShape(value, ['name', 'ci']);
@@ -228,5 +254,44 @@ export class TrustTopology {
     const row = this.db.prepare("SELECT document FROM trust_topology_edits WHERE scope=? AND kind='dns' AND id=?")
       .get(this.scope(target), hash({ workflow, path }));
     return row ? JSON.parse(row.document) : null;
+  }
+
+  windowsStores(target, corrections, now = Date.now()) {
+    const scope = this.scope(target);
+    const stored = this.db.prepare('SELECT revision,observed_at,document FROM trust_windows_stores WHERE scope=? AND id=?');
+    return corrections.filter(item => item.kind === 'windows-store').map(({ id, value }) => {
+      const row = stored.get(scope, id);
+      const current = row?.revision === value.revision ? row : null;
+      const stale = current && now - Date.parse(current.observed_at) > value.maxAgeSeconds * 1000;
+      const stores = (current ? JSON.parse(current.document).inventory.stores : []).map(store =>
+        ({ ...store, state: stale && store.state !== 'unverified' ? 'stale' : store.state }));
+      return { id, ...value, observedAt: current?.observed_at ?? null, stores };
+    });
+  }
+
+  publishWindowsStores(target, document, now = Date.now()) {
+    const scope = this.scope(target);
+    const { payload } = openSignedEnvelope(document, 'windows-stores', this.trust.scope(target).trust.evidenceKeys);
+    requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'enrollment', 'revision', 'observedAt', 'inventory']);
+    assert.equal(payload.targetSha256, scope, 'Windows collection belongs to a different target');
+    assert.match(payload.enrollment, sha256);
+    freshness(payload.observedAt, now, 1200);
+    const inventory = validateWindowsStores(payload.inventory);
+    return this.trust.transaction(() => {
+      const enrollment = this.corrections(target).find(item => item.kind === 'windows-store' && item.id === payload.enrollment)?.value;
+      assert.equal(enrollment?.revision, payload.revision, 'Windows enrollment changed');
+      assert.ok(enrollment && enrollment.host === inventory.host, 'Windows collection is for a different host');
+      const saved = this.db.prepare('SELECT revision,observed_at,document FROM trust_windows_stores WHERE scope=? AND id=?')
+        .get(scope, payload.enrollment);
+      if (saved?.revision === payload.revision && saved.observed_at >= payload.observedAt) {
+        const previous = JSON.parse(saved.document);
+        assert.equal(hash(previous.document), hash(document), 'Stale or conflicting Windows inventory collection');
+      } else {
+        this.db.prepare('INSERT INTO trust_windows_stores VALUES (?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET' +
+          ' observed_at=excluded.observed_at,revision=excluded.revision,document=excluded.document')
+          .run(scope, payload.enrollment, payload.observedAt, payload.revision, JSON.stringify({ inventory, document }));
+      }
+      return { enrollment: payload.enrollment, observedAt: payload.observedAt };
+    });
   }
 }

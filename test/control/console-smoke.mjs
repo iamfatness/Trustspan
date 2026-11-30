@@ -54,8 +54,11 @@ try {
   const owner = { id: 'owner', name: 'Checkout owner' };
   const support = { id: 'support', name: 'Payments support' };
   const entry = { id: 'checkout-service', name: 'Checkout gateway', ci: { id: 'checkout-ci', owner, support } };
-  const edges = [{ id: hash('checkout-path'), from: { id: 'entry:checkout', name: 'Customer browser' }, to: entry,
-    sources: ['configured-entry'], lastSeen: null }];
+  const browserEntry = { id: 'entry:checkout', name: 'Customer browser' };
+  const partner = { id: 'partner', name: 'Settlement partner' };
+  const edges = [{ id: hash({ from: browserEntry.id, to: entry.id }), from: browserEntry, to: entry,
+    sources: ['configured-entry'], lastSeen: null }, { id: hash({ from: entry.id, to: partner.id }), from: entry, to: partner,
+    sources: ['cmdb'], lastSeen: null }];
   trustPreview.discover(selected.targetId, { workflows: [{ id: 'checkout', name: 'Checkout', entry, edges }],
     unmatched: [{ id: 'partner', name: 'Settlement partner', reason: 'unmatched-ci' }] });
   db.close();
@@ -75,7 +78,9 @@ try {
   const checkAt = new Date().toISOString();
   const workflowCheck = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: selected.targetSha256,
     workflow: 'checkout', version, path: edges[0].id, policy, lane: 'live', observedAt: checkAt,
-    identitySha256: hash('fixture-cert'), trust: 'accepted', operation: 'passed', detail: 'Fixture payment passed' }, observer.privateKey);
+    identitySha256: hash('fixture-cert'), trust: 'accepted', operation: 'passed', detail: 'Fixture payment passed',
+    transport: { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', keyExchange: 'X25519', publicKeyAlgorithm: 'rsa',
+      rsaBits: 2048, curve: null, signatureOid: '1.2.840.113549.1.1.11' } }, observer.privateKey);
   assert.equal((await send('operator', 'check', workflowCheck)).status, 200);
   const source = '2'.repeat(40);
   const revision = '3'.repeat(64);
@@ -218,9 +223,88 @@ try {
   const collector = JSON.parse(await page.locator('.trust-collector-config').textContent());
   assert.equal(collector.provider, 'adcs-fixture');
   assert.equal(collector.coordinator.target, manifest.targetId);
+  await settingsView.selectOption('impact');
+  await page.getByRole('heading', { name: 'Workflow impact' }).waitFor();
+  await page.getByLabel('Dependency', { exact: true }).selectOption(hash('fixture-cert'));
+  await page.getByRole('button', { name: 'Assess impact' }).focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('heading', { name: 'Workflows with this dependency' }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Workflows with this dependency');
+  await page.getByText('Observed dependency · healthy · Payments support', { exact: true }).waitFor();
+  await page.getByText('Coverage gaps · 1', { exact: true }).click();
+  await page.getByText(/Settlement partner.*outside confirmed monitoring/).waitFor();
+  const downloaded = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed impact report' }).click();
+  assert.match((await downloaded).suggestedFilename(), /^trust-impact-[0-9a-f]{12}\.json$/);
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    await page.setViewportSize({ width: 1440, height: 980 });
+    await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-impact-desktop.png'), fullPage: true });
+  }
   await page.setViewportSize({ width: 390, height: 840 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  console.log('Chrome verified role login, signed approval, decision history, issuer configuration, collector enrollment, and mobile layout.');
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-impact-mobile.png'), fullPage: true });
+  }
+  await settingsView.selectOption('cbom');
+  await page.getByText(/1 of 1 required paths have current TLS metadata/).waitFor();
+  await page.getByText(/Server public key · rsa · 2048 bits · Certificate signature OID/).waitFor();
+  const cbomDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download CycloneDX CBOM' }).click();
+  assert.equal((await cbomDownload).suggestedFilename(), 'trustspan-cbom.json');
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-cbom-mobile.png'), fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 980 });
+    await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-cbom-desktop.png'), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 840 });
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await wait(5);
+    const failed = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: selected.targetSha256,
+      workflow: 'checkout', version, path: edges[0].id, policy, lane: 'live', observedAt: new Date().toISOString(),
+      identitySha256: null, trust: 'rejected', operation: 'unverified', detail: 'Fixture checkout rejected the server certificate' }, observer.privateKey);
+    assert.equal((await send('operator', 'check', failed)).status, 200);
+  }
+  await page.getByRole('button', { name: 'Trust health' }).click();
+  await page.getByText('Open incident · 1 affected paths', { exact: true }).click();
+  await page.getByRole('button', { name: 'Acknowledge incident' }).click();
+  await page.getByText('Acknowledged by operator-console', { exact: true }).waitFor();
+  await page.getByLabel('Mitigation note').fill('Restored the approved checkout certificate and started client verification.');
+  await page.getByRole('button', { name: 'Add mitigation note' }).click();
+  await page.getByText('Mitigation by operator-console', { exact: true }).waitFor();
+  const incidentDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed incident' }).click();
+  assert.equal((await incidentDownload).suggestedFilename(), 'checkout-incident.json');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-incident-mobile.png'), fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 980 });
+    await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-incident-desktop.png'), fullPage: true });
+  }
+  await page.getByRole('button', { name: 'Trust setup' }).click();
+  await settingsView.selectOption('topology');
+  await page.getByText('Set a workflow DNS policy', { exact: true }).click();
+  await page.getByLabel('Workflow hostname').fill('checkout.corp.example');
+  await page.getByLabel('DNS zone', { exact: true }).fill('corp.example');
+  await page.getByLabel('Trusted DNS-over-HTTPS URL').fill('https://resolver.corp.example/dns-query');
+  await page.getByText('Zone records and policy', { exact: true }).click();
+  await page.getByLabel('Check zone records using the trusted resolver').check();
+  await page.getByLabel('Expected nameservers').fill('ns1.corp.example');
+  await page.getByLabel('Compare CAA records to an exact set').check();
+  await page.getByLabel('Expected CAA records').fill('0 issue ca.example');
+  await page.getByLabel('Require authenticated DNSSEC delegation').check();
+  await page.getByRole('button', { name: 'Save DNS policy' }).click();
+  await page.getByRole('heading', { name: 'Workflow DNS policies' }).waitFor();
+  await page.getByText('checkout.corp.example · A · checkout', { exact: true }).click();
+  await page.getByText(/"expectedCaa": \[/).waitFor();
+  await page.getByText('Enroll Windows certificate stores', { exact: true }).click();
+  await page.getByLabel('Windows DNS hostname').fill('checkout.corp.example');
+  await page.getByLabel('Service deployed on the host').selectOption('checkout-service');
+  await page.getByRole('button', { name: 'Save Windows store enrollment' }).click();
+  await page.getByRole('heading', { name: 'Windows certificate stores' }).waitFor();
+  await page.getByText('checkout.corp.example · Checkout gateway', { exact: true }).click();
+  await page.getByText('Windows store collector enrollment', { exact: true }).click();
+  await page.getByText(/"enrollment": "[a-f0-9]{64}"/).waitFor();
+  console.log('Chrome verified approvals, issuer, DNS and Windows store settings, impact, CBOM download, incident response, and mobile layout.');
 } finally {
   await browser?.close();
   server.kill();

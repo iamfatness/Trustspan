@@ -2,18 +2,20 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { createServer as createPortReservation } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { digest, target } from '../../src/operator-evidence.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { signAdcsInventory } from '../../src/trust-adcs.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { signWindowsStores } from '../../src/trust-windows-store.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'trustspan-connected-'));
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
@@ -355,6 +357,12 @@ try {
   await until('Teams receiver got DNS incident', () => teamsReceipts.slice(previousIncidents).some(card =>
     card.attachments[0].content.body[0].text.includes('trust-incident-opened') &&
     card.attachments[0].content.body.some(block => block.text?.includes('DNS returned no usable address'))));
+  const incidentId = (await api('')).workflows[0].incident.id;
+  const acknowledgment = { incident: incidentId, request: '5bb98f44-4d1c-40c3-8c11-c859d1f238e1', type: 'acknowledged', note: '' };
+  await api('/checkout/incident', acknowledgment);
+  await api('/checkout/incident', acknowledgment);
+  await api('/checkout/incident', { incident: incidentId, request: 'b1379a01-03de-42bd-b3b8-531187a1c203',
+    type: 'mitigation', note: 'Restored the approved resolver result.' });
   const networkLookup = async () => [{ address }];
   const rejectedTls = await postProbe(payments.id, { dns, networkLookup, url: badOrigin });
   assert.equal(rejectedTls.dns.status, 'resolved');
@@ -363,23 +371,100 @@ try {
   assert.equal((await health()).state, 'healthy');
   await until('Teams receiver got DNS recovery', () => teamsReceipts.slice(previousIncidents).some(card =>
     card.attachments[0].content.body[0].text.includes('trust-incident-recovered')));
+  const incidentBundle = await api('/checkout/incident-export?id=' + incidentId);
+  const incidentSummary = verifyTrustExport(incidentBundle, 'trust-incident', verificationScope(verification));
+  assert.equal(incidentSummary.actions, 2);
+  assert.equal(incidentSummary.recoveryVerified, true);
   const dnsRehearsalStart = new Date().toISOString();
   for (const path of workflow.paths) {
     await postProbe(path.id, { lane: 'rehearsal', policy, ...(path.id === payments.id && { dns, networkLookup }) });
   }
   const dnsRehearsal = await api('/checkout/rehearse', { policy, since: dnsRehearsalStart });
   assert.equal(verifyTrustExport(dnsRehearsal, 'workflow-rehearsal', verificationScope(verification)).status, 'healthy');
+  const mapForImpact = await (await setup('topology', 'operator')).json();
+  const windowsHost = 'settlement.corp.example';
+  assert.equal((await setup('topology', 'operator', { revision: mapForImpact.revision, kind: 'windows-store', id: '',
+    value: { host: windowsHost, service: settlement.to.id, maxAgeSeconds: 3600 } })).status, 200);
+  const { id: storeId, revision: storeRevision } = (await (await setup('topology', 'operator')).json()).windowsStores[0];
+  const installed = new X509Certificate(readFileSync(outsidePolicy.cert));
+  const potentialCertificate = installed.fingerprint256.replaceAll(':', '').toLowerCase();
+  const windowsConfig = { targetSha256: selected.targetSha256, enrollment: storeId, revision: storeRevision };
+  const storeObservation = host => signWindowsStores(windowsConfig, { host, stores: [
+    { name: 'My', state: 'current', certificates: [installed.raw.toString('base64')] },
+    { name: 'Root', state: 'current', certificates: [] },
+  ] }, observer.privateKey);
+  assert.equal((await setup('windows-observation', 'admin', storeObservation(windowsHost))).status, 403);
+  assert.equal((await setup('windows-observation', 'operator', storeObservation('other.corp.example'))).status, 409);
+  const storeCheck = storeObservation(windowsHost);
+  assert.equal((await setup('windows-observation', 'operator', storeCheck)).status, 200);
+  assert.equal((await setup('windows-observation', 'operator', storeCheck)).status, 200);
+  const mapWithCertificate = await (await setup('topology', 'operator')).json();
+  assert.equal((await setup('topology', 'operator', { revision: mapWithCertificate.revision, kind: 'path', id: '',
+    value: { workflow: workflow.id, from: settlement.to.id, to: payments.to.id, hidden: false } })).status, 200);
+  const impact = async (kind, id) => {
+    const response = await setup('impact', 'operator', { kind, id });
+    const report = await response.json();
+    assert.ok(response.ok, report.error);
+    return report;
+  };
+  const potential = await impact('certificate', potentialCertificate);
+  const [match] = potential.workflows[0].matches;
+  assert.equal(match.confidence, 'potential');
+  assert.deepEqual(match.basis, ['windows-installed-certificate']);
+  assert.ok(match.chain.fromEntry && match.chain.edges.some(edge => edge.id === payments.id));
+  assert.ok(potential.gaps.some(gap => gap.path.from.id === settlement.to.id && gap.path.to.id === payments.to.id));
+  const observed = await impact('dns', 'localhost');
+  const verifiedImpact = verifyTrustExport(observed.evidence, 'trust-impact', verificationScope(verification));
+  assert.equal(verifiedImpact.observed, 1);
+  const cbom = await (await setup('cbom', 'operator')).json();
+  assert.equal(cbom.coverage.covered, workflow.paths.length);
+  assert.equal(cbom.bom.specVersion, '1.6');
+  assert.ok(cbom.bom.components.some(item => item.cryptoProperties.certificateProperties?.signatureAlgorithmRef));
+  assert.ok(cbom.bom.services.every(item => item.name.startsWith('Workflow path ')));
+  assert.doesNotMatch(JSON.stringify(cbom.bom), /payments on-call|Checkout gateway|localhost/);
+  if (process.env.TRUSTSPAN_CBOM_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_CBOM_EVIDENCE, JSON.stringify(cbom.bom, null, 2) + '\n');
+  if (process.env.TRUSTSPAN_DEMO_SCREENSHOTS) {
+    const directory = process.env.TRUSTSPAN_DEMO_SCREENSHOTS;
+    mkdirSync(directory, { recursive: true });
+    const { chromium } = await import(pathToFileURL(process.env.TRUSTSPAN_PLAYWRIGHT).href);
+    const browser = await chromium.launch({ channel: 'chrome', headless: true });
+    try {
+      const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
+      await page.goto(base);
+      await page.getByLabel('Role token').fill(access);
+      await page.getByRole('button', { name: 'Connect' }).click();
+      await page.getByRole('button', { name: 'Trust health' }).click();
+      await page.getByText('Recovered incident', { exact: true }).click();
+      await page.getByText('Workflow recovered', { exact: true }).waitFor();
+      await page.getByText('Restored the approved resolver result.', { exact: true }).waitFor();
+      await page.screenshot({ path: join(directory, 'checkout-incident-recovery.png'), fullPage: true });
+      await page.getByRole('button', { name: 'Trust setup' }).click();
+      const settings = page.locator('#trust-settings-view');
+      await settings.selectOption('impact');
+      await page.getByLabel('Dependency', { exact: true }).selectOption(potentialCertificate);
+      await page.getByRole('button', { name: 'Assess impact' }).click();
+      await page.getByText(/Potential dependency.*settlement operations/).waitFor();
+      await page.getByText(/Coverage gaps/).click();
+      await page.screenshot({ path: join(directory, 'checkout-workflow-impact.png'), fullPage: true });
+      await settings.selectOption('cbom');
+      await page.getByText(/required paths have current TLS metadata/).waitFor();
+      await page.screenshot({ path: join(directory, 'checkout-cryptographic-inventory.png'), fullPage: true });
+    } finally {
+      await browser.close();
+    }
+  }
   assert.deepEqual(fixtureErrors, []);
   if (process.env.TRUSTSPAN_CONNECTED_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_CONNECTED_EVIDENCE, JSON.stringify({
       schemaVersion: 1, scenario: 'connected-checkout-fixture', scope: 'Local HTTPS connector fixtures and webhook receiver',
       outcomes: { tracedPaymentPath: true, declaredSettlementPath: true, updatedSupportGroup: true,
         liveTlsFailure: true, incidentDelivered: true, recoveryDelivered: true, candidateRehearsalVerifiedOffline: true,
-        signedDirectoryCaCompromiseDelivered: true, dnsFailureClassifiedAndRecoveryDelivered: true },
-      verification, rehearsal: evidence,
+        signedDirectoryCaCompromiseDelivered: true, dnsFailureClassifiedAndRecoveryDelivered: true,
+        transitiveImpactWithCoverageGaps: true, windowsStoreInventoryJoinedAsPotentialImpact: true },
+      verification, rehearsal: evidence, impact: observed.evidence, incident: incidentBundle,
     }, null, 2) + '\n');
   }
-  console.log('Connected checkout verified discovery, ownership, AD CS inventory and compromise, DNS and TLS failures, alerts, recovery, and signed rehearsal.');
+  console.log('Connected checkout verified discovery, ownership, issuer and Windows inventory, DNS and TLS failures, notifications, recovery, signed reports, and CBOM.');
 } finally {
   if (child && child.exitCode === null && child.signalCode === null) child.kill();
   await childExit;

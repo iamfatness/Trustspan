@@ -23,6 +23,7 @@ function verifyPaths(paths, scope, expected) {
     assert.equal(payload.lane, expected.lane);
     assert.equal(payload.observedAt, item.observedAt);
     assert.equal(hash(payload.dns ?? null), hash(item.dns ?? null), 'DNS result differs from the signed probe');
+    assert.equal(hash(payload.transport ?? null), hash(item.transport ?? null), 'TLS metadata differs from the signed probe');
     assert.equal(hash(payload.retirement ?? null), hash(item.retirement), 'Retirement result differs from the signed probe');
     assert.ok(payload.observedAt >= expected.since && Date.parse(payload.observedAt) <= Date.parse(expected.at) + 5000,
       'Probe was outside the evidence window');
@@ -38,9 +39,59 @@ function verifyPaths(paths, scope, expected) {
 }
 
 export function verifyTrustExport(document, kind, scope, waveScopes = new Map(), now = Date.now()) {
-  assert.ok(['workflow-rehearsal', 'trust-rollout'].includes(kind), 'Unknown trust export kind');
+  assert.ok(['workflow-rehearsal', 'trust-rollout', 'trust-impact', 'trust-incident'].includes(kind), 'Unknown trust export kind');
   const { payload } = openSignedEnvelope(document, kind, [scope.coordinator]);
   assert.ok(Number.isFinite(Date.parse(payload.at)) && Date.parse(payload.at) <= now + 5000, 'Export time is invalid');
+  if (kind === 'trust-incident') {
+    assert.equal(payload.targetSha256, scope.selected.targetSha256);
+    assert.ok(payload.events.length > 0 && payload.events[0].open && payload.events.length === payload.checks.length,
+      'Incident timeline is incomplete');
+    let previous = '';
+    for (const [index, event] of payload.events.entries()) {
+      assert.equal(event.id, payload.id);
+      assert.equal(event.workflow, payload.workflow);
+      assert.ok(event.at >= previous && event.at <= payload.at, 'Incident timeline is out of order');
+      assert.ok(event.open || index === payload.events.length - 1, 'Incident was already closed');
+      previous = event.at;
+      const check = payload.checks[index];
+      if (!check) continue;
+      verifyPaths(check.paths, scope, { ...check, workflow: payload.workflow, lane: 'live', at: event.at });
+      if (!event.open) assert.ok(check.state === 'healthy' && check.paths.every(item => item.status === 'healthy'),
+        'Recovery requires fresh, passing live checks for every required path');
+    }
+    const closed = !payload.events.at(-1).open;
+    return { kind, workflow: payload.workflow, incident: payload.id, status: closed ? 'recovered' : 'open',
+      recoveryVerified: closed && Boolean(payload.checks.at(-1)), actions: payload.actions.length,
+      missingEvidenceEvents: payload.checks.filter(item => !item).length, at: payload.at };
+  }
+  if (kind === 'trust-impact') {
+    assert.equal(payload.targetSha256, scope.selected.targetSha256);
+    assert.match(payload.revision, /^[a-f0-9]{64}$/);
+    let observed = 0;
+    for (const { workflow, version, matches } of payload.workflows) {
+      for (const match of matches) {
+        assert.ok(['observed', 'potential'].includes(match.confidence));
+        if (match.confidence === 'potential') continue;
+        const { payload: check } = openSignedEnvelope(match.evidence, 'workflow-check', scope.trust.evidenceKeys);
+        assert.equal(check.targetSha256, payload.targetSha256);
+        assert.equal(check.workflow, workflow);
+        assert.equal(check.version, version);
+        assert.equal(check.path, match.path.id);
+        assert.equal(check.lane, 'live');
+        assert.equal(check.observedAt, match.observedAt);
+        assert.ok(Date.parse(check.observedAt) <= Date.parse(payload.at) + 5000);
+        if (payload.subject.kind === 'certificate') {
+          assert.equal(check.identitySha256, payload.subject.id);
+          assert.equal(check.trust, 'accepted');
+        }
+        if (payload.subject.kind === 'dns') assert.equal(check.dns?.name, payload.subject.id);
+        if (payload.subject.kind === 'service') assert.equal(match.path.to.id, payload.subject.id);
+        observed++;
+      }
+    }
+    return { kind, subject: payload.subject, revision: payload.revision, workflows: payload.workflows.length,
+      observed, gaps: payload.gaps.length, at: payload.at };
+  }
   if (kind === 'workflow-rehearsal') {
     assert.equal(payload.targetSha256, scope.selected.targetSha256);
     verifyPaths(payload.paths, scope, { ...payload, lane: 'rehearsal' });

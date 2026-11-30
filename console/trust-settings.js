@@ -61,7 +61,7 @@ const authChoices = [['bearer', 'Bearer token'], ['oauth', 'OAuth client credent
 const routeChoices = [['slack', 'Slack webhook'], ['teams', 'Microsoft Teams workflow'], ['webhook', 'Generic webhook']];
 const split = value => value.split(/[,\s]+/).filter(Boolean);
 
-export function mountTrustSettings(request) {
+export function mountTrustSettings(request, downloadTrustRecord) {
   const root = document.getElementById('trust-settings-content');
   const select = document.getElementById('trust-settings-target');
   const status = document.getElementById('trust-settings-notice');
@@ -70,6 +70,101 @@ export function mountTrustSettings(request) {
   let generation = 0;
   let nextRoute = 0;
   const api = (action, data) => request('/' + select.value + '/' + action, undefined, data, '/trust-settings');
+
+  function renderCbom(parent, { coverage, rows, bom }) {
+    const block = section(parent, 'Cryptographic inventory');
+    node(block, 'p', `${coverage.covered} of ${coverage.required} required paths have current TLS metadata · ${coverage.inventoryCertificates} inventoried certificates`, 'meta');
+    const paths = node(block, 'ul', '', 'trust-paths');
+    for (const { workflow, from, to, transport } of rows) {
+      const path = node(paths, 'li', '', 'trust-path');
+      node(path, 'strong', workflow + ' · ' + from + ' → ' + to);
+      if (!transport) {
+        node(path, 'p', 'Current cryptographic use is unverified.', 'meta');
+        continue;
+      }
+      node(path, 'p', [transport.protocol, transport.cipher, transport.keyExchange ? 'Key establishment · ' + transport.keyExchange :
+        'Key establishment unverified'].filter(Boolean).join(' · '), 'meta');
+      node(path, 'p', [transport.publicKeyAlgorithm ? 'Server public key · ' + transport.publicKeyAlgorithm : 'Server public key algorithm unverified',
+        transport.rsaBits ? transport.rsaBits + ' bits' : transport.curve, transport.signatureOid ? 'Certificate signature OID · ' + transport.signatureOid :
+          'Certificate signature algorithm unverified'].filter(Boolean).join(' · '), 'meta');
+    }
+    const download = node(block, 'button', 'Download CycloneDX CBOM', 'plain');
+    download.type = 'button';
+    download.addEventListener('click', () => downloadTrustRecord('trustspan-cbom', bom));
+  }
+
+  function renderImpact(parent, { subjects }, current) {
+    const block = section(parent, 'Workflow impact');
+    if (!subjects.length) {
+      node(block, 'p', 'Discover services, enroll a DNS policy, or collect a certificate observation to assess impact.');
+      return;
+    }
+    const form = node(block, 'form', '', 'trust-form');
+    const labels = { certificate: 'Certificate', dns: 'DNS hostname', service: 'Service' };
+    const kind = field(form, 'Dependency type', { choices: Object.entries(labels).filter(([id]) => subjects.some(item => item.kind === id)),
+      value: subjects[0].kind });
+    const subject = field(form, 'Dependency', { choices: [] });
+    const run = node(form, 'button', 'Assess impact');
+    run.type = 'submit';
+    const message = node(form, 'p', '', 'meta');
+    message.setAttribute('role', 'status');
+    const output = node(block, 'div');
+    const display = item => item.kind === 'certificate' ? (item.name === item.id ? '' : item.name + ' · ') + item.id.slice(0, 16) + '…' : item.name;
+    function updateChoices() {
+      subject.replaceChildren();
+      for (const item of subjects.filter(item => item.kind === kind.value)) node(subject, 'option', display(item)).value = item.id;
+      output.replaceChildren();
+      message.textContent = '';
+    }
+    updateChoices();
+    kind.addEventListener('change', updateChoices);
+    subject.addEventListener('change', () => { output.replaceChildren(); message.textContent = ''; });
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      run.disabled = kind.disabled = subject.disabled = true;
+      message.textContent = 'Assessing impact…';
+      output.replaceChildren();
+      try {
+        const report = await api('impact', { kind: kind.value, id: subject.value });
+        if (current !== generation) return;
+        const title = node(output, 'h3', report.workflows.length ? 'Workflows with this dependency' : 'No linked workflows');
+        title.tabIndex = -1;
+        run.disabled = kind.disabled = subject.disabled = false;
+        title.focus();
+        message.textContent = '';
+        if (report.subject.kind === 'certificate') node(output, 'code', report.subject.id, 'trust-fingerprint');
+        for (const workflow of report.workflows) {
+          const item = node(output, 'details', '', 'trust-draft');
+          const observed = workflow.matches.filter(match => match.confidence === 'observed').length;
+          node(item, 'summary', workflow.name + ' · ' + observed + ' observed · ' + (workflow.matches.length - observed) + ' potential');
+          if (report.workflows.length === 1) item.open = true;
+          const paths = node(item, 'ul', '', 'trust-paths');
+          for (const match of workflow.matches) {
+            const path = node(paths, 'li', '', 'trust-path');
+            const chain = match.chain.edges.map(edge => edge.from.name).concat(match.path.from.name, match.path.to.name);
+            node(path, 'strong', chain.join(' → '));
+            node(path, 'p', [match.confidence === 'observed' ? 'Observed dependency' : 'Potential dependency',
+              match.status.replaceAll('-', ' '), match.owner?.name ?? 'Support group unresolved'].join(' · '), 'meta');
+            node(path, 'p', 'Sources: ' + match.basis.join(', ').replaceAll('-', ' ') +
+              (match.chain.fromEntry ? '' : ' · Connection to workflow entry is unverified'), 'meta');
+          }
+        }
+        if (report.gaps.length) {
+          const coverage = node(output, 'details', '', 'trust-draft');
+          node(coverage, 'summary', 'Coverage gaps · ' + report.gaps.length);
+          const gaps = node(coverage, 'ul', '', 'trust-paths');
+          for (const gap of report.gaps) node(gaps, 'li', gap.name + ' · ' + gap.path.from.name + ' → ' + gap.path.to.name + ' · ' + gap.reason, 'trust-path');
+        }
+        const download = node(output, 'button', 'Download signed impact report', 'plain');
+        download.type = 'button';
+        download.addEventListener('click', () => downloadTrustRecord('trust-impact-' + report.revision.slice(0, 12), report.evidence));
+      } catch (error) {
+        if (current === generation) message.textContent = error.message + ' Select a current dependency and try again.';
+      } finally {
+        run.disabled = kind.disabled = subject.disabled = false;
+      }
+    });
+  }
 
   function renderIntegrations(parent, view) {
     const config = view.config ?? {};
@@ -379,6 +474,20 @@ export function mountTrustSettings(request) {
         node(entry, 'pre', JSON.stringify({ path: value.path, dns: value.config }, null, 2), 'trust-collector-config');
       }
     }
+    if (map.windowsStores.length) {
+      const windows = section(parent, 'Windows certificate stores');
+      for (const source of map.windowsStores) {
+        const entry = node(windows, 'details', '', 'trust-draft');
+        node(entry, 'summary', source.host + ' · ' + (labels.get(source.service) ?? source.service));
+        node(entry, 'p', source.observedAt ? 'Last collected ' + new Date(source.observedAt).toLocaleString() : 'Awaiting signed collection', 'meta');
+        for (const store of source.stores) node(entry, 'p', store.name + ' · ' + store.certificates.length + ' public certificates · ' + store.state, 'meta');
+        const enrollment = node(entry, 'details', '', 'trust-draft');
+        node(enrollment, 'summary', 'Windows store collector enrollment');
+        node(enrollment, 'pre', JSON.stringify({ targetSha256: map.targetSha256, enrollment: source.id, revision: source.revision,
+          signingKeyFile: 'observer.pem', coordinator: { origin: window.location.origin, target: selected.id,
+            tokenEnv: 'TRUSTSPAN_COLLECTOR_TOKEN' } }, null, 2), 'trust-collector-config');
+      }
+    }
     if (!selected.topology) return;
     const corrections = section(parent, 'Manual corrections');
     node(corrections, 'p', 'Corrections stay in place when discovery runs again. You can reset them to use discovery evidence.');
@@ -406,6 +515,17 @@ export function mountTrustSettings(request) {
       { name: serviceName.value, ci: ci.value === 'unlink' ? '' : ci.value || null }));
 
     if (allServices.length) {
+      const windowsEditor = node(corrections, 'details', '', 'trust-draft');
+      node(windowsEditor, 'summary', 'Enroll Windows certificate stores');
+      const windowsForm = node(windowsEditor, 'form', '', 'trust-form');
+      const host = field(windowsForm, 'Windows DNS hostname');
+      const service = field(windowsForm, 'Service deployed on the host', { choices: allServices, value: allServices[0][0] });
+      const age = field(windowsForm, 'Maximum store evidence age in hours', { type: 'number', value: 24 });
+      age.min = '1';
+      age.max = '168';
+      perform(windowsForm, 'Save Windows store enrollment', () => edit('windows-store', '', {
+        host: host.value.trim(), service: service.value, maxAgeSeconds: Number(age.value) * 3600,
+      }));
       const workflowEditor = node(corrections, 'details', '', 'trust-draft');
       node(workflowEditor, 'summary', 'Add or rename a workflow');
       const workflowForm = node(workflowEditor, 'form', '', 'trust-form');
@@ -447,6 +567,20 @@ export function mountTrustSettings(request) {
       const expected = field(resolverForm, 'Expected addresses', { optional: true, hint: 'Use a comma-separated exact set or leave blank to require any usable answer.' });
       const resolver = field(resolverForm, 'Trusted DNS-over-HTTPS URL', { type: 'url', optional: true, hint: 'Leave blank to use the observer’s system resolver.' });
       const dnssec = field(resolverForm, 'Require DNSSEC validation from the trusted resolver', { type: 'checkbox' });
+      const zoneOptions = node(resolverForm, 'details', '', 'trust-draft');
+      node(zoneOptions, 'summary', 'Zone records and policy');
+      const collectZone = field(zoneOptions, 'Check zone records using the trusted resolver', { type: 'checkbox' });
+      const nameservers = field(zoneOptions, 'Expected nameservers', { optional: true, hint: 'Enter an exact comma-separated set, or leave blank to observe the set.' });
+      const compareCaa = field(zoneOptions, 'Compare CAA records to an exact set', { type: 'checkbox' });
+      const caa = field(zoneOptions, 'Expected CAA records', { type: 'textarea', optional: true,
+        hint: 'Enter one record per line as flags, tag, and value. A blank set expects zero CAA records at the zone apex.' });
+      const requireDs = field(zoneOptions, 'Require authenticated DNSSEC delegation', { type: 'checkbox' });
+      const updateZoneInputs = () => {
+        nameservers.disabled = compareCaa.disabled = requireDs.disabled = !collectZone.checked;
+        caa.disabled = !collectZone.checked || !compareCaa.checked;
+      };
+      collectZone.addEventListener('change', updateZoneInputs);
+      compareCaa.addEventListener('change', updateZoneInputs);
       function loadPolicy() {
         const saved = dnsPolicies.find(item => item.value.workflow === workflow.value && item.value.path === path.value)?.value.config;
         name.value = saved?.name ?? '';
@@ -455,6 +589,12 @@ export function mountTrustSettings(request) {
         expected.value = saved?.expectedAddresses.join(', ') ?? '';
         resolver.value = saved?.resolverUrl ?? '';
         dnssec.checked = Boolean(saved?.requireDnssec);
+        collectZone.checked = Boolean(saved?.zoneChecks);
+        nameservers.value = saved?.zoneChecks?.expectedNameservers.join(', ') ?? '';
+        compareCaa.checked = Array.isArray(saved?.zoneChecks?.expectedCaa);
+        caa.value = saved?.zoneChecks?.expectedCaa?.join('\n') ?? '';
+        requireDs.checked = Boolean(saved?.zoneChecks?.requireDs);
+        updateZoneInputs();
       }
       function loadPaths() {
         path.replaceChildren();
@@ -468,6 +608,9 @@ export function mountTrustSettings(request) {
       perform(resolverForm, 'Save DNS policy', () => edit('dns', '', { workflow: workflow.value, path: path.value, config: {
         name: name.value.trim(), zone: zone.value.trim(), recordType: type.value, resolverUrl: resolver.value.trim(),
         requireDnssec: dnssec.checked, expectedAddresses: split(expected.value),
+        ...(collectZone.checked && { zoneChecks: { expectedNameservers: split(nameservers.value),
+          expectedCaa: compareCaa.checked ? caa.value.split(/\r?\n/).map(line => line.trimStart()).filter(line => line.trim()) : null,
+          requireDs: requireDs.checked } }),
       } }));
     }
     if (map.corrections.length) {
@@ -490,7 +633,8 @@ export function mountTrustSettings(request) {
     menu.replaceChildren();
     if (!selected) return;
     const previous = menu.dataset.view || 'topology';
-    const options = [['topology', 'Service and certificate map'], ['issuers', 'Issuer lifecycle']];
+    const options = [['topology', 'Service and certificate map'], ['impact', 'Workflow impact'],
+      ['issuers', 'Issuer lifecycle'], ['cbom', 'Cryptographic inventory']];
     if (selected.integrations) options.push(['integrations', 'Integrations']);
     if (selected.access) options.push(['access', 'Access controls']);
     for (const [id, label] of options) node(menu, 'option', label).value = id;
@@ -503,6 +647,8 @@ export function mountTrustSettings(request) {
       if (menu.value === 'integrations') renderIntegrations(root, data);
       else if (menu.value === 'access') renderAccess(root, data);
       else if (menu.value === 'issuers') renderIssuers(root, data, selected);
+      else if (menu.value === 'impact') renderImpact(root, data, current);
+      else if (menu.value === 'cbom') renderCbom(root, data);
       else renderTopology(root, data, selected);
       status.textContent = '';
     } catch (error) {

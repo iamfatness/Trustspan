@@ -19,13 +19,15 @@ const keys = generateKeyPairSync('ed25519');
 const signingKeyFile = join(root, 'observer.pem');
 writeFileSync(signingKeyFile, keys.privateKey.export({ type: 'pkcs8', format: 'pem' }));
 
-function reply(packet, flags, variant) {
+function answer(packet, flags, value) {
   const end = packet.indexOf(0, 12) + 5;
   const key = packet.subarray(0, 2);
-  const header = Buffer.from([key[0], key[1], flags >> 8, flags & 255, 0, 1, 0, variant === 'none' ? 0 : 1, 0, 0, 0, 0]);
+  const header = Buffer.from([key[0], key[1], flags >> 8, flags & 255, 0, 1, 0, value ? 1 : 0, 0, 0, 0, 0]);
   const question = packet.subarray(12, end);
-  const record = Buffer.from([192, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 127, 0, 0, variant === 'changed' ? 2 : 1]);
-  return Buffer.concat(variant === 'none' ? [header, question] : [header, question, record]);
+  if (!value) return Buffer.concat([header, question]);
+  const type = packet.readUInt16BE(end - 4);
+  const record = Buffer.from([192, 12, type >> 8, type & 255, 0, 1, 0, 0, 0, 60, value.length >> 8, value.length & 255]);
+  return Buffer.concat([header, question, record, value]);
 }
 
 async function server(name, handler) {
@@ -73,7 +75,8 @@ try {
     assert.equal(request.redirect, 'error');
     const packet = Buffer.from(request.body);
     assert.ok(packet.readUInt16BE(2) & 0x20);
-    return new Response(reply(packet, flags, variant), { headers: { 'content-type': 'application/dns-message' } });
+    const value = variant === 'none' ? null : Buffer.from([127, 0, 0, variant === 'changed' ? 2 : 1]);
+    return new Response(answer(packet, flags, value), { headers: { 'content-type': 'application/dns-message' } });
   };
   const secure = await checkWorkflowDns(doh, host, { fetcher: fetcher(0x81a0, 'accepted') });
   assert.equal(secure.status, 'resolved');
@@ -81,8 +84,37 @@ try {
   assert.equal((await checkWorkflowDns(doh, host, { fetcher: fetcher(0x8180, 'accepted') })).status, 'unverified');
   assert.equal((await checkWorkflowDns(doh, host, { fetcher: fetcher(0x81a3, 'none') })).status, 'missing');
   assert.equal((await checkWorkflowDns(doh, host, { fetcher: fetcher(0x8182, 'none') })).status, 'unverified');
+  const wireName = name => Buffer.concat([...name.split('.').flatMap(label => [Buffer.from([label.length]), Buffer.from(label)]), Buffer.from([0])]);
+  const soadata = Buffer.alloc(20);
+  soadata.writeUInt32BE(2026113001);
+  const zoneFetcher = ({ issuer = 'ca.example', omitDs = false, validateDs = true } = {}) => async (_, request) => {
+    const packet = Buffer.from(request.body);
+    const type = packet.readUInt16BE(packet.indexOf(0, 12) + 1);
+    const data = {
+      1: Buffer.from([127, 0, 0, 1]),
+      2: wireName('ns1.corp.example'),
+      6: Buffer.concat([wireName('ns1.corp.example'), wireName('domains.corp.example'), soadata]),
+      43: omitDs ? null : Buffer.concat([Buffer.from([0, 16, 13, 2]), Buffer.alloc(32, 17)]),
+      257: Buffer.concat([Buffer.from([0, 5]), Buffer.from('issue' + issuer)]),
+    };
+    return new Response(answer(packet, type === 43 && !validateDs ? 0x8180 : 0x81a0, data[type]),
+      { headers: { 'content-type': 'application/dns-message' } });
+  };
+  const audited = { ...doh, zoneChecks: { expectedNameservers: ['NS1.CORP.EXAMPLE.'], expectedCaa: ['0 issue ca.example'], requireDs: true } };
+  const verifiedZone = await checkWorkflowDns(audited, host, { fetcher: zoneFetcher() });
+  assert.equal(verifiedZone.status, 'resolved', JSON.stringify(verifiedZone));
+  assert.equal(verifiedZone.zoneAudit.soa.serial, 2026113001);
+  assert.equal(verifiedZone.zoneAudit.delegation[0].keyTag, 16);
+  assert.deepEqual(verifiedZone.zoneAudit.caa, ['0 issue ca.example']);
+  const changedCaa = await runTrustProbe({ ...base, dns: audited }, { fetcher: zoneFetcher({ issuer: 'unexpected.example' }) });
+  const changedZone = openSignedEnvelope(changedCaa, 'workflow-check', [keys.publicKey]).payload;
+  assert.equal(changedZone.trust, 'unknown');
+  assert.equal(changedZone.dns.zoneAudit.status, 'mismatch');
+  assert.equal(requests, 1, 'A zone policy breach must block the positive trust assertion');
+  assert.equal((await checkWorkflowDns(audited, host, { fetcher: zoneFetcher({ omitDs: true }) })).status, 'mismatch');
+  assert.equal((await checkWorkflowDns(audited, host, { fetcher: zoneFetcher({ validateDs: false }) })).status, 'unverified');
   await assert.rejects(() => checkWorkflowDns(config, 'outside.example'), /outside the enrolled zone/);
-  console.log('DNS prerequisite verified pinned HTTPS, missing and changed answers, resolver-reported DNSSEC, and separate TLS rejection.');
+  console.log('DNS evidence verified pinned HTTPS, address and zone policy drift, DNSSEC delegation, and separate TLS rejection.');
 } finally {
   await Promise.all(servers.map(instance => new Promise(resolve => instance.close(resolve))));
   rmSync(root, { force: true, recursive: true });

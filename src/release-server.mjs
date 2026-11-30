@@ -17,6 +17,8 @@ import { TrustRollouts } from './trust-rollouts.mjs';
 import { TrustSetup } from './trust-setup.mjs';
 import { TrustTopology } from './trust-topology.mjs';
 import { IssuerLifecycle } from './trust-issuers.mjs';
+import { impactReport, impactSubjects } from './trust-impact.mjs';
+import { inventoryCbom } from './trust-cbom.mjs';
 
 const permissions = {
   propose: 'operator', approve: 'approver', promote: 'operator', observe: 'operator', complete: 'operator',
@@ -131,7 +133,13 @@ async function handle(req, res) {
     return json(res, 200, { targets: principal.targets.map(target => ({ target,
       discovery: discovery.status(target), ...trust.view(target) })) });
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|adcs-observation)$/.exec(path);
+  const impactTarget = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/impact$/.exec(path)?.[1];
+  if (impactTarget && (req.method === 'GET' || req.method === 'POST')) {
+    allow(principal, impactTarget);
+    if (req.method === 'GET') return json(res, 200, { subjects: impactSubjects(topology.map(impactTarget)) });
+    return json(res, 200, impactReport(trust, topology, impactTarget, await body(req)));
+  }
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|adcs-observation|windows-observation|cbom)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
@@ -143,13 +151,14 @@ async function handle(req, res) {
       if (action === 'integrations') return json(res, 200, { ...setup.view(target), discovery: discovery.status(target) });
       if (action === 'access') return json(res, 200, { principals: setup.access(target, principals) });
       if (action === 'topology') return json(res, 200, topology.map(target));
+      if (action === 'cbom') return json(res, 200, inventoryCbom(trust, topology, target));
       if (action === 'issuers') return json(res, 200, { storageReady: Boolean(setup.key), targetSha256: setup.scope(target),
         issuers: issuerLifecycle.state(target) });
     }
     if (req.method === 'POST') {
       if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
       if (action === 'topology' && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
-      if (action === 'adcs-observation') allow(principal, target, 'operator');
+      if (['adcs-observation', 'windows-observation'].includes(action)) allow(principal, target, 'operator');
       if (['issuers', 'refresh-issuer'].includes(action) && !setup.can(principal, target, 'integrations')) {
         problem(403, 'Integration management access is required');
       }
@@ -162,6 +171,7 @@ async function handle(req, res) {
       if (action === 'access') return json(res, 200, { principals: setup.grant(target, principal.id, input, principals) });
       if (action === 'topology') return json(res, 200, topology.edit(target, principal.id, input));
       if (action === 'adcs-observation') return json(res, 200, issuerLifecycle.publishAdcs(target, input));
+      if (action === 'windows-observation') return json(res, 200, topology.publishWindowsStores(target, input));
       if (action === 'issuers') {
         issuerLifecycle.configure(target, principal.id, input);
         if (input.provider && input.provider.kind !== 'adcs') void issuerLifecycle.refresh(target, input.id).catch(() => {});
@@ -214,6 +224,8 @@ async function handle(req, res) {
       const workflow = trust.workflow(target, id);
       return json(res, 200, trust.history(target, id, workflow.policy, url.searchParams.get('path')));
     }
+    if (req.method === 'GET' && action === 'incident') return json(res, 200, trust.incident(target, id, url.searchParams.get('id')));
+    if (req.method === 'GET' && action === 'incident-export') return json(res, 200, trust.exportIncident(target, id, url.searchParams.get('id')));
     if (req.method === 'POST') {
       if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
       if (topologyAction && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
@@ -232,6 +244,7 @@ async function handle(req, res) {
       if (action === 'confirm') return json(res, 200, trust.confirm(target, id, principal.id, input));
       if (action === 'monitor') return json(res, 200, trust.monitor(target, id, principal.id, input));
       if (action === 'check') return json(res, 200, trust.observe(target, id, input));
+      if (action === 'incident') return json(res, 200, trust.respond(target, id, principal.id, input));
       if (action === 'rollout') return json(res, 200, rollouts.create(target, id, principal, input));
       if (action === 'rehearse') {
         requireShape(input, ['policy', 'since']);

@@ -43,11 +43,36 @@ pwsh -File src/trust-adcs-collector.ps1 -CAConfig 'ca.corp.example\Corp CA' |
 
 The collector reads public certificates, issued and revoked dispositions, and available database metadata. Its default window is up to 60 records per disposition. A capped result or a collection started above request ID 1 has partial coverage. If the CA can be read while directory templates are unavailable, template coverage appears as unverified. The coordinator joins observed public fingerprints to monitored workflows and routes reported compromises and revocations to their current owners. This inventory covers issuance records. Client-side probes supply evidence of the certificate deployed on a workflow path.
 
+Under **Service and certificate map**, enroll the Windows DNS hostname and its associated service. Copy the **Windows store collector enrollment** JSON onto that host. Schedule the collector with the scoped observer key and operator credential used for that target.
+
+~~~powershell
+pwsh -File src/trust-windows-store.ps1 |
+  node src/trust-windows-store.mjs C:\trustspan\windows-store-collector.json
+~~~
+
+This collector reads public certificates from `LocalMachine\My` and `LocalMachine\Root`. The map tracks freshness for each enrolled host, links fingerprints to the associated service, and uses them to identify potential workflow exposure. Installation, issuer status and a client-observed certificate are distinct evidence sources.
+
 ### Monitor DNS on a workflow path
 
 Under **Service and certificate map**, enroll a DNS policy for an existing required path. Choose the endpoint hostname, its zone, and an A or AAAA record. Enter expected IP addresses if the approved answer set is fixed. Copy the displayed `dns` configuration into that path’s probe and run it from the network that uses the workflow. The probe uses the local system resolver by default. For DNSSEC assertions, enter the HTTPS DNS-over-HTTPS endpoint of an approved validating recursive resolver and require authenticated answers. The DNSSEC indicator records that resolver’s Authenticated Data assertion. [DNS over HTTPS](https://www.rfc-editor.org/info/rfc8484/) · [DNSSEC protocol modifications](https://www.rfc-editor.org/info/rfc4035/)
 
 The probe connects to a checked address while keeping the original TLS hostname. Trust Health shows missing resolution, unexpected addresses, unverified resolution, and TLS rejection separately. A changed policy requires a new matching observation. DNS policies are scoped to monitored paths and have no DNS provider write access.
+
+Under **Zone records and policy**, enable collection from the same trusted resolver to add signed SOA, nameserver, CAA and delegation signer records for the enrolled zone apex. An optional exact nameserver or CAA set flags drift. Select **Require authenticated DNSSEC delegation** to require a resolver-authenticated DS record. A configured zone policy mismatch blocks the positive trust check and surfaces as a policy violation. A resolver failure leaves the check unverified. CAA measurement covers records at the enrolled apex. Effective issuance policy can also depend on the certificate name and its ancestors. [CAA processing rules](https://www.rfc-editor.org/rfc/rfc8659.html) · [DNS delegation signer records](https://www.rfc-editor.org/rfc/rfc4034.html)
+
+### Assess impact before changing trust
+
+Open **Workflow impact**, choose a certificate, enrolled DNS name, or service, and select **Assess impact**. For each matching workflow, the report shows the dependency route from the entry when known, the support group, and the evidence for the match. A direct current observation supports an observed match. A declared link, historical association, or incomplete route appears as potential. Coverage gaps list required paths without fresh evidence and discovered paths outside confirmed monitoring for the target.
+
+Download the signed report to preserve the assessed graph revision and nested client observations. An independent reviewer can verify the export with the enrolled coordinator and observer keys.
+
+~~~powershell
+node src/trust-verify.mjs trust-impact impact.json verification.json
+~~~
+
+### Export the cryptographic inventory
+
+Open **Cryptographic inventory** for an enrolled target. A current TLS probe reports the observed protocol, cipher suite, key establishment group when exposed by the runtime, server public-key algorithm and RSA modulus size or curve, and certificate-signature OID. Scope coverage is shown over required paths. Certificate inventory records retain their collection sources. The CycloneDX 1.6 JSON export uses opaque workflow path references and records the extent of live coverage. [CycloneDX 1.6 reference](https://cyclonedx.org/docs/1.6/json/)
 
 ### File-based installation
 
@@ -166,6 +191,12 @@ Omit optional fields when unused. Add clientCertFile and clientKeyFile together 
 
 ## Rehearse, promote, recover, and verify
 
+Open the incident in **Trust Health** to see checks, affected paths, support ownership and notification delivery. An enrolled operator can acknowledge the open incident and add mitigation notes. A note records what the operator did. Fresh successful live checks close the incident automatically. Download the signed incident to review detection, response and recovery offline. An export flags older events where a check snapshot was unavailable.
+
+~~~powershell
+node src/trust-verify.mjs trust-incident checkout-incident.json verification.json
+~~~
+
 - Exercise the required paths in an isolated rehearsal under the proposed policy. Download the rehearsal evidence in the console. A passing rehearsal requires a fresh positive result for every required path.
 - Prepare and independently approve one exact release revision per rollout wave using the current release process. Create the rollout in Trust health and enter the approved release IDs in order. During dispatch, the coordinator rechecks the same gate. New discovery paths require review before advancing.
 - The first wave requires candidate rehearsal evidence. Each later wave requires fresh candidate-policy live checks after the previous wave finished. If a different live policy is being monitored, its required paths must remain healthy. Collect observations using the deployed paths suitable for each wave.
@@ -192,8 +223,10 @@ node test/control/trust-connected.mjs
 
 The optional output includes the signed rehearsal and its public verification scope. It uses fixture data. The signed rehearsal supports offline review of candidate checks. The scenario’s incident delivery is asserted by the test against its local webhook receiver.
 
+Set `TRUSTSPAN_CBOM_EVIDENCE` to write the synthetic CycloneDX export. If Chrome and Playwright are installed, set `TRUSTSPAN_PLAYWRIGHT` to Playwright’s `index.mjs` and `TRUSTSPAN_DEMO_SCREENSHOTS` to an output directory to capture the recovered incident, dependency assessment, and inventory from the fixture console. The connected evidence file also includes the signed impact and incident records.
+
 Use owned staging for the change scenario. Resolve ownership, confirm business success criteria, and exercise ingress and internal identity from separate networks. Break trust on one required path, deliver the incident to the configured test receiver, hold the next wave, verify recovery, then resume. Prove the retired identity is rejected and verify the final signed evidence offline. Rehearse an emergency hold through the same operational flow. Run with real Dynatrace and ServiceNow credentials and customer routing when a team opts in, then record the results and gaps through GitHub.
 
-For Windows acceptance, use an isolated AD CS domain and a test DNS zone. Run discovery and collection under the delegated runner identity, deploy a test leaf, and verify the observed fingerprint joins to its workflow and support group. Rotate that leaf and revoke the retired certificate in the lab CA. Verify both the issuer event and the client’s current TLS state. Move the test record to an unexpected address, verify the DNS finding reaches the owner, then restore the approved record and confirm recovery from the domain client network. Record the real CA, directory and DNS results before publishing support claims for those environments.
+Windows infrastructure qualification is deferred. A future evaluation in an isolated AD CS domain can verify delegated discovery and collection, fingerprint matching for a deployed leaf, and rotation and recovery from the domain client network. The self-serve fixture demonstrates issuer events, DNS failure and recovery, and response evidence locally.
 
 Use the same scenario as the public launch story. Explain that AI agents, automated integrations, and partners increasingly act on customers’ behalf. Show the customer-visible failure, who responded, and how the team verified recovery. Keep the illustrative homepage scenario distinct from published, reproducible evidence. Ship the public site alongside the verified major release.

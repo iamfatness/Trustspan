@@ -44,9 +44,24 @@ function tlsOptions(config) {
   };
 }
 
+function transportEvidence(socket) {
+  try {
+    const leaf = socket.getPeerX509Certificate();
+    const key = leaf.publicKey;
+    const details = key.asymmetricKeyDetails;
+    return { protocol: socket.getProtocol(), cipher: socket.getCipher()?.standardName ?? null,
+      keyExchange: socket.getEphemeralKeyInfo()?.name ?? null, publicKeyAlgorithm: key.asymmetricKeyType ?? null,
+      rsaBits: ['rsa', 'rsa-pss'].includes(key.asymmetricKeyType) ? details?.modulusLength ?? null : null,
+      curve: details?.namedCurve ?? null, signatureOid: leaf.signatureAlgorithmOid ?? null };
+  } catch {
+    return null;
+  }
+}
+
 function operation(url, config, options) {
   return new Promise(resolve => {
     let identities = [];
+    let transport = null;
     const req = request(url, { ...options, agent: false, method: 'GET', signal: AbortSignal.timeout(10000) }, response => {
       const digest = createHash('sha256');
       let length = 0;
@@ -63,13 +78,16 @@ function operation(url, config, options) {
         const passed = response.statusCode === config.expectedStatus &&
           (!config.expectedBodySha256 || digest.digest('hex') === config.expectedBodySha256);
         return resolve({ trust: disallowed ? 'disallowed' : 'accepted', operation: passed ? 'passed' : 'failed',
-          identitySha256: served, detail: disallowed ? 'Observed a peer identity outside policy' :
+          identitySha256: served, ...(transport && { transport }), detail: disallowed ? 'Observed a peer identity outside policy' :
             'HTTP ' + response.statusCode + (passed ? ' matched the workflow criterion' : ' failed the workflow criterion') });
       });
       response.on('error', () => resolve({ trust: identities.length ? 'accepted' : 'unknown',
         operation: 'unverified', identitySha256: identities[0] ?? null, detail: 'Incomplete response' }));
     });
-    req.on('socket', socket => socket.once('secureConnect', () => { identities = chain(socket); }));
+    req.on('socket', socket => socket.once('secureConnect', () => {
+      identities = chain(socket);
+      transport = transportEvidence(socket);
+    }));
     req.on('error', error => {
       const failure = authErrors.has(error.code);
       resolve({ trust: failure ? 'rejected' : 'unknown', operation: 'unverified', identitySha256: null,

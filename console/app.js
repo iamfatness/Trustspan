@@ -29,7 +29,7 @@ async function request(path, credential = token, body, route = '/releases') {
   return data;
 }
 
-const trustSettings = mountTrustSettings(request);
+const trustSettings = mountTrustSettings(request, downloadTrustRecord);
 
 function label(value) {
   return value ? value.replaceAll('-', ' ') : '—';
@@ -439,6 +439,73 @@ function trustAction(form, title, run, refresh = true) {
   });
 }
 
+function paintIncident(parent, target, workflow) {
+  const incident = workflow.incident;
+  const details = put(parent, 'details', '', 'trust-draft');
+  put(details, 'summary', incident.open ? 'Open incident · ' + incident.findings.length + ' affected paths' : 'Recovered incident');
+  const content = put(details, 'div', '');
+  const base = '/' + target + '/' + workflow.id + '/incident';
+  const query = '?id=' + incident.id;
+  const credential = token;
+  const time = item => new Date(item.at).toLocaleString();
+  async function load() {
+    content.replaceChildren();
+    const message = put(content, 'p', 'Loading incident…', 'meta');
+    message.setAttribute('role', 'status');
+    let report;
+    try {
+      report = await request(base + query, credential, undefined, workflowRoute);
+    } catch (error) {
+      message.textContent = error.message + ' Reopen the incident to retry.';
+      delete details.dataset.loaded;
+      return;
+    }
+    if (!details.isConnected || credential !== token) return;
+    message.remove();
+    const timeline = put(content, 'ol', '', 'trust-paths');
+    const changes = report.events.map((event, index) => ({ ...event, label: !event.open ? 'Workflow recovered' : index ? 'Incident updated' : 'Monitoring incident opened' }));
+    const actions = report.actions.map(action => ({ ...action,
+      label: action.type === 'acknowledged' ? 'Acknowledged by ' + action.actor : 'Mitigation by ' + action.actor }));
+    for (const item of [...changes, ...actions].sort((a, b) => a.at.localeCompare(b.at))) {
+      const line = put(timeline, 'li', '', 'trust-path');
+      put(line, 'strong', item.label);
+      put(line, 'p', time(item), 'meta');
+      if (item.note) put(line, 'p', item.note);
+      for (const finding of item.findings ?? []) put(line, 'p', [finding.from + ' → ' + finding.to,
+        finding.supportGroup.name, finding.detail ?? healthLabels[finding.status]].join(' · '), 'meta');
+    }
+    const delivery = report.deliveries.at(-1);
+    if (delivery) put(content, 'p', delivery.deliveredAt ? 'Latest notification delivered ' + new Date(delivery.deliveredAt).toLocaleString() :
+      'Latest notification pending · ' + delivery.attempts + ' attempts', 'meta');
+    if (role === 'operator') {
+      const respond = (type, note) => request(base, credential, { incident: incident.id, request: crypto.randomUUID(), type, note }, workflowRoute);
+      if (report.events.at(-1).open && !report.actions.some(item => item.type === 'acknowledged')) {
+        trustAction(put(content, 'form', '', 'trust-form'), 'Acknowledge incident', async () => {
+          await respond('acknowledged', '');
+          await load();
+        }, false);
+      }
+      const mitigation = put(content, 'form', '', 'trust-form');
+      const note = put(put(mitigation, 'label', 'Mitigation note', 'trust-field'), 'textarea', '');
+      note.maxLength = 1600;
+      note.required = true;
+      trustAction(mitigation, 'Add mitigation note', async () => {
+        await respond('mitigation', note.value);
+        await load();
+      }, false);
+    }
+    trustAction(put(content, 'form', '', 'trust-form'), 'Download signed incident', async () => {
+      const evidence = await request(base + '-export' + query, credential, undefined, workflowRoute);
+      if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-incident', evidence);
+    }, false);
+  }
+  details.addEventListener('toggle', () => {
+    if (!details.open || details.dataset.loaded) return;
+    details.dataset.loaded = 'true';
+    void load();
+  });
+}
+
 function paintDraft(parent, row, draft) {
   const edit = targetAccess.get(row.target)?.topology;
   const summary = put(parent, 'details', '', 'trust-draft');
@@ -485,8 +552,7 @@ function paintWorkflow(parent, row, workflow) {
   put(article, 'p', workflow.successCriterion, 'trust-criterion');
   put(article, 'p', 'Owner: ' + workflow.entry.ci.owner.name + ' · Support: ' + workflow.entry.ci.support.name, 'meta');
   if (workflow.unreviewedPaths) put(article, 'p', workflow.unreviewedPaths + ' new paths need review before rollout.', 'meta');
-  if (workflow.incident) put(article, 'p', workflow.incident.open ?
-    'Incident open · ' + workflow.incident.findings.length + ' affected paths' : 'Last incident recovered', 'meta');
+  if (workflow.incident) paintIncident(article, row.target, workflow);
   const paths = put(article, 'ul', '', 'trust-paths');
   for (const { path, status, observedAt, owner, ownerSource, detail, dns } of workflow.health.paths) {
     const item = put(paths, 'li', '', 'trust-path');
@@ -500,6 +566,15 @@ function paintWorkflow(parent, row, workflow) {
     if (dns) put(item, 'p', 'DNS · ' + dns.zone + ' · ' + label(dns.status) +
       ' · ' + (dns.authenticated ? 'DNSSEC reported by resolver' : 'DNSSEC not reported') +
       (dns.addresses.length ? ' · ' + dns.addresses.join(', ') : ''), 'meta');
+    if (dns?.zoneAudit) {
+      const zone = put(item, 'details', '', 'trust-draft');
+      const audit = dns.zoneAudit;
+      put(zone, 'summary', 'DNS zone records · ' + label(audit.status));
+      if (audit.soa) put(zone, 'p', 'SOA · ' + audit.soa.primary + ' · Serial ' + audit.soa.serial, 'meta');
+      put(zone, 'p', 'Nameservers · ' + (audit.nameservers.join(', ') || audit.queries.NS), 'meta');
+      put(zone, 'p', 'CAA · ' + (audit.caa.join(' | ') || '0 records') + ' · ' + audit.queries.CAA, 'meta');
+      put(zone, 'p', 'DNSSEC delegation · ' + audit.delegation.length + ' DS records · ' + audit.queries.DS, 'meta');
+    }
     if (workflow.policy) {
       const history = put(item, 'details', '', 'trust-draft');
       put(history, 'summary', 'Recent checks');

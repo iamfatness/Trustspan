@@ -78,9 +78,9 @@ export function signAdcsInventory(config, raw, privateKey) {
     revision: config.revision, observedAt: new Date().toISOString(), inventory }, privateKey);
 }
 
-async function cli() {
+export async function windowsCollector(sign, action) {
   const [file] = process.argv.slice(2);
-  assert.ok(file, 'Usage: send collector JSON to node src/trust-adcs.mjs collector-config.json');
+  assert.ok(file, 'Send the collector JSON to the signer with a collector-config.json argument');
   const config = JSON.parse(readFileSync(file, 'utf8'));
   const parts = [];
   let length = 0;
@@ -90,7 +90,7 @@ async function cli() {
     parts.push(part);
   }
   const raw = JSON.parse(Buffer.concat(parts).toString('utf8').replace(/^\uFEFF/, ''));
-  const document = signAdcsInventory(config, raw, readFileSync(config.signingKeyFile));
+  const document = sign(config, raw, readFileSync(config.signingKeyFile));
   if (!config.coordinator) return process.stdout.write(JSON.stringify(document) + '\n');
   const origin = new URL(config.coordinator.origin);
   assert.ok(origin.href === origin.origin + '/' &&
@@ -98,13 +98,13 @@ async function cli() {
   assert.match(config.coordinator.target, identifier);
   const token = process.env[config.coordinator.tokenEnv];
   assert.ok(token, 'Coordinator credential unavailable');
-  const route = '/api/v1/trust-settings/' + config.coordinator.target + '/adcs-observation';
+  const route = '/api/v1/trust-settings/' + config.coordinator.target + '/' + action;
   const response = await fetch(new URL(route, origin), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
     headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(document) });
   assert.ok(response.ok, 'Coordinator rejected the collection with HTTP ' + response.status);
-  process.stdout.write('Submitted signed AD CS inventory\n');
+  process.stdout.write('Submitted signed Windows certificate inventory\n');
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  cli().catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 1; });
+  windowsCollector(signAdcsInventory, 'adcs-observation').catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 1; });
 }

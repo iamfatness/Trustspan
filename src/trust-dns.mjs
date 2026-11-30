@@ -4,8 +4,13 @@ import { lookup } from 'node:dns/promises';
 import { isIP, SocketAddress } from 'node:net';
 import { hash, requireShape } from './release-state.mjs';
 
-const types = { A: 1, AAAA: 28 };
+const types = { A: 1, AAAA: 28, NS: 2, SOA: 6, DS: 43, CAA: 257 };
 const dnsName = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+const caaRecord = /^(?:[0-9]{1,3}) [a-z0-9]{1,15} [\x20-\x7e]{0,200}$/;
+
+function unique(values) {
+  return [...new Set(values)].sort();
+}
 
 function writeQuery(name, type) {
   const labels = name.split('.').map(label => Buffer.concat([Buffer.from([label.length]), Buffer.from(label, 'ascii')]));
@@ -14,7 +19,7 @@ function writeQuery(name, type) {
   header.writeUInt16BE(0x0120, 2);
   header.writeUInt16BE(1, 4);
   header.writeUInt16BE(1, 10);
-  const query = Buffer.from([0, 0, types[type], 0, 1]);
+  const query = Buffer.from([0, types[type] >> 8, types[type] & 255, 0, 1]);
   const opt = Buffer.from([0, 0, 41, 4, 208, 0, 0, 128, 0, 0, 0]);
   return Buffer.concat([header, ...labels, query, opt]);
 }
@@ -41,6 +46,36 @@ function readName(packet, start) {
   }
 }
 
+function readValue(packet, type, offset, end) {
+  const length = end - offset;
+  if (type === 'A' || type === 'AAAA') {
+    assert.equal(length, type === 'A' ? 4 : 16, 'Invalid address record');
+    return type === 'A' ? Array.from(packet.subarray(offset, end)).join('.') :
+      Array.from({ length: 8 }, (_, part) => packet.readUInt16BE(offset + part * 2).toString(16)).join(':');
+  }
+  if (type === 'NS' || type === 'SOA') {
+    const primary = readName(packet, offset);
+    assert.match(primary.name, dnsName);
+    if (type === 'NS') {
+      assert.equal(primary.next, end);
+      return primary.name;
+    }
+    const mailbox = readName(packet, primary.next);
+    assert.equal(mailbox.next + 20, end);
+    return { primary: primary.name, serial: packet.readUInt32BE(mailbox.next) };
+  }
+  if (type === 'DS') {
+    assert.ok(length >= 5 && length <= 68, 'Invalid delegation signer record');
+    return { keyTag: packet.readUInt16BE(offset), algorithm: packet[offset + 2], digestType: packet[offset + 3],
+      digest: packet.subarray(offset + 4, end).toString('hex') };
+  }
+  assert.ok(length >= 3 && packet[offset + 1] > 0 && packet[offset + 1] <= length - 2, 'Invalid CAA record');
+  const tagEnd = offset + 2 + packet[offset + 1];
+  const caa = packet[offset] + ' ' + packet.toString('latin1', offset + 2, tagEnd).toLowerCase() + ' ' + packet.toString('latin1', tagEnd, end);
+  assert.match(caa, caaRecord);
+  return caa;
+}
+
 function readAnswers(packet, query, name, type) {
   assert.ok(packet.length >= 12 && packet.readUInt16BE() === query.readUInt16BE(), 'Unexpected DNS response');
   const flags = packet.readUInt16BE(2);
@@ -50,8 +85,8 @@ function readAnswers(packet, query, name, type) {
     packet.readUInt16BE(question.next) === types[type] && packet.readUInt16BE(question.next + 2) === 1,
   'Resolver returned a different question');
   const code = flags & 15;
-  if (code === 3) return { addresses: [], authenticated: Boolean(flags & 0x20), missing: true };
-  if (code !== 0) return { addresses: [], authenticated: false, resolverFailed: true };
+  if (code === 3) return { values: [], authenticated: Boolean(flags & 0x20), missing: true };
+  if (code !== 0) return { values: [], authenticated: false, resolverFailed: true };
   let pos = question.next + 4;
   const answers = packet.readUInt16BE(6);
   assert.ok(answers <= 512, 'DNS response is too large');
@@ -74,11 +109,9 @@ function readAnswers(packet, query, name, type) {
       assert.ok(dnsName.test(alias.name) && (!aliases.has(entry.name) || aliases.get(entry.name) === alias.name),
         'Ambiguous CNAME response');
       aliases.set(entry.name, alias.name);
-    } else if (number === types[type] && length === (type === 'A' ? 4 : 16)) {
-      const address = type === 'A' ? Array.from(packet.subarray(offset, pos)).join('.') :
-        Array.from({ length: 8 }, (_, part) => packet.readUInt16BE(offset + part * 2).toString(16)).join(':');
+    } else if (number === types[type]) {
       if (!records.has(entry.name)) records.set(entry.name, []);
-      records.get(entry.name).push(address);
+      records.get(entry.name).push(readValue(packet, type, offset, pos));
     }
   }
   const visited = new Set();
@@ -88,8 +121,8 @@ function readAnswers(packet, query, name, type) {
     visited.add(canonical);
     canonical = aliases.get(canonical);
   }
-  const addresses = records.get(canonical) ?? [];
-  return { addresses, authenticated: Boolean(flags & 0x20), missing: addresses.length === 0 };
+  const values = ['A', 'AAAA'].includes(type) || canonical === name ? records.get(canonical) ?? [] : [];
+  return { values, authenticated: Boolean(flags & 0x20), missing: values.length === 0 };
 }
 
 async function doh(config, name, type, fetcher) {
@@ -115,12 +148,69 @@ function normalize(address) {
   return new SocketAddress({ address, family }).address;
 }
 
+function zoneRules(input) {
+  requireShape(input, ['expectedNameservers', 'expectedCaa', 'requireDs']);
+  assert.ok(Array.isArray(input.expectedNameservers) && input.expectedNameservers.length <= 32 &&
+    input.expectedNameservers.every(name => typeof name === 'string' && dnsName.test(name.replace(/\.$/, ''))), 'Enter valid nameservers');
+  assert.ok(input.expectedCaa === null || (Array.isArray(input.expectedCaa) && input.expectedCaa.length <= 32 &&
+    input.expectedCaa.every(record => typeof record === 'string' && caaRecord.test(record) && Number(record.split(' ')[0]) <= 255)),
+  'Enter CAA records as flags, tag, and value');
+  assert.ok(typeof input.requireDs === 'boolean', 'Invalid DNSSEC delegation policy');
+  return { expectedNameservers: unique(input.expectedNameservers.map(name => name.toLowerCase().replace(/\.$/, ''))),
+    expectedCaa: input.expectedCaa === null ? null : unique(input.expectedCaa), requireDs: input.requireDs };
+}
+
+export function validateZoneAudit(audit) {
+  requireShape(audit, ['status', 'queries', 'soa', 'nameservers', 'caa', 'delegation']);
+  assert.ok(['current', 'mismatch', 'unverified'].includes(audit.status));
+  requireShape(audit.queries, ['SOA', 'NS', 'CAA', 'DS']);
+  assert.ok(Object.values(audit.queries).every(state => ['answered', 'authenticated', 'unverified'].includes(state)));
+  if (audit.soa !== null) {
+    requireShape(audit.soa, ['primary', 'serial']);
+    assert.match(audit.soa.primary, dnsName);
+    assert.ok(Number.isInteger(audit.soa.serial) && audit.soa.serial >= 0 && audit.soa.serial <= 0xffffffff);
+  }
+  assert.ok(Array.isArray(audit.nameservers) && audit.nameservers.length <= 32 && audit.nameservers.every(name => dnsName.test(name)));
+  assert.ok(Array.isArray(audit.caa) && audit.caa.length <= 32 && audit.caa.every(record => typeof record === 'string' && caaRecord.test(record)));
+  assert.ok(Array.isArray(audit.delegation) && audit.delegation.length <= 32);
+  for (const record of audit.delegation) {
+    requireShape(record, ['keyTag', 'algorithm', 'digestType', 'digest']);
+    assert.ok(Number.isInteger(record.keyTag) && record.keyTag >= 0 && record.keyTag <= 65535);
+    assert.ok([record.algorithm, record.digestType].every(value => Number.isInteger(value) && value >= 0 && value <= 255));
+    assert.match(record.digest, /^(?:[a-f0-9]{2}){1,64}$/);
+  }
+}
+
+function classifyZone(rule, audit, requireDnssec) {
+  if (!audit.soa || !audit.nameservers.length || ['SOA', 'NS', 'CAA'].some(type => audit.queries[type] === 'unverified' ||
+    (requireDnssec && audit.queries[type] !== 'authenticated')) || (rule.requireDs && audit.queries.DS !== 'authenticated')) return 'unverified';
+  const exact = (expected, actual) => hash(expected) === hash(unique(actual));
+  return (rule.expectedNameservers.length > 0 && !exact(rule.expectedNameservers, audit.nameservers)) ||
+    (rule.expectedCaa !== null && !exact(rule.expectedCaa, audit.caa)) || (rule.requireDs && audit.delegation.length === 0) ? 'mismatch' : 'current';
+}
+
+async function checkZone(config, rule, name, fetcher) {
+  const results = await Promise.all(['SOA', 'NS', 'CAA', 'DS'].map(async type => {
+    try {
+      const response = await doh(config, name, type, fetcher);
+      assert.ok(!response.resolverFailed && response.values.length <= (type === 'SOA' ? 1 : 32));
+      return [type, { values: response.values, status: response.authenticated ? 'authenticated' : 'answered' }];
+    } catch {
+      return [type, { values: [], status: 'unverified' }];
+    }
+  }));
+  const { SOA, NS, CAA, DS } = Object.fromEntries(results);
+  const audit = { soa: SOA.values[0] ?? null, nameservers: unique(NS.values), caa: unique(CAA.values), delegation: DS.values,
+    queries: Object.fromEntries(results.map(([type, observation]) => [type, observation.status])) };
+  return { ...audit, status: classifyZone(rule, audit, config.requireDnssec) };
+}
+
 export function dnsPolicy(config, hostname) {
   const name = hostname.toLowerCase().replace(/\.$/, '');
   assert.match(name, dnsName, 'DNS policy requires the workflow endpoint hostname');
   assert.ok(!isIP(name), 'DNS policy requires a hostname');
   const type = config.recordType ?? 'A';
-  assert.ok(Object.hasOwn(types, type), 'DNS workflow checks support A and AAAA');
+  assert.ok(['A', 'AAAA'].includes(type), 'DNS workflow checks support A and AAAA');
   const family = type === 'A' ? 4 : 6;
   assert.ok(typeof config.zone === 'string', 'Set the enrolled DNS zone');
   const zone = config.zone.toLowerCase().replace(/\.$/, '');
@@ -136,18 +226,22 @@ export function dnsPolicy(config, hostname) {
   assert.ok(Array.isArray(config.expectedAddresses) && config.expectedAddresses.length <= 40 &&
     config.expectedAddresses.every(address => typeof address === 'string' && isIP(address) === family && !address.includes('%')),
   'Expected IP addresses must match the DNS record type');
-  const expected = [...new Set(config.expectedAddresses.map(normalize))].sort();
+  const expected = unique(config.expectedAddresses.map(normalize));
   const resolverSha256 = config.resolverUrl ? hash(new URL(config.resolverUrl).href) : null;
-  const policySha256 = hash({ zone, name, type, expected, resolverSha256, requireDnssec: config.requireDnssec });
-  return { zone, name, type, family, expected, resolver, resolverSha256, policySha256 };
+  const zoneChecks = Object.hasOwn(config, 'zoneChecks') ? zoneRules(config.zoneChecks) : null;
+  assert.ok(!zoneChecks || resolver === 'doh', 'Zone checks require a trusted DNS-over-HTTPS resolver');
+  const policySha256 = hash({ zone, name, type, expected, resolverSha256, requireDnssec: config.requireDnssec, ...(zoneChecks && { zoneChecks }) });
+  return { zone, name, type, family, expected, resolver, resolverSha256, policySha256, zoneChecks };
 }
 
 export function validateDnsPolicy(value) {
-  requireShape(value, ['name', 'zone', 'recordType', 'resolverUrl', 'requireDnssec', 'expectedAddresses']);
+  requireShape(value, ['name', 'zone', 'recordType', 'resolverUrl', 'requireDnssec', 'expectedAddresses',
+    ...(Object.hasOwn(value, 'zoneChecks') ? ['zoneChecks'] : [])]);
   assert.ok(typeof value.name === 'string' && typeof value.resolverUrl === 'string' && value.resolverUrl.length <= 400,
     'Enter a workflow hostname and resolver URL');
   const policy = dnsPolicy(value, value.name);
-  return { ...value, name: policy.name, zone: policy.zone, expectedAddresses: policy.expected };
+  return { ...value, name: policy.name, zone: policy.zone, expectedAddresses: policy.expected,
+    ...(policy.zoneChecks && { zoneChecks: policy.zoneChecks }) };
 }
 
 export function matchesDnsPolicy(enrollment, observation) {
@@ -156,35 +250,47 @@ export function matchesDnsPolicy(enrollment, observation) {
   const dns = observation.dns;
   if (dns.name !== rule.name || dns.zone !== rule.zone || dns.type !== rule.type || dns.resolver !== rule.resolver ||
     dns.resolverSha256 !== rule.resolverSha256 || dns.policySha256 !== rule.policySha256) return false;
+  if (dns.zoneAudit) {
+    if (!rule.zoneChecks || classifyZone(rule.zoneChecks, dns.zoneAudit, enrollment.config.requireDnssec) !== dns.zoneAudit.status) return false;
+    if (dns.zoneAudit.status !== 'current') return dns.status === dns.zoneAudit.status;
+  } else if (rule.zoneChecks && dns.status === 'resolved') return false;
   if (dns.status !== 'resolved') return true;
-  const addresses = [...new Set(dns.addresses.map(normalize))].sort();
+  const addresses = unique(dns.addresses.map(normalize));
   return (!enrollment.config.requireDnssec || dns.authenticated) && (!rule.expected.length ||
     (rule.expected.length === addresses.length && rule.expected.every((value, index) => value === addresses[index])));
 }
 
 export async function checkWorkflowDns(config, hostname, { fetcher = fetch, networkLookup = lookup } = {}) {
-  const { name, zone, type, family, resolver, expected, resolverSha256, policySha256 } = dnsPolicy(config, hostname);
+  const { name, zone, type, family, resolver, expected, resolverSha256, policySha256, zoneChecks } = dnsPolicy(config, hostname);
   let result;
   try {
     if (resolver === 'doh') result = await doh(config, name, type, fetcher);
     else {
       const answer = await networkLookup(name, { family, all: true, order: 'verbatim' });
-      result = { addresses: answer.map(item => item.address), authenticated: false, missing: !answer.length };
+      result = { values: answer.map(item => item.address), authenticated: false, missing: !answer.length };
     }
   } catch (error) {
-    result = { addresses: [], authenticated: false, missing: resolver === 'system' && ['ENOTFOUND', 'ENODATA'].includes(error?.code),
+    result = { values: [], authenticated: false, missing: resolver === 'system' && ['ENOTFOUND', 'ENODATA'].includes(error?.code),
       resolverFailed: true };
   }
-  if (result.addresses.length > 40 || !result.addresses.every(address => isIP(address) === family && !address.includes('%'))) {
-    result = { addresses: [], authenticated: false, resolverFailed: true };
+  if (result.values.length > 40 || !result.values.every(address => isIP(address) === family && !address.includes('%'))) {
+    result = { values: [], authenticated: false, resolverFailed: true };
   }
-  const addresses = [...new Set(result.addresses.map(normalize))].sort();
+  const addresses = unique(result.values.map(normalize));
   const exact = !expected.length || (expected.length === addresses.length && expected.every((ip, index) => ip === addresses[index]));
   const status = (config.requireDnssec && !result.authenticated) ? 'unverified' : result.missing ? 'missing' :
     result.resolverFailed ? 'unverified' : !exact ? 'mismatch' : 'resolved';
   const details = { missing: 'DNS returned no usable address', unverified: 'DNS resolution or required validation is unverified',
     mismatch: 'DNS addresses differ from the enrolled policy', resolved: 'DNS answered for the enrolled hostname' };
-  return { zone, name, type, resolver, resolverSha256, policySha256, status, authenticated: result.authenticated, addresses, detail: details[status] };
+  const observation = { zone, name, type, resolver, resolverSha256, policySha256, status, authenticated: result.authenticated, addresses,
+    detail: details[status] };
+  if (!zoneChecks || status !== 'resolved') return observation;
+  const zoneAudit = await checkZone(config, zoneChecks, zone, fetcher);
+  if (zoneAudit.status !== 'current') {
+    return { ...observation, zoneAudit, status: zoneAudit.status, detail: zoneAudit.status === 'mismatch' ?
+      'DNS zone records differ from the enrolled policy' : 'DNS zone evidence is unverified' };
+  }
+  return { ...observation, zoneAudit };
 }
 
 export function observedLookup(dns, hostname, options, callback) {

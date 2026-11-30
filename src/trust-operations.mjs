@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { isIP } from 'node:net';
-import { matchesDnsPolicy } from './trust-dns.mjs';
+import { matchesDnsPolicy, validateZoneAudit } from './trust-dns.mjs';
 import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 
@@ -20,6 +20,9 @@ export class TrustOperations {
       ' policy TEXT NOT NULL, observed_at TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(scope,workflow,version,path,policy,observed_at));' +
       'CREATE TABLE IF NOT EXISTS trust_incidents (scope TEXT NOT NULL, workflow TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(scope,workflow));' +
       'CREATE TABLE IF NOT EXISTS trust_incident_events (scope TEXT NOT NULL,workflow TEXT NOT NULL,document TEXT NOT NULL);' +
+      'CREATE TABLE IF NOT EXISTS trust_incident_checks (scope TEXT NOT NULL,event TEXT NOT NULL,document TEXT NOT NULL, PRIMARY KEY(scope,event));' +
+      'CREATE TABLE IF NOT EXISTS trust_incident_actions (scope TEXT NOT NULL,incident TEXT NOT NULL,action TEXT NOT NULL,document TEXT NOT NULL,' +
+      ' PRIMARY KEY(scope,incident,action));' +
       'CREATE TABLE IF NOT EXISTS trust_notifications (id TEXT PRIMARY KEY,scope TEXT NOT NULL,next_attempt INTEGER NOT NULL,' +
       ' attempts INTEGER NOT NULL DEFAULT 0, sent_at TEXT,document TEXT NOT NULL);' +
       'CREATE TABLE IF NOT EXISTS trust_notification_deliveries (id TEXT PRIMARY KEY,sent_at TEXT NOT NULL);'
@@ -132,10 +135,25 @@ export class TrustOperations {
     const { payload } = openSignedEnvelope(document, 'workflow-check', scope.trust.evidenceKeys);
     requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'version', 'path', 'policy', 'lane', 'observedAt',
       'identitySha256', 'trust', 'operation', 'detail', ...(Object.hasOwn(payload, 'retirement') ? ['retirement'] : []),
-      ...(Object.hasOwn(payload, 'dns') ? ['dns'] : [])]);
+      ...(Object.hasOwn(payload, 'dns') ? ['dns'] : []), ...(Object.hasOwn(payload, 'transport') ? ['transport'] : [])]);
+    if (Object.hasOwn(payload, 'transport')) {
+      const transport = payload.transport;
+      requireShape(transport, ['protocol', 'cipher', 'keyExchange', 'publicKeyAlgorithm', 'rsaBits', 'curve', 'signatureOid']);
+      assert.ok(['TLSv1.2', 'TLSv1.3'].includes(transport.protocol) && ['accepted', 'disallowed'].includes(payload.trust),
+        'Transport metadata requires a completed TLS handshake');
+      for (const field of ['cipher', 'keyExchange', 'publicKeyAlgorithm', 'curve']) {
+        assert.ok(transport[field] === null || (typeof transport[field] === 'string' && /^[a-zA-Z0-9+_.-]{1,100}$/.test(transport[field])),
+          'Invalid TLS ' + field);
+      }
+      assert.ok(transport.rsaBits === null || (['rsa', 'rsa-pss'].includes(transport.publicKeyAlgorithm) &&
+        Number.isInteger(transport.rsaBits) && transport.rsaBits > 0 && transport.rsaBits <= 65536), 'Invalid RSA modulus size');
+      assert.ok(transport.signatureOid === null || (typeof transport.signatureOid === 'string' && /^\d+(?:\.\d+){1,30}$/.test(transport.signatureOid) &&
+        transport.signatureOid.length <= 100), 'Invalid certificate signature OID');
+    }
     if (Object.hasOwn(payload, 'dns')) {
       const dns = payload.dns;
-      requireShape(dns, ['zone', 'name', 'type', 'resolver', 'resolverSha256', 'policySha256', 'status', 'authenticated', 'addresses', 'detail']);
+      requireShape(dns, ['zone', 'name', 'type', 'resolver', 'resolverSha256', 'policySha256', 'status', 'authenticated', 'addresses', 'detail',
+        ...(Object.hasOwn(dns, 'zoneAudit') ? ['zoneAudit'] : [])]);
       const dnsName = /^(?=.{1,253}$)[a-z0-9]+(?:[a-z0-9.-]*[a-z0-9])?$/;
       assert.ok(dnsName.test(dns.zone) && dnsName.test(dns.name) && (dns.name === dns.zone || dns.name.endsWith('.' + dns.zone)),
         'DNS evidence is outside the enrolled zone');
@@ -148,6 +166,10 @@ export class TrustOperations {
         typeof address === 'string' && isIP(address) === (dns.type === 'A' ? 4 : 6)), 'Invalid DNS address evidence');
       assert.ok(dns.status !== 'resolved' || dns.addresses.length > 0, 'Resolving requires a usable address');
       assert.ok(typeof dns.detail === 'string' && dns.detail.length <= 200, 'Invalid DNS check detail');
+      if (Object.hasOwn(dns, 'zoneAudit')) {
+        assert.equal(dns.resolver, 'doh', 'DNS zone evidence requires DoH');
+        validateZoneAudit(dns.zoneAudit);
+      }
       if (dns.status !== 'resolved') assert.ok(payload.trust === 'unknown' && payload.operation === 'unverified' && !payload.retirement,
         'A failed DNS prerequisite cannot assert a TLS or application outcome');
     }
@@ -231,7 +253,8 @@ export class TrustOperations {
       return { path, owner, ownerSource: edgeOwner ? 'path' : 'workflow-fallback', status,
         confirmedFailure: status === 'policy-violation' || (status === 'broken' && state(previous) === 'broken'),
         observedAt: latest?.observedAt ?? null, identitySha256: latest?.identitySha256 ?? null, trust: latest?.trust ?? null,
-        detail: latest?.detail ?? null, dns: latest?.dns ?? null, retirement: latest?.retirement ?? null, evidence: latest?.document ?? null };
+        detail: latest?.detail ?? null, dns: latest?.dns ?? null, retirement: latest?.retirement ?? null,
+        transport: latest?.transport ?? null, evidence: latest?.document ?? null };
     });
     const state = ['policy-violation', 'broken', 'unverified', 'healthy'].find(value => paths.some(path => path.status === value));
     return { state, paths };
@@ -257,10 +280,63 @@ export class TrustOperations {
     this.db.prepare('INSERT INTO trust_incidents VALUES (?,?,?) ON CONFLICT(scope,workflow) DO UPDATE SET document=excluded.document')
       .run(scope, workflow.id, JSON.stringify(incident));
     this.db.prepare('INSERT INTO trust_incident_events VALUES (?,?,?)').run(scope, workflow.id, JSON.stringify(incident));
+    this.db.prepare('INSERT OR IGNORE INTO trust_incident_checks VALUES (?,?,?)').run(scope, hash(incident), JSON.stringify({
+      version: workflow.version, policy: workflow.policy, since: workflow.monitoringSince, maxAgeSeconds: workflow.maxAgeSeconds,
+      successCriterion: workflow.successCriterion, state: health.state, paths: health.paths,
+    }));
     const message = { kind: incident.open ? prior?.open ? 'trust-incident-updated' : 'trust-incident-opened' : 'trust-incident-recovered',
       target, ...incident };
     this.db.prepare('INSERT OR IGNORE INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)')
       .run(hash(message), scope, now, JSON.stringify(message));
+  }
+
+  incident(target, workflow, id) {
+    assert.match(id, sha256, 'Choose an incident');
+    const scope = this.scope(target).selected.targetSha256;
+    const events = this.db.prepare('SELECT document FROM trust_incident_events WHERE scope=? AND workflow=?' +
+      " AND json_extract(document,'$.id')=? ORDER BY rowid").all(scope, workflow, id).map(parsed);
+    assert.ok(events.length, 'Incident is outside this workflow or target');
+    const actions = this.db.prepare('SELECT document FROM trust_incident_actions WHERE scope=? AND incident=? ORDER BY rowid')
+      .all(scope, id).map(parsed);
+    const deliveries = this.db.prepare("SELECT id,attempts,sent_at,json_extract(document,'$.kind') AS kind FROM trust_notifications" +
+      " WHERE scope=? AND json_extract(document,'$.id')=? ORDER BY rowid").all(scope, id)
+      .map(({ id, attempts, sent_at, kind }) => ({ id, attempts, deliveredAt: sent_at, kind }));
+    return { id, events, actions, deliveries };
+  }
+
+  respond(target, workflow, actor, input, now = Date.now()) {
+    requireShape(input, ['incident', 'request', 'type', 'note']);
+    assert.match(input.incident, sha256);
+    assert.match(input.request, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/, 'Invalid response request identifier');
+    assert.ok(['acknowledged', 'mitigation'].includes(input.type) && typeof input.note === 'string' && input.note.length <= 1600,
+      'Enter a response of at most 1600 characters');
+    const note = input.note.trim();
+    assert.ok(input.type === 'mitigation' ? note : !note, 'Enter a mitigation note or acknowledge the incident');
+    const scope = this.scope(target).selected.targetSha256;
+    return this.transaction(() => {
+      const incident = this.incident(target, workflow, input.incident);
+      const prior = incident.actions.find(item => item.request === input.request);
+      if (prior) {
+        assert.ok(prior.actor === actor && prior.type === input.type && prior.note === note, 'Conflicting incident response request');
+        return prior;
+      }
+      if (input.type === 'acknowledged') {
+        const previous = incident.actions.find(item => item.type === 'acknowledged');
+        if (previous) return previous;
+        assert.ok(incident.events.at(-1).open, 'This incident already recovered');
+      }
+      const record = { request: input.request, actor, type: input.type, note, at: date(now) };
+      this.db.prepare('INSERT INTO trust_incident_actions VALUES (?,?,?,?)').run(scope, incident.id, input.request, JSON.stringify(record));
+      return record;
+    });
+  }
+
+  exportIncident(target, workflow, id, now = Date.now()) {
+    const scope = this.scope(target);
+    const incident = this.incident(target, workflow, id);
+    const evidence = this.db.prepare('SELECT document FROM trust_incident_checks WHERE scope=? AND event=?');
+    return seal({ schemaVersion: 1, kind: 'trust-incident', targetSha256: scope.selected.targetSha256, workflow,
+      at: date(now), ...incident, checks: incident.events.map(event => parsed(evidence.get(scope.selected.targetSha256, hash(event)))) }, scope.privateKey);
   }
 
   tick(target, now = Date.now()) {
