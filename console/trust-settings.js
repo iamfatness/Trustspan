@@ -1864,10 +1864,12 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const provider = providerName(proposal.provider);
         const statuses = { pending: 'Awaiting approval', approved: 'Approved', dispatching: 'Sending to ' + provider,
           uncertain: provider + ' result unconfirmed', 'provider-observed': 'Observed in ' + provider,
-          'provider-rejected': proposal.provider === 'route53' ? 'Route 53 rejected the change' : 'Cloudflare denied access', cancelled: 'Withdrawn' };
+          'provider-rejected': provider + ' rejected the change', cancelled: 'Withdrawn' };
         const query = 'dns-action?id=' + encodeURIComponent(proposal.id);
         const detail = node(group, 'details', '', 'trust-draft');
         node(detail, 'summary', [proposal.name, proposal.retirement ? 'DNSSEC predecessor retirement' : proposal.type, statuses[status]].join(' · '));
+        if (proposal.provider === 'azure-dns') node(detail, 'p', ['Azure DNS', proposal.visibility, proposal.source, proposal.zone].join(' · '),
+          'meta trust-fingerprint');
         if (proposal.retirement) node(detail, 'p', 'Cache waiting period ended ' +
           new Date(proposal.retirement.checkpoint.readyAt).toLocaleString() + ' · Successor signing verified for approval', 'meta');
         for (const [label, rows] of [['Before', proposal.before], ['After', proposal.after]]) {
@@ -1953,19 +1955,24 @@ export function mountTrustSettings(request, downloadTrustRecord) {
 
     function writeAccess(container, source, zone) {
       const route = source.kind === 'route53';
+      const azure = source.kind === 'azure-dns';
       if (!target.integrations || !route && !editable) return;
       const access = view.actionAccess?.[zone.id];
       const details = node(container, 'details', '', 'trust-draft');
       node(details, 'summary', 'DNS write access · ' + (access?.active ? 'Enabled' : 'Disabled'));
       const form = node(details, 'form', '', 'trust-settings-form');
+      const clientId = azure ? field(form, 'Azure DNS action application ID', { value: access?.clientId }) : null;
       const secret = route ? field(form, 'Route 53 action role', { value: access?.roleArn,
         choices: [['', 'Choose a role approved for this zone'], ...(access?.roles ?? []).map(arn => [arn, arn])] }) :
-        field(form, 'Cloudflare DNS write token', { type: 'password', hint: 'Use a separate DNS Write token restricted to this zone.' });
+        field(form, azure ? 'Azure DNS action application secret' : 'Cloudflare DNS write token', { type: 'password',
+          hint: azure ? 'Use a separate application in the same tenant with write access to this zone.' : 'Use a separate DNS Write token restricted to this zone.' });
+      const credential = route ? 'roleArn' : azure ? 'application' : 'token';
       const configure = async value => {
-        await api('dns-write-access', { source: source.id, zone: zone.id, revision: access?.revision ?? null, [route ? 'roleArn' : 'token']: value });
+        await api('dns-write-access', { source: source.id, zone: zone.id, revision: access?.revision ?? null, [credential]: value });
         await render();
       };
-      perform(form, 'Save DNS write access', () => configure(secret.value.trim()));
+      perform(form, 'Save DNS write access', () => configure(azure ?
+        { clientId: clientId.value.trim(), secret: secret.value.trim() } : secret.value.trim()));
       if (access?.revision) perform(node(details, 'form', '', 'trust-form'), 'Remove DNS write access', () => configure(null));
     }
 
@@ -1986,10 +1993,10 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           for (const record of records) {
             const value = record.proxied ? 'Proxied' : record.privateRouting ? 'Private routing' : recordText(record);
             const row = node(list, 'li', '', 'trust-path');
-            const ttl = record.alias ? 'Route 53 alias' : ttlText(record.ttl, source.kind);
-            node(row, 'span', [record.name, record.type, value, ttl, record.routing === 'policy' ? 'Routing policy' : null]
+            const ttl = record.alias ? providerName(source.kind) + ' alias' : ttlText(record.ttl, source.kind);
+            node(row, 'span', [record.name, record.type, value, ttl, record.routing === 'policy' ? 'Routing policy' : null, record.managed ? 'Provider-managed' : null]
               .filter(Boolean).join(' · '), 'meta trust-fingerprint');
-            if (target.dnsActions === 'operator' && view.actionAccess?.[zone.id]?.active && !record.proxied && !record.privateRouting && !record.alias && record.routing !== 'policy' &&
+            if (source.kind !== 'azure-dns' && target.dnsActions === 'operator' && view.actionAccess?.[zone.id]?.active && !record.proxied && !record.privateRouting && !record.alias && record.routing !== 'policy' &&
                 ['A', 'AAAA', 'CAA'].includes(record.type) && !record.name.startsWith('*.') && !record.name.includes('_')) {
               const edit = node(row, 'details', '', 'trust-draft');
               node(edit, 'summary', 'Request value replacement');
@@ -2016,14 +2023,16 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       node(panel, 'summary', 'Request record-set change');
       const form = node(panel, 'form', '', 'trust-settings-form');
       const name = field(form, 'Record-set DNS name', { value: zone.name });
-      const type = field(form, 'Record-set type', { choices: ['A', 'AAAA', 'CAA'].map(value => [value, value]), value: 'A' });
+      const azure = source.kind === 'azure-dns';
+      const types = azure && zone.visibility === 'private' ? ['A', 'AAAA'] : ['A', 'AAAA', 'CAA'];
+      const type = field(form, 'Record-set type', { choices: types.map(value => [value, value]), value: 'A' });
       const desired = field(form, 'Desired DNS values, one per line', { type: 'textarea', optional: true,
         hint: 'Include every value you want to keep.' });
       const remove = field(form, 'Remove the entire record set', { type: 'checkbox', optional: true });
       const ttl = field(form, 'Record-set TTL in seconds', { type: 'number', value: 300, optional: true,
-        hint: source.kind === 'route53' ? 'This TTL applies to the whole set.' : 'Enter 1 for Auto TTL or a value from 60 to 86,400 seconds.' });
-      ttl.min = source.kind === 'route53' ? '0' : '1';
-      ttl.max = source.kind === 'route53' ? '2147483647' : '86400';
+        hint: azure || source.kind === 'route53' ? 'This TTL applies to the whole set.' : 'Enter 1 for Auto TTL or a value from 60 to 86,400 seconds.' });
+      ttl.min = azure || source.kind === 'route53' ? '0' : '1';
+      ttl.max = azure || source.kind === 'route53' ? '2147483647' : '86400';
       const read = node(form, 'button', 'Load current record set', 'plain');
       read.type = 'button';
       const loaded = node(form, 'p', '', 'meta');
@@ -2036,11 +2045,12 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           const { records } = await api('dns-providers?zone=' + encodeURIComponent(zone.id));
           if (owner !== name.value.trim().toLowerCase().replace(/\.$/, '') || family !== type.value) return;
           const rows = records.filter(row => row.name === owner && row.type === family);
+          if (rows.some(row => row.managed)) throw new Error('Choose a record set that the provider does not manage automatically.');
           if (rows.some(row => row.alias || row.proxied || row.privateRouting || row.routing === 'policy')) throw new Error('Use a simple unproxied DNS record set.');
           desired.value = rows.map(recordText).sort().join('\n');
           remove.checked = false;
           if (rows.length) ttl.value = rows[0].ttl;
-          loaded.textContent = rows.length + ' current values loaded';
+          loaded.textContent = rows.length + (rows.length === 1 ? ' current value loaded' : ' current values loaded');
         } catch (error) { loaded.textContent = error.message; }
         finally { read.disabled = false; }
       });
@@ -2052,7 +2062,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           name: name.value.trim(), type: type.value, values, ttl: values.length ? ttl.valueAsNumber : null, child: null });
         await render();
       });
-      const children = zone.visibility === 'private' ? [] : view.sources.flatMap(entry => entry.zones.filter(child =>
+      const children = azure || zone.visibility === 'private' ? [] : view.sources.flatMap(entry => entry.zones.filter(child =>
         child.visibility !== 'private' && child.name.endsWith('.' + zone.name) && child.observation?.dnssec?.status === 'active' &&
         child.coverage !== 'stale').map(child => [entry.id + '|' + child.id, [child.name, entry.label].join(' · ')]));
       if (!children.length) return;
@@ -2089,10 +2099,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           if (provider.nameservers.length) node(detail, 'p', 'Provider nameservers · ' + provider.nameservers.join(', '), 'meta');
           recordList(detail, zone, source);
         }
-        if (source.kind !== 'azure-dns') {
-          writeAccess(detail, source, zone);
-          recordSetEditor(detail, source, zone);
-        }
+        writeAccess(detail, source, zone);
+        recordSetEditor(detail, source, zone);
         if (!zone.paths.length) node(detail, 'p', 'No monitored workflow DNS policy links this zone.', 'meta');
         for (const path of zone.paths) {
           const story = node(detail, 'div', '', 'trust-path');

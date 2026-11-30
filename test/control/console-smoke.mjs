@@ -1364,7 +1364,7 @@ try {
   await page.getByText('Request record-set change', { exact: true }).click();
   await page.getByLabel('Record-set type').selectOption('CAA');
   await page.getByRole('button', { name: 'Load current record set' }).click();
-  await page.getByText('1 current values loaded', { exact: true }).waitFor();
+  await page.getByText('1 current value loaded', { exact: true }).waitFor();
   assert.equal(await page.getByLabel('Desired DNS values, one per line').inputValue(), caaRecord.content);
   assert.equal(await page.getByLabel('Record-set TTL in seconds').inputValue(), '60');
   assert.equal(await page.getByLabel('Remove the entire record set').isChecked(), false);
@@ -1545,7 +1545,40 @@ try {
   const azurePrivate = { id: arm + 'privatednszones/corp.example', name: 'corp.example', visibility: 'private' };
   const azurePolicy = { ...routePolicy, association: null };
   let azureDnsSource = null;
+  let azureAccess = null;
+  let azureChange = null;
   const azureConnection = { id: 'checkout-azure-dns', revision: null, token: 'fixture-azure-dns-secret' };
+  const azureWriter = { clientId: '44444444-4444-4444-4444-444444444444', secret: 'fixture-azure-dns-action-secret' };
+  const azureRecord = { id: hash('azure fixture record'), name: routeHost, type: 'A', content: '10.40.0.8', ttl: 300, proxied: false };
+  await page.unroute('**' + dnsWriteAPI);
+  await page.unroute('**' + dnsAPI + '?zone=*');
+  await page.unroute('**' + dnsActionAPI + '?*');
+  await page.route('**' + dnsWriteAPI, async route => {
+    assert.deepEqual(route.request().postDataJSON(), { source: azureConnection.id, zone: azurePrivate.id, revision: null, application: azureWriter });
+    azureAccess = { active: true, clientId: azureWriter.clientId, revision: hash('Azure DNS write access') };
+    await route.fulfill({ json: { actionAccess: { [azurePrivate.id]: azureAccess } } });
+  });
+  await page.route('**' + dnsAPI + '?zone=*', async route => {
+    assert.equal(new URL(route.request().url()).searchParams.get('zone'), azurePrivate.id);
+    await route.fulfill({ json: { records: [azureRecord] } });
+  });
+  await page.route('**' + dnsActionAPI + '?*', async route => {
+    const operation = new URL(route.request().url()).searchParams.get('operation');
+    if (operation === 'propose') {
+      assert.deepEqual(route.request().postDataJSON(), { operation: 'record-set', source: azureConnection.id, zone: azurePrivate.id,
+        name: routeHost, type: 'A', values: ['10.40.0.9'], ttl: 120, child: null });
+      azureChange = { status: 'pending', proposal: { id: hash('Azure DNS change'), operator: 'operator-console', provider: 'azure-dns',
+        operation: 'record-set', zone: azurePrivate.id, source: azureConnection.id, visibility: 'private',
+        name: routeHost, type: 'A', before: [azureRecord], after: [{ ...azureRecord, content: '10.40.0.9', ttl: 120 }],
+        impact: [{ workflow: 'checkout', owner: 'payments' }],
+      } };
+    } else if (operation === 'approve') azureChange.status = 'approved';
+    else if (operation === 'execute') {
+      azureChange.status = 'provider-observed';
+      azureChange.result = { at: new Date().toISOString() };
+    }
+    await route.fulfill({ json: { ...azureChange, client: 'unverified' } });
+  });
   await page.route('**' + dnsDiscoveryAPI, async route => {
     assert.deepEqual(route.request().postDataJSON(), { ...azureConnection, kind: 'azure-dns', azure: azureDnsConfig });
     await route.fulfill({ json: { zones: [azurePublic, azurePrivate], partial: false } });
@@ -1558,10 +1591,13 @@ try {
       azureDnsSource = { id: body.id, revision: hash('azure-dns-source'), ...body.configuration };
     }
     const sources = azureDnsSource ? [{ ...azureDnsSource, zones: azureDnsSource.zones.map(zone => ({ ...zone, coverage: 'current',
-      observation: { status: 'active', recordsCount: 1, nameservers: [], observedAt: new Date().toISOString(),
-        dnssec: { status: zone.visibility === 'private' ? 'not-applicable' : 'active' } }, paths: [],
+      observation: { status: 'active', recordsCount: 1, recordsComplete: true, nameservers: [], observedAt: new Date().toISOString(),
+        dnssec: { status: zone.visibility === 'private' ? 'not-applicable' : 'active' } },
+      paths: azurePolicy.association?.zone === zone.id ? [{ name: 'Checkout', hostname: routeHost,
+        owner: { name: 'Payments support' }, resolver, relations: { address: 'match', nameservers: 'match', caa: 'match', delegation: 'match' } }] : [],
     })) }] : [];
-    await route.fulfill({ json: { storageReady: true, sources, policies: [azurePolicy], actionAccess: {}, actions: [] } });
+    await route.fulfill({ json: { storageReady: true, sources, policies: [azurePolicy],
+      actionAccess: azureAccess ? { [azurePrivate.id]: azureAccess } : {}, actions: azureChange ? [azureChange] : [] } });
   });
   await page.route('**' + dnsAssociationAPI, async route => {
     const body = route.request().postDataJSON();
@@ -1596,7 +1632,48 @@ try {
   await page.getByLabel('Provider zone for ' + routeHost).selectOption(azureConnection.id + '|' + azurePrivate.id);
   await page.getByRole('button', { name: 'Save workflow DNS zone' }).click();
   await privateAzureZone.click();
-  assert.equal(await page.getByText(/DNS write access/).count(), 0);
+  const azureZonePanel = privateAzureZone.locator('..');
+  assert.equal(await azureZonePanel.getByText('Request record-set change', { exact: true }).count(), 0);
+  await azureZonePanel.getByText('DNS write access · Disabled', { exact: true }).press('Enter');
+  await azureZonePanel.getByLabel('Azure DNS action application ID').fill(azureWriter.clientId);
+  await azureZonePanel.getByLabel('Azure DNS action application secret').fill(azureWriter.secret);
+  await azureZonePanel.getByRole('button', { name: 'Save DNS write access' }).click();
+  await azureZonePanel.getByText('DNS write access · Enabled', { exact: true }).waitFor({ state: 'attached' });
+  await privateAzureZone.click();
+  await azureZonePanel.getByText('Request record-set change', { exact: true }).press('Enter');
+  await azureZonePanel.getByLabel('Record-set DNS name').fill(routeHost);
+  assert.deepEqual(await azureZonePanel.getByLabel('Record-set type').locator('option').allTextContents(), ['A', 'AAAA']);
+  await azureZonePanel.getByRole('button', { name: 'Load current record set' }).click();
+  await azureZonePanel.getByText('1 current value loaded', { exact: true }).waitFor();
+  await azureZonePanel.getByLabel('Desired DNS values, one per line').fill('10.40.0.9');
+  await azureZonePanel.getByLabel('Record-set TTL in seconds').fill('120');
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await azureZonePanel.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-azure-dns-edit-' + width + '.png'),
+    });
+  }
+  await azureZonePanel.getByRole('button', { name: 'Request record-set approval' }).click();
+  const azurePending = page.getByText(routeHost + ' · A · Awaiting approval', { exact: true });
+  await azurePending.waitFor();
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Submit DNS approval', includeHidden: true }).waitFor({ state: 'attached' });
+  await azurePending.click();
+  await azurePending.locator('..').getByText(/Azure DNS · private · checkout-azure-dns/).waitFor();
+  await page.getByLabel('Signed DNS approval').setInputFiles({ name: 'azure-dns-approval.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+  await page.getByRole('button', { name: 'Submit DNS approval' }).click();
+  const azureApproved = page.getByText(routeHost + ' · A · Approved', { exact: true });
+  await azureApproved.waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Execute approved DNS change', includeHidden: true }).waitFor({ state: 'attached' });
+  await azureApproved.click();
+  await page.getByRole('button', { name: 'Execute approved DNS change' }).click();
+  const azureObserved = page.getByText(routeHost + ' · A · Observed in Azure DNS', { exact: true });
+  await azureObserved.click();
+  await azureObserved.locator('..').getByText('Awaiting fresh signed client evidence', { exact: true }).waitFor();
   const westTarget = 'west-fixture';
   const westVersion = hash('west workflow');
   const eastRelease = 'a'.repeat(32);

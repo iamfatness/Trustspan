@@ -7,6 +7,8 @@ import { dnskeySigners } from './trust-dnssec.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { dnsProviderKind } from './trust-dns-providers.mjs';
 import { route53Value } from './trust-route53.mjs';
+import { azureDnsChangeType, azureDnsEtag, azureDnsToken, azureZoneIdentity, changeAzureDnsRecordSet, readAzureDnsRecordSet } from './trust-azure-dns.mjs';
+import { azureGuid } from './trust-azure-auth.mjs';
 import { restoreSchema } from './restore-guard.mjs';
 
 const date = now => new Date(now).toISOString();
@@ -29,9 +31,9 @@ function recordSet(snapshot, name, type, route53, includeEmpty = false) {
   const owner = snapshot.records.filter(record => record.name === name);
   const rows = owner.filter(record => record.type === type);
   assert.ok((includeEmpty || rows.length) && rows.length <= 32 &&
-    !rows.some(record => record.proxied || record.privateRouting || record.alias || record.routing === 'policy') &&
+    !rows.some(record => record.proxied || record.privateRouting || record.alias || record.managed || record.routing === 'policy') &&
     !owner.some(record => record.type === 'CNAME'),
-    'Use a simple unproxied DNS record set without an alias');
+    'Use a simple unproxied DNS record set without an alias or provider-managed records');
   if (route53) assert.ok(rows.every(row => typeof row.providerValue === 'string' && row.routing === 'simple' && row.ttl === rows[0].ttl) &&
     new Set(keys(type, rows.map(row => row.content))).size === rows.length, 'Use one simple Route 53 set with distinct values and a shared TTL');
   if (includeEmpty) assert.ok(new Set(keys(type, rows.map(row => row.content))).size === rows.length, 'Resolve duplicate values before editing the set');
@@ -45,7 +47,8 @@ function ttlFor(provider, ttl, populated) {
 }
 
 function desiredSet(provider, name, type, before, values, ttl) {
-  assert.ok(Array.isArray(values) && values.length <= 32, 'Use up to 32 values in a DNS record set');
+  const limit = provider === 'azure-dns' ? 20 : 32;
+  assert.ok(Array.isArray(values) && values.length <= limit, 'Use up to ' + limit + ' values in a DNS record set');
   ttlFor(provider, ttl, values.length > 0);
   const proposed = values.map(content => type === 'DS' ? content : normalizeCloudflareDnsValue(type, content));
   const normalized = keys(type, proposed);
@@ -67,8 +70,8 @@ function afterValue(row, content, route53) {
 
 function sameResult(proposal, rows) {
   if (proposal.operation === 'record-set') {
-    const projection = list => list.map(({ name, type, ttl, content, proxied, privateRouting, alias, routing }) =>
-      hash({ name, type, ttl, content, proxied, privateRouting, alias, routing })).sort();
+    const projection = list => list.map(({ name, type, ttl, content, proxied, privateRouting, alias, routing, managed }) =>
+      hash({ name, type, ttl, content, proxied, privateRouting, alias, routing, managed })).sort();
     return hash(projection(rows)) === hash(projection(proposal.after)) && (proposal.provider === 'route53' ||
       proposal.after.every(row => row.id === null || rows.some(actual => actual.id === row.id && valueKey(row.type, actual.content) === valueKey(row.type, row.content))));
   }
@@ -203,21 +206,23 @@ export class DnsActions {
   }
 
   access(target, sources, editable = false) {
-    return Object.fromEntries(sources.filter(source => dnsProviderKind(source) !== 'azure-dns').flatMap(source => source.zones.map(zone => {
+    return Object.fromEntries(sources.flatMap(source => source.zones.map(zone => {
       const row = this.#access(target, zone.id);
       const isAws = dnsProviderKind(source) === 'route53';
+      const isAzure = dnsProviderKind(source) === 'azure-dns';
       const roles = isAws ? this.providers.route53.actionRoles(target, source.readRole, zone.id) : [];
       return [zone.id, { revision: row?.revision ?? null, active: row?.source === source.id && row.sourceRevision === source.revision &&
-        (!isAws || roles.includes(row.roleArn)), ...(isAws && editable && { roles, roleArn: row?.roleArn ?? null }) }];
+        (!isAws || roles.includes(row.roleArn)), ...(isAws && editable && { roles, roleArn: row?.roleArn ?? null }),
+        ...(isAzure && editable && { clientId: row?.clientId ?? null }) }];
     })));
   }
 
   configure(target, actor, input) {
     this.trust.transaction(() => {
       const { source, zone } = this.providers.connection(target, input.source, input.zone);
-      assert.notEqual(dnsProviderKind(source), 'azure-dns', 'Azure DNS is enrolled for inventory and workflow comparison');
       const isAws = dnsProviderKind(source) === 'route53';
-      const field = isAws ? 'roleArn' : 'token';
+      const isAzure = dnsProviderKind(source) === 'azure-dns';
+      const field = isAws ? 'roleArn' : isAzure ? 'application' : 'token';
       requireShape(input, ['source', 'zone', 'revision', field]);
       const previous = this.#access(target, zone.id);
       assert.equal(input.revision, previous?.revision ?? null, 'DNS write access changed');
@@ -226,16 +231,28 @@ export class DnsActions {
         this.db.prepare('DELETE FROM trust_dns_write_access WHERE scope=? AND zone=?').run(scope, zone.id);
       } else {
         let secret = '';
+        let clientId;
         if (isAws) {
           assert.ok(this.providers.route53.actionRoles(target, source.config.readRole, zone.id).includes(input.roleArn),
             'Choose a Route 53 action role approved for this hosted zone');
+        } else if (isAzure) {
+          requireShape(input.application, ['clientId', 'secret']);
+          assert.match(input.application.clientId, azureGuid, 'Enter the Azure DNS action application ID');
+          clientId = input.application.clientId.toLowerCase();
+          assert.notEqual(clientId, source.config.azure.clientId, 'Use a separate Azure application to write DNS records');
+          assert.ok(typeof input.application.secret === 'string' && tokenPattern.test(input.application.secret),
+            'Enter the Azure DNS action application secret');
+          assert.notEqual(input.application.secret, this.setup.open(target, source.secret).token,
+            'Use a separate Azure DNS action application secret');
+          secret = this.setup.secretBox(target, { token: input.application.secret });
         } else {
           assert.ok(typeof input.token === 'string' && tokenPattern.test(input.token), 'Enter a DNS Write token restricted to the selected zone');
           const readToken = this.setup.open(target, source.secret).token;
           assert.notEqual(input.token, readToken, 'Use a separate Cloudflare token to write DNS records');
           secret = this.setup.secretBox(target, { token: input.token });
         }
-        const options = { source: source.id, sourceRevision: source.revision, ...(isAws && { roleArn: input.roleArn }) };
+        const options = { source: source.id, sourceRevision: source.revision, ...(isAws && { roleArn: input.roleArn }),
+          ...(clientId && { clientId }) };
         const document = { ...options, revision: hash({ options, secret, prior: previous?.revision ?? null }) };
         this.db.prepare('INSERT INTO trust_dns_write_access VALUES (?,?,?,?) ON CONFLICT(scope,zone) DO UPDATE SET ' +
           'document=excluded.document,secret=excluded.secret').run(scope, zone.id, JSON.stringify(document), secret);
@@ -246,7 +263,6 @@ export class DnsActions {
 
   #connection(target, sourceId, zoneId, proposal) {
     const { source, zone } = this.providers.connection(target, sourceId, zoneId);
-    assert.notEqual(dnsProviderKind(source), 'azure-dns', 'Azure DNS is enrolled for inventory and workflow comparison');
     const access = this.#access(target, zone.id);
     assert.ok(access?.source === source.id && access.sourceRevision === source.revision, 'Configure write access for this enrolled zone revision');
     if (dnsProviderKind(source) === 'route53') assert.ok(this.providers.route53.actionRoles(target, source.config.readRole, zone.id).includes(access.roleArn),
@@ -256,6 +272,12 @@ export class DnsActions {
       assert.equal(source.revision, proposal.sourceRevision, 'DNS provider enrollment changed after review');
     }
     return { source, zone, access };
+  }
+
+  async #azureInventory(target, source, zone, name, type) {
+    const credential = this.setup.open(target, source.secret).token;
+    const token = await azureDnsToken(source.config.azure, credential, this.fetcher);
+    return readAzureDnsRecordSet(zone, name, type, token, this.fetcher);
   }
 
   #generation() {
@@ -334,6 +356,9 @@ export class DnsActions {
     const { source, zone, access } = this.#connection(target, input.source, input.zone);
     const kind = dnsProviderKind(source);
     const isAws = kind === 'route53';
+    const isAzure = kind === 'azure-dns';
+    if (isAzure) assert.ok(editSet && azureDnsChangeType(zone.visibility, input.type),
+      'Use the Azure DNS record-set editor with a type supported for this zone');
     const snapshot = await this.providers.readZone(target, source, zone);
     const row = editSet ? null : snapshot.records.find(item => item.id === input.record);
     const name = editSet ? providerName(input.name) : row?.name;
@@ -342,6 +367,11 @@ export class DnsActions {
     assert.ok(name === zone.name || name.endsWith('.' + zone.name), 'Choose a name inside the selected zone');
     assert.ok(!name.startsWith('*.') && !name.includes('_'), 'Choose a specific DNS hostname');
     const before = recordSet(snapshot, name, type, isAws, editSet);
+    let azure;
+    if (isAzure) {
+      azure = await this.#azureInventory(target, source, zone, name, type);
+      assert.deepEqual(azure.rows, before, 'Azure DNS record set changed while reading inventory');
+    }
     let after;
     let delegation;
     if (!editSet) {
@@ -372,7 +402,8 @@ export class DnsActions {
         sourceRevision: source.revision, accessRevision: access.revision, account: source.config.accountId,
         zone: zone.id, zoneName: zone.name, ...(editSet ? { operation: 'record-set', ...(delegation && { delegation }) } : { record: row.id }),
         name, type, before, after, impact, provider: kind,
-        generation: this.#generation(), ...(isAws && { visibility: zone.visibility }) };
+        generation: this.#generation(), ...((isAws || isAzure) && { visibility: zone.visibility }),
+        ...(isAzure && { etag: azure.etag }) };
       return this.#insert(proposal);
     });
   }
@@ -475,11 +506,20 @@ export class DnsActions {
     const { proposal } = initial;
     const { source, zone, access } = this.#connection(target, proposal.source, proposal.zone, proposal);
     const isAws = proposal.provider === 'route53';
+    const isAzure = proposal.provider === 'azure-dns';
     const token = isAws ? null : this.setup.open(target, access.secret).token;
     const snapshot = await this.providers.readZone(target, source, zone);
     const editSet = proposal.operation === 'record-set';
     assert.deepEqual(recordSet(snapshot, proposal.name, proposal.type, isAws, editSet), proposal.before,
-      (isAws ? 'Route 53' : 'Cloudflare') + ' record set changed after review');
+      (isAws ? 'Route 53' : isAzure ? 'Azure DNS' : 'Cloudflare') + ' record set changed after review');
+    let azure;
+    let azureActionToken;
+    if (isAzure) {
+      azure = await this.#azureInventory(target, source, zone, proposal.name, proposal.type);
+      assert.equal(azure.etag, proposal.etag, 'Azure DNS record set version changed after approval');
+      assert.deepEqual(azure.rows, proposal.before, 'Azure DNS record set changed after approval');
+      azureActionToken = await azureDnsToken({ ...source.config.azure, clientId: access.clientId }, token, this.fetcher);
+    }
     if (proposal.delegation) assert.deepEqual(await this.#child(target, snapshot, proposal.name, proposal.delegation), proposal.delegation,
       'DNSSEC signing keys or child nameservers changed after review');
     else if (editSet) assertAuthoritative(snapshot, proposal.name);
@@ -515,6 +555,7 @@ export class DnsActions {
     let receipt;
     try {
       if (isAws) receipt = await this.providers.route53.replace(target, source.config.readRole, access.roleArn, proposal);
+      else if (isAzure) await changeAzureDnsRecordSet(zone, proposal, azure, azureActionToken, this.fetcher);
       else if (editSet) await changeCloudflareRecordSet(proposal, token, this.fetcher);
       else {
         const { content } = proposal.after.find(row => row.id === proposal.record);
@@ -524,6 +565,7 @@ export class DnsActions {
     } catch (error) {
       // A timeout or unexpected reply can follow a successful provider write.
       rejected = [401, 403].includes(error.status ?? error.$metadata?.httpStatusCode) ||
+        isAzure && error.status === 412 ||
         isAws && error.name === 'InvalidChangeBatch' && error.$metadata?.httpStatusCode === 400;
     } finally {
       this.writing.delete(id);
@@ -593,8 +635,16 @@ export function verifyDnsChangeRecord(record, scope) {
   dnsChangeApproval(proposal, proposal.at);
   assert.equal(proposal.targetSha256, scope.selected.targetSha256, 'DNS request belongs to another target');
   if (proposal.operation === 'record-set') {
-    assert.ok(['cloudflare', 'route53'].includes(proposal.provider));
+    assert.ok(['cloudflare', 'route53', 'azure-dns'].includes(proposal.provider));
     assert.ok(types.includes(proposal.type) || proposal.type === 'DS');
+    if (proposal.provider === 'azure-dns') {
+      const zone = azureZoneIdentity(proposal.zone, proposal.account);
+      assert.equal(zone.name, proposal.zoneName);
+      assert.equal(zone.visibility, proposal.visibility);
+      assert.ok(azureDnsChangeType(zone.visibility, proposal.type));
+      assert.ok(proposal.name === zone.name || proposal.name.endsWith('.' + zone.name));
+      assert.ok(proposal.etag === null ? proposal.before.length === 0 : azureDnsEtag.test(proposal.etag));
+    }
     const values = proposal.after.map(row => row.content);
     const ttl = proposal.after[0]?.ttl ?? null;
     assert.deepEqual(proposal.after, desiredSet(proposal.provider, proposal.name, proposal.type, proposal.before, values, ttl));

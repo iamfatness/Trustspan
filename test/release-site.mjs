@@ -141,6 +141,8 @@ const { payload: azureDnsCheck } = openSignedEnvelope(azureDns.afterPrivateCheck
 assert.deepEqual(azureDnsCheck.dns.addresses, ['10.40.0.8']);
 assert.equal(azureDns.beforePrivateRecovery.paths[0].relations.address, 'different');
 assert.equal(azureDns.afterPrivateRecovery.paths[0].relations.address, 'match');
+assert.equal(verifyTrustExport(azureDns.beforeClientProof, 'dns-change-report', azureDnsScope).client, 'unverified');
+assert.equal(verifyTrustExport(azureDns.afterClientProof, 'dns-change-report', azureDnsScope).client, 'verified');
 assert.match(home, /href="\/evidence\/#cutover"/);
 assert.match(html, /id="cutover"/);
 assert.match(html, /tabindex="0".*Trust-chain cutover baseline/);
