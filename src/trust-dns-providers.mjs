@@ -5,13 +5,15 @@ import { cloudflareId, discoverCloudflareZones, providerName, readCloudflareZone
 import { matchesDnsPolicy } from './trust-dns.mjs';
 import { hostedZoneId } from './trust-route53.mjs';
 import { azureDnsConfig, azureDnsToken, azureDnsZoneId, azureZoneIdentity, discoverAzureDnsZones, readAzureDnsZone } from './trust-azure-dns.mjs';
+import { evidenceKeyId, freshness, openSignedEnvelope, seal } from './operator-evidence.mjs';
+import { windowsDnsConfig, windowsDnsInventory, windowsDnsZone, windowsDnsZoneId } from './trust-windows-dns.mjs';
 
 const date = now => new Date(now).toISOString();
 const exact = (a, b) => hash([...new Set(a)].sort()) === hash([...new Set(b)].sort());
 const tokenPattern = /^[!-~]{8,4096}$/;
 export const dnsProviderKind = source => source.config?.kind ?? source.kind ?? 'cloudflare';
-const zonePattern = kind => ({ route53: hostedZoneId, 'azure-dns': azureDnsZoneId }[kind] ?? cloudflareId);
-const providerLabel = source => ({ route53: 'Route 53', 'azure-dns': 'Azure DNS' }[dnsProviderKind(source)] ?? 'Cloudflare');
+const zonePattern = kind => ({ route53: hostedZoneId, 'azure-dns': azureDnsZoneId, 'windows-dns': windowsDnsZoneId }[kind] ?? cloudflareId);
+const providerLabel = source => ({ route53: 'Route 53', 'azure-dns': 'Azure DNS', 'windows-dns': 'Windows DNS' }[dnsProviderKind(source)] ?? 'Cloudflare');
 
 function visibleRecords(zone, hostname) {
   return zone.records.filter(record => record.name === hostname ||
@@ -73,13 +75,22 @@ export class DnsProviders {
       'config TEXT NOT NULL,secret TEXT NOT NULL,PRIMARY KEY(scope,id));' +
       'CREATE TABLE IF NOT EXISTS trust_dns_snapshots (scope TEXT NOT NULL,source TEXT NOT NULL,zone TEXT NOT NULL,revision TEXT NOT NULL,' +
       'checked_at INTEGER NOT NULL,error TEXT,document TEXT,PRIMARY KEY(scope,source,zone));' +
+      'CREATE TABLE IF NOT EXISTS trust_windows_dns_receipts (scope TEXT NOT NULL,source TEXT NOT NULL,revision TEXT NOT NULL,' +
+      'observed_at TEXT NOT NULL,state TEXT NOT NULL,zones TEXT NOT NULL,evidence TEXT NOT NULL,PRIMARY KEY(scope,source));' +
       'CREATE TABLE IF NOT EXISTS trust_dns_associations (scope TEXT NOT NULL,path TEXT NOT NULL,source TEXT NOT NULL,zone TEXT NOT NULL,updated_at TEXT NOT NULL,' +
       'PRIMARY KEY(scope,path));');
   }
 
   #sources(target) {
-    return this.db.prepare('SELECT id,revision,config,secret FROM trust_dns_sources WHERE scope=? ORDER BY id').all(this.setup.scope(target))
-      .map(row => ({ ...row, config: JSON.parse(row.config) }));
+    return this.db.prepare('SELECT s.id,s.revision,s.config,s.secret,w.observed_at,w.state,w.zones AS discovered FROM trust_dns_sources s ' +
+      'LEFT JOIN trust_windows_dns_receipts w ON w.scope=s.scope AND w.source=s.id AND w.revision=s.revision WHERE s.scope=? ORDER BY s.id')
+      .all(this.setup.scope(target)).map(({ id, revision, config, secret, observed_at, state, discovered }) => {
+        config = JSON.parse(config);
+        if (!config.windows) return { id, revision, config, secret };
+        const manual = config.zones;
+        return { id, revision, secret, manual, collection: observed_at ? { observedAt: observed_at, state } : null,
+          config: { ...config, zones: [...manual, ...JSON.parse(discovered ?? '[]')] } };
+      });
   }
 
   #secret(target, id, revision, accountId, input) {
@@ -138,11 +149,12 @@ export class DnsProviders {
         assert.ok(prior && prior.revision === input.revision, 'DNS provider connection changed');
         this.db.prepare('DELETE FROM trust_dns_sources WHERE scope=? AND id=?').run(scope, input.id);
         this.db.prepare('DELETE FROM trust_dns_snapshots WHERE scope=? AND source=?').run(scope, input.id);
+        this.db.prepare('DELETE FROM trust_windows_dns_receipts WHERE scope=? AND source=?').run(scope, input.id);
       } else {
         const kind = dnsProviderKind(input.configuration);
-        assert.ok(['route53', 'cloudflare', 'azure-dns'].includes(kind), 'Choose a supported DNS provider');
+        assert.ok(['route53', 'cloudflare', 'azure-dns', 'windows-dns'].includes(kind), 'Choose a supported DNS provider');
         requireShape(input.configuration, ['label', 'intervalMinutes', 'zones',
-          ...(kind === 'route53' ? ['kind', 'readRole'] : kind === 'azure-dns' ? ['kind', 'azure'] :
+          ...(kind === 'route53' ? ['kind', 'readRole'] : kind === 'azure-dns' ? ['kind', 'azure'] : kind === 'windows-dns' ? ['kind', 'windows'] :
             ['accountId', ...(Object.hasOwn(input.configuration, 'kind') ? ['kind'] : [])])]);
         const { label, intervalMinutes, zones, readRole } = input.configuration;
         const sources = this.#sources(target);
@@ -152,6 +164,7 @@ export class DnsProviders {
         let accountId = input.configuration.accountId;
         let secret;
         let azure;
+        let windows;
         if (kind === 'azure-dns') {
           azure = azureDnsConfig(input.configuration.azure);
           accountId = azure.subscriptionId;
@@ -161,6 +174,15 @@ export class DnsProviders {
           assert.ok(this.route53 && input.token === '', 'Route 53 uses a deployment-approved IAM role');
           accountId = this.route53.validate(target, readRole);
           secret = '';
+        } else if (kind === 'windows-dns') {
+          assert.equal(input.token, '', 'Windows DNS uses a signed collector');
+          windows = windowsDnsConfig(input.configuration.windows);
+          assert.ok(this.trust.scope(target).trust.evidenceKeys.some(key => evidenceKeyId(key) === windows.signer),
+            'Choose a Windows DNS collector key enrolled on this target');
+          assert.ok(!sources.some(row => row.id !== input.id && row.config.windows?.server === windows.server),
+            'This Windows DNS server is already enrolled on the target');
+          accountId = windows.server;
+          secret = '';
         } else {
           const { token } = this.#secret(target, input.id, input.revision, accountId, input.token);
           secret = input.token ? this.setup.secretBox(target, { token }) : prior.secret;
@@ -168,9 +190,16 @@ export class DnsProviders {
         assert.ok(prior || sources.length < 8, 'Enroll up to eight DNS provider connections per target');
         assert.ok(typeof label === 'string' && label.trim() && label.length <= 100 && !/[\r\n\0]/.test(label), 'Enter a DNS connection name');
         assert.ok(Number.isSafeInteger(intervalMinutes) && intervalMinutes >= 1 && intervalMinutes <= 1440, 'Use a refresh interval of 1–1440 minutes');
-        assert.ok(Array.isArray(zones) && zones.length > 0 && zones.length <= 16, 'Select one to sixteen DNS zones');
+        assert.ok(Array.isArray(zones) && (zones.length > 0 || windows?.autoDiscover) && zones.length <= 16,
+          'Select one to sixteen DNS zones or enable Windows DNS discovery');
         const claimed = new Set(sources.filter(source => source.id !== input.id).flatMap(source => source.config.zones.map(item => item.id)));
         const selected = zones.map(value => {
+          if (windows) {
+            const zone = windowsDnsZone(windows, value);
+            assert.ok(!claimed.has(zone.id), 'This Windows DNS zone scope is already enrolled');
+            claimed.add(zone.id);
+            return zone;
+          }
           requireShape(value, ['id', 'name', ...(kind !== 'cloudflare' ? ['visibility'] : [])]);
           if (kind === 'azure-dns') {
             const selected = azureZoneIdentity(value.id, accountId);
@@ -186,11 +215,13 @@ export class DnsProviders {
           if (kind === 'route53') assert.ok(['public', 'private'].includes(value.visibility), 'Choose the Route 53 hosted zone visibility');
           return { id: value.id, name, ...(kind !== 'cloudflare' && { visibility: value.visibility }) };
         });
-        const config = { label: label.trim(), accountId, intervalMinutes, zones: selected, ...(kind === 'route53' && { kind, readRole }), ...(azure && { kind, azure }) };
+        const config = { label: label.trim(), accountId, intervalMinutes, zones: selected, ...(kind === 'route53' && { kind, readRole }),
+          ...(azure && { kind, azure }), ...(windows && { kind, windows }) };
         const revision = hash({ config, secret, prior: prior?.revision ?? null });
         this.db.prepare('INSERT INTO trust_dns_sources VALUES (?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET ' +
           'revision=excluded.revision,config=excluded.config,secret=excluded.secret').run(scope, input.id, revision, JSON.stringify(config), secret);
-        const keep = new Set(selected.filter(item => prior?.config.accountId === accountId && prior.config.readRole === readRole &&
+        if (windows) this.db.prepare('DELETE FROM trust_windows_dns_receipts WHERE scope=? AND source=?').run(scope, input.id);
+        const keep = new Set(selected.filter(item => !windows && prior?.config.accountId === accountId && prior.config.readRole === readRole &&
           hash(prior.config.azure ?? null) === hash(azure ?? null) &&
           prior.config.zones.some(saved => saved.id === item.id && saved.name === item.name && saved.visibility === item.visibility)).map(item => item.id));
         for (const saved of prior?.config.zones ?? []) {
@@ -218,6 +249,7 @@ export class DnsProviders {
   }
 
   async readZone(target, source, zone, azureToken = null) {
+    assert.notEqual(dnsProviderKind(source), 'windows-dns', 'Windows DNS inventory arrives through its signed collector');
     if (dnsProviderKind(source) === 'azure-dns') {
       const token = await (azureToken ?? azureDnsToken(source.config.azure, this.setup.open(target, source.secret).token, this.fetcher));
       return readAzureDnsZone(source.config.azure, zone, token, this.fetcher);
@@ -294,7 +326,8 @@ export class DnsProviders {
     const scope = this.setup.scope(target);
     const sources = this.#sources(target);
     if (selectedZone !== null) {
-      assert.ok(cloudflareId.test(selectedZone) || hostedZoneId.test(selectedZone) || azureDnsZoneId.test(selectedZone), 'Enter an enrolled DNS zone ID');
+      assert.ok(cloudflareId.test(selectedZone) || hostedZoneId.test(selectedZone) || azureDnsZoneId.test(selectedZone) ||
+        windowsDnsZoneId.test(selectedZone), 'Enter an enrolled DNS zone ID');
       const owner = sources.find(source => source.config.zones.some(zone => zone.id === selectedZone));
       assert.ok(owner, 'Unknown DNS zone for this target');
       return { records: this.#snapshot(scope, owner, selectedZone).observation?.records ?? [] };
@@ -306,8 +339,13 @@ export class DnsProviders {
         hostname: enrollment.config.name, zone: enrollment.config.zone,
         association: association?.source ? { source: association.source, zone: association.zone } : null });
     }
-    return { storageReady: Boolean(this.setup.key), policies: [...policies.values()], route53Roles: this.route53?.roles(target) ?? [], sources: sources.map(source => ({
+    return { storageReady: Boolean(this.setup.key), policies: [...policies.values()], route53Roles: this.route53?.roles(target) ?? [],
+      targetSha256: scope, windowsDnsSigners: (this.trust.scope(target).trust?.evidenceKeys ?? []).map(evidenceKeyId), sources: sources.map(source => ({
       id: source.id, revision: source.revision, ...source.config, refreshing: this.running.has(scope + ':' + source.id),
+      ...(source.config.windows && { manual: source.manual, collection: source.collection && {
+        ...source.collection, state: Date.parse(source.collection.observedAt) + source.config.intervalMinutes * 120_000 <= now ?
+          'stale' : source.collection.state,
+      } }),
       zones: source.config.zones.map(enrolled => {
         const { checkedAt, error, observation } = this.#snapshot(scope, source, enrolled.id);
         const coverage = !observation ? 'unverified' : error || Date.parse(observation.observedAt) + source.config.intervalMinutes * 120_000 <= now ?
@@ -330,6 +368,7 @@ export class DnsProviders {
     if (this.running.has(key)) return this.running.get(key);
     const source = this.#sources(target).find(item => item.id === id);
     assert.ok(source, 'Unknown DNS provider connection');
+    assert.notEqual(dnsProviderKind(source), 'windows-dns', 'Run the enrolled Windows DNS collector to refresh inventory');
     assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
     const run = this.#refresh(target, scope, source).finally(() => this.running.delete(key));
     this.running.set(key, run);
@@ -357,15 +396,94 @@ export class DnsProviders {
         const links = this.#links(target, at);
         for (const { zone, current, error } of results) {
           const prior = this.#snapshot(scope, source, zone.id);
-          this.db.prepare('INSERT INTO trust_dns_snapshots VALUES (?,?,?,?,?,?,?) ON CONFLICT(scope,source,zone) DO UPDATE SET ' +
-            'revision=excluded.revision,checked_at=excluded.checked_at,error=excluded.error,document=excluded.document')
-            .run(scope, source.id, zone.id, source.revision, at, error, JSON.stringify(current ?? prior.observation));
+          this.#saveSnapshot(scope, source, zone, at, error, current ?? prior.observation);
           this.#notify(target, scope, source, zone, prior, current, this.#zoneLinks(sources, links, source, zone), at);
         }
         return true;
       });
       if (!saved) return;
     }
+  }
+
+  #saveSnapshot(scope, source, zone, at, error, value) {
+    this.db.prepare('INSERT INTO trust_dns_snapshots VALUES (?,?,?,?,?,?,?) ON CONFLICT(scope,source,zone) DO UPDATE SET ' +
+      'revision=excluded.revision,checked_at=excluded.checked_at,error=excluded.error,document=excluded.document')
+      .run(scope, source.id, zone.id, source.revision, at, error, JSON.stringify(value));
+  }
+
+  publishWindows(target, document, now = Date.now()) {
+    const scope = this.setup.scope(target);
+    const { payload, signer } = openSignedEnvelope(document, 'windows-dns-inventory', this.trust.scope(target).trust.evidenceKeys);
+    requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'source', 'revision', 'observedAt', 'inventory']);
+    assert.equal(payload.schemaVersion, 1);
+    assert.equal(payload.targetSha256, scope, 'Windows DNS inventory belongs to another target');
+    freshness(payload.observedAt, now, 1200);
+    return this.trust.transaction(() => {
+      assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+      const sources = this.#sources(target);
+      const source = sources.find(row => row.id === payload.source);
+      assert.ok(source?.config.windows && source.revision === payload.revision && source.config.windows.signer === signer,
+        'The Windows DNS enrollment or signing key changed');
+      const { state, zones } = windowsDnsInventory(source.config.windows, payload.inventory);
+      const existing = this.db.prepare('SELECT observed_at,evidence FROM trust_windows_dns_receipts WHERE scope=? AND source=? AND revision=?')
+        .get(scope, source.id, source.revision);
+      if (existing && payload.observedAt <= existing.observed_at) {
+        assert.equal(hash(document), hash(JSON.parse(existing.evidence)), 'Stale or conflicting Windows DNS inventory');
+        return { source: source.id, observedAt: payload.observedAt, duplicate: true };
+      }
+      const observed = new Map(zones.map(zone => [zone.identity.id, zone]));
+      const manual = new Set(source.manual.map(zone => zone.id));
+      const enrolled = new Map(source.config.zones.map(zone => [zone.id, zone]));
+      let coverage = state;
+      for (const { identity, observation } of zones) {
+        if (enrolled.has(identity.id)) continue;
+        assert.ok(source.config.windows.autoDiscover && observation.adIntegrated, 'Unexpected Windows DNS zone scope');
+        if (enrolled.size < 16) enrolled.set(identity.id, identity);
+        else coverage = 'partial';
+      }
+      const discovered = [...enrolled.values()].filter(zone => !manual.has(zone.id));
+      this.db.prepare('INSERT INTO trust_windows_dns_receipts VALUES (?,?,?,?,?,?,?) ON CONFLICT(scope,source) DO UPDATE SET ' +
+        'revision=excluded.revision,observed_at=excluded.observed_at,state=excluded.state,zones=excluded.zones,evidence=excluded.evidence')
+        .run(scope, source.id, source.revision, payload.observedAt, coverage, JSON.stringify(discovered), JSON.stringify(document));
+      source.config.zones = [...enrolled.values()];
+      const at = Date.parse(payload.observedAt);
+      const links = this.#links(target, now);
+      for (const zone of enrolled.values()) {
+        const prior = this.#snapshot(scope, source, zone.id);
+        const received = observed.get(zone.id);
+        const current = received && received.state !== 'unverified' ? { ...received.observation, observedAt: payload.observedAt } : null;
+        this.#saveSnapshot(scope, source, zone, at, current ? null : 'No current inventory from the enrolled Windows DNS scope.',
+          current ?? prior.observation);
+        this.#notify(target, scope, source, zone, prior, current, this.#zoneLinks(sources, links, source, zone), now);
+      }
+      return { source: source.id, observedAt: payload.observedAt, zones: enrolled.size, coverage };
+    });
+  }
+
+  windowsReceipt(target, id) {
+    const source = this.#sources(target).find(row => row.id === id && row.config.windows);
+    assert.ok(source, 'Unknown Windows DNS connection');
+    const row = this.db.prepare('SELECT evidence FROM trust_windows_dns_receipts WHERE scope=? AND source=? AND revision=?')
+      .get(this.setup.scope(target), id, source.revision);
+    assert.ok(row, 'No signed Windows DNS inventory is available');
+    return { evidence: seal({ schemaVersion: 1, kind: 'windows-dns-report', targetSha256: this.setup.scope(target),
+      at: date(Date.now()), source: id, revision: source.revision, windows: source.config.windows,
+      inventory: JSON.parse(row.evidence),
+    }, this.trust.scope(target).privateKey) };
+  }
+
+  #expireWindows(target, scope, sources, source, now) {
+    if (!source.collection || Date.parse(source.collection.observedAt) + source.config.intervalMinutes * 120_000 > now) return;
+    const overdue = source.config.zones.map(zone => ({ zone, prior: this.#snapshot(scope, source, zone.id) }))
+      .filter(({ prior }) => prior.observation && !prior.error);
+    if (!overdue.length) return;
+    this.trust.transaction(() => {
+      const links = this.#links(target, now);
+      for (const { zone, prior } of overdue) {
+        this.#saveSnapshot(scope, source, zone, prior.checkedAt, 'The Windows DNS collector missed its expected interval.', prior.observation);
+        this.#notify(target, scope, source, zone, prior, null, this.#zoneLinks(sources, links, source, zone), now);
+      }
+    });
   }
 
   #notify(target, scope, source, zone, prior, current, paths, at) {
@@ -408,7 +526,12 @@ export class DnsProviders {
     const checked = this.db.prepare('SELECT MIN(checked_at) AS at, COUNT(*) AS count FROM trust_dns_snapshots WHERE scope=? AND source=? AND revision=?');
     for (const target of targets) {
       const scope = this.setup.scope(target);
-      for (const source of this.#sources(target)) {
+      const sources = this.#sources(target);
+      for (const source of sources) {
+        if (source.config.windows) {
+          this.#expireWindows(target, scope, sources, source, now);
+          continue;
+        }
         if (this.running.has(scope + ':' + source.id)) continue;
         const row = checked.get(scope, source.id, source.revision);
         const last = row.count === source.config.zones.length ? row.at : 0;

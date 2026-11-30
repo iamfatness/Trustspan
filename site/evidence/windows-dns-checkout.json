@@ -1,0 +1,190 @@
+{
+  "source": "Simulated Windows DNS provider inventory with signed resolver observations",
+  "verification": {
+    "manifest": {
+      "schemaVersion": 1,
+      "targetId": "windows-dns-stage",
+      "environment": "stage",
+      "topology": "operator-runner",
+      "profile": "gateway-tls",
+      "policySha256": "05171e6d6a67bf9e9441728918aee3109cd05c376ccbe0ec3845b2012d5495bf"
+    },
+    "mode": "report",
+    "deploymentBinding": null,
+    "coordinatorKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAA9vP6mTuXXfo/H6BJbqFTw1TXGyTU6PtCHe3PU8PR8s=\n-----END PUBLIC KEY-----\n",
+    "trust": {
+      "schemaVersion": 1,
+      "environment": "stage",
+      "targetSha256": "66b5fb9a07d154c318c09ad750c52ec5a14db181f78c2f80df23b525ca279277",
+      "maxObservationAgeSeconds": 120,
+      "maxApprovalAgeSeconds": 120,
+      "evidenceKeys": [
+        "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAXk0vmuRjxVj9xecjgqx+ka2CQPc+uVS1cP7xT9DNVaw=\n-----END PUBLIC KEY-----\n",
+        "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAokpJ+UYkbgN1UCRyZKSYeTIw6MhPuTgpPLvJ7yg70us=\n-----END PUBLIC KEY-----\n"
+      ],
+      "approvalKeys": [
+        "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA2RlSDurFMxSE30kJU70JRRmIEaDZFakRjGfqwaKdyjw=\n-----END PUBLIC KEY-----\n"
+      ]
+    }
+  },
+  "report": {
+    "protected": "eyJhbGciOiJFZERTQSIsInR5cCI6InRydXN0c3Bhbi13aW5kb3dzLWRucy1yZXBvcnQrandzIiwia2lkIjoiNWIyMDI0MTNhMjNhYTA1NTE2NWNhMzQzNjBlOGZiYWMwM2IzODFmODY3ZWYwMmRiNWQxYjI3MzcwNmFhZDE0NCJ9",
+    "payload": "eyJhdCI6IjIwMjYtMTEtMzBUMTY6MzQ6MzIuNjQxWiIsImludmVudG9yeSI6eyJwYXlsb2FkIjoiZXlKcGJuWmxiblJ2Y25raU9uc2laRzl0WVdsdUlqb2lZMjl5Y0M1bGVHRnRjR3hsSWl3aWMyVnlkbVZ5SWpvaVpHTXhMbU52Y25BdVpYaGhiWEJzWlNJc0luTjBZWFJsSWpvaVkzVnljbVZ1ZENJc0lucHZibVZ6SWpwYmV5SmhaRWx1ZEdWbmNtRjBaV1FpT25SeWRXVXNJbTVoYldVaU9pSmpiM0p3TG1WNFlXMXdiR1VpTENKeVpXTnZjbVJ6SWpwYmV5SnVZVzFsSWpvaVkyaGxZMnR2ZFhRdVkyOXljQzVsZUdGdGNHeGxJaXdpZEhSc0lqb3pNREFzSW5SNWNHVWlPaUpCSWl3aWRtRnNkV1VpT2lJeE1DNHlNQzR3TGpVaWZTeDdJbTVoYldVaU9pSmpiM0p3TG1WNFlXMXdiR1VpTENKMGRHd2lPak0yTURBc0luUjVjR1VpT2lKT1V5SXNJblpoYkhWbElqb2laR014TG1OdmNuQXVaWGhoYlhCc1pTNGlmVjBzSW5OamIzQmxJanB1ZFd4c0xDSnphV2R1WldRaU9tWmhiSE5sTENKemRHRjBaU0k2SW1OMWNuSmxiblFpZlN4N0ltRmtTVzUwWldkeVlYUmxaQ0k2ZEhKMVpTd2libUZ0WlNJNkltTnZjbkF1WlhoaGJYQnNaU0lzSW5KbFkyOXlaSE1pT2x0N0ltNWhiV1VpT2lKamFHVmphMjkxZEM1amIzSndMbVY0WVcxd2JHVWlMQ0owZEd3aU9qTXdNQ3dpZEhsd1pTSTZJa0VpTENKMllXeDFaU0k2SWpFd0xqTXdMakF1T0NKOUxIc2libUZ0WlNJNkltTnZjbkF1WlhoaGJYQnNaU0lzSW5SMGJDSTZNell3TUN3aWRIbHdaU0k2SWs1VElpd2lkbUZzZFdVaU9pSmtZekV1WTI5eWNDNWxlR0Z0Y0d4bExpSjlYU3dpYzJOdmNHVWlPaUp3WVhsdFpXNTBjeUlzSW5OcFoyNWxaQ0k2Wm1Gc2MyVXNJbk4wWVhSbElqb2lZM1Z5Y21WdWRDSjlYWDBzSW10cGJtUWlPaUozYVc1a2IzZHpMV1J1Y3kxcGJuWmxiblJ2Y25raUxDSnZZbk5sY25abFpFRjBJam9pTWpBeU5pMHhNUzB6TUZReE5qb3pORG96TXk0NE9ESmFJaXdpY21WMmFYTnBiMjRpT2lJM1lqWXhPVEUyWmpZeU16TTFOMkUzTjJZMU1UQmtPV1JqWmpRMFpEUmxNR1JsTXpObVpqRTBaR0U0WXpGbE5qWXdaRGcwWlRsa09ERTJNakUxWkRoaUlpd2ljMk5vWlcxaFZtVnljMmx2YmlJNk1Td2ljMjkxY21ObElqb2lZMjl5Y0MxM2FXNWtiM2R6TFdSdWN5SXNJblJoY21kbGRGTm9ZVEkxTmlJNklqWTJZalZtWWpsaE1EZGtNVFUwWXpNeE9HTXdPV0ZrTnpVd1l6VXlaV00xWVRFMFpHSXhPREZtTnpoak1tWTRNR1JtTWpOaU5USTFZMkV5TnpreU56Y2lmUSIsInByb3RlY3RlZCI6ImV5SmhiR2NpT2lKRlpFUlRRU0lzSW5SNWNDSTZJblJ5ZFhOMGMzQmhiaTEzYVc1a2IzZHpMV1J1Y3kxcGJuWmxiblJ2Y25rcmFuZHpJaXdpYTJsa0lqb2lNR014WmpobFlUVTBOVGd6TlRJNE1USXhOR1poTWpWaE4ySTJPVFkyTW1SbFlXSXlOR1V3Wm1KaU9HUmhPRGt4TWpobFpURTVNakk1TlRJeU1qUmtOU0o5Iiwic2lnbmF0dXJlIjoiX3dwX3hpTXRXdWUtVm16T2lQbThuMWNaeThaODVoX0pYR0lpMkVYbE5tZnZ0M1JJMkVnWkhmbC1aZTlLc0ZEdWtqNWFLSzFsVTR3ajRJdzEySDNDQlEifSwia2luZCI6IndpbmRvd3MtZG5zLXJlcG9ydCIsInJldmlzaW9uIjoiN2I2MTkxNmY2MjMzNTdhNzdmNTEwZDlkY2Y0NGQ0ZTBkZTMzZmYxNGRhOGMxZTY2MGQ4NGU5ZDgxNjIxNWQ4YiIsInNjaGVtYVZlcnNpb24iOjEsInNvdXJjZSI6ImNvcnAtd2luZG93cy1kbnMiLCJ0YXJnZXRTaGEyNTYiOiI2NmI1ZmI5YTA3ZDE1NGMzMThjMDlhZDc1MGM1MmVjNWExNGRiMTgxZjc4YzJmODBkZjIzYjUyNWNhMjc5Mjc3Iiwid2luZG93cyI6eyJhdXRvRGlzY292ZXIiOnRydWUsImRvbWFpbiI6ImNvcnAuZXhhbXBsZSIsInNlcnZlciI6ImRjMS5jb3JwLmV4YW1wbGUiLCJzaWduZXIiOiIwYzFmOGVhNTQ1ODM1MjgxMjE0ZmEyNWE3YjY5NjYyZGVhYjI0ZTBmYmI4ZGE4OTEyOGVlMTkyMjk1MjIyNGQ1In19",
+    "signature": "JO5PcLHMTEnU-mE97nljNA8NCxtB0HiTLBE9POzunBWDPGRO8BndbEDrfdgx5hE1WLELTxihxrsFkjYUkQ1ODQ"
+  },
+  "recovery": {
+    "protected": "eyJhbGciOiJFZERTQSIsInR5cCI6InRydXN0c3Bhbi13b3JrZmxvdy1jaGVjaytqd3MiLCJraWQiOiJhMDdkNzIyNmMwZmFlOTczZDE3NzA2NmFlYmVjNGJjNmU4NjVhODRlYzQzYzYwYjdmZmRiZjhkNzEyOTM5ZjNhIn0",
+    "payload": "eyJkZXRhaWwiOiJGaXh0dXJlIGNoZWNrb3V0IGNvbXBsZXRlZCIsImRucyI6eyJhZGRyZXNzZXMiOlsiMTAuMzAuMC44Il0sImF1dGhlbnRpY2F0ZWQiOmZhbHNlLCJkZXRhaWwiOiJGaXh0dXJlIFdpbmRvd3MgcmVzb2x2ZXIiLCJuYW1lIjoiY2hlY2tvdXQuY29ycC5leGFtcGxlIiwicG9saWN5U2hhMjU2IjoiMDkzMGU2OTVjMzNkZWNkNWEzNTg0ZDU0OTRkNDQ2Yjc4MDI5OWIwMGU2ZTFhZGFjYzM3ODJiNDQ3ZGNkOWNiYSIsInJlc29sdmVyIjoic3lzdGVtIiwicmVzb2x2ZXJTaGEyNTYiOm51bGwsInN0YXR1cyI6InJlc29sdmVkIiwidHlwZSI6IkEiLCJ6b25lIjoiY29ycC5leGFtcGxlIn0sImlkZW50aXR5U2hhMjU2IjoiZDI1MWI4YTI4Zjk4OGE1Yjk3MGZhYTNmMWZkMmM1MGM0MDJiYmVkZDgyOTU1ZjA3ZGQ1ODc0ZWM1MTVkMTliMiIsImtpbmQiOiJ3b3JrZmxvdy1jaGVjayIsImxhbmUiOiJsaXZlIiwib2JzZXJ2ZWRBdCI6IjIwMjYtMTEtMzBUMTY6MzQ6MzQuMTgyWiIsIm9wZXJhdGlvbiI6InBhc3NlZCIsInBhdGgiOiIyNmVlODIzYWM5MjRhZGVmZTAyMTQ1NDBhNTYzNDRhZmQzNTJiMDZlZTFiNmNiMDgzYzMxYjc5ZjI4YTI2MDNiIiwicG9saWN5IjoiYzE4ZTA3OTE0YjY0MGU3MjJmYjNhM2Y1NjE5MTJiOWYwYzk1MzgwMzNhZDY1MGNmZTllYTM0ZWJmY2RiMzFiNCIsInNjaGVtYVZlcnNpb24iOjEsInRhcmdldFNoYTI1NiI6IjY2YjVmYjlhMDdkMTU0YzMxOGMwOWFkNzUwYzUyZWM1YTE0ZGIxODFmNzhjMmY4MGRmMjNiNTI1Y2EyNzkyNzciLCJ0cnVzdCI6ImFjY2VwdGVkIiwidmVyc2lvbiI6ImI0NzcyZTVhZTcyZmU1ZjhlOTYyOTFiZTZmNDI1ZTFjNTk3MTFjYjg3NjMwMDBmMjRiZTJiM2UxZGU4ZDQ0Y2EiLCJ3b3JrZmxvdyI6ImNoZWNrb3V0In0",
+    "signature": "FB_cWdrrwnUjRB4mnal3JxJqMrQcq7m_K7LEGqxqxYvbqy7B3sE-JtIc_JNSMFEh7WsRmYewB8i377YDplQGDw"
+  },
+  "beforeRecovery": {
+    "id": "windows-dns-7bc8dd7788eca8b7c60e2666a70d162a9dc0cfa6913fc358502fc4cb72cefccd",
+    "name": "corp.example",
+    "scope": "payments",
+    "visibility": "private",
+    "observation": {
+      "id": "windows-dns-7bc8dd7788eca8b7c60e2666a70d162a9dc0cfa6913fc358502fc4cb72cefccd",
+      "name": "corp.example",
+      "scope": "payments",
+      "visibility": "private",
+      "status": "active",
+      "recordsComplete": true,
+      "partial": false,
+      "nameservers": [
+        "dc1.corp.example"
+      ],
+      "dnssec": {
+        "status": "disabled"
+      },
+      "adIntegrated": true,
+      "observedAt": "2026-11-30T16:34:33.882Z",
+      "recordsCount": 2
+    },
+    "coverage": "current",
+    "error": null,
+    "checkedAt": "2026-11-30T16:34:33.882Z",
+    "paths": [
+      {
+        "workflow": "checkout",
+        "name": "Checkout",
+        "path": "26ee823ac924adefe0214540a56344afd352b06ee1b6cb083c31b79f28a2603b",
+        "from": "Checkout",
+        "to": "Payment API",
+        "owner": {
+          "id": "payments",
+          "name": "Payments support"
+        },
+        "vantage": null,
+        "hostname": "checkout.corp.example",
+        "observedAt": "2026-11-30T16:34:32.982Z",
+        "resolver": {
+          "addresses": [
+            "10.30.0.4"
+          ],
+          "authenticated": false,
+          "detail": "Fixture Windows resolver",
+          "name": "checkout.corp.example",
+          "policySha256": "0930e695c33decd5a3584d5494d446b780299b00e6e1adacc3782b447dcd9cba",
+          "resolver": "system",
+          "resolverSha256": null,
+          "status": "resolved",
+          "type": "A",
+          "zone": "corp.example"
+        },
+        "relations": {
+          "address": "different",
+          "nameservers": "unverified",
+          "caa": "unverified",
+          "delegation": "unverified"
+        }
+      }
+    ]
+  },
+  "afterRecovery": {
+    "id": "windows-dns-7bc8dd7788eca8b7c60e2666a70d162a9dc0cfa6913fc358502fc4cb72cefccd",
+    "name": "corp.example",
+    "scope": "payments",
+    "visibility": "private",
+    "observation": {
+      "id": "windows-dns-7bc8dd7788eca8b7c60e2666a70d162a9dc0cfa6913fc358502fc4cb72cefccd",
+      "name": "corp.example",
+      "scope": "payments",
+      "visibility": "private",
+      "status": "active",
+      "recordsComplete": true,
+      "partial": false,
+      "nameservers": [
+        "dc1.corp.example"
+      ],
+      "dnssec": {
+        "status": "disabled"
+      },
+      "adIntegrated": true,
+      "observedAt": "2026-11-30T16:34:33.882Z",
+      "recordsCount": 2
+    },
+    "coverage": "current",
+    "error": null,
+    "checkedAt": "2026-11-30T16:34:33.882Z",
+    "paths": [
+      {
+        "workflow": "checkout",
+        "name": "Checkout",
+        "path": "26ee823ac924adefe0214540a56344afd352b06ee1b6cb083c31b79f28a2603b",
+        "from": "Checkout",
+        "to": "Payment API",
+        "owner": {
+          "id": "payments",
+          "name": "Payments support"
+        },
+        "vantage": null,
+        "hostname": "checkout.corp.example",
+        "observedAt": "2026-11-30T16:34:34.182Z",
+        "resolver": {
+          "addresses": [
+            "10.30.0.8"
+          ],
+          "authenticated": false,
+          "detail": "Fixture Windows resolver",
+          "name": "checkout.corp.example",
+          "policySha256": "0930e695c33decd5a3584d5494d446b780299b00e6e1adacc3782b447dcd9cba",
+          "resolver": "system",
+          "resolverSha256": null,
+          "status": "resolved",
+          "type": "A",
+          "zone": "corp.example"
+        },
+        "relations": {
+          "address": "match",
+          "nameservers": "unverified",
+          "caa": "unverified",
+          "delegation": "unverified"
+        }
+      }
+    ]
+  },
+  "notification": {
+    "id": "365318b02ac06283d36a283319a7cb112b68a7125f8dd0dece2da5fdbba866ab",
+    "kind": "dns-provider-changed",
+    "target": "windows-dns-stage",
+    "workflow": "checkout",
+    "name": "Checkout",
+    "at": "2026-11-30T16:34:33.982Z",
+    "recipients": [
+      "payments"
+    ],
+    "findings": [
+      {
+        "from": "Checkout",
+        "to": "Payment API",
+        "vantage": null,
+        "status": "changed",
+        "detail": "checkout.corp.example · Windows DNS DNS configuration changed",
+        "supportGroup": {
+          "id": "payments",
+          "name": "Payments support"
+        }
+      }
+    ]
+  }
+}

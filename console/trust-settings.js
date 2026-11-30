@@ -1738,10 +1738,80 @@ export function mountTrustSettings(request, downloadTrustRecord) {
 
   function renderDnsProviders(parent, view, target) {
     const editable = target.integrations && view.storageReady;
-    const providerName = kind => ({ route53: 'Route 53', 'azure-dns': 'Azure DNS', cloudflare: 'Cloudflare' }[kind] ?? 'Cloudflare');
+    const providerName = kind => ({ route53: 'Route 53', 'azure-dns': 'Azure DNS', 'windows-dns': 'Windows DNS', cloudflare: 'Cloudflare' }[kind] ?? 'Cloudflare');
     const recordText = row => row.type === 'DS' ?
       [row.content.keyTag, row.content.algorithm, row.content.digestType, row.content.digest].join(' ') : row.content;
     const ttlText = (ttl, provider) => ttl === 1 && (!provider || provider === 'cloudflare') ? 'Auto TTL' : ttl + ' s';
+    function windowsEditor(container, source) {
+      const form = node(container, 'form', '', 'trust-settings-form');
+      const id = field(form, 'Windows DNS connection ID', { value: source?.id });
+      id.pattern = '[a-z][a-z0-9-]{0,62}';
+      id.readOnly = Boolean(source);
+      const label = field(form, 'Windows DNS connection name', { value: source?.label });
+      const domain = field(form, 'Active Directory DNS domain', { value: source?.windows.domain });
+      const server = field(form, 'Windows DNS server hostname', { value: source?.windows.server });
+      const signer = field(form, 'Windows DNS collector signing key', { value: source?.windows.signer,
+        choices: [['', 'Choose an enrolled evidence key'], ...(view.windowsDnsSigners ?? []).map(key => [key, key.slice(0, 12) + '…' + key.slice(-8)])] });
+      signer.title = signer.value;
+      signer.addEventListener('change', () => { signer.title = signer.value; });
+      const interval = field(form, 'Expected collection interval in minutes', { type: 'number', value: source?.intervalMinutes ?? 5 });
+      interval.min = '1';
+      interval.max = '1440';
+      const auto = field(form, 'Discover AD-integrated zones in this domain', { type: 'checkbox', value: source?.windows.autoDiscover ?? true });
+      const selected = new Map((source?.manual ?? []).map(({ name, scope }) => [name + '|' + (scope ?? ''), { name, scope }]));
+      const list = node(form, 'ul', '', 'trust-paths');
+      const status = node(form, 'p', '', 'meta');
+      status.setAttribute('role', 'status');
+      function show() {
+        list.replaceChildren();
+        for (const [key, zone] of selected) {
+          const item = node(list, 'li', '', 'trust-path');
+          const row = node(item, 'div', '', 'trust-heading');
+          const title = zone.name + (zone.scope ? ' · ' + zone.scope : '');
+          node(row, 'span', title, 'meta');
+          const remove = node(row, 'button', 'Remove ' + title, 'plain');
+          remove.type = 'button';
+          remove.addEventListener('click', () => { selected.delete(key); show(); });
+        }
+      }
+      function add(name, scope) {
+        const key = name + '|' + (scope ?? '');
+        if (!name || selected.size >= 16 && !selected.has(key)) {
+          status.textContent = name ? 'Select up to sixteen zone scopes.' : 'Enter the DNS zone name.';
+          return;
+        }
+        selected.set(key, { name, scope });
+        status.textContent = name + (scope ? ' · ' + scope : '') + ' added.';
+        show();
+      }
+      show();
+      const manual = node(form, 'details', '', 'trust-draft');
+      node(manual, 'summary', 'Enter a Windows DNS zone manually');
+      const zoneName = field(manual, 'Windows DNS zone name', { optional: true });
+      const zoneScope = field(manual, 'Windows DNS zone scope', { optional: true, hint: 'Leave blank for the default scope.' });
+      const append = node(manual, 'button', 'Add Windows DNS scope', 'plain');
+      append.type = 'button';
+      append.addEventListener('click', () => add(zoneName.value.trim().toLowerCase(), zoneScope.value.trim().toLowerCase() || null));
+      const discovered = source?.zones.filter(zone => !source.manual?.some(row => row.id === zone.id)) ?? [];
+      if (discovered.length) {
+        const choice = field(manual, 'Discovered Windows DNS scope', { choices: discovered.map(zone =>
+          [zone.id, zone.name + ' · ' + (zone.scope ?? 'Default scope')]) });
+        const select = node(manual, 'button', 'Keep selected Windows DNS scope', 'plain');
+        select.type = 'button';
+        select.addEventListener('click', () => {
+          const zone = discovered.find(row => row.id === choice.value);
+          if (zone) add(zone.name, zone.scope);
+        });
+      }
+      perform(form, 'Save Windows DNS connection', async () => {
+        await api('dns-providers', { id: id.value.trim(), revision: source?.revision ?? null, token: '',
+          configuration: { kind: 'windows-dns', label: label.value.trim(), intervalMinutes: interval.valueAsNumber,
+            windows: { domain: domain.value.trim().toLowerCase(), server: server.value.trim().toLowerCase(),
+              signer: signer.value, autoDiscover: auto.checked }, zones: [...selected.values()] } });
+        await render();
+      });
+    }
+
     function editor(container, source, kind = source?.kind ?? 'cloudflare') {
       const route = kind === 'route53';
       const azure = kind === 'azure-dns';
@@ -1954,6 +2024,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     }
 
     function writeAccess(container, source, zone) {
+      if (source.kind === 'windows-dns') return;
       const route = source.kind === 'route53';
       const azure = source.kind === 'azure-dns';
       if (!target.integrations || !route && !editable) return;
@@ -2087,10 +2158,29 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     for (const source of view.sources) {
       const block = section(parent, source.label);
       const provider = providerName(source.kind);
-      node(block, 'p', source.refreshing ? 'Refreshing ' + provider + ' DNS inventory' : provider + ' DNS', 'meta');
+      const windows = source.kind === 'windows-dns';
+      if (windows) {
+        const collected = source.collection;
+        node(block, 'p', [provider, source.windows.server, collected ?
+          'Last inventory ' + new Date(collected.observedAt).toLocaleString() + ' · ' + words(collected.state) :
+          'Awaiting signed inventory'].join(' · '), 'meta');
+        if (target.integrations) {
+          const download = node(block, 'button', 'Download Windows DNS collector configuration', 'plain');
+          download.addEventListener('click', () => downloadTrustRecord('windows-dns-' + source.id, {
+            source: source.id, revision: source.revision, targetSha256: view.targetSha256, ...source.windows,
+            zones: (source.manual ?? []).map(({ name, scope }) => ({ name, scope })), signingKeyFile: 'windows-dns-key.pem',
+            coordinator: { origin: location.origin, target: target.id, tokenEnv: 'TRUSTSPAN_WINDOWS_DNS_TOKEN' },
+          }));
+        }
+        if (collected) perform(node(block, 'form', '', 'trust-form'), 'Download signed Windows DNS inventory', async () => {
+          const { evidence } = await api('windows-dns-report?source=' + encodeURIComponent(source.id));
+          downloadTrustRecord('windows-dns-inventory-' + source.id, evidence);
+        }, { pending: 'Reading evidence…', success: '' });
+      } else node(block, 'p', source.refreshing ? 'Refreshing ' + provider + ' inventory' : provider, 'meta');
       for (const zone of source.zones) {
         const detail = node(block, 'details', '', 'trust-draft');
-        node(detail, 'summary', [zone.name, zone.visibility, words(zone.coverage), zone.observation?.status].filter(Boolean).join(' · '));
+        node(detail, 'summary', [zone.name, windows ? zone.scope ?? 'Default scope' : zone.visibility,
+          words(zone.coverage), zone.observation?.status].filter(Boolean).join(' · '));
         if (zone.error) node(detail, 'p', zone.error, 'meta');
         if (zone.observation) {
           const provider = zone.observation;
@@ -2124,14 +2214,15 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           }
         }
       }
-      if (editable || target.integrations && source.kind === 'route53') {
-        perform(node(block, 'form', '', 'trust-form'), 'Refresh DNS inventory', async () => {
+      if (editable || target.integrations && (source.kind === 'route53' || windows)) {
+        if (!windows) perform(node(block, 'form', '', 'trust-form'), 'Refresh DNS inventory', async () => {
           await api('dns-provider-refresh', { id: source.id });
           await render();
         });
         const detail = node(block, 'details', '', 'trust-draft');
         node(detail, 'summary', 'Edit DNS provider connection');
-        editor(detail, source);
+        if (windows) windowsEditor(detail, source);
+        else editor(detail, source);
         const removal = node(block, 'details', '', 'trust-draft');
         node(removal, 'summary', 'Remove DNS provider connection');
         perform(node(removal, 'form', '', 'trust-form'), 'Confirm DNS connection removal', async () => {
@@ -2152,7 +2243,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const form = node(details, 'form', '', 'trust-settings-form');
         const current = policy.association ? policy.association.source + '|' + policy.association.zone : '';
         const choices = [['', 'Automatic for a single public match'], ...possible.map(({ source, zone, id }) =>
-          [id, [source.label, zone.name, zone.visibility, zone.id].filter(Boolean).join(' · ')])];
+          [id, [source.label, zone.name, zone.visibility, source.kind === 'windows-dns' ? zone.scope ?? 'Default scope' : zone.id].filter(Boolean).join(' · ')])];
         if (current && !possible.some(row => row.id === current)) choices.push([current, 'Previously associated zone is unavailable']);
         const selected = field(form, 'Provider zone for ' + policy.hostname, { choices, value: current, optional: true });
         perform(form, 'Save workflow DNS zone', async () => {
@@ -2176,6 +2267,11 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const detail = node(parent, 'details', '', 'trust-draft');
       node(detail, 'summary', 'Add Route 53 DNS connection');
       editor(detail, null, 'route53');
+    }
+    if (target.integrations && view.windowsDnsSigners?.length) {
+      const detail = node(parent, 'details', '', 'trust-draft');
+      node(detail, 'summary', 'Add Windows DNS connection');
+      windowsEditor(detail);
     }
   }
 

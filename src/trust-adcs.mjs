@@ -78,7 +78,7 @@ export function signAdcsInventory(config, raw, privateKey) {
     revision: config.revision, observedAt: new Date().toISOString(), inventory }, privateKey);
 }
 
-export async function windowsCollector(sign, action) {
+export async function windowsCollector(sign, action, success = 'Submitted signed Windows certificate inventory') {
   const [file] = process.argv.slice(2);
   assert.ok(file, 'Send the collector JSON to the signer with a collector-config.json argument');
   const config = JSON.parse(readFileSync(file, 'utf8'));
@@ -102,7 +102,7 @@ export async function windowsCollector(sign, action) {
   const response = await fetch(new URL(route, origin), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
     headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(document) });
   assert.ok(response.ok, 'Coordinator rejected the collection with HTTP ' + response.status);
-  process.stdout.write('Submitted signed Windows certificate inventory\n');
+  process.stdout.write(success + '\n');
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

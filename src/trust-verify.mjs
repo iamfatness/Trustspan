@@ -17,6 +17,7 @@ import { keyPreparationSince, managedKeyClient, readyToRetire, retiresKey, verif
 import { dnsChangeClient, verifyDnsChangeRecord } from './trust-dns-actions.mjs';
 import { adcsClient, verifyAdcsAction } from './trust-adcs-actions.mjs';
 import { verifyWindowsFleetReport } from './trust-windows-fleet.mjs';
+import { verifyWindowsDnsReport } from './trust-windows-dns.mjs';
 import { iisDeploymentClient, verifyIisDeployment } from './trust-iis-deployment.mjs';
 import { validateEffectiveCaa, validateZoneAudit } from './trust-dns.mjs';
 
@@ -161,7 +162,7 @@ function verifyPaths(paths, scope, expected) {
 export function verifyTrustExport(document, kind, scope, waveScopes = new Map(), now = Date.now()) {
   assert.ok(['workflow-rehearsal', 'trust-rollout', 'trust-impact', 'trust-incident', 'trust-transition', 'trust-runtime-report',
     'trust-graph-impact', 'trust-target-graph-impact', 'issuer-action-report', 'managed-key-action-report', 'dns-change-report',
-    'adcs-action-report', 'windows-fleet-report', 'iis-deployment-report'].includes(kind),
+    'adcs-action-report', 'windows-fleet-report', 'windows-dns-report', 'iis-deployment-report'].includes(kind),
     'Unknown trust export kind');
   const { payload } = openSignedEnvelope(document, kind, [scope.coordinator]);
   assert.ok(Number.isFinite(Date.parse(payload.at)) && Date.parse(payload.at) <= now + 5000, 'Export time is invalid');
@@ -170,6 +171,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   if (kind === 'trust-graph-impact') return verifyGraphImpact(payload, scope);
   if (kind === 'trust-target-graph-impact') return verifyTargetGraphImpact(payload, scope);
   if (kind === 'windows-fleet-report') return verifyWindowsFleetReport(payload, scope);
+  if (kind === 'windows-dns-report') return verifyWindowsDnsReport(payload, scope);
   if (kind === 'iis-deployment-report') {
     verifyIisDeployment(payload, scope);
     const seen = new Set();
