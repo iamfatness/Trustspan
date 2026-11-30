@@ -6,6 +6,7 @@ import { verificationScope } from '../src/release-journal.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
 import { verifyPartnerOutage } from './control/verify-partner-outage.mjs';
 import { verifyArtifactRecovery, verifyEmergencyRotation } from './control/verify-recovery-scenarios.mjs';
+import { verifyDelegatedAction } from './control/verify-delegated-action.mjs';
 
 const { default: site } = await import(pathToFileURL(process.argv[2]).href);
 const get = path => site.fetch(new Request('https://trustspan.app' + path));
@@ -17,6 +18,11 @@ const partnerOutageResponse = get('/evidence/partner-order-outage.json');
 assert.equal(partnerOutageResponse.status, 200);
 assert.deepEqual(verifyPartnerOutage(await partnerOutageResponse.json()),
   { workflow: 'partner-orders', recoveryVerified: true, observerGapVerified: true });
+assert.match(html, /href="\/evidence\/delegated-agent-action\.json"/);
+const delegatedAction = get('/evidence/delegated-agent-action.json');
+assert.equal(delegatedAction.status, 200);
+assert.deepEqual(verifyDelegatedAction(await delegatedAction.json()),
+  { workflow: 'checkout', controlStayedHealthy: true, retiredGrantRejected: true, recoveryVerified: true });
 for (const [name, verify] of [['emergency-rotation', verifyEmergencyRotation], ['artifact-recovery', verifyArtifactRecovery]]) {
   const reportPath = '/evidence/' + name + '.json';
   assert.ok(html.includes('href="' + reportPath + '"'));
