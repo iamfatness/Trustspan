@@ -131,7 +131,7 @@ async function handle(req, res) {
     return json(res, 200, { targets: principal.targets.map(target => ({ target,
       discovery: discovery.status(target), ...trust.view(target) })) });
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer)$/.exec(path);
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|adcs-observation)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
@@ -143,11 +143,13 @@ async function handle(req, res) {
       if (action === 'integrations') return json(res, 200, { ...setup.view(target), discovery: discovery.status(target) });
       if (action === 'access') return json(res, 200, { principals: setup.access(target, principals) });
       if (action === 'topology') return json(res, 200, topology.map(target));
-      if (action === 'issuers') return json(res, 200, { storageReady: Boolean(setup.key), issuers: issuerLifecycle.state(target) });
+      if (action === 'issuers') return json(res, 200, { storageReady: Boolean(setup.key), targetSha256: setup.scope(target),
+        issuers: issuerLifecycle.state(target) });
     }
     if (req.method === 'POST') {
       if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
       if (action === 'topology' && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
+      if (action === 'adcs-observation') allow(principal, target, 'operator');
       if (['issuers', 'refresh-issuer'].includes(action) && !setup.can(principal, target, 'integrations')) {
         problem(403, 'Integration management access is required');
       }
@@ -159,14 +161,17 @@ async function handle(req, res) {
       }
       if (action === 'access') return json(res, 200, { principals: setup.grant(target, principal.id, input, principals) });
       if (action === 'topology') return json(res, 200, topology.edit(target, principal.id, input));
+      if (action === 'adcs-observation') return json(res, 200, issuerLifecycle.publishAdcs(target, input));
       if (action === 'issuers') {
         issuerLifecycle.configure(target, principal.id, input);
-        if (input.provider) void issuerLifecycle.refresh(target, input.id).catch(() => {});
+        if (input.provider && input.provider.kind !== 'adcs') void issuerLifecycle.refresh(target, input.id).catch(() => {});
         return json(res, 200, { issuers: issuerLifecycle.state(target) });
       }
       if (action === 'refresh-issuer') {
         requireShape(input, ['id']);
-        if (!issuerLifecycle.providers(target).some(item => item.id === input.id)) problem(404, 'Unknown issuer connection');
+        const provider = issuerLifecycle.providers(target).find(item => item.id === input.id);
+        if (!provider) problem(404, 'Unknown issuer connection');
+        if (provider.config.kind === 'adcs') problem(409, 'Run the Windows AD CS collector to refresh this source');
         void issuerLifecycle.refresh(target, input.id).catch(() => {});
         return json(res, 202, { refreshing: true });
       }

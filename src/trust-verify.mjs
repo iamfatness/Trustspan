@@ -22,6 +22,7 @@ function verifyPaths(paths, scope, expected) {
     assert.equal(payload.policy, expected.policy);
     assert.equal(payload.lane, expected.lane);
     assert.equal(payload.observedAt, item.observedAt);
+    assert.equal(hash(payload.dns ?? null), hash(item.dns ?? null), 'DNS result differs from the signed probe');
     assert.equal(hash(payload.retirement ?? null), hash(item.retirement), 'Retirement result differs from the signed probe');
     assert.ok(payload.observedAt >= expected.since && Date.parse(payload.observedAt) <= Date.parse(expected.at) + 5000,
       'Probe was outside the evidence window');
@@ -30,6 +31,7 @@ function verifyPaths(paths, scope, expected) {
         'Passing evidence had expired');
       assert.equal(payload.trust, 'accepted');
       assert.equal(payload.operation, 'passed');
+      if (payload.dns) assert.equal(payload.dns.status, 'resolved');
       assert.notEqual(payload.retirement?.outcome, 'accepted');
     }
   }

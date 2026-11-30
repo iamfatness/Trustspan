@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { isIP } from 'node:net';
+import { matchesDnsPolicy } from './trust-dns.mjs';
 import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 
@@ -129,7 +131,26 @@ export class TrustOperations {
     const scope = this.scope(target);
     const { payload } = openSignedEnvelope(document, 'workflow-check', scope.trust.evidenceKeys);
     requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'version', 'path', 'policy', 'lane', 'observedAt',
-      'identitySha256', 'trust', 'operation', 'detail', ...(Object.hasOwn(payload, 'retirement') ? ['retirement'] : [])]);
+      'identitySha256', 'trust', 'operation', 'detail', ...(Object.hasOwn(payload, 'retirement') ? ['retirement'] : []),
+      ...(Object.hasOwn(payload, 'dns') ? ['dns'] : [])]);
+    if (Object.hasOwn(payload, 'dns')) {
+      const dns = payload.dns;
+      requireShape(dns, ['zone', 'name', 'type', 'resolver', 'resolverSha256', 'policySha256', 'status', 'authenticated', 'addresses', 'detail']);
+      const dnsName = /^(?=.{1,253}$)[a-z0-9]+(?:[a-z0-9.-]*[a-z0-9])?$/;
+      assert.ok(dnsName.test(dns.zone) && dnsName.test(dns.name) && (dns.name === dns.zone || dns.name.endsWith('.' + dns.zone)),
+        'DNS evidence is outside the enrolled zone');
+      assert.ok(['A', 'AAAA'].includes(dns.type) && ['system', 'doh'].includes(dns.resolver) &&
+        ['resolved', 'missing', 'mismatch', 'unverified'].includes(dns.status) && typeof dns.authenticated === 'boolean', 'Invalid DNS check');
+      assert.ok(!dns.authenticated || dns.resolver === 'doh', 'System resolution does not assert DNSSEC validation');
+      assert.ok(dns.resolver === 'doh' ? sha256.test(dns.resolverSha256) : dns.resolverSha256 === null, 'DNS resolver reference is invalid');
+      assert.match(dns.policySha256, sha256, 'DNS policy reference is invalid');
+      assert.ok(Array.isArray(dns.addresses) && dns.addresses.length <= 40 && dns.addresses.every(address =>
+        typeof address === 'string' && isIP(address) === (dns.type === 'A' ? 4 : 6)), 'Invalid DNS address evidence');
+      assert.ok(dns.status !== 'resolved' || dns.addresses.length > 0, 'Resolving requires a usable address');
+      assert.ok(typeof dns.detail === 'string' && dns.detail.length <= 200, 'Invalid DNS check detail');
+      if (dns.status !== 'resolved') assert.ok(payload.trust === 'unknown' && payload.operation === 'unverified' && !payload.retirement,
+        'A failed DNS prerequisite cannot assert a TLS or application outcome');
+    }
     if (payload.retirement) {
       requireShape(payload.retirement, ['identitySha256', 'outcome']);
       assert.match(payload.retirement.identitySha256, sha256);
@@ -151,6 +172,8 @@ export class TrustOperations {
       const workflow = this.workflow(target, id);
       assert.equal(payload.version, workflow.version, 'Workflow changed since this check was issued');
       assert.ok(workflow.paths.some(path => path.id === payload.path), 'Observation is outside required paths');
+      const enrollment = this.topology?.dnsEnrollment(target, id, payload.path);
+      assert.ok(!enrollment || matchesDnsPolicy(enrollment, payload), 'The check must use the current DNS policy for this path');
       const params = [payload.targetSha256, id, payload.version, payload.path, hash({ policy: payload.policy, lane: payload.lane }), payload.observedAt];
       const result = this.db.prepare('INSERT OR IGNORE INTO trust_checks VALUES (?,?,?,?,?,?,?)').run(...params, JSON.stringify(document));
       if (!result.changes) {
@@ -186,6 +209,7 @@ export class TrustOperations {
     const check = this.db.prepare('SELECT document FROM trust_checks WHERE scope=? AND workflow=? AND version=? AND path=?' +
       ' AND policy=? AND observed_at>=? ORDER BY observed_at DESC LIMIT 2');
     const paths = workflow.paths.map(path => {
+      const enrollment = this.topology?.dnsEnrollment(target, workflow.id, path.id);
       const observations = policy ? check.all(scope.selected.targetSha256, workflow.id, workflow.version, path.id, hash({ policy, lane }), since)
         .map(row => {
           const document = parsed(row);
@@ -194,8 +218,9 @@ export class TrustOperations {
       const [latest, previous] = observations;
       function state(item) {
         if (!item || now - Date.parse(item.observedAt) > workflow.maxAgeSeconds * 1000) return 'unverified';
-        if (item.trust === 'disallowed' || item.retirement?.outcome === 'accepted') return 'policy-violation';
-        if (item.trust === 'rejected' || item.operation === 'failed') return 'broken';
+        if (enrollment && !matchesDnsPolicy(enrollment, item)) return 'unverified';
+        if (item.trust === 'disallowed' || item.retirement?.outcome === 'accepted' || item.dns?.status === 'mismatch') return 'policy-violation';
+        if (item.trust === 'rejected' || item.operation === 'failed' || item.dns?.status === 'missing') return 'broken';
         if (item.trust === 'accepted' && item.operation === 'passed') return 'healthy';
         return 'unverified';
       }
@@ -206,7 +231,7 @@ export class TrustOperations {
       return { path, owner, ownerSource: edgeOwner ? 'path' : 'workflow-fallback', status,
         confirmedFailure: status === 'policy-violation' || (status === 'broken' && state(previous) === 'broken'),
         observedAt: latest?.observedAt ?? null, identitySha256: latest?.identitySha256 ?? null, trust: latest?.trust ?? null,
-        detail: latest?.detail ?? null, retirement: latest?.retirement ?? null, evidence: latest?.document ?? null };
+        detail: latest?.detail ?? null, dns: latest?.dns ?? null, retirement: latest?.retirement ?? null, evidence: latest?.document ?? null };
     });
     const state = ['policy-violation', 'broken', 'unverified', 'healthy'].find(value => paths.some(path => path.status === value));
     return { state, paths };

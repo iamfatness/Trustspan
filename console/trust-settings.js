@@ -227,7 +227,7 @@ export function mountTrustSettings(request) {
   }
 
   function renderIssuers(parent, view, target) {
-    const labels = { 'vault-pki': 'HashiCorp Vault PKI', digicert: 'DigiCert CertCentral' };
+    const labels = { 'vault-pki': 'HashiCorp Vault PKI', digicert: 'DigiCert CertCentral', adcs: 'Active Directory Certificate Services' };
     const findings = { 'compromise-reported': 'Compromise reported by issuer', revoked: 'Revoked by issuer', expired: 'Expired',
       'renewal-window': 'Renewal window', 'client-rejected': 'Client rejected trust',
       'renewed-order-prior-certificate-observed': 'Renewed order · prior certificate still observed' };
@@ -237,11 +237,12 @@ export function mountTrustSettings(request) {
       id.pattern = '[a-z][a-z0-9-]{0,62}';
       id.readOnly = Boolean(current);
       const label = field(form, 'Connection name', { value: current?.label ?? '' });
-      const kind = field(form, 'Issuer provider', { choices: Object.entries(labels), value: current?.kind ?? 'vault-pki' });
-      const origin = field(form, 'Issuer URL', { type: 'url', value: current?.origin ?? '' });
-      const scope = field(form, 'PKI mount or DigiCert division ID', { value: current?.scope ?? '' });
+      const choices = Object.entries(labels).filter(([id]) => view.storageReady || id === 'adcs' || id === current?.kind);
+      const kind = field(form, 'Issuer provider', { choices, value: current?.kind ?? choices[0][0] });
+      const origin = field(form, 'Issuer URL', { type: 'url', value: current?.origin ?? '', optional: true });
+      const scope = field(form, 'PKI mount, DigiCert division ID, or machine\\CA name', { value: current?.scope ?? '' });
       const namespace = field(form, 'Vault namespace', { value: current?.namespace ?? '', optional: true });
-      const token = field(form, 'Provider credential', { type: 'password', optional: Boolean(current),
+      const token = field(form, 'Provider credential', { type: 'password', optional: true,
         hint: current ? 'Leave blank to keep the stored credential.' : 'Use a read-only token or API key.' });
       const interval = field(form, 'Refresh interval in minutes', { type: 'number', value: current?.intervalMinutes ?? 15 });
       interval.min = '5';
@@ -249,12 +250,17 @@ export function mountTrustSettings(request) {
       const renewal = field(form, 'Renewal warning in days', { type: 'number', value: current?.renewalDays ?? 30 });
       renewal.min = '1';
       renewal.max = '90';
-      const showKind = () => { namespace.parentElement.hidden = kind.value !== 'vault-pki'; };
+      const showKind = () => {
+        namespace.parentElement.hidden = kind.value !== 'vault-pki';
+        origin.parentElement.hidden = token.parentElement.hidden = kind.value === 'adcs';
+        origin.required = kind.value !== 'adcs';
+        token.required = kind.value !== 'adcs' && !current;
+      };
       kind.addEventListener('change', showKind);
       showKind();
       perform(form, 'Save issuer connection', async () => {
-        await api('issuers', { id: id.value.trim(), revision: current?.revision ?? null, token: token.value,
-          provider: { kind: kind.value, label: label.value, origin: origin.value, scope: scope.value.trim(),
+        await api('issuers', { id: id.value.trim(), revision: current?.revision ?? null, token: kind.value === 'adcs' ? '' : token.value,
+          provider: { kind: kind.value, label: label.value, origin: kind.value === 'adcs' ? '' : origin.value, scope: scope.value.trim(),
             namespace: kind.value === 'vault-pki' ? namespace.value.trim() : '', intervalMinutes: Number(interval.value),
             renewalDays: Number(renewal.value) } });
         await render();
@@ -266,7 +272,17 @@ export function mountTrustSettings(request) {
       node(block, 'p', [labels[source.kind], source.refreshing ? 'Refreshing inventory' : source.coverage,
         source.checkedAt ? new Date(source.checkedAt).toLocaleString() : 'Waiting for first sync'].join(' · '), 'meta');
       if (source.error) node(block, 'p', source.error, 'meta');
-      if (target.integrations) {
+      if (source.kind === 'adcs') {
+        node(block, 'p', 'Run the Windows read-only collector against ' + source.scope + '.', 'meta');
+        const config = node(block, 'details', '', 'trust-draft');
+        node(config, 'summary', 'Collector enrollment');
+        node(config, 'pre', JSON.stringify({ targetSha256: view.targetSha256, provider: source.id, revision: source.revision,
+          signingKeyFile: 'observer.pem', coordinator: { origin: window.location.origin, target: target.id,
+            tokenEnv: 'TRUSTSPAN_COLLECTOR_TOKEN' } }, null, 2), 'trust-collector-config');
+        if (source.inventory?.directory === 'unverified') node(block, 'p', 'Published template coverage is unverified.', 'meta');
+        if (source.inventory?.templates?.length) node(block, 'p', 'Published templates · ' + source.inventory.templates.join(', '), 'meta');
+      }
+      if (target.integrations && source.kind !== 'adcs') {
         const refresh = node(block, 'button', 'Refresh issuer', 'plain');
         refresh.type = 'button';
         refresh.addEventListener('click', async () => {
@@ -282,6 +298,8 @@ export function mountTrustSettings(request) {
             refresh.disabled = false;
           }
         });
+      }
+      if (target.integrations) {
         const settings = node(block, 'details', '', 'trust-draft');
         node(settings, 'summary', 'Edit issuer connection');
         editor(settings, source);
@@ -300,6 +318,7 @@ export function mountTrustSettings(request) {
         const item = node(block, 'details', '', 'trust-draft');
         node(item, 'summary', (certificate.subject || certificate.serial) + ' · ' + certificate.providerStatus);
         node(item, 'p', 'Expires ' + new Date(certificate.expiresAt).toLocaleDateString(), 'meta');
+        if (certificate.template) node(item, 'p', 'Template · ' + certificate.template, 'meta');
         node(item, 'code', certificate.fingerprint, 'trust-fingerprint');
         for (const finding of certificate.findings) node(item, 'p', findings[finding], 'meta');
         for (const path of certificate.paths) node(item, 'p', path.workflow + ' · ' + path.connection.from + ' → ' + path.connection.to +
@@ -308,12 +327,12 @@ export function mountTrustSettings(request) {
         if (!certificate.paths.length) node(item, 'p', 'No matching client-path evidence yet.', 'meta');
       }
     }
-    if (target.integrations && view.storageReady) {
+    if (target.integrations) {
       const add = node(parent, 'details', '', 'trust-draft');
       node(add, 'summary', 'Add issuer connection');
       add.open = view.issuers.length === 0;
       editor(add);
-    } else if (!view.issuers.length) node(parent, 'p', 'An integration manager can add issuer connections after credential storage is configured.');
+    } else if (!view.issuers.length) node(parent, 'p', 'An integration manager can add issuer connections.');
   }
 
   function renderTopology(parent, map, selected) {
@@ -349,6 +368,16 @@ export function mountTrustSettings(request) {
       for (const link of cert.sources) node(details, 'p', link.kind + (link.coverage ? ' · ' + link.coverage : ''), 'meta');
       for (const link of cert.services) node(details, 'p', (labels.get(link.id) ?? link.id) + ' · ' + link.source +
         (link.suppressed ? ' · Hidden by operator' : ''), 'meta');
+    }
+    const dnsPolicies = map.corrections.filter(item => item.kind === 'dns');
+    if (dnsPolicies.length) {
+      const dns = section(parent, 'Workflow DNS policies');
+      for (const { value } of dnsPolicies) {
+        const entry = node(dns, 'details', '', 'trust-draft');
+        node(entry, 'summary', value.config.name + ' · ' + value.config.recordType + ' · ' + value.workflow);
+        node(entry, 'p', 'Apply this DNS configuration to the observer for this path.', 'meta');
+        node(entry, 'pre', JSON.stringify({ path: value.path, dns: value.config }, null, 2), 'trust-collector-config');
+      }
     }
     if (!selected.topology) return;
     const corrections = section(parent, 'Manual corrections');
@@ -406,12 +435,47 @@ export function mountTrustSettings(request) {
       perform(pathForm, 'Save dependency', () => edit('path', '',
         { workflow: workflow.value, from: from.value, to: to.value, hidden: hide.checked }));
     }
+    if (workflows.length) {
+      const resolverEditor = node(corrections, 'details', '', 'trust-draft');
+      node(resolverEditor, 'summary', 'Set a workflow DNS policy');
+      const resolverForm = node(resolverEditor, 'form', '', 'trust-form');
+      const workflow = field(resolverForm, 'DNS workflow', { choices: workflows, value: workflows[0][0] });
+      const path = field(resolverForm, 'DNS path', { choices: [] });
+      const name = field(resolverForm, 'Workflow hostname');
+      const zone = field(resolverForm, 'DNS zone');
+      const type = field(resolverForm, 'Record type', { choices: [['A', 'A · IPv4'], ['AAAA', 'AAAA · IPv6']], value: 'A' });
+      const expected = field(resolverForm, 'Expected addresses', { optional: true, hint: 'Use a comma-separated exact set or leave blank to require any usable answer.' });
+      const resolver = field(resolverForm, 'Trusted DNS-over-HTTPS URL', { type: 'url', optional: true, hint: 'Leave blank to use the observer’s system resolver.' });
+      const dnssec = field(resolverForm, 'Require DNSSEC validation from the trusted resolver', { type: 'checkbox' });
+      function loadPolicy() {
+        const saved = dnsPolicies.find(item => item.value.workflow === workflow.value && item.value.path === path.value)?.value.config;
+        name.value = saved?.name ?? '';
+        zone.value = saved?.zone ?? '';
+        type.value = saved?.recordType ?? 'A';
+        expected.value = saved?.expectedAddresses.join(', ') ?? '';
+        resolver.value = saved?.resolverUrl ?? '';
+        dnssec.checked = Boolean(saved?.requireDnssec);
+      }
+      function loadPaths() {
+        path.replaceChildren();
+        const selectedWorkflow = map.workflows.find(item => item.id === workflow.value);
+        for (const edge of selectedWorkflow?.edges ?? []) node(path, 'option', edge.from.name + ' → ' + edge.to.name).value = edge.id;
+        loadPolicy();
+      }
+      workflow.addEventListener('change', loadPaths);
+      path.addEventListener('change', loadPolicy);
+      loadPaths();
+      perform(resolverForm, 'Save DNS policy', () => edit('dns', '', { workflow: workflow.value, path: path.value, config: {
+        name: name.value.trim(), zone: zone.value.trim(), recordType: type.value, resolverUrl: resolver.value.trim(),
+        requireDnssec: dnssec.checked, expectedAddresses: split(expected.value),
+      } }));
+    }
     if (map.corrections.length) {
       const history = node(corrections, 'details', '', 'trust-draft');
       node(history, 'summary', 'Reset a saved correction');
       for (const correction of map.corrections) {
         const form = node(history, 'form', '', 'trust-form');
-        node(form, 'p', correction.kind + ' · ' + (correction.value.name ?? correction.value.fingerprint ??
+        node(form, 'p', correction.kind + ' · ' + (correction.value.name ?? correction.value.fingerprint ?? correction.value.config?.name ??
           [labels.get(correction.value.from), labels.get(correction.value.to)].filter(Boolean).join(' → ')), 'meta');
         perform(form, 'Reset correction', () => edit(correction.kind, correction.id, null));
       }

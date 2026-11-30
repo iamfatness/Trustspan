@@ -7,6 +7,7 @@ import { checkServerIdentity, connect } from 'node:tls';
 import { pathToFileURL } from 'node:url';
 import { seal } from './operator-evidence.mjs';
 import { hash, identifier, sha256 } from './release-state.mjs';
+import { checkWorkflowDns, observedLookup } from './trust-dns.mjs';
 
 const authErrors = new Set(['CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'CERT_REVOKED', 'DEPTH_ZERO_SELF_SIGNED_CERT',
   'ERR_TLS_CERT_ALTNAME_INVALID', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_GET_ISSUER_CERT',
@@ -107,7 +108,7 @@ function retiredControl(config, options) {
   });
 }
 
-export async function runTrustProbe(config) {
+export async function runTrustProbe(config, dependencies) {
   for (const field of ['targetSha256', 'version', 'path', 'policy']) assert.match(config[field], sha256);
   assert.match(config.workflow, identifier);
   assert.ok(['live', 'rehearsal'].includes(config.lane), 'Choose the check lane');
@@ -119,12 +120,15 @@ export async function runTrustProbe(config) {
     'Configure disallowed certificate fingerprints');
   const url = endpoint(config.url);
   const options = tlsOptions(config);
-  const [result, retirement] = await Promise.all([
-    operation(url, config, options), retiredControl(config.retiredChallenge, options),
+  const dns = config.dns ? await checkWorkflowDns(config.dns, url.hostname, dependencies) : null;
+  const [result, retirement] = dns && dns.status !== 'resolved' ? [{ trust: 'unknown', operation: 'unverified',
+    identitySha256: null, detail: dns.detail }, null] : await Promise.all([
+    operation(url, config, dns ? { ...options, lookup: observedLookup.bind(null, dns) } : options),
+    retiredControl(config.retiredChallenge, options),
   ]);
   return seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: config.targetSha256, workflow: config.workflow,
     version: config.version, path: config.path, policy: config.policy, lane: config.lane, observedAt: new Date().toISOString(),
-    ...result, ...(retirement && { retirement }) }, readFileSync(config.signingKeyFile));
+    ...result, ...(retirement && { retirement }), ...(dns && { dns }) }, readFileSync(config.signingKeyFile));
 }
 
 async function submit(config) {

@@ -146,3 +146,4 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .trust-field input[type="checkbox"] { width: auto; flex: none; order: -1; }
 .trust-notification { max-width: 36rem; min-width: 0; margin: .65rem 0; padding: .85rem; border: 1px solid var(--line); }
 .trust-fingerprint { display: block; overflow-wrap: anywhere; }
+.trust-collector-config { padding: .6rem; white-space: pre-wrap; overflow-wrap: anywhere; }

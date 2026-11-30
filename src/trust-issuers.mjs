@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { X509Certificate } from 'node:crypto';
 import { hash, identifier, requireShape } from './release-state.mjs';
+import { caConfigName, validateAdcsInventory } from './trust-adcs.mjs';
+import { freshness, openSignedEnvelope } from './operator-evidence.mjs';
 
 const certSerial = /^[a-f0-9]{2}(?:[:-][a-f0-9]{2}){1,63}$/i;
 const maxRecords = 500;
-const knownProviders = ['vault-pki', 'digicert'];
+const knownProviders = ['vault-pki', 'digicert', 'adcs'];
 const day = 86400000;
 
 async function get(fetcher, origin, path, headers, pem = false) {
@@ -155,33 +157,71 @@ export class IssuerLifecycle {
       assert.ok(typeof label === 'string' && label.trim() && label.length <= 160, 'Enter a provider label');
       assert.ok(Number.isSafeInteger(intervalMinutes) && intervalMinutes >= 5 && intervalMinutes <= 1440, 'Use a refresh interval of 5–1440 minutes');
       assert.ok(Number.isSafeInteger(renewalDays) && renewalDays >= 1 && renewalDays <= 90, 'Use a renewal warning of 1–90 days');
-      let url;
-      try {
-        url = new URL(input.provider.origin);
-      } catch {
-        assert.fail('Enter an HTTPS issuer origin');
+      let origin = '';
+      let secret = '';
+      if (kind === 'adcs') {
+        assert.match(scope, caConfigName, 'Enter the AD CS machine\\CA name');
+        assert.ok(!input.provider.origin && !input.token && !namespace, 'AD CS uses a signed collector and its Windows identity');
+      } else {
+        let url;
+        try {
+          url = new URL(input.provider.origin);
+        } catch {
+          assert.fail('Enter an HTTPS issuer origin');
+        }
+        assert.ok(url.protocol === 'https:' && url.href === url.origin + '/' &&
+          (this.setup.allowed.has(url.origin) || (kind === 'digicert' && url.origin === 'https://www.digicert.com')),
+        'Enter an allowed HTTPS issuer origin');
+        origin = url.origin;
+        assert.ok(typeof scope === 'string' && (kind === 'vault-pki' ?
+          /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+){0,6}$/.test(scope) && scope.length <= 160 :
+          /^[1-9][0-9]{0,14}$/.test(scope)), 'Enter the PKI mount or DigiCert division ID');
+        assert.ok(typeof namespace === 'string' && namespace.length <= 160 && (!namespace || (kind === 'vault-pki' &&
+          /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\/?$/.test(namespace))), 'Enter a valid Vault namespace');
+        assert.ok(typeof input.token === 'string' && input.token.length <= 4096 && !/[\s\0]/.test(input.token), 'Enter a valid provider credential');
+        const changedConnection = prior && (prior.config.kind !== kind || prior.config.origin !== origin ||
+          prior.config.scope !== scope || prior.config.namespace !== namespace);
+        assert.ok(input.token || (prior && !changedConnection), 'Enter the provider credential');
+        secret = input.token ? this.setup.secretBox(target, { token: input.token }) : prior.secret;
       }
-      assert.ok(url.protocol === 'https:' && url.href === url.origin + '/' &&
-        (this.setup.allowed.has(url.origin) ||
-          (kind === 'digicert' && url.origin === 'https://www.digicert.com')),
-      'Enter an allowed HTTPS issuer origin');
-      assert.ok(typeof scope === 'string' && (kind === 'vault-pki' ?
-        /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+){0,6}$/.test(scope) && scope.length <= 160 :
-        /^[1-9][0-9]{0,14}$/.test(scope)), 'Enter the PKI mount or DigiCert division ID');
-      assert.ok(typeof namespace === 'string' && namespace.length <= 160 && (!namespace || (kind === 'vault-pki' &&
-        /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\/?$/.test(namespace))), 'Enter a valid Vault namespace');
-      assert.ok(typeof input.token === 'string' && input.token.length <= 4096 && !/[\s\0]/.test(input.token), 'Enter a valid provider credential');
-      const changedConnection = prior && (prior.config.kind !== kind || prior.config.origin !== url.origin ||
-        prior.config.scope !== scope || prior.config.namespace !== namespace);
-      assert.ok(input.token || (prior && !changedConnection), 'Enter the provider credential');
-      const secret = input.token ? this.setup.secretBox(target, { token: input.token }) : prior.secret;
-      const config = { kind, label: label.trim(), origin: url.origin, scope, namespace, intervalMinutes, renewalDays };
+      const config = { kind, label: label.trim(), origin, scope, namespace: namespace || '', intervalMinutes, renewalDays };
       const revision = hash({ config, secret, prior: prior?.revision ?? null });
       this.db.prepare('INSERT INTO trust_issuers VALUES (?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET' +
         ' revision=excluded.revision,config=excluded.config,secret=excluded.secret')
         .run(this.scope(target), input.id, revision, JSON.stringify(config), secret);
       this.setup.audit(target, actor, 'save-issuer', input.id);
     });
+  }
+
+  publishAdcs(target, document, now = Date.now()) {
+    const scope = this.trust.scope(target);
+    const { payload } = openSignedEnvelope(document, 'adcs-inventory', scope.trust.evidenceKeys);
+    requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'provider', 'revision', 'observedAt', 'inventory']);
+    assert.equal(payload.targetSha256, this.scope(target), 'AD CS collection belongs to a different target');
+    assert.match(payload.provider, identifier);
+    freshness(payload.observedAt, now, 1200);
+    const inventory = validateAdcsInventory(payload.inventory);
+    const at = Date.parse(payload.observedAt);
+    const inserted = this.trust.transaction(() => {
+      const provider = this.providers(target).find(item => item.id === payload.provider);
+      assert.ok(provider?.config.kind === 'adcs', 'Unknown enrolled AD CS collector source');
+      assert.equal(payload.revision, provider.revision, 'AD CS enrollment changed');
+      assert.equal(inventory.ca.toLowerCase(), provider.config.scope.toLowerCase(), 'AD CS collection is for another certification authority');
+      const prior = this.db.prepare('SELECT document,revision FROM trust_issuer_snapshots WHERE scope=? AND id=?')
+        .get(this.scope(target), provider.id);
+      const saved = prior?.revision === provider.revision && prior.document ? JSON.parse(prior.document) : null;
+      if (saved && Date.parse(saved.observedAt) >= at) {
+        assert.equal(hash(saved.evidence), hash(document), 'Stale or conflicting AD CS collection');
+        return false;
+      }
+      this.db.prepare('INSERT INTO trust_issuer_snapshots VALUES (?,?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET' +
+        ' revision=excluded.revision,checked_at=excluded.checked_at,error=NULL,document=excluded.document')
+        .run(this.scope(target), provider.id, provider.revision, now, null, JSON.stringify({ ...inventory,
+          observedAt: payload.observedAt, total: inventory.certificates.length, skipped: 0, evidence: document }));
+      return true;
+    });
+    if (inserted) this.notify(target, payload.provider, now);
+    return { provider: payload.provider, observedAt: payload.observedAt, certificates: inventory.certificates.length };
   }
 
   state(target, now = Date.now()) {
@@ -241,6 +281,7 @@ export class IssuerLifecycle {
     if (this.running.has(key)) return this.running.get(key);
     const provider = this.providers(target).find(row => row.id === id);
     assert.ok(provider, 'Unknown issuer connection');
+    assert.notEqual(provider.config.kind, 'adcs', 'Run the Windows AD CS collector to refresh this source');
     assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
     const run = (async () => {
       let result;
@@ -273,6 +314,7 @@ export class IssuerLifecycle {
     for (const target of targets) {
       const scope = this.scope(target);
       for (const provider of this.providers(target)) {
+        if (provider.config.kind === 'adcs') continue;
         if (this.running.has(scope + ':' + provider.id)) continue;
         const checked = this.db.prepare('SELECT checked_at FROM trust_issuer_snapshots WHERE scope=? AND id=? AND revision=?')
           .get(scope, provider.id, provider.revision);

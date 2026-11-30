@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
+import { validateDnsPolicy } from './trust-dns.mjs';
 
 const entityId = /^[a-zA-Z0-9:_./-]{1,180}$/;
 const ciId = /^[a-f0-9]{32}$/;
@@ -160,13 +161,21 @@ export class TrustTopology {
       const map = this.map(target);
       assert.equal(input.revision, map.revision, 'Topology changed. Reload before editing.');
       const { kind, value } = input;
-      assert.ok(['service', 'workflow', 'path', 'certificate'].includes(kind), 'Unsupported topology correction');
+      assert.ok(['service', 'workflow', 'path', 'certificate', 'dns'].includes(kind), 'Unsupported topology correction');
       const exists = id => map.services.some(item => item.id === id);
       let id = input.id;
       if (value === null) {
         assert.ok(map.corrections.some(edit => edit.kind === kind && edit.id === id), 'Unknown manual correction');
         this.db.prepare('DELETE FROM trust_topology_edits WHERE scope=? AND kind=? AND id=?').run(this.scope(target), kind, id);
       } else {
+        let persisted = value;
+        if (kind === 'dns') {
+          requireShape(value, ['workflow', 'path', 'config']);
+          assert.ok(map.workflows.some(item => item.id === value.workflow && item.edges.some(edge => edge.id === value.path)),
+            'Choose a discovered workflow path');
+          id = hash({ workflow: value.workflow, path: value.path });
+          persisted = { ...value, config: validateDnsPolicy(value.config), updatedAt: new Date().toISOString() };
+        }
         if (kind === 'service') {
           requireShape(value, ['name', 'ci']);
           assert.ok(entityId.test(id) && (exists(id) || /^manual:[a-z][a-z0-9-]{0,62}$/.test(id)), 'Select a service or a manual service identifier');
@@ -201,7 +210,7 @@ export class TrustTopology {
           id = hash({ fingerprint: value.fingerprint, service: value.service });
         }
         this.db.prepare('INSERT INTO trust_topology_edits VALUES (?,?,?,?) ON CONFLICT(scope,kind,id) DO UPDATE SET document=excluded.document')
-          .run(this.scope(target), kind, id, JSON.stringify(value));
+          .run(this.scope(target), kind, id, JSON.stringify(persisted));
       }
       this.db.prepare('INSERT INTO trust_topology_history VALUES (?,?,?,?,?)')
         .run(this.scope(target), actor, value === null ? 'reset' : 'set', JSON.stringify({ kind, id, value }), new Date().toISOString());
@@ -213,5 +222,11 @@ export class TrustTopology {
     const required = new Set(workflow.paths.map(path => path.id));
     return this.corrections(target).some(({ kind, value }) => kind === 'path' && value.workflow === workflow.id &&
       value.hidden && required.has(hash({ from: value.from, to: value.to })));
+  }
+
+  dnsEnrollment(target, workflow, path) {
+    const row = this.db.prepare("SELECT document FROM trust_topology_edits WHERE scope=? AND kind='dns' AND id=?")
+      .get(this.scope(target), hash({ workflow, path }));
+    return row ? JSON.parse(row.document) : null;
   }
 }

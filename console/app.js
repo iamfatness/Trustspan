@@ -488,7 +488,7 @@ function paintWorkflow(parent, row, workflow) {
   if (workflow.incident) put(article, 'p', workflow.incident.open ?
     'Incident open · ' + workflow.incident.findings.length + ' affected paths' : 'Last incident recovered', 'meta');
   const paths = put(article, 'ul', '', 'trust-paths');
-  for (const { path, status, observedAt, owner, ownerSource, detail } of workflow.health.paths) {
+  for (const { path, status, observedAt, owner, ownerSource, detail, dns } of workflow.health.paths) {
     const item = put(paths, 'li', '', 'trust-path');
     const line = put(item, 'div', '', 'trust-heading');
     put(line, 'strong', path.from.name + ' → ' + path.to.name);
@@ -497,6 +497,9 @@ function paintWorkflow(parent, row, workflow) {
     put(item, 'p', owner.name + (ownerSource === 'workflow-fallback' ? ' (workflow support)' : '') +
       (observedAt ? ' · ' + new Date(observedAt).toLocaleString() : ' · No current check'), 'meta');
     if (detail) put(item, 'p', detail, 'meta');
+    if (dns) put(item, 'p', 'DNS · ' + dns.zone + ' · ' + label(dns.status) +
+      ' · ' + (dns.authenticated ? 'DNSSEC reported by resolver' : 'DNSSEC not reported') +
+      (dns.addresses.length ? ' · ' + dns.addresses.join(', ') : ''), 'meta');
     if (workflow.policy) {
       const history = put(item, 'details', '', 'trust-draft');
       put(history, 'summary', 'Recent checks');

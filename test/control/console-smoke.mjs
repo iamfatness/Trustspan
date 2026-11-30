@@ -195,7 +195,7 @@ try {
   await page.getByLabel('Connection ID').fill('vault-fixture');
   await page.getByLabel('Connection name').fill('Vault test connection');
   await page.getByLabel('Issuer URL').fill('https://127.0.0.1:1');
-  await page.getByLabel('PKI mount or DigiCert division ID').fill('test-pki');
+  await page.getByLabel(/PKI mount, DigiCert division ID/).fill('test-pki');
   await page.getByLabel('Provider credential', { exact: true }).fill('fixture-vault-secret');
   const providerSaved = page.waitForResponse(response => response.url().endsWith('/issuers') && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Save issuer connection' }).click();
@@ -203,9 +203,24 @@ try {
   assert.ok(providerResponse.ok(), await providerResponse.text());
   assert.doesNotMatch(await providerResponse.text(), /fixture-vault-secret/);
   await page.getByRole('heading', { name: 'Vault test connection' }).waitFor();
+  const addIssuer = page.locator('details').filter({ has: page.getByText('Add issuer connection', { exact: true }) });
+  await addIssuer.getByText('Add issuer connection', { exact: true }).click();
+  await addIssuer.getByLabel('Connection ID').fill('adcs-fixture');
+  await addIssuer.getByLabel('Connection name').fill('Windows CA');
+  await addIssuer.getByLabel('Issuer provider').selectOption('adcs');
+  assert.ok(await addIssuer.getByLabel('Provider credential', { exact: true }).isHidden());
+  await addIssuer.getByLabel(/PKI mount, DigiCert division ID/).fill('ca.corp.example\\Corp CA');
+  const directorySaved = page.waitForResponse(response => response.url().endsWith('/issuers') && response.request().method() === 'POST');
+  await addIssuer.getByRole('button', { name: 'Save issuer connection' }).click();
+  const directoryResponse = await directorySaved;
+  assert.ok(directoryResponse.ok(), await directoryResponse.text());
+  await page.getByText('Collector enrollment', { exact: true }).click();
+  const collector = JSON.parse(await page.locator('.trust-collector-config').textContent());
+  assert.equal(collector.provider, 'adcs-fixture');
+  assert.equal(collector.coordinator.target, manifest.targetId);
   await page.setViewportSize({ width: 390, height: 840 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  console.log('Chrome verified role login, signed approval, decision history, and mobile layout. The PR check verified the exact source revision.');
+  console.log('Chrome verified role login, signed approval, decision history, issuer configuration, collector enrollment, and mobile layout.');
 } finally {
   await browser?.close();
   server.kill();

@@ -11,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { digest, target } from '../../src/operator-evidence.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
+import { signAdcsInventory } from '../../src/trust-adcs.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
@@ -218,10 +219,10 @@ try {
   assert.notEqual(initial.snapshotHash, updated.snapshotHash);
 
   const signingKeyFile = files('observer.pem', observer.privateKey);
-  const postProbe = async (path, { url = origin, lane = 'live', policy = oldPolicy } = {}) => {
+  const postProbe = async (path, { url = origin, lane = 'live', policy = oldPolicy, dns, networkLookup } = {}) => {
     const evidence = await runTrustProbe({ workflow: workflow.id, version: workflow.version, targetSha256: selected.targetSha256,
       path, policy, lane, url: url + '/checkout', expectedStatus: 200, expectedBodySha256, disallowedIdentities: [],
-      caFile: trusted.cert, signingKeyFile });
+      caFile: trusted.cert, signingKeyFile, dns }, { networkLookup });
     return api('/checkout/check', evidence);
   };
   for (const path of workflow.paths) await postProbe(path.id);
@@ -303,16 +304,82 @@ try {
   });
   await until('Teams receiver got issuer alert', () => teamsReceipts.some(card =>
     card.attachments[0].content.body[0].text.includes('issuer-certificate-compromise-reported')));
+
+  const ca = 'ca.corp.example\\Corp CA';
+  const adcsSetup = await setup('issuers', 'admin', { id: 'windows-ca', revision: null, token: '', provider: {
+    kind: 'adcs', label: 'Directory CA', origin: '', scope: ca, namespace: '', intervalMinutes: 15, renewalDays: 30,
+  } });
+  assert.equal(adcsSetup.status, 200, await adcsSetup.text());
+  const readDirectoryCa = async () => (await (await setup('issuers', 'operator')).json()).issuers.find(item => item.id === 'windows-ca');
+  const enrollment = { targetSha256: selected.targetSha256, provider: 'windows-ca', revision: (await readDirectoryCa()).revision };
+  const collect = (disposition, config = enrollment) => signAdcsInventory(config, { ca, directory: 'observed',
+    templates: ['WebServer'], complete: true, records: [{ certificate: new X509Certificate(issuerCertificate).raw.toString('base64'),
+      template: 'WebServer', requestId: 1, disposition, revokedAt: disposition === 'revoked' ? new Date().toISOString() : null,
+      revocationReason: disposition === 'revoked' ? 1 : null }] }, observer.privateKey);
+  assert.equal((await setup('adcs-observation', 'operator', collect('issued', { ...enrollment, revision: hash('old') }))).status, 409);
+  const issued = await setup('adcs-observation', 'operator', collect('issued'));
+  assert.equal(issued.status, 200, await issued.text());
+  const directoryCa = await readDirectoryCa();
+  assert.deepEqual(directoryCa.inventory.templates, ['WebServer']);
+  assert.ok(directoryCa.inventory.certificates[0].paths.some(path => path.workflow === 'checkout'));
+  const previousCompromiseAlerts = teamsReceipts.filter(card =>
+    card.attachments[0].content.body[0].text.includes('issuer-certificate-compromise-reported')).length;
+  await delay(5);
+  const revocation = await setup('adcs-observation', 'operator', collect('revoked'));
+  assert.equal(revocation.status, 200, await revocation.text());
+  assert.ok((await readDirectoryCa()).inventory.certificates[0].findings.includes('compromise-reported'));
+  await until('Teams receiver got AD CS compromise alert', () => teamsReceipts.filter(card =>
+    card.attachments[0].content.body[0].text.includes('issuer-certificate-compromise-reported')).length > previousCompromiseAlerts);
+
+  const { address, family } = fixture.address();
+  const dns = { name: 'localhost', zone: 'localhost', recordType: family === 'IPv6' ? 'AAAA' : 'A',
+    resolverUrl: '', requireDnssec: false, expectedAddresses: [address] };
+  const currentMap = await (await setup('topology', 'operator')).json();
+  const dnsEdit = await setup('topology', 'operator', { revision: currentMap.revision, kind: 'dns', id: '',
+    value: { workflow: workflow.id, path: payments.id, config: dns } });
+  assert.equal(dnsEdit.status, 200, await dnsEdit.text());
+  const health = async () => (await api('')).workflows[0].health;
+  assert.equal((await health()).state, 'unverified');
+  await assert.rejects(postProbe(payments.id), /DNS/);
+  const previousIncidents = teamsReceipts.length;
+  const missing = async () => { throw Object.assign(new Error('Fixture lookup failed'), { code: 'ENOTFOUND' }); };
+  await assert.rejects(postProbe(payments.id, { dns: { ...dns, expectedAddresses: [] }, networkLookup: missing }), /current DNS policy/);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await delay(5);
+    assert.equal((await postProbe(payments.id, { dns, networkLookup: missing })).trust, 'unknown');
+  }
+  const affected = (await health()).paths.find(path => path.path.id === payments.id);
+  assert.equal(affected.dns.status, 'missing');
+  assert.equal(affected.status, 'broken');
+  assert.equal(affected.owner.name, paymentsSupport);
+  await until('Teams receiver got DNS incident', () => teamsReceipts.slice(previousIncidents).some(card =>
+    card.attachments[0].content.body[0].text.includes('trust-incident-opened') &&
+    card.attachments[0].content.body.some(block => block.text?.includes('DNS returned no usable address'))));
+  const networkLookup = async () => [{ address }];
+  const rejectedTls = await postProbe(payments.id, { dns, networkLookup, url: badOrigin });
+  assert.equal(rejectedTls.dns.status, 'resolved');
+  assert.equal(rejectedTls.trust, 'rejected');
+  await postProbe(payments.id, { dns, networkLookup });
+  assert.equal((await health()).state, 'healthy');
+  await until('Teams receiver got DNS recovery', () => teamsReceipts.slice(previousIncidents).some(card =>
+    card.attachments[0].content.body[0].text.includes('trust-incident-recovered')));
+  const dnsRehearsalStart = new Date().toISOString();
+  for (const path of workflow.paths) {
+    await postProbe(path.id, { lane: 'rehearsal', policy, ...(path.id === payments.id && { dns, networkLookup }) });
+  }
+  const dnsRehearsal = await api('/checkout/rehearse', { policy, since: dnsRehearsalStart });
+  assert.equal(verifyTrustExport(dnsRehearsal, 'workflow-rehearsal', verificationScope(verification)).status, 'healthy');
   assert.deepEqual(fixtureErrors, []);
   if (process.env.TRUSTSPAN_CONNECTED_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_CONNECTED_EVIDENCE, JSON.stringify({
       schemaVersion: 1, scenario: 'connected-checkout-fixture', scope: 'Local HTTPS connector fixtures and webhook receiver',
       outcomes: { tracedPaymentPath: true, declaredSettlementPath: true, updatedSupportGroup: true,
-        liveTlsFailure: true, incidentDelivered: true, recoveryDelivered: true, candidateRehearsalVerifiedOffline: true },
+        liveTlsFailure: true, incidentDelivered: true, recoveryDelivered: true, candidateRehearsalVerifiedOffline: true,
+        signedDirectoryCaCompromiseDelivered: true, dnsFailureClassifiedAndRecoveryDelivered: true },
       verification, rehearsal: evidence,
     }, null, 2) + '\n');
   }
-  console.log('Connected checkout verified discovery, CMDB ownership refresh, TLS failure, incident delivery, recovery, and signed rehearsal.');
+  console.log('Connected checkout verified discovery, ownership, AD CS inventory and compromise, DNS and TLS failures, alerts, recovery, and signed rehearsal.');
 } finally {
   if (child && child.exitCode === null && child.signalCode === null) child.kill();
   await childExit;

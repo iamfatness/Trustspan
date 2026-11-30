@@ -20,10 +20,34 @@ In **Trust setup**, choose **Issuer lifecycle**. Integration managers can add mu
 
 - **HashiCorp Vault PKI.** Allowlist the HTTPS Vault origin, then enter the exact PKI mount and optional namespace. Use an existing read-only token authorized to list certificates on that mount and read certificate records. The list covers stored certificates on that mount. [Vault PKI API](https://developer.hashicorp.com/vault/api-docs/secret/pki#list-certificates)
 - **DigiCert CertCentral.** Use the CertCentral origin, an API key scoped to the intended division, and its division ID. Trustspan reads the division’s certificate orders and downloads only the leaf certificate for fingerprint verification. [CertCentral order inventory](https://dev.digicert.com/certcentral-apis/services-api/orders/list-orders.html) · [Certificate download](https://dev.digicert.com/certcentral-apis/services-api/certificates/download-certificate-by-format.html)
+- **Active Directory Certificate Services.** Add the CA using the `machine\CA name` shown by discovery. An enrolled collector sends signed observations from Windows. The coordinator stores the public inventory and does not need Windows credentials. [Microsoft CA database query API](https://learn.microsoft.com/en-us/windows/win32/seccrypto/viewing-the-certificate-services-database)
 
 Trustspan joins issuer records to signed client and inventory observations using the certificate SHA-256 fingerprint. It shows expiration, revocation, reported compromise, and client rejection separately. A last-seen fingerprint can help investigate a rejected connection if that connection could not report its peer. It remains labeled as historical evidence. A DigiCert renewed order can still be serving its prior certificate and remains visible as such. A Vault revocation reason for key or CA compromise is an issuer report.
 
-For a certificate with a current monitored path, issuer findings generate owner-routed notifications through the target’s existing destinations. Incomplete or stale provider inventory is visible. The first pass reads up to 500 records per provider, and issuance, renewal, and revocation actions stay with the upstream provider. Validate the selected scope in a live tenant when it is available.
+For a certificate with a current monitored path, issuer findings generate owner-routed notifications through the target’s existing destinations. Incomplete or stale provider inventory is visible. Vault and DigiCert collection reads up to 500 records per provider. Issuance, renewal, and revocation remain upstream operations. Validate the selected scope in a live tenant when it is available.
+
+### Run the Windows certificate collector
+
+On a domain-connected Windows runner with PowerShell 7 and access to the CA query interface, use the runner’s approved Windows identity. Discover enterprise CAs and their published template names. [Microsoft enterprise CA directory configuration](https://learn.microsoft.com/en-us/troubleshoot/windows-server/certificates-and-public-key-infrastructure-pki/no-certificate-templates-be-found)
+
+~~~powershell
+pwsh -File src/trust-adcs-collector.ps1 -Discover
+~~~
+
+In **Issuer lifecycle**, save the AD CS source and copy the collector enrollment JSON to the runner. Set `signingKeyFile` to an approved evidence key on the runner. If the JSON includes `coordinator`, set `origin` to the coordinator HTTPS origin and supply the enrolled target-scoped operator bearer through the environment variable named by `tokenEnv`. Schedule collection at the interval set on the CA source. Run one collection with the same Windows identity before scheduling it.
+
+~~~powershell
+pwsh -File src/trust-adcs-collector.ps1 -CAConfig 'ca.corp.example\Corp CA' |
+  node src/trust-adcs.mjs C:\trustspan\adcs-collector.json
+~~~
+
+The collector reads public certificates, issued and revoked dispositions, and available database metadata. Its default window is up to 60 records per disposition. A capped result or a collection started above request ID 1 has partial coverage. If the CA can be read while directory templates are unavailable, template coverage appears as unverified. The coordinator joins observed public fingerprints to monitored workflows and routes reported compromises and revocations to their current owners. This inventory covers issuance records. Client-side probes supply evidence of the certificate deployed on a workflow path.
+
+### Monitor DNS on a workflow path
+
+Under **Service and certificate map**, enroll a DNS policy for an existing required path. Choose the endpoint hostname, its zone, and an A or AAAA record. Enter expected IP addresses if the approved answer set is fixed. Copy the displayed `dns` configuration into that path’s probe and run it from the network that uses the workflow. The probe uses the local system resolver by default. For DNSSEC assertions, enter the HTTPS DNS-over-HTTPS endpoint of an approved validating recursive resolver and require authenticated answers. The DNSSEC indicator records that resolver’s Authenticated Data assertion. [DNS over HTTPS](https://www.rfc-editor.org/info/rfc8484/) · [DNSSEC protocol modifications](https://www.rfc-editor.org/info/rfc4035/)
+
+The probe connects to a checked address while keeping the original TLS hostname. Trust Health shows missing resolution, unexpected addresses, unverified resolution, and TLS rejection separately. A changed policy requires a new matching observation. DNS policies are scoped to monitored paths and have no DNS provider write access.
 
 ### File-based installation
 
@@ -159,7 +183,7 @@ node src/trust-verify.mjs trust-rollout rollout.json east-verification.json west
 
 See the [next major release plan](next-major-release-plan.md) for the release objective, execution sequence, and launch decision.
 
-Run the connected checkout rehearsal with Node 24 and OpenSSL. It starts a disposable coordinator, HTTPS connector fixtures, and a webhook receiver. It exercises discovery, updated CMDB ownership, a TLS failure, incident delivery, verified recovery, and a signed candidate rehearsal.
+Run the connected checkout rehearsal with Node 24 and OpenSSL. It starts a disposable coordinator, HTTPS connector fixtures, and webhook receivers. It exercises discovery, updated CMDB ownership, TLS and DNS failure classification, signed AD CS inventory and a reported compromise, Teams incident and recovery delivery, and a signed candidate rehearsal.
 
 ~~~powershell
 $env:TRUSTSPAN_CONNECTED_EVIDENCE = 'checkout-rehearsal.json'
@@ -169,5 +193,7 @@ node test/control/trust-connected.mjs
 The optional output includes the signed rehearsal and its public verification scope. It uses fixture data. The signed rehearsal supports offline review of candidate checks. The scenario’s incident delivery is asserted by the test against its local webhook receiver.
 
 Use owned staging for the change scenario. Resolve ownership, confirm business success criteria, and exercise ingress and internal identity from separate networks. Break trust on one required path, deliver the incident to the configured test receiver, hold the next wave, verify recovery, then resume. Prove the retired identity is rejected and verify the final signed evidence offline. Rehearse an emergency hold through the same operational flow. Run with real Dynatrace and ServiceNow credentials and customer routing when a team opts in, then record the results and gaps through GitHub.
+
+For Windows acceptance, use an isolated AD CS domain and a test DNS zone. Run discovery and collection under the delegated runner identity, deploy a test leaf, and verify the observed fingerprint joins to its workflow and support group. Rotate that leaf and revoke the retired certificate in the lab CA. Verify both the issuer event and the client’s current TLS state. Move the test record to an unexpected address, verify the DNS finding reaches the owner, then restore the approved record and confirm recovery from the domain client network. Record the real CA, directory and DNS results before publishing support claims for those environments.
 
 Use the same scenario as the public launch story. Explain that AI agents, automated integrations, and partners increasingly act on customers’ behalf. Show the customer-visible failure, who responded, and how the team verified recovery. Keep the illustrative homepage scenario distinct from published, reproducible evidence. Ship the public site alongside the verified major release.
