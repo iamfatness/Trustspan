@@ -2,11 +2,11 @@
 
 [Project website](https://trustspan.app/) · [Brand guide](docs/brand.md)
 
-Trustspan is an open standards project for post-quantum interoperability across websites, data transport, and financial messaging. **Trustspan Interop Lab** is its first deliverable. The lab is a CLI and CI suite that produces observable evidence of post-quantum transport and application behavior. [Profile roadmap](docs/profiles.md)
+Trustspan is a self-hosted Trust Observability platform. See which customer workflows depend on digital trust, what breaks, who should respond, and what needs to change. Verify recovery with signed workflow evidence. The Trustspan Interop Lab exercises post-quantum transport and application behavior through reproducible CLI and CI checks. [Profile roadmap](docs/profiles.md)
 
-## Trustspan 1.0
+## Trustspan 1.1
 
-Run the self-hosted coordinator on Kubernetes with HTTPS, OIDC, and persistent release history. The release includes a Linux amd64 image, Helm chart, CLI, and signed staging evidence. [Download 1.0.0](https://github.com/iamfatness/Trustspan/releases/tag/v1.0.0) · [Install the coordinator](docs/coordinator-install.md) · [Verify the release](docs/candidate-package.md)
+Run the self-hosted coordinator on Kubernetes with HTTPS, OIDC, and persistent release history. The release includes a Linux amd64 image, Helm chart, CLI, and signed staging evidence. [Download 1.1.0](https://github.com/iamfatness/Trustspan/releases/tag/v1.1.0) · [Install the coordinator](docs/coordinator-install.md) · [Verify the release](docs/candidate-package.md)
 
 ## RSA Readiness Kit
 
