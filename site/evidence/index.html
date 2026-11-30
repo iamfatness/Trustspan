@@ -64,6 +64,8 @@
         <p><a href="/evidence/dnssec-retirement.json">Download the signed DNSSEC retirement evidence</a></p>
         <p>The AWS Certificate Manager rehearsal follows an approved renewal after the provider response is lost. Read-back observes a replacement on the same ARN. Signed workflow checks first see the prior certificate, then verify checkout with the renewed leaf. The rehearsal uses an AWS SDK transport fixture.</p>
         <p><a href="/evidence/acm-renewal.json">Download the signed AWS Certificate Manager renewal evidence</a></p>
+        <p>The AWS Private CA rehearsal uses a local AWS SDK transport fixture and an issuer-signed certificate revocation list. It follows the exact predecessor serial after a private ACM renewal. A signed client fixture checks that checkout works with the replacement and rejects the predecessor.</p>
+        <p><a href="/evidence/aws-private-ca-revocation.json">Download the signed AWS Private CA revocation evidence</a></p>
       </section>
 
       <section id="release-candidate" aria-labelledby="candidate-title">

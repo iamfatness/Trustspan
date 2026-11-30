@@ -243,6 +243,10 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   }
   if (kind === 'issuer-action-report') {
     verifyIssuerApproval(payload, scope);
+    if (payload.proposal.providerKind === 'aws-pca' && payload.dispatchedAt) {
+      assert.equal(verifyTrustExport(payload.replacementProof, 'issuer-action-report', scope, waveScopes, now).client, 'verified',
+        'The Private CA predecessor has no independently verified replacement');
+    }
     const seen = new Set();
     for (const proof of payload.observations) {
       assert.ok(payload.providerResult && proof.since >= payload.providerResult.at && proof.at === payload.at && proof.lane === 'live');

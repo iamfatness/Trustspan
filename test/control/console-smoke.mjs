@@ -429,6 +429,9 @@ try {
   assert.equal((await keyRequest('admin', acmDiscoveryAPI, acmContext)).status, 409);
   let acmSource = null;
   let acmRenewal = null;
+  let pcaRevocation = null;
+  const privateCa = { authority: 'arn:aws:acm-pca:us-east-1:123456789012:certificate-authority/12345678-1234-1234-1234-000000000003',
+    crlUrl: 'https://crl.acm.example/checkout.crl' };
   await page.route('**' + acmDiscoveryAPI, async route => {
     assert.deepEqual(route.request().postDataJSON(), acmContext);
     await route.fulfill({ json: { certificates: [{ arn: acmArn, domain: 'checkout.acm.example', state: 'ISSUED' }], partial: true } });
@@ -446,17 +449,25 @@ try {
           externalId: acmArn, acmRenewable: true, expiresAt: new Date().toISOString(), paths: [], findings: ['acm-replaced-leaf-observed'] }],
       } };
     }
-    await route.fulfill({ json: { ...initialIssuers, acmRoles: [acmRole], issuers: acmSource ? [acmSource] : [], actions: acmRenewal ? [acmRenewal] : [] } });
+    await route.fulfill({ json: { ...initialIssuers, acmRoles: [acmRole], issuers: acmSource ? [acmSource] : [], actions: [acmRenewal, pcaRevocation].filter(Boolean) } });
   });
   await page.route('**' + acmWriteAPI, async route => {
     assert.deepEqual(route.request().postDataJSON(), { provider: 'checkout-acm', providerRevision: acmSource.revision, revision: null,
-      token: '', configuration: { awsRole: acmWriteRole, issuerCertificate: 'Fixture PEM' } });
-    acmSource.actionAccess = { active: true, revision: hash('ACM renewal access'), awsRole: acmWriteRole };
+      token: '', configuration: { awsRole: acmWriteRole, issuerCertificate: 'Fixture PEM', privateCa } });
+    acmSource.actionAccess = { active: true, revision: hash('ACM renewal access'), awsRole: acmWriteRole, privateCaEnabled: true, privateCa };
     await route.fulfill({ json: { configured: true } });
   });
   await page.route('**' + acmActionAPI + '?*', async route => {
     assert.equal(new URL(route.request().url()).searchParams.get('operation'), 'propose');
     const body = route.request().postDataJSON();
+    if (body.action === 'revoke') {
+      assert.deepEqual(body, { provider: 'checkout-acm', certificateArn: acmArn, fingerprint: hash('ACM prior leaf'),
+        action: 'revoke', renewal: acmRenewal.proposal.id, reason: 'Retire checkout predecessor', csr: null, revocationReason: 'SUPERSEDED' });
+      pcaRevocation = { status: 'pending', proposal: { ...body, id: hash('PCA browser revocation'), providerKind: 'aws-pca',
+        operator: 'operator-console', impact: [], replacement: null, privateCa, serial: '1235' } };
+      await route.fulfill({ json: pcaRevocation });
+      return;
+    }
     assert.deepEqual(body, { provider: 'checkout-acm', certificateArn: acmArn, fingerprint: hash('ACM prior leaf'), action: 'renew',
       reason: 'Renew before checkout maintenance', csr: null });
     acmRenewal = { status: 'pending', proposal: { ...body, id: hash('ACM browser renewal'), providerKind: 'aws-acm',
@@ -482,6 +493,9 @@ try {
   await page.getByText('Enable ACM renewal actions', { exact: true }).click();
   await page.getByLabel('ACM renewal role').selectOption(acmWriteRole);
   await page.getByLabel('ACM issuing CA certificate (PEM)').fill('Fixture PEM');
+  await page.getByLabel('Enable exact-leaf AWS Private CA revocation').check();
+  await page.getByLabel('AWS Private CA ARN').fill(privateCa.authority);
+  await page.getByLabel('AWS Private CA CRL URL').fill(privateCa.crlUrl);
   await page.getByRole('button', { name: 'Save ACM renewal access' }).click();
   await page.getByText('Edit ACM renewal access', { exact: true }).waitFor();
   await page.getByText('Request ACM renewal', { exact: true }).waitFor({ state: 'attached' });
@@ -492,6 +506,18 @@ try {
   const acmPending = page.getByText(/^ACM renewal · checkout-acm · .* · Awaiting approval$/);
   await acmPending.click();
   await page.getByText('AWS charges a fee for this public ACM renewal.', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Request Private CA predecessor revocation', { exact: true }).count(), 0);
+  acmRenewal.proposal.certificateType = 'PRIVATE';
+  acmRenewal.status = 'provider-applied';
+  acmRenewal.providerResult = { fingerprint: hash('ACM replacement leaf') };
+  await settingsView.selectOption('topology');
+  await settingsView.selectOption('issuers');
+  await page.getByText(/^ACM renewal · checkout-acm · .* · Issuer confirmed$/).click();
+  await page.getByText('Request Private CA predecessor revocation', { exact: true }).click();
+  await page.getByLabel('Private CA revocation reason', { exact: true }).selectOption('SUPERSEDED');
+  await page.getByLabel('Private CA change note').fill('Retire checkout predecessor');
+  await page.getByRole('button', { name: 'Request Private CA revocation approval' }).click();
+  await page.getByText(/^AWS Private CA revocation · checkout-acm · .* · Awaiting approval$/).waitFor();
   await page.unroute(issuersPath);
   await page.unroute('**' + acmDiscoveryAPI);
   await page.unroute('**' + acmWriteAPI);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { X509Certificate } from 'node:crypto';
 import { ACMClient, DescribeCertificateCommand, GetCertificateCommand, paginateListCertificates, RenewCertificateCommand } from '@aws-sdk/client-acm';
+import { ACMPCAClient, RevokeCertificateCommand } from '@aws-sdk/client-acm-pca';
 import { fromTemporaryCredentials } from '@aws-sdk/credential-providers';
 import { awsRoleContext, clientConfig, configuredRoles, partition } from './trust-aws-access.mjs';
 import { requireShape } from './release-state.mjs';
@@ -16,12 +17,13 @@ const serial = value => typeof value === 'string' && /^[a-f0-9:]{2,128}$/i.test(
 const domain = value => typeof value === 'string' && /^(?=.{1,253}$)(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*$/i.test(value) ? value : null;
 const limit = 200;
 
-function sdkClient({ region, roleArn, externalId, write }) {
+function sdkClient({ region, roleArn, externalId, write, privateCa }) {
   const credentials = fromTemporaryCredentials({
-    params: { RoleArn: roleArn, RoleSessionName: write ? 'TrustspanAcmRenewal' : 'TrustspanAcmInventory',
+    params: { RoleArn: roleArn, RoleSessionName: privateCa ? 'TrustspanPcaRevocation' : write ? 'TrustspanAcmRenewal' : 'TrustspanAcmInventory',
       DurationSeconds: 900, ...(externalId && { ExternalId: externalId }) },
     clientConfig: clientConfig('sts', region),
   });
+  if (privateCa) return new ACMPCAClient({ ...clientConfig('acm-pca', region), maxAttempts: 1, credentials });
   return new ACMClient({ ...clientConfig('acm', region), ...(write && { maxAttempts: 1 }), credentials });
 }
 
@@ -36,6 +38,7 @@ async function readCertificate(client, arn, abortSignal) {
   const resource = { arn, domain: domain(details.DomainName), state: details.Status, serial: serial(details.Serial),
     validFrom: date(details.NotBefore), expiresAt: date(details.NotAfter),
     type: known(['PRIVATE', 'AMAZON_ISSUED', 'IMPORTED'], details.Type),
+    privateCaArn: typeof details.CertificateAuthorityArn === 'string' ? details.CertificateAuthorityArn : null,
     keyOrigin: known(['AWS_MANAGED', 'ACME', 'CUSTOMER_PROVIDED'], details.CertificateKeyPairOrigin),
     exportEnabled: details.Options?.Export === 'ENABLED',
     renewalEligibility: known(['ELIGIBLE', 'INELIGIBLE'], details.RenewalEligibility),
@@ -86,13 +89,13 @@ export class AwsAcmInventory {
     return { roleArn: input.roleArn, region: input.region, certificates: [...input.certificates].sort() };
   }
 
-  #client(target, input, write = false) {
+  #client(target, input, write = false, privateCa = false) {
     const { prefix, externalId } = this.#context(target, input, write);
     const { roleArn, region } = input;
-    const key = JSON.stringify([target, roleArn, region, write]);
+    const key = JSON.stringify([target, roleArn, region, write, privateCa]);
     let client = this.clients.get(key);
     if (!client) {
-      client = this.makeClient({ region, roleArn, externalId, ...(write && { write }) });
+      client = this.makeClient({ region, roleArn, externalId, ...(write && { write }), ...(privateCa && { privateCa }) });
       if (this.clients.size >= 64) this.clients.delete(this.clients.keys().next().value);
       this.clients.set(key, client);
     }
@@ -159,5 +162,23 @@ export class AwsAcmInventory {
     assert.ok(this.actionRoles(target, input).includes(roleArn), 'Choose a separate ACM action role in the enrolled AWS account');
     const { client } = this.#client(target, { region, roleArn }, true);
     await client.send(new RenewCertificateCommand({ CertificateArn: arn }), { abortSignal: AbortSignal.timeout(20_000) });
+  }
+
+  validatePrivateCa(target, input, roleArn, authority) {
+    assert.ok(this.actionRoles(target, input).includes(roleArn), 'Choose a separate ACM action role in the enrolled AWS account');
+    const { account } = awsRoleContext(this.writers.get(target), roleArn, input.region);
+    const prefix = 'arn:' + partition(input.region) + ':acm-pca:' + input.region + ':' + account + ':certificate-authority/';
+    assert.ok(typeof authority === 'string' && authority.startsWith(prefix) && uuid.test(authority.slice(prefix.length)),
+      'Choose an AWS Private CA in the enrolled AWS account and Region');
+  }
+
+  async revoke(target, input, roleArn, arn, authority, serial, reason) {
+    const { region } = this.#selected(target, input, arn);
+    this.validatePrivateCa(target, input, roleArn, authority);
+    assert.match(serial, /^(?:[0-9a-f]{2}){1,32}$/i, 'Use the exact hexadecimal certificate serial');
+    assert.ok(['KEY_COMPROMISE', 'SUPERSEDED', 'CESSATION_OF_OPERATION'].includes(reason), 'Choose an end-entity revocation reason');
+    const { client } = this.#client(target, { region, roleArn }, true, true);
+    await client.send(new RevokeCertificateCommand({ CertificateAuthorityArn: authority, CertificateSerial: serial, RevocationReason: reason }),
+      { abortSignal: AbortSignal.timeout(20_000) });
   }
 }
