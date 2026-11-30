@@ -36,11 +36,12 @@ openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -days 
 "${kube[@]}" -n "$ns" create secret tls fixture-ca --cert "$state/root.pem" --key "$state/root.key"
 "${kube[@]}" -n "$ns" create serviceaccount "$credential"
 
-jq -n --rawfile root "$state/root.pem" '{
+"${kube[@]}" -n cert-manager create configmap inventory-ca-source --from-file="ca.pem=$state/root.pem"
+jq -n '{
   apiVersion: "trust.cert-manager.io/v1alpha1",
   kind: "Bundle",
   metadata: {name: "inventory-ca"},
-  spec: {sources: [{inline: $root}], target: {
+  spec: {sources: [{configMap: {name: "inventory-ca-source", key: "ca.pem"}}], target: {
     configMap: {key: "ca.pem"},
     namespaceSelector: {matchLabels: {"trustspan-inventory": "enabled"}}
   }}
