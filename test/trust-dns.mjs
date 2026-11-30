@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkWorkflowDns } from '../src/trust-dns.mjs';
+import { checkWorkflowDns, matchesDnsPolicy, validateEffectiveCaa } from '../src/trust-dns.mjs';
 import { runTrustProbe } from '../src/trust-probe.mjs';
 import { openSignedEnvelope } from '../src/operator-evidence.mjs';
 import { hash } from '../src/release-state.mjs';
@@ -19,13 +19,13 @@ const keys = generateKeyPairSync('ed25519');
 const signingKeyFile = join(root, 'observer.pem');
 writeFileSync(signingKeyFile, keys.privateKey.export({ type: 'pkcs8', format: 'pem' }));
 
-function answer(packet, flags, value) {
+function answer(packet, flags, value, answerType) {
   const end = packet.indexOf(0, 12) + 5;
   const key = packet.subarray(0, 2);
   const header = Buffer.from([key[0], key[1], flags >> 8, flags & 255, 0, 1, 0, value ? 1 : 0, 0, 0, 0, 0]);
   const question = packet.subarray(12, end);
   if (!value) return Buffer.concat([header, question]);
-  const type = packet.readUInt16BE(end - 4);
+  const type = answerType ?? packet.readUInt16BE(end - 4);
   const record = Buffer.from([192, 12, type >> 8, type & 255, 0, 1, 0, 0, 0, 60, value.length >> 8, value.length & 255]);
   return Buffer.concat([header, question, record, value]);
 }
@@ -113,8 +113,45 @@ try {
   assert.equal(requests, 1, 'A zone policy breach must block the positive trust assertion');
   assert.equal((await checkWorkflowDns(audited, host, { fetcher: zoneFetcher({ omitDs: true }) })).status, 'mismatch');
   assert.equal((await checkWorkflowDns(audited, host, { fetcher: zoneFetcher({ validateDs: false }) })).status, 'unverified');
+  const aliasHost = 'checkout.edge.example';
+  const effective = { ...doh, effectiveCaa: { expected: ['0 issue ca.example'] } };
+  const queried = [];
+  const effectiveResolver = ({ aliasIssuer = null, failed = false, parentAuthenticated = true } = {}) => async (_, request) => {
+    const packet = Buffer.from(request.body);
+    const end = packet.indexOf(0, 12);
+    const type = packet.readUInt16BE(end + 1);
+    const labels = [];
+    for (let at = 12; at < end; at += 1 + packet[at]) labels.push(packet.toString('ascii', at + 1, at + 1 + packet[at]));
+    const name = labels.join('.');
+    queried.push([name, type]);
+    const issuerValue = issuer => Buffer.concat([Buffer.from([0, 5]), Buffer.from('issue' + issuer)]);
+    let result;
+    if (type === 1) result = answer(packet, 0x81a0, Buffer.from([127, 0, 0, 1]));
+    else if (name === host) result = answer(packet, 0x81a0, wireName(aliasHost), 5);
+    else if (name === aliasHost) result = answer(packet, failed ? 0x8182 : 0x81a0, aliasIssuer ? issuerValue(aliasIssuer) : null);
+    else result = answer(packet, parentAuthenticated ? 0x81a0 : 0x8180, name === 'corp.example' ? issuerValue('ca.example') : null);
+    return new Response(result, { headers: { 'content-type': 'application/dns-message' } });
+  };
+  const inherited = await checkWorkflowDns(effective, host, { fetcher: effectiveResolver() });
+  assert.equal(inherited.status, 'resolved');
+  assert.deepEqual(queried, [[host, 1], [host, 257], [aliasHost, 257], ['corp.example', 257]]);
+  assert.deepEqual(inherited.effectiveCaa.steps[1], { name: 'corp.example', owner: 'corp.example', status: 'authenticated', records: ['0 issue ca.example'] });
+  validateEffectiveCaa(inherited.effectiveCaa, host);
+  const opened = openSignedEnvelope(await runTrustProbe({ ...base, dns: effective }, { fetcher: effectiveResolver() }),
+    'workflow-check', [keys.publicKey]).payload;
+  assert.ok(matchesDnsPolicy({ config: { ...effective, name: host }, updatedAt: new Date(0).toISOString() }, opened));
+  assert.equal(opened.operation, 'passed');
+  const denied = openSignedEnvelope(await runTrustProbe({ ...base, dns: effective }, { fetcher: effectiveResolver({ aliasIssuer: 'unexpected.example' }) }),
+    'workflow-check', [keys.publicKey]).payload;
+  assert.equal(denied.dns.status, 'mismatch');
+  assert.equal(denied.dns.effectiveCaa.steps[0].owner, aliasHost);
+  assert.equal(denied.operation, 'unverified');
+  assert.equal(requests, 2, 'An effective CAA mismatch must block the positive trust assertion');
+  assert.equal((await checkWorkflowDns(effective, host, { fetcher: effectiveResolver({ failed: true }) })).status, 'unverified');
+  assert.equal((await checkWorkflowDns(effective, host, { fetcher: effectiveResolver({ parentAuthenticated: false }) })).status, 'unverified');
+  assert.throws(() => validateEffectiveCaa({ ...inherited.effectiveCaa, steps: inherited.effectiveCaa.steps.slice(0, 1) }, host), /stopped/);
   await assert.rejects(() => checkWorkflowDns(config, 'outside.example'), /outside the enrolled zone/);
-  console.log('DNS evidence verified pinned HTTPS, address and zone policy drift, DNSSEC delegation, and separate TLS rejection.');
+  console.log('DNS evidence verified HTTPS, address and zone drift, DNSSEC delegation, effective CAA inheritance and aliases, and separate TLS rejection.');
 } finally {
   await Promise.all(servers.map(instance => new Promise(resolve => instance.close(resolve))));
   rmSync(root, { force: true, recursive: true });

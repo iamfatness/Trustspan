@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { isIP } from 'node:net';
-import { matchesDnsPolicy, validateZoneAudit } from './trust-dns.mjs';
+import { matchesDnsPolicy, validateEffectiveCaa, validateZoneAudit } from './trust-dns.mjs';
 import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { checkStream, pathChecks, summaryState, validateVantages } from './trust-vantages.mjs';
@@ -198,7 +198,7 @@ export class TrustOperations {
     if (Object.hasOwn(payload, 'dns')) {
       const dns = payload.dns;
       requireShape(dns, ['zone', 'name', 'type', 'resolver', 'resolverSha256', 'policySha256', 'status', 'authenticated', 'addresses', 'detail',
-        ...(Object.hasOwn(dns, 'zoneAudit') ? ['zoneAudit'] : [])]);
+        ...(Object.hasOwn(dns, 'zoneAudit') ? ['zoneAudit'] : []), ...(Object.hasOwn(dns, 'effectiveCaa') ? ['effectiveCaa'] : [])]);
       const dnsName = /^(?=.{1,253}$)[a-z0-9]+(?:[a-z0-9.-]*[a-z0-9])?$/;
       assert.ok(dnsName.test(dns.zone) && dnsName.test(dns.name) && (dns.name === dns.zone || dns.name.endsWith('.' + dns.zone)),
         'DNS evidence is outside the enrolled zone');
@@ -214,6 +214,10 @@ export class TrustOperations {
       if (Object.hasOwn(dns, 'zoneAudit')) {
         assert.equal(dns.resolver, 'doh', 'DNS zone evidence requires DoH');
         validateZoneAudit(dns.zoneAudit);
+      }
+      if (Object.hasOwn(dns, 'effectiveCaa')) {
+        assert.equal(dns.resolver, 'doh', 'Effective CAA evidence requires DoH');
+        validateEffectiveCaa(dns.effectiveCaa, dns.name);
       }
       if (dns.status !== 'resolved') assert.ok(payload.trust === 'unknown' && payload.operation === 'unverified' && !payload.retirement,
         'A failed DNS prerequisite cannot assert a TLS or application outcome');

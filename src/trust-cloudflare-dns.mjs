@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import { isIP, SocketAddress } from 'node:net';
+
+const origin = 'https://api.cloudflare.com/client/v4';
+export const cloudflareId = /^[a-f0-9]{32}$/;
+const dnsLabel = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/;
+const zoneStates = new Set(['active', 'pending', 'moved', 'initializing', 'deleted', 'deactivated', 'read only']);
+const dnssecStates = new Set(['active', 'pending', 'disabled', 'pending-disabled', 'error']);
+const recordTypes = ['A', 'AAAA', 'CNAME', 'CAA', 'NS', 'DS'];
+const bounded = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
+const unique = values => [...new Set(values)].sort();
+
+export function providerName(value, wildcard = false, service = wildcard) {
+  assert.ok(typeof value === 'string' && value.length <= 254, 'Enter a valid DNS name');
+  const name = value.toLowerCase().replace(/\.$/, '');
+  const labels = name.split('.');
+  if (wildcard && labels[0] === '*') labels.shift();
+  assert.ok(labels.length && labels.every(label => dnsLabel.test(label)) &&
+    (service || !name.includes('_')) && !isIP(name), 'Enter a valid DNS name');
+  return name;
+}
+
+async function request(path, token, fetcher, signal) {
+  const timeout = AbortSignal.timeout(12_000);
+  const response = await fetcher(new URL(origin + path), { redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    headers: { authorization: 'Bearer ' + token, accept: 'application/json' } });
+  if (!response.ok) {
+    const error = new Error('Cloudflare returned HTTP ' + response.status);
+    error.status = response.status;
+    throw error;
+  }
+  const parts = [];
+  let length = 0;
+  for await (const chunk of response.body) {
+    length += chunk.length;
+    assert.ok(length <= 4 * 1024 * 1024, 'Cloudflare response is too large');
+    parts.push(chunk);
+  }
+  const document = JSON.parse(Buffer.concat(parts).toString('utf8'));
+  assert.equal(document.success, true, 'Cloudflare could not read the enrolled DNS scope');
+  return document;
+}
+
+function zone(values, accountId) {
+  assert.match(values?.id, cloudflareId);
+  assert.equal(values.account?.id, accountId, 'Cloudflare returned a DNS zone outside the enrolled account');
+  const name = providerName(values.name);
+  assert.ok(zoneStates.has(values.status), 'Cloudflare returned an unknown zone state');
+  const servers = values.vanity_name_servers?.length ? values.vanity_name_servers : (values.name_servers ?? []);
+  assert.ok(Array.isArray(servers) && servers.length <= 32, 'Cloudflare nameserver inventory is too large');
+  return { id: values.id, name, status: values.status, nameservers: unique(servers.map(server => providerName(server))) };
+}
+
+export async function discoverCloudflareZones(accountId, token, fetcher = fetch) {
+  const zones = new Map();
+  const seen = new Set();
+  let partial = false;
+  const signal = AbortSignal.timeout(40_000);
+  for (let page = 1; page <= 10; page++) {
+    const params = new URLSearchParams({ 'account.id': accountId, per_page: '50', page: String(page), order: 'name' });
+    const data = await request('/zones?' + params, token, fetcher, signal);
+    assert.ok(Array.isArray(data.result) && data.result.length <= 50, 'Cloudflare returned an invalid zone page');
+    for (const item of data.result) {
+      const result = zone(item, accountId);
+      assert.ok(!seen.has(result.id), 'Cloudflare returned overlapping zone pages');
+      seen.add(result.id);
+      zones.set(result.id, { id: result.id, name: result.name, status: result.status });
+    }
+    partial = data.result_info?.total_pages ? page < data.result_info.total_pages : data.result.length === 50;
+    if (!partial) break;
+  }
+  return { zones: [...zones.values()].sort((a, b) => a.name.localeCompare(b.name)), partial };
+}
+
+function ds(data) {
+  const parts = [data?.algorithm, data?.digest_type, data?.key_tag];
+  assert.ok(parts.every(value => typeof value === 'number' || typeof value === 'string' && /^[0-9]+$/.test(value)), 'Invalid Cloudflare DS record');
+  const [algorithm, digestType, keyTag] = parts.map(Number);
+  assert.ok(bounded(algorithm, 0, 255) && bounded(digestType, 0, 255) && bounded(keyTag, 0, 65535));
+  assert.match(data.digest, /^(?:[a-fA-F0-9]{2}){1,64}$/);
+  return { algorithm, digestType, keyTag, digest: data.digest.toLowerCase() };
+}
+
+function record(values, suffix) {
+  if (!recordTypes.includes(values.type)) return null;
+  assert.match(values.id, cloudflareId);
+  const name = providerName(values.name, true);
+  assert.ok(name === suffix || name.endsWith('.' + suffix), 'Cloudflare returned records outside the enrolled zone');
+  const { type, id, ttl } = values;
+  assert.ok(bounded(ttl, 1, 0x7fffffff));
+  const proxied = values.proxied === true;
+  let content;
+  if (type === 'A' || type === 'AAAA') {
+    assert.ok(typeof values.content === 'string' && !values.content.includes('%') && isIP(values.content) === (type === 'A' ? 4 : 6));
+    // Proxied origin addresses are unnecessary for comparing what public clients resolve.
+    content = proxied ? null : new SocketAddress({ address: values.content, family: type === 'A' ? 'ipv4' : 'ipv6' }).address;
+  } else if (type === 'CAA') {
+    const { flags, tag, value } = values.data ?? {};
+    assert.ok(bounded(flags, 0, 255) && /^[A-Za-z0-9]{1,15}$/.test(tag ?? '') && typeof value === 'string' && /^[\x20-\x7e]{0,200}$/.test(value));
+    content = flags + ' ' + tag.toLowerCase() + ' ' + value;
+  } else if (type === 'DS') content = ds(values.data);
+  else if (type === 'CNAME' || type === 'NS') content = proxied ? null : providerName(values.content, false, type === 'CNAME');
+  const modified = Date.parse(values.modified_on);
+  return { id, name, type, ttl, proxied, content, ...(proxied && Number.isFinite(modified) && { changedAt: new Date(modified).toISOString() }) };
+}
+
+async function records(base, name, token, fetcher, signal) {
+  let cursor = '';
+  let partial = false;
+  const cursors = new Set();
+  const ids = new Set();
+  const supported = [];
+  const limit = 500;
+  for (let page = 0; page < 10; page++) {
+    const params = new URLSearchParams({ cursor, per_page: '100' });
+    const response = await request(base + '/dns_records?' + params, token, fetcher, signal);
+    assert.ok(Array.isArray(response.result) && response.result.length <= 100, 'Cloudflare returned invalid DNS record pagination');
+    const capacity = limit - ids.size;
+    for (const raw of response.result.slice(0, capacity)) {
+      assert.match(raw.id, cloudflareId);
+      assert.ok(!ids.has(raw.id), 'Cloudflare returned overlapping DNS record pages');
+      ids.add(raw.id);
+      const item = record(raw, name);
+      if (item) supported.push(item);
+    }
+    const next = response.result_info?.cursor ?? '';
+    assert.ok(typeof next === 'string' && next.length <= 8192 && (!next || !cursors.has(next)), 'Invalid Cloudflare DNS record cursor');
+    if (next) cursors.add(next);
+    partial = Boolean(next) || response.result.length > capacity || (response.result_info?.total_count ?? 0) > ids.size ||
+      !response.result_info && response.result.length === 100;
+    if (!next || ids.size >= limit) break;
+    cursor = next;
+  }
+  return { records: supported.sort((a, b) => a.name.localeCompare(b.name) || a.type.localeCompare(b.type) || a.id.localeCompare(b.id)),
+    scanned: ids.size, partial };
+}
+
+export async function readCloudflareZone(accountId, selected, token, fetcher = fetch) {
+  const base = '/zones/' + selected.id;
+  const signal = AbortSignal.timeout(55_000);
+  const details = zone((await request(base, token, fetcher, signal)).result, accountId);
+  assert.equal(details.id, selected.id, 'Cloudflare returned a different zone');
+  assert.equal(details.name, selected.name, 'Cloudflare zone name changed from the enrollment');
+  const [inventory, security] = await Promise.all([
+    records(base, details.name, token, fetcher, signal),
+    request(base + '/dnssec', token, fetcher, signal).then(({ result }) => {
+      assert.ok(dnssecStates.has(result?.status), 'Cloudflare returned an unknown DNSSEC state');
+      return { status: result.status, expectedDs: result.status === 'active' ? ds(result) : null };
+    }).catch(() => null),
+  ]);
+  return { ...details, ...inventory, dnssec: security, recordsComplete: !inventory.partial, partial: inventory.partial || !security };
+}

@@ -14,6 +14,7 @@ import { verifyRuntimeReport } from './trust-telemetry.mjs';
 import { verifyGraphImpact, verifyTargetGraphImpact } from './trust-graph.mjs';
 import { issuerClientState, verifyIssuerApproval } from './trust-issuer-actions.mjs';
 import { keyPreparationSince, managedKeyClient, readyToRetire, retiresKey, verifyManagedKeyAction } from './trust-managed-key-actions.mjs';
+import { validateEffectiveCaa } from './trust-dns.mjs';
 
 function verifyDecisions(item, probe, rule, scope, expected) {
   if (!rule) {
@@ -117,6 +118,7 @@ function verifyPaths(paths, scope, expected) {
     assert.equal(payload.lane, expected.lane);
     assert.equal(payload.observedAt, item.observedAt);
     assert.equal(hash(payload.dns ?? null), hash(item.dns ?? null), 'DNS result differs from the signed probe');
+    if (payload.dns?.effectiveCaa) validateEffectiveCaa(payload.dns.effectiveCaa, payload.dns.name);
     assert.equal(hash(payload.transport ?? null), hash(item.transport ?? null), 'TLS metadata differs from the signed probe');
     assert.equal(hash(payload.retirement ?? null), hash(item.retirement), 'Retirement result differs from the signed probe');
     assert.ok(payload.observedAt >= expected.since && Date.parse(payload.observedAt) <= Date.parse(expected.at) + 5000,

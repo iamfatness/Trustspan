@@ -910,6 +910,15 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
       put(parent, 'p', [outcome.provenance === 'synthetic' ? 'Synthetic outcome' : 'Application outcome', label(outcome.status),
         outcome.assertion, outcome.source, outcome.observedAt && new Date(outcome.observedAt).toLocaleString()].filter(Boolean).join(' · '), 'meta');
     };
+    const paintEffectiveCaa = (parent, audit) => {
+      if (!audit) return;
+      const details = put(parent, 'details', '', 'trust-draft');
+      put(details, 'summary', 'Effective CAA · ' + label(audit.status));
+      for (const step of audit.steps) {
+        put(details, 'p', [step.name, step.owner !== step.name ? step.owner : null, label(step.status),
+          step.records.length ? step.records.join(' | ') : '0 records'].filter(Boolean).join(' · '), 'meta');
+      }
+    };
     const paintDecisions = (parent, records) => {
       for (const record of records ?? []) {
         const decision = record.decision;
@@ -939,6 +948,7 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
         const location = put(list, 'li', [check.vantage, healthLabels[check.status], freshness, expiry].filter(Boolean).join(' · '), 'meta');
         paintOutcome(location, check.outcome);
         paintDecisions(location, check.decisions);
+        paintEffectiveCaa(location, check.dns?.effectiveCaa);
       }
     }
     if (dns) put(item, 'p', 'DNS · ' + dns.zone + ' · ' + label(dns.status) +
@@ -953,6 +963,7 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
       put(zone, 'p', 'CAA · ' + (audit.caa.join(' | ') || '0 records') + ' · ' + audit.queries.CAA, 'meta');
       put(zone, 'p', 'DNSSEC delegation · ' + audit.delegation.length + ' DS records · ' + audit.queries.DS, 'meta');
     }
+    if (!locations) paintEffectiveCaa(item, dns?.effectiveCaa);
     if (workflow.policy) {
       const history = put(item, 'details', '', 'trust-draft');
       put(history, 'summary', 'Recent checks');

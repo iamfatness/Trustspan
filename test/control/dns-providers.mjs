@@ -1,0 +1,219 @@
+import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
+import { seal, target as enrollment } from '../../src/operator-evidence.mjs';
+import { verificationScope } from '../../src/release-journal.mjs';
+import { hash } from '../../src/release-state.mjs';
+import { discoverCloudflareZones } from '../../src/trust-cloudflare-dns.mjs';
+import { dnsPolicy } from '../../src/trust-dns.mjs';
+import { DnsProviders } from '../../src/trust-dns-providers.mjs';
+import { TrustOperations } from '../../src/trust-operations.mjs';
+import { TrustSetup } from '../../src/trust-setup.mjs';
+import { TrustTopology } from '../../src/trust-topology.mjs';
+import { verifyTrustExport } from '../../src/trust-verify.mjs';
+
+const key = () => generateKeyPairSync('ed25519', { publicKeyEncoding: { format: 'pem', type: 'spki' },
+  privateKeyEncoding: { format: 'pem', type: 'pkcs8' } });
+const [coordinator, observer, reviewer] = Array.from({ length: 3 }, key);
+const manifest = { schemaVersion: 1, targetId: 'cloudflare-stage', environment: 'stage', topology: 'operator-runner',
+  profile: 'gateway-tls', policySha256: hash('provider DNS fixture') };
+const target = manifest.targetId;
+const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey, trust: {
+  schemaVersion: 1, environment: manifest.environment, targetSha256: enrollment(manifest).targetSha256,
+  maxObservationAgeSeconds: 120, maxApprovalAgeSeconds: 120, approvalKeys: [reviewer.publicKey], evidenceKeys: [observer.publicKey],
+} };
+const scope = { ...verificationScope(verification), privateKey: coordinator.privateKey };
+const targets = new Map([[target, scope]]);
+const db = new DatabaseSync(':memory:');
+const checkout = { id: 'b'.repeat(32), name: 'shop.example' };
+const returns = { id: 'c'.repeat(32), name: 'returns.example' };
+const accountId = 'a'.repeat(32);
+const apiOrigin = 'https://api.cloudflare.com';
+const token = 'fixture-cloudflare-read-token';
+const host = 'checkout.' + checkout.name;
+const nameserver = 'ns1.shop.example';
+const ds = { keyTag: 42, algorithm: 13, digestType: 2, digest: 'da'.repeat(32) };
+const validCaa = 'ca.example';
+let issuer = validCaa;
+let returnsDenied = false;
+let badCheckoutScope = false;
+let dnssecUnavailable = false;
+let partialHistory = false;
+let firstPage = true;
+let proxyCheckout = false;
+const queries = [];
+const cloud = (result, result_info) => Response.json({ success: true, result, result_info });
+const circle = input => ({ ...input, account: { id: accountId }, status: 'active', name_servers: [nameserver],
+  owner: { email: 'private-fixture-contact@example.invalid' } });
+const record = (id, name, type, data) => ({ id: hash(id).slice(0, 32), name, type, ttl: 300, ...data });
+const fetcher = async (url, init) => {
+  assert.equal(url.origin, apiOrigin);
+  assert.equal(init.headers.authorization, 'Bearer ' + token);
+  assert.equal(init.redirect, 'error');
+  assert.equal(init.method ?? 'GET', 'GET');
+  assert.ok(init.signal);
+  queries.push(url.pathname + url.search);
+  const targetPath = url.pathname.replace(/^\/client\/v4/, '');
+  if (targetPath === '/zones') {
+    assert.equal(url.searchParams.get('account.id'), accountId);
+    if (firstPage) {
+      firstPage = false;
+      return cloud([circle(checkout)], { page: 1, total_pages: 2 });
+    }
+    return cloud([circle(returns)], { page: 2, total_pages: 2 });
+  }
+  const [, , zoneId, resource] = targetPath.split('/');
+  const selected = zoneId === checkout.id ? checkout : returns;
+  assert.equal(zoneId, selected.id);
+  if (selected === returns && returnsDenied) return new Response(null, { status: 403 });
+  if (!resource) return cloud({ ...circle(selected), ...(selected === checkout && badCheckoutScope && { account: { id: 'd'.repeat(32) } }) });
+  if (resource === 'dnssec') {
+    if (dnssecUnavailable && selected === checkout) return new Response(null, { status: 503 });
+    return cloud({ status: 'active', key_tag: ds.keyTag, algorithm: String(ds.algorithm), digest_type: String(ds.digestType), digest: ds.digest.toUpperCase() });
+  }
+  assert.equal(resource, 'dns_records');
+  const hostname = 'checkout.' + selected.name;
+  if (!url.searchParams.get('cursor')) return cloud([record('address' + selected.id, hostname, 'A',
+    proxyCheckout ? { content: '10.20.30.40', proxied: true } : { content: '192.0.2.10' }),
+    record('hidden-origin' + selected.id, 'proxied.' + selected.name, 'A', { content: '10.20.30.40', proxied: true }),
+    record('private-txt' + selected.id, selected.name, 'TXT', { content: 'fixture-domain-verification-secret' })], { cursor: 'opaque / +' });
+  assert.equal(url.searchParams.get('cursor'), 'opaque / +');
+  return cloud([record('caa' + selected.id, selected.name, 'CAA', { data: { flags: 0, tag: 'issue', value: issuer } })],
+    partialHistory ? { cursor: 'opaque / +' } : {});
+};
+
+try {
+  assert.equal((await discoverCloudflareZones(accountId, token, fetcher)).zones.length, 2);
+  const trust = new TrustOperations(db, targets);
+  const setup = new TrustSetup(db, targets, new Map(), { storageKey: 'a'.repeat(64) });
+  const topology = new TrustTopology(trust, () => null);
+  trust.topology = topology;
+  const owner = { id: 'payments', name: 'Payments support' };
+  const from = { id: 'entry:checkout', name: 'Customer' };
+  const to = { id: 'checkout-gateway', name: 'Checkout gateway', ci: { id: 'checkout-ci', owner, support: owner } };
+  const path = { id: hash({ from: from.id, to: to.id }), from, to, sources: ['configured-entry'] };
+  trust.discover(target, { workflows: [{ id: 'checkout', name: 'Checkout', entry: to, edges: [path] }], unmatched: [] });
+  const version = trust.confirm(target, 'checkout', 'operator', { snapshot: hash(trust.snapshot(target)), requiredPaths: [path.id],
+    successCriterion: 'Complete the order', maxAgeSeconds: 100 }).version;
+  const policy = hash('checkout DNS policy');
+  trust.monitor(target, 'checkout', 'operator', { version, policy });
+  const namePolicy = { name: host, zone: checkout.name, resolverUrl: 'https://resolver.fixture/dns-query',
+    recordType: 'A', requireDnssec: true, expectedAddresses: ['192.0.2.10'],
+    zoneChecks: { expectedNameservers: [nameserver], expectedCaa: [`0 issue ${validCaa}`], requireDs: true },
+    effectiveCaa: { expected: [`0 issue ${validCaa}`] } };
+  const config = { workflow: 'checkout', path: path.id, config: namePolicy };
+  const enroll = () => topology.edit(target, 'operator', { revision: topology.map(target).revision, kind: 'dns', id: '', value: config });
+  enroll();
+  const providers = new DnsProviders(trust, setup, topology, () => true, fetcher);
+  const provider = { id: 'edge-dns', revision: null, token,
+    configuration: { label: 'Cloudflare checkout zones', accountId, intervalMinutes: 5, zones: [checkout, returns] } };
+  assert.throws(() => providers.configure(target, 'admin', { ...provider, token: 'invalid\ntoken' }), /scoped Cloudflare/);
+  providers.configure(target, 'admin', provider);
+  assert.throws(() => providers.configure(target, 'admin', { ...provider, id: 'duplicate' }), /already enrolled/);
+  const view = () => providers.view(target).sources[0];
+  const zone = () => view().zones.find(item => item.id === checkout.id);
+  assert.equal(zone().coverage, 'unverified');
+  assert.throws(() => providers.view(target, Date.now(), 'e'.repeat(32)), /Unknown DNS zone/);
+  assert.equal(view().zones.length, 2);
+  await Promise.all([providers.refresh(target, provider.id), providers.refresh(target, provider.id)]);
+  assert.equal(zone().coverage, 'current');
+  const records = providers.view(target, Date.now(), checkout.id).records;
+  assert.equal(records.length, 3);
+  assert.equal(records.find(item => item.proxied).content, null);
+  assert.doesNotMatch(JSON.stringify([view(), records]), /10\.20\.30\.40|fixture-domain-verification-secret|private-fixture-contact|fixture-cloudflare-read-token/);
+  assert.equal(queries.filter(query => query.startsWith('/client/v4/zones/' + checkout.id + '/dns_records')).length, 2);
+  assert.equal(zone().paths[0].owner.id, owner.id);
+  assert.equal(zone().paths[0].resolver, null);
+  const check = async value => {
+    await delay(4);
+    const changed = value !== validCaa;
+    const { resolverSha256, policySha256 } = dnsPolicy(namePolicy, host);
+    const now = Date.now();
+    const status = changed ? 'mismatch' : 'current';
+    const caa = ['0 issue ' + value];
+    const check = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: scope.selected.targetSha256,
+      workflow: 'checkout', version, path: path.id, policy, lane: 'live', observedAt: date(now),
+      identitySha256: changed ? null : hash('checkout certificate'), trust: changed ? 'unknown' : 'accepted',
+      operation: changed ? 'unverified' : 'passed', detail: changed ? 'CAA policy blocked the workflow' : 'Checkout passed',
+      dns: { zone: checkout.name, name: host, type: 'A', resolver: 'doh', resolverSha256, policySha256,
+        status: changed ? 'mismatch' : 'resolved', authenticated: true, addresses: ['192.0.2.10'], detail: 'Signed resolver result',
+        zoneAudit: { status, queries: { SOA: 'authenticated', NS: 'authenticated', CAA: 'authenticated', DS: 'authenticated' },
+          soa: { primary: nameserver, serial: 2026113001 }, nameservers: [nameserver], caa, delegation: [ds] },
+        effectiveCaa: { status, steps: [{ name: host, owner: null, records: [], status: 'authenticated' },
+          { name: checkout.name, owner: checkout.name, records: caa, status: 'authenticated' }] },
+      },
+    }, observer.privateKey);
+    trust.observe(target, 'checkout', check, now);
+    return check;
+  };
+  const date = time => new Date(time).toISOString();
+  await check(validCaa);
+  assert.deepEqual(zone().paths[0].relations, { address: 'match', nameservers: 'match', caa: 'match', delegation: 'match' });
+  assert.equal(zone().paths[0].resolver.effectiveCaa.steps.at(-1).owner, checkout.name);
+  issuer = 'unapproved.example';
+  await providers.refresh(target, provider.id);
+  const ahead = zone();
+  assert.equal(ahead.paths[0].relations.caa, 'different');
+  assert.equal(ahead.paths[0].resolver.status, 'resolved');
+  assert.equal(trust.view(target).workflows[0].health.state, 'healthy', 'Provider drift must not fabricate a client failure');
+  const blocked = await check(issuer);
+  const incidentId = trust.view(target).workflows[0].incident.id;
+  assert.equal(trust.view(target).workflows[0].health.state, 'policy-violation');
+  assert.equal(zone().paths[0].relations.caa, 'match');
+  returnsDenied = true;
+  await providers.refresh(target, provider.id);
+  assert.equal(view().zones.find(item => item.id === returns.id).coverage, 'stale');
+  assert.equal(zone().coverage, 'current', 'One zone must retain coverage when another zone is denied');
+  dnssecUnavailable = true;
+  await providers.refresh(target, provider.id);
+  assert.equal(zone().coverage, 'partial');
+  assert.equal(zone().paths[0].relations.address, 'match');
+  assert.equal(zone().paths[0].relations.delegation, 'unverified');
+  dnssecUnavailable = false;
+  badCheckoutScope = true;
+  await providers.refresh(target, provider.id);
+  assert.equal(zone().coverage, 'stale');
+  assert.equal(zone().paths[0].relations.caa, 'unverified');
+  badCheckoutScope = false;
+  partialHistory = true;
+  await providers.refresh(target, provider.id);
+  assert.equal(zone().coverage, 'stale', 'An overlapping provider cursor must be rejected');
+  partialHistory = false;
+  returnsDenied = false;
+  issuer = validCaa;
+  await providers.refresh(target, provider.id);
+  const resumed = await check(validCaa);
+  const restored = zone();
+  assert.equal(restored.paths[0].relations.caa, 'match');
+  const incident = trust.exportIncident(target, 'checkout', incidentId);
+  assert.equal(verifyTrustExport(incident, 'trust-incident', scope).recoveryVerified, true);
+  const notices = db.prepare("SELECT document FROM trust_notifications WHERE json_extract(document,'$.kind') LIKE 'dns-provider-%' ORDER BY rowid").all()
+    .map(row => JSON.parse(row.document));
+  assert.ok(notices.some(item => item.kind === 'dns-provider-changed'));
+  assert.ok(notices.some(item => item.kind === 'dns-provider-coverage-lost'));
+  assert.ok(notices.some(item => item.kind === 'dns-provider-coverage-restored'));
+  assert.ok(notices.every(item => item.workflow === 'checkout' && item.recipients.includes(owner.id)));
+  const cards = [];
+  for (let round = 0; round < 12; round++) await trust.deliver(target, { routes: [{ id: 'payments-team', type: 'teams',
+    group: owner.id, url: 'https://teams.fixture.invalid/checkout' }] }, async (_, request) => {
+    cards.push(JSON.parse(request.body));
+    return new Response(null, { status: 200 });
+  }, Date.now() + 1000);
+  assert.ok(cards.some(card => card.attachments[0].content.body[0].text.includes('dns-provider-changed')));
+  assert.ok(cards.some(card => card.attachments[0].content.body[0].text.includes('trust-incident-recovered')));
+  if (process.env.TRUSTSPAN_DNS_PROVIDER_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_DNS_PROVIDER_EVIDENCE, JSON.stringify({
+    source: 'Cloudflare and Teams response fixtures with signed resolver observations', verification, providerChangedBeforeClient: ahead,
+    blocked, resumed, restored, incident, notifications: notices,
+  }, null, 2) + '\n');
+  proxyCheckout = true;
+  await providers.refresh(target, provider.id);
+  assert.equal(zone().paths[0].relations.address, 'proxied', 'An edge IP must not be compared to a proxied origin address');
+  assert.doesNotMatch(JSON.stringify(providers.view(target, Date.now(), checkout.id)), /10\.20\.30\.40/);
+  enroll();
+  assert.equal(zone().paths[0].resolver, null, 'Policy edits invalidate pre-edit comparison evidence');
+  console.log('Verified cross-zone Cloudflare discovery, provider versus signed resolver evidence, CAA incident recovery, and owner-routed alerts.');
+} finally {
+  db.close();
+}

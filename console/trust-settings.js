@@ -1032,12 +1032,20 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const caa = field(zoneOptions, 'Expected CAA records', { type: 'textarea', optional: true,
         hint: 'Enter one record per line as flags, tag, and value. A blank set expects zero CAA records at the zone apex.' });
       const requireDs = field(zoneOptions, 'Require authenticated DNSSEC delegation', { type: 'checkbox' });
+      const collectEffective = field(zoneOptions, 'Check effective CAA for the workflow hostname', { type: 'checkbox' });
+      const compareEffective = field(zoneOptions, 'Compare effective CAA to an exact set', { type: 'checkbox' });
+      const effectiveCaa = field(zoneOptions, 'Expected effective CAA records', { type: 'textarea', optional: true,
+        hint: 'Enter flags, tag, and value on each line. An empty set expects no effective CAA records.' });
       const updateZoneInputs = () => {
         nameservers.disabled = compareCaa.disabled = requireDs.disabled = !collectZone.checked;
         caa.disabled = !collectZone.checked || !compareCaa.checked;
+        compareEffective.disabled = !collectEffective.checked;
+        effectiveCaa.disabled = !collectEffective.checked || !compareEffective.checked;
       };
       collectZone.addEventListener('change', updateZoneInputs);
       compareCaa.addEventListener('change', updateZoneInputs);
+      collectEffective.addEventListener('change', updateZoneInputs);
+      compareEffective.addEventListener('change', updateZoneInputs);
       function loadPolicy() {
         const saved = dnsPolicies.find(item => item.value.workflow === workflow.value && item.value.path === path.value)?.value.config;
         name.value = saved?.name ?? '';
@@ -1051,6 +1059,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         compareCaa.checked = Array.isArray(saved?.zoneChecks?.expectedCaa);
         caa.value = saved?.zoneChecks?.expectedCaa?.join('\n') ?? '';
         requireDs.checked = Boolean(saved?.zoneChecks?.requireDs);
+        collectEffective.checked = Boolean(saved?.effectiveCaa);
+        compareEffective.checked = Array.isArray(saved?.effectiveCaa?.expected);
+        effectiveCaa.value = saved?.effectiveCaa?.expected?.join('\n') ?? '';
         updateZoneInputs();
       }
       function loadPaths() {
@@ -1068,6 +1079,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         ...(collectZone.checked && { zoneChecks: { expectedNameservers: split(nameservers.value),
           expectedCaa: compareCaa.checked ? caa.value.split(/\r?\n/).map(line => line.trimStart()).filter(line => line.trim()) : null,
           requireDs: requireDs.checked } }),
+        ...(collectEffective.checked && { effectiveCaa: { expected: compareEffective.checked ?
+          effectiveCaa.value.split(/\r?\n/).map(line => line.trimStart()).filter(line => line.trim()) : null } }),
       } }));
     }
     if (map.corrections.length) {
@@ -1410,6 +1423,184 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     actionReviews();
   }
 
+  function renderDnsProviders(parent, view, target) {
+    const editable = target.integrations && view.storageReady;
+    function editor(container, source) {
+      const form = node(container, 'form', '', 'trust-settings-form');
+      const id = field(form, 'DNS connection ID', { value: source?.id ?? '' });
+      id.pattern = '[a-z][a-z0-9-]{0,62}';
+      id.readOnly = Boolean(source);
+      const name = field(form, 'DNS connection name', { value: source?.label });
+      const account = field(form, 'Cloudflare account ID', { value: source?.accountId });
+      account.pattern = '[a-f0-9]{32}';
+      const interval = field(form, 'DNS refresh interval in minutes', { type: 'number', value: source?.intervalMinutes ?? 5 });
+      interval.min = '1';
+      interval.max = '1440';
+      const token = field(form, 'Cloudflare DNS read token', { type: 'password', optional: Boolean(source),
+        hint: 'Use Zone Read and DNS Read on the selected zones.' });
+      const chosen = new Map((source?.zones ?? []).map(zone => [zone.id, { id: zone.id, name: zone.name }]));
+      const selected = node(form, 'div');
+      const selectedStatus = node(form, 'p', '', 'meta');
+      selectedStatus.setAttribute('role', 'status');
+      function showSelected() {
+        selected.replaceChildren();
+        for (const zone of chosen.values()) {
+          const row = node(selected, 'div', '', 'trust-heading');
+          node(row, 'span', zone.name);
+          const remove = node(row, 'button', 'Remove ' + zone.name, 'plain');
+          remove.type = 'button';
+          remove.addEventListener('click', () => { chosen.delete(zone.id); showSelected(); });
+        }
+        selectedStatus.textContent = chosen.size ? chosen.size + (chosen.size === 1 ? ' zone selected' : ' zones selected') : 'Select at least one zone.';
+      }
+      const addZone = zone => {
+        if (chosen.size >= 16 && !chosen.has(zone.id)) {
+          selectedStatus.textContent = 'Select up to sixteen zones per connection.';
+          return;
+        }
+        chosen.set(zone.id, zone);
+        showSelected();
+      };
+      showSelected();
+      const discover = node(form, 'details', '', 'trust-draft');
+      node(discover, 'summary', 'Find Cloudflare zones');
+      const lookup = node(discover, 'button', 'Discover DNS zones', 'plain');
+      lookup.type = 'button';
+      const lookupStatus = node(discover, 'p', '', 'meta');
+      lookupStatus.setAttribute('role', 'status');
+      const results = node(discover, 'div');
+      const resetDiscovery = () => { results.replaceChildren(); lookupStatus.textContent = ''; };
+      account.addEventListener('input', resetDiscovery);
+      token.addEventListener('input', resetDiscovery);
+      lookup.addEventListener('click', async () => {
+        const draft = { id: id.value.trim(), revision: source?.revision ?? null, accountId: account.value.trim(), token: token.value.trim() };
+        lookup.disabled = true;
+        resetDiscovery();
+        lookupStatus.textContent = 'Reading account zones…';
+        try {
+          const data = await api('dns-provider-discovery', draft);
+          if (draft.accountId !== account.value.trim() || draft.token !== token.value.trim()) return;
+          lookupStatus.textContent = (data.zones.length ? data.zones.length + (data.zones.length === 1 ? ' zone found' : ' zones found') :
+            'No zones found in this account') + (data.partial ? ' · Partial coverage' : '');
+          if (!data.zones.length) return;
+          const choice = field(results, 'Discovered DNS zone', { value: data.zones[0].id, choices: data.zones.map(zone => [zone.id, zone.name]) });
+          const add = node(results, 'button', 'Add selected DNS zone', 'plain');
+          add.type = 'button';
+          add.addEventListener('click', () => {
+            const zone = data.zones.find(item => item.id === choice.value);
+            if (zone) addZone({ id: zone.id, name: zone.name });
+          });
+        } catch (error) { lookupStatus.textContent = error.message; }
+        finally { lookup.disabled = false; }
+      });
+      const manual = node(form, 'details', '', 'trust-draft');
+      node(manual, 'summary', 'Enter a zone manually');
+      const manualName = field(manual, 'Cloudflare zone name', { optional: true });
+      const manualId = field(manual, 'Cloudflare zone ID', { optional: true });
+      const addManual = node(manual, 'button', 'Add manual DNS zone', 'plain');
+      addManual.type = 'button';
+      addManual.addEventListener('click', () => {
+        const name = manualName.value.trim();
+        const id = manualId.value.trim();
+        if (!name || !/^[a-f0-9]{32}$/.test(id)) {
+          selectedStatus.textContent = 'Enter the zone name and its 32-character Cloudflare ID.';
+          return;
+        }
+        addZone({ name, id });
+        manualName.value = '';
+        manualId.value = '';
+      });
+      perform(form, 'Save DNS provider connection', async () => {
+        if (!chosen.size) throw new Error('Select at least one DNS zone.');
+        await api('dns-providers', { id: id.value.trim(), revision: source?.revision ?? null, token: token.value.trim(),
+          configuration: { label: name.value.trim(), accountId: account.value.trim(), intervalMinutes: interval.valueAsNumber, zones: [...chosen.values()] } });
+        await render();
+      });
+    }
+
+    function recordList(container, zone) {
+      const log = node(container, 'details', '', 'trust-draft');
+      node(log, 'summary', 'Provider records · ' + zone.observation.recordsCount);
+      const contents = node(log, 'div');
+      log.addEventListener('toggle', async () => {
+        if (!log.open || log.dataset.loaded) return;
+        log.dataset.loaded = 'true';
+        contents.replaceChildren();
+        const status = node(contents, 'p', 'Loading provider records…', 'meta');
+        status.setAttribute('role', 'status');
+        try {
+          const { records } = await api('dns-providers?zone=' + encodeURIComponent(zone.id));
+          status.textContent = records.length ? '' : 'No supported records in this snapshot.';
+          const list = node(contents, 'ul', '', 'trust-paths');
+          for (const record of records) {
+            const value = record.proxied ? 'Proxied' : record.type === 'DS' ?
+              [record.content.keyTag, record.content.algorithm, record.content.digestType, record.content.digest].join(' ') : record.content;
+            node(list, 'li', [record.name, record.type, value, record.ttl === 1 ? 'Auto TTL' : record.ttl + ' s'].join(' · '), 'meta trust-fingerprint');
+          }
+        } catch (error) {
+          status.textContent = error.message;
+          delete log.dataset.loaded;
+        }
+      });
+    }
+
+    for (const source of view.sources) {
+      const block = section(parent, source.label);
+      node(block, 'p', source.refreshing ? 'Refreshing Cloudflare DNS inventory' : 'Cloudflare DNS', 'meta');
+      for (const zone of source.zones) {
+        const detail = node(block, 'details', '', 'trust-draft');
+        node(detail, 'summary', [zone.name, words(zone.coverage), zone.observation?.status].filter(Boolean).join(' · '));
+        if (zone.error) node(detail, 'p', zone.error, 'meta');
+        if (zone.observation) {
+          const provider = zone.observation;
+          node(detail, 'p', 'Provider observed ' + new Date(provider.observedAt).toLocaleString() +
+            ' · DNSSEC ' + (provider.dnssec?.status ?? 'unverified'), 'meta');
+          if (provider.nameservers.length) node(detail, 'p', 'Provider nameservers · ' + provider.nameservers.join(', '), 'meta');
+          recordList(detail, zone);
+        }
+        if (!zone.paths.length) node(detail, 'p', 'No monitored workflow DNS policy links this zone.', 'meta');
+        for (const path of zone.paths) {
+          const story = node(detail, 'div', '', 'trust-path');
+          node(story, 'strong', [path.name, path.hostname, path.vantage, path.owner?.name].filter(Boolean).join(' · '));
+          if (!path.resolver) node(story, 'p', 'Awaiting fresh signed resolver evidence', 'meta');
+          else {
+            const relationName = { address: 'Addresses', nameservers: 'Nameservers', caa: 'Apex CAA', delegation: 'DNSSEC delegation' };
+            node(story, 'p', 'Signed resolver · ' + words(path.resolver.status), 'meta');
+            node(story, 'p', Object.entries(path.relations).map(([key, value]) => relationName[key] + ' ' +
+              (value === 'proxied' ? 'proxied' : value === 'alias' ? 'uses a provider alias' : words(value))).join(' · '), 'meta');
+            if (path.resolver.effectiveCaa) {
+              const audit = path.resolver.effectiveCaa;
+              const selected = audit.steps.at(-1);
+              node(story, 'p', ['Effective CAA', words(audit.status), selected.owner, selected.records.join(' | ')].filter(Boolean).join(' · '), 'meta');
+            }
+          }
+        }
+      }
+      if (editable) {
+        perform(node(block, 'form', '', 'trust-form'), 'Refresh DNS inventory', async () => {
+          await api('dns-provider-refresh', { id: source.id });
+          await render();
+        });
+        const detail = node(block, 'details', '', 'trust-draft');
+        node(detail, 'summary', 'Edit DNS provider connection');
+        editor(detail, source);
+        const removal = node(block, 'details', '', 'trust-draft');
+        node(removal, 'summary', 'Remove DNS provider connection');
+        perform(node(removal, 'form', '', 'trust-form'), 'Confirm DNS connection removal', async () => {
+          await api('dns-providers', { id: source.id, revision: source.revision, configuration: null, token: '' });
+          await render();
+        });
+      }
+    }
+    if (!view.sources.length) node(parent, 'p', 'No DNS providers are enrolled for this target.');
+    if (editable) {
+      const detail = node(parent, 'details', '', 'trust-draft');
+      node(detail, 'summary', 'Add Cloudflare DNS connection');
+      detail.open = view.sources.length === 0;
+      editor(detail);
+    }
+  }
+
   async function render() {
     const current = ++generation;
     const selected = targets.find(target => target.id === select.value);
@@ -1419,7 +1610,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     if (!selected) return;
     const previous = menu.dataset.view || 'topology';
     const options = [['topology', 'Service and certificate map'], ['graph', 'Directed trust graph'], ['impact', 'Workflow impact'],
-      ['issuers', 'Issuer lifecycle'], ['managed-keys', 'Managed keys'], ['cbom', 'Cryptographic inventory'], ['transitions', 'Cryptographic transitions']];
+      ['issuers', 'Issuer lifecycle'], ['managed-keys', 'Managed keys'], ['dns-providers', 'DNS providers'],
+      ['cbom', 'Cryptographic inventory'], ['transitions', 'Cryptographic transitions']];
     if (selected.integrations) options.push(['integrations', 'Integrations']);
     if (selected.access) options.push(['access', 'Access controls']);
     for (const [id, label] of options) node(menu, 'option', label).value = id;
@@ -1433,6 +1625,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       else if (menu.value === 'access') renderAccess(root, data);
       else if (menu.value === 'issuers') renderIssuers(root, data, selected);
       else if (menu.value === 'managed-keys') renderManagedKeys(root, data, selected);
+      else if (menu.value === 'dns-providers') renderDnsProviders(root, data, selected);
       else if (menu.value === 'impact') renderImpact(root, data, current);
       else if (menu.value === 'graph') renderGraph(root, data, selected, current);
       else if (menu.value === 'cbom') renderCbom(root, data);

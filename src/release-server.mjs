@@ -21,6 +21,7 @@ import { IssuerLifecycle } from './trust-issuers.mjs';
 import { IssuerActions } from './trust-issuer-actions.mjs';
 import { ManagedKeys } from './trust-managed-keys.mjs';
 import { AwsKmsInventory } from './trust-aws-kms.mjs';
+import { DnsProviders } from './trust-dns-providers.mjs';
 import { ManagedKeyActions } from './trust-managed-key-actions.mjs';
 import { impactReport, impactSubjects } from './trust-impact.mjs';
 import { inventoryCbom } from './trust-cbom.mjs';
@@ -108,6 +109,7 @@ const issuerActions = new IssuerActions(trust, issuerLifecycle, setup, topology,
 const managedKeys = new ManagedKeys(trust, setup, writable, fetch, new AwsKmsInventory(process.env.TRUSTSPAN_AWS_KMS_ROLES,
   undefined, process.env.TRUSTSPAN_AWS_KMS_WRITE_ROLES));
 const keyActions = new ManagedKeyActions(trust, setup, managedKeys, writable);
+const dnsProviders = new DnsProviders(trust, setup, topology, writable);
 const port = Number(process.env.TRUSTSPAN_PORT ?? 8788);
 assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid listener port');
 
@@ -181,7 +183,7 @@ async function handle(req, res) {
     if (req.method === 'GET') return json(res, 200, { workflows: trust.list(transitionsTarget).map(({ id, name, policy }) => ({ id, name, policy })) });
     return json(res, 200, transitionReport(trust, transitionsTarget, await body(req)));
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|windows-observation|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery)$/.exec(path);
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|windows-observation|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
@@ -193,6 +195,7 @@ async function handle(req, res) {
       if (action === 'integrations') return json(res, 200, { ...setup.view(target), discovery: discovery.status(target) });
       if (action === 'access') return json(res, 200, { principals: setup.access(target, principals) });
       if (action === 'topology') return json(res, 200, topology.map(target));
+      if (action === 'dns-providers') return json(res, 200, dnsProviders.view(target, Date.now(), url.searchParams.get('zone')));
       if (action === 'managed-keys') {
         const view = managedKeys.view(target);
         if (!setup.can(principal, target, 'integrations')) view.awsRoles = [];
@@ -227,7 +230,28 @@ async function handle(req, res) {
         !setup.can(principal, target, 'integrations')) {
         problem(403, 'Integration management access is required');
       }
+      if (['dns-providers', 'dns-provider-discovery', 'dns-provider-refresh'].includes(action) && !setup.can(principal, target, 'integrations')) {
+        problem(403, 'Integration management access is required');
+      }
       const input = await body(req);
+      if (action === 'dns-providers') {
+        dnsProviders.configure(target, principal.id, input);
+        if (input.configuration) void dnsProviders.refresh(target, input.id).catch(() => {});
+        return json(res, 200, dnsProviders.view(target));
+      }
+      if (action === 'dns-provider-discovery') {
+        try {
+          return json(res, 200, await dnsProviders.discover(target, input));
+        } catch (error) {
+          if (error.code === 'ERR_ASSERTION') throw error;
+          problem(502, 'Could not discover Cloudflare DNS zones. Check the account and the read token.');
+        }
+      }
+      if (action === 'dns-provider-refresh') {
+        requireShape(input, ['id']);
+        void dnsProviders.refresh(target, input.id).catch(() => {});
+        return json(res, 202, { refreshing: true });
+      }
       if (action === 'managed-key-discovery') {
         try {
           return json(res, 200, await managedKeys.discover(target, input));
@@ -506,6 +530,7 @@ const interval = setInterval(() => {
   issuerActions.tick(targets.keys());
   managedKeys.tick(targets.keys());
   keyActions.tick(targets.keys());
+  dnsProviders.tick(targets.keys());
 }, 1000);
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {

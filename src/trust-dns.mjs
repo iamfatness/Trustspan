@@ -7,6 +7,9 @@ import { hash, requireShape } from './release-state.mjs';
 const types = { A: 1, AAAA: 28, NS: 2, SOA: 6, DS: 43, CAA: 257 };
 const dnsName = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 const caaRecord = /^(?:[0-9]{1,3}) [a-z0-9]{1,15} [\x20-\x7e]{0,200}$/;
+const validCaa = value => typeof value === 'string' && caaRecord.test(value) && Number(value.split(' ')[0]) <= 255;
+const queryStates = ['answered', 'authenticated', 'unverified'];
+const parentName = name => name.split('.').slice(1).join('.');
 
 function unique(values) {
   return [...new Set(values)].sort();
@@ -76,7 +79,7 @@ function readValue(packet, type, offset, end) {
   return caa;
 }
 
-function readAnswers(packet, query, name, type) {
+function readAnswers(packet, query, name, type, followCaa) {
   assert.ok(packet.length >= 12 && packet.readUInt16BE() === query.readUInt16BE(), 'Unexpected DNS response');
   const flags = packet.readUInt16BE(2);
   assert.ok((flags & 0xfb00) === 0x8100 && packet.readUInt16BE(4) === 1, 'Invalid DNS response flags');
@@ -121,15 +124,16 @@ function readAnswers(packet, query, name, type) {
     visited.add(canonical);
     canonical = aliases.get(canonical);
   }
-  const values = ['A', 'AAAA'].includes(type) || canonical === name ? records.get(canonical) ?? [] : [];
-  return { values, authenticated: Boolean(flags & 0x20), missing: values.length === 0 };
+  const values = ['A', 'AAAA'].includes(type) || followCaa || canonical === name ? records.get(canonical) ?? [] : [];
+  return { values, authenticated: Boolean(flags & 0x20), missing: values.length === 0, canonical };
 }
 
-async function doh(config, name, type, fetcher) {
+async function doh(config, name, type, fetcher, followCaa = false, budget) {
   const url = new URL(config.resolverUrl);
   assert.ok(url.protocol === 'https:' && !url.username && !url.password && !url.hash, 'Choose an HTTPS DNS resolver');
   const query = writeQuery(name, type);
-  const response = await fetcher(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+  const timeout = AbortSignal.timeout(8000);
+  const response = await fetcher(url, { method: 'POST', redirect: 'error', signal: budget ? AbortSignal.any([budget, timeout]) : timeout,
     headers: { accept: 'application/dns-message', 'content-type': 'application/dns-message' }, body: query });
   assert.ok(response.ok && response.headers.get('content-type')?.split(';')[0].trim() === 'application/dns-message',
     'Resolver returned an invalid response');
@@ -140,7 +144,7 @@ async function doh(config, name, type, fetcher) {
     assert.ok(size <= 65535, 'DNS response is too large');
     parts.push(part);
   }
-  return readAnswers(Buffer.concat(parts), query, name, type);
+  return readAnswers(Buffer.concat(parts), query, name, type, followCaa);
 }
 
 function normalize(address) {
@@ -153,11 +157,77 @@ function zoneRules(input) {
   assert.ok(Array.isArray(input.expectedNameservers) && input.expectedNameservers.length <= 32 &&
     input.expectedNameservers.every(name => typeof name === 'string' && dnsName.test(name.replace(/\.$/, ''))), 'Enter valid nameservers');
   assert.ok(input.expectedCaa === null || (Array.isArray(input.expectedCaa) && input.expectedCaa.length <= 32 &&
-    input.expectedCaa.every(record => typeof record === 'string' && caaRecord.test(record) && Number(record.split(' ')[0]) <= 255)),
+    input.expectedCaa.every(validCaa)),
   'Enter CAA records as flags, tag, and value');
   assert.ok(typeof input.requireDs === 'boolean', 'Invalid DNSSEC delegation policy');
   return { expectedNameservers: unique(input.expectedNameservers.map(name => name.toLowerCase().replace(/\.$/, ''))),
     expectedCaa: input.expectedCaa === null ? null : unique(input.expectedCaa), requireDs: input.requireDs };
+}
+
+function effectiveCaaRule(value) {
+  requireShape(value, ['expected']);
+  assert.ok(value.expected === null || Array.isArray(value.expected) && value.expected.length <= 32 && value.expected.every(validCaa),
+    'Enter effective CAA records as flags, tag, and value');
+  return { expected: value.expected === null ? null : unique(value.expected) };
+}
+
+export function validateEffectiveCaa(audit, hostname) {
+  requireShape(audit, ['status', 'steps']);
+  assert.ok(['current', 'mismatch', 'unverified'].includes(audit.status));
+  assert.ok(Array.isArray(audit.steps) && audit.steps.length > 0 && audit.steps.length <= 127, 'Invalid CAA search scope');
+  let expected = hostname;
+  for (const [index, step] of audit.steps.entries()) {
+    requireShape(step, ['name', 'owner', 'status', 'records']);
+    assert.ok(expected && step.name === expected && queryStates.includes(step.status), 'CAA evidence must follow the original name tree');
+    assert.ok(Array.isArray(step.records) && step.records.length <= 32 && step.records.every(validCaa) &&
+      hash(step.records) === hash(unique(step.records)), 'Invalid effective CAA records');
+    if (step.records.length) assert.match(step.owner, dnsName, 'CAA records have no resolved owner');
+    else assert.equal(step.owner, null);
+    if (step.status === 'unverified') assert.equal(step.records.length, 0);
+    if (index < audit.steps.length - 1) assert.ok(step.records.length === 0 && step.status !== 'unverified', 'CAA search continued after a terminal answer');
+    expected = parentName(expected);
+  }
+  const last = audit.steps.at(-1);
+  assert.ok(last.records.length || !expected || last.status === 'unverified', 'CAA search stopped before reaching the top-level label');
+  if (last.status === 'unverified') assert.equal(audit.status, 'unverified');
+}
+
+function classifyEffective(rule, steps, requireDnssec) {
+  if (steps.some(step => step.status === 'unverified' || requireDnssec && step.status !== 'authenticated')) return 'unverified';
+  return rule.expected === null || hash(rule.expected) === hash(steps.at(-1).records) ? 'current' : 'mismatch';
+}
+
+async function readCaa(config, name, fetcher, budget) {
+  const visited = new Set();
+  let query = name;
+  let authenticated = true;
+  while (query) {
+    assert.ok(!visited.has(query) && visited.size < 20, 'Invalid CAA alias chain');
+    visited.add(query);
+    const response = await doh(config, query, 'CAA', fetcher, true, budget);
+    assert.ok(!response.resolverFailed && response.values.length <= 32);
+    authenticated &&= response.authenticated;
+    if (response.values.length) return { name, owner: response.canonical, records: unique(response.values),
+      status: authenticated ? 'authenticated' : 'answered' };
+    query = response.canonical && response.canonical !== query ? response.canonical : '';
+  }
+  return { name, owner: null, records: [], status: authenticated ? 'authenticated' : 'answered' };
+}
+
+async function checkEffectiveCaa(config, rule, hostname, fetcher) {
+  const steps = [];
+  const budget = AbortSignal.timeout(15_000);
+  for (let name = hostname; name; name = parentName(name)) {
+    try {
+      const result = await readCaa(config, name, fetcher, budget);
+      steps.push(result);
+      if (result.records.length) break;
+    } catch {
+      steps.push({ name, owner: null, status: 'unverified', records: [] });
+      break;
+    }
+  }
+  return { status: classifyEffective(rule, steps, config.requireDnssec), steps };
 }
 
 export function validateZoneAudit(audit) {
@@ -229,19 +299,21 @@ export function dnsPolicy(config, hostname) {
   const expected = unique(config.expectedAddresses.map(normalize));
   const resolverSha256 = config.resolverUrl ? hash(new URL(config.resolverUrl).href) : null;
   const zoneChecks = Object.hasOwn(config, 'zoneChecks') ? zoneRules(config.zoneChecks) : null;
-  assert.ok(!zoneChecks || resolver === 'doh', 'Zone checks require a trusted DNS-over-HTTPS resolver');
-  const policySha256 = hash({ zone, name, type, expected, resolverSha256, requireDnssec: config.requireDnssec, ...(zoneChecks && { zoneChecks }) });
-  return { zone, name, type, family, expected, resolver, resolverSha256, policySha256, zoneChecks };
+  const effectiveCaa = Object.hasOwn(config, 'effectiveCaa') ? effectiveCaaRule(config.effectiveCaa) : null;
+  assert.ok(!(zoneChecks || effectiveCaa) || resolver === 'doh', 'Zone and effective CAA checks require a trusted DNS-over-HTTPS resolver');
+  const policySha256 = hash({ zone, name, type, expected, resolverSha256, requireDnssec: config.requireDnssec,
+    ...(zoneChecks && { zoneChecks }), ...(effectiveCaa && { effectiveCaa }) });
+  return { zone, name, type, family, expected, resolver, resolverSha256, policySha256, zoneChecks, effectiveCaa };
 }
 
 export function validateDnsPolicy(value) {
   requireShape(value, ['name', 'zone', 'recordType', 'resolverUrl', 'requireDnssec', 'expectedAddresses',
-    ...(Object.hasOwn(value, 'zoneChecks') ? ['zoneChecks'] : [])]);
+    ...(Object.hasOwn(value, 'zoneChecks') ? ['zoneChecks'] : []), ...(Object.hasOwn(value, 'effectiveCaa') ? ['effectiveCaa'] : [])]);
   assert.ok(typeof value.name === 'string' && typeof value.resolverUrl === 'string' && value.resolverUrl.length <= 400,
     'Enter a workflow hostname and resolver URL');
   const policy = dnsPolicy(value, value.name);
   return { ...value, name: policy.name, zone: policy.zone, expectedAddresses: policy.expected,
-    ...(policy.zoneChecks && { zoneChecks: policy.zoneChecks }) };
+    ...(policy.zoneChecks && { zoneChecks: policy.zoneChecks }), ...(policy.effectiveCaa && { effectiveCaa: policy.effectiveCaa }) };
 }
 
 export function matchesDnsPolicy(enrollment, observation) {
@@ -250,10 +322,21 @@ export function matchesDnsPolicy(enrollment, observation) {
   const dns = observation.dns;
   if (dns.name !== rule.name || dns.zone !== rule.zone || dns.type !== rule.type || dns.resolver !== rule.resolver ||
     dns.resolverSha256 !== rule.resolverSha256 || dns.policySha256 !== rule.policySha256) return false;
+  const prerequisites = [];
   if (dns.zoneAudit) {
     if (!rule.zoneChecks || classifyZone(rule.zoneChecks, dns.zoneAudit, enrollment.config.requireDnssec) !== dns.zoneAudit.status) return false;
-    if (dns.zoneAudit.status !== 'current') return dns.status === dns.zoneAudit.status;
+    prerequisites.push(dns.zoneAudit.status);
   } else if (rule.zoneChecks && dns.status === 'resolved') return false;
+  if (dns.effectiveCaa) {
+    if (!rule.effectiveCaa || classifyEffective(rule.effectiveCaa, dns.effectiveCaa.steps, enrollment.config.requireDnssec) !== dns.effectiveCaa.status) return false;
+    prerequisites.push(dns.effectiveCaa.status);
+  } else if (rule.effectiveCaa && dns.status === 'resolved') return false;
+  if (prerequisites.length) {
+    if (rule.zoneChecks && !dns.zoneAudit || rule.effectiveCaa && !dns.effectiveCaa) return false;
+    const blocking = ['mismatch', 'unverified'].find(state => prerequisites.includes(state));
+    if (blocking) return dns.status === blocking;
+    if (dns.status !== 'resolved') return false;
+  }
   if (dns.status !== 'resolved') return true;
   const addresses = unique(dns.addresses.map(normalize));
   return (!enrollment.config.requireDnssec || dns.authenticated) && (!rule.expected.length ||
@@ -261,7 +344,7 @@ export function matchesDnsPolicy(enrollment, observation) {
 }
 
 export async function checkWorkflowDns(config, hostname, { fetcher = fetch, networkLookup = lookup } = {}) {
-  const { name, zone, type, family, resolver, expected, resolverSha256, policySha256, zoneChecks } = dnsPolicy(config, hostname);
+  const { name, zone, type, family, resolver, expected, resolverSha256, policySha256, zoneChecks, effectiveCaa } = dnsPolicy(config, hostname);
   let result;
   try {
     if (resolver === 'doh') result = await doh(config, name, type, fetcher);
@@ -284,13 +367,12 @@ export async function checkWorkflowDns(config, hostname, { fetcher = fetch, netw
     mismatch: 'DNS addresses differ from the enrolled policy', resolved: 'DNS answered for the enrolled hostname' };
   const observation = { zone, name, type, resolver, resolverSha256, policySha256, status, authenticated: result.authenticated, addresses,
     detail: details[status] };
-  if (!zoneChecks || status !== 'resolved') return observation;
-  const zoneAudit = await checkZone(config, zoneChecks, zone, fetcher);
-  if (zoneAudit.status !== 'current') {
-    return { ...observation, zoneAudit, status: zoneAudit.status, detail: zoneAudit.status === 'mismatch' ?
-      'DNS zone records differ from the enrolled policy' : 'DNS zone evidence is unverified' };
-  }
-  return { ...observation, zoneAudit };
+  if (status !== 'resolved' || !(zoneChecks || effectiveCaa)) return observation;
+  const [zoneAudit, caaAudit] = await Promise.all([zoneChecks && checkZone(config, zoneChecks, zone, fetcher),
+    effectiveCaa && checkEffectiveCaa(config, effectiveCaa, name, fetcher)]);
+  const blocking = ['mismatch', 'unverified'].find(state => state === zoneAudit?.status || state === caaAudit?.status);
+  return { ...observation, ...(zoneAudit && { zoneAudit }), ...(caaAudit && { effectiveCaa: caaAudit }),
+    ...(blocking && { status: blocking, detail: blocking === 'mismatch' ? 'DNS records differ from the enrolled trust policy' : 'Required DNS record evidence is unverified' }) };
 }
 
 export function observedLookup(dns, hostname, options, callback) {
