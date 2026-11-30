@@ -190,7 +190,7 @@ export class TrustOperations {
     if (Object.hasOwn(payload, 'endpoint')) {
       const { endpoint } = payload;
       requireShape(endpoint, ['hostname', 'port', ...(Object.hasOwn(endpoint, 'operation') ? ['operation'] : []),
-        ...(ssh ? ['hostKeySha256', 'userCaSha256'] : [])]);
+        ...(ssh ? [Object.hasOwn(endpoint, 'hostCaSha256') ? 'hostCaSha256' : 'hostKeySha256', 'userCaSha256'] : [])]);
       if (Object.hasOwn(endpoint, 'operation')) assert.ok(['wsman-identify', 'ldaps-root-dse', sshOperation].includes(endpoint.operation), 'Unknown signed probe operation');
       assert.ok(typeof endpoint.hostname === 'string' && endpoint.hostname.length <= 253 &&
         (isIP(endpoint.hostname) || /^[a-z0-9][a-z0-9.-]*$/i.test(endpoint.hostname)) &&

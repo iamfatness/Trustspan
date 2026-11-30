@@ -169,6 +169,20 @@ assert.equal(ssh.declared.cbom.dependencies.length, 0);
 assert.equal(ssh.hostRejected.cbom.dependencies.length, 0);
 assert.equal(ssh.userRejected.cbom.dependencies[0].dependsOn.some(ref => ref.includes('ssh-user-certificate')), false);
 assert.ok(ssh.recovered.cbom.dependencies[0].dependsOn.some(ref => ref.includes('ssh-user-certificate')));
+assert.match(html, /href="\/evidence\/ssh-host-ca\.json"/);
+const hostCaResponse = get('/evidence/ssh-host-ca.json');
+assert.equal(hostCaResponse.status, 200);
+const hostCa = await hostCaResponse.json();
+const hostCaScope = verificationScope(hostCa.verification);
+for (const [name, status] of [['declared', 'unverified'], ['baseline', 'healthy'], ['caRejected', 'broken'], ['principalRejected', 'broken'],
+  ['expiryRejected', 'broken'], ['rawRejected', 'broken'], ['recovered', 'healthy']]) {
+  assert.equal(verifyTrustExport(hostCa[name].report, 'workflow-health', hostCaScope).status, status);
+}
+const hostCertificate = record => record.cbom.components.find(item => item['bom-ref'].includes('urn:trustspan:ssh-host-certificate:'));
+assert.equal(hostCertificate(hostCa.caRejected), undefined);
+assert.notEqual(hostCertificate(hostCa.baseline)['bom-ref'], hostCertificate(hostCa.recovered)['bom-ref']);
+assert.equal(hostCertificate(hostCa.baseline).cryptoProperties.certificateProperties.subjectPublicKeyRef,
+  hostCertificate(hostCa.recovered).cryptoProperties.certificateProperties.subjectPublicKeyRef);
 assert.match(html, /Compare Cloudflare, Route 53, and Azure DNS records with signed resolver checks/);
 assert.match(html, /href="\/evidence\/route53-checkout\.json"/);
 assert.match(html, /href="\/evidence\/azure-dns-checkout\.json"/);

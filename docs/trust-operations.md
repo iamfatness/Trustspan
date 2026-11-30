@@ -287,7 +287,7 @@ Recovery requires signed host read-back and fresh client checks for the exact ap
 
 ### Monitor SSH host and user certificate trust
 
-In **Trust health**, confirm a required path for SSH access. Expand **Observer locations**, enter the hostname and port as an SSH URL, and pin the host public key and user-signing CA. The console accepts OpenSSH SHA-256 fingerprint display format or hexadecimal. The watcher configuration uses 64 hexadecimal characters. Enroll a separate signing key per required client location.
+In **Trust health**, confirm a required path for SSH access. Expand **Observer locations**, enter the hostname and port as an SSH URL, and pin the user-signing CA. Choose either a host public key or the host-signing CA. The console accepts OpenSSH SHA-256 fingerprint display format or hexadecimal. The watcher configuration uses 64 hexadecimal characters. Enroll a separate signing key per required client location.
 
 Use the existing workflow probe configuration and add the SSH fields below. Point each observer at the public host key and the locally held private key. Place its public user certificate alongside the key using OpenSSH’s conventional -cert.pub suffix. Use a dedicated restricted probe account. The OpenSSH client checks the pinned host and attempts user certificate authentication. It opens no shell, runs no remote command and sets up no forwarding. The client exports public fingerprints and the two decisions. [OpenSSH client options](https://man.openbsd.org/ssh_config.5)
 
@@ -305,7 +305,7 @@ Use the existing workflow probe configuration and add the SSH fields below. Poin
 }
 ~~~
 
-In **Trust setup → Cryptographic inventory**, review host verification and user certificate acceptance separately. A configured pin is visible before the first observation. Only fresh signed evidence creates a runtime dependency in the CycloneDX export. This profile pins a host public key and checks OpenSSH user certificates. [Signed workflow and inventory fixture](../site/evidence/ssh-workflow.json)
+In **Trust setup → Cryptographic inventory**, review host verification and user certificate acceptance separately. A configured pin is visible before the first observation. Only fresh signed evidence creates a runtime dependency in the CycloneDX export. For a CA-backed host, set the host CA fingerprint and public key file with the `hostCaSha256` and `hostCaPublicKeyFile` settings. Use the hostname listed as a principal on the host certificate. The probe expects a valid host certificate signed by that CA. The CBOM tracks observed host certificate serials separately from their subject public keys. [SSH user certificate fixture](../site/evidence/ssh-workflow.json) · [SSH host certificate fixture](../site/evidence/ssh-host-ca.json) · [OpenSSH host trust](https://man.openbsd.org/sshd.8#SSH_KNOWN_HOSTS_FILE_FORMAT)
 
 ### Monitor DNS on a workflow path
 

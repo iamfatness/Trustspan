@@ -107,7 +107,8 @@
           <div id="ssh-access">
             <dt>SSH host keys and user certificates</dt>
             <dd>Pin the host key and issuing CA on an enrolled SSH path. See whether the client verified the host and whether the server accepted the user certificate. The CycloneDX export distinguishes configured pins from trust observed in use. The fixture uses real OpenSSH user certificate authentication and a simulated host mismatch in the workflow report.</dd>
-            <dd class="report-actions"><a href="/evidence/ssh-workflow.json">Signed workflow and inventory fixture</a><a href="https://github.com/iamfatness/Trustspan/actions/workflows/release-control.yml">View the OpenSSH staging check</a></dd>
+            <dd>For hosts with certificates, pin the host CA and verify the enrolled hostname. The OpenSSH staging check rejects a certificate from the wrong CA, a wrong principal, an expired certificate, and a host that offers only a raw key. The inventory records a renewed host certificate separately from its unchanged public key.</dd>
+            <dd class="report-actions"><a href="/evidence/ssh-workflow.json">SSH user certificate report</a><a href="/evidence/ssh-host-ca.json">SSH host certificate report</a><a href="https://github.com/iamfatness/Trustspan/actions/workflows/release-control.yml">View the OpenSSH staging check</a></dd>
           </div>
           <div>
             <dt>DNS changes and DNSSEC retirement</dt>

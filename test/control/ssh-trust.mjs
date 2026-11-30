@@ -14,7 +14,7 @@ import { hash } from '../../src/release-state.mjs';
 import { inventoryCbom } from '../../src/trust-cbom.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
-import { readSshOutcome, sshEndpoint, sshOperation } from '../../src/trust-ssh.mjs';
+import { readSshCaOutcome, readSshOutcome, sshEndpoint, sshOperation } from '../../src/trust-ssh.mjs';
 import { TrustTopology } from '../../src/trust-topology.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
@@ -31,9 +31,20 @@ const keys = () => generateKeyPairSync('ed25519', {
 });
 
 try {
-  for (const handle of ['host', 'other-host', 'user', 'ca']) shell('ssh-keygen', ['-qt', 'ed25519', '-N', '', '-f', file(handle)]);
+  for (const handle of ['host', 'other-host', 'user', 'ca', 'host-ca', 'wrong-host-ca']) shell('ssh-keygen', ['-qt', 'ed25519', '-N', '', '-f', file(handle)]);
   shell('ssh-keygen', ['-qs', file('ca'), '-I', 'private-fixture-identity', '-n', 'fixture-observer', '-V', '-5m:+10m', file('user.pub')]);
   const username = real ? userInfo().username : 'fixture';
+  for (const [variant, authority, principal, validity, serial] of [
+    ['initial', 'host-ca', '127.0.0.1', '-5m:+10m', '1'],
+    ['wrong-ca', 'wrong-host-ca', '127.0.0.1', '-5m:+10m', '2'],
+    ['wrong-name', 'host-ca', 'other.example', '-5m:+10m', '3'],
+    ['expired', 'host-ca', '127.0.0.1', '-2h:-1h', '4'],
+    ['renewed', 'host-ca', '127.0.0.1', '-5m:+15m', '5'],
+  ]) {
+    shell('ssh-keygen', ['-qs', file(authority), '-h', '-I', 'private-host-certificate-id', '-n', principal, '-z', serial,
+      '-V', validity, file('host.pub')]);
+    writeFileSync(file(variant + '.pub'), readFileSync(file('host-cert.pub')));
+  }
   let port = 2222;
   if (real) {
     chmodSync(dir, 0o755);
@@ -44,13 +55,25 @@ try {
     writeFileSync(file('principals'), 'fixture-observer\n');
     // A raw user key is allowed in the fixture so the client must prove it used a certificate.
     writeFileSync(file('authorized'), readFileSync(file('user.pub')));
+    shell('sudo', ['-n', 'install', '-d', '-m', '0755', '/run/sshd']);
+  }
+  async function stopDaemon() {
+    if (!daemon || daemon.exitCode !== null || daemon.signalCode !== null) return;
+    const closed = once(daemon, 'close');
+    daemon.kill();
+    await closed;
+  }
+  async function startDaemon(certificate) {
+    if (!real) return;
+    await stopDaemon();
+    daemonOutput = '';
     writeFileSync(file('sshd.conf'), [
       'ListenAddress 127.0.0.1', 'Port ' + port, 'HostKey ' + file('host'), 'PidFile ' + file('sshd.pid'),
+      ...(certificate ? ['HostCertificate ' + file(certificate + '.pub')] : []),
       'UsePAM yes', 'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'AuthenticationMethods publickey',
       'PermitRootLogin no', 'AllowUsers ' + username, 'StrictModes no', 'DisableForwarding yes', 'MaxSessions 0',
       'TrustedUserCAKeys ' + file('ca.pub'), 'AuthorizedPrincipalsFile ' + file('principals'), 'AuthorizedKeysFile ' + file('authorized'),
     ].join('\n') + '\n');
-    shell('sudo', ['-n', 'install', '-d', '-m', '0755', '/run/sshd']);
     daemon = spawn('sudo', ['-n', '/usr/sbin/sshd', '-D', '-e', '-f', file('sshd.conf')], { stdio: ['ignore', 'ignore', 'pipe'] });
     daemon.stderr.on('data', part => { daemonOutput = (daemonOutput + part.toString()).slice(-8000); });
     let ready = false;
@@ -63,6 +86,7 @@ try {
     }
     assert.ok(ready, 'Disposable SSH server did not start: ' + daemonOutput);
   }
+  await startDaemon('initial');
 
   const [coordinator, approver, observer] = Array.from({ length: 3 }, keys);
   writeFileSync(file('observer.pem'), observer.privateKey);
@@ -147,6 +171,70 @@ try {
   if (process.env.TRUSTSPAN_SSH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_SSH_EVIDENCE, JSON.stringify({
     source: real ? 'Disposable OpenSSH user certificate authentication' : 'OpenSSH keys with simulated client diagnostics',
     verification, declared, hostRejected, userRejected, recovered,
+  }, null, 2) + '\n');
+
+  const caWorkflow = 'host-ca-access';
+  const caFrom = { id: 'entry:' + caWorkflow, name: from.name };
+  const caPath = { id: hash({ from: caFrom.id, to: to.id }), from: caFrom, to, sources: ['manual'] };
+  trust.discover(target, { workflows: [...trust.snapshot(target).workflows,
+    { id: caWorkflow, name: 'CA-backed automation access', entry: to, edges: [caPath] }], unmatched: [] });
+  const caEndpoint = sshEndpoint(url, undefined, endpoint.userCaSha256, publicPin('host-ca.pub'));
+  const caPolicy = hash('Pinned SSH host and user CAs');
+  const caVersion = trust.confirm(target, caWorkflow, 'operator', { snapshot: hash(trust.snapshot(target)), requiredPaths: [caPath.id],
+    successCriterion: 'Authenticate the host principal and automation user certificate', maxAgeSeconds: 60,
+    vantages: { [caPath.id]: [{ id: vantage, signer: evidenceKeyId(observer.publicKey), endpoint: caEndpoint }] } }).version;
+  trust.monitor(target, caWorkflow, 'operator', { version: caVersion, policy: caPolicy });
+  const snapshot = () => ({ report: trust.healthReport(target, caWorkflow), cbom: inventoryCbom(trust, topology, target).bom });
+  const caDeclared = snapshot();
+  const fp = value => Buffer.from(value, 'hex').toString('base64').replace(/=+$/, '');
+  const clientLog = (serial, authority = caEndpoint.hostCaSha256) => 'debug1: Server host certificate: ssh-ed25519-cert-v01@openssh.com SHA256:' +
+    fp(endpoint.hostKeySha256) + ', serial ' + serial + ' ID "private-host-certificate-id" CA ssh-ed25519 SHA256:' +
+    fp(authority) + ' valid from 2026-01-01T00:00:00 to 2027-01-01T00:00:00\n' +
+    "debug1: Host '127.0.0.1' is known and matches the ED25519-CERT host certificate.\n";
+  assert.deepEqual(readSshCaOutcome(clientLog(1), caEndpoint.hostCaSha256, caEndpoint.hostname), ['unverified', 'unverified', null]);
+  const authLog = 'Authenticated to 127.0.0.1 ([127.0.0.1]:2222) using "publickey".\n';
+  assert.deepEqual(readSshCaOutcome(clientLog(2, publicPin('wrong-host-ca.pub')) + authLog, caEndpoint.hostCaSha256, caEndpoint.hostname),
+    ['unverified', 'unverified', null]);
+  const caProbe = async (variant, diagnostic) => {
+    await startDaemon(variant);
+    await delay(5);
+    const document = await runTrustProbe({ ...config, ...caEndpoint, hostKeySha256: undefined, hostPublicKeyFile: undefined,
+      hostCaPublicKeyFile: file('host-ca.pub'), workflow: caWorkflow, version: caVersion, path: caPath.id, policy: caPolicy },
+    real ? undefined : { sshConnection: () => readSshCaOutcome(diagnostic, caEndpoint.hostCaSha256, caEndpoint.hostname) });
+    return trust.observe(target, caWorkflow, document);
+  };
+  const initial = await caProbe('initial', clientLog(1) + authLog);
+  assert.equal(initial.operation, 'passed', daemonOutput);
+  assert.equal(initial.ssh.hostCertificate.serial, '1');
+  const caBaseline = snapshot();
+  const wrongCa = await caProbe('wrong-ca', clientLog(2, publicPin('wrong-host-ca.pub')) + 'Host key verification failed.\n');
+  assert.equal(wrongCa.trust, 'rejected', daemonOutput);
+  const caRejected = snapshot();
+  const wrongName = await caProbe('wrong-name', clientLog(3) + 'Certificate invalid: name is not a listed principal\nHost key verification failed.\n');
+  assert.equal(wrongName.trust, 'rejected', daemonOutput);
+  const principalRejected = snapshot();
+  const expired = await caProbe('expired', clientLog(4) + 'Certificate invalid: expired\nHost key verification failed.\n');
+  assert.equal(expired.trust, 'rejected', daemonOutput);
+  const expiryRejected = snapshot();
+  const bare = await caProbe(null, 'Unable to negotiate with 127.0.0.1 port 2222: no matching host key type found. Their offer: ssh-ed25519\n');
+  assert.equal(bare.trust, 'rejected', daemonOutput);
+  const rawRejected = snapshot();
+  const renewal = await caProbe('renewed', clientLog(5) + authLog);
+  assert.equal(renewal.operation, 'passed', daemonOutput);
+  assert.equal(renewal.ssh.hostCertificate.serial, '5');
+  assert.equal(renewal.identitySha256, initial.identitySha256, 'Host certificate renewal retains the subject key');
+  const caRecovered = snapshot();
+  for (const [record, status] of [[caDeclared, 'unverified'], [caBaseline, 'healthy'], [caRejected, 'broken'],
+    [principalRejected, 'broken'], [expiryRejected, 'broken'], [rawRejected, 'broken'], [caRecovered, 'healthy']]) {
+    assert.equal(report(record).status, status);
+  }
+  const hostCert = record => record.cbom.components.find(item => item['bom-ref'].includes('urn:trustspan:ssh-host-certificate:'))?.['bom-ref'];
+  assert.equal(hostCert(caRejected), undefined);
+  assert.notEqual(hostCert(caRecovered), hostCert(caBaseline), 'The CBOM represents host certificate renewal separately from the key');
+  assert.doesNotMatch(JSON.stringify(caRecovered.cbom), /private-host-certificate-id|fixture-observer|127\.0\.0\.1|other\.example/);
+  if (process.env.TRUSTSPAN_SSH_HOST_CA_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_SSH_HOST_CA_EVIDENCE, JSON.stringify({
+    source: real ? 'Disposable OpenSSH host and user certificate authentication' : 'OpenSSH certificates with simulated client diagnostics',
+    verification, declared: caDeclared, baseline: caBaseline, caRejected, principalRejected, expiryRejected, rawRejected, recovered: caRecovered,
   }, null, 2) + '\n');
   console.log(real ? 'Verified isolated OpenSSH host and certificate authentication without a shell.' :
     'Verified signed SSH evidence, distinct configured and observed CBOM relationships, and offline replay.');

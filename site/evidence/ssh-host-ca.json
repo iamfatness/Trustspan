@@ -1,0 +1,2030 @@
+{
+  "source": "OpenSSH certificates with simulated client diagnostics",
+  "verification": {
+    "manifest": {
+      "schemaVersion": 1,
+      "targetId": "ssh-stage",
+      "environment": "stage",
+      "topology": "operator-runner",
+      "profile": "gateway-tls",
+      "policySha256": "37d0a717fb1e943b567c71dcfd82f8403264b6aa440a0b7cdc42bf34643ddb7b"
+    },
+    "mode": "report",
+    "deploymentBinding": null,
+    "coordinatorKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA5ETXEqis7ShUAgRyZ/oFrfS1iDjJe0a62mCpmcCvt24=\n-----END PUBLIC KEY-----\n",
+    "trust": {
+      "schemaVersion": 1,
+      "environment": "stage",
+      "targetSha256": "1139482998bc33bc6fbed4d9bb45d2ad5503946228a1b21b92d980e7c24122a2",
+      "maxObservationAgeSeconds": 120,
+      "maxApprovalAgeSeconds": 120,
+      "approvalKeys": [
+        "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAWKv0tWd5ne8lOrpyCUS//0Ow878myeDRyjET/G+IdNo=\n-----END PUBLIC KEY-----\n"
+      ],
+      "evidenceKeys": [
+        "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA6ebYYCXHNQ7lCgIA9mkfNeTAcVNpSWGB6Y9ofBay61E=\n-----END PUBLIC KEY-----\n"
+      ]
+    }
+  },
+  "declared": {
+    "report": {
+      "protected": "eyJhbGciOiJFZERTQSIsInR5cCI6InRydXN0c3Bhbi13b3JrZmxvdy1oZWFsdGgrandzIiwia2lkIjoiY2Y2ZjRlODcxNjJlYTlhOTVlYjViMzg2MTE1YzExZTM0Y2FkY2RlZDMyODgwYjg3YjI4YWMwOTFlODliNDVhMyJ9",
+      "payload": "eyJhdCI6IjIwMjYtMTEtMzBUMjA6MjQ6NTMuMDY0WiIsImluY2lkZW50IjpudWxsLCJraW5kIjoid29ya2Zsb3ctaGVhbHRoIiwibWF4QWdlU2Vjb25kcyI6NjAsInBhdGhzIjpbeyJjb25maXJtZWRGYWlsdXJlIjpmYWxzZSwiZGV0YWlsIjpudWxsLCJkbnMiOm51bGwsImV2aWRlbmNlIjpudWxsLCJleHBpcmVzQXQiOiIyMDI2LTExLTMwVDIwOjI1OjUzLjA2NFoiLCJpZGVudGl0eVNoYTI1NiI6bnVsbCwibG9jYXRpb25zIjpbeyJjb25maXJtZWRGYWlsdXJlIjpmYWxzZSwiZGV0YWlsIjpudWxsLCJkbnMiOm51bGwsImV2aWRlbmNlIjpudWxsLCJleHBpcmVzQXQiOiIyMDI2LTExLTMwVDIwOjI1OjUzLjA2NFoiLCJpZGVudGl0eVNoYTI1NiI6bnVsbCwib2JzZXJ2ZWRBdCI6bnVsbCwicmV0aXJlbWVudCI6bnVsbCwic3RhdHVzIjoidW52ZXJpZmllZCIsInRyYW5zcG9ydCI6bnVsbCwidHJ1c3QiOm51bGwsInZhbnRhZ2UiOiJhdXRvbWF0aW9uIn1dLCJvYnNlcnZlZEF0IjpudWxsLCJvd25lciI6eyJpZCI6InBsYXRmb3JtIiwibmFtZSI6IlByaXZhdGUgZml4dHVyZSBvd25lciJ9LCJvd25lclNvdXJjZSI6InBhdGgiLCJwYXRoIjp7ImZyb20iOnsiaWQiOiJlbnRyeTpob3N0LWNhLWFjY2VzcyIsIm5hbWUiOiJBdXRvbWF0aW9uIG9ic2VydmVyIn0sImlkIjoiNDdhM2UzNjU0YTc5M2JmOWU4MjY0YzExMTBhMjVjZmMwZDQ3MGY3NzMwYTI2MjI2MjM2Y2IxYWUyNmNlYmFiMCIsInNvdXJjZXMiOlsibWFudWFsIl0sInRvIjp7ImNpIjp7ImlkIjoiYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEiLCJvd25lciI6eyJpZCI6InBsYXRmb3JtIiwibmFtZSI6IlByaXZhdGUgZml4dHVyZSBvd25lciJ9LCJzdXBwb3J0Ijp7ImlkIjoicGxhdGZvcm0iLCJuYW1lIjoiUHJpdmF0ZSBmaXh0dXJlIG93bmVyIn19LCJpZCI6ImdhdGV3YXkiLCJuYW1lIjoiUHJpdmF0ZSBmaXh0dXJlIGdhdGV3YXkifX0sInJldGlyZW1lbnQiOm51bGwsInN0YXR1cyI6InVudmVyaWZpZWQiLCJ0cmFuc3BvcnQiOm51bGwsInRydXN0IjpudWxsLCJ2YW50YWdlIjoiYXV0b21hdGlvbiJ9XSwicG9saWN5IjoiZjVmMmQ1ODcyMzVkMmJkNTEzODg0ODBlMjI2YjUxNGE4Yzc3NTFkYmZlMWRjM2M4NDQ2NWQzMjkwMWYzNWVmYyIsInJlcXVpcmVkTG9jYXRpb25zIjp7IjQ3YTNlMzY1NGE3OTNiZjllODI2NGMxMTEwYTI1Y2ZjMGQ0NzBmNzczMGEyNjIyNjIzNmNiMWFlMjZjZWJhYjAiOlt7ImVuZHBvaW50Ijp7Imhvc3RDYVNoYTI1NiI6IjRhNmY4ZjJjZjU5MDM1NjM3MmJjMmE2MGI0NTcxY2U2MzE1NTVlMzRlZWUzYTI3MGQxYzBlNmFmM2I0ZGE2N2QiLCJob3N0bmFtZSI6IjEyNy4wLjAuMSIsIm9wZXJhdGlvbiI6InNzaC11c2VyLWNlcnRpZmljYXRlIiwicG9ydCI6MjIyMiwidXNlckNhU2hhMjU2IjoiMTgwMDA1ZDAxZTgwYTIwNjJhZWE3MzMzNjk0NGMwZjcyODBkZGRhYzE3MWM2OTFkNzNkMzQ2MTNiMWFlNzk0ZCJ9LCJpZCI6ImF1dG9tYXRpb24iLCJzaWduZXIiOiI1MmU3NjIyNTAyMDc2ZmVkYWIzYjUwZmEwMDIwYzBlYmRlY2FmNDViYWFmZWFhZjdjNzg4MDFmYmYyNzIwYWM1In1dfSwic2NoZW1hVmVyc2lvbiI6MSwic2luY2UiOiIyMDI2LTExLTMwVDIwOjI0OjUzLjA2NFoiLCJzdGF0ZSI6InVudmVyaWZpZWQiLCJzdWNjZXNzQ3JpdGVyaW9uIjoiQXV0aGVudGljYXRlIHRoZSBob3N0IHByaW5jaXBhbCBhbmQgYXV0b21hdGlvbiB1c2VyIGNlcnRpZmljYXRlIiwidGFyZ2V0U2hhMjU2IjoiMTEzOTQ4Mjk5OGJjMzNiYzZmYmVkNGQ5YmI0NWQyYWQ1NTAzOTQ2MjI4YTFiMjFiOTJkOTgwZTdjMjQxMjJhMiIsInZlcnNpb24iOiJlNzFmYjdiYTEzZjNlYmZhOGRjMGM1Njc3OTY2ZTlhY2IyOTUyYTA5MjgwNzNhMTAyNmFhYzIzNGMzMDIxOThmIiwid29ya2Zsb3ciOiJob3N0LWNhLWFjY2VzcyJ9",
+      "signature": "rZjCYOfsVTX-1OCiYXfj1GJWFZizP8lp8mI3ynIINBTXod8dDVfoWbUlq2vtFX68eJNJKI4mNqcHiqTGZks4Dg"
+    },
+    "cbom": {
+      "$schema": "https://cyclonedx.org/schema/bom-1.6.schema.json",
+      "bomFormat": "CycloneDX",
+      "specVersion": "1.6",
+      "serialNumber": "urn:uuid:3528ad27-94ca-49aa-8646-36fa54e667e5",
+      "version": 1,
+      "metadata": {
+        "timestamp": "2026-11-30T20:24:53.065Z",
+        "properties": [
+          {
+            "name": "trustspan:profile",
+            "value": "tls-x509"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "signed-verifier"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "signed-artifact-release"
+          },
+          {
+            "name": "trustspan:target",
+            "value": "1139482998bc33bc6fbed4d9bb45d2ad5503946228a1b21b92d980e7c24122a2"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "ssh-access"
+          },
+          {
+            "name": "trustspan:ssh-required-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:ssh-host-verified",
+            "value": "1"
+          },
+          {
+            "name": "trustspan:ssh-user-verified",
+            "value": "1"
+          },
+          {
+            "name": "trustspan:runtime-covered-paths",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:required-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:unobserved-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:required-verifier-decisions",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:observed-verifier-decisions",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:artifact-release-records",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:artifact-release-history-truncated",
+            "value": "false"
+          },
+          {
+            "name": "trustspan:managed-key-sources",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:current-managed-key-sources",
+            "value": "0"
+          }
+        ]
+      },
+      "components": [
+        {
+          "type": "cryptographic-asset",
+          "name": "ssh-ed25519",
+          "bom-ref": "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+          "cryptoProperties": {
+            "assetType": "algorithm"
+          },
+          "properties": [
+            {
+              "name": "trustspan:use",
+              "value": "ssh-host-public-key"
+            },
+            {
+              "name": "trustspan:public-key-bits",
+              "value": "256"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH host key e476a81abd2c",
+          "bom-ref": "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key",
+              "algorithmRef": "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+              "size": 256
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH user CA ada9feaca6fa",
+          "bom-ref": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key"
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH 2.0",
+          "bom-ref": "urn:trustspan:ssh-protocol:40698844d297fdc1c818e74072f7ba1229a267740a1fa27941dc49a0d128ccac",
+          "cryptoProperties": {
+            "assetType": "protocol",
+            "protocolProperties": {
+              "type": "ssh",
+              "version": "2.0"
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "ssh-ed25519",
+          "bom-ref": "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6",
+          "cryptoProperties": {
+            "assetType": "algorithm"
+          },
+          "properties": [
+            {
+              "name": "trustspan:use",
+              "value": "ssh-user-public-key"
+            },
+            {
+              "name": "trustspan:public-key-bits",
+              "value": "256"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH user certificate ca39d992feb0",
+          "bom-ref": "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0",
+          "cryptoProperties": {
+            "assetType": "certificate",
+            "certificateProperties": {
+              "certificateFormat": "OpenSSH",
+              "notValidAfter": "2026-11-30T20:34:52.000Z"
+            }
+          },
+          "properties": [
+            {
+              "name": "trustspan:ssh-issuing-key",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-subject-key-algorithm",
+              "value": "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH host CA c48f201f8203",
+          "bom-ref": "urn:trustspan:ssh-host-ca:9951e696e1cd458c46f33883cc30445194ff75edb401c0508977c48f201f8203",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key"
+            }
+          }
+        }
+      ],
+      "services": [
+        {
+          "name": "Workflow path 7a74e74c1a75",
+          "bom-ref": "urn:trustspan:path:dd059de4df3950cc903ec7d20ca79c13c95f2c8cabbd8b1d9f247a74e74c1a75",
+          "properties": [
+            {
+              "name": "trustspan:ssh-host-key-pin",
+              "value": "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c"
+            },
+            {
+              "name": "trustspan:ssh-user-ca-pin",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-host-check",
+              "value": "verified"
+            },
+            {
+              "name": "trustspan:ssh-user-check",
+              "value": "accepted"
+            },
+            {
+              "name": "trustspan:ssh-check-observed-at",
+              "value": "2026-11-30T20:24:53.057Z"
+            },
+            {
+              "name": "trustspan:ssh-source",
+              "value": "signed-live-client-check"
+            },
+            {
+              "name": "trustspan:ssh-user-certificate-tested",
+              "value": "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0"
+            }
+          ]
+        },
+        {
+          "name": "Workflow path 8ac3284d3e48",
+          "bom-ref": "urn:trustspan:path:e86c33be4d6023fdc8d6f4b02c8a0d55d3c5404b423c8cb9164b8ac3284d3e48",
+          "properties": [
+            {
+              "name": "trustspan:ssh-host-ca-pin",
+              "value": "urn:trustspan:ssh-host-ca:9951e696e1cd458c46f33883cc30445194ff75edb401c0508977c48f201f8203"
+            },
+            {
+              "name": "trustspan:ssh-user-ca-pin",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-host-check",
+              "value": "unverified"
+            },
+            {
+              "name": "trustspan:ssh-user-check",
+              "value": "unverified"
+            }
+          ]
+        }
+      ],
+      "dependencies": [
+        {
+          "ref": "urn:trustspan:path:dd059de4df3950cc903ec7d20ca79c13c95f2c8cabbd8b1d9f247a74e74c1a75",
+          "dependsOn": [
+            "urn:trustspan:ssh-protocol:40698844d297fdc1c818e74072f7ba1229a267740a1fa27941dc49a0d128ccac",
+            "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c",
+            "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+            "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0",
+            "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa",
+            "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6"
+          ]
+        }
+      ]
+    }
+  },
+  "baseline": {
+    "report": {
+      "protected": "eyJhbGciOiJFZERTQSIsInR5cCI6InRydXN0c3Bhbi13b3JrZmxvdy1oZWFsdGgrandzIiwia2lkIjoiY2Y2ZjRlODcxNjJlYTlhOTVlYjViMzg2MTE1YzExZTM0Y2FkY2RlZDMyODgwYjg3YjI4YWMwOTFlODliNDVhMyJ9",
+      "payload": "eyJhdCI6IjIwMjYtMTEtMzBUMjA6MjQ6NTMuMDc3WiIsImluY2lkZW50IjpudWxsLCJraW5kIjoid29ya2Zsb3ctaGVhbHRoIiwibWF4QWdlU2Vjb25kcyI6NjAsInBhdGhzIjpbeyJjb25maXJtZWRGYWlsdXJlIjpmYWxzZSwiZGV0YWlsIjoiUGlubmVkIFNTSCBob3N0IHRydXN0IGFuZCB1c2VyIGNlcnRpZmljYXRlIGF1dGhlbnRpY2F0ZWQiLCJkbnMiOm51bGwsImVuZHBvaW50Ijp7Imhvc3RDYVNoYTI1NiI6IjRhNmY4ZjJjZjU5MDM1NjM3MmJjMmE2MGI0NTcxY2U2MzE1NTVlMzRlZWUzYTI3MGQxYzBlNmFmM2I0ZGE2N2QiLCJob3N0bmFtZSI6IjEyNy4wLjAuMSIsIm9wZXJhdGlvbiI6InNzaC11c2VyLWNlcnRpZmljYXRlIiwicG9ydCI6MjIyMiwidXNlckNhU2hhMjU2IjoiMTgwMDA1ZDAxZTgwYTIwNjJhZWE3MzMzNjk0NGMwZjcyODBkZGRhYzE3MWM2OTFkNzNkMzQ2MTNiMWFlNzk0ZCJ9LCJldmlkZW5jZSI6eyJwYXlsb2FkIjoiZXlKa1pYUmhhV3dpT2lKUWFXNXVaV1FnVTFOSUlHaHZjM1FnZEhKMWMzUWdZVzVrSUhWelpYSWdZMlZ5ZEdsbWFXTmhkR1VnWVhWMGFHVnVkR2xqWVhSbFpDSXNJbVZ1WkhCdmFXNTBJanA3SW1odmMzUkRZVk5vWVRJMU5pSTZJalJoTm1ZNFpqSmpaalU1TURNMU5qTTNNbUpqTW1FMk1HSTBOVGN4WTJVMk16RTFOVFZsTXpSbFpXVXpZVEkzTUdReFl6QmxObUZtTTJJMFpHRTJOMlFpTENKb2IzTjBibUZ0WlNJNklqRXlOeTR3TGpBdU1TSXNJbTl3WlhKaGRHbHZiaUk2SW5OemFDMTFjMlZ5TFdObGNuUnBabWxqWVhSbElpd2ljRzl5ZENJNk1qSXlNaXdpZFhObGNrTmhVMmhoTWpVMklqb2lNVGd3TURBMVpEQXhaVGd3WVRJd05qSmhaV0UzTXpNek5qazBOR013WmpjeU9EQmtaR1JoWXpFM01XTTJPVEZrTnpOa016UTJNVE5pTVdGbE56azBaQ0o5TENKcFpHVnVkR2wwZVZOb1lUSTFOaUk2SWpjd016YzNZalUyWVdVME5tVmpNVGt5WTJKbE5EUTFObVV3WW1WbU9HVTBOek15Tmprek5qSXdOakkyWW1VME1USmhPRGRqTnpSaE1UaGhOalkyTURFaUxDSnJhVzVrSWpvaWQyOXlhMlpzYjNjdFkyaGxZMnNpTENKc1lXNWxJam9pYkdsMlpTSXNJbTlpYzJWeWRtVmtRWFFpT2lJeU1ESTJMVEV4TFRNd1ZESXdPakkwT2pVekxqQTNOVm9pTENKdmNHVnlZWFJwYjI0aU9pSndZWE56WldRaUxDSndZWFJvSWpvaU5EZGhNMlV6TmpVMFlUYzVNMkptT1dVNE1qWTBZekV4TVRCaE1qVmpabU13WkRRM01HWTNOek13WVRJMk1qSTJNak0yWTJJeFlXVXlObU5sWW1GaU1DSXNJbkJ2YkdsamVTSTZJbVkxWmpKa05UZzNNak0xWkRKaVpEVXhNemc0TkRnd1pUSXlObUkxTVRSaE9HTTNOelV4WkdKbVpURmtZek5qT0RRME5qVmtNekk1TURGbU16VmxabU1pTENKelkyaGxiV0ZXWlhKemFXOXVJam94TENKemMyZ2lPbnNpYUc5emRFTmxjblJwWm1sallYUmxJanA3SW1Gc1oyOXlhWFJvYlNJNkluTnphQzFsWkRJMU5URTVJaXdpWTJGR2FXNW5aWEp3Y21sdWRDSTZJalJoTm1ZNFpqSmpaalU1TURNMU5qTTNNbUpqTW1FMk1HSTBOVGN4WTJVMk16RTFOVFZsTXpSbFpXVXpZVEkzTUdReFl6QmxObUZtTTJJMFpHRTJOMlFpTENKd2RXSnNhV05MWlhsR2FXNW5aWEp3Y21sdWRDSTZJamN3TXpjM1lqVTJZV1UwTm1Wak1Ua3lZMkpsTkRRMU5tVXdZbVZtT0dVME56TXlOamt6TmpJd05qSTJZbVUwTVRKaE9EZGpOelJoTVRoaE5qWTJNREVpTENKelpYSnBZV3dpT2lJeEluMHNJbWh2YzNSVWNuVnpkQ0k2SW5abGNtbG1hV1ZrSWl3aWRYTmxja05sY25ScFptbGpZWFJsSWpwN0ltRnNaMjl5YVhSb2JTSTZJbk56YUMxbFpESTFOVEU1SWl3aVltbDBjeUk2TWpVMkxDSmpZVVpwYm1kbGNuQnlhVzUwSWpvaU1UZ3dNREExWkRBeFpUZ3dZVEl3TmpKaFpXRTNNek16TmprME5HTXdaamN5T0RCa1pHUmhZekUzTVdNMk9URmtOek5rTXpRMk1UTmlNV0ZsTnprMFpDSXNJbVY0Y0dseVpYTkJkQ0k2SWpJd01qWXRNVEV0TXpCVU1qQTZNelE2TlRJdU1EQXdXaUlzSW1acGJtZGxjbkJ5YVc1MElqb2lOekJrT1RVd09UTTNOMk0yTWpaaVpUa3lZV1U0WXpnME5XSTJOV1F4Wm1JMFpHUTVaR1V6TWpVek1EQmlNVEppTldJMFl6RXdORGxpWkRZd1l6Z3dPQ0o5TENKMWMyVnlWSEoxYzNRaU9pSmhZMk5sY0hSbFpDSjlMQ0owWVhKblpYUlRhR0V5TlRZaU9pSXhNVE01TkRneU9UazRZbU16TTJKak5tWmlaV1EwWkRsaVlqUTFaREpoWkRVMU1ETTVORFl5TWpoaE1XSXlNV0k1TW1RNU9EQmxOMk15TkRFeU1tRXlJaXdpZEhKMWMzUWlPaUpoWTJObGNIUmxaQ0lzSW5aaGJuUmhaMlVpT2lKaGRYUnZiV0YwYVc5dUlpd2lkbVZ5YzJsdmJpSTZJbVUzTVdaaU4ySmhNVE5tTTJWaVptRTRaR013WXpVMk56YzVOalpsT1dGallqSTVOVEpoTURreU9EQTNNMkV4TURJMllXRmpNak0wWXpNd01qRTVPR1lpTENKM2IzSnJabXh2ZHlJNkltaHZjM1F0WTJFdFlXTmpaWE56SW4wIiwicHJvdGVjdGVkIjoiZXlKaGJHY2lPaUpGWkVSVFFTSXNJblI1Y0NJNkluUnlkWE4wYzNCaGJpMTNiM0pyWm14dmR5MWphR1ZqYXl0cWQzTWlMQ0pyYVdRaU9pSTFNbVUzTmpJeU5UQXlNRGMyWm1Wa1lXSXpZalV3Wm1Fd01ESXdZekJsWW1SbFkyRm1ORFZpWVdGbVpXRmhaamRqTnpnNE1ERm1ZbVl5TnpJd1lXTTFJbjAiLCJzaWduYXR1cmUiOiJtMlhXSlplUEFZdjJKR0k1TXFPeFBWNk1JWFlsZmNDbjdvc0t5TVVpLUM2NGdzcnl2b2VrRmxMbFhESEZ3a2t3Vlk4alpKcGtZRGl0a1g1TVZuUXlCdyJ9LCJleHBpcmVzQXQiOiIyMDI2LTExLTMwVDIwOjI1OjUzLjA3NVoiLCJpZGVudGl0eVNoYTI1NiI6IjcwMzc3YjU2YWU0NmVjMTkyY2JlNDQ1NmUwYmVmOGU0NzMyNjkzNjIwNjI2YmU0MTJhODdjNzRhMThhNjY2MDEiLCJsb2NhdGlvbnMiOlt7ImNvbmZpcm1lZEZhaWx1cmUiOmZhbHNlLCJkZXRhaWwiOiJQaW5uZWQgU1NIIGhvc3QgdHJ1c3QgYW5kIHVzZXIgY2VydGlmaWNhdGUgYXV0aGVudGljYXRlZCIsImRucyI6bnVsbCwiZW5kcG9pbnQiOnsiaG9zdENhU2hhMjU2IjoiNGE2ZjhmMmNmNTkwMzU2MzcyYmMyYTYwYjQ1NzFjZTYzMTU1NWUzNGVlZTNhMjcwZDFjMGU2YWYzYjRkYTY3ZCIsImhvc3RuYW1lIjoiMTI3LjAuMC4xIiwib3BlcmF0aW9uIjoic3NoLXVzZXItY2VydGlmaWNhdGUiLCJwb3J0IjoyMjIyLCJ1c2VyQ2FTaGEyNTYiOiIxODAwMDVkMDFlODBhMjA2MmFlYTczMzM2OTQ0YzBmNzI4MGRkZGFjMTcxYzY5MWQ3M2QzNDYxM2IxYWU3OTRkIn0sImV2aWRlbmNlIjp7InBheWxvYWQiOiJleUprWlhSaGFXd2lPaUpRYVc1dVpXUWdVMU5JSUdodmMzUWdkSEoxYzNRZ1lXNWtJSFZ6WlhJZ1kyVnlkR2xtYVdOaGRHVWdZWFYwYUdWdWRHbGpZWFJsWkNJc0ltVnVaSEJ2YVc1MElqcDdJbWh2YzNSRFlWTm9ZVEkxTmlJNklqUmhObVk0WmpKalpqVTVNRE0xTmpNM01tSmpNbUUyTUdJME5UY3hZMlUyTXpFMU5UVmxNelJsWldVellUSTNNR1F4WXpCbE5tRm1NMkkwWkdFMk4yUWlMQ0pvYjNOMGJtRnRaU0k2SWpFeU55NHdMakF1TVNJc0ltOXdaWEpoZEdsdmJpSTZJbk56YUMxMWMyVnlMV05sY25ScFptbGpZWFJsSWl3aWNHOXlkQ0k2TWpJeU1pd2lkWE5sY2tOaFUyaGhNalUySWpvaU1UZ3dNREExWkRBeFpUZ3dZVEl3TmpKaFpXRTNNek16TmprME5HTXdaamN5T0RCa1pHUmhZekUzTVdNMk9URmtOek5rTXpRMk1UTmlNV0ZsTnprMFpDSjlMQ0pwWkdWdWRHbDBlVk5vWVRJMU5pSTZJamN3TXpjM1lqVTJZV1UwTm1Wak1Ua3lZMkpsTkRRMU5tVXdZbVZtT0dVME56TXlOamt6TmpJd05qSTJZbVUwTVRKaE9EZGpOelJoTVRoaE5qWTJNREVpTENKcmFXNWtJam9pZDI5eWEyWnNiM2N0WTJobFkyc2lMQ0pzWVc1bElqb2liR2wyWlNJc0ltOWljMlZ5ZG1Wa1FYUWlPaUl5TURJMkxURXhMVE13VkRJd09qSTBPalV6TGpBM05Wb2lMQ0p2Y0dWeVlYUnBiMjRpT2lKd1lYTnpaV1FpTENKd1lYUm9Jam9pTkRkaE0yVXpOalUwWVRjNU0ySm1PV1U0TWpZMFl6RXhNVEJoTWpWalptTXdaRFEzTUdZM056TXdZVEkyTWpJMk1qTTJZMkl4WVdVeU5tTmxZbUZpTUNJc0luQnZiR2xqZVNJNkltWTFaakprTlRnM01qTTFaREppWkRVeE16ZzRORGd3WlRJeU5tSTFNVFJoT0dNM056VXhaR0ptWlRGa1l6TmpPRFEwTmpWa016STVNREZtTXpWbFptTWlMQ0p6WTJobGJXRldaWEp6YVc5dUlqb3hMQ0p6YzJnaU9uc2lhRzl6ZEVObGNuUnBabWxqWVhSbElqcDdJbUZzWjI5eWFYUm9iU0k2SW5OemFDMWxaREkxTlRFNUlpd2lZMkZHYVc1blpYSndjbWx1ZENJNklqUmhObVk0WmpKalpqVTVNRE0xTmpNM01tSmpNbUUyTUdJME5UY3hZMlUyTXpFMU5UVmxNelJsWldVellUSTNNR1F4WXpCbE5tRm1NMkkwWkdFMk4yUWlMQ0p3ZFdKc2FXTkxaWGxHYVc1blpYSndjbWx1ZENJNklqY3dNemMzWWpVMllXVTBObVZqTVRreVkySmxORFExTm1Vd1ltVm1PR1UwTnpNeU5qa3pOakl3TmpJMlltVTBNVEpoT0Rkak56UmhNVGhoTmpZMk1ERWlMQ0p6WlhKcFlXd2lPaUl4SW4wc0ltaHZjM1JVY25WemRDSTZJblpsY21sbWFXVmtJaXdpZFhObGNrTmxjblJwWm1sallYUmxJanA3SW1Gc1oyOXlhWFJvYlNJNkluTnphQzFsWkRJMU5URTVJaXdpWW1sMGN5STZNalUyTENKallVWnBibWRsY25CeWFXNTBJam9pTVRnd01EQTFaREF4WlRnd1lUSXdOakpoWldFM016TXpOamswTkdNd1pqY3lPREJrWkdSaFl6RTNNV00yT1RGa056TmtNelEyTVROaU1XRmxOemswWkNJc0ltVjRjR2x5WlhOQmRDSTZJakl3TWpZdE1URXRNekJVTWpBNk16UTZOVEl1TURBd1dpSXNJbVpwYm1kbGNuQnlhVzUwSWpvaU56QmtPVFV3T1RNM04yTTJNalppWlRreVlXVTRZemcwTldJMk5XUXhabUkwWkdRNVpHVXpNalV6TURCaU1USmlOV0kwWXpFd05EbGlaRFl3WXpnd09DSjlMQ0oxYzJWeVZISjFjM1FpT2lKaFkyTmxjSFJsWkNKOUxDSjBZWEpuWlhSVGFHRXlOVFlpT2lJeE1UTTVORGd5T1RrNFltTXpNMkpqTm1aaVpXUTBaRGxpWWpRMVpESmhaRFUxTURNNU5EWXlNamhoTVdJeU1XSTVNbVE1T0RCbE4yTXlOREV5TW1FeUlpd2lkSEoxYzNRaU9pSmhZMk5sY0hSbFpDSXNJblpoYm5SaFoyVWlPaUpoZFhSdmJXRjBhVzl1SWl3aWRtVnljMmx2YmlJNkltVTNNV1ppTjJKaE1UTm1NMlZpWm1FNFpHTXdZelUyTnpjNU5qWmxPV0ZqWWpJNU5USmhNRGt5T0RBM00yRXhNREkyWVdGak1qTTBZek13TWpFNU9HWWlMQ0ozYjNKclpteHZkeUk2SW1odmMzUXRZMkV0WVdOalpYTnpJbjAiLCJwcm90ZWN0ZWQiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SW5SeWRYTjBjM0JoYmkxM2IzSnJabXh2ZHkxamFHVmpheXRxZDNNaUxDSnJhV1FpT2lJMU1tVTNOakl5TlRBeU1EYzJabVZrWVdJellqVXdabUV3TURJd1l6QmxZbVJsWTJGbU5EVmlZV0ZtWldGaFpqZGpOemc0TURGbVltWXlOekl3WVdNMUluMCIsInNpZ25hdHVyZSI6Im0yWFdKWmVQQVl2MkpHSTVNcU94UFY2TUlYWWxmY0NuN29zS3lNVWktQzY0Z3NyeXZvZWtGbExsWERIRndra3dWWThqWkpwa1lEaXRrWDVNVm5ReUJ3In0sImV4cGlyZXNBdCI6IjIwMjYtMTEtMzBUMjA6MjU6NTMuMDc1WiIsImlkZW50aXR5U2hhMjU2IjoiNzAzNzdiNTZhZTQ2ZWMxOTJjYmU0NDU2ZTBiZWY4ZTQ3MzI2OTM2MjA2MjZiZTQxMmE4N2M3NGExOGE2NjYwMSIsIm9ic2VydmVkQXQiOiIyMDI2LTExLTMwVDIwOjI0OjUzLjA3NVoiLCJyZXRpcmVtZW50IjpudWxsLCJzc2giOnsiaG9zdENlcnRpZmljYXRlIjp7ImFsZ29yaXRobSI6InNzaC1lZDI1NTE5IiwiY2FGaW5nZXJwcmludCI6IjRhNmY4ZjJjZjU5MDM1NjM3MmJjMmE2MGI0NTcxY2U2MzE1NTVlMzRlZWUzYTI3MGQxYzBlNmFmM2I0ZGE2N2QiLCJwdWJsaWNLZXlGaW5nZXJwcmludCI6IjcwMzc3YjU2YWU0NmVjMTkyY2JlNDQ1NmUwYmVmOGU0NzMyNjkzNjIwNjI2YmU0MTJhODdjNzRhMThhNjY2MDEiLCJzZXJpYWwiOiIxIn0sImhvc3RUcnVzdCI6InZlcmlmaWVkIiwidXNlckNlcnRpZmljYXRlIjp7ImFsZ29yaXRobSI6InNzaC1lZDI1NTE5IiwiYml0cyI6MjU2LCJjYUZpbmdlcnByaW50IjoiMTgwMDA1ZDAxZTgwYTIwNjJhZWE3MzMzNjk0NGMwZjcyODBkZGRhYzE3MWM2OTFkNzNkMzQ2MTNiMWFlNzk0ZCIsImV4cGlyZXNBdCI6IjIwMjYtMTEtMzBUMjA6MzQ6NTIuMDAwWiIsImZpbmdlcnByaW50IjoiNzBkOTUwOTM3N2M2MjZiZTkyYWU4Yzg0NWI2NWQxZmI0ZGQ5ZGUzMjUzMDBiMTJiNWI0YzEwNDliZDYwYzgwOCJ9LCJ1c2VyVHJ1c3QiOiJhY2NlcHRlZCJ9LCJzdGF0dXMiOiJoZWFsdGh5IiwidHJhbnNwb3J0IjpudWxsLCJ0cnVzdCI6ImFjY2VwdGVkIiwidmFudGFnZSI6ImF1dG9tYXRpb24ifV0sIm9ic2VydmVkQXQiOiIyMDI2LTExLTMwVDIwOjI0OjUzLjA3NVoiLCJvd25lciI6eyJpZCI6InBsYXRmb3JtIiwibmFtZSI6IlByaXZhdGUgZml4dHVyZSBvd25lciJ9LCJvd25lclNvdXJjZSI6InBhdGgiLCJwYXRoIjp7ImZyb20iOnsiaWQiOiJlbnRyeTpob3N0LWNhLWFjY2VzcyIsIm5hbWUiOiJBdXRvbWF0aW9uIG9ic2VydmVyIn0sImlkIjoiNDdhM2UzNjU0YTc5M2JmOWU4MjY0YzExMTBhMjVjZmMwZDQ3MGY3NzMwYTI2MjI2MjM2Y2IxYWUyNmNlYmFiMCIsInNvdXJjZXMiOlsibWFudWFsIl0sInRvIjp7ImNpIjp7ImlkIjoiYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEiLCJvd25lciI6eyJpZCI6InBsYXRmb3JtIiwibmFtZSI6IlByaXZhdGUgZml4dHVyZSBvd25lciJ9LCJzdXBwb3J0Ijp7ImlkIjoicGxhdGZvcm0iLCJuYW1lIjoiUHJpdmF0ZSBmaXh0dXJlIG93bmVyIn19LCJpZCI6ImdhdGV3YXkiLCJuYW1lIjoiUHJpdmF0ZSBmaXh0dXJlIGdhdGV3YXkifX0sInJldGlyZW1lbnQiOm51bGwsInNzaCI6eyJob3N0Q2VydGlmaWNhdGUiOnsiYWxnb3JpdGhtIjoic3NoLWVkMjU1MTkiLCJjYUZpbmdlcnByaW50IjoiNGE2ZjhmMmNmNTkwMzU2MzcyYmMyYTYwYjQ1NzFjZTYzMTU1NWUzNGVlZTNhMjcwZDFjMGU2YWYzYjRkYTY3ZCIsInB1YmxpY0tleUZpbmdlcnByaW50IjoiNzAzNzdiNTZhZTQ2ZWMxOTJjYmU0NDU2ZTBiZWY4ZTQ3MzI2OTM2MjA2MjZiZTQxMmE4N2M3NGExOGE2NjYwMSIsInNlcmlhbCI6IjEifSwiaG9zdFRydXN0IjoidmVyaWZpZWQiLCJ1c2VyQ2VydGlmaWNhdGUiOnsiYWxnb3JpdGhtIjoic3NoLWVkMjU1MTkiLCJiaXRzIjoyNTYsImNhRmluZ2VycHJpbnQiOiIxODAwMDVkMDFlODBhMjA2MmFlYTczMzM2OTQ0YzBmNzI4MGRkZGFjMTcxYzY5MWQ3M2QzNDYxM2IxYWU3OTRkIiwiZXhwaXJlc0F0IjoiMjAyNi0xMS0zMFQyMDozNDo1Mi4wMDBaIiwiZmluZ2VycHJpbnQiOiI3MGQ5NTA5Mzc3YzYyNmJlOTJhZThjODQ1YjY1ZDFmYjRkZDlkZTMyNTMwMGIxMmI1YjRjMTA0OWJkNjBjODA4In0sInVzZXJUcnVzdCI6ImFjY2VwdGVkIn0sInN0YXR1cyI6ImhlYWx0aHkiLCJ0cmFuc3BvcnQiOm51bGwsInRydXN0IjoiYWNjZXB0ZWQiLCJ2YW50YWdlIjoiYXV0b21hdGlvbiJ9XSwicG9saWN5IjoiZjVmMmQ1ODcyMzVkMmJkNTEzODg0ODBlMjI2YjUxNGE4Yzc3NTFkYmZlMWRjM2M4NDQ2NWQzMjkwMWYzNWVmYyIsInJlcXVpcmVkTG9jYXRpb25zIjp7IjQ3YTNlMzY1NGE3OTNiZjllODI2NGMxMTEwYTI1Y2ZjMGQ0NzBmNzczMGEyNjIyNjIzNmNiMWFlMjZjZWJhYjAiOlt7ImVuZHBvaW50Ijp7Imhvc3RDYVNoYTI1NiI6IjRhNmY4ZjJjZjU5MDM1NjM3MmJjMmE2MGI0NTcxY2U2MzE1NTVlMzRlZWUzYTI3MGQxYzBlNmFmM2I0ZGE2N2QiLCJob3N0bmFtZSI6IjEyNy4wLjAuMSIsIm9wZXJhdGlvbiI6InNzaC11c2VyLWNlcnRpZmljYXRlIiwicG9ydCI6MjIyMiwidXNlckNhU2hhMjU2IjoiMTgwMDA1ZDAxZTgwYTIwNjJhZWE3MzMzNjk0NGMwZjcyODBkZGRhYzE3MWM2OTFkNzNkMzQ2MTNiMWFlNzk0ZCJ9LCJpZCI6ImF1dG9tYXRpb24iLCJzaWduZXIiOiI1MmU3NjIyNTAyMDc2ZmVkYWIzYjUwZmEwMDIwYzBlYmRlY2FmNDViYWFmZWFhZjdjNzg4MDFmYmYyNzIwYWM1In1dfSwic2NoZW1hVmVyc2lvbiI6MSwic2luY2UiOiIyMDI2LTExLTMwVDIwOjI0OjUzLjA2NFoiLCJzdGF0ZSI6ImhlYWx0aHkiLCJzdWNjZXNzQ3JpdGVyaW9uIjoiQXV0aGVudGljYXRlIHRoZSBob3N0IHByaW5jaXBhbCBhbmQgYXV0b21hdGlvbiB1c2VyIGNlcnRpZmljYXRlIiwidGFyZ2V0U2hhMjU2IjoiMTEzOTQ4Mjk5OGJjMzNiYzZmYmVkNGQ5YmI0NWQyYWQ1NTAzOTQ2MjI4YTFiMjFiOTJkOTgwZTdjMjQxMjJhMiIsInZlcnNpb24iOiJlNzFmYjdiYTEzZjNlYmZhOGRjMGM1Njc3OTY2ZTlhY2IyOTUyYTA5MjgwNzNhMTAyNmFhYzIzNGMzMDIxOThmIiwid29ya2Zsb3ciOiJob3N0LWNhLWFjY2VzcyJ9",
+      "signature": "QQe7P8r8C7CljcY0arE9I-Si5DTWCteepmZDoirJo0hvBMg491f6e2mcRlCJRaDfzfoultTZodykoD3sq7ZhAQ"
+    },
+    "cbom": {
+      "$schema": "https://cyclonedx.org/schema/bom-1.6.schema.json",
+      "bomFormat": "CycloneDX",
+      "specVersion": "1.6",
+      "serialNumber": "urn:uuid:666ad1bf-bc66-4c93-944b-cda9ece9a628",
+      "version": 1,
+      "metadata": {
+        "timestamp": "2026-11-30T20:24:53.077Z",
+        "properties": [
+          {
+            "name": "trustspan:profile",
+            "value": "tls-x509"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "signed-verifier"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "signed-artifact-release"
+          },
+          {
+            "name": "trustspan:target",
+            "value": "1139482998bc33bc6fbed4d9bb45d2ad5503946228a1b21b92d980e7c24122a2"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "ssh-access"
+          },
+          {
+            "name": "trustspan:ssh-required-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:ssh-host-verified",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:ssh-user-verified",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:runtime-covered-paths",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:required-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:unobserved-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:required-verifier-decisions",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:observed-verifier-decisions",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:artifact-release-records",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:artifact-release-history-truncated",
+            "value": "false"
+          },
+          {
+            "name": "trustspan:managed-key-sources",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:current-managed-key-sources",
+            "value": "0"
+          }
+        ]
+      },
+      "components": [
+        {
+          "type": "cryptographic-asset",
+          "name": "ssh-ed25519",
+          "bom-ref": "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+          "cryptoProperties": {
+            "assetType": "algorithm"
+          },
+          "properties": [
+            {
+              "name": "trustspan:use",
+              "value": "ssh-host-public-key"
+            },
+            {
+              "name": "trustspan:public-key-bits",
+              "value": "256"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH host key e476a81abd2c",
+          "bom-ref": "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key",
+              "algorithmRef": "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+              "size": 256
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH user CA ada9feaca6fa",
+          "bom-ref": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key"
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH 2.0",
+          "bom-ref": "urn:trustspan:ssh-protocol:40698844d297fdc1c818e74072f7ba1229a267740a1fa27941dc49a0d128ccac",
+          "cryptoProperties": {
+            "assetType": "protocol",
+            "protocolProperties": {
+              "type": "ssh",
+              "version": "2.0"
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "ssh-ed25519",
+          "bom-ref": "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6",
+          "cryptoProperties": {
+            "assetType": "algorithm"
+          },
+          "properties": [
+            {
+              "name": "trustspan:use",
+              "value": "ssh-user-public-key"
+            },
+            {
+              "name": "trustspan:public-key-bits",
+              "value": "256"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH user certificate ca39d992feb0",
+          "bom-ref": "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0",
+          "cryptoProperties": {
+            "assetType": "certificate",
+            "certificateProperties": {
+              "certificateFormat": "OpenSSH",
+              "notValidAfter": "2026-11-30T20:34:52.000Z"
+            }
+          },
+          "properties": [
+            {
+              "name": "trustspan:ssh-issuing-key",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-subject-key-algorithm",
+              "value": "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH host CA c48f201f8203",
+          "bom-ref": "urn:trustspan:ssh-host-ca:9951e696e1cd458c46f33883cc30445194ff75edb401c0508977c48f201f8203",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key"
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "ssh-ed25519",
+          "bom-ref": "urn:trustspan:algorithm:f49ab396e5e953df3c41342c2803d7495b64ccd70d38f4607b89eb86cf717e53",
+          "cryptoProperties": {
+            "assetType": "algorithm"
+          },
+          "properties": [
+            {
+              "name": "trustspan:use",
+              "value": "ssh-host-public-key"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH host certificate 4034375d23c0",
+          "bom-ref": "urn:trustspan:ssh-host-certificate:471df0f1e5b8ab3bd3958a3a7413cbdd6c3fa7baed5476cafee34034375d23c0",
+          "cryptoProperties": {
+            "assetType": "certificate",
+            "certificateProperties": {
+              "certificateFormat": "OpenSSH",
+              "subjectPublicKeyRef": "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c"
+            }
+          },
+          "properties": [
+            {
+              "name": "trustspan:ssh-issuing-key",
+              "value": "urn:trustspan:ssh-host-ca:9951e696e1cd458c46f33883cc30445194ff75edb401c0508977c48f201f8203"
+            }
+          ]
+        }
+      ],
+      "services": [
+        {
+          "name": "Workflow path 7a74e74c1a75",
+          "bom-ref": "urn:trustspan:path:dd059de4df3950cc903ec7d20ca79c13c95f2c8cabbd8b1d9f247a74e74c1a75",
+          "properties": [
+            {
+              "name": "trustspan:ssh-host-key-pin",
+              "value": "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c"
+            },
+            {
+              "name": "trustspan:ssh-user-ca-pin",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-host-check",
+              "value": "verified"
+            },
+            {
+              "name": "trustspan:ssh-user-check",
+              "value": "accepted"
+            },
+            {
+              "name": "trustspan:ssh-check-observed-at",
+              "value": "2026-11-30T20:24:53.057Z"
+            },
+            {
+              "name": "trustspan:ssh-source",
+              "value": "signed-live-client-check"
+            },
+            {
+              "name": "trustspan:ssh-user-certificate-tested",
+              "value": "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0"
+            }
+          ]
+        },
+        {
+          "name": "Workflow path 8ac3284d3e48",
+          "bom-ref": "urn:trustspan:path:e86c33be4d6023fdc8d6f4b02c8a0d55d3c5404b423c8cb9164b8ac3284d3e48",
+          "properties": [
+            {
+              "name": "trustspan:ssh-host-ca-pin",
+              "value": "urn:trustspan:ssh-host-ca:9951e696e1cd458c46f33883cc30445194ff75edb401c0508977c48f201f8203"
+            },
+            {
+              "name": "trustspan:ssh-user-ca-pin",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-host-check",
+              "value": "verified"
+            },
+            {
+              "name": "trustspan:ssh-user-check",
+              "value": "accepted"
+            },
+            {
+              "name": "trustspan:ssh-check-observed-at",
+              "value": "2026-11-30T20:24:53.075Z"
+            },
+            {
+              "name": "trustspan:ssh-source",
+              "value": "signed-live-client-check"
+            },
+            {
+              "name": "trustspan:ssh-user-certificate-tested",
+              "value": "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0"
+            }
+          ]
+        }
+      ],
+      "dependencies": [
+        {
+          "ref": "urn:trustspan:path:dd059de4df3950cc903ec7d20ca79c13c95f2c8cabbd8b1d9f247a74e74c1a75",
+          "dependsOn": [
+            "urn:trustspan:ssh-protocol:40698844d297fdc1c818e74072f7ba1229a267740a1fa27941dc49a0d128ccac",
+            "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c",
+            "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+            "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0",
+            "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa",
+            "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6"
+          ]
+        },
+        {
+          "ref": "urn:trustspan:path:e86c33be4d6023fdc8d6f4b02c8a0d55d3c5404b423c8cb9164b8ac3284d3e48",
+          "dependsOn": [
+            "urn:trustspan:ssh-protocol:40698844d297fdc1c818e74072f7ba1229a267740a1fa27941dc49a0d128ccac",
+            "urn:trustspan:ssh-host-ca:9951e696e1cd458c46f33883cc30445194ff75edb401c0508977c48f201f8203",
+            "urn:trustspan:ssh-host-certificate:471df0f1e5b8ab3bd3958a3a7413cbdd6c3fa7baed5476cafee34034375d23c0",
+            "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c",
+            "urn:trustspan:algorithm:f49ab396e5e953df3c41342c2803d7495b64ccd70d38f4607b89eb86cf717e53",
+            "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0",
+            "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa",
+            "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6"
+          ]
+        }
+      ]
+    }
+  },
+  "caRejected": {
+    "report": {
+      "protected": "eyJhbGciOiJFZERTQSIsInR5cCI6InRydXN0c3Bhbi13b3JrZmxvdy1oZWFsdGgrandzIiwia2lkIjoiY2Y2ZjRlODcxNjJlYTlhOTVlYjViMzg2MTE1YzExZTM0Y2FkY2RlZDMyODgwYjg3YjI4YWMwOTFlODliNDVhMyJ9",
+      "payload": "eyJhdCI6IjIwMjYtMTEtMzBUMjA6MjQ6NTMuMDg2WiIsImluY2lkZW50IjpudWxsLCJraW5kIjoid29ya2Zsb3ctaGVhbHRoIiwibWF4QWdlU2Vjb25kcyI6NjAsInBhdGhzIjpbeyJjb25maXJtZWRGYWlsdXJlIjpmYWxzZSwiZGV0YWlsIjoiU1NIIGhvc3QgdHJ1c3QgdmVyaWZpY2F0aW9uIGZhaWxlZCIsImRucyI6bnVsbCwiZW5kcG9pbnQiOnsiaG9zdENhU2hhMjU2IjoiNGE2ZjhmMmNmNTkwMzU2MzcyYmMyYTYwYjQ1NzFjZTYzMTU1NWUzNGVlZTNhMjcwZDFjMGU2YWYzYjRkYTY3ZCIsImhvc3RuYW1lIjoiMTI3LjAuMC4xIiwib3BlcmF0aW9uIjoic3NoLXVzZXItY2VydGlmaWNhdGUiLCJwb3J0IjoyMjIyLCJ1c2VyQ2FTaGEyNTYiOiIxODAwMDVkMDFlODBhMjA2MmFlYTczMzM2OTQ0YzBmNzI4MGRkZGFjMTcxYzY5MWQ3M2QzNDYxM2IxYWU3OTRkIn0sImV2aWRlbmNlIjp7InBheWxvYWQiOiJleUprWlhSaGFXd2lPaUpUVTBnZ2FHOXpkQ0IwY25WemRDQjJaWEpwWm1sallYUnBiMjRnWm1GcGJHVmtJaXdpWlc1a2NHOXBiblFpT25zaWFHOXpkRU5oVTJoaE1qVTJJam9pTkdFMlpqaG1NbU5tTlRrd016VTJNemN5WW1NeVlUWXdZalExTnpGalpUWXpNVFUxTldVek5HVmxaVE5oTWpjd1pERmpNR1UyWVdZellqUmtZVFkzWkNJc0ltaHZjM1J1WVcxbElqb2lNVEkzTGpBdU1DNHhJaXdpYjNCbGNtRjBhVzl1SWpvaWMzTm9MWFZ6WlhJdFkyVnlkR2xtYVdOaGRHVWlMQ0p3YjNKMElqb3lNakl5TENKMWMyVnlRMkZUYUdFeU5UWWlPaUl4T0RBd01EVmtNREZsT0RCaE1qQTJNbUZsWVRjek16TTJPVFEwWXpCbU56STRNR1JrWkdGak1UY3hZelk1TVdRM00yUXpORFl4TTJJeFlXVTNPVFJrSW4wc0ltbGtaVzUwYVhSNVUyaGhNalUySWpwdWRXeHNMQ0pyYVc1a0lqb2lkMjl5YTJac2IzY3RZMmhsWTJzaUxDSnNZVzVsSWpvaWJHbDJaU0lzSW05aWMyVnlkbVZrUVhRaU9pSXlNREkyTFRFeExUTXdWREl3T2pJME9qVXpMakE0TlZvaUxDSnZjR1Z5WVhScGIyNGlPaUoxYm5abGNtbG1hV1ZrSWl3aWNHRjBhQ0k2SWpRM1lUTmxNelkxTkdFM09UTmlaamxsT0RJMk5HTXhNVEV3WVRJMVkyWmpNR1EwTnpCbU56Y3pNR0V5TmpJeU5qSXpObU5pTVdGbE1qWmpaV0poWWpBaUxDSndiMnhwWTNraU9pSm1OV1l5WkRVNE56SXpOV1F5WW1RMU1UTTRPRFE0TUdVeU1qWmlOVEUwWVRoak56YzFNV1JpWm1VeFpHTXpZemcwTkRZMVpETXlPVEF4WmpNMVpXWmpJaXdpYzJOb1pXMWhWbVZ5YzJsdmJpSTZNU3dpYzNOb0lqcDdJbWh2YzNSRFpYSjBhV1pwWTJGMFpTSTZiblZzYkN3aWFHOXpkRlJ5ZFhOMElqb2ljbVZxWldOMFpXUWlMQ0oxYzJWeVEyVnlkR2xtYVdOaGRHVWlPbnNpWVd4bmIzSnBkR2h0SWpvaWMzTm9MV1ZrTWpVMU1Ua2lMQ0ppYVhSeklqb3lOVFlzSW1OaFJtbHVaMlZ5Y0hKcGJuUWlPaUl4T0RBd01EVmtNREZsT0RCaE1qQTJNbUZsWVRjek16TTJPVFEwWXpCbU56STRNR1JrWkdGak1UY3hZelk1TVdRM00yUXpORFl4TTJJeFlXVTNPVFJrSWl3aVpYaHdhWEpsYzBGMElqb2lNakF5TmkweE1TMHpNRlF5TURvek5EbzFNaTR3TURCYUlpd2labWx1WjJWeWNISnBiblFpT2lJM01HUTVOVEE1TXpjM1l6WXlObUpsT1RKaFpUaGpPRFExWWpZMVpERm1ZalJrWkRsa1pUTXlOVE13TUdJeE1tSTFZalJqTVRBME9XSmtOakJqT0RBNEluMHNJblZ6WlhKVWNuVnpkQ0k2SW5WdWRtVnlhV1pwWldRaWZTd2lkR0Z5WjJWMFUyaGhNalUySWpvaU1URXpPVFE0TWprNU9HSmpNek5pWXpabVltVmtOR1E1WW1JME5XUXlZV1ExTlRBek9UUTJNakk0WVRGaU1qRmlPVEprT1Rnd1pUZGpNalF4TWpKaE1pSXNJblJ5ZFhOMElqb2ljbVZxWldOMFpXUWlMQ0oyWVc1MFlXZGxJam9pWVhWMGIyMWhkR2x2YmlJc0luWmxjbk5wYjI0aU9pSmxOekZtWWpkaVlURXpaak5sWW1aaE9HUmpNR00xTmpjM09UWTJaVGxoWTJJeU9UVXlZVEE1TWpnd056TmhNVEF5Tm1GaFl6SXpOR016TURJeE9UaG1JaXdpZDI5eWEyWnNiM2NpT2lKb2IzTjBMV05oTFdGalkyVnpjeUo5IiwicHJvdGVjdGVkIjoiZXlKaGJHY2lPaUpGWkVSVFFTSXNJblI1Y0NJNkluUnlkWE4wYzNCaGJpMTNiM0pyWm14dmR5MWphR1ZqYXl0cWQzTWlMQ0pyYVdRaU9pSTFNbVUzTmpJeU5UQXlNRGMyWm1Wa1lXSXpZalV3Wm1Fd01ESXdZekJsWW1SbFkyRm1ORFZpWVdGbVpXRmhaamRqTnpnNE1ERm1ZbVl5TnpJd1lXTTFJbjAiLCJzaWduYXR1cmUiOiI3MUtXWjZFMG4xbER5YmdNbERDWnBuTW4yTGlMU3ItMHdnaVpacmNrYkc1TU1menRPMGFDbm84WEFJTkZjdzRMM2w4b29qWUdwQktvNF84aWhJanpEZyJ9LCJleHBpcmVzQXQiOiIyMDI2LTExLTMwVDIwOjI1OjUzLjA4NVoiLCJpZGVudGl0eVNoYTI1NiI6bnVsbCwibG9jYXRpb25zIjpbeyJjb25maXJtZWRGYWlsdXJlIjpmYWxzZSwiZGV0YWlsIjoiU1NIIGhvc3QgdHJ1c3QgdmVyaWZpY2F0aW9uIGZhaWxlZCIsImRucyI6bnVsbCwiZW5kcG9pbnQiOnsiaG9zdENhU2hhMjU2IjoiNGE2ZjhmMmNmNTkwMzU2MzcyYmMyYTYwYjQ1NzFjZTYzMTU1NWUzNGVlZTNhMjcwZDFjMGU2YWYzYjRkYTY3ZCIsImhvc3RuYW1lIjoiMTI3LjAuMC4xIiwib3BlcmF0aW9uIjoic3NoLXVzZXItY2VydGlmaWNhdGUiLCJwb3J0IjoyMjIyLCJ1c2VyQ2FTaGEyNTYiOiIxODAwMDVkMDFlODBhMjA2MmFlYTczMzM2OTQ0YzBmNzI4MGRkZGFjMTcxYzY5MWQ3M2QzNDYxM2IxYWU3OTRkIn0sImV2aWRlbmNlIjp7InBheWxvYWQiOiJleUprWlhSaGFXd2lPaUpUVTBnZ2FHOXpkQ0IwY25WemRDQjJaWEpwWm1sallYUnBiMjRnWm1GcGJHVmtJaXdpWlc1a2NHOXBiblFpT25zaWFHOXpkRU5oVTJoaE1qVTJJam9pTkdFMlpqaG1NbU5tTlRrd016VTJNemN5WW1NeVlUWXdZalExTnpGalpUWXpNVFUxTldVek5HVmxaVE5oTWpjd1pERmpNR1UyWVdZellqUmtZVFkzWkNJc0ltaHZjM1J1WVcxbElqb2lNVEkzTGpBdU1DNHhJaXdpYjNCbGNtRjBhVzl1SWpvaWMzTm9MWFZ6WlhJdFkyVnlkR2xtYVdOaGRHVWlMQ0p3YjNKMElqb3lNakl5TENKMWMyVnlRMkZUYUdFeU5UWWlPaUl4T0RBd01EVmtNREZsT0RCaE1qQTJNbUZsWVRjek16TTJPVFEwWXpCbU56STRNR1JrWkdGak1UY3hZelk1TVdRM00yUXpORFl4TTJJeFlXVTNPVFJrSW4wc0ltbGtaVzUwYVhSNVUyaGhNalUySWpwdWRXeHNMQ0pyYVc1a0lqb2lkMjl5YTJac2IzY3RZMmhsWTJzaUxDSnNZVzVsSWpvaWJHbDJaU0lzSW05aWMyVnlkbVZrUVhRaU9pSXlNREkyTFRFeExUTXdWREl3T2pJME9qVXpMakE0TlZvaUxDSnZjR1Z5WVhScGIyNGlPaUoxYm5abGNtbG1hV1ZrSWl3aWNHRjBhQ0k2SWpRM1lUTmxNelkxTkdFM09UTmlaamxsT0RJMk5HTXhNVEV3WVRJMVkyWmpNR1EwTnpCbU56Y3pNR0V5TmpJeU5qSXpObU5pTVdGbE1qWmpaV0poWWpBaUxDSndiMnhwWTNraU9pSm1OV1l5WkRVNE56SXpOV1F5WW1RMU1UTTRPRFE0TUdVeU1qWmlOVEUwWVRoak56YzFNV1JpWm1VeFpHTXpZemcwTkRZMVpETXlPVEF4WmpNMVpXWmpJaXdpYzJOb1pXMWhWbVZ5YzJsdmJpSTZNU3dpYzNOb0lqcDdJbWh2YzNSRFpYSjBhV1pwWTJGMFpTSTZiblZzYkN3aWFHOXpkRlJ5ZFhOMElqb2ljbVZxWldOMFpXUWlMQ0oxYzJWeVEyVnlkR2xtYVdOaGRHVWlPbnNpWVd4bmIzSnBkR2h0SWpvaWMzTm9MV1ZrTWpVMU1Ua2lMQ0ppYVhSeklqb3lOVFlzSW1OaFJtbHVaMlZ5Y0hKcGJuUWlPaUl4T0RBd01EVmtNREZsT0RCaE1qQTJNbUZsWVRjek16TTJPVFEwWXpCbU56STRNR1JrWkdGak1UY3hZelk1TVdRM00yUXpORFl4TTJJeFlXVTNPVFJrSWl3aVpYaHdhWEpsYzBGMElqb2lNakF5TmkweE1TMHpNRlF5TURvek5EbzFNaTR3TURCYUlpd2labWx1WjJWeWNISnBiblFpT2lJM01HUTVOVEE1TXpjM1l6WXlObUpsT1RKaFpUaGpPRFExWWpZMVpERm1ZalJrWkRsa1pUTXlOVE13TUdJeE1tSTFZalJqTVRBME9XSmtOakJqT0RBNEluMHNJblZ6WlhKVWNuVnpkQ0k2SW5WdWRtVnlhV1pwWldRaWZTd2lkR0Z5WjJWMFUyaGhNalUySWpvaU1URXpPVFE0TWprNU9HSmpNek5pWXpabVltVmtOR1E1WW1JME5XUXlZV1ExTlRBek9UUTJNakk0WVRGaU1qRmlPVEprT1Rnd1pUZGpNalF4TWpKaE1pSXNJblJ5ZFhOMElqb2ljbVZxWldOMFpXUWlMQ0oyWVc1MFlXZGxJam9pWVhWMGIyMWhkR2x2YmlJc0luWmxjbk5wYjI0aU9pSmxOekZtWWpkaVlURXpaak5sWW1aaE9HUmpNR00xTmpjM09UWTJaVGxoWTJJeU9UVXlZVEE1TWpnd056TmhNVEF5Tm1GaFl6SXpOR016TURJeE9UaG1JaXdpZDI5eWEyWnNiM2NpT2lKb2IzTjBMV05oTFdGalkyVnpjeUo5IiwicHJvdGVjdGVkIjoiZXlKaGJHY2lPaUpGWkVSVFFTSXNJblI1Y0NJNkluUnlkWE4wYzNCaGJpMTNiM0pyWm14dmR5MWphR1ZqYXl0cWQzTWlMQ0pyYVdRaU9pSTFNbVUzTmpJeU5UQXlNRGMyWm1Wa1lXSXpZalV3Wm1Fd01ESXdZekJsWW1SbFkyRm1ORFZpWVdGbVpXRmhaamRqTnpnNE1ERm1ZbVl5TnpJd1lXTTFJbjAiLCJzaWduYXR1cmUiOiI3MUtXWjZFMG4xbER5YmdNbERDWnBuTW4yTGlMU3ItMHdnaVpacmNrYkc1TU1menRPMGFDbm84WEFJTkZjdzRMM2w4b29qWUdwQktvNF84aWhJanpEZyJ9LCJleHBpcmVzQXQiOiIyMDI2LTExLTMwVDIwOjI1OjUzLjA4NVoiLCJpZGVudGl0eVNoYTI1NiI6bnVsbCwib2JzZXJ2ZWRBdCI6IjIwMjYtMTEtMzBUMjA6MjQ6NTMuMDg1WiIsInJldGlyZW1lbnQiOm51bGwsInNzaCI6eyJob3N0Q2VydGlmaWNhdGUiOm51bGwsImhvc3RUcnVzdCI6InJlamVjdGVkIiwidXNlckNlcnRpZmljYXRlIjp7ImFsZ29yaXRobSI6InNzaC1lZDI1NTE5IiwiYml0cyI6MjU2LCJjYUZpbmdlcnByaW50IjoiMTgwMDA1ZDAxZTgwYTIwNjJhZWE3MzMzNjk0NGMwZjcyODBkZGRhYzE3MWM2OTFkNzNkMzQ2MTNiMWFlNzk0ZCIsImV4cGlyZXNBdCI6IjIwMjYtMTEtMzBUMjA6MzQ6NTIuMDAwWiIsImZpbmdlcnByaW50IjoiNzBkOTUwOTM3N2M2MjZiZTkyYWU4Yzg0NWI2NWQxZmI0ZGQ5ZGUzMjUzMDBiMTJiNWI0YzEwNDliZDYwYzgwOCJ9LCJ1c2VyVHJ1c3QiOiJ1bnZlcmlmaWVkIn0sInN0YXR1cyI6ImJyb2tlbiIsInRyYW5zcG9ydCI6bnVsbCwidHJ1c3QiOiJyZWplY3RlZCIsInZhbnRhZ2UiOiJhdXRvbWF0aW9uIn1dLCJvYnNlcnZlZEF0IjoiMjAyNi0xMS0zMFQyMDoyNDo1My4wODVaIiwib3duZXIiOnsiaWQiOiJwbGF0Zm9ybSIsIm5hbWUiOiJQcml2YXRlIGZpeHR1cmUgb3duZXIifSwib3duZXJTb3VyY2UiOiJwYXRoIiwicGF0aCI6eyJmcm9tIjp7ImlkIjoiZW50cnk6aG9zdC1jYS1hY2Nlc3MiLCJuYW1lIjoiQXV0b21hdGlvbiBvYnNlcnZlciJ9LCJpZCI6IjQ3YTNlMzY1NGE3OTNiZjllODI2NGMxMTEwYTI1Y2ZjMGQ0NzBmNzczMGEyNjIyNjIzNmNiMWFlMjZjZWJhYjAiLCJzb3VyY2VzIjpbIm1hbnVhbCJdLCJ0byI6eyJjaSI6eyJpZCI6ImFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwib3duZXIiOnsiaWQiOiJwbGF0Zm9ybSIsIm5hbWUiOiJQcml2YXRlIGZpeHR1cmUgb3duZXIifSwic3VwcG9ydCI6eyJpZCI6InBsYXRmb3JtIiwibmFtZSI6IlByaXZhdGUgZml4dHVyZSBvd25lciJ9fSwiaWQiOiJnYXRld2F5IiwibmFtZSI6IlByaXZhdGUgZml4dHVyZSBnYXRld2F5In19LCJyZXRpcmVtZW50IjpudWxsLCJzc2giOnsiaG9zdENlcnRpZmljYXRlIjpudWxsLCJob3N0VHJ1c3QiOiJyZWplY3RlZCIsInVzZXJDZXJ0aWZpY2F0ZSI6eyJhbGdvcml0aG0iOiJzc2gtZWQyNTUxOSIsImJpdHMiOjI1NiwiY2FGaW5nZXJwcmludCI6IjE4MDAwNWQwMWU4MGEyMDYyYWVhNzMzMzY5NDRjMGY3MjgwZGRkYWMxNzFjNjkxZDczZDM0NjEzYjFhZTc5NGQiLCJleHBpcmVzQXQiOiIyMDI2LTExLTMwVDIwOjM0OjUyLjAwMFoiLCJmaW5nZXJwcmludCI6IjcwZDk1MDkzNzdjNjI2YmU5MmFlOGM4NDViNjVkMWZiNGRkOWRlMzI1MzAwYjEyYjViNGMxMDQ5YmQ2MGM4MDgifSwidXNlclRydXN0IjoidW52ZXJpZmllZCJ9LCJzdGF0dXMiOiJicm9rZW4iLCJ0cmFuc3BvcnQiOm51bGwsInRydXN0IjoicmVqZWN0ZWQiLCJ2YW50YWdlIjoiYXV0b21hdGlvbiJ9XSwicG9saWN5IjoiZjVmMmQ1ODcyMzVkMmJkNTEzODg0ODBlMjI2YjUxNGE4Yzc3NTFkYmZlMWRjM2M4NDQ2NWQzMjkwMWYzNWVmYyIsInJlcXVpcmVkTG9jYXRpb25zIjp7IjQ3YTNlMzY1NGE3OTNiZjllODI2NGMxMTEwYTI1Y2ZjMGQ0NzBmNzczMGEyNjIyNjIzNmNiMWFlMjZjZWJhYjAiOlt7ImVuZHBvaW50Ijp7Imhvc3RDYVNoYTI1NiI6IjRhNmY4ZjJjZjU5MDM1NjM3MmJjMmE2MGI0NTcxY2U2MzE1NTVlMzRlZWUzYTI3MGQxYzBlNmFmM2I0ZGE2N2QiLCJob3N0bmFtZSI6IjEyNy4wLjAuMSIsIm9wZXJhdGlvbiI6InNzaC11c2VyLWNlcnRpZmljYXRlIiwicG9ydCI6MjIyMiwidXNlckNhU2hhMjU2IjoiMTgwMDA1ZDAxZTgwYTIwNjJhZWE3MzMzNjk0NGMwZjcyODBkZGRhYzE3MWM2OTFkNzNkMzQ2MTNiMWFlNzk0ZCJ9LCJpZCI6ImF1dG9tYXRpb24iLCJzaWduZXIiOiI1MmU3NjIyNTAyMDc2ZmVkYWIzYjUwZmEwMDIwYzBlYmRlY2FmNDViYWFmZWFhZjdjNzg4MDFmYmYyNzIwYWM1In1dfSwic2NoZW1hVmVyc2lvbiI6MSwic2luY2UiOiIyMDI2LTExLTMwVDIwOjI0OjUzLjA2NFoiLCJzdGF0ZSI6ImJyb2tlbiIsInN1Y2Nlc3NDcml0ZXJpb24iOiJBdXRoZW50aWNhdGUgdGhlIGhvc3QgcHJpbmNpcGFsIGFuZCBhdXRvbWF0aW9uIHVzZXIgY2VydGlmaWNhdGUiLCJ0YXJnZXRTaGEyNTYiOiIxMTM5NDgyOTk4YmMzM2JjNmZiZWQ0ZDliYjQ1ZDJhZDU1MDM5NDYyMjhhMWIyMWI5MmQ5ODBlN2MyNDEyMmEyIiwidmVyc2lvbiI6ImU3MWZiN2JhMTNmM2ViZmE4ZGMwYzU2Nzc5NjZlOWFjYjI5NTJhMDkyODA3M2ExMDI2YWFjMjM0YzMwMjE5OGYiLCJ3b3JrZmxvdyI6Imhvc3QtY2EtYWNjZXNzIn0",
+      "signature": "Y_wth17HQV5iaP61w43y4AsNL9bXU8OjyJ1TIJQ8lfcS3u4j8cgu4DzEiG8bnnI2uABaRV4m7gm-2HU8Smt-Cw"
+    },
+    "cbom": {
+      "$schema": "https://cyclonedx.org/schema/bom-1.6.schema.json",
+      "bomFormat": "CycloneDX",
+      "specVersion": "1.6",
+      "serialNumber": "urn:uuid:bc2bf7bc-588f-4cba-b2fb-0fe68dfd8f20",
+      "version": 1,
+      "metadata": {
+        "timestamp": "2026-11-30T20:24:53.087Z",
+        "properties": [
+          {
+            "name": "trustspan:profile",
+            "value": "tls-x509"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "signed-verifier"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "signed-artifact-release"
+          },
+          {
+            "name": "trustspan:target",
+            "value": "1139482998bc33bc6fbed4d9bb45d2ad5503946228a1b21b92d980e7c24122a2"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "ssh-access"
+          },
+          {
+            "name": "trustspan:ssh-required-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:ssh-host-verified",
+            "value": "1"
+          },
+          {
+            "name": "trustspan:ssh-user-verified",
+            "value": "1"
+          },
+          {
+            "name": "trustspan:runtime-covered-paths",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:required-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:unobserved-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:required-verifier-decisions",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:observed-verifier-decisions",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:artifact-release-records",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:artifact-release-history-truncated",
+            "value": "false"
+          },
+          {
+            "name": "trustspan:managed-key-sources",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:current-managed-key-sources",
+            "value": "0"
+          }
+        ]
+      },
+      "components": [
+        {
+          "type": "cryptographic-asset",
+          "name": "ssh-ed25519",
+          "bom-ref": "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+          "cryptoProperties": {
+            "assetType": "algorithm"
+          },
+          "properties": [
+            {
+              "name": "trustspan:use",
+              "value": "ssh-host-public-key"
+            },
+            {
+              "name": "trustspan:public-key-bits",
+              "value": "256"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH host key e476a81abd2c",
+          "bom-ref": "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key",
+              "algorithmRef": "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+              "size": 256
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH user CA ada9feaca6fa",
+          "bom-ref": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key"
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH 2.0",
+          "bom-ref": "urn:trustspan:ssh-protocol:40698844d297fdc1c818e74072f7ba1229a267740a1fa27941dc49a0d128ccac",
+          "cryptoProperties": {
+            "assetType": "protocol",
+            "protocolProperties": {
+              "type": "ssh",
+              "version": "2.0"
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "ssh-ed25519",
+          "bom-ref": "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6",
+          "cryptoProperties": {
+            "assetType": "algorithm"
+          },
+          "properties": [
+            {
+              "name": "trustspan:use",
+              "value": "ssh-user-public-key"
+            },
+            {
+              "name": "trustspan:public-key-bits",
+              "value": "256"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH user certificate ca39d992feb0",
+          "bom-ref": "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0",
+          "cryptoProperties": {
+            "assetType": "certificate",
+            "certificateProperties": {
+              "certificateFormat": "OpenSSH",
+              "notValidAfter": "2026-11-30T20:34:52.000Z"
+            }
+          },
+          "properties": [
+            {
+              "name": "trustspan:ssh-issuing-key",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-subject-key-algorithm",
+              "value": "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH host CA c48f201f8203",
+          "bom-ref": "urn:trustspan:ssh-host-ca:9951e696e1cd458c46f33883cc30445194ff75edb401c0508977c48f201f8203",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key"
+            }
+          }
+        }
+      ],
+      "services": [
+        {
+          "name": "Workflow path 7a74e74c1a75",
+          "bom-ref": "urn:trustspan:path:dd059de4df3950cc903ec7d20ca79c13c95f2c8cabbd8b1d9f247a74e74c1a75",
+          "properties": [
+            {
+              "name": "trustspan:ssh-host-key-pin",
+              "value": "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c"
+            },
+            {
+              "name": "trustspan:ssh-user-ca-pin",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-host-check",
+              "value": "verified"
+            },
+            {
+              "name": "trustspan:ssh-user-check",
+              "value": "accepted"
+            },
+            {
+              "name": "trustspan:ssh-check-observed-at",
+              "value": "2026-11-30T20:24:53.057Z"
+            },
+            {
+              "name": "trustspan:ssh-source",
+              "value": "signed-live-client-check"
+            },
+            {
+              "name": "trustspan:ssh-user-certificate-tested",
+              "value": "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0"
+            }
+          ]
+        },
+        {
+          "name": "Workflow path 8ac3284d3e48",
+          "bom-ref": "urn:trustspan:path:e86c33be4d6023fdc8d6f4b02c8a0d55d3c5404b423c8cb9164b8ac3284d3e48",
+          "properties": [
+            {
+              "name": "trustspan:ssh-host-ca-pin",
+              "value": "urn:trustspan:ssh-host-ca:9951e696e1cd458c46f33883cc30445194ff75edb401c0508977c48f201f8203"
+            },
+            {
+              "name": "trustspan:ssh-user-ca-pin",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-host-check",
+              "value": "rejected"
+            },
+            {
+              "name": "trustspan:ssh-user-check",
+              "value": "unverified"
+            },
+            {
+              "name": "trustspan:ssh-check-observed-at",
+              "value": "2026-11-30T20:24:53.085Z"
+            },
+            {
+              "name": "trustspan:ssh-source",
+              "value": "signed-live-client-check"
+            }
+          ]
+        }
+      ],
+      "dependencies": [
+        {
+          "ref": "urn:trustspan:path:dd059de4df3950cc903ec7d20ca79c13c95f2c8cabbd8b1d9f247a74e74c1a75",
+          "dependsOn": [
+            "urn:trustspan:ssh-protocol:40698844d297fdc1c818e74072f7ba1229a267740a1fa27941dc49a0d128ccac",
+            "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c",
+            "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+            "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0",
+            "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa",
+            "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6"
+          ]
+        }
+      ]
+    }
+  },
+  "principalRejected": {
+    "report": {
+      "protected": "eyJhbGciOiJFZERTQSIsInR5cCI6InRydXN0c3Bhbi13b3JrZmxvdy1oZWFsdGgrandzIiwia2lkIjoiY2Y2ZjRlODcxNjJlYTlhOTVlYjViMzg2MTE1YzExZTM0Y2FkY2RlZDMyODgwYjg3YjI4YWMwOTFlODliNDVhMyJ9",
+      "payload": "eyJhdCI6IjIwMjYtMTEtMzBUMjA6MjQ6NTMuMDk4WiIsImluY2lkZW50Ijp7ImlkIjoiOTFlZjAwNmZlNTQxMzA5M2RhNjBiMTQyYmJhOGQ1ZmEyZGQ3NDEyYjU4ZTc2MWQ5Yzk3NGE4OTAxNWJkZDExYSIsIm9wZW4iOnRydWV9LCJraW5kIjoid29ya2Zsb3ctaGVhbHRoIiwibWF4QWdlU2Vjb25kcyI6NjAsInBhdGhzIjpbeyJjb25maXJtZWRGYWlsdXJlIjp0cnVlLCJkZXRhaWwiOiJTU0ggaG9zdCB0cnVzdCB2ZXJpZmljYXRpb24gZmFpbGVkIiwiZG5zIjpudWxsLCJlbmRwb2ludCI6eyJob3N0Q2FTaGEyNTYiOiI0YTZmOGYyY2Y1OTAzNTYzNzJiYzJhNjBiNDU3MWNlNjMxNTU1ZTM0ZWVlM2EyNzBkMWMwZTZhZjNiNGRhNjdkIiwiaG9zdG5hbWUiOiIxMjcuMC4wLjEiLCJvcGVyYXRpb24iOiJzc2gtdXNlci1jZXJ0aWZpY2F0ZSIsInBvcnQiOjIyMjIsInVzZXJDYVNoYTI1NiI6IjE4MDAwNWQwMWU4MGEyMDYyYWVhNzMzMzY5NDRjMGY3MjgwZGRkYWMxNzFjNjkxZDczZDM0NjEzYjFhZTc5NGQifSwiZXZpZGVuY2UiOnsicGF5bG9hZCI6ImV5SmtaWFJoYVd3aU9pSlRVMGdnYUc5emRDQjBjblZ6ZENCMlpYSnBabWxqWVhScGIyNGdabUZwYkdWa0lpd2laVzVrY0c5cGJuUWlPbnNpYUc5emRFTmhVMmhoTWpVMklqb2lOR0UyWmpobU1tTm1OVGt3TXpVMk16Y3lZbU15WVRZd1lqUTFOekZqWlRZek1UVTFOV1V6TkdWbFpUTmhNamN3WkRGak1HVTJZV1l6WWpSa1lUWTNaQ0lzSW1odmMzUnVZVzFsSWpvaU1USTNMakF1TUM0eElpd2liM0JsY21GMGFXOXVJam9pYzNOb0xYVnpaWEl0WTJWeWRHbG1hV05oZEdVaUxDSndiM0owSWpveU1qSXlMQ0oxYzJWeVEyRlRhR0V5TlRZaU9pSXhPREF3TURWa01ERmxPREJoTWpBMk1tRmxZVGN6TXpNMk9UUTBZekJtTnpJNE1HUmtaR0ZqTVRjeFl6WTVNV1EzTTJRek5EWXhNMkl4WVdVM09UUmtJbjBzSW1sa1pXNTBhWFI1VTJoaE1qVTJJanB1ZFd4c0xDSnJhVzVrSWpvaWQyOXlhMlpzYjNjdFkyaGxZMnNpTENKc1lXNWxJam9pYkdsMlpTSXNJbTlpYzJWeWRtVmtRWFFpT2lJeU1ESTJMVEV4TFRNd1ZESXdPakkwT2pVekxqQTVOMW9pTENKdmNHVnlZWFJwYjI0aU9pSjFiblpsY21sbWFXVmtJaXdpY0dGMGFDSTZJalEzWVRObE16WTFOR0UzT1ROaVpqbGxPREkyTkdNeE1URXdZVEkxWTJaak1HUTBOekJtTnpjek1HRXlOakl5TmpJek5tTmlNV0ZsTWpaalpXSmhZakFpTENKd2IyeHBZM2tpT2lKbU5XWXlaRFU0TnpJek5XUXlZbVExTVRNNE9EUTRNR1V5TWpaaU5URTBZVGhqTnpjMU1XUmlabVV4WkdNell6ZzBORFkxWkRNeU9UQXhaak0xWldaaklpd2ljMk5vWlcxaFZtVnljMmx2YmlJNk1Td2ljM05vSWpwN0ltaHZjM1JEWlhKMGFXWnBZMkYwWlNJNmJuVnNiQ3dpYUc5emRGUnlkWE4wSWpvaWNtVnFaV04wWldRaUxDSjFjMlZ5UTJWeWRHbG1hV05oZEdVaU9uc2lZV3huYjNKcGRHaHRJam9pYzNOb0xXVmtNalUxTVRraUxDSmlhWFJ6SWpveU5UWXNJbU5oUm1sdVoyVnljSEpwYm5RaU9pSXhPREF3TURWa01ERmxPREJoTWpBMk1tRmxZVGN6TXpNMk9UUTBZekJtTnpJNE1HUmtaR0ZqTVRjeFl6WTVNV1EzTTJRek5EWXhNMkl4WVdVM09UUmtJaXdpWlhod2FYSmxjMEYwSWpvaU1qQXlOaTB4TVMwek1GUXlNRG96TkRvMU1pNHdNREJhSWl3aVptbHVaMlZ5Y0hKcGJuUWlPaUkzTUdRNU5UQTVNemMzWXpZeU5tSmxPVEpoWlRoak9EUTFZalkxWkRGbVlqUmtaRGxrWlRNeU5UTXdNR0l4TW1JMVlqUmpNVEEwT1dKa05qQmpPREE0SW4wc0luVnpaWEpVY25WemRDSTZJblZ1ZG1WeWFXWnBaV1FpZlN3aWRHRnlaMlYwVTJoaE1qVTJJam9pTVRFek9UUTRNams1T0dKak16TmlZelptWW1Wa05HUTVZbUkwTldReVlXUTFOVEF6T1RRMk1qSTRZVEZpTWpGaU9USmtPVGd3WlRkak1qUXhNakpoTWlJc0luUnlkWE4wSWpvaWNtVnFaV04wWldRaUxDSjJZVzUwWVdkbElqb2lZWFYwYjIxaGRHbHZiaUlzSW5abGNuTnBiMjRpT2lKbE56Rm1ZamRpWVRFelpqTmxZbVpoT0dSak1HTTFOamMzT1RZMlpUbGhZMkl5T1RVeVlUQTVNamd3TnpOaE1UQXlObUZoWXpJek5HTXpNREl4T1RobUlpd2lkMjl5YTJac2IzY2lPaUpvYjNOMExXTmhMV0ZqWTJWemN5SjkiLCJwcm90ZWN0ZWQiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SW5SeWRYTjBjM0JoYmkxM2IzSnJabXh2ZHkxamFHVmpheXRxZDNNaUxDSnJhV1FpT2lJMU1tVTNOakl5TlRBeU1EYzJabVZrWVdJellqVXdabUV3TURJd1l6QmxZbVJsWTJGbU5EVmlZV0ZtWldGaFpqZGpOemc0TURGbVltWXlOekl3WVdNMUluMCIsInNpZ25hdHVyZSI6IjFXa2tpRVpiVHFnMnpUTmZwUVgxWjMwOC1jNzVoMU1KWkp5b0h1Q0k2cTVqbmtLWV9QT0hYM0NZMEF5a0daSzhBZEw3ZTJOTmllSW44WEplSnVrZ0NBIn0sImV4cGlyZXNBdCI6IjIwMjYtMTEtMzBUMjA6MjU6NTMuMDk3WiIsImlkZW50aXR5U2hhMjU2IjpudWxsLCJsb2NhdGlvbnMiOlt7ImNvbmZpcm1lZEZhaWx1cmUiOnRydWUsImRldGFpbCI6IlNTSCBob3N0IHRydXN0IHZlcmlmaWNhdGlvbiBmYWlsZWQiLCJkbnMiOm51bGwsImVuZHBvaW50Ijp7Imhvc3RDYVNoYTI1NiI6IjRhNmY4ZjJjZjU5MDM1NjM3MmJjMmE2MGI0NTcxY2U2MzE1NTVlMzRlZWUzYTI3MGQxYzBlNmFmM2I0ZGE2N2QiLCJob3N0bmFtZSI6IjEyNy4wLjAuMSIsIm9wZXJhdGlvbiI6InNzaC11c2VyLWNlcnRpZmljYXRlIiwicG9ydCI6MjIyMiwidXNlckNhU2hhMjU2IjoiMTgwMDA1ZDAxZTgwYTIwNjJhZWE3MzMzNjk0NGMwZjcyODBkZGRhYzE3MWM2OTFkNzNkMzQ2MTNiMWFlNzk0ZCJ9LCJldmlkZW5jZSI6eyJwYXlsb2FkIjoiZXlKa1pYUmhhV3dpT2lKVFUwZ2dhRzl6ZENCMGNuVnpkQ0IyWlhKcFptbGpZWFJwYjI0Z1ptRnBiR1ZrSWl3aVpXNWtjRzlwYm5RaU9uc2lhRzl6ZEVOaFUyaGhNalUySWpvaU5HRTJaamhtTW1ObU5Ua3dNelUyTXpjeVltTXlZVFl3WWpRMU56RmpaVFl6TVRVMU5XVXpOR1ZsWlROaE1qY3daREZqTUdVMllXWXpZalJrWVRZM1pDSXNJbWh2YzNSdVlXMWxJam9pTVRJM0xqQXVNQzR4SWl3aWIzQmxjbUYwYVc5dUlqb2ljM05vTFhWelpYSXRZMlZ5ZEdsbWFXTmhkR1VpTENKd2IzSjBJam95TWpJeUxDSjFjMlZ5UTJGVGFHRXlOVFlpT2lJeE9EQXdNRFZrTURGbE9EQmhNakEyTW1GbFlUY3pNek0yT1RRMFl6Qm1Oekk0TUdSa1pHRmpNVGN4WXpZNU1XUTNNMlF6TkRZeE0ySXhZV1UzT1RSa0luMHNJbWxrWlc1MGFYUjVVMmhoTWpVMklqcHVkV3hzTENKcmFXNWtJam9pZDI5eWEyWnNiM2N0WTJobFkyc2lMQ0pzWVc1bElqb2liR2wyWlNJc0ltOWljMlZ5ZG1Wa1FYUWlPaUl5TURJMkxURXhMVE13VkRJd09qSTBPalV6TGpBNU4xb2lMQ0p2Y0dWeVlYUnBiMjRpT2lKMWJuWmxjbWxtYVdWa0lpd2ljR0YwYUNJNklqUTNZVE5sTXpZMU5HRTNPVE5pWmpsbE9ESTJOR014TVRFd1lUSTFZMlpqTUdRME56Qm1OemN6TUdFeU5qSXlOakl6Tm1OaU1XRmxNalpqWldKaFlqQWlMQ0p3YjJ4cFkza2lPaUptTldZeVpEVTROekl6TldReVltUTFNVE00T0RRNE1HVXlNalppTlRFMFlUaGpOemMxTVdSaVptVXhaR016WXpnME5EWTFaRE15T1RBeFpqTTFaV1pqSWl3aWMyTm9aVzFoVm1WeWMybHZiaUk2TVN3aWMzTm9JanA3SW1odmMzUkRaWEowYVdacFkyRjBaU0k2Ym5Wc2JDd2lhRzl6ZEZSeWRYTjBJam9pY21WcVpXTjBaV1FpTENKMWMyVnlRMlZ5ZEdsbWFXTmhkR1VpT25zaVlXeG5iM0pwZEdodElqb2ljM05vTFdWa01qVTFNVGtpTENKaWFYUnpJam95TlRZc0ltTmhSbWx1WjJWeWNISnBiblFpT2lJeE9EQXdNRFZrTURGbE9EQmhNakEyTW1GbFlUY3pNek0yT1RRMFl6Qm1Oekk0TUdSa1pHRmpNVGN4WXpZNU1XUTNNMlF6TkRZeE0ySXhZV1UzT1RSa0lpd2laWGh3YVhKbGMwRjBJam9pTWpBeU5pMHhNUzB6TUZReU1Eb3pORG8xTWk0d01EQmFJaXdpWm1sdVoyVnljSEpwYm5RaU9pSTNNR1E1TlRBNU16YzNZell5Tm1KbE9USmhaVGhqT0RRMVlqWTFaREZtWWpSa1pEbGtaVE15TlRNd01HSXhNbUkxWWpSak1UQTBPV0prTmpCak9EQTRJbjBzSW5WelpYSlVjblZ6ZENJNkluVnVkbVZ5YVdacFpXUWlmU3dpZEdGeVoyVjBVMmhoTWpVMklqb2lNVEV6T1RRNE1qazVPR0pqTXpOaVl6Wm1ZbVZrTkdRNVltSTBOV1F5WVdRMU5UQXpPVFEyTWpJNFlURmlNakZpT1RKa09UZ3daVGRqTWpReE1qSmhNaUlzSW5SeWRYTjBJam9pY21WcVpXTjBaV1FpTENKMllXNTBZV2RsSWpvaVlYVjBiMjFoZEdsdmJpSXNJblpsY25OcGIyNGlPaUpsTnpGbVlqZGlZVEV6WmpObFltWmhPR1JqTUdNMU5qYzNPVFkyWlRsaFkySXlPVFV5WVRBNU1qZ3dOek5oTVRBeU5tRmhZekl6TkdNek1ESXhPVGhtSWl3aWQyOXlhMlpzYjNjaU9pSm9iM04wTFdOaExXRmpZMlZ6Y3lKOSIsInByb3RlY3RlZCI6ImV5SmhiR2NpT2lKRlpFUlRRU0lzSW5SNWNDSTZJblJ5ZFhOMGMzQmhiaTEzYjNKclpteHZkeTFqYUdWamF5dHFkM01pTENKcmFXUWlPaUkxTW1VM05qSXlOVEF5TURjMlptVmtZV0l6WWpVd1ptRXdNREl3WXpCbFltUmxZMkZtTkRWaVlXRm1aV0ZoWmpkak56ZzRNREZtWW1ZeU56SXdZV00xSW4wIiwic2lnbmF0dXJlIjoiMVdra2lFWmJUcWcyelROZnBRWDFaMzA4LWM3NWgxTUpaSnlvSHVDSTZxNWpua0tZX1BPSFgzQ1kwQXlrR1pLOEFkTDdlMk5OaWVJbjhYSmVKdWtnQ0EifSwiZXhwaXJlc0F0IjoiMjAyNi0xMS0zMFQyMDoyNTo1My4wOTdaIiwiaWRlbnRpdHlTaGEyNTYiOm51bGwsIm9ic2VydmVkQXQiOiIyMDI2LTExLTMwVDIwOjI0OjUzLjA5N1oiLCJyZXRpcmVtZW50IjpudWxsLCJzc2giOnsiaG9zdENlcnRpZmljYXRlIjpudWxsLCJob3N0VHJ1c3QiOiJyZWplY3RlZCIsInVzZXJDZXJ0aWZpY2F0ZSI6eyJhbGdvcml0aG0iOiJzc2gtZWQyNTUxOSIsImJpdHMiOjI1NiwiY2FGaW5nZXJwcmludCI6IjE4MDAwNWQwMWU4MGEyMDYyYWVhNzMzMzY5NDRjMGY3MjgwZGRkYWMxNzFjNjkxZDczZDM0NjEzYjFhZTc5NGQiLCJleHBpcmVzQXQiOiIyMDI2LTExLTMwVDIwOjM0OjUyLjAwMFoiLCJmaW5nZXJwcmludCI6IjcwZDk1MDkzNzdjNjI2YmU5MmFlOGM4NDViNjVkMWZiNGRkOWRlMzI1MzAwYjEyYjViNGMxMDQ5YmQ2MGM4MDgifSwidXNlclRydXN0IjoidW52ZXJpZmllZCJ9LCJzdGF0dXMiOiJicm9rZW4iLCJ0cmFuc3BvcnQiOm51bGwsInRydXN0IjoicmVqZWN0ZWQiLCJ2YW50YWdlIjoiYXV0b21hdGlvbiJ9XSwib2JzZXJ2ZWRBdCI6IjIwMjYtMTEtMzBUMjA6MjQ6NTMuMDk3WiIsIm93bmVyIjp7ImlkIjoicGxhdGZvcm0iLCJuYW1lIjoiUHJpdmF0ZSBmaXh0dXJlIG93bmVyIn0sIm93bmVyU291cmNlIjoicGF0aCIsInBhdGgiOnsiZnJvbSI6eyJpZCI6ImVudHJ5Omhvc3QtY2EtYWNjZXNzIiwibmFtZSI6IkF1dG9tYXRpb24gb2JzZXJ2ZXIifSwiaWQiOiI0N2EzZTM2NTRhNzkzYmY5ZTgyNjRjMTExMGEyNWNmYzBkNDcwZjc3MzBhMjYyMjYyMzZjYjFhZTI2Y2ViYWIwIiwic291cmNlcyI6WyJtYW51YWwiXSwidG8iOnsiY2kiOnsiaWQiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsIm93bmVyIjp7ImlkIjoicGxhdGZvcm0iLCJuYW1lIjoiUHJpdmF0ZSBmaXh0dXJlIG93bmVyIn0sInN1cHBvcnQiOnsiaWQiOiJwbGF0Zm9ybSIsIm5hbWUiOiJQcml2YXRlIGZpeHR1cmUgb3duZXIifX0sImlkIjoiZ2F0ZXdheSIsIm5hbWUiOiJQcml2YXRlIGZpeHR1cmUgZ2F0ZXdheSJ9fSwicmV0aXJlbWVudCI6bnVsbCwic3NoIjp7Imhvc3RDZXJ0aWZpY2F0ZSI6bnVsbCwiaG9zdFRydXN0IjoicmVqZWN0ZWQiLCJ1c2VyQ2VydGlmaWNhdGUiOnsiYWxnb3JpdGhtIjoic3NoLWVkMjU1MTkiLCJiaXRzIjoyNTYsImNhRmluZ2VycHJpbnQiOiIxODAwMDVkMDFlODBhMjA2MmFlYTczMzM2OTQ0YzBmNzI4MGRkZGFjMTcxYzY5MWQ3M2QzNDYxM2IxYWU3OTRkIiwiZXhwaXJlc0F0IjoiMjAyNi0xMS0zMFQyMDozNDo1Mi4wMDBaIiwiZmluZ2VycHJpbnQiOiI3MGQ5NTA5Mzc3YzYyNmJlOTJhZThjODQ1YjY1ZDFmYjRkZDlkZTMyNTMwMGIxMmI1YjRjMTA0OWJkNjBjODA4In0sInVzZXJUcnVzdCI6InVudmVyaWZpZWQifSwic3RhdHVzIjoiYnJva2VuIiwidHJhbnNwb3J0IjpudWxsLCJ0cnVzdCI6InJlamVjdGVkIiwidmFudGFnZSI6ImF1dG9tYXRpb24ifV0sInBvbGljeSI6ImY1ZjJkNTg3MjM1ZDJiZDUxMzg4NDgwZTIyNmI1MTRhOGM3NzUxZGJmZTFkYzNjODQ0NjVkMzI5MDFmMzVlZmMiLCJyZXF1aXJlZExvY2F0aW9ucyI6eyI0N2EzZTM2NTRhNzkzYmY5ZTgyNjRjMTExMGEyNWNmYzBkNDcwZjc3MzBhMjYyMjYyMzZjYjFhZTI2Y2ViYWIwIjpbeyJlbmRwb2ludCI6eyJob3N0Q2FTaGEyNTYiOiI0YTZmOGYyY2Y1OTAzNTYzNzJiYzJhNjBiNDU3MWNlNjMxNTU1ZTM0ZWVlM2EyNzBkMWMwZTZhZjNiNGRhNjdkIiwiaG9zdG5hbWUiOiIxMjcuMC4wLjEiLCJvcGVyYXRpb24iOiJzc2gtdXNlci1jZXJ0aWZpY2F0ZSIsInBvcnQiOjIyMjIsInVzZXJDYVNoYTI1NiI6IjE4MDAwNWQwMWU4MGEyMDYyYWVhNzMzMzY5NDRjMGY3MjgwZGRkYWMxNzFjNjkxZDczZDM0NjEzYjFhZTc5NGQifSwiaWQiOiJhdXRvbWF0aW9uIiwic2lnbmVyIjoiNTJlNzYyMjUwMjA3NmZlZGFiM2I1MGZhMDAyMGMwZWJkZWNhZjQ1YmFhZmVhYWY3Yzc4ODAxZmJmMjcyMGFjNSJ9XX0sInNjaGVtYVZlcnNpb24iOjEsInNpbmNlIjoiMjAyNi0xMS0zMFQyMDoyNDo1My4wNjRaIiwic3RhdGUiOiJicm9rZW4iLCJzdWNjZXNzQ3JpdGVyaW9uIjoiQXV0aGVudGljYXRlIHRoZSBob3N0IHByaW5jaXBhbCBhbmQgYXV0b21hdGlvbiB1c2VyIGNlcnRpZmljYXRlIiwidGFyZ2V0U2hhMjU2IjoiMTEzOTQ4Mjk5OGJjMzNiYzZmYmVkNGQ5YmI0NWQyYWQ1NTAzOTQ2MjI4YTFiMjFiOTJkOTgwZTdjMjQxMjJhMiIsInZlcnNpb24iOiJlNzFmYjdiYTEzZjNlYmZhOGRjMGM1Njc3OTY2ZTlhY2IyOTUyYTA5MjgwNzNhMTAyNmFhYzIzNGMzMDIxOThmIiwid29ya2Zsb3ciOiJob3N0LWNhLWFjY2VzcyJ9",
+      "signature": "nzJZXX3RmZiarrL-pj4vw4NlJ3en6fVoRFn2cn8oWKEs7oe2aoFclbo71OjEZzYFR7ara6vB2-pTKNmx8AlfCw"
+    },
+    "cbom": {
+      "$schema": "https://cyclonedx.org/schema/bom-1.6.schema.json",
+      "bomFormat": "CycloneDX",
+      "specVersion": "1.6",
+      "serialNumber": "urn:uuid:c84dd172-385d-410b-9ccd-eb2f095e22c9",
+      "version": 1,
+      "metadata": {
+        "timestamp": "2026-11-30T20:24:53.099Z",
+        "properties": [
+          {
+            "name": "trustspan:profile",
+            "value": "tls-x509"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "signed-verifier"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "signed-artifact-release"
+          },
+          {
+            "name": "trustspan:target",
+            "value": "1139482998bc33bc6fbed4d9bb45d2ad5503946228a1b21b92d980e7c24122a2"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "ssh-access"
+          },
+          {
+            "name": "trustspan:ssh-required-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:ssh-host-verified",
+            "value": "1"
+          },
+          {
+            "name": "trustspan:ssh-user-verified",
+            "value": "1"
+          },
+          {
+            "name": "trustspan:runtime-covered-paths",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:required-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:unobserved-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:required-verifier-decisions",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:observed-verifier-decisions",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:artifact-release-records",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:artifact-release-history-truncated",
+            "value": "false"
+          },
+          {
+            "name": "trustspan:managed-key-sources",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:current-managed-key-sources",
+            "value": "0"
+          }
+        ]
+      },
+      "components": [
+        {
+          "type": "cryptographic-asset",
+          "name": "ssh-ed25519",
+          "bom-ref": "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+          "cryptoProperties": {
+            "assetType": "algorithm"
+          },
+          "properties": [
+            {
+              "name": "trustspan:use",
+              "value": "ssh-host-public-key"
+            },
+            {
+              "name": "trustspan:public-key-bits",
+              "value": "256"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH host key e476a81abd2c",
+          "bom-ref": "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key",
+              "algorithmRef": "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+              "size": 256
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH user CA ada9feaca6fa",
+          "bom-ref": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key"
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH 2.0",
+          "bom-ref": "urn:trustspan:ssh-protocol:40698844d297fdc1c818e74072f7ba1229a267740a1fa27941dc49a0d128ccac",
+          "cryptoProperties": {
+            "assetType": "protocol",
+            "protocolProperties": {
+              "type": "ssh",
+              "version": "2.0"
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "ssh-ed25519",
+          "bom-ref": "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6",
+          "cryptoProperties": {
+            "assetType": "algorithm"
+          },
+          "properties": [
+            {
+              "name": "trustspan:use",
+              "value": "ssh-user-public-key"
+            },
+            {
+              "name": "trustspan:public-key-bits",
+              "value": "256"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH user certificate ca39d992feb0",
+          "bom-ref": "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0",
+          "cryptoProperties": {
+            "assetType": "certificate",
+            "certificateProperties": {
+              "certificateFormat": "OpenSSH",
+              "notValidAfter": "2026-11-30T20:34:52.000Z"
+            }
+          },
+          "properties": [
+            {
+              "name": "trustspan:ssh-issuing-key",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-subject-key-algorithm",
+              "value": "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH host CA c48f201f8203",
+          "bom-ref": "urn:trustspan:ssh-host-ca:9951e696e1cd458c46f33883cc30445194ff75edb401c0508977c48f201f8203",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key"
+            }
+          }
+        }
+      ],
+      "services": [
+        {
+          "name": "Workflow path 7a74e74c1a75",
+          "bom-ref": "urn:trustspan:path:dd059de4df3950cc903ec7d20ca79c13c95f2c8cabbd8b1d9f247a74e74c1a75",
+          "properties": [
+            {
+              "name": "trustspan:ssh-host-key-pin",
+              "value": "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c"
+            },
+            {
+              "name": "trustspan:ssh-user-ca-pin",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-host-check",
+              "value": "verified"
+            },
+            {
+              "name": "trustspan:ssh-user-check",
+              "value": "accepted"
+            },
+            {
+              "name": "trustspan:ssh-check-observed-at",
+              "value": "2026-11-30T20:24:53.057Z"
+            },
+            {
+              "name": "trustspan:ssh-source",
+              "value": "signed-live-client-check"
+            },
+            {
+              "name": "trustspan:ssh-user-certificate-tested",
+              "value": "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0"
+            }
+          ]
+        },
+        {
+          "name": "Workflow path 8ac3284d3e48",
+          "bom-ref": "urn:trustspan:path:e86c33be4d6023fdc8d6f4b02c8a0d55d3c5404b423c8cb9164b8ac3284d3e48",
+          "properties": [
+            {
+              "name": "trustspan:ssh-host-ca-pin",
+              "value": "urn:trustspan:ssh-host-ca:9951e696e1cd458c46f33883cc30445194ff75edb401c0508977c48f201f8203"
+            },
+            {
+              "name": "trustspan:ssh-user-ca-pin",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-host-check",
+              "value": "rejected"
+            },
+            {
+              "name": "trustspan:ssh-user-check",
+              "value": "unverified"
+            },
+            {
+              "name": "trustspan:ssh-check-observed-at",
+              "value": "2026-11-30T20:24:53.097Z"
+            },
+            {
+              "name": "trustspan:ssh-source",
+              "value": "signed-live-client-check"
+            }
+          ]
+        }
+      ],
+      "dependencies": [
+        {
+          "ref": "urn:trustspan:path:dd059de4df3950cc903ec7d20ca79c13c95f2c8cabbd8b1d9f247a74e74c1a75",
+          "dependsOn": [
+            "urn:trustspan:ssh-protocol:40698844d297fdc1c818e74072f7ba1229a267740a1fa27941dc49a0d128ccac",
+            "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c",
+            "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+            "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0",
+            "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa",
+            "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6"
+          ]
+        }
+      ]
+    }
+  },
+  "expiryRejected": {
+    "report": {
+      "protected": "eyJhbGciOiJFZERTQSIsInR5cCI6InRydXN0c3Bhbi13b3JrZmxvdy1oZWFsdGgrandzIiwia2lkIjoiY2Y2ZjRlODcxNjJlYTlhOTVlYjViMzg2MTE1YzExZTM0Y2FkY2RlZDMyODgwYjg3YjI4YWMwOTFlODliNDVhMyJ9",
+      "payload": "eyJhdCI6IjIwMjYtMTEtMzBUMjA6MjQ6NTMuMTA4WiIsImluY2lkZW50Ijp7ImlkIjoiOTFlZjAwNmZlNTQxMzA5M2RhNjBiMTQyYmJhOGQ1ZmEyZGQ3NDEyYjU4ZTc2MWQ5Yzk3NGE4OTAxNWJkZDExYSIsIm9wZW4iOnRydWV9LCJraW5kIjoid29ya2Zsb3ctaGVhbHRoIiwibWF4QWdlU2Vjb25kcyI6NjAsInBhdGhzIjpbeyJjb25maXJtZWRGYWlsdXJlIjp0cnVlLCJkZXRhaWwiOiJTU0ggaG9zdCB0cnVzdCB2ZXJpZmljYXRpb24gZmFpbGVkIiwiZG5zIjpudWxsLCJlbmRwb2ludCI6eyJob3N0Q2FTaGEyNTYiOiI0YTZmOGYyY2Y1OTAzNTYzNzJiYzJhNjBiNDU3MWNlNjMxNTU1ZTM0ZWVlM2EyNzBkMWMwZTZhZjNiNGRhNjdkIiwiaG9zdG5hbWUiOiIxMjcuMC4wLjEiLCJvcGVyYXRpb24iOiJzc2gtdXNlci1jZXJ0aWZpY2F0ZSIsInBvcnQiOjIyMjIsInVzZXJDYVNoYTI1NiI6IjE4MDAwNWQwMWU4MGEyMDYyYWVhNzMzMzY5NDRjMGY3MjgwZGRkYWMxNzFjNjkxZDczZDM0NjEzYjFhZTc5NGQifSwiZXZpZGVuY2UiOnsicGF5bG9hZCI6ImV5SmtaWFJoYVd3aU9pSlRVMGdnYUc5emRDQjBjblZ6ZENCMlpYSnBabWxqWVhScGIyNGdabUZwYkdWa0lpd2laVzVrY0c5cGJuUWlPbnNpYUc5emRFTmhVMmhoTWpVMklqb2lOR0UyWmpobU1tTm1OVGt3TXpVMk16Y3lZbU15WVRZd1lqUTFOekZqWlRZek1UVTFOV1V6TkdWbFpUTmhNamN3WkRGak1HVTJZV1l6WWpSa1lUWTNaQ0lzSW1odmMzUnVZVzFsSWpvaU1USTNMakF1TUM0eElpd2liM0JsY21GMGFXOXVJam9pYzNOb0xYVnpaWEl0WTJWeWRHbG1hV05oZEdVaUxDSndiM0owSWpveU1qSXlMQ0oxYzJWeVEyRlRhR0V5TlRZaU9pSXhPREF3TURWa01ERmxPREJoTWpBMk1tRmxZVGN6TXpNMk9UUTBZekJtTnpJNE1HUmtaR0ZqTVRjeFl6WTVNV1EzTTJRek5EWXhNMkl4WVdVM09UUmtJbjBzSW1sa1pXNTBhWFI1VTJoaE1qVTJJanB1ZFd4c0xDSnJhVzVrSWpvaWQyOXlhMlpzYjNjdFkyaGxZMnNpTENKc1lXNWxJam9pYkdsMlpTSXNJbTlpYzJWeWRtVmtRWFFpT2lJeU1ESTJMVEV4TFRNd1ZESXdPakkwT2pVekxqRXdOMW9pTENKdmNHVnlZWFJwYjI0aU9pSjFiblpsY21sbWFXVmtJaXdpY0dGMGFDSTZJalEzWVRObE16WTFOR0UzT1ROaVpqbGxPREkyTkdNeE1URXdZVEkxWTJaak1HUTBOekJtTnpjek1HRXlOakl5TmpJek5tTmlNV0ZsTWpaalpXSmhZakFpTENKd2IyeHBZM2tpT2lKbU5XWXlaRFU0TnpJek5XUXlZbVExTVRNNE9EUTRNR1V5TWpaaU5URTBZVGhqTnpjMU1XUmlabVV4WkdNell6ZzBORFkxWkRNeU9UQXhaak0xWldaaklpd2ljMk5vWlcxaFZtVnljMmx2YmlJNk1Td2ljM05vSWpwN0ltaHZjM1JEWlhKMGFXWnBZMkYwWlNJNmJuVnNiQ3dpYUc5emRGUnlkWE4wSWpvaWNtVnFaV04wWldRaUxDSjFjMlZ5UTJWeWRHbG1hV05oZEdVaU9uc2lZV3huYjNKcGRHaHRJam9pYzNOb0xXVmtNalUxTVRraUxDSmlhWFJ6SWpveU5UWXNJbU5oUm1sdVoyVnljSEpwYm5RaU9pSXhPREF3TURWa01ERmxPREJoTWpBMk1tRmxZVGN6TXpNMk9UUTBZekJtTnpJNE1HUmtaR0ZqTVRjeFl6WTVNV1EzTTJRek5EWXhNMkl4WVdVM09UUmtJaXdpWlhod2FYSmxjMEYwSWpvaU1qQXlOaTB4TVMwek1GUXlNRG96TkRvMU1pNHdNREJhSWl3aVptbHVaMlZ5Y0hKcGJuUWlPaUkzTUdRNU5UQTVNemMzWXpZeU5tSmxPVEpoWlRoak9EUTFZalkxWkRGbVlqUmtaRGxrWlRNeU5UTXdNR0l4TW1JMVlqUmpNVEEwT1dKa05qQmpPREE0SW4wc0luVnpaWEpVY25WemRDSTZJblZ1ZG1WeWFXWnBaV1FpZlN3aWRHRnlaMlYwVTJoaE1qVTJJam9pTVRFek9UUTRNams1T0dKak16TmlZelptWW1Wa05HUTVZbUkwTldReVlXUTFOVEF6T1RRMk1qSTRZVEZpTWpGaU9USmtPVGd3WlRkak1qUXhNakpoTWlJc0luUnlkWE4wSWpvaWNtVnFaV04wWldRaUxDSjJZVzUwWVdkbElqb2lZWFYwYjIxaGRHbHZiaUlzSW5abGNuTnBiMjRpT2lKbE56Rm1ZamRpWVRFelpqTmxZbVpoT0dSak1HTTFOamMzT1RZMlpUbGhZMkl5T1RVeVlUQTVNamd3TnpOaE1UQXlObUZoWXpJek5HTXpNREl4T1RobUlpd2lkMjl5YTJac2IzY2lPaUpvYjNOMExXTmhMV0ZqWTJWemN5SjkiLCJwcm90ZWN0ZWQiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SW5SeWRYTjBjM0JoYmkxM2IzSnJabXh2ZHkxamFHVmpheXRxZDNNaUxDSnJhV1FpT2lJMU1tVTNOakl5TlRBeU1EYzJabVZrWVdJellqVXdabUV3TURJd1l6QmxZbVJsWTJGbU5EVmlZV0ZtWldGaFpqZGpOemc0TURGbVltWXlOekl3WVdNMUluMCIsInNpZ25hdHVyZSI6IkVLWGRrbFI3bWpXQUpadG5faVVVZU9rQlhxSFB2MnZEWU90TF85YWhFTVkxbE1QTmRaWnF5d2lLbU5IWjF6Z2NwMDR4YVN1OFk0Ump2RDNHQzhkQURnIn0sImV4cGlyZXNBdCI6IjIwMjYtMTEtMzBUMjA6MjU6NTMuMTA3WiIsImlkZW50aXR5U2hhMjU2IjpudWxsLCJsb2NhdGlvbnMiOlt7ImNvbmZpcm1lZEZhaWx1cmUiOnRydWUsImRldGFpbCI6IlNTSCBob3N0IHRydXN0IHZlcmlmaWNhdGlvbiBmYWlsZWQiLCJkbnMiOm51bGwsImVuZHBvaW50Ijp7Imhvc3RDYVNoYTI1NiI6IjRhNmY4ZjJjZjU5MDM1NjM3MmJjMmE2MGI0NTcxY2U2MzE1NTVlMzRlZWUzYTI3MGQxYzBlNmFmM2I0ZGE2N2QiLCJob3N0bmFtZSI6IjEyNy4wLjAuMSIsIm9wZXJhdGlvbiI6InNzaC11c2VyLWNlcnRpZmljYXRlIiwicG9ydCI6MjIyMiwidXNlckNhU2hhMjU2IjoiMTgwMDA1ZDAxZTgwYTIwNjJhZWE3MzMzNjk0NGMwZjcyODBkZGRhYzE3MWM2OTFkNzNkMzQ2MTNiMWFlNzk0ZCJ9LCJldmlkZW5jZSI6eyJwYXlsb2FkIjoiZXlKa1pYUmhhV3dpT2lKVFUwZ2dhRzl6ZENCMGNuVnpkQ0IyWlhKcFptbGpZWFJwYjI0Z1ptRnBiR1ZrSWl3aVpXNWtjRzlwYm5RaU9uc2lhRzl6ZEVOaFUyaGhNalUySWpvaU5HRTJaamhtTW1ObU5Ua3dNelUyTXpjeVltTXlZVFl3WWpRMU56RmpaVFl6TVRVMU5XVXpOR1ZsWlROaE1qY3daREZqTUdVMllXWXpZalJrWVRZM1pDSXNJbWh2YzNSdVlXMWxJam9pTVRJM0xqQXVNQzR4SWl3aWIzQmxjbUYwYVc5dUlqb2ljM05vTFhWelpYSXRZMlZ5ZEdsbWFXTmhkR1VpTENKd2IzSjBJam95TWpJeUxDSjFjMlZ5UTJGVGFHRXlOVFlpT2lJeE9EQXdNRFZrTURGbE9EQmhNakEyTW1GbFlUY3pNek0yT1RRMFl6Qm1Oekk0TUdSa1pHRmpNVGN4WXpZNU1XUTNNMlF6TkRZeE0ySXhZV1UzT1RSa0luMHNJbWxrWlc1MGFYUjVVMmhoTWpVMklqcHVkV3hzTENKcmFXNWtJam9pZDI5eWEyWnNiM2N0WTJobFkyc2lMQ0pzWVc1bElqb2liR2wyWlNJc0ltOWljMlZ5ZG1Wa1FYUWlPaUl5TURJMkxURXhMVE13VkRJd09qSTBPalV6TGpFd04xb2lMQ0p2Y0dWeVlYUnBiMjRpT2lKMWJuWmxjbWxtYVdWa0lpd2ljR0YwYUNJNklqUTNZVE5sTXpZMU5HRTNPVE5pWmpsbE9ESTJOR014TVRFd1lUSTFZMlpqTUdRME56Qm1OemN6TUdFeU5qSXlOakl6Tm1OaU1XRmxNalpqWldKaFlqQWlMQ0p3YjJ4cFkza2lPaUptTldZeVpEVTROekl6TldReVltUTFNVE00T0RRNE1HVXlNalppTlRFMFlUaGpOemMxTVdSaVptVXhaR016WXpnME5EWTFaRE15T1RBeFpqTTFaV1pqSWl3aWMyTm9aVzFoVm1WeWMybHZiaUk2TVN3aWMzTm9JanA3SW1odmMzUkRaWEowYVdacFkyRjBaU0k2Ym5Wc2JDd2lhRzl6ZEZSeWRYTjBJam9pY21WcVpXTjBaV1FpTENKMWMyVnlRMlZ5ZEdsbWFXTmhkR1VpT25zaVlXeG5iM0pwZEdodElqb2ljM05vTFdWa01qVTFNVGtpTENKaWFYUnpJam95TlRZc0ltTmhSbWx1WjJWeWNISnBiblFpT2lJeE9EQXdNRFZrTURGbE9EQmhNakEyTW1GbFlUY3pNek0yT1RRMFl6Qm1Oekk0TUdSa1pHRmpNVGN4WXpZNU1XUTNNMlF6TkRZeE0ySXhZV1UzT1RSa0lpd2laWGh3YVhKbGMwRjBJam9pTWpBeU5pMHhNUzB6TUZReU1Eb3pORG8xTWk0d01EQmFJaXdpWm1sdVoyVnljSEpwYm5RaU9pSTNNR1E1TlRBNU16YzNZell5Tm1KbE9USmhaVGhqT0RRMVlqWTFaREZtWWpSa1pEbGtaVE15TlRNd01HSXhNbUkxWWpSak1UQTBPV0prTmpCak9EQTRJbjBzSW5WelpYSlVjblZ6ZENJNkluVnVkbVZ5YVdacFpXUWlmU3dpZEdGeVoyVjBVMmhoTWpVMklqb2lNVEV6T1RRNE1qazVPR0pqTXpOaVl6Wm1ZbVZrTkdRNVltSTBOV1F5WVdRMU5UQXpPVFEyTWpJNFlURmlNakZpT1RKa09UZ3daVGRqTWpReE1qSmhNaUlzSW5SeWRYTjBJam9pY21WcVpXTjBaV1FpTENKMllXNTBZV2RsSWpvaVlYVjBiMjFoZEdsdmJpSXNJblpsY25OcGIyNGlPaUpsTnpGbVlqZGlZVEV6WmpObFltWmhPR1JqTUdNMU5qYzNPVFkyWlRsaFkySXlPVFV5WVRBNU1qZ3dOek5oTVRBeU5tRmhZekl6TkdNek1ESXhPVGhtSWl3aWQyOXlhMlpzYjNjaU9pSm9iM04wTFdOaExXRmpZMlZ6Y3lKOSIsInByb3RlY3RlZCI6ImV5SmhiR2NpT2lKRlpFUlRRU0lzSW5SNWNDSTZJblJ5ZFhOMGMzQmhiaTEzYjNKclpteHZkeTFqYUdWamF5dHFkM01pTENKcmFXUWlPaUkxTW1VM05qSXlOVEF5TURjMlptVmtZV0l6WWpVd1ptRXdNREl3WXpCbFltUmxZMkZtTkRWaVlXRm1aV0ZoWmpkak56ZzRNREZtWW1ZeU56SXdZV00xSW4wIiwic2lnbmF0dXJlIjoiRUtYZGtsUjdtaldBSlp0bl9pVVVlT2tCWHFIUHYydkRZT3RMXzlhaEVNWTFsTVBOZFpacXl3aUttTkhaMXpnY3AwNHhhU3U4WTRSanZEM0dDOGRBRGcifSwiZXhwaXJlc0F0IjoiMjAyNi0xMS0zMFQyMDoyNTo1My4xMDdaIiwiaWRlbnRpdHlTaGEyNTYiOm51bGwsIm9ic2VydmVkQXQiOiIyMDI2LTExLTMwVDIwOjI0OjUzLjEwN1oiLCJyZXRpcmVtZW50IjpudWxsLCJzc2giOnsiaG9zdENlcnRpZmljYXRlIjpudWxsLCJob3N0VHJ1c3QiOiJyZWplY3RlZCIsInVzZXJDZXJ0aWZpY2F0ZSI6eyJhbGdvcml0aG0iOiJzc2gtZWQyNTUxOSIsImJpdHMiOjI1NiwiY2FGaW5nZXJwcmludCI6IjE4MDAwNWQwMWU4MGEyMDYyYWVhNzMzMzY5NDRjMGY3MjgwZGRkYWMxNzFjNjkxZDczZDM0NjEzYjFhZTc5NGQiLCJleHBpcmVzQXQiOiIyMDI2LTExLTMwVDIwOjM0OjUyLjAwMFoiLCJmaW5nZXJwcmludCI6IjcwZDk1MDkzNzdjNjI2YmU5MmFlOGM4NDViNjVkMWZiNGRkOWRlMzI1MzAwYjEyYjViNGMxMDQ5YmQ2MGM4MDgifSwidXNlclRydXN0IjoidW52ZXJpZmllZCJ9LCJzdGF0dXMiOiJicm9rZW4iLCJ0cmFuc3BvcnQiOm51bGwsInRydXN0IjoicmVqZWN0ZWQiLCJ2YW50YWdlIjoiYXV0b21hdGlvbiJ9XSwib2JzZXJ2ZWRBdCI6IjIwMjYtMTEtMzBUMjA6MjQ6NTMuMTA3WiIsIm93bmVyIjp7ImlkIjoicGxhdGZvcm0iLCJuYW1lIjoiUHJpdmF0ZSBmaXh0dXJlIG93bmVyIn0sIm93bmVyU291cmNlIjoicGF0aCIsInBhdGgiOnsiZnJvbSI6eyJpZCI6ImVudHJ5Omhvc3QtY2EtYWNjZXNzIiwibmFtZSI6IkF1dG9tYXRpb24gb2JzZXJ2ZXIifSwiaWQiOiI0N2EzZTM2NTRhNzkzYmY5ZTgyNjRjMTExMGEyNWNmYzBkNDcwZjc3MzBhMjYyMjYyMzZjYjFhZTI2Y2ViYWIwIiwic291cmNlcyI6WyJtYW51YWwiXSwidG8iOnsiY2kiOnsiaWQiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsIm93bmVyIjp7ImlkIjoicGxhdGZvcm0iLCJuYW1lIjoiUHJpdmF0ZSBmaXh0dXJlIG93bmVyIn0sInN1cHBvcnQiOnsiaWQiOiJwbGF0Zm9ybSIsIm5hbWUiOiJQcml2YXRlIGZpeHR1cmUgb3duZXIifX0sImlkIjoiZ2F0ZXdheSIsIm5hbWUiOiJQcml2YXRlIGZpeHR1cmUgZ2F0ZXdheSJ9fSwicmV0aXJlbWVudCI6bnVsbCwic3NoIjp7Imhvc3RDZXJ0aWZpY2F0ZSI6bnVsbCwiaG9zdFRydXN0IjoicmVqZWN0ZWQiLCJ1c2VyQ2VydGlmaWNhdGUiOnsiYWxnb3JpdGhtIjoic3NoLWVkMjU1MTkiLCJiaXRzIjoyNTYsImNhRmluZ2VycHJpbnQiOiIxODAwMDVkMDFlODBhMjA2MmFlYTczMzM2OTQ0YzBmNzI4MGRkZGFjMTcxYzY5MWQ3M2QzNDYxM2IxYWU3OTRkIiwiZXhwaXJlc0F0IjoiMjAyNi0xMS0zMFQyMDozNDo1Mi4wMDBaIiwiZmluZ2VycHJpbnQiOiI3MGQ5NTA5Mzc3YzYyNmJlOTJhZThjODQ1YjY1ZDFmYjRkZDlkZTMyNTMwMGIxMmI1YjRjMTA0OWJkNjBjODA4In0sInVzZXJUcnVzdCI6InVudmVyaWZpZWQifSwic3RhdHVzIjoiYnJva2VuIiwidHJhbnNwb3J0IjpudWxsLCJ0cnVzdCI6InJlamVjdGVkIiwidmFudGFnZSI6ImF1dG9tYXRpb24ifV0sInBvbGljeSI6ImY1ZjJkNTg3MjM1ZDJiZDUxMzg4NDgwZTIyNmI1MTRhOGM3NzUxZGJmZTFkYzNjODQ0NjVkMzI5MDFmMzVlZmMiLCJyZXF1aXJlZExvY2F0aW9ucyI6eyI0N2EzZTM2NTRhNzkzYmY5ZTgyNjRjMTExMGEyNWNmYzBkNDcwZjc3MzBhMjYyMjYyMzZjYjFhZTI2Y2ViYWIwIjpbeyJlbmRwb2ludCI6eyJob3N0Q2FTaGEyNTYiOiI0YTZmOGYyY2Y1OTAzNTYzNzJiYzJhNjBiNDU3MWNlNjMxNTU1ZTM0ZWVlM2EyNzBkMWMwZTZhZjNiNGRhNjdkIiwiaG9zdG5hbWUiOiIxMjcuMC4wLjEiLCJvcGVyYXRpb24iOiJzc2gtdXNlci1jZXJ0aWZpY2F0ZSIsInBvcnQiOjIyMjIsInVzZXJDYVNoYTI1NiI6IjE4MDAwNWQwMWU4MGEyMDYyYWVhNzMzMzY5NDRjMGY3MjgwZGRkYWMxNzFjNjkxZDczZDM0NjEzYjFhZTc5NGQifSwiaWQiOiJhdXRvbWF0aW9uIiwic2lnbmVyIjoiNTJlNzYyMjUwMjA3NmZlZGFiM2I1MGZhMDAyMGMwZWJkZWNhZjQ1YmFhZmVhYWY3Yzc4ODAxZmJmMjcyMGFjNSJ9XX0sInNjaGVtYVZlcnNpb24iOjEsInNpbmNlIjoiMjAyNi0xMS0zMFQyMDoyNDo1My4wNjRaIiwic3RhdGUiOiJicm9rZW4iLCJzdWNjZXNzQ3JpdGVyaW9uIjoiQXV0aGVudGljYXRlIHRoZSBob3N0IHByaW5jaXBhbCBhbmQgYXV0b21hdGlvbiB1c2VyIGNlcnRpZmljYXRlIiwidGFyZ2V0U2hhMjU2IjoiMTEzOTQ4Mjk5OGJjMzNiYzZmYmVkNGQ5YmI0NWQyYWQ1NTAzOTQ2MjI4YTFiMjFiOTJkOTgwZTdjMjQxMjJhMiIsInZlcnNpb24iOiJlNzFmYjdiYTEzZjNlYmZhOGRjMGM1Njc3OTY2ZTlhY2IyOTUyYTA5MjgwNzNhMTAyNmFhYzIzNGMzMDIxOThmIiwid29ya2Zsb3ciOiJob3N0LWNhLWFjY2VzcyJ9",
+      "signature": "Wl-yxAgP20oLzjxp41asS9Gt3ffuDn6tbXLj0-ewp1O8kbhyM4OuP1pq_hmEIwxiwZz0MULghsZvpopkvpcvCQ"
+    },
+    "cbom": {
+      "$schema": "https://cyclonedx.org/schema/bom-1.6.schema.json",
+      "bomFormat": "CycloneDX",
+      "specVersion": "1.6",
+      "serialNumber": "urn:uuid:14c0abee-5666-4a76-bf81-2cadf89b67e6",
+      "version": 1,
+      "metadata": {
+        "timestamp": "2026-11-30T20:24:53.109Z",
+        "properties": [
+          {
+            "name": "trustspan:profile",
+            "value": "tls-x509"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "signed-verifier"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "signed-artifact-release"
+          },
+          {
+            "name": "trustspan:target",
+            "value": "1139482998bc33bc6fbed4d9bb45d2ad5503946228a1b21b92d980e7c24122a2"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "ssh-access"
+          },
+          {
+            "name": "trustspan:ssh-required-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:ssh-host-verified",
+            "value": "1"
+          },
+          {
+            "name": "trustspan:ssh-user-verified",
+            "value": "1"
+          },
+          {
+            "name": "trustspan:runtime-covered-paths",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:required-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:unobserved-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:required-verifier-decisions",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:observed-verifier-decisions",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:artifact-release-records",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:artifact-release-history-truncated",
+            "value": "false"
+          },
+          {
+            "name": "trustspan:managed-key-sources",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:current-managed-key-sources",
+            "value": "0"
+          }
+        ]
+      },
+      "components": [
+        {
+          "type": "cryptographic-asset",
+          "name": "ssh-ed25519",
+          "bom-ref": "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+          "cryptoProperties": {
+            "assetType": "algorithm"
+          },
+          "properties": [
+            {
+              "name": "trustspan:use",
+              "value": "ssh-host-public-key"
+            },
+            {
+              "name": "trustspan:public-key-bits",
+              "value": "256"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH host key e476a81abd2c",
+          "bom-ref": "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key",
+              "algorithmRef": "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+              "size": 256
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH user CA ada9feaca6fa",
+          "bom-ref": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key"
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH 2.0",
+          "bom-ref": "urn:trustspan:ssh-protocol:40698844d297fdc1c818e74072f7ba1229a267740a1fa27941dc49a0d128ccac",
+          "cryptoProperties": {
+            "assetType": "protocol",
+            "protocolProperties": {
+              "type": "ssh",
+              "version": "2.0"
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "ssh-ed25519",
+          "bom-ref": "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6",
+          "cryptoProperties": {
+            "assetType": "algorithm"
+          },
+          "properties": [
+            {
+              "name": "trustspan:use",
+              "value": "ssh-user-public-key"
+            },
+            {
+              "name": "trustspan:public-key-bits",
+              "value": "256"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH user certificate ca39d992feb0",
+          "bom-ref": "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0",
+          "cryptoProperties": {
+            "assetType": "certificate",
+            "certificateProperties": {
+              "certificateFormat": "OpenSSH",
+              "notValidAfter": "2026-11-30T20:34:52.000Z"
+            }
+          },
+          "properties": [
+            {
+              "name": "trustspan:ssh-issuing-key",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-subject-key-algorithm",
+              "value": "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH host CA c48f201f8203",
+          "bom-ref": "urn:trustspan:ssh-host-ca:9951e696e1cd458c46f33883cc30445194ff75edb401c0508977c48f201f8203",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key"
+            }
+          }
+        }
+      ],
+      "services": [
+        {
+          "name": "Workflow path 7a74e74c1a75",
+          "bom-ref": "urn:trustspan:path:dd059de4df3950cc903ec7d20ca79c13c95f2c8cabbd8b1d9f247a74e74c1a75",
+          "properties": [
+            {
+              "name": "trustspan:ssh-host-key-pin",
+              "value": "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c"
+            },
+            {
+              "name": "trustspan:ssh-user-ca-pin",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-host-check",
+              "value": "verified"
+            },
+            {
+              "name": "trustspan:ssh-user-check",
+              "value": "accepted"
+            },
+            {
+              "name": "trustspan:ssh-check-observed-at",
+              "value": "2026-11-30T20:24:53.057Z"
+            },
+            {
+              "name": "trustspan:ssh-source",
+              "value": "signed-live-client-check"
+            },
+            {
+              "name": "trustspan:ssh-user-certificate-tested",
+              "value": "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0"
+            }
+          ]
+        },
+        {
+          "name": "Workflow path 8ac3284d3e48",
+          "bom-ref": "urn:trustspan:path:e86c33be4d6023fdc8d6f4b02c8a0d55d3c5404b423c8cb9164b8ac3284d3e48",
+          "properties": [
+            {
+              "name": "trustspan:ssh-host-ca-pin",
+              "value": "urn:trustspan:ssh-host-ca:9951e696e1cd458c46f33883cc30445194ff75edb401c0508977c48f201f8203"
+            },
+            {
+              "name": "trustspan:ssh-user-ca-pin",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-host-check",
+              "value": "rejected"
+            },
+            {
+              "name": "trustspan:ssh-user-check",
+              "value": "unverified"
+            },
+            {
+              "name": "trustspan:ssh-check-observed-at",
+              "value": "2026-11-30T20:24:53.107Z"
+            },
+            {
+              "name": "trustspan:ssh-source",
+              "value": "signed-live-client-check"
+            }
+          ]
+        }
+      ],
+      "dependencies": [
+        {
+          "ref": "urn:trustspan:path:dd059de4df3950cc903ec7d20ca79c13c95f2c8cabbd8b1d9f247a74e74c1a75",
+          "dependsOn": [
+            "urn:trustspan:ssh-protocol:40698844d297fdc1c818e74072f7ba1229a267740a1fa27941dc49a0d128ccac",
+            "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c",
+            "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+            "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0",
+            "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa",
+            "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6"
+          ]
+        }
+      ]
+    }
+  },
+  "rawRejected": {
+    "report": {
+      "protected": "eyJhbGciOiJFZERTQSIsInR5cCI6InRydXN0c3Bhbi13b3JrZmxvdy1oZWFsdGgrandzIiwia2lkIjoiY2Y2ZjRlODcxNjJlYTlhOTVlYjViMzg2MTE1YzExZTM0Y2FkY2RlZDMyODgwYjg3YjI4YWMwOTFlODliNDVhMyJ9",
+      "payload": "eyJhdCI6IjIwMjYtMTEtMzBUMjA6MjQ6NTMuMTIwWiIsImluY2lkZW50Ijp7ImlkIjoiOTFlZjAwNmZlNTQxMzA5M2RhNjBiMTQyYmJhOGQ1ZmEyZGQ3NDEyYjU4ZTc2MWQ5Yzk3NGE4OTAxNWJkZDExYSIsIm9wZW4iOnRydWV9LCJraW5kIjoid29ya2Zsb3ctaGVhbHRoIiwibWF4QWdlU2Vjb25kcyI6NjAsInBhdGhzIjpbeyJjb25maXJtZWRGYWlsdXJlIjp0cnVlLCJkZXRhaWwiOiJTU0ggaG9zdCB0cnVzdCB2ZXJpZmljYXRpb24gZmFpbGVkIiwiZG5zIjpudWxsLCJlbmRwb2ludCI6eyJob3N0Q2FTaGEyNTYiOiI0YTZmOGYyY2Y1OTAzNTYzNzJiYzJhNjBiNDU3MWNlNjMxNTU1ZTM0ZWVlM2EyNzBkMWMwZTZhZjNiNGRhNjdkIiwiaG9zdG5hbWUiOiIxMjcuMC4wLjEiLCJvcGVyYXRpb24iOiJzc2gtdXNlci1jZXJ0aWZpY2F0ZSIsInBvcnQiOjIyMjIsInVzZXJDYVNoYTI1NiI6IjE4MDAwNWQwMWU4MGEyMDYyYWVhNzMzMzY5NDRjMGY3MjgwZGRkYWMxNzFjNjkxZDczZDM0NjEzYjFhZTc5NGQifSwiZXZpZGVuY2UiOnsicGF5bG9hZCI6ImV5SmtaWFJoYVd3aU9pSlRVMGdnYUc5emRDQjBjblZ6ZENCMlpYSnBabWxqWVhScGIyNGdabUZwYkdWa0lpd2laVzVrY0c5cGJuUWlPbnNpYUc5emRFTmhVMmhoTWpVMklqb2lOR0UyWmpobU1tTm1OVGt3TXpVMk16Y3lZbU15WVRZd1lqUTFOekZqWlRZek1UVTFOV1V6TkdWbFpUTmhNamN3WkRGak1HVTJZV1l6WWpSa1lUWTNaQ0lzSW1odmMzUnVZVzFsSWpvaU1USTNMakF1TUM0eElpd2liM0JsY21GMGFXOXVJam9pYzNOb0xYVnpaWEl0WTJWeWRHbG1hV05oZEdVaUxDSndiM0owSWpveU1qSXlMQ0oxYzJWeVEyRlRhR0V5TlRZaU9pSXhPREF3TURWa01ERmxPREJoTWpBMk1tRmxZVGN6TXpNMk9UUTBZekJtTnpJNE1HUmtaR0ZqTVRjeFl6WTVNV1EzTTJRek5EWXhNMkl4WVdVM09UUmtJbjBzSW1sa1pXNTBhWFI1VTJoaE1qVTJJanB1ZFd4c0xDSnJhVzVrSWpvaWQyOXlhMlpzYjNjdFkyaGxZMnNpTENKc1lXNWxJam9pYkdsMlpTSXNJbTlpYzJWeWRtVmtRWFFpT2lJeU1ESTJMVEV4TFRNd1ZESXdPakkwT2pVekxqRXhPVm9pTENKdmNHVnlZWFJwYjI0aU9pSjFiblpsY21sbWFXVmtJaXdpY0dGMGFDSTZJalEzWVRObE16WTFOR0UzT1ROaVpqbGxPREkyTkdNeE1URXdZVEkxWTJaak1HUTBOekJtTnpjek1HRXlOakl5TmpJek5tTmlNV0ZsTWpaalpXSmhZakFpTENKd2IyeHBZM2tpT2lKbU5XWXlaRFU0TnpJek5XUXlZbVExTVRNNE9EUTRNR1V5TWpaaU5URTBZVGhqTnpjMU1XUmlabVV4WkdNell6ZzBORFkxWkRNeU9UQXhaak0xWldaaklpd2ljMk5vWlcxaFZtVnljMmx2YmlJNk1Td2ljM05vSWpwN0ltaHZjM1JEWlhKMGFXWnBZMkYwWlNJNmJuVnNiQ3dpYUc5emRGUnlkWE4wSWpvaWNtVnFaV04wWldRaUxDSjFjMlZ5UTJWeWRHbG1hV05oZEdVaU9uc2lZV3huYjNKcGRHaHRJam9pYzNOb0xXVmtNalUxTVRraUxDSmlhWFJ6SWpveU5UWXNJbU5oUm1sdVoyVnljSEpwYm5RaU9pSXhPREF3TURWa01ERmxPREJoTWpBMk1tRmxZVGN6TXpNMk9UUTBZekJtTnpJNE1HUmtaR0ZqTVRjeFl6WTVNV1EzTTJRek5EWXhNMkl4WVdVM09UUmtJaXdpWlhod2FYSmxjMEYwSWpvaU1qQXlOaTB4TVMwek1GUXlNRG96TkRvMU1pNHdNREJhSWl3aVptbHVaMlZ5Y0hKcGJuUWlPaUkzTUdRNU5UQTVNemMzWXpZeU5tSmxPVEpoWlRoak9EUTFZalkxWkRGbVlqUmtaRGxrWlRNeU5UTXdNR0l4TW1JMVlqUmpNVEEwT1dKa05qQmpPREE0SW4wc0luVnpaWEpVY25WemRDSTZJblZ1ZG1WeWFXWnBaV1FpZlN3aWRHRnlaMlYwVTJoaE1qVTJJam9pTVRFek9UUTRNams1T0dKak16TmlZelptWW1Wa05HUTVZbUkwTldReVlXUTFOVEF6T1RRMk1qSTRZVEZpTWpGaU9USmtPVGd3WlRkak1qUXhNakpoTWlJc0luUnlkWE4wSWpvaWNtVnFaV04wWldRaUxDSjJZVzUwWVdkbElqb2lZWFYwYjIxaGRHbHZiaUlzSW5abGNuTnBiMjRpT2lKbE56Rm1ZamRpWVRFelpqTmxZbVpoT0dSak1HTTFOamMzT1RZMlpUbGhZMkl5T1RVeVlUQTVNamd3TnpOaE1UQXlObUZoWXpJek5HTXpNREl4T1RobUlpd2lkMjl5YTJac2IzY2lPaUpvYjNOMExXTmhMV0ZqWTJWemN5SjkiLCJwcm90ZWN0ZWQiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SW5SeWRYTjBjM0JoYmkxM2IzSnJabXh2ZHkxamFHVmpheXRxZDNNaUxDSnJhV1FpT2lJMU1tVTNOakl5TlRBeU1EYzJabVZrWVdJellqVXdabUV3TURJd1l6QmxZbVJsWTJGbU5EVmlZV0ZtWldGaFpqZGpOemc0TURGbVltWXlOekl3WVdNMUluMCIsInNpZ25hdHVyZSI6IlNnTE55SDVFY1V4cTk5YXhKUi1la21iUktSYndqOV90V1FxWVpkMWRnd19XVUdIUUFMbjBnWFFMR1F5My0yUlJXSjlsQy1Ib0JIZFB2U1JKN19IaUJBIn0sImV4cGlyZXNBdCI6IjIwMjYtMTEtMzBUMjA6MjU6NTMuMTE5WiIsImlkZW50aXR5U2hhMjU2IjpudWxsLCJsb2NhdGlvbnMiOlt7ImNvbmZpcm1lZEZhaWx1cmUiOnRydWUsImRldGFpbCI6IlNTSCBob3N0IHRydXN0IHZlcmlmaWNhdGlvbiBmYWlsZWQiLCJkbnMiOm51bGwsImVuZHBvaW50Ijp7Imhvc3RDYVNoYTI1NiI6IjRhNmY4ZjJjZjU5MDM1NjM3MmJjMmE2MGI0NTcxY2U2MzE1NTVlMzRlZWUzYTI3MGQxYzBlNmFmM2I0ZGE2N2QiLCJob3N0bmFtZSI6IjEyNy4wLjAuMSIsIm9wZXJhdGlvbiI6InNzaC11c2VyLWNlcnRpZmljYXRlIiwicG9ydCI6MjIyMiwidXNlckNhU2hhMjU2IjoiMTgwMDA1ZDAxZTgwYTIwNjJhZWE3MzMzNjk0NGMwZjcyODBkZGRhYzE3MWM2OTFkNzNkMzQ2MTNiMWFlNzk0ZCJ9LCJldmlkZW5jZSI6eyJwYXlsb2FkIjoiZXlKa1pYUmhhV3dpT2lKVFUwZ2dhRzl6ZENCMGNuVnpkQ0IyWlhKcFptbGpZWFJwYjI0Z1ptRnBiR1ZrSWl3aVpXNWtjRzlwYm5RaU9uc2lhRzl6ZEVOaFUyaGhNalUySWpvaU5HRTJaamhtTW1ObU5Ua3dNelUyTXpjeVltTXlZVFl3WWpRMU56RmpaVFl6TVRVMU5XVXpOR1ZsWlROaE1qY3daREZqTUdVMllXWXpZalJrWVRZM1pDSXNJbWh2YzNSdVlXMWxJam9pTVRJM0xqQXVNQzR4SWl3aWIzQmxjbUYwYVc5dUlqb2ljM05vTFhWelpYSXRZMlZ5ZEdsbWFXTmhkR1VpTENKd2IzSjBJam95TWpJeUxDSjFjMlZ5UTJGVGFHRXlOVFlpT2lJeE9EQXdNRFZrTURGbE9EQmhNakEyTW1GbFlUY3pNek0yT1RRMFl6Qm1Oekk0TUdSa1pHRmpNVGN4WXpZNU1XUTNNMlF6TkRZeE0ySXhZV1UzT1RSa0luMHNJbWxrWlc1MGFYUjVVMmhoTWpVMklqcHVkV3hzTENKcmFXNWtJam9pZDI5eWEyWnNiM2N0WTJobFkyc2lMQ0pzWVc1bElqb2liR2wyWlNJc0ltOWljMlZ5ZG1Wa1FYUWlPaUl5TURJMkxURXhMVE13VkRJd09qSTBPalV6TGpFeE9Wb2lMQ0p2Y0dWeVlYUnBiMjRpT2lKMWJuWmxjbWxtYVdWa0lpd2ljR0YwYUNJNklqUTNZVE5sTXpZMU5HRTNPVE5pWmpsbE9ESTJOR014TVRFd1lUSTFZMlpqTUdRME56Qm1OemN6TUdFeU5qSXlOakl6Tm1OaU1XRmxNalpqWldKaFlqQWlMQ0p3YjJ4cFkza2lPaUptTldZeVpEVTROekl6TldReVltUTFNVE00T0RRNE1HVXlNalppTlRFMFlUaGpOemMxTVdSaVptVXhaR016WXpnME5EWTFaRE15T1RBeFpqTTFaV1pqSWl3aWMyTm9aVzFoVm1WeWMybHZiaUk2TVN3aWMzTm9JanA3SW1odmMzUkRaWEowYVdacFkyRjBaU0k2Ym5Wc2JDd2lhRzl6ZEZSeWRYTjBJam9pY21WcVpXTjBaV1FpTENKMWMyVnlRMlZ5ZEdsbWFXTmhkR1VpT25zaVlXeG5iM0pwZEdodElqb2ljM05vTFdWa01qVTFNVGtpTENKaWFYUnpJam95TlRZc0ltTmhSbWx1WjJWeWNISnBiblFpT2lJeE9EQXdNRFZrTURGbE9EQmhNakEyTW1GbFlUY3pNek0yT1RRMFl6Qm1Oekk0TUdSa1pHRmpNVGN4WXpZNU1XUTNNMlF6TkRZeE0ySXhZV1UzT1RSa0lpd2laWGh3YVhKbGMwRjBJam9pTWpBeU5pMHhNUzB6TUZReU1Eb3pORG8xTWk0d01EQmFJaXdpWm1sdVoyVnljSEpwYm5RaU9pSTNNR1E1TlRBNU16YzNZell5Tm1KbE9USmhaVGhqT0RRMVlqWTFaREZtWWpSa1pEbGtaVE15TlRNd01HSXhNbUkxWWpSak1UQTBPV0prTmpCak9EQTRJbjBzSW5WelpYSlVjblZ6ZENJNkluVnVkbVZ5YVdacFpXUWlmU3dpZEdGeVoyVjBVMmhoTWpVMklqb2lNVEV6T1RRNE1qazVPR0pqTXpOaVl6Wm1ZbVZrTkdRNVltSTBOV1F5WVdRMU5UQXpPVFEyTWpJNFlURmlNakZpT1RKa09UZ3daVGRqTWpReE1qSmhNaUlzSW5SeWRYTjBJam9pY21WcVpXTjBaV1FpTENKMllXNTBZV2RsSWpvaVlYVjBiMjFoZEdsdmJpSXNJblpsY25OcGIyNGlPaUpsTnpGbVlqZGlZVEV6WmpObFltWmhPR1JqTUdNMU5qYzNPVFkyWlRsaFkySXlPVFV5WVRBNU1qZ3dOek5oTVRBeU5tRmhZekl6TkdNek1ESXhPVGhtSWl3aWQyOXlhMlpzYjNjaU9pSm9iM04wTFdOaExXRmpZMlZ6Y3lKOSIsInByb3RlY3RlZCI6ImV5SmhiR2NpT2lKRlpFUlRRU0lzSW5SNWNDSTZJblJ5ZFhOMGMzQmhiaTEzYjNKclpteHZkeTFqYUdWamF5dHFkM01pTENKcmFXUWlPaUkxTW1VM05qSXlOVEF5TURjMlptVmtZV0l6WWpVd1ptRXdNREl3WXpCbFltUmxZMkZtTkRWaVlXRm1aV0ZoWmpkak56ZzRNREZtWW1ZeU56SXdZV00xSW4wIiwic2lnbmF0dXJlIjoiU2dMTnlINUVjVXhxOTlheEpSLWVrbWJSS1Jid2o5X3RXUXFZWmQxZGd3X1dVR0hRQUxuMGdYUUxHUXkzLTJSUldKOWxDLUhvQkhkUHZTUko3X0hpQkEifSwiZXhwaXJlc0F0IjoiMjAyNi0xMS0zMFQyMDoyNTo1My4xMTlaIiwiaWRlbnRpdHlTaGEyNTYiOm51bGwsIm9ic2VydmVkQXQiOiIyMDI2LTExLTMwVDIwOjI0OjUzLjExOVoiLCJyZXRpcmVtZW50IjpudWxsLCJzc2giOnsiaG9zdENlcnRpZmljYXRlIjpudWxsLCJob3N0VHJ1c3QiOiJyZWplY3RlZCIsInVzZXJDZXJ0aWZpY2F0ZSI6eyJhbGdvcml0aG0iOiJzc2gtZWQyNTUxOSIsImJpdHMiOjI1NiwiY2FGaW5nZXJwcmludCI6IjE4MDAwNWQwMWU4MGEyMDYyYWVhNzMzMzY5NDRjMGY3MjgwZGRkYWMxNzFjNjkxZDczZDM0NjEzYjFhZTc5NGQiLCJleHBpcmVzQXQiOiIyMDI2LTExLTMwVDIwOjM0OjUyLjAwMFoiLCJmaW5nZXJwcmludCI6IjcwZDk1MDkzNzdjNjI2YmU5MmFlOGM4NDViNjVkMWZiNGRkOWRlMzI1MzAwYjEyYjViNGMxMDQ5YmQ2MGM4MDgifSwidXNlclRydXN0IjoidW52ZXJpZmllZCJ9LCJzdGF0dXMiOiJicm9rZW4iLCJ0cmFuc3BvcnQiOm51bGwsInRydXN0IjoicmVqZWN0ZWQiLCJ2YW50YWdlIjoiYXV0b21hdGlvbiJ9XSwib2JzZXJ2ZWRBdCI6IjIwMjYtMTEtMzBUMjA6MjQ6NTMuMTE5WiIsIm93bmVyIjp7ImlkIjoicGxhdGZvcm0iLCJuYW1lIjoiUHJpdmF0ZSBmaXh0dXJlIG93bmVyIn0sIm93bmVyU291cmNlIjoicGF0aCIsInBhdGgiOnsiZnJvbSI6eyJpZCI6ImVudHJ5Omhvc3QtY2EtYWNjZXNzIiwibmFtZSI6IkF1dG9tYXRpb24gb2JzZXJ2ZXIifSwiaWQiOiI0N2EzZTM2NTRhNzkzYmY5ZTgyNjRjMTExMGEyNWNmYzBkNDcwZjc3MzBhMjYyMjYyMzZjYjFhZTI2Y2ViYWIwIiwic291cmNlcyI6WyJtYW51YWwiXSwidG8iOnsiY2kiOnsiaWQiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsIm93bmVyIjp7ImlkIjoicGxhdGZvcm0iLCJuYW1lIjoiUHJpdmF0ZSBmaXh0dXJlIG93bmVyIn0sInN1cHBvcnQiOnsiaWQiOiJwbGF0Zm9ybSIsIm5hbWUiOiJQcml2YXRlIGZpeHR1cmUgb3duZXIifX0sImlkIjoiZ2F0ZXdheSIsIm5hbWUiOiJQcml2YXRlIGZpeHR1cmUgZ2F0ZXdheSJ9fSwicmV0aXJlbWVudCI6bnVsbCwic3NoIjp7Imhvc3RDZXJ0aWZpY2F0ZSI6bnVsbCwiaG9zdFRydXN0IjoicmVqZWN0ZWQiLCJ1c2VyQ2VydGlmaWNhdGUiOnsiYWxnb3JpdGhtIjoic3NoLWVkMjU1MTkiLCJiaXRzIjoyNTYsImNhRmluZ2VycHJpbnQiOiIxODAwMDVkMDFlODBhMjA2MmFlYTczMzM2OTQ0YzBmNzI4MGRkZGFjMTcxYzY5MWQ3M2QzNDYxM2IxYWU3OTRkIiwiZXhwaXJlc0F0IjoiMjAyNi0xMS0zMFQyMDozNDo1Mi4wMDBaIiwiZmluZ2VycHJpbnQiOiI3MGQ5NTA5Mzc3YzYyNmJlOTJhZThjODQ1YjY1ZDFmYjRkZDlkZTMyNTMwMGIxMmI1YjRjMTA0OWJkNjBjODA4In0sInVzZXJUcnVzdCI6InVudmVyaWZpZWQifSwic3RhdHVzIjoiYnJva2VuIiwidHJhbnNwb3J0IjpudWxsLCJ0cnVzdCI6InJlamVjdGVkIiwidmFudGFnZSI6ImF1dG9tYXRpb24ifV0sInBvbGljeSI6ImY1ZjJkNTg3MjM1ZDJiZDUxMzg4NDgwZTIyNmI1MTRhOGM3NzUxZGJmZTFkYzNjODQ0NjVkMzI5MDFmMzVlZmMiLCJyZXF1aXJlZExvY2F0aW9ucyI6eyI0N2EzZTM2NTRhNzkzYmY5ZTgyNjRjMTExMGEyNWNmYzBkNDcwZjc3MzBhMjYyMjYyMzZjYjFhZTI2Y2ViYWIwIjpbeyJlbmRwb2ludCI6eyJob3N0Q2FTaGEyNTYiOiI0YTZmOGYyY2Y1OTAzNTYzNzJiYzJhNjBiNDU3MWNlNjMxNTU1ZTM0ZWVlM2EyNzBkMWMwZTZhZjNiNGRhNjdkIiwiaG9zdG5hbWUiOiIxMjcuMC4wLjEiLCJvcGVyYXRpb24iOiJzc2gtdXNlci1jZXJ0aWZpY2F0ZSIsInBvcnQiOjIyMjIsInVzZXJDYVNoYTI1NiI6IjE4MDAwNWQwMWU4MGEyMDYyYWVhNzMzMzY5NDRjMGY3MjgwZGRkYWMxNzFjNjkxZDczZDM0NjEzYjFhZTc5NGQifSwiaWQiOiJhdXRvbWF0aW9uIiwic2lnbmVyIjoiNTJlNzYyMjUwMjA3NmZlZGFiM2I1MGZhMDAyMGMwZWJkZWNhZjQ1YmFhZmVhYWY3Yzc4ODAxZmJmMjcyMGFjNSJ9XX0sInNjaGVtYVZlcnNpb24iOjEsInNpbmNlIjoiMjAyNi0xMS0zMFQyMDoyNDo1My4wNjRaIiwic3RhdGUiOiJicm9rZW4iLCJzdWNjZXNzQ3JpdGVyaW9uIjoiQXV0aGVudGljYXRlIHRoZSBob3N0IHByaW5jaXBhbCBhbmQgYXV0b21hdGlvbiB1c2VyIGNlcnRpZmljYXRlIiwidGFyZ2V0U2hhMjU2IjoiMTEzOTQ4Mjk5OGJjMzNiYzZmYmVkNGQ5YmI0NWQyYWQ1NTAzOTQ2MjI4YTFiMjFiOTJkOTgwZTdjMjQxMjJhMiIsInZlcnNpb24iOiJlNzFmYjdiYTEzZjNlYmZhOGRjMGM1Njc3OTY2ZTlhY2IyOTUyYTA5MjgwNzNhMTAyNmFhYzIzNGMzMDIxOThmIiwid29ya2Zsb3ciOiJob3N0LWNhLWFjY2VzcyJ9",
+      "signature": "w-Lwgz-QcaJ1r69JG22ZGZtcZFH7qQSe11mh2lecpakFleDlXkQSfEvJa9QHUZ--m9YcKASmqFEZiuCBAYKKDQ"
+    },
+    "cbom": {
+      "$schema": "https://cyclonedx.org/schema/bom-1.6.schema.json",
+      "bomFormat": "CycloneDX",
+      "specVersion": "1.6",
+      "serialNumber": "urn:uuid:adffbd44-5479-4ac3-b280-7eb4cec7ce85",
+      "version": 1,
+      "metadata": {
+        "timestamp": "2026-11-30T20:24:53.121Z",
+        "properties": [
+          {
+            "name": "trustspan:profile",
+            "value": "tls-x509"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "signed-verifier"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "signed-artifact-release"
+          },
+          {
+            "name": "trustspan:target",
+            "value": "1139482998bc33bc6fbed4d9bb45d2ad5503946228a1b21b92d980e7c24122a2"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "ssh-access"
+          },
+          {
+            "name": "trustspan:ssh-required-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:ssh-host-verified",
+            "value": "1"
+          },
+          {
+            "name": "trustspan:ssh-user-verified",
+            "value": "1"
+          },
+          {
+            "name": "trustspan:runtime-covered-paths",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:required-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:unobserved-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:required-verifier-decisions",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:observed-verifier-decisions",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:artifact-release-records",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:artifact-release-history-truncated",
+            "value": "false"
+          },
+          {
+            "name": "trustspan:managed-key-sources",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:current-managed-key-sources",
+            "value": "0"
+          }
+        ]
+      },
+      "components": [
+        {
+          "type": "cryptographic-asset",
+          "name": "ssh-ed25519",
+          "bom-ref": "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+          "cryptoProperties": {
+            "assetType": "algorithm"
+          },
+          "properties": [
+            {
+              "name": "trustspan:use",
+              "value": "ssh-host-public-key"
+            },
+            {
+              "name": "trustspan:public-key-bits",
+              "value": "256"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH host key e476a81abd2c",
+          "bom-ref": "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key",
+              "algorithmRef": "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+              "size": 256
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH user CA ada9feaca6fa",
+          "bom-ref": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key"
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH 2.0",
+          "bom-ref": "urn:trustspan:ssh-protocol:40698844d297fdc1c818e74072f7ba1229a267740a1fa27941dc49a0d128ccac",
+          "cryptoProperties": {
+            "assetType": "protocol",
+            "protocolProperties": {
+              "type": "ssh",
+              "version": "2.0"
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "ssh-ed25519",
+          "bom-ref": "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6",
+          "cryptoProperties": {
+            "assetType": "algorithm"
+          },
+          "properties": [
+            {
+              "name": "trustspan:use",
+              "value": "ssh-user-public-key"
+            },
+            {
+              "name": "trustspan:public-key-bits",
+              "value": "256"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH user certificate ca39d992feb0",
+          "bom-ref": "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0",
+          "cryptoProperties": {
+            "assetType": "certificate",
+            "certificateProperties": {
+              "certificateFormat": "OpenSSH",
+              "notValidAfter": "2026-11-30T20:34:52.000Z"
+            }
+          },
+          "properties": [
+            {
+              "name": "trustspan:ssh-issuing-key",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-subject-key-algorithm",
+              "value": "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH host CA c48f201f8203",
+          "bom-ref": "urn:trustspan:ssh-host-ca:9951e696e1cd458c46f33883cc30445194ff75edb401c0508977c48f201f8203",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key"
+            }
+          }
+        }
+      ],
+      "services": [
+        {
+          "name": "Workflow path 7a74e74c1a75",
+          "bom-ref": "urn:trustspan:path:dd059de4df3950cc903ec7d20ca79c13c95f2c8cabbd8b1d9f247a74e74c1a75",
+          "properties": [
+            {
+              "name": "trustspan:ssh-host-key-pin",
+              "value": "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c"
+            },
+            {
+              "name": "trustspan:ssh-user-ca-pin",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-host-check",
+              "value": "verified"
+            },
+            {
+              "name": "trustspan:ssh-user-check",
+              "value": "accepted"
+            },
+            {
+              "name": "trustspan:ssh-check-observed-at",
+              "value": "2026-11-30T20:24:53.057Z"
+            },
+            {
+              "name": "trustspan:ssh-source",
+              "value": "signed-live-client-check"
+            },
+            {
+              "name": "trustspan:ssh-user-certificate-tested",
+              "value": "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0"
+            }
+          ]
+        },
+        {
+          "name": "Workflow path 8ac3284d3e48",
+          "bom-ref": "urn:trustspan:path:e86c33be4d6023fdc8d6f4b02c8a0d55d3c5404b423c8cb9164b8ac3284d3e48",
+          "properties": [
+            {
+              "name": "trustspan:ssh-host-ca-pin",
+              "value": "urn:trustspan:ssh-host-ca:9951e696e1cd458c46f33883cc30445194ff75edb401c0508977c48f201f8203"
+            },
+            {
+              "name": "trustspan:ssh-user-ca-pin",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-host-check",
+              "value": "rejected"
+            },
+            {
+              "name": "trustspan:ssh-user-check",
+              "value": "unverified"
+            },
+            {
+              "name": "trustspan:ssh-check-observed-at",
+              "value": "2026-11-30T20:24:53.119Z"
+            },
+            {
+              "name": "trustspan:ssh-source",
+              "value": "signed-live-client-check"
+            }
+          ]
+        }
+      ],
+      "dependencies": [
+        {
+          "ref": "urn:trustspan:path:dd059de4df3950cc903ec7d20ca79c13c95f2c8cabbd8b1d9f247a74e74c1a75",
+          "dependsOn": [
+            "urn:trustspan:ssh-protocol:40698844d297fdc1c818e74072f7ba1229a267740a1fa27941dc49a0d128ccac",
+            "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c",
+            "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+            "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0",
+            "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa",
+            "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6"
+          ]
+        }
+      ]
+    }
+  },
+  "recovered": {
+    "report": {
+      "protected": "eyJhbGciOiJFZERTQSIsInR5cCI6InRydXN0c3Bhbi13b3JrZmxvdy1oZWFsdGgrandzIiwia2lkIjoiY2Y2ZjRlODcxNjJlYTlhOTVlYjViMzg2MTE1YzExZTM0Y2FkY2RlZDMyODgwYjg3YjI4YWMwOTFlODliNDVhMyJ9",
+      "payload": "eyJhdCI6IjIwMjYtMTEtMzBUMjA6MjQ6NTMuMTI5WiIsImluY2lkZW50Ijp7ImlkIjoiOTFlZjAwNmZlNTQxMzA5M2RhNjBiMTQyYmJhOGQ1ZmEyZGQ3NDEyYjU4ZTc2MWQ5Yzk3NGE4OTAxNWJkZDExYSIsIm9wZW4iOmZhbHNlfSwia2luZCI6IndvcmtmbG93LWhlYWx0aCIsIm1heEFnZVNlY29uZHMiOjYwLCJwYXRocyI6W3siY29uZmlybWVkRmFpbHVyZSI6ZmFsc2UsImRldGFpbCI6IlBpbm5lZCBTU0ggaG9zdCB0cnVzdCBhbmQgdXNlciBjZXJ0aWZpY2F0ZSBhdXRoZW50aWNhdGVkIiwiZG5zIjpudWxsLCJlbmRwb2ludCI6eyJob3N0Q2FTaGEyNTYiOiI0YTZmOGYyY2Y1OTAzNTYzNzJiYzJhNjBiNDU3MWNlNjMxNTU1ZTM0ZWVlM2EyNzBkMWMwZTZhZjNiNGRhNjdkIiwiaG9zdG5hbWUiOiIxMjcuMC4wLjEiLCJvcGVyYXRpb24iOiJzc2gtdXNlci1jZXJ0aWZpY2F0ZSIsInBvcnQiOjIyMjIsInVzZXJDYVNoYTI1NiI6IjE4MDAwNWQwMWU4MGEyMDYyYWVhNzMzMzY5NDRjMGY3MjgwZGRkYWMxNzFjNjkxZDczZDM0NjEzYjFhZTc5NGQifSwiZXZpZGVuY2UiOnsicGF5bG9hZCI6ImV5SmtaWFJoYVd3aU9pSlFhVzV1WldRZ1UxTklJR2h2YzNRZ2RISjFjM1FnWVc1a0lIVnpaWElnWTJWeWRHbG1hV05oZEdVZ1lYVjBhR1Z1ZEdsallYUmxaQ0lzSW1WdVpIQnZhVzUwSWpwN0ltaHZjM1JEWVZOb1lUSTFOaUk2SWpSaE5tWTRaakpqWmpVNU1ETTFOak0zTW1Kak1tRTJNR0kwTlRjeFkyVTJNekUxTlRWbE16UmxaV1V6WVRJM01HUXhZekJsTm1GbU0ySTBaR0UyTjJRaUxDSm9iM04wYm1GdFpTSTZJakV5Tnk0d0xqQXVNU0lzSW05d1pYSmhkR2x2YmlJNkluTnphQzExYzJWeUxXTmxjblJwWm1sallYUmxJaXdpY0c5eWRDSTZNakl5TWl3aWRYTmxja05oVTJoaE1qVTJJam9pTVRnd01EQTFaREF4WlRnd1lUSXdOakpoWldFM016TXpOamswTkdNd1pqY3lPREJrWkdSaFl6RTNNV00yT1RGa056TmtNelEyTVROaU1XRmxOemswWkNKOUxDSnBaR1Z1ZEdsMGVWTm9ZVEkxTmlJNklqY3dNemMzWWpVMllXVTBObVZqTVRreVkySmxORFExTm1Vd1ltVm1PR1UwTnpNeU5qa3pOakl3TmpJMlltVTBNVEpoT0Rkak56UmhNVGhoTmpZMk1ERWlMQ0pyYVc1a0lqb2lkMjl5YTJac2IzY3RZMmhsWTJzaUxDSnNZVzVsSWpvaWJHbDJaU0lzSW05aWMyVnlkbVZrUVhRaU9pSXlNREkyTFRFeExUTXdWREl3T2pJME9qVXpMakV5T0ZvaUxDSnZjR1Z5WVhScGIyNGlPaUp3WVhOelpXUWlMQ0p3WVhSb0lqb2lORGRoTTJVek5qVTBZVGM1TTJKbU9XVTRNalkwWXpFeE1UQmhNalZqWm1Nd1pEUTNNR1kzTnpNd1lUSTJNakkyTWpNMlkySXhZV1V5Tm1ObFltRmlNQ0lzSW5CdmJHbGplU0k2SW1ZMVpqSmtOVGczTWpNMVpESmlaRFV4TXpnNE5EZ3daVEl5Tm1JMU1UUmhPR00zTnpVeFpHSm1aVEZrWXpOak9EUTBOalZrTXpJNU1ERm1NelZsWm1NaUxDSnpZMmhsYldGV1pYSnphVzl1SWpveExDSnpjMmdpT25zaWFHOXpkRU5sY25ScFptbGpZWFJsSWpwN0ltRnNaMjl5YVhSb2JTSTZJbk56YUMxbFpESTFOVEU1SWl3aVkyRkdhVzVuWlhKd2NtbHVkQ0k2SWpSaE5tWTRaakpqWmpVNU1ETTFOak0zTW1Kak1tRTJNR0kwTlRjeFkyVTJNekUxTlRWbE16UmxaV1V6WVRJM01HUXhZekJsTm1GbU0ySTBaR0UyTjJRaUxDSndkV0pzYVdOTFpYbEdhVzVuWlhKd2NtbHVkQ0k2SWpjd016YzNZalUyWVdVME5tVmpNVGt5WTJKbE5EUTFObVV3WW1WbU9HVTBOek15Tmprek5qSXdOakkyWW1VME1USmhPRGRqTnpSaE1UaGhOalkyTURFaUxDSnpaWEpwWVd3aU9pSTFJbjBzSW1odmMzUlVjblZ6ZENJNkluWmxjbWxtYVdWa0lpd2lkWE5sY2tObGNuUnBabWxqWVhSbElqcDdJbUZzWjI5eWFYUm9iU0k2SW5OemFDMWxaREkxTlRFNUlpd2lZbWwwY3lJNk1qVTJMQ0pqWVVacGJtZGxjbkJ5YVc1MElqb2lNVGd3TURBMVpEQXhaVGd3WVRJd05qSmhaV0UzTXpNek5qazBOR013WmpjeU9EQmtaR1JoWXpFM01XTTJPVEZrTnpOa016UTJNVE5pTVdGbE56azBaQ0lzSW1WNGNHbHlaWE5CZENJNklqSXdNall0TVRFdE16QlVNakE2TXpRNk5USXVNREF3V2lJc0ltWnBibWRsY25CeWFXNTBJam9pTnpCa09UVXdPVE0zTjJNMk1qWmlaVGt5WVdVNFl6ZzBOV0kyTldReFptSTBaR1E1WkdVek1qVXpNREJpTVRKaU5XSTBZekV3TkRsaVpEWXdZemd3T0NKOUxDSjFjMlZ5VkhKMWMzUWlPaUpoWTJObGNIUmxaQ0o5TENKMFlYSm5aWFJUYUdFeU5UWWlPaUl4TVRNNU5EZ3lPVGs0WW1Nek0ySmpObVppWldRMFpEbGlZalExWkRKaFpEVTFNRE01TkRZeU1qaGhNV0l5TVdJNU1tUTVPREJsTjJNeU5ERXlNbUV5SWl3aWRISjFjM1FpT2lKaFkyTmxjSFJsWkNJc0luWmhiblJoWjJVaU9pSmhkWFJ2YldGMGFXOXVJaXdpZG1WeWMybHZiaUk2SW1VM01XWmlOMkpoTVRObU0yVmlabUU0WkdNd1l6VTJOemM1TmpabE9XRmpZakk1TlRKaE1Ea3lPREEzTTJFeE1ESTJZV0ZqTWpNMFl6TXdNakU1T0dZaUxDSjNiM0pyWm14dmR5STZJbWh2YzNRdFkyRXRZV05qWlhOekluMCIsInByb3RlY3RlZCI6ImV5SmhiR2NpT2lKRlpFUlRRU0lzSW5SNWNDSTZJblJ5ZFhOMGMzQmhiaTEzYjNKclpteHZkeTFqYUdWamF5dHFkM01pTENKcmFXUWlPaUkxTW1VM05qSXlOVEF5TURjMlptVmtZV0l6WWpVd1ptRXdNREl3WXpCbFltUmxZMkZtTkRWaVlXRm1aV0ZoWmpkak56ZzRNREZtWW1ZeU56SXdZV00xSW4wIiwic2lnbmF0dXJlIjoiZjF1cDlzcFNjcGdzNUZNaEJkUXZrc1ZxM0VQbmhmaTk2cHc5Uldqd3VDa3AteERzb09sVGwwaFp0bXlZVkNWT3hmdWJrcnlUekdpZ25FR1BCR2NFRGcifSwiZXhwaXJlc0F0IjoiMjAyNi0xMS0zMFQyMDoyNTo1My4xMjhaIiwiaWRlbnRpdHlTaGEyNTYiOiI3MDM3N2I1NmFlNDZlYzE5MmNiZTQ0NTZlMGJlZjhlNDczMjY5MzYyMDYyNmJlNDEyYTg3Yzc0YTE4YTY2NjAxIiwibG9jYXRpb25zIjpbeyJjb25maXJtZWRGYWlsdXJlIjpmYWxzZSwiZGV0YWlsIjoiUGlubmVkIFNTSCBob3N0IHRydXN0IGFuZCB1c2VyIGNlcnRpZmljYXRlIGF1dGhlbnRpY2F0ZWQiLCJkbnMiOm51bGwsImVuZHBvaW50Ijp7Imhvc3RDYVNoYTI1NiI6IjRhNmY4ZjJjZjU5MDM1NjM3MmJjMmE2MGI0NTcxY2U2MzE1NTVlMzRlZWUzYTI3MGQxYzBlNmFmM2I0ZGE2N2QiLCJob3N0bmFtZSI6IjEyNy4wLjAuMSIsIm9wZXJhdGlvbiI6InNzaC11c2VyLWNlcnRpZmljYXRlIiwicG9ydCI6MjIyMiwidXNlckNhU2hhMjU2IjoiMTgwMDA1ZDAxZTgwYTIwNjJhZWE3MzMzNjk0NGMwZjcyODBkZGRhYzE3MWM2OTFkNzNkMzQ2MTNiMWFlNzk0ZCJ9LCJldmlkZW5jZSI6eyJwYXlsb2FkIjoiZXlKa1pYUmhhV3dpT2lKUWFXNXVaV1FnVTFOSUlHaHZjM1FnZEhKMWMzUWdZVzVrSUhWelpYSWdZMlZ5ZEdsbWFXTmhkR1VnWVhWMGFHVnVkR2xqWVhSbFpDSXNJbVZ1WkhCdmFXNTBJanA3SW1odmMzUkRZVk5vWVRJMU5pSTZJalJoTm1ZNFpqSmpaalU1TURNMU5qTTNNbUpqTW1FMk1HSTBOVGN4WTJVMk16RTFOVFZsTXpSbFpXVXpZVEkzTUdReFl6QmxObUZtTTJJMFpHRTJOMlFpTENKb2IzTjBibUZ0WlNJNklqRXlOeTR3TGpBdU1TSXNJbTl3WlhKaGRHbHZiaUk2SW5OemFDMTFjMlZ5TFdObGNuUnBabWxqWVhSbElpd2ljRzl5ZENJNk1qSXlNaXdpZFhObGNrTmhVMmhoTWpVMklqb2lNVGd3TURBMVpEQXhaVGd3WVRJd05qSmhaV0UzTXpNek5qazBOR013WmpjeU9EQmtaR1JoWXpFM01XTTJPVEZrTnpOa016UTJNVE5pTVdGbE56azBaQ0o5TENKcFpHVnVkR2wwZVZOb1lUSTFOaUk2SWpjd016YzNZalUyWVdVME5tVmpNVGt5WTJKbE5EUTFObVV3WW1WbU9HVTBOek15Tmprek5qSXdOakkyWW1VME1USmhPRGRqTnpSaE1UaGhOalkyTURFaUxDSnJhVzVrSWpvaWQyOXlhMlpzYjNjdFkyaGxZMnNpTENKc1lXNWxJam9pYkdsMlpTSXNJbTlpYzJWeWRtVmtRWFFpT2lJeU1ESTJMVEV4TFRNd1ZESXdPakkwT2pVekxqRXlPRm9pTENKdmNHVnlZWFJwYjI0aU9pSndZWE56WldRaUxDSndZWFJvSWpvaU5EZGhNMlV6TmpVMFlUYzVNMkptT1dVNE1qWTBZekV4TVRCaE1qVmpabU13WkRRM01HWTNOek13WVRJMk1qSTJNak0yWTJJeFlXVXlObU5sWW1GaU1DSXNJbkJ2YkdsamVTSTZJbVkxWmpKa05UZzNNak0xWkRKaVpEVXhNemc0TkRnd1pUSXlObUkxTVRSaE9HTTNOelV4WkdKbVpURmtZek5qT0RRME5qVmtNekk1TURGbU16VmxabU1pTENKelkyaGxiV0ZXWlhKemFXOXVJam94TENKemMyZ2lPbnNpYUc5emRFTmxjblJwWm1sallYUmxJanA3SW1Gc1oyOXlhWFJvYlNJNkluTnphQzFsWkRJMU5URTVJaXdpWTJGR2FXNW5aWEp3Y21sdWRDSTZJalJoTm1ZNFpqSmpaalU1TURNMU5qTTNNbUpqTW1FMk1HSTBOVGN4WTJVMk16RTFOVFZsTXpSbFpXVXpZVEkzTUdReFl6QmxObUZtTTJJMFpHRTJOMlFpTENKd2RXSnNhV05MWlhsR2FXNW5aWEp3Y21sdWRDSTZJamN3TXpjM1lqVTJZV1UwTm1Wak1Ua3lZMkpsTkRRMU5tVXdZbVZtT0dVME56TXlOamt6TmpJd05qSTJZbVUwTVRKaE9EZGpOelJoTVRoaE5qWTJNREVpTENKelpYSnBZV3dpT2lJMUluMHNJbWh2YzNSVWNuVnpkQ0k2SW5abGNtbG1hV1ZrSWl3aWRYTmxja05sY25ScFptbGpZWFJsSWpwN0ltRnNaMjl5YVhSb2JTSTZJbk56YUMxbFpESTFOVEU1SWl3aVltbDBjeUk2TWpVMkxDSmpZVVpwYm1kbGNuQnlhVzUwSWpvaU1UZ3dNREExWkRBeFpUZ3dZVEl3TmpKaFpXRTNNek16TmprME5HTXdaamN5T0RCa1pHUmhZekUzTVdNMk9URmtOek5rTXpRMk1UTmlNV0ZsTnprMFpDSXNJbVY0Y0dseVpYTkJkQ0k2SWpJd01qWXRNVEV0TXpCVU1qQTZNelE2TlRJdU1EQXdXaUlzSW1acGJtZGxjbkJ5YVc1MElqb2lOekJrT1RVd09UTTNOMk0yTWpaaVpUa3lZV1U0WXpnME5XSTJOV1F4Wm1JMFpHUTVaR1V6TWpVek1EQmlNVEppTldJMFl6RXdORGxpWkRZd1l6Z3dPQ0o5TENKMWMyVnlWSEoxYzNRaU9pSmhZMk5sY0hSbFpDSjlMQ0owWVhKblpYUlRhR0V5TlRZaU9pSXhNVE01TkRneU9UazRZbU16TTJKak5tWmlaV1EwWkRsaVlqUTFaREpoWkRVMU1ETTVORFl5TWpoaE1XSXlNV0k1TW1RNU9EQmxOMk15TkRFeU1tRXlJaXdpZEhKMWMzUWlPaUpoWTJObGNIUmxaQ0lzSW5aaGJuUmhaMlVpT2lKaGRYUnZiV0YwYVc5dUlpd2lkbVZ5YzJsdmJpSTZJbVUzTVdaaU4ySmhNVE5tTTJWaVptRTRaR013WXpVMk56YzVOalpsT1dGallqSTVOVEpoTURreU9EQTNNMkV4TURJMllXRmpNak0wWXpNd01qRTVPR1lpTENKM2IzSnJabXh2ZHlJNkltaHZjM1F0WTJFdFlXTmpaWE56SW4wIiwicHJvdGVjdGVkIjoiZXlKaGJHY2lPaUpGWkVSVFFTSXNJblI1Y0NJNkluUnlkWE4wYzNCaGJpMTNiM0pyWm14dmR5MWphR1ZqYXl0cWQzTWlMQ0pyYVdRaU9pSTFNbVUzTmpJeU5UQXlNRGMyWm1Wa1lXSXpZalV3Wm1Fd01ESXdZekJsWW1SbFkyRm1ORFZpWVdGbVpXRmhaamRqTnpnNE1ERm1ZbVl5TnpJd1lXTTFJbjAiLCJzaWduYXR1cmUiOiJmMXVwOXNwU2NwZ3M1Rk1oQmRRdmtzVnEzRVBuaGZpOTZwdzlSV2p3dUNrcC14RHNvT2xUbDBoWnRteVlWQ1ZPeGZ1YmtyeVR6R2lnbkVHUEJHY0VEZyJ9LCJleHBpcmVzQXQiOiIyMDI2LTExLTMwVDIwOjI1OjUzLjEyOFoiLCJpZGVudGl0eVNoYTI1NiI6IjcwMzc3YjU2YWU0NmVjMTkyY2JlNDQ1NmUwYmVmOGU0NzMyNjkzNjIwNjI2YmU0MTJhODdjNzRhMThhNjY2MDEiLCJvYnNlcnZlZEF0IjoiMjAyNi0xMS0zMFQyMDoyNDo1My4xMjhaIiwicmV0aXJlbWVudCI6bnVsbCwic3NoIjp7Imhvc3RDZXJ0aWZpY2F0ZSI6eyJhbGdvcml0aG0iOiJzc2gtZWQyNTUxOSIsImNhRmluZ2VycHJpbnQiOiI0YTZmOGYyY2Y1OTAzNTYzNzJiYzJhNjBiNDU3MWNlNjMxNTU1ZTM0ZWVlM2EyNzBkMWMwZTZhZjNiNGRhNjdkIiwicHVibGljS2V5RmluZ2VycHJpbnQiOiI3MDM3N2I1NmFlNDZlYzE5MmNiZTQ0NTZlMGJlZjhlNDczMjY5MzYyMDYyNmJlNDEyYTg3Yzc0YTE4YTY2NjAxIiwic2VyaWFsIjoiNSJ9LCJob3N0VHJ1c3QiOiJ2ZXJpZmllZCIsInVzZXJDZXJ0aWZpY2F0ZSI6eyJhbGdvcml0aG0iOiJzc2gtZWQyNTUxOSIsImJpdHMiOjI1NiwiY2FGaW5nZXJwcmludCI6IjE4MDAwNWQwMWU4MGEyMDYyYWVhNzMzMzY5NDRjMGY3MjgwZGRkYWMxNzFjNjkxZDczZDM0NjEzYjFhZTc5NGQiLCJleHBpcmVzQXQiOiIyMDI2LTExLTMwVDIwOjM0OjUyLjAwMFoiLCJmaW5nZXJwcmludCI6IjcwZDk1MDkzNzdjNjI2YmU5MmFlOGM4NDViNjVkMWZiNGRkOWRlMzI1MzAwYjEyYjViNGMxMDQ5YmQ2MGM4MDgifSwidXNlclRydXN0IjoiYWNjZXB0ZWQifSwic3RhdHVzIjoiaGVhbHRoeSIsInRyYW5zcG9ydCI6bnVsbCwidHJ1c3QiOiJhY2NlcHRlZCIsInZhbnRhZ2UiOiJhdXRvbWF0aW9uIn1dLCJvYnNlcnZlZEF0IjoiMjAyNi0xMS0zMFQyMDoyNDo1My4xMjhaIiwib3duZXIiOnsiaWQiOiJwbGF0Zm9ybSIsIm5hbWUiOiJQcml2YXRlIGZpeHR1cmUgb3duZXIifSwib3duZXJTb3VyY2UiOiJwYXRoIiwicGF0aCI6eyJmcm9tIjp7ImlkIjoiZW50cnk6aG9zdC1jYS1hY2Nlc3MiLCJuYW1lIjoiQXV0b21hdGlvbiBvYnNlcnZlciJ9LCJpZCI6IjQ3YTNlMzY1NGE3OTNiZjllODI2NGMxMTEwYTI1Y2ZjMGQ0NzBmNzczMGEyNjIyNjIzNmNiMWFlMjZjZWJhYjAiLCJzb3VyY2VzIjpbIm1hbnVhbCJdLCJ0byI6eyJjaSI6eyJpZCI6ImFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwib3duZXIiOnsiaWQiOiJwbGF0Zm9ybSIsIm5hbWUiOiJQcml2YXRlIGZpeHR1cmUgb3duZXIifSwic3VwcG9ydCI6eyJpZCI6InBsYXRmb3JtIiwibmFtZSI6IlByaXZhdGUgZml4dHVyZSBvd25lciJ9fSwiaWQiOiJnYXRld2F5IiwibmFtZSI6IlByaXZhdGUgZml4dHVyZSBnYXRld2F5In19LCJyZXRpcmVtZW50IjpudWxsLCJzc2giOnsiaG9zdENlcnRpZmljYXRlIjp7ImFsZ29yaXRobSI6InNzaC1lZDI1NTE5IiwiY2FGaW5nZXJwcmludCI6IjRhNmY4ZjJjZjU5MDM1NjM3MmJjMmE2MGI0NTcxY2U2MzE1NTVlMzRlZWUzYTI3MGQxYzBlNmFmM2I0ZGE2N2QiLCJwdWJsaWNLZXlGaW5nZXJwcmludCI6IjcwMzc3YjU2YWU0NmVjMTkyY2JlNDQ1NmUwYmVmOGU0NzMyNjkzNjIwNjI2YmU0MTJhODdjNzRhMThhNjY2MDEiLCJzZXJpYWwiOiI1In0sImhvc3RUcnVzdCI6InZlcmlmaWVkIiwidXNlckNlcnRpZmljYXRlIjp7ImFsZ29yaXRobSI6InNzaC1lZDI1NTE5IiwiYml0cyI6MjU2LCJjYUZpbmdlcnByaW50IjoiMTgwMDA1ZDAxZTgwYTIwNjJhZWE3MzMzNjk0NGMwZjcyODBkZGRhYzE3MWM2OTFkNzNkMzQ2MTNiMWFlNzk0ZCIsImV4cGlyZXNBdCI6IjIwMjYtMTEtMzBUMjA6MzQ6NTIuMDAwWiIsImZpbmdlcnByaW50IjoiNzBkOTUwOTM3N2M2MjZiZTkyYWU4Yzg0NWI2NWQxZmI0ZGQ5ZGUzMjUzMDBiMTJiNWI0YzEwNDliZDYwYzgwOCJ9LCJ1c2VyVHJ1c3QiOiJhY2NlcHRlZCJ9LCJzdGF0dXMiOiJoZWFsdGh5IiwidHJhbnNwb3J0IjpudWxsLCJ0cnVzdCI6ImFjY2VwdGVkIiwidmFudGFnZSI6ImF1dG9tYXRpb24ifV0sInBvbGljeSI6ImY1ZjJkNTg3MjM1ZDJiZDUxMzg4NDgwZTIyNmI1MTRhOGM3NzUxZGJmZTFkYzNjODQ0NjVkMzI5MDFmMzVlZmMiLCJyZXF1aXJlZExvY2F0aW9ucyI6eyI0N2EzZTM2NTRhNzkzYmY5ZTgyNjRjMTExMGEyNWNmYzBkNDcwZjc3MzBhMjYyMjYyMzZjYjFhZTI2Y2ViYWIwIjpbeyJlbmRwb2ludCI6eyJob3N0Q2FTaGEyNTYiOiI0YTZmOGYyY2Y1OTAzNTYzNzJiYzJhNjBiNDU3MWNlNjMxNTU1ZTM0ZWVlM2EyNzBkMWMwZTZhZjNiNGRhNjdkIiwiaG9zdG5hbWUiOiIxMjcuMC4wLjEiLCJvcGVyYXRpb24iOiJzc2gtdXNlci1jZXJ0aWZpY2F0ZSIsInBvcnQiOjIyMjIsInVzZXJDYVNoYTI1NiI6IjE4MDAwNWQwMWU4MGEyMDYyYWVhNzMzMzY5NDRjMGY3MjgwZGRkYWMxNzFjNjkxZDczZDM0NjEzYjFhZTc5NGQifSwiaWQiOiJhdXRvbWF0aW9uIiwic2lnbmVyIjoiNTJlNzYyMjUwMjA3NmZlZGFiM2I1MGZhMDAyMGMwZWJkZWNhZjQ1YmFhZmVhYWY3Yzc4ODAxZmJmMjcyMGFjNSJ9XX0sInNjaGVtYVZlcnNpb24iOjEsInNpbmNlIjoiMjAyNi0xMS0zMFQyMDoyNDo1My4wNjRaIiwic3RhdGUiOiJoZWFsdGh5Iiwic3VjY2Vzc0NyaXRlcmlvbiI6IkF1dGhlbnRpY2F0ZSB0aGUgaG9zdCBwcmluY2lwYWwgYW5kIGF1dG9tYXRpb24gdXNlciBjZXJ0aWZpY2F0ZSIsInRhcmdldFNoYTI1NiI6IjExMzk0ODI5OThiYzMzYmM2ZmJlZDRkOWJiNDVkMmFkNTUwMzk0NjIyOGExYjIxYjkyZDk4MGU3YzI0MTIyYTIiLCJ2ZXJzaW9uIjoiZTcxZmI3YmExM2YzZWJmYThkYzBjNTY3Nzk2NmU5YWNiMjk1MmEwOTI4MDczYTEwMjZhYWMyMzRjMzAyMTk4ZiIsIndvcmtmbG93IjoiaG9zdC1jYS1hY2Nlc3MifQ",
+      "signature": "moyseWOjhoNG7PQmz1aBc8s7921PZhKxwKIAabdmpFtClnIMdR96UFLwz3MPXHEmlKQnVPcski9Gi1TC0e_PAw"
+    },
+    "cbom": {
+      "$schema": "https://cyclonedx.org/schema/bom-1.6.schema.json",
+      "bomFormat": "CycloneDX",
+      "specVersion": "1.6",
+      "serialNumber": "urn:uuid:7cdcf749-027f-45e5-97d9-7fdf84366aaa",
+      "version": 1,
+      "metadata": {
+        "timestamp": "2026-11-30T20:24:53.130Z",
+        "properties": [
+          {
+            "name": "trustspan:profile",
+            "value": "tls-x509"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "signed-verifier"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "signed-artifact-release"
+          },
+          {
+            "name": "trustspan:target",
+            "value": "1139482998bc33bc6fbed4d9bb45d2ad5503946228a1b21b92d980e7c24122a2"
+          },
+          {
+            "name": "trustspan:profile",
+            "value": "ssh-access"
+          },
+          {
+            "name": "trustspan:ssh-required-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:ssh-host-verified",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:ssh-user-verified",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:runtime-covered-paths",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:required-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:unobserved-paths",
+            "value": "2"
+          },
+          {
+            "name": "trustspan:required-verifier-decisions",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:observed-verifier-decisions",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:artifact-release-records",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:artifact-release-history-truncated",
+            "value": "false"
+          },
+          {
+            "name": "trustspan:managed-key-sources",
+            "value": "0"
+          },
+          {
+            "name": "trustspan:current-managed-key-sources",
+            "value": "0"
+          }
+        ]
+      },
+      "components": [
+        {
+          "type": "cryptographic-asset",
+          "name": "ssh-ed25519",
+          "bom-ref": "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+          "cryptoProperties": {
+            "assetType": "algorithm"
+          },
+          "properties": [
+            {
+              "name": "trustspan:use",
+              "value": "ssh-host-public-key"
+            },
+            {
+              "name": "trustspan:public-key-bits",
+              "value": "256"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH host key e476a81abd2c",
+          "bom-ref": "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key",
+              "algorithmRef": "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+              "size": 256
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH user CA ada9feaca6fa",
+          "bom-ref": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key"
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH 2.0",
+          "bom-ref": "urn:trustspan:ssh-protocol:40698844d297fdc1c818e74072f7ba1229a267740a1fa27941dc49a0d128ccac",
+          "cryptoProperties": {
+            "assetType": "protocol",
+            "protocolProperties": {
+              "type": "ssh",
+              "version": "2.0"
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "ssh-ed25519",
+          "bom-ref": "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6",
+          "cryptoProperties": {
+            "assetType": "algorithm"
+          },
+          "properties": [
+            {
+              "name": "trustspan:use",
+              "value": "ssh-user-public-key"
+            },
+            {
+              "name": "trustspan:public-key-bits",
+              "value": "256"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH user certificate ca39d992feb0",
+          "bom-ref": "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0",
+          "cryptoProperties": {
+            "assetType": "certificate",
+            "certificateProperties": {
+              "certificateFormat": "OpenSSH",
+              "notValidAfter": "2026-11-30T20:34:52.000Z"
+            }
+          },
+          "properties": [
+            {
+              "name": "trustspan:ssh-issuing-key",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-subject-key-algorithm",
+              "value": "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH host CA c48f201f8203",
+          "bom-ref": "urn:trustspan:ssh-host-ca:9951e696e1cd458c46f33883cc30445194ff75edb401c0508977c48f201f8203",
+          "cryptoProperties": {
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": {
+              "type": "public-key"
+            }
+          }
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "ssh-ed25519",
+          "bom-ref": "urn:trustspan:algorithm:f49ab396e5e953df3c41342c2803d7495b64ccd70d38f4607b89eb86cf717e53",
+          "cryptoProperties": {
+            "assetType": "algorithm"
+          },
+          "properties": [
+            {
+              "name": "trustspan:use",
+              "value": "ssh-host-public-key"
+            }
+          ]
+        },
+        {
+          "type": "cryptographic-asset",
+          "name": "SSH host certificate 5de284174091",
+          "bom-ref": "urn:trustspan:ssh-host-certificate:b4b01ce42d2f76092c2c98b85784be17b7c73b790bdfc4aa2a605de284174091",
+          "cryptoProperties": {
+            "assetType": "certificate",
+            "certificateProperties": {
+              "certificateFormat": "OpenSSH",
+              "subjectPublicKeyRef": "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c"
+            }
+          },
+          "properties": [
+            {
+              "name": "trustspan:ssh-issuing-key",
+              "value": "urn:trustspan:ssh-host-ca:9951e696e1cd458c46f33883cc30445194ff75edb401c0508977c48f201f8203"
+            }
+          ]
+        }
+      ],
+      "services": [
+        {
+          "name": "Workflow path 7a74e74c1a75",
+          "bom-ref": "urn:trustspan:path:dd059de4df3950cc903ec7d20ca79c13c95f2c8cabbd8b1d9f247a74e74c1a75",
+          "properties": [
+            {
+              "name": "trustspan:ssh-host-key-pin",
+              "value": "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c"
+            },
+            {
+              "name": "trustspan:ssh-user-ca-pin",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-host-check",
+              "value": "verified"
+            },
+            {
+              "name": "trustspan:ssh-user-check",
+              "value": "accepted"
+            },
+            {
+              "name": "trustspan:ssh-check-observed-at",
+              "value": "2026-11-30T20:24:53.057Z"
+            },
+            {
+              "name": "trustspan:ssh-source",
+              "value": "signed-live-client-check"
+            },
+            {
+              "name": "trustspan:ssh-user-certificate-tested",
+              "value": "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0"
+            }
+          ]
+        },
+        {
+          "name": "Workflow path 8ac3284d3e48",
+          "bom-ref": "urn:trustspan:path:e86c33be4d6023fdc8d6f4b02c8a0d55d3c5404b423c8cb9164b8ac3284d3e48",
+          "properties": [
+            {
+              "name": "trustspan:ssh-host-ca-pin",
+              "value": "urn:trustspan:ssh-host-ca:9951e696e1cd458c46f33883cc30445194ff75edb401c0508977c48f201f8203"
+            },
+            {
+              "name": "trustspan:ssh-user-ca-pin",
+              "value": "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa"
+            },
+            {
+              "name": "trustspan:ssh-host-check",
+              "value": "verified"
+            },
+            {
+              "name": "trustspan:ssh-user-check",
+              "value": "accepted"
+            },
+            {
+              "name": "trustspan:ssh-check-observed-at",
+              "value": "2026-11-30T20:24:53.128Z"
+            },
+            {
+              "name": "trustspan:ssh-source",
+              "value": "signed-live-client-check"
+            },
+            {
+              "name": "trustspan:ssh-user-certificate-tested",
+              "value": "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0"
+            }
+          ]
+        }
+      ],
+      "dependencies": [
+        {
+          "ref": "urn:trustspan:path:dd059de4df3950cc903ec7d20ca79c13c95f2c8cabbd8b1d9f247a74e74c1a75",
+          "dependsOn": [
+            "urn:trustspan:ssh-protocol:40698844d297fdc1c818e74072f7ba1229a267740a1fa27941dc49a0d128ccac",
+            "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c",
+            "urn:trustspan:algorithm:734102852f9e2a48e7c2fb9266b606f7150abef9e1caad9c899ddabbfeabc20d",
+            "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0",
+            "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa",
+            "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6"
+          ]
+        },
+        {
+          "ref": "urn:trustspan:path:e86c33be4d6023fdc8d6f4b02c8a0d55d3c5404b423c8cb9164b8ac3284d3e48",
+          "dependsOn": [
+            "urn:trustspan:ssh-protocol:40698844d297fdc1c818e74072f7ba1229a267740a1fa27941dc49a0d128ccac",
+            "urn:trustspan:ssh-host-ca:9951e696e1cd458c46f33883cc30445194ff75edb401c0508977c48f201f8203",
+            "urn:trustspan:ssh-host-certificate:b4b01ce42d2f76092c2c98b85784be17b7c73b790bdfc4aa2a605de284174091",
+            "urn:trustspan:ssh-host-key:2eb0d2f3d1bf44cd7a4bc32bedd0069b958d3b56e7984461ea70e476a81abd2c",
+            "urn:trustspan:algorithm:f49ab396e5e953df3c41342c2803d7495b64ccd70d38f4607b89eb86cf717e53",
+            "urn:trustspan:ssh-user-certificate:52430f832d47dc8b7f1018dd3c6b2b4af90c1f7635bdf548a08bca39d992feb0",
+            "urn:trustspan:ssh-user-ca:a4b7eb82f859a77c79a867114bad22f63970976bcc77db449482ada9feaca6fa",
+            "urn:trustspan:algorithm:d38918f8442c102b3837d7a203732e4d282ff2ffeebfa9a203dc8815f378afd6"
+          ]
+        }
+      ]
+    }
+  }
+}

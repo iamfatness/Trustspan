@@ -213,7 +213,7 @@ export async function runTrustProbe(config, dependencies) {
   if (config.operation === sshOperation) {
     assert.ok(operationSha256 === undefined && !config.dns && !config.retiredChallenge,
       'Use SSH authentication on its own workflow path with the enrolled endpoint and host key');
-    const endpoint = sshEndpoint(config.url, config.hostKeySha256, config.userCaSha256);
+    const endpoint = sshEndpoint(config.url, config.hostKeySha256, config.userCaSha256, config.hostCaSha256);
     const result = await probeSsh(config, endpoint, dependencies?.sshConnection);
     return seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: config.targetSha256, workflow: config.workflow,
       version: config.version, path: config.path, policy: config.policy, lane: config.lane, observedAt: new Date().toISOString(),

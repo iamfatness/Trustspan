@@ -811,9 +811,10 @@ function paintDraft(parent, row, draft) {
       const ssh = field(locations, 'SSH endpoint for ' + edge.to.name, 'text', sshEnrolled ? 'ssh://' + endpoint.hostname + ':' + endpoint.port : '');
       ssh.placeholder = 'ssh://gateway.corp.example:22';
       const hostKey = field(locations, 'SSH host key fingerprint', 'text', endpoint?.hostKeySha256);
+      const hostCa = field(locations, 'SSH host CA fingerprint', 'text', endpoint?.hostCaSha256);
       const userCa = field(locations, 'SSH user CA fingerprint', 'text', endpoint?.userCaSha256);
-      hostKey.placeholder = userCa.placeholder = 'SHA256:… or hexadecimal';
-      ldaps.required = ssh.required = hostKey.required = userCa.required = false;
+      hostKey.placeholder = hostCa.placeholder = userCa.placeholder = 'SHA256:… or hexadecimal';
+      ldaps.required = ssh.required = hostKey.required = hostCa.required = userCa.required = false;
       locations.open = Boolean(list.value);
       const outcomeDetails = put(item, 'details', '', 'trust-draft');
       put(outcomeDetails, 'summary', 'Application outcome for ' + edge.to.name);
@@ -850,7 +851,7 @@ function paintDraft(parent, row, draft) {
       verifier.open = Boolean(decision);
       const consumers = consumerFields(item, edge, (confirmed?.consumers ?? []).filter(rule => rule.path === edge.id));
       const telemetry = telemetryFields(item, edge, (confirmed?.telemetry ?? []).filter(rule => rule.path === edge.id));
-      required.push({ check, id: edge.id, list, ldaps, ssh, hostKey, userCa, assertion, source, signer, provenance,
+      required.push({ check, id: edge.id, list, ldaps, ssh, hostKey, hostCa, userCa, assertion, source, signer, provenance,
         profile, action, verifierSource, verifierKey, issuer, audience, retired, consumers, telemetry });
     }
     name.append(document.createTextNode(edge.from.name + ' → ' + edge.to.name));
@@ -875,7 +876,11 @@ function paintDraft(parent, row, draft) {
       const directory = item.ldaps.value.trim();
       const shell = item.ssh.value.trim();
       if (directory && shell) throw new Error('Use a separate required path for each endpoint.');
-      if (!shell && (item.hostKey.value.trim() || item.userCa.value.trim())) throw new Error('Enter the endpoint for the pinned SSH keys.');
+      const hostKey = sshFingerprint(item.hostKey.value);
+      const hostCa = sshFingerprint(item.hostCa.value);
+      const userCa = sshFingerprint(item.userCa.value);
+      if (!shell && (hostKey || hostCa || userCa)) throw new Error('Enter the endpoint for the pinned SSH keys.');
+      if (shell && Boolean(hostKey) === Boolean(hostCa)) throw new Error('Pin either an SSH host key or an SSH host CA.');
       const url = (directory || shell) ? new URL(directory || shell) : null;
       if (url && (url.protocol !== (shell ? 'ssh:' : 'ldaps:') || url.username || url.password || url.search || url.hash ||
         !['', '/'].includes(url.pathname))) {
@@ -883,7 +888,7 @@ function paintDraft(parent, row, draft) {
       }
       const endpoint = url && { hostname: url.hostname.toLowerCase(), port: Number(url.port || (shell ? 22 : 636)),
         operation: shell ? 'ssh-user-certificate' : 'ldaps-root-dse',
-        ...(shell && { hostKeySha256: sshFingerprint(item.hostKey.value), userCaSha256: sshFingerprint(item.userCa.value) }) };
+        ...(shell && { ...(hostCa ? { hostCaSha256: hostCa } : { hostKeySha256: hostKey }), userCaSha256: userCa }) };
       const locations = item.list.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
         const [id, signer, ...extra] = line.split('=');
         if (!id || !signer || extra.length) throw new Error('Enter each observer as a location followed by = and its signing key digest.');

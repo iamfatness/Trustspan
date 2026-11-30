@@ -46,16 +46,17 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
   }
 
   function addSsh(app, endpoint, observation, observedAt) {
-    const hostRef = ref('ssh-host-key', endpoint.hostKeySha256);
+    const authority = Boolean(endpoint.hostCaSha256);
+    const hostRef = authority ? ref('ssh-host-ca', endpoint.hostCaSha256) : ref('ssh-host-key', endpoint.hostKeySha256);
     const caRef = ref('ssh-user-ca', endpoint.userCaSha256);
     const hostKey = observation?.hostKey;
     const algorithmRef = hostKey ? addAlgorithm('ssh-host-public-key', hostKey.algorithm, { 'public-key-bits': hostKey.bits }) : null;
-    if (hostKey || !components.has(hostRef)) components.set(hostRef, asset('SSH host key ' + hostRef.slice(-12), hostRef,
+    if (hostKey || !components.has(hostRef)) components.set(hostRef, asset((authority ? 'SSH host CA ' : 'SSH host key ') + hostRef.slice(-12), hostRef,
       { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key',
         ...(algorithmRef && { algorithmRef, size: hostKey.bits }) } }));
     if (!components.has(caRef)) components.set(caRef, asset('SSH user CA ' + caRef.slice(-12), caRef,
       { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key' } }));
-    app.properties.push(property('ssh-host-key-pin', hostRef), property('ssh-user-ca-pin', caRef),
+    app.properties.push(property(authority ? 'ssh-host-ca-pin' : 'ssh-host-key-pin', hostRef), property('ssh-user-ca-pin', caRef),
       property('ssh-host-check', observation?.hostTrust ?? 'unverified'),
       property('ssh-user-check', observation?.userTrust ?? 'unverified'));
     if (!observation) return;
@@ -64,6 +65,18 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
     const protocol = ref('ssh-protocol', '2.0');
     components.set(protocol, asset('SSH 2.0', protocol, { assetType: 'protocol', protocolProperties: { type: 'ssh', version: '2.0' } }));
     addUses(app['bom-ref'], [protocol, hostRef, algorithmRef]);
+    if (observation.hostCertificate) {
+      const certificate = observation.hostCertificate;
+      const subjectRef = ref('ssh-host-key', certificate.publicKeyFingerprint);
+      const certRef = ref('ssh-host-certificate', certificate);
+      const hostAlgorithm = addAlgorithm('ssh-host-public-key', certificate.algorithm, {});
+      if (!components.has(subjectRef)) components.set(subjectRef, asset('SSH host key ' + subjectRef.slice(-12), subjectRef,
+        { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key', algorithmRef: hostAlgorithm } }));
+      components.set(certRef, asset('SSH host certificate ' + certRef.slice(-12), certRef,
+        { assetType: 'certificate', certificateProperties: { certificateFormat: 'OpenSSH', subjectPublicKeyRef: subjectRef } },
+        [property('ssh-issuing-key', hostRef)]));
+      addUses(app['bom-ref'], [certRef, subjectRef, hostAlgorithm]);
+    }
     const user = observation.userCertificate;
     const userRef = ref('ssh-user-certificate', user.fingerprint);
     const userKeyRef = addAlgorithm('ssh-user-public-key', user.algorithm, { 'public-key-bits': user.bits });
@@ -108,9 +121,10 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       const transport = fresh ? check.transport : null;
       const enrollment = workflow.vantages?.[check.path.id]?.find(item => item.id === check.vantage)?.endpoint;
       const ssh = enrollment?.operation === sshOperation ? {
+        ...(enrollment.hostCaSha256 && { hostAuthority: true }),
         hostTrust: fresh ? (check.ssh?.hostTrust ?? 'unverified') : 'unverified',
         userTrust: fresh ? (check.ssh?.userTrust ?? 'unverified') : 'unverified',
-        ...(fresh && check.ssh && { hostKey: check.ssh.hostKey, userCertificate: check.ssh.userCertificate }),
+        ...(fresh && check.ssh && { hostKey: check.ssh.hostKey, hostCertificate: check.ssh.hostCertificate, userCertificate: check.ssh.userCertificate }),
       } : null;
       const verifiers = (check.decisions ?? []).map(({ decision, purpose, status, observedAt }) => ({ purpose, status, observedAt,
         ...(decision && { profile: decision.profile, credential: decision.credentialSha256, artifact: decision.artifactSha256 ?? null }) }));

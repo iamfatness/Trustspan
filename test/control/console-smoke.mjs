@@ -1101,8 +1101,23 @@ try {
   await page.getByText(/west-client · Unverified · Awaiting first check/).waitFor();
   await page.locator('summary').getByText('Checkout', { exact: true }).click();
   await sshEndpoint.waitFor({ state: 'visible' });
-  await sshEndpoint.fill('');
+  const sshHostCa = page.getByLabel('SSH host CA fingerprint', { exact: true }).filter({ visible: true });
+  const sshHostCaFingerprint = hash('console SSH host CA');
   await sshHost.fill('');
+  await sshHostCa.fill(sshHostCaFingerprint);
+  const oldSshCaField = await sshEndpoint.elementHandle();
+  const savedSshCa = page.waitForResponse(response => response.url().endsWith('/checkout/confirm') && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Confirm required paths' }).click();
+  const savedSshCaResponse = await savedSshCa;
+  assert.equal(savedSshCaResponse.status(), 200);
+  assert.deepEqual((await savedSshCaResponse.json()).vantages[edges[0].id][0].endpoint,
+    { hostname: 'gateway.corp.example', port: 22, operation: 'ssh-user-certificate',
+      hostCaSha256: sshHostCaFingerprint, userCaSha256: sshCaFingerprint });
+  await page.waitForFunction(element => !element.isConnected, oldSshCaField);
+  await page.locator('summary').getByText('Checkout', { exact: true }).click();
+  await sshEndpoint.waitFor({ state: 'visible' });
+  await sshEndpoint.fill('');
+  await sshHostCa.fill('');
   await sshCa.fill('');
   await page.getByText('Application outcome for Checkout gateway', { exact: true }).click();
   await page.getByLabel('Outcome assertion ID').filter({ visible: true }).fill('payment-acknowledged');
