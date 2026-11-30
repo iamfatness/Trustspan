@@ -109,7 +109,7 @@ function writable() {
   return !guard || Boolean(guard.reconciled_at);
 }
 const discovery = discoveryWorker(trust, () => targets.keys(), target => setup.effective(target), writable);
-const acmInventory = new AwsAcmInventory(process.env.TRUSTSPAN_AWS_ACM_ROLES);
+const acmInventory = new AwsAcmInventory(process.env.TRUSTSPAN_AWS_ACM_ROLES, undefined, process.env.TRUSTSPAN_AWS_ACM_WRITE_ROLES);
 const issuerLifecycle = new IssuerLifecycle(trust, setup, target => topology.map(target), writable, acmInventory);
 topology.issuerInventory = target => issuerLifecycle.snapshots(target);
 const issuerActions = new IssuerActions(trust, issuerLifecycle, setup, topology, writable);
@@ -275,6 +275,13 @@ async function handle(req, res) {
             return access ? { ...source, adcsAccess: { ...access, active: access.providerRevision === source.revision } } : source;
           }
           const access = issuerActions.access(target, source.id);
+          if (source.kind === 'aws-acm') {
+            const roles = acmInventory.roles(target).includes(source.aws.roleArn) ? acmInventory.actionRoles(target, source.aws) : [];
+            return { ...source, ...(canEdit && { acmWriteRoles: roles }), ...(access?.awsRole && { actionAccess: {
+              revision: access.revision, active: access.providerRevision === source.revision && roles.includes(access.awsRole),
+              issuerFingerprint: access.issuerFingerprint, ...(canEdit && { awsRole: access.awsRole, issuerCertificate: access.issuerCertificate }),
+            } }) };
+          }
           if (!access || !['vault-pki', 'digicert'].includes(source.kind)) return source;
           const { revision, providerRevision, issuerFingerprint, role, ttlHours, allowRevoke, allowReissue, issuerCertificate, crlUrl } = access;
           return { ...source, actionAccess: { revision, active: providerRevision === source.revision,

@@ -74,6 +74,10 @@ spec:
             - name: TRUSTSPAN_AWS_ACM_ROLES
               value: {{ .Values.trustIntegrations.awsAcmRoles | toJson | quote }}
             {{- end }}
+            {{- if .Values.trustIntegrations.awsAcmWriteRoles }}
+            - name: TRUSTSPAN_AWS_ACM_WRITE_ROLES
+              value: {{ .Values.trustIntegrations.awsAcmWriteRoles | toJson | quote }}
+            {{- end }}
             {{- if .Values.trustIntegrations.awsKmsWriteRoles }}
             - name: TRUSTSPAN_AWS_KMS_WRITE_ROLES
               value: {{ .Values.trustIntegrations.awsKmsWriteRoles | toJson | quote }}

@@ -8,6 +8,8 @@ import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { certificateMetadata, digiCertRequest, digiId, vaultRequest } from './trust-issuers.mjs';
 import { digiCrlEvidence, eligibleDigiOrder, fetchDigiCrl, readDigiOrder, readDigiRequest, sendDigiAction, validateCrlUrl } from './trust-digicert-actions.mjs';
 import { pathChecks } from './trust-vantages.mjs';
+import { acmRenewable } from './trust-aws-acm.mjs';
+import { restoreSchema } from './restore-guard.mjs';
 
 const serialPattern = /^(?:[0-9a-f]{2}[:-]){1,31}[0-9a-f]{2}$/i;
 const domain = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
@@ -32,11 +34,15 @@ export function certificate(text) {
   return new X509Certificate(text);
 }
 
-function names(value) {
+function names(value, wildcards = false) {
   const { DNS } = x509();
   const extension = value.getExtensions('2.5.29.17');
   assert.equal(extension.length, 1, 'A renewal requires a single DNS SAN extension');
-  assert.ok(extension[0].names.items.every(item => item.type === DNS && domain.test(item.value) && !isIP(item.value)),
+  assert.ok(extension[0].names.items.every(item => {
+    if (item.type !== DNS || typeof item.value !== 'string') return false;
+    const hostname = wildcards ? item.value.replace(/^\*\./, '') : item.value;
+    return domain.test(hostname) && !isIP(hostname);
+  }),
     'Renewal supports DNS-only certificate names');
   const dns = [...new Set(extension[0].names.items.map(item => item.value.toLowerCase()))].sort();
   const cn = value.subjectName.getField('CN');
@@ -44,9 +50,9 @@ function names(value) {
   return { commonName: cn[0], dns, subject: value.subject };
 }
 
-export function leafNames(cert) {
+export function leafNames(cert, wildcards = false) {
   const { X509Certificate: CertificateDetails } = x509();
-  return names(new CertificateDetails(cert.raw));
+  return names(new CertificateDetails(cert.raw), wildcards);
 }
 
 export async function requestedLeaf(csrPem, previous) {
@@ -99,6 +105,17 @@ function checkReplacement(cert, previous, issuer, proposal, now) {
     Date.parse(cert.validToDate) <= limit, 'Replacement validity is outside the approved window');
 }
 
+function checkAcmReplacement(cert, original, issuer, proposal, dispatchedAt, now) {
+  expectedLeaf(cert, issuer);
+  assert.notEqual(fingerprint(cert), proposal.fingerprint, 'Waiting for a new ACM certificate on the approved ARN');
+  assert.notEqual(rawSerial(cert.serialNumber), rawSerial(original.serialNumber), 'The ACM replacement must have a new serial');
+  assert.deepEqual(leafNames(cert, true), proposal.replacement, 'ACM replacement names differ from the approved names');
+  assert.deepEqual(usage(cert), usage(original), 'ACM replacement key usages differ from the approved leaf');
+  assert.ok(cert.validFromDate > original.validFromDate && cert.validToDate > original.validToDate &&
+    Date.parse(cert.validFromDate) >= Date.parse(dispatchedAt) - revocationWindow && Date.parse(cert.validFromDate) <= now + 5000 &&
+    cert.validToDate.getTime() > now, 'ACM replacement validity does not match this renewal');
+}
+
 export function issuerApproval(proposal, at) {
   const { id, ...body } = proposal;
   assert.equal(hash(body), id, 'The issuer proposal digest does not match');
@@ -128,6 +145,7 @@ export class IssuerActions {
     this.nextPollAt = 0;
     this.pollCursor = 0;
     this.db = trust.db;
+    this.db.exec(restoreSchema);
     this.db.exec('CREATE TABLE IF NOT EXISTS trust_issuer_writes (scope TEXT NOT NULL,provider TEXT NOT NULL,document TEXT NOT NULL,' +
       ' secret TEXT NOT NULL,PRIMARY KEY(scope,provider));' +
       'CREATE TABLE IF NOT EXISTS trust_issuer_actions (scope TEXT NOT NULL,id TEXT PRIMARY KEY,provider TEXT NOT NULL,' +
@@ -144,7 +162,7 @@ export class IssuerActions {
 
   provider(target, id) {
     const item = this.issuers.providers(target).find(source => source.id === id);
-    assert.ok(['vault-pki', 'digicert'].includes(item?.config.kind), 'Managed actions require a Vault PKI or DigiCert connection');
+    assert.ok(['vault-pki', 'digicert', 'aws-acm'].includes(item?.config.kind), 'Managed actions require a Vault PKI, DigiCert or ACM connection');
     return item;
   }
 
@@ -152,7 +170,15 @@ export class IssuerActions {
     const provider = this.provider(target, id);
     const access = this.access(target, id);
     assert.ok(access && access.providerRevision === provider.revision, 'Enroll action access for this issuer revision');
+    if (provider.config.kind === 'aws-acm') assert.ok(this.issuers.acm.actionRoles(target, provider.config.aws).includes(access.awsRole),
+      'The ACM renewal role is no longer approved');
     return { provider, access };
+  }
+
+  #saveAccess(scope, provider, settings, secret, existing) {
+    const revision = hash({ settings, secret, prior: existing?.revision ?? null });
+    this.db.prepare('INSERT INTO trust_issuer_writes VALUES (?,?,?,?) ON CONFLICT(scope,provider) DO UPDATE SET document=excluded.document,secret=excluded.secret')
+      .run(scope, provider.id, JSON.stringify({ ...settings, revision }), secret);
   }
 
   configure(target, actor, input) {
@@ -166,6 +192,15 @@ export class IssuerActions {
       const scope = this.setup.scope(target);
       if (input.configuration === null) {
         this.db.prepare('DELETE FROM trust_issuer_writes WHERE scope=? AND provider=?').run(scope, provider.id);
+      } else if (provider.config.kind === 'aws-acm') {
+        requireShape(input.configuration, ['awsRole', 'issuerCertificate']);
+        const { awsRole, issuerCertificate } = input.configuration;
+        assert.equal(input.token, '', 'ACM action access uses the registered AWS role');
+        assert.ok(this.issuers.acm.actionRoles(target, provider.config.aws).includes(awsRole), 'Choose a separate approved ACM renewal role');
+        const issuer = certificate(issuerCertificate);
+        assert.ok(issuer.ca, 'Pin the ACM issuing CA certificate');
+        this.#saveAccess(scope, provider, { providerRevision: provider.revision, awsRole, issuerCertificate: issuer.toString(),
+          issuerFingerprint: fingerprint(issuer) }, '', existing);
       } else {
         const digi = provider.config.kind === 'digicert';
         requireShape(input.configuration, ['role', 'ttlHours', 'issuerCertificate', 'allowRevoke', ...(digi ? ['allowReissue', 'crlUrl'] : [])]);
@@ -192,15 +227,18 @@ export class IssuerActions {
         const secret = input.token ? this.setup.secretBox(target, { token: currentToken }) : existing.secret;
         const settings = { providerRevision: provider.revision, role, ttlHours, allowRevoke, issuerCertificate: issuer.toString(),
           issuerFingerprint: fingerprint(issuer), ...digiAccess };
-        const revision = hash({ settings, secret, prior: existing?.revision ?? null });
-        this.db.prepare('INSERT INTO trust_issuer_writes VALUES (?,?,?,?) ON CONFLICT(scope,provider) DO UPDATE SET document=excluded.document,secret=excluded.secret')
-          .run(scope, provider.id, JSON.stringify({ ...settings, revision }), secret);
+        this.#saveAccess(scope, provider, settings, secret, existing);
       }
       this.setup.audit(target, actor, 'configure-issuer-actions', provider.id);
     });
   }
 
   async #read(target, provider, serial) {
+    if (provider.config.kind === 'aws-acm') {
+      const result = await this.issuers.acm.inspect(target, provider.config.aws, serial);
+      assert.ok(result.leaf && result.resource.coverage === 'current', 'ACM did not return a coherent public leaf');
+      return { ...result, revokedAt: result.resource.revokedAt };
+    }
     const token = this.setup.open(target, provider.secret).token;
     if (provider.config.kind === 'digicert') {
       assert.match(serial, digiId);
@@ -262,32 +300,44 @@ export class IssuerActions {
     })).sort((a, b) => hash(a).localeCompare(hash(b)));
   }
 
+  #generation() {
+    return this.db.prepare('SELECT hold_id FROM restore_guard WHERE singleton=1').get()?.hold_id ?? null;
+  }
+
   async propose(target, principal, input, now = Date.now()) {
-    requireShape(input, ['provider', 'fingerprint', 'action', 'reason', 'csr']);
     assert.equal(principal.role, 'operator', 'Operator access is required');
+    assert.ok(input && typeof input === 'object', 'Enter an issuer action request');
     assert.match(input.provider, identifier);
     assert.match(input.fingerprint, sha256);
     assert.ok(typeof input.reason === 'string' && input.reason.trim().length >= 10 && input.reason.length <= 1200, 'Record the certificate change reason');
     const { provider, access } = this.#connection(target, input.provider);
-    assert.ok(input.action === 'renew' && (access.role || access.allowReissue) || input.action === 'revoke' && access.allowRevoke,
+    const acm = provider.config.kind === 'aws-acm';
+    requireShape(input, ['provider', 'fingerprint', 'action', 'reason', 'csr', ...(acm ? ['certificateArn'] : [])]);
+    assert.ok(input.action === 'renew' && (access.role || access.allowReissue || acm) || input.action === 'revoke' && access.allowRevoke,
       'This issuer action is not enabled');
     const snapshot = this.issuers.snapshots(target).find(item => item.id === provider.id);
     assert.ok(snapshot?.inventory && !snapshot.error && Date.parse(snapshot.inventory.observedAt) + snapshot.intervalMinutes * 120000 > now,
       'Refresh the issuer inventory before requesting a change');
     const predecessor = provider.config.kind === 'digicert' && input.action === 'revoke' ?
       this.#digiPredecessor(target, provider, input.fingerprint) : null;
-    const record = snapshot.inventory.certificates.find(item => item.fingerprint === input.fingerprint) ??
+    const record = snapshot.inventory.certificates.find(item => item.fingerprint === input.fingerprint &&
+      (!acm || item.externalId === input.certificateArn)) ??
       (predecessor && { providerStatus: 'issued', externalId: predecessor.proposal.certificateId, orderId: predecessor.proposal.orderId });
-    assert.ok(record?.providerStatus === 'issued' || input.action === 'renew' && record?.providerStatus === 'revoked',
+    assert.ok(record?.providerStatus === 'issued' && (!acm || !record.historical && !record.acmUnverified) ||
+      !acm && input.action === 'renew' && record?.providerStatus === 'revoked',
       'Choose a current issuer record');
     const old = await this.#read(target, provider, record.externalId);
     assert.equal(fingerprint(old.leaf), input.fingerprint, 'The inventory fingerprint no longer matches the provider serial');
     if (input.action === 'revoke') assert.equal(old.revokedAt, null, 'The selected certificate is already revoked');
     expectedLeaf(old.leaf, certificate(access.issuerCertificate));
-    const replacement = input.action === 'renew' ? await requestedLeaf(input.csr, old.leaf) : null;
-    if (input.action === 'revoke') assert.equal(input.csr, null, 'Revocation does not require a CSR');
+    const replacement = acm ? leafNames(old.leaf, true) : input.action === 'renew' ? await requestedLeaf(input.csr, old.leaf) : null;
+    if (acm || input.action === 'revoke') assert.equal(input.csr, null, 'This issuer action does not use a CSR');
     let providerIntent;
-    if (provider.config.kind === 'digicert') {
+    if (acm) {
+      assert.ok(acmRenewable(old.resource), 'Choose an eligible ACM-issued certificate that supports forced renewal');
+      providerIntent = { providerKind: 'aws-acm', certificateArn: record.externalId, certificateType: old.resource.type,
+        awsRole: access.awsRole, generation: this.#generation() };
+    } else if (provider.config.kind === 'digicert') {
       const order = await this.#digiOrder(target, provider, record.orderId);
       providerIntent = { providerKind: 'digicert', orderId: record.orderId, certificateId: record.externalId,
         orderValidThrough: replacement ? order.order_valid_till : null,
@@ -301,11 +351,14 @@ export class IssuerActions {
     return this.trust.transaction(() => {
       assert.equal(this.#connection(target, provider.id).access.revision, access.revision, 'Issuer action settings changed');
       const targetSha256 = this.setup.scope(target);
+      const impact = this.#impact(target, input.fingerprint, now);
+      if (acm) assert.ok(impact.length && impact.every(row => row.owner && row.monitored),
+        'Link the ACM certificate to monitored workflow paths and owners before requesting renewal');
       const body = { targetSha256, provider: provider.id, providerRevision: provider.revision, accessRevision: access.revision,
         issuerFingerprint: access.issuerFingerprint, action: input.action, fingerprint: input.fingerprint,
         serial: providerIntent ? old.leaf.serialNumber : record.externalId,
-        operator: principal.id, reason: input.reason.trim(), at: date(now), replacement, ttlHours: replacement ? access.ttlHours : null,
-        signingRole: replacement ? access.role : null, impact: this.#impact(target, input.fingerprint, now), ...providerIntent };
+        operator: principal.id, reason: input.reason.trim(), at: date(now), replacement, ttlHours: replacement ? access.ttlHours ?? null : null,
+        signingRole: replacement ? access.role ?? null : null, impact, ...providerIntent };
       const proposal = { ...body, id: hash(body) };
       const current = this.db.prepare('SELECT id FROM trust_issuer_actions WHERE scope=? AND provider=? AND fingerprint=? AND action=?' +
         ' AND status IN (' + reads.map(() => '?').join(',') + ') ORDER BY rowid DESC LIMIT 1')
@@ -361,11 +414,15 @@ export class IssuerActions {
     if (['dispatching', 'uncertain', 'provider-pending', 'provider-rejected', 'provider-applied'].includes(record.status)) return this.read(target, id);
     assert.equal(record.status, 'approved', 'Independent approval is required');
     const { access, provider } = this.#checkedConnection(target, proposal);
-    const previous = await this.#read(target, provider, proposal.certificateId ?? proposal.serial);
+    const acm = proposal.providerKind === 'aws-acm';
+    const previous = await this.#read(target, provider, proposal.certificateArn ?? proposal.certificateId ?? proposal.serial);
     assert.equal(fingerprint(previous.leaf), proposal.fingerprint, 'The target serial no longer matches the approved leaf');
     if (proposal.action === 'revoke') assert.equal(previous.revokedAt, null, 'The selected certificate is already revoked');
     expectedLeaf(previous.leaf, certificate(access.issuerCertificate));
-    if (proposal.replacement) assert.deepEqual(await requestedLeaf(record.csr, previous.leaf), proposal.replacement, 'The stored CSR differs from the approved request');
+    if (acm) {
+      assert.ok(acmRenewable(previous.resource) && previous.resource.type === proposal.certificateType && proposal.awsRole === access.awsRole,
+        'ACM renewal eligibility or action role changed after approval');
+    } else if (proposal.replacement) assert.deepEqual(await requestedLeaf(record.csr, previous.leaf), proposal.replacement, 'The stored CSR differs from the approved request');
     if (proposal.providerKind === 'digicert') {
       const order = await this.#digiOrder(target, provider, proposal.orderId);
       await this.#checkDigiOrder(target, provider, order, proposal, now);
@@ -388,11 +445,18 @@ export class IssuerActions {
           .get(proposal.targetSha256, proposal.provider, id, proposal.orderId);
         assert.ok(!busy, 'Another Trustspan change on this CertCentral order is awaiting provider confirmation');
       }
+      if (acm) {
+        assert.equal(proposal.generation, this.#generation(), 'Request new approval after coordinator restoration');
+        const busy = this.db.prepare("SELECT 1 FROM trust_issuer_actions WHERE id!=? AND status IN ('dispatching','uncertain','provider-pending') AND" +
+          " json_extract(document,'$.proposal.certificateArn')=?").get(id, proposal.certificateArn);
+        assert.ok(!busy, 'An ACM renewal on this certificate is awaiting provider confirmation');
+      }
       this.#save({ ...current, status: 'dispatching', dispatchedAt: date(at),
-        ...(proposal.providerKind === 'digicert' && { dispatchedCertificate: previous.leaf.toString() }) });
+        ...((proposal.providerKind === 'digicert' || acm) && { dispatchedCertificate: previous.leaf.toString() }) });
       return true;
     });
     if (!claimed) return this.read(target, id);
+    if (acm) return this.#submitAcm(target, id, provider, access);
     const token = this.setup.open(target, access.secret).token;
     try {
       if (proposal.providerKind === 'digicert') {
@@ -434,8 +498,77 @@ export class IssuerActions {
     if (['provider-applied', 'provider-rejected'].includes(record.status)) return record;
     assert.ok(['dispatching', 'uncertain', 'provider-pending'].includes(record.status), 'No issuer call is awaiting reconciliation');
     if (record.proposal.providerKind === 'digicert') return this.#reconcileDigi(target, id);
+    if (record.proposal.providerKind === 'aws-acm') {
+      assert.equal(serial, null, 'ACM renewal is reconciled on the approved certificate ARN');
+      return this.#reconcileAcm(target, id);
+    }
     const { provider } = this.#checkedConnection(target, record.proposal);
     return this.#reconcile(target, id, provider, record.proposal.action === 'revoke' ? record.proposal.serial : serial);
+  }
+
+  async #submitAcm(target, id, provider, access) {
+    const { proposal } = this.read(target, id);
+    try {
+      await this.issuers.acm.renew(target, provider.config.aws, access.awsRole, proposal.certificateArn);
+    } catch (error) {
+      const rejected = ['AccessDeniedException', 'InvalidArnException', 'ResourceNotFoundException', 'ValidationException'].includes(error.name);
+      return this.trust.transaction(() => {
+        const current = this.read(target, id);
+        if (current.status !== 'dispatching') return current;
+        return this.#save({ ...current, status: rejected ? 'provider-rejected' : 'uncertain', acknowledged: false,
+          diagnostic: rejected ? 'ACM declined the renewal.' : 'ACM did not confirm submission. Check the enrolled ARN without resubmitting.' });
+      });
+    }
+    this.trust.transaction(() => {
+      const current = this.read(target, id);
+      if (!['dispatching', 'uncertain'].includes(current.status)) return;
+      this.#save({ ...current, status: 'provider-pending', acknowledged: true });
+    });
+    return this.#reconcileAcm(target, id).catch(() => this.read(target, id));
+  }
+
+  async #reconcileAcm(target, id) {
+    const record = this.read(target, id);
+    if (['provider-applied', 'provider-rejected'].includes(record.status)) return record;
+    const { proposal, dispatchedAt } = record;
+    const { provider, access } = this.#checkedConnection(target, proposal);
+    const { resource, leaf } = await this.issuers.acm.inspect(target, provider.config.aws, proposal.certificateArn);
+    const issuer = certificate(access.issuerCertificate);
+    const original = certificate(record.dispatchedCertificate);
+    assert.equal(fingerprint(original), proposal.fingerprint);
+    expectedLeaf(original, issuer);
+    const now = Date.now();
+    const at = date(now);
+    const failed = record.acknowledged === true && resource.renewalStatus === 'FAILED' &&
+      resource.renewalUpdatedAt >= dispatchedAt && resource.renewalUpdatedAt <= at && (!leaf || fingerprint(leaf) === proposal.fingerprint);
+    let result;
+    let diagnostic;
+    if (!failed && leaf && fingerprint(leaf) !== proposal.fingerprint && resource.state === 'ISSUED' && resource.type === proposal.certificateType) {
+      try {
+        checkAcmReplacement(leaf, original, issuer, proposal, dispatchedAt, now);
+        result = { at, certificateArn: resource.arn, serial: leaf.serialNumber, fingerprint: fingerprint(leaf), revokedAt: null,
+          originalCertificate: original.toString(), issuerCertificate: issuer.toString(), certificate: leaf.toString() };
+      } catch (error) {
+        if (error.code !== 'ERR_ASSERTION') throw error;
+        diagnostic = error.message.split('\n')[0];
+      }
+    }
+    if (!result && !failed && !diagnostic) return record;
+    const saved = this.trust.transaction(() => {
+      const current = this.read(target, id);
+      if (!['dispatching', 'uncertain', 'provider-pending'].includes(current.status)) return current;
+      assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+      this.#checkedConnection(target, proposal);
+      if (result) {
+        const { dispatchedCertificate, diagnostic, ...evidence } = current;
+        return this.#save({ ...evidence, status: 'provider-applied', providerResult: result });
+      }
+      if (failed) return this.#save({ ...current, status: 'provider-rejected', diagnostic: 'ACM reports that renewal failed.',
+        providerFailureAt: resource.renewalUpdatedAt });
+      return this.#save({ ...current, diagnostic });
+    });
+    if (saved.status === 'provider-applied') void this.issuers.refresh(target, proposal.provider).catch(() => {});
+    return saved;
   }
 
   async #reconcileDigi(target, id) {
@@ -499,16 +632,19 @@ export class IssuerActions {
     if (!this.writable() || now < this.nextPollAt || this.polling.size >= 4) return;
     this.nextPollAt = now + 60_000;
     const configured = new Map([...targets].map(target => [this.setup.scope(target), target]));
-    const query = this.db.prepare("SELECT id,scope,rowid AS sequence FROM trust_issuer_actions WHERE rowid>? AND" +
-      " status IN ('provider-pending','uncertain') AND json_extract(document,'$.proposal.providerKind')='digicert' ORDER BY rowid LIMIT 16");
-    const candidates = query.all(this.pollCursor);
+    const query = this.db.prepare("SELECT id,scope,rowid AS sequence,json_extract(document,'$.proposal.providerKind') AS kind FROM trust_issuer_actions WHERE rowid>? AND" +
+      " ((status IN ('provider-pending','uncertain') AND json_extract(document,'$.proposal.providerKind') IN ('digicert','aws-acm')) OR" +
+      " (status='dispatching' AND json_extract(document,'$.proposal.providerKind')='aws-acm' AND json_extract(document,'$.dispatchedAt')<=?))" +
+      ' ORDER BY rowid LIMIT 16');
+    const candidates = query.all(this.pollCursor, date(now - 60_000));
     if (!candidates.length) this.pollCursor = 0;
-    for (const { id, scope, sequence } of candidates) {
+    for (const { id, scope, sequence, kind } of candidates) {
       if (this.polling.size >= 4) break;
       this.pollCursor = sequence;
       if (this.polling.has(id) || !configured.has(scope)) continue;
       this.polling.add(id);
-      void this.#reconcileDigi(configured.get(scope), id).catch(() => {}).finally(() => this.polling.delete(id));
+      const result = kind === 'aws-acm' ? this.#reconcileAcm(configured.get(scope), id) : this.#reconcileDigi(configured.get(scope), id);
+      void result.catch(() => {}).finally(() => this.polling.delete(id));
     }
   }
 
@@ -612,6 +748,14 @@ export function verifyIssuerApproval(record, scope) {
   const { proposal, approval, dispatchedAt } = record;
   issuerApproval(proposal, proposal.at);
   assert.equal(proposal.targetSha256, scope.selected.targetSha256);
+  if (proposal.providerKind === 'aws-acm') {
+    assert.ok(proposal.action === 'renew' && ['PRIVATE', 'AMAZON_ISSUED'].includes(proposal.certificateType) &&
+      proposal.replacement && proposal.signingRole === null && proposal.ttlHours === null && proposal.impact.length &&
+      proposal.impact.every(row => row.monitored && row.owner), 'Invalid ACM renewal scope');
+    assert.match(proposal.certificateArn, /^arn:(aws|aws-cn|aws-us-gov):acm:[a-z0-9-]+:[0-9]{12}:certificate\/[0-9a-f-]{36}$/);
+    if (record.providerFailureAt) assert.ok(record.status === 'provider-rejected' && record.acknowledged === true && dispatchedAt &&
+      record.providerFailureAt >= dispatchedAt && record.providerFailureAt <= record.at, 'ACM failure predates the submitted renewal');
+  }
   if (dispatchedAt) {
     assert.ok(approval && approval.actor !== proposal.operator && approval.at <= dispatchedAt, 'Issuer dispatch lacks independent approval');
     validatedApproval(approval.document, proposal, scope, Date.parse(dispatchedAt));
@@ -632,7 +776,11 @@ export function verifyIssuerApproval(record, scope) {
       const cert = certificate(record.providerResult.certificate);
       assert.equal(fingerprint(cert), record.providerResult.fingerprint);
       assert.equal(rawSerial(cert.serialNumber), rawSerial(record.providerResult.serial));
-      checkReplacement(cert, original, issuer, proposal, Date.parse(record.providerResult.at));
+      if (proposal.providerKind === 'aws-acm') {
+        assert.equal(record.providerResult.certificateArn, proposal.certificateArn);
+        assert.deepEqual(leafNames(original, true), proposal.replacement);
+        checkAcmReplacement(cert, original, issuer, proposal, dispatchedAt, Date.parse(record.providerResult.at));
+      } else checkReplacement(cert, original, issuer, proposal, Date.parse(record.providerResult.at));
       assert.equal(record.providerResult.revokedAt, null);
     } else {
       assert.equal(record.providerResult.fingerprint, proposal.fingerprint);
