@@ -69,4 +69,4 @@ Measure coverage as the share of required paths for critical workflows that have
 
 These workstreams extend the same operating model. An issuer, domain, zone, or client reports a signal. Trustspan shows the services it affects, routes it to an accountable owner, and records what restored trust.
 
-[Operator setup and technical acceptance](trust-operations.md) · [Website source](../site/index.html)
+[Operator setup and technical acceptance](trust-operations.md) · [Platform roadmap](trust-observability-plan.md) · [Technical specification](trust-observability-spec.md) · [Website source](../site/index.html)

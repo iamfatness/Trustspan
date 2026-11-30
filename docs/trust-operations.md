@@ -2,6 +2,8 @@
 
 Trustspan helps a platform security team understand what a business workflow trusts, detect when it breaks, and prove service has recovered. A workflow has a business outcome, an owner in the ServiceNow CMDB, and a set of required client-to-service paths. The same workflow drives live monitoring, rehearsal, and rollout decisions.
 
+For the planned live trust graph, cryptographic inventory, impact queries, runtime telemetry, and emergency rotation drills, see the [platform coverage and gaps](trust-observability-gap-analysis.md), [delivery plan](trust-observability-plan.md), and [technical specification](trust-observability-spec.md).
+
 ## Pilot setup
 
 ### Set up integrations in the console
