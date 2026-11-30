@@ -32,6 +32,7 @@ const files = {
   '/evidence/route53-checkout.json': ['evidence/route53-checkout.json', 'application/json; charset=utf-8'],
   '/evidence/azure-dns-checkout.json': ['evidence/azure-dns-checkout.json', 'application/json; charset=utf-8'],
   '/evidence/azure-dnssec-retirement.json': ['evidence/azure-dnssec-retirement.json', 'application/json; charset=utf-8'],
+  '/evidence/dnssec-algorithm-change.json': ['evidence/dnssec-algorithm-change.json', 'application/json; charset=utf-8'],
   '/evidence/azure-key-vault-retirement.json': ['evidence/azure-key-vault-retirement.json', 'application/json; charset=utf-8'],
   '/evidence/azure-key-vault-renewal.json': ['evidence/azure-key-vault-renewal.json', 'application/json; charset=utf-8'],
   '/evidence/azure-key-vault-external-ca.json': ['evidence/azure-key-vault-external-ca.json', 'application/json; charset=utf-8'],

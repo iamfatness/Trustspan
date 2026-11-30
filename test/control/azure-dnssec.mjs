@@ -38,7 +38,8 @@ const root = '/subscriptions/' + azure.subscriptionId + '/resourcegroups/stage/p
 const parent = { id: root + 'shop.example', name: 'shop.example', visibility: 'public' };
 const child = { id: root + 'pay.shop.example', name: 'pay.shop.example', visibility: 'public' };
 const nameserver = 'ns1.pay.example';
-const { oldKey, newKey, proof } = dnssecFixture(child.name);
+const algorithmChange = process.argv.includes('--algorithm-change');
+const { oldKey, newKey, proof, answerProof } = dnssecFixture(child.name, algorithmChange ? 14 : 13);
 const predecessor = oldKey.ds;
 const successor = newKey.ds;
 const stringify = ({ keyTag, algorithm, digestType, digest }) => [keyTag, algorithm, digestType, digest].join(' ');
@@ -143,7 +144,7 @@ try {
     configuration: { kind: 'azure-dns', label: 'Checkout Azure DNS', azure, intervalMinutes: 5, zones: [parent, child] } });
   providers.bind(target, 'admin', { workflow: 'checkout', path: path.id, association: { source, zone: child.id } });
   actions.configure(target, 'admin', { source, zone: parent.id, revision: null, application: writer });
-  const observe = (vantage, delegation, signingKey) => {
+  const observe = (vantage, delegation, signingKey, addressKeys = [signingKey].flat()) => {
     const now = Date.now();
     const at = date(now);
     const { resolverSha256, policySha256 } = dnsPolicy(rule, child.name);
@@ -155,18 +156,25 @@ try {
         status: 'resolved', authenticated: true, addresses: ['192.0.2.10'], detail: 'Fixture authenticated resolver',
         zoneAudit: { status: 'current', queries: { SOA: 'authenticated', NS: 'authenticated', CAA: 'authenticated', DS: 'authenticated' },
           soa: { primary: nameserver, serial: 2026113001 }, nameservers: [nameserver], caa: [], delegation,
-          dnskey: proof(signingKey, at),
+          dnskey: proof(signingKey, at, delegation),
+          ...(algorithmChange && { answerSignatures: answerProof('192.0.2.10', addressKeys, at, delegation) }),
         },
       },
     }, key.privateKey), now);
   };
   const locations = (delegation, signingKey) => ['east', 'west'].forEach(vantage => observe(vantage, delegation, signingKey));
-  locations([predecessor], oldKey);
+  const overlapKeys = algorithmChange ? [oldKey, newKey] : newKey;
+  const authBefore = algorithmChange ? overlapKeys : oldKey;
+  locations([predecessor], authBefore);
   const operator = { id: 'dnssec-operator', role: 'operator' };
   const approver = { id: 'dnssec-approver', role: 'approver', approvalKeyId: evidenceKeyId(approverKey.publicKey) };
   const request = { operation: 'record-set', source, zone: parent.id, name: child.name, type: 'DS', values: null,
     child: { source, zone: child.id }, ttl: 300 };
-  const propose = async () => (await actions.propose(target, operator, request)).proposal;
+  const algorithmTiming = { signaturesAt: date(clock - 600_000), keysAt: date(clock - 240_000),
+    priorRecordTtl: 300, priorDnskeyTtl: 120, propagationSeconds: 15 };
+  const propose = async () => (await actions.propose(target, operator, {
+    ...request, ...(algorithmChange && { algorithmTiming }),
+  })).proposal;
   const approve = proposal => actions.approve(target, proposal.id, approver,
     seal(dnsChangeApproval(proposal, date(Date.now())), approverKey.privateKey));
   const execute = proposal => actions.execute(target, proposal.id, operator);
@@ -174,65 +182,102 @@ try {
   const verify = ({ evidence }) => verifyTrustExport(evidence, 'dns-change-report', scope, new Map(), Date.now());
 
   await assert.rejects(actions.propose(target, operator, { ...request, values: [successor] }), /come from the enrolled child/);
-  const conflicting = await propose();
-  assert.equal(conflicting.etag, etag());
-  assert.deepEqual(conflicting.impact.map(row => row.vantage).sort(), ['east', 'west']);
-  approve(conflicting);
-  race = true;
-  assert.equal((await execute(conflicting)).status, 'provider-rejected');
-  assert.deepEqual(delegation, [predecessor]);
-  race = false;
+  if (algorithmChange) {
+    await assert.rejects(actions.propose(target, operator, request), /staging times/);
+    await assert.rejects(actions.propose(target, operator, {
+      ...request, algorithmTiming: { ...algorithmTiming, signaturesAt: date(clock - 300_000) },
+    }), /signature cache waiting period/);
+    observe('west', [predecessor], overlapKeys, [oldKey]);
+    await assert.rejects(propose(), /Every delegation algorithm/);
+    observe('west', [predecessor], overlapKeys);
+  } else {
+    const conflicting = await propose();
+    assert.equal(conflicting.etag, etag());
+    assert.deepEqual(conflicting.impact.map(row => row.vantage).sort(), ['east', 'west']);
+    approve(conflicting);
+    race = true;
+    assert.equal((await execute(conflicting)).status, 'provider-rejected');
+    assert.deepEqual(delegation, [predecessor]);
+    race = false;
+  }
 
   const overlap = await propose();
-  assert.notEqual(overlap.etag, conflicting.etag);
+  if (algorithmChange) {
+    assert.throws(() => approve(overlap), /DNSKEY cache waiting period/);
+    clock += 136_000;
+    observe('east', [predecessor], overlapKeys);
+    assert.throws(() => approve(overlap), /every location/);
+    observe('west', [predecessor], overlapKeys);
+  }
   approve(overlap);
+  if (algorithmChange) {
+    observe('west', [predecessor], overlapKeys, [oldKey]);
+    await assert.rejects(execute(overlap), /Every delegation algorithm/);
+    assert.equal(writes, 0);
+    observe('west', [predecessor], overlapKeys);
+  }
   assert.equal((await execute(overlap)).status, 'provider-observed');
   assert.deepEqual(new Set(delegation.map(stringify)), new Set([predecessor, successor].map(stringify)));
-  locations([predecessor, successor], newKey);
+  locations([predecessor, successor], overlapKeys);
   const publication = report(overlap);
   assert.equal(verify(publication).client, 'verified');
 
   const timing = { predecessors: [stringify(predecessor)], priorDnskeyTtl: 120, propagationSeconds: 15 };
   observe('west', [predecessor, successor], oldKey);
   await assert.rejects(actions.retire(target, overlap.id, operator, timing), /Each retained DS record/);
-  observe('west', [predecessor, successor], newKey);
+  if (algorithmChange) {
+    observe('west', [predecessor, successor], overlapKeys, [newKey]);
+    await assert.rejects(actions.retire(target, overlap.id, operator, timing), /Every delegation algorithm/);
+  }
+  observe('west', [predecessor, successor], overlapKeys);
   await actions.retire(target, overlap.id, operator, timing);
   await assert.rejects(actions.retire(target, overlap.id, operator, null), /cache waiting period/);
   clock += 436_000;
   await assert.rejects(actions.retire(target, overlap.id, operator, null), /every location/);
   revision += 1;
-  locations([predecessor, successor], newKey);
+  locations([predecessor, successor], overlapKeys);
   await assert.rejects(actions.retire(target, overlap.id, operator, null), /Start a new retirement window/);
   await actions.retire(target, overlap.id, operator, timing);
   clock += 436_000;
-  locations([predecessor, successor], newKey);
+  locations([predecessor, successor], overlapKeys);
   const { proposal: retirement } = await actions.retire(target, overlap.id, operator, null);
   assert.equal(retirement.etag, etag());
   assert.deepEqual(retirement.after.map(row => row.content), [successor]);
+  if (algorithmChange) {
+    observe('west', [predecessor, successor], overlapKeys, [newKey]);
+    assert.throws(() => approve(retirement), /Every delegation algorithm/);
+    observe('west', [predecessor, successor], overlapKeys);
+  }
   approve(retirement);
   observe('west', [predecessor, successor], oldKey);
   await assert.rejects(execute(retirement), /Each retained DS record/);
-  assert.equal(writes, 2);
-  observe('west', [predecessor, successor], newKey);
+  assert.equal(writes, algorithmChange ? 1 : 2);
+  observe('west', [predecessor, successor], overlapKeys);
   lostReply = true;
   const applied = await execute(retirement);
   assert.equal(applied.status, 'provider-observed');
   assert.equal(applied.acknowledged, false);
   const beforeClientProof = report(retirement);
   assert.equal(verify(beforeClientProof).client, 'unverified');
+  if (algorithmChange) {
+    locations([successor], newKey);
+    assert.equal(verify(report(retirement)).client, 'unverified', 'Fast clients cannot bypass the predecessor DS cache wait');
+    clock += 316_000;
+  }
   observe('east', [successor], newKey);
   assert.equal(verify(report(retirement)).client, 'unverified');
   observe('west', [successor], newKey);
   const final = report(retirement);
   assert.equal(verify(final).client, 'verified');
   assert.equal((await execute(retirement)).status, 'provider-observed');
-  assert.equal(writes, 3, 'Reconcile a lost response without dispatching twice');
+  assert.equal(writes, algorithmChange ? 2 : 3, 'Reconcile a lost response without dispatching twice');
   if (process.env.TRUSTSPAN_AZURE_DNSSEC_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_AZURE_DNSSEC_EVIDENCE, JSON.stringify({
     source: 'Simulated Azure ARM with signed DNSSEC checks and simulated cache timing',
     verification, verifiedAt: date(Date.now()), publication: publication.evidence,
     beforeClientProof: beforeClientProof.evidence, retirement: final.evidence,
   }, null, 2) + '\n');
-  console.log('Verified Azure DNSSEC overlap, conditional write conflicts, two-location retirement gates, and signed recovery.');
+  console.log(algorithmChange ? 'Verified DNSSEC algorithm staging, dual-signed answers at each location, approval, dispatch, and recovery after the DS cache window.' :
+    'Verified Azure DNSSEC overlap, conditional write conflicts, two-location retirement gates, and signed recovery.');
 } finally {
   Date.now = realNow;
   db.close();

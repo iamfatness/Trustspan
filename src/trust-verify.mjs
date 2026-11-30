@@ -211,23 +211,34 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   }
   if (kind === 'dns-change-report') {
     verifyDnsChangeRecord(payload, scope);
-    const validateObservations = (observations, at, since) => {
+    const validateObservations = (observations, at, since, proposal = payload.proposal) => {
       const seen = new Set();
       for (const proof of observations) {
         assert.ok(since && proof.at === at && proof.since >= since && proof.lane === 'live' &&
-          !seen.has(proof.workflow) && payload.proposal.impact.some(row =>
+          !seen.has(proof.workflow) && proposal.impact.some(row =>
             row.workflow === proof.workflow && row.version === proof.version && row.policy === proof.policy),
         'DNS change evidence is outside the approved workflow or observation period');
         seen.add(proof.workflow);
         verifyPaths(proof.paths, scope, proof);
       }
     };
+    const verifyAlgorithmPublication = record => {
+      const { proposal, approval, dispatchedAt, approvalProof, dispatchProof } = record;
+      if (!proposal.algorithmChange) return;
+      const { timing, readyAt, initial } = proposal.algorithmChange;
+      validateObservations(initial, proposal.at, timing.keysAt, proposal);
+      if (approval) validateObservations(approvalProof, approval.at, readyAt, proposal);
+      if (dispatchedAt) validateObservations(dispatchProof, dispatchedAt, readyAt, proposal);
+    };
     validateObservations(payload.observations, payload.at, payload.result?.at);
+    verifyAlgorithmPublication(payload);
     const retirement = payload.proposal.retirement;
     if (retirement) {
       const { publication, checkpoint, review } = retirement;
+      verifyAlgorithmPublication(publication);
       validateObservations(checkpoint.initial, checkpoint.at, publication.result.at);
       validateObservations(review, payload.proposal.at, checkpoint.readyAt);
+      if (payload.approvalProof) validateObservations(payload.approvalProof, payload.approval.at, checkpoint.readyAt);
       if (payload.dispatchedAt) validateObservations(payload.dispatchProof, payload.dispatchedAt, checkpoint.readyAt);
     }
     assert.equal(payload.client, dnsChangeClient(payload, payload.observations, scope), 'DNS client result differs from signed workflow evidence');
