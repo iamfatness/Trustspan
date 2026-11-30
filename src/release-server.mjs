@@ -144,9 +144,19 @@ async function handle(req, res) {
   const workflowRoute = /^\/api\/v1\/trust-workflows\/([a-z][a-z0-9-]{0,62})(?:\/([a-z][a-z0-9-]{0,62})(?:\/([a-z-]+))?)?$/.exec(path);
   const adcsRunnerRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/adcs-runner$/.exec(path);
   const iisRunnerRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/iis-runner$/.exec(path);
+  const windowsDnsRunnerRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/windows-dns-runner$/.exec(path);
   const fleetReceipt = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(windows-observation|windows-fleet-observation|windows-dns-observation)$/.exec(path);
-  if (principal.role === 'collector' && !(req.method === 'POST' && (adcsRunnerRoute || iisRunnerRoute || fleetReceipt || ['telemetry', 'graph-source'].includes(workflowRoute?.[3])))) {
+  if (principal.role === 'collector' && !(req.method === 'POST' && (adcsRunnerRoute || iisRunnerRoute || windowsDnsRunnerRoute || fleetReceipt || ['telemetry', 'graph-source'].includes(workflowRoute?.[3])))) {
     problem(403, 'Collector access is limited to signed source submissions');
+  }
+  if (windowsDnsRunnerRoute && req.method === 'POST') {
+    const [, target] = windowsDnsRunnerRoute;
+    allow(principal, target, 'collector');
+    if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+    const operation = url.searchParams.get('operation');
+    if (operation === 'result') return json(res, 200, dnsActions.windowsResult(target, await body(req)));
+    if (['apply', 'inspect'].includes(operation)) return json(res, 200, dnsActions.windowsGrant(target, operation, await body(req)));
+    problem(404, 'Unknown Windows DNS runner operation');
   }
   if (iisRunnerRoute && req.method === 'POST') {
     const [, target] = iisRunnerRoute;

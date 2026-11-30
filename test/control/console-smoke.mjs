@@ -12,12 +12,14 @@ import { observeAdmission, signArtifactManifest } from '../../src/release-artifa
 import { verificationScope } from '../../src/release-journal.mjs';
 import { digest, evidenceKeyId, measurement, nonce, seal, target } from '../../src/operator-evidence.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
+import { dnsChangeApproval } from '../../src/trust-dns-actions.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { signTelemetry } from '../../src/trust-telemetry.mjs';
 import { signGraphSnapshot } from '../../src/trust-graph.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { signWindowsFleet } from '../../src/trust-windows-fleet.mjs';
 import { signWindowsDns } from '../../src/trust-windows-dns.mjs';
+import { runWindowsDnsAction } from '../../src/trust-windows-dns-runner.mjs';
 import { hash } from '../../src/release-state.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'trustspan-console-'));
@@ -1924,6 +1926,8 @@ try {
   await page.getByText(routeHost + ' · DS · Awaiting approval', { exact: true }).waitFor();
   await page.unroute('**' + dnsAPI);
   await page.unroute('**' + dnsAPI + '?zone=*');
+  await page.unroute('**' + dnsWriteAPI);
+  await page.unroute('**' + dnsActionAPI + '?*');
   await settingsView.selectOption('topology');
   await settingsView.selectOption('dns-providers');
   const addWindowsDns = page.getByText('Add Windows DNS connection', { exact: true });
@@ -1944,7 +1948,7 @@ try {
     { name: 'corp.example', scope: null, state: 'current', adIntegrated: true, signed: false,
       records: [{ name: routeHost, type: 'A', value: '10.20.0.8', ttl: 300 }] },
     { name: 'corp.example', scope: 'payments', state: 'current', adIntegrated: true, signed: false,
-      records: [{ name: routeHost, type: 'A', value: '10.40.0.8', ttl: 300 }] },
+      records: [{ name: routeHost, type: 'A', value: '10.40.0.8', ttl: 300, static: true }] },
   ] };
   const windowsDnsEvidence = signWindowsDns({ ...savedWindowsDns.windows, source: savedWindowsDns.id, revision: savedWindowsDns.revision,
     targetSha256: selected.targetSha256 }, windowsDnsInventory, observer.privateKey);
@@ -1960,7 +1964,7 @@ try {
   const paymentsPanel = paymentsScope.locator('..');
   await paymentsPanel.getByText('Provider records · 1', { exact: true }).click();
   await paymentsPanel.getByText(routeHost + ' · A · 10.40.0.8 · 300 s', { exact: true }).waitFor();
-  assert.equal(await paymentsPanel.getByText(/DNS write access/).count(), 0);
+  await paymentsPanel.getByText('DNS write access · Disabled', { exact: true }).waitFor();
   const windowsEditorSummary = page.getByText('Edit DNS provider connection', { exact: true });
   await windowsEditorSummary.click();
   const windowsEdit = windowsEditorSummary.locator('..');
@@ -1979,6 +1983,78 @@ try {
   await page.getByText('corp.example · payments · unverified', { exact: true }).waitFor();
   assert.equal((await windowsDnsSource()).manual[0].scope, 'payments');
   assert.equal((await keyRequest('collector', windowsDnsObservationAPI, windowsDnsEvidence)).status, 409);
+  const currentWindowsDns = await windowsDnsSource();
+  const configuredWindowsZone = currentWindowsDns.zones.find(zone => zone.scope === 'payments');
+  const currentInventory = signWindowsDns({ ...currentWindowsDns.windows, source: currentWindowsDns.id, revision: currentWindowsDns.revision,
+    targetSha256: selected.targetSha256 }, { ...windowsDnsInventory, zones: windowsDnsInventory.zones.filter(zone => zone.scope === 'payments') }, observer.privateKey);
+  assert.equal((await keyRequest('collector', windowsDnsObservationAPI, currentInventory)).status, 200);
+  const topologyAPI = keyAPI.replace(/managed-keys$/, 'topology');
+  const dnsTopology = await (await keyRequest('operator', topologyAPI)).json();
+  const dnsRule = { name: routeHost, zone: 'corp.example', recordType: 'A', resolverUrl: '', requireDnssec: false, expectedAddresses: [] };
+  const dnsEnrollment = await keyRequest('operator', topologyAPI, { revision: dnsTopology.revision, kind: 'dns', id: '',
+    value: { workflow: 'checkout', path: edges[0].id, config: dnsRule } });
+  assert.equal(dnsEnrollment.status, 200, await dnsEnrollment.text());
+  const scopeAssociation = await keyRequest('operator', dnsAssociationAPI, { workflow: 'checkout', path: edges[0].id,
+    association: { source: currentWindowsDns.id, zone: configuredWindowsZone.id } });
+  assert.equal(scopeAssociation.status, 200, await scopeAssociation.text());
+  await settingsView.selectOption('topology');
+  await settingsView.selectOption('dns-providers');
+  await paymentsScope.press('Enter');
+  await paymentsPanel.getByText('DNS write access · Disabled', { exact: true }).press('Enter');
+  await paymentsPanel.getByLabel('Windows DNS runner key SHA-256').fill(evidenceKeyId(partnerObserver.publicKey));
+  await paymentsPanel.getByRole('button', { name: 'Save DNS write access' }).click();
+  await paymentsPanel.getByText('DNS write access · Enabled', { exact: true }).waitFor({ state: 'attached' });
+  await paymentsScope.press('Enter');
+  const windowsRecordEditor = paymentsPanel.getByText('Request record-set change', { exact: true });
+  await windowsRecordEditor.click();
+  await paymentsPanel.getByLabel('Record-set DNS name').fill(routeHost);
+  await paymentsPanel.getByRole('button', { name: 'Load current record set' }).click();
+  await paymentsPanel.getByText('1 current value loaded', { exact: true }).waitFor();
+  await paymentsPanel.getByLabel('Replacement DNS address').fill('10.40.0.12');
+  await paymentsPanel.getByLabel('Record-set TTL in seconds').fill('180');
+  await paymentsPanel.getByRole('button', { name: 'Request record-set approval' }).click();
+  const windowsPendingChange = page.getByText(routeHost + ' · A · Awaiting approval', { exact: true });
+  await windowsPendingChange.waitFor();
+  const windowsAction = (await (await keyRequest('operator', dnsAPI)).json()).actions.find(row => row.proposal.provider === 'windows-dns');
+  assert.equal(windowsAction.proposal.windows.scope, 'payments');
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await windowsPendingChange.click();
+  const windowsReview = windowsPendingChange.locator('..');
+  await windowsReview.getByLabel('Signed DNS approval').setInputFiles({ name: 'dns-review.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(seal(dnsChangeApproval(windowsAction.proposal, new Date().toISOString()), reviewer.privateKey))) });
+  await windowsReview.getByRole('button', { name: 'Submit DNS approval' }).click();
+  const windowsApproved = page.getByText(routeHost + ' · A · Approved', { exact: true });
+  await windowsApproved.waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await windowsApproved.locator('..').getByRole('button', { name: 'Download Windows DNS runner settings', includeHidden: true }).waitFor({ state: 'attached' });
+  await windowsApproved.click();
+  const windowsApprovalPanel = windowsApproved.locator('..');
+  await windowsApprovalPanel.getByText(/windows-dns-runner\.mjs apply/).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await windowsApprovalPanel.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-windows-dns-change-' + width + '.png'),
+    });
+  }
+  const windowsRunnerDownload = page.waitForEvent('download');
+  await windowsApprovalPanel.getByRole('button', { name: 'Download Windows DNS runner settings' }).click();
+  const browserRunnerConfig = JSON.parse(readFileSync(await (await windowsRunnerDownload).path(), 'utf8'));
+  assert.equal(browserRunnerConfig.server, 'dc1.corp.example');
+  process.env[browserRunnerConfig.tokenEnv] = roles.collector;
+  const windowsActionResult = await runWindowsDnsAction('apply', { ...browserRunnerConfig, verificationFile: verify,
+    signingKeyFile: put('dns-runner.pem', partnerObserver.privateKey), stateDirectory: join(dir, 'dns-runner') }, windowsAction.proposal.id, {
+    change: async () => ({ execution: 'returned', readback: { server: browserRunnerConfig.server, domain: 'corp.example', zoneName: 'corp.example',
+      scope: 'payments', rows: [{ content: '10.40.0.12', ttl: 180, static: true }] } }),
+  });
+  assert.equal(windowsActionResult.status, 'provider-observed');
+  await settingsView.selectOption('topology');
+  await settingsView.selectOption('dns-providers');
+  const windowsObserved = page.getByText(routeHost + ' · A · Observed in Windows DNS', { exact: true });
+  await windowsObserved.click();
+  await windowsObserved.locator('..').getByText('Awaiting fresh signed client evidence', { exact: true }).waitFor();
   const westTarget = 'west-fixture';
   const westVersion = hash('west workflow');
   const eastRelease = 'a'.repeat(32);

@@ -10,6 +10,43 @@ export const windowsDnsZoneId = /^windows-dns-[a-f0-9]{64}$/;
 const dnsScope = /^[a-z0-9_.-]{1,80}$/;
 const stateNames = ['current', 'partial', 'unverified'];
 
+export function windowsDnsChangeScope(proposal) {
+  const { domain, server, scope, signer, inventorySigner } = proposal.windows;
+  assert.match(inventorySigner, sha256);
+  assert.notEqual(signer, inventorySigner, 'Windows DNS inventory and action runner must use separate keys');
+  windowsDnsConfig({ domain, server, signer, autoDiscover: false });
+  const zone = windowsDnsZone({ domain, server }, { name: proposal.zoneName, scope });
+  assert.equal(zone.id, proposal.zone, 'Windows DNS zone scope differs from the reviewed server');
+  assert.ok(proposal.visibility === 'private' && ['A', 'AAAA'].includes(proposal.type) &&
+    providerName(proposal.name) === proposal.name && (proposal.name === zone.name || proposal.name.endsWith('.' + zone.name)),
+  'Choose a static address record in the enrolled Windows DNS scope');
+  assert.equal(proposal.before.length, 1, 'Windows DNS changes require a single static address record');
+  assert.equal(proposal.after.length, 1, 'Windows DNS changes must leave one static address record');
+  for (const row of [...proposal.before, ...proposal.after]) {
+    assert.ok(row.type === proposal.type && row.name === proposal.name && row.proxied === false &&
+      normalizeCloudflareDnsValue(row.type, row.content) === row.content && Number.isSafeInteger(row.ttl) &&
+      row.ttl >= 0 && row.ttl <= 0x7fffffff, 'Invalid Windows DNS address change');
+  }
+  assert.equal(proposal.before[0].static, true, 'Windows DNS must report the original record as static');
+  return zone;
+}
+
+export function windowsDnsReadback(proposal, data) {
+  const zone = windowsDnsChangeScope(proposal);
+  if (data === null) return null;
+  requireShape(data, ['server', 'domain', 'zoneName', 'scope', 'rows']);
+  assert.ok(data.server === proposal.windows.server && data.domain === proposal.windows.domain &&
+    data.zoneName === zone.name && data.scope === zone.scope && Array.isArray(data.rows) && data.rows.length <= 32,
+  'Windows DNS read-back is outside the approved server or zone scope');
+  return data.rows.map(input => {
+    requireShape(input, ['content', 'ttl', 'static']);
+    assert.ok(Number.isSafeInteger(input.ttl) && input.ttl >= 0 && input.ttl <= 0x7fffffff && typeof input.static === 'boolean');
+    const content = normalizeCloudflareDnsValue(proposal.type, input.content);
+    return { id: hash({ name: proposal.name, type: proposal.type, content }), name: proposal.name, type: proposal.type,
+      content, ttl: input.ttl, static: input.static, proxied: false };
+  });
+}
+
 export function windowsDnsConfig(input) {
   requireShape(input, ['domain', 'server', 'signer', 'autoDiscover']);
   assert.match(input.domain, windowsHostname, 'Enter the Active Directory DNS domain');
@@ -50,7 +87,8 @@ export function windowsDnsInventory(config, inventory) {
     assert.ok((count += row.records.length) <= 1500, 'Windows DNS inventory exceeds the record limit');
     const ids = new Set();
     const records = row.records.map(input => {
-      requireShape(input, ['name', 'type', 'value', 'ttl']);
+      requireShape(input, ['name', 'type', 'value', 'ttl', ...(Object.hasOwn(input, 'static') ? ['static'] : [])]);
+      if (Object.hasOwn(input, 'static')) assert.ok(['A', 'AAAA'].includes(input.type) && typeof input.static === 'boolean');
       assert.ok(['A', 'AAAA', 'CNAME', 'NS', 'CAA'].includes(input.type), 'Unexpected Windows DNS record type');
       assert.ok(Number.isSafeInteger(input.ttl) && input.ttl >= 0 && input.ttl <= 0x7fffffff, 'Invalid Windows DNS record TTL');
       const name = providerName(input.name, true);
@@ -60,7 +98,8 @@ export function windowsDnsInventory(config, inventory) {
       const id = hash({ name, type: input.type, content });
       assert.ok(!ids.has(id), 'Windows DNS inventory repeats a record');
       ids.add(id);
-      return { id, name, type: input.type, ttl: input.ttl, content, proxied: false };
+      return { id, name, type: input.type, ttl: input.ttl, content, proxied: false,
+        ...(Object.hasOwn(input, 'static') && { static: input.static }) };
     }).sort((a, b) => a.id.localeCompare(b.id));
     const nameservers = records.filter(record => record.name === identity.name && record.type === 'NS').map(record => record.content).sort();
     return { identity, state: row.state, observation: {

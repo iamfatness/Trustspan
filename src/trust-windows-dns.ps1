@@ -91,7 +91,11 @@ try {
                         'NS' { [string]$data.NameServer }
                         'CAA' { '{0} {1} {2}' -f $data.Flags, $data.Tag, $data.Value }
                     }
-                    $records.Add([pscustomobject]@{ name = $owner; type = $type; value = $value; ttl = [int]$record.TimeToLive.TotalSeconds })
+                    $projected = @{ name = $owner; type = $type; value = $value; ttl = [int]$record.TimeToLive.TotalSeconds }
+                    if ($type -in @('A', 'AAAA')) {
+                        $projected.static = $null -eq $record.Timestamp -or [string]$record.Timestamp -ceq '0'
+                    }
+                    $records.Add([pscustomobject]$projected)
                 }
                 $zoneState = if ($records.Count -ge $remaining) { 'partial' } else { 'current' }
             } catch {

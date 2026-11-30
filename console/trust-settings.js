@@ -2039,6 +2039,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       for (const record of records) {
         const { proposal, status } = record;
         const provider = providerName(proposal.provider);
+        const windows = proposal.provider === 'windows-dns';
         const statuses = { pending: 'Awaiting approval', approved: 'Approved', dispatching: 'Sending to ' + provider,
           uncertain: provider + ' result unconfirmed', 'provider-observed': 'Observed in ' + provider,
           'provider-rejected': provider + ' rejected the change', cancelled: 'Withdrawn' };
@@ -2047,6 +2048,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         node(detail, 'summary', [proposal.name, proposal.retirement ? 'DNSSEC predecessor retirement' : proposal.type, statuses[status]].join(' · '));
         if (proposal.provider === 'azure-dns') node(detail, 'p', ['Azure DNS', proposal.visibility, proposal.source, proposal.zone].join(' · '),
           'meta trust-fingerprint');
+        if (windows) node(detail, 'p', [proposal.windows.server, proposal.zoneName, proposal.windows.scope ?? 'Default scope'].join(' · '), 'meta');
         if (proposal.retirement) node(detail, 'p', 'Cache waiting period ended ' +
           new Date(proposal.retirement.checkpoint.readyAt).toLocaleString() + ' · Successor signing verified for approval', 'meta');
         for (const [label, rows] of [['Before', proposal.before], ['After', proposal.after]]) {
@@ -2075,9 +2077,20 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             await api(query + '&operation=' + operation, {});
             await render();
           });
-          if (status === 'approved') action('execute', 'Execute approved DNS change');
+          if (status === 'approved' && !windows) action('execute', 'Execute approved DNS change');
           if (pending) action('cancel', 'Withdraw DNS request');
-          if (['dispatching', 'uncertain'].includes(status)) action('reconcile', 'Check ' + provider + ' result');
+          if (['dispatching', 'uncertain'].includes(status) && !windows) action('reconcile', 'Check ' + provider + ' result');
+          if (windows && ['approved', 'dispatching', 'uncertain'].includes(status)) {
+            node(detail, 'p', status === 'approved' ? 'Run the approved change on the enrolled Windows server.' :
+              'Use read-only inspection on the enrolled server to reconcile the change.', 'meta');
+            node(detail, 'code', 'node src/trust-windows-dns-runner.mjs ' + (status === 'approved' ? 'apply' : 'inspect') +
+              ' windows-dns-runner.json ' + proposal.id, 'trust-fingerprint');
+            perform(node(detail, 'form', '', 'trust-form'), 'Download Windows DNS runner settings', () => {
+              downloadTrustRecord('windows-dns-runner', { coordinatorOrigin: location.origin, tokenEnv: 'TRUSTSPAN_WINDOWS_DNS_TOKEN',
+                verificationFile: 'verification.json', signingKeyFile: 'windows-dns-runner-key.pem', stateDirectory: 'windows-dns-action-state',
+                server: proposal.windows.server });
+            }, { success: '' });
+          }
         }
         if (record.result) {
           node(detail, 'p', 'Provider read-back · ' + new Date(record.result.at).toLocaleString(), 'meta');
@@ -2131,10 +2144,10 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     }
 
     function writeAccess(container, source, zone) {
-      if (source.kind === 'windows-dns') return;
+      const windows = source.kind === 'windows-dns';
       const route = source.kind === 'route53';
       const azure = source.kind === 'azure-dns';
-      if (!target.integrations || !route && !editable) return;
+      if (!target.integrations || !route && !windows && !editable) return;
       const access = view.actionAccess?.[zone.id];
       const details = node(container, 'details', '', 'trust-draft');
       node(details, 'summary', 'DNS write access · ' + (access?.active ? 'Enabled' : 'Disabled'));
@@ -2142,9 +2155,10 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const clientId = azure ? field(form, 'Azure DNS action application ID', { value: access?.clientId }) : null;
       const secret = route ? field(form, 'Route 53 action role', { value: access?.roleArn,
         choices: [['', 'Choose a role approved for this zone'], ...(access?.roles ?? []).map(arn => [arn, arn])] }) :
-        field(form, azure ? 'Azure DNS action application secret' : 'Cloudflare DNS write token', { type: 'password',
+        windows ? field(form, 'Windows DNS runner key SHA-256', { value: access?.runnerSigner,
+          hint: 'Use a separate signer enrolled for this target.' }) : field(form, azure ? 'Azure DNS action application secret' : 'Cloudflare DNS write token', { type: 'password',
           hint: azure ? 'Use a separate application in the same tenant with write access to this zone.' : 'Use a separate DNS Write token restricted to this zone.' });
-      const credential = route ? 'roleArn' : azure ? 'application' : 'token';
+      const credential = route ? 'roleArn' : azure ? 'application' : windows ? 'runnerSigner' : 'token';
       const configure = async value => {
         await api('dns-write-access', { source: source.id, zone: zone.id, revision: access?.revision ?? null, [credential]: value });
         await render();
@@ -2174,7 +2188,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             const ttl = record.alias ? providerName(source.kind) + ' alias' : ttlText(record.ttl, source.kind);
             node(row, 'span', [record.name, record.type, value, ttl, record.routing === 'policy' ? 'Routing policy' : null, record.managed ? 'Provider-managed' : null]
               .filter(Boolean).join(' · '), 'meta trust-fingerprint');
-            if (source.kind !== 'azure-dns' && target.dnsActions === 'operator' && view.actionAccess?.[zone.id]?.active && !record.proxied && !record.privateRouting && !record.alias && record.routing !== 'policy' &&
+            if (!['azure-dns', 'windows-dns'].includes(source.kind) && target.dnsActions === 'operator' && view.actionAccess?.[zone.id]?.active && !record.proxied && !record.privateRouting && !record.alias && record.routing !== 'policy' &&
                 ['A', 'AAAA', 'CAA'].includes(record.type) && !record.name.startsWith('*.') && !record.name.includes('_')) {
               const edit = node(row, 'details', '', 'trust-draft');
               node(edit, 'summary', 'Request value replacement');
@@ -2202,15 +2216,16 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const form = node(panel, 'form', '', 'trust-settings-form');
       const name = field(form, 'Record-set DNS name', { value: zone.name });
       const azure = source.kind === 'azure-dns';
-      const types = azure && zone.visibility === 'private' ? ['A', 'AAAA'] : ['A', 'AAAA', 'CAA'];
+      const windows = source.kind === 'windows-dns';
+      const types = windows || azure && zone.visibility === 'private' ? ['A', 'AAAA'] : ['A', 'AAAA', 'CAA'];
       const type = field(form, 'Record-set type', { choices: types.map(value => [value, value]), value: 'A' });
-      const desired = field(form, 'Desired DNS values, one per line', { type: 'textarea', optional: true,
-        hint: 'Include every value you want to keep.' });
-      const remove = field(form, 'Remove the entire record set', { type: 'checkbox', optional: true });
+      const desired = field(form, windows ? 'Replacement DNS address' : 'Desired DNS values, one per line', { type: 'textarea', optional: !windows,
+        hint: windows ? 'Choose a name with one static Windows DNS address.' : 'Include every value you want to keep.' });
+      const remove = windows ? null : field(form, 'Remove the entire record set', { type: 'checkbox', optional: true });
       const ttl = field(form, 'Record-set TTL in seconds', { type: 'number', value: 300, optional: true,
-        hint: azure || source.kind === 'route53' ? 'This TTL applies to the whole set.' : 'Enter 1 for Auto TTL or a value from 60 to 86,400 seconds.' });
-      ttl.min = azure || source.kind === 'route53' ? '0' : '1';
-      ttl.max = azure || source.kind === 'route53' ? '2147483647' : '86400';
+        hint: azure || windows || source.kind === 'route53' ? 'This TTL applies to the whole set.' : 'Enter 1 for Auto TTL or a value from 60 to 86,400 seconds.' });
+      ttl.min = azure || windows || source.kind === 'route53' ? '0' : '1';
+      ttl.max = azure || windows || source.kind === 'route53' ? '2147483647' : '86400';
       const read = node(form, 'button', 'Load current record set', 'plain');
       read.type = 'button';
       const loaded = node(form, 'p', '', 'meta');
@@ -2223,10 +2238,11 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           const { records } = await api('dns-providers?zone=' + encodeURIComponent(zone.id));
           if (owner !== name.value.trim().toLowerCase().replace(/\.$/, '') || family !== type.value) return;
           const rows = records.filter(row => row.name === owner && row.type === family);
+          if (windows && (rows.length !== 1 || rows[0].static !== true)) throw new Error('Choose a name with one static Windows DNS address.');
           if (rows.some(row => row.managed)) throw new Error('Choose a record set that the provider does not manage automatically.');
           if (rows.some(row => row.alias || row.proxied || row.privateRouting || row.routing === 'policy')) throw new Error('Use a simple unproxied DNS record set.');
           desired.value = rows.map(recordText).sort().join('\n');
-          remove.checked = false;
+          if (remove) remove.checked = false;
           if (rows.length) ttl.value = rows[0].ttl;
           loaded.textContent = rows.length + (rows.length === 1 ? ' current value loaded' : ' current values loaded');
         } catch (error) { loaded.textContent = error.message; }
@@ -2234,8 +2250,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       });
       perform(form, 'Request record-set approval', async () => {
         const values = desired.value.split(/\r?\n/).filter(value => value.trim()).map(value => type.value === 'CAA' ? value.trimStart() : value.trim());
-        if (remove.checked && values.length) throw new Error('Clear the DNS values to request removal of the whole record set.');
-        if (!remove.checked && !values.length) throw new Error('Enter the desired values or select Remove the entire record set.');
+        if (windows && values.length !== 1) throw new Error('Enter one replacement address.');
+        if (remove?.checked && values.length) throw new Error('Clear the DNS values to request removal of the whole record set.');
+        if (!remove?.checked && !values.length) throw new Error('Enter the desired values or select Remove the entire record set.');
         await api('dns-action?operation=propose', { operation: 'record-set', source: source.id, zone: zone.id,
           name: name.value.trim(), type: type.value, values, ttl: values.length ? ttl.valueAsNumber : null, child: null });
         await render();

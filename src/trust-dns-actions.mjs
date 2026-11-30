@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { freshness, openSignedEnvelope, seal } from './operator-evidence.mjs';
+import { evidenceKeyId, freshness, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, requireShape, sha256 } from './release-state.mjs';
 import { changeCloudflareRecordSet, cloudflareId, normalizeCloudflareDnsValue, providerName, replaceCloudflareDnsValue } from './trust-cloudflare-dns.mjs';
 import { dnsPolicy, matchesDnsPolicy } from './trust-dns.mjs';
@@ -10,13 +10,15 @@ import { route53Value } from './trust-route53.mjs';
 import { azureDnsChangeType, azureDnsEtag, azureDnsToken, azureZoneIdentity, changeAzureDnsRecordSet, readAzureDnsRecordSet } from './trust-azure-dns.mjs';
 import { azureGuid } from './trust-azure-auth.mjs';
 import { restoreSchema } from './restore-guard.mjs';
+import { windowsDnsChangeScope, windowsDnsReadback } from './trust-windows-dns.mjs';
 
 const date = now => new Date(now).toISOString();
 const waiting = ['pending', 'approved'];
 const sent = ['dispatching', 'uncertain'];
 const types = ['A', 'AAAA', 'CAA'];
 const tokenPattern = /^[!-~]{8,4096}$/;
-const key = ({ zone, name, type }) => hash({ zone, name, type });
+const key = ({ zone, zoneName, name, type, windows }) => windows ?
+  hash({ domain: windows.domain, zoneName, scope: windows.scope, name, type }) : hash({ zone, name, type });
 
 const valueKey = (type, value) => type === 'DS' ? route53Value(type, value) : value;
 const keys = (type, values) => values.map(value => valueKey(type, value)).sort();
@@ -97,6 +99,33 @@ function approval(document, proposal, scope, now) {
   return signer;
 }
 
+function windowsRunnerClaim(scope, document, proposal = null) {
+  const { payload, signer } = openSignedEnvelope(document, 'windows-dns-runner-request', scope.trust.evidenceKeys);
+  requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'actionId', 'operation', 'nonce', 'at']);
+  assert.ok(payload.schemaVersion === 1 && payload.targetSha256 === scope.selected.targetSha256 && ['apply', 'inspect'].includes(payload.operation));
+  assert.match(payload.actionId, sha256);
+  assert.match(payload.nonce, sha256);
+  if (proposal) assert.ok(payload.actionId === proposal.id && signer === proposal.windows?.signer, 'Use the enrolled Windows DNS action signer');
+  return { payload, signer };
+}
+
+function windowsRunnerReceipt(scope, document, record) {
+  const { proposal, dispatchedAt } = record;
+  const { payload, signer } = openSignedEnvelope(document, 'windows-dns-runner-receipt', scope.trust.evidenceKeys);
+  requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'actionId', 'request', 'execution', 'readback', 'at']);
+  assert.ok(payload.schemaVersion === 1 && payload.targetSha256 === scope.selected.targetSha256 && payload.actionId === proposal.id &&
+    signer === proposal.windows?.signer && Number.isFinite(Date.parse(payload.at)), 'Windows DNS receipt is outside the approved action');
+  const { payload: request } = windowsRunnerClaim(scope, payload.request, proposal);
+  assert.ok(payload.at >= dispatchedAt && payload.at >= request.at && Date.parse(payload.at) - Date.parse(request.at) <= 180_000,
+    'Windows DNS receipt is outside the request window');
+  if (request.operation === 'apply') {
+    assert.equal(hash(payload.request), hash(record.runnerClaim), 'Windows DNS apply receipt does not match the one-time claim');
+    assert.ok(['returned', 'held', 'uncertain'].includes(payload.execution));
+  } else assert.ok(request.at >= dispatchedAt && payload.execution === 'read-only');
+  const rows = windowsDnsReadback(proposal, payload.readback);
+  return { payload, rows };
+}
+
 function workflowCheck(observations, row) {
   const proof = observations.find(item => item.workflow === row.workflow && item.version === row.version && item.policy === row.policy);
   const path = proof?.paths.find(item => item.path.id === row.path);
@@ -157,7 +186,7 @@ function retirementSet(publication, before, predecessors, active) {
   return desiredSet(publication.provider, publication.name, 'DS', before, remaining.map(row => row.content), remaining[0].ttl);
 }
 
-export function dnsChangeClient(record, observations) {
+export function dnsChangeClient(record, observations, scope) {
   const { proposal, result } = record;
   if (record.status !== 'provider-observed' || !result || !proposal.impact.length) return 'unverified';
   if (proposal.retirement) {
@@ -174,6 +203,10 @@ export function dnsChangeClient(record, observations) {
     const check = workflowCheck(observations, row);
     if (!check?.evidence || check.status !== 'healthy' || check.observedAt <= result.at || check.dns?.status !== 'resolved' ||
         check.dns.policySha256 !== row.dnsPolicy || !matchesDnsPolicy(row.enrollment, check)) return false;
+    if (proposal.windows) {
+      const { signer } = openSignedEnvelope(check.evidence, 'workflow-check', scope.trust.evidenceKeys);
+      if ([proposal.windows.signer, proposal.windows.inventorySigner].includes(signer)) return false;
+    }
     if (proposal.type === 'DS') {
       const audit = check.dns.zoneAudit;
       return audit?.queries.DS === 'authenticated' && check.dns.authenticated &&
@@ -211,24 +244,26 @@ export class DnsActions {
   }
 
   access(target, sources, editable = false) {
-    return Object.fromEntries(sources.filter(source => dnsProviderKind(source) !== 'windows-dns').flatMap(source => source.zones.map(zone => {
+    return Object.fromEntries(sources.flatMap(source => source.zones.map(zone => {
       const row = this.#access(target, zone.id);
       const isAws = dnsProviderKind(source) === 'route53';
       const isAzure = dnsProviderKind(source) === 'azure-dns';
+      const isWindows = dnsProviderKind(source) === 'windows-dns';
       const roles = isAws ? this.providers.route53.actionRoles(target, source.readRole, zone.id) : [];
       return [zone.id, { revision: row?.revision ?? null, active: row?.source === source.id && row.sourceRevision === source.revision &&
         (!isAws || roles.includes(row.roleArn)), ...(isAws && editable && { roles, roleArn: row?.roleArn ?? null }),
-        ...(isAzure && editable && { clientId: row?.clientId ?? null }) }];
+        ...(isAzure && editable && { clientId: row?.clientId ?? null }),
+        ...(isWindows && editable && { runnerSigner: row?.runnerSigner ?? null }) }];
     })));
   }
 
   configure(target, actor, input) {
     this.trust.transaction(() => {
       const { source, zone } = this.providers.connection(target, input.source, input.zone);
-      assert.notEqual(dnsProviderKind(source), 'windows-dns', 'Windows DNS is enrolled for signed observation');
       const isAws = dnsProviderKind(source) === 'route53';
       const isAzure = dnsProviderKind(source) === 'azure-dns';
-      const field = isAws ? 'roleArn' : isAzure ? 'application' : 'token';
+      const isWindows = dnsProviderKind(source) === 'windows-dns';
+      const field = isAws ? 'roleArn' : isAzure ? 'application' : isWindows ? 'runnerSigner' : 'token';
       requireShape(input, ['source', 'zone', 'revision', field]);
       const previous = this.#access(target, zone.id);
       assert.equal(input.revision, previous?.revision ?? null, 'DNS write access changed');
@@ -251,6 +286,10 @@ export class DnsActions {
           assert.notEqual(input.application.secret, this.setup.open(target, source.secret).token,
             'Use a separate Azure DNS action application secret');
           secret = this.setup.secretBox(target, { token: input.application.secret });
+        } else if (isWindows) {
+          assert.ok(this.trust.scope(target).trust.evidenceKeys.some(key => evidenceKeyId(key) === input.runnerSigner),
+            'Choose a Windows DNS runner key enrolled for this target');
+          assert.notEqual(input.runnerSigner, source.config.windows.signer, 'Use a separate key for Windows DNS changes');
         } else {
           assert.ok(typeof input.token === 'string' && tokenPattern.test(input.token), 'Enter a DNS Write token restricted to the selected zone');
           const readToken = this.setup.open(target, source.secret).token;
@@ -258,6 +297,7 @@ export class DnsActions {
           secret = this.setup.secretBox(target, { token: input.token });
         }
         const options = { source: source.id, sourceRevision: source.revision, ...(isAws && { roleArn: input.roleArn }),
+          ...(isWindows && { runnerSigner: input.runnerSigner }),
           ...(clientId && { clientId }) };
         const document = { ...options, revision: hash({ options, secret, prior: previous?.revision ?? null }) };
         this.db.prepare('INSERT INTO trust_dns_write_access VALUES (?,?,?,?) ON CONFLICT(scope,zone) DO UPDATE SET ' +
@@ -363,9 +403,12 @@ export class DnsActions {
     const kind = dnsProviderKind(source);
     const isAws = kind === 'route53';
     const isAzure = kind === 'azure-dns';
+    const isWindows = kind === 'windows-dns';
     if (isAzure) assert.ok(editSet && azureDnsChangeType(zone.visibility, input.type),
       'Use the Azure DNS record-set editor with a type supported for this zone');
-    const snapshot = await this.providers.readZone(target, source, zone);
+    if (isWindows) assert.ok(editSet && ['A', 'AAAA'].includes(input.type), 'Use the Windows DNS static address editor');
+    const snapshot = isWindows ? this.providers.windowsActionSnapshot(target, source, zone, Date.now()) :
+      await this.providers.readZone(target, source, zone);
     const row = editSet ? null : snapshot.records.find(item => item.id === input.record);
     const name = editSet ? providerName(input.name) : row?.name;
     const type = editSet ? input.type : row?.type;
@@ -408,8 +451,11 @@ export class DnsActions {
         sourceRevision: source.revision, accessRevision: access.revision, account: source.config.accountId,
         zone: zone.id, zoneName: zone.name, ...(editSet ? { operation: 'record-set', ...(delegation && { delegation }) } : { record: row.id }),
         name, type, before, after, impact, provider: kind,
-        generation: this.#generation(), ...((isAws || isAzure) && { visibility: zone.visibility }),
+        generation: this.#generation(), ...((isAws || isAzure || isWindows) && { visibility: zone.visibility }),
+        ...(isWindows && { windows: { domain: source.config.windows.domain, server: source.config.windows.server, scope: zone.scope,
+          signer: access.runnerSigner, inventorySigner: source.config.windows.signer } }),
         ...(isAzure && { etag: azure.etag }) };
+      if (isWindows) windowsDnsChangeScope(proposal);
       return this.#insert(proposal);
     });
   }
@@ -512,12 +558,60 @@ export class DnsActions {
     });
   }
 
+  windowsGrant(target, operation, document, now = Date.now()) {
+    const scope = this.trust.scope(target);
+    const { payload, signer } = windowsRunnerClaim(scope, document);
+    assert.equal(operation, payload.operation);
+    freshness(payload.at, now, 45);
+    return this.trust.transaction(() => {
+      const record = this.#read(target, payload.actionId);
+      const { proposal } = record;
+      assert.ok(proposal.provider === 'windows-dns' && signer === proposal.windows.signer, 'Use the enrolled Windows DNS action signer');
+      assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+      const { source, zone } = this.#connection(target, proposal.source, proposal.zone, proposal);
+      if (operation === 'apply') {
+        assert.equal(record.status, 'approved', 'An approved Windows DNS action can be claimed once');
+        assert.equal(proposal.generation, this.#generation(), 'Request new approval after coordinator restoration');
+        approval(record.approval.document, proposal, scope, now);
+        const snapshot = this.providers.windowsActionSnapshot(target, source, zone, now);
+        assertAuthoritative(snapshot, proposal.name);
+        assert.deepEqual(recordSet(snapshot, proposal.name, proposal.type, false, true), proposal.before, 'Windows DNS records changed after review');
+        assert.deepEqual(this.#impact(target, source, zone, proposal.name, proposal.type, now), proposal.impact,
+          'Affected workflow paths, owners, or DNS policies changed after review');
+        this.#save({ ...record, status: 'dispatching', dispatchedAt: date(now), runnerClaim: document });
+      } else assert.ok(sent.includes(record.status), 'No Windows DNS write is awaiting read-back');
+      return seal({ schemaVersion: 1, kind: 'windows-dns-runner-grant', targetSha256: scope.selected.targetSha256,
+        at: date(now), operation, nonce: payload.nonce, proposal, approval: operation === 'apply' ? record.approval : null }, scope.privateKey);
+    });
+  }
+
+  windowsResult(target, document, now = Date.now()) {
+    const scope = this.trust.scope(target);
+    const { payload: receipt } = openSignedEnvelope(document, 'windows-dns-runner-receipt', scope.trust.evidenceKeys);
+    freshness(receipt.at, now, 120);
+    return this.trust.transaction(() => {
+      const record = this.#read(target, receipt.actionId);
+      const { proposal } = record;
+      assert.ok(this.writable() && proposal.provider === 'windows-dns' && record.runnerClaim, 'No Windows DNS write was claimed');
+      const { payload, rows } = windowsRunnerReceipt(scope, document, record);
+      if (record.runnerReceipt && hash(record.runnerReceipt) === hash(document)) return record;
+      assert.ok(sent.includes(record.status) && (!record.runnerReceipt || receipt.at >=
+        openSignedEnvelope(record.runnerReceipt, 'windows-dns-runner-receipt', scope.trust.evidenceKeys).payload.at),
+      'Windows DNS receipt predates an existing result');
+      this.#connection(target, proposal.source, proposal.zone, proposal);
+      const observed = payload.execution !== 'held' && rows?.length === 1 && rows[0].static && sameResult(proposal, rows);
+      return this.#save({ ...record, status: observed ? 'provider-observed' : payload.execution === 'held' ? 'provider-rejected' : 'uncertain',
+        runnerReceipt: document, ...(observed && { result: { at: date(now), rows } }) });
+    });
+  }
+
   async execute(target, id, principal) {
     const initial = this.#read(target, id);
     this.#operator(initial, principal);
     if (sent.includes(initial.status) || ['provider-observed', 'provider-rejected'].includes(initial.status)) return initial;
     assert.equal(initial.status, 'approved', 'Independent approval is required');
     const { proposal } = initial;
+    assert.notEqual(proposal.provider, 'windows-dns', 'Apply this change on the enrolled Windows DNS server');
     const { source, zone, access } = this.#connection(target, proposal.source, proposal.zone, proposal);
     const isAws = proposal.provider === 'route53';
     const isAzure = proposal.provider === 'azure-dns';
@@ -598,6 +692,7 @@ export class DnsActions {
     this.#operator(record, principal);
     if (!sent.includes(record.status) || this.writing.has(id)) return record;
     const { proposal } = record;
+    assert.notEqual(proposal.provider, 'windows-dns', 'Inspect this change on the enrolled Windows DNS server');
     const { source, zone } = this.providers.connection(target, proposal.source, proposal.zone);
     assert.equal(dnsProviderKind(source), proposal.provider ?? 'cloudflare', 'DNS provider binding changed');
     assert.equal(source.config.accountId, proposal.account, 'DNS provider account binding changed');
@@ -639,7 +734,7 @@ export class DnsActions {
       if (sameImpact) observations = this.#observations(target, proposal.impact, result.at, now);
     }
     const report = { schemaVersion: 1, kind: 'dns-change-report', at: date(now), ...record, observations };
-    const client = report.client = dnsChangeClient(report, observations);
+    const client = report.client = dnsChangeClient(report, observations, scope);
     return { proposal, status: record.status, result, client, evidence: seal(report, scope.privateKey) };
   }
 }
@@ -649,7 +744,7 @@ export function verifyDnsChangeRecord(record, scope) {
   dnsChangeApproval(proposal, proposal.at);
   assert.equal(proposal.targetSha256, scope.selected.targetSha256, 'DNS request belongs to another target');
   if (proposal.operation === 'record-set') {
-    assert.ok(['cloudflare', 'route53', 'azure-dns'].includes(proposal.provider));
+    assert.ok(['cloudflare', 'route53', 'azure-dns', 'windows-dns'].includes(proposal.provider));
     assert.ok(types.includes(proposal.type) || proposal.type === 'DS');
     if (proposal.provider === 'azure-dns') {
       const zone = azureZoneIdentity(proposal.zone, proposal.account);
@@ -658,6 +753,20 @@ export function verifyDnsChangeRecord(record, scope) {
       assert.ok(azureDnsChangeType(zone.visibility, proposal.type));
       assert.ok(proposal.name === zone.name || proposal.name.endsWith('.' + zone.name));
       assert.ok(proposal.etag === null ? proposal.before.length === 0 : azureDnsEtag.test(proposal.etag));
+    }
+    if (proposal.provider === 'windows-dns') {
+      windowsDnsChangeScope(proposal);
+      if (record.dispatchedAt) {
+        const { payload: claim } = windowsRunnerClaim(scope, record.runnerClaim, proposal);
+        assert.equal(claim.operation, 'apply');
+        freshness(claim.at, Date.parse(record.dispatchedAt), 45);
+      }
+      const readback = record.runnerReceipt ? windowsRunnerReceipt(scope, record.runnerReceipt, record) : null;
+      if (record.status === 'provider-observed') {
+        assert.ok(readback?.payload.execution !== 'held' && readback?.rows?.[0]?.static);
+        freshness(readback.payload.at, Date.parse(record.result.at), 120);
+        assert.deepEqual(record.result.rows, readback.rows, 'Windows DNS result differs from its signed runner receipt');
+      }
     }
     const values = proposal.after.map(row => row.content);
     const ttl = proposal.after[0]?.ttl ?? null;
