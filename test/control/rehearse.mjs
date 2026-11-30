@@ -9,8 +9,9 @@ import { digest, nonce, readJson } from '../../src/operator-evidence.mjs';
 import { gitCommit, hash } from '../../src/release-state.mjs';
 
 const run = promisify(execFile);
-const [root, destination, ordinal, mode = 'all'] = process.argv.slice(2);
+const [root, destination, ordinal, mode = 'all', selectedTarget] = process.argv.slice(2);
 assert.ok(['1', '2', '3'].includes(ordinal));
+assert.ok(selectedTarget === undefined || (mode === 'rsa' && ['stage-east', 'stage-west'].includes(selectedTarget)));
 const sourceCommit = process.env.GITHUB_SHA ?? (await run('git', ['rev-parse', 'HEAD'])).stdout.trim();
 assert.match(sourceCommit, gitCommit);
 const location = resolve(root);
@@ -239,6 +240,11 @@ async function gateway(target) {
 }
 
 async function rsaGateway(target) {
+  const namespace = JSON.parse((await kubectl('get', 'namespace', target, '-o', 'json')).stdout);
+  const cluster = JSON.parse((await kubectl('get', 'namespace', 'kube-system', '-o', 'json')).stdout);
+  const { releases } = await request(target, 'reviewer');
+  assert.equal(releases.length, (Number(ordinal) - 1) * 2, 'RSA release history did not persist between rehearsals');
+  continuity[target] = { namespace: digest(namespace.metadata.uid), cluster: digest(cluster.metadata.uid), priorReleases: releases.length };
   const count = (app, revision) => (app.status?.history ?? []).filter(item => item.revision === revision).length;
   const baseline = async () => {
     const observation = await gatewayObserve(target, 'gateway', 'baseline', 'baseline');
@@ -300,6 +306,7 @@ async function rsaGateway(target) {
     assert.equal((await live('recovery', 'rollback')).status, 'rolled-back');
   } finally {
     await kubectl('-n', target, 'scale', 'deployment/origin-b', '--replicas=1');
+    await kubectl('-n', target, 'rollout', 'status', 'deployment/origin-b', '--timeout=70s');
   }
   await save(target, correct, 'rolled-back', 'rsa-recovered');
   console.log(target + ' recovered to a separately qualified Git revision with no observed RSA dependency');
@@ -336,8 +343,7 @@ async function native(target, policy, rejected) {
 try {
   await startCoordinator();
   if (mode === 'rsa') {
-    await rsaGateway('stage-east');
-    await rsaGateway('stage-west');
+    for (const target of selectedTarget ? [selectedTarget] : ['stage-east', 'stage-west']) await rsaGateway(target);
   } else {
     await gateway('stage-east');
     await gateway('stage-west');

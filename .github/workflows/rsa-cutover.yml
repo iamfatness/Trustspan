@@ -7,8 +7,14 @@ permissions:
   contents: read
 jobs:
   cutover:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [stage-east, stage-west]
     runs-on: ubuntu-26.04
-    timeout-minutes: 18
+    timeout-minutes: 22
+    env:
+      STAGING_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -22,17 +28,25 @@ jobs:
           cache: false
       - name: Test the signed policy and recovery transitions
         run: node test/release-rsa-retirement.mjs
-      - name: Provision the controlled staging fixtures
+      - name: Provision this runner's staging cluster
         run: |
           go install sigs.k8s.io/kind@v0.33.0
           export PATH="$(go env GOPATH)/bin:$PATH"
           bash test/control/bootstrap.sh "$RUNNER_TEMP/trustspan-rsa" rsa
-      - name: Exercise the live RSA retirement and verified recovery
-        run: node test/control/rehearse.mjs "$RUNNER_TEMP/trustspan-rsa" rehearsal 1 rsa
+          bash test/control/clean-runner.sh build "$RUNNER_TEMP/trustspan-rsa"
+      - name: Rehearse RSA retirement three times from clean runners
+        run: |
+          state="$RUNNER_TEMP/trustspan-rsa"
+          for ordinal in 1 2 3; do
+            if [[ "$ordinal" != 1 ]]; then
+              bash test/control/reset-rsa-fixture.sh "$state" "$STAGING_TARGET"
+            fi
+            bash test/control/clean-runner.sh "$ordinal" "$state" "rehearsal/$STAGING_TARGET/$ordinal" rsa "$STAGING_TARGET"
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: trustspan-rsa-cutover
-          path: rehearsal/
+          name: trustspan-rsa-${{ matrix.target }}
+          path: rehearsal/${{ matrix.target }}/
           if-no-files-found: error
   verify:
     runs-on: ubuntu-26.04
@@ -47,16 +61,10 @@ jobs:
           node-version: '24'
       - uses: actions/download-artifact@v4
         with:
-          name: trustspan-rsa-cutover
-          path: rehearsal
-      - name: Independently verify the signed block and recovery histories
-        run: |
-          for target in stage-east stage-west; do
-            for case in blocked recovered; do
-              report="$(node src/release-cli.mjs verify --config "rehearsal/$target-trust.json" --bundle "rehearsal/$target-rsa-$case.json")"
-              case "$case" in
-                blocked) jq -e '.status == "blocked" and .finding == "upstream-rsa-retirement"' <<<"$report" ;;
-                recovered) jq -e '.status == "rolled-back"' <<<"$report" ;;
-              esac
-            done
-          done
+          name: trustspan-rsa-stage-east
+          path: rehearsal/stage-east
+      - uses: actions/download-artifact@v4
+        with:
+          name: trustspan-rsa-stage-west
+          path: rehearsal/stage-west
+      - run: node test/control/verify-rsa-matrix.mjs rehearsal "$GITHUB_SHA"
