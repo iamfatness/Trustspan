@@ -194,10 +194,11 @@ async function handle(req, res) {
         const canEdit = setup.can(principal, target, 'integrations');
         const providers = issuerLifecycle.state(target).map(source => {
           const access = issuerActions.access(target, source.id);
-          if (!access || source.kind !== 'vault-pki') return source;
-          const { revision, providerRevision, issuerFingerprint, role, ttlHours, allowRevoke, issuerCertificate } = access;
+          if (!access || !['vault-pki', 'digicert'].includes(source.kind)) return source;
+          const { revision, providerRevision, issuerFingerprint, role, ttlHours, allowRevoke, allowReissue, issuerCertificate, crlUrl } = access;
           return { ...source, actionAccess: { revision, active: providerRevision === source.revision,
-            issuerFingerprint, role, ttlHours, allowRevoke, ...(canEdit && { issuerCertificate }) } };
+            issuerFingerprint, role, ttlHours, allowRevoke, ...(source.kind === 'digicert' && { allowReissue }),
+            ...(canEdit && { issuerCertificate, crlUrl }) } };
         });
         return json(res, 200, { storageReady: Boolean(setup.key), targetSha256: setup.scope(target), issuers: providers,
           actions: issuerActions.list(target) });
@@ -447,6 +448,7 @@ const interval = setInterval(() => {
   reconcile().catch(() => process.stderr.write('Release reconciliation deferred\n'));
   discovery.tick().catch(() => process.stderr.write('Trust monitoring reconciliation deferred\n'));
   issuerLifecycle.tick(targets.keys());
+  issuerActions.tick(targets.keys());
 }, 1000);
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {

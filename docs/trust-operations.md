@@ -19,12 +19,12 @@ Open **Service and certificate map** to review workflow dependencies, service ow
 In **Trust setup**, choose **Issuer lifecycle**. Integration managers can add multiple connections with separate credentials, scopes, refresh intervals, and renewal warnings. Readers on the target can review records and workflow impact. Credentials use the same encrypted storage as other console integrations.
 
 - **HashiCorp Vault PKI.** Allowlist the HTTPS Vault origin, then enter the exact PKI mount and optional namespace. Use an existing read-only token authorized to list certificates on that mount and read certificate records. The list covers stored certificates on that mount. [Vault PKI API](https://developer.hashicorp.com/vault/api-docs/secret/pki#list-certificates)
-- **DigiCert CertCentral.** Use the CertCentral origin, an API key scoped to the intended division, and its division ID. Trustspan reads the division’s certificate orders and downloads only the leaf certificate for fingerprint verification. [CertCentral order inventory](https://dev.digicert.com/certcentral-apis/services-api/orders/list-orders.html) · [Certificate download](https://dev.digicert.com/certcentral-apis/services-api/certificates/download-certificate-by-format.html)
+- **DigiCert CertCentral.** Use the CertCentral origin, an API key scoped to the intended division, and its division ID. Trustspan reads orders and issued reissue history for that division and downloads public leaves for fingerprint verification. [CertCentral order inventory](https://dev.digicert.com/certcentral-apis/services-api/orders/list-orders.html) · [Reissue history](https://dev.digicert.com/certcentral-apis/services-api/orders/list-reissues.html) · [Certificate download](https://dev.digicert.com/certcentral-apis/services-api/certificates/download-certificate-by-format.html)
 - **Active Directory Certificate Services.** Add the CA using the `machine\CA name` shown by discovery. An enrolled collector sends signed observations from Windows. The coordinator stores the public inventory and does not need Windows credentials. [Microsoft CA database query API](https://learn.microsoft.com/en-us/windows/win32/seccrypto/viewing-the-certificate-services-database)
 
 Trustspan joins issuer records to signed client and inventory observations using the certificate SHA-256 fingerprint. It shows expiration, revocation, reported compromise, and client rejection separately. A last-seen fingerprint can help investigate a rejected connection if that connection could not report its peer. It remains labeled as historical evidence. A DigiCert renewed order can still be serving its prior certificate and remains visible as such. A Vault revocation reason for key or CA compromise is an issuer report.
 
-For a certificate with a current monitored path, issuer findings generate owner-routed notifications through the target’s existing destinations. Incomplete or stale provider inventory is visible. Vault and DigiCert collection reads up to 500 records per provider. Vault also supports independently approved replacement and individual leaf revocation. DigiCert and AD CS collection remain read-only.
+For a certificate with a current monitored path, issuer findings generate owner-routed notifications through the target’s existing destinations. Incomplete or stale provider inventory is visible. Each Vault or DigiCert collection reads up to 500 certificates per provider. Vault and DigiCert support independently approved replacement and individual leaf revocation. AD CS supports inventory collection.
 
 #### Approve and verify Vault certificate changes
 
@@ -44,7 +44,17 @@ The issuer result and client result appear separately. Collect fresh live eviden
 node src/trust-verify.mjs issuer-action-report issuer-action.json verification.json
 ~~~
 
-Install the locked Node dependencies with `npm ci --ignore-scripts` for CSR handling and replacement report verification. Replay with `node test/control/issuer-actions.mjs`. Set `TRUSTSPAN_ISSUER_ACTION_EVIDENCE` to retain the fixture's signed provider and client reports. It uses an isolated Vault API fixture, a disposable CA, and live loopback TLS with a generated CRL.
+Install the locked Node dependencies with `npm ci --ignore-scripts` for CSR handling and replacement report verification. Replay with `node test/control/issuer-actions.mjs`. Set `TRUSTSPAN_ISSUER_ACTION_EVIDENCE` to retain the Vault fixture's signed provider and client reports.
+
+#### Approve and verify DigiCert certificate changes
+
+Under **Issuer lifecycle**, enable actions on the CertCentral connection. Pin the issuing CA's public certificate and enter a separate action key scoped to the enrolled division. Enable same-order TLS reissue, individual leaf revocation, or both. Before enabling revocation, set **Certificate Revocations (API Only)** to **Revoke individual certificates** in CertCentral and configure the issuing CA's HTTPS CRL URL. The endpoint must use an approved origin and serve a complete, directly signed CRL. [CertCentral certificate revocation](https://dev.digicert.com/certcentral-apis/services-api/certificates/revoke-certificate.html)
+
+Use the same independent Trustspan approval procedure. A reissue keeps the existing order and requires a CSR with a new key and the same subject and DNS SANs. Trustspan preserves the enrolled server platform and checks the resulting certificate against the pinned issuer, expected key usages, approved CSR and existing order validity. Trustspan retains the prior leaf from a tracked reissue so it can be selected for revocation after the replacement is serving. CertCentral's own review remains enabled. [CertCentral reissue](https://dev.digicert.com/certcentral-apis/services-api/orders/reissue-certificate.html) · [CertCentral request status](https://dev.digicert.com/certcentral-apis/services-api/requests/request-info.html)
+
+The console tracks the CertCentral request separately from issuer evidence and live client evidence. Read-back after a lost response uses the exact action marker and continues without a second write. Revocation confirmation requires a fresh, signed CRL entry for the exact leaf serial. The signed export includes the CRL so a reviewer can verify it offline. A monitored workflow can route the confirmed revocation or reported compromise to its owner. Fresh passing client checks and rejection of the retired leaf are still required to verify recovery.
+
+Set `TRUSTSPAN_DIGICERT_ACTION_EVIDENCE` before running `node test/control/issuer-actions.mjs` to retain signed snapshots. The fixture uses simulated CertCentral responses and a disposable CA with actual HTTPS clients and CRL enforcement. Live CertCentral tenant qualification is open.
 
 ### Run the Windows certificate collector
 

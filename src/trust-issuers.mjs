@@ -5,18 +5,20 @@ import { caConfigName, validateAdcsInventory } from './trust-adcs.mjs';
 import { freshness, openSignedEnvelope } from './operator-evidence.mjs';
 
 const certSerial = /^[a-f0-9]{2}(?:[:-][a-f0-9]{2}){1,63}$/i;
+export const digiId = /^[1-9][0-9]{0,14}$/;
 const maxRecords = 500;
 const knownProviders = ['vault-pki', 'digicert', 'adcs'];
 const day = 86400000;
 
-async function get(fetcher, origin, path, headers, pem = false, body) {
+async function get(fetcher, origin, path, headers, pem = false, body, method = 'POST') {
   const response = await fetcher(new URL(path, origin), { headers, redirect: 'error', signal: AbortSignal.timeout(15000),
-    ...(body !== undefined && { method: 'POST', body: JSON.stringify(body) }) });
+    ...(body !== undefined && { method, body: JSON.stringify(body) }) });
   if (!response.ok) {
     const error = new Error('Provider returned HTTP ' + response.status);
     error.status = response.status;
     throw error;
   }
+  if (response.status === 204) return null;
   let size = 0;
   const parts = [];
   for await (const part of response.body) {
@@ -28,6 +30,20 @@ async function get(fetcher, origin, path, headers, pem = false, body) {
   return pem ? text : JSON.parse(text);
 }
 
+export function digiCertRequest(provider, token, path, fetcher, { pem = false, body, method } = {}) {
+  assert.equal(provider.kind, 'digicert');
+  const headers = { 'x-dc-devkey': token, accept: pem ? 'application/x-pem-file' : 'application/json',
+    ...(body !== undefined && { 'content-type': 'application/json' }) };
+  return get(fetcher, provider.origin, '/services/v2' + path, headers, pem, body, method);
+}
+
+export async function listDigiReissues(provider, token, orderId, fetcher) {
+  assert.match(orderId, digiId);
+  const result = await digiCertRequest(provider, token, '/order/certificate/' + orderId + '/reissue', fetcher);
+  assert.ok(Array.isArray(result?.certificates), 'CertCentral returned no reissue history');
+  return result.certificates.filter(item => item.status === 'issued' && digiId.test(String(item.id)));
+}
+
 export function vaultRequest(provider, token, path, fetcher, body) {
   assert.equal(provider.kind, 'vault-pki');
   const headers = { 'x-vault-token': token, accept: 'application/json',
@@ -36,7 +52,7 @@ export function vaultRequest(provider, token, path, fetcher, body) {
   return get(fetcher, provider.origin, '/v1/' + provider.scope + path, headers, false, body);
 }
 
-function metadata(encoded, fields) {
+export function certificateMetadata(encoded, fields) {
   const cert = new X509Certificate(encoded);
   return {
     fingerprint: cert.fingerprint256.replaceAll(':', '').toLowerCase(),
@@ -77,7 +93,7 @@ export async function readIssuer(provider, token, fetcher = fetch) {
       const reason = revoked && [1, 2].includes(Number(data.revocation_reason)) ?
         (Number(data.revocation_reason) === 1 ? 'key-compromise' : 'ca-compromise') : null;
       const revokedAt = revoked ? new Date(Number(data.revocation_time) * 1000).toISOString() : null;
-      return metadata(data.certificate, { externalId: serial, providerStatus: revoked ? 'revoked' : 'issued', reason, revokedAt });
+      return certificateMetadata(data.certificate, { externalId: serial, providerStatus: revoked ? 'revoked' : 'issued', reason, revokedAt });
     });
     return { ...inventory, total: all.length, complete: all.length <= maxRecords && !inventory.skipped };
   }
@@ -95,7 +111,7 @@ export async function readIssuer(provider, token, fetcher = fetch) {
     for (const order of result.orders) {
       assert.equal(String(order.container?.id), provider.scope, 'DigiCert returned an order outside the selected division');
       const id = String(order.certificate?.id ?? '');
-      if (/^[1-9][0-9]{0,14}$/.test(id) && ['issued', 'revoked', 'expired'].includes(order.status)) {
+      if (digiId.test(id) && ['issued', 'revoked', 'expired'].includes(order.status)) {
         const previous = orders.get(id);
         if (!previous || order.status === 'revoked') orders.set(id, order);
       }
@@ -103,14 +119,28 @@ export async function readIssuer(provider, token, fetcher = fetch) {
     if (result.orders.length < limit || (total !== null && offset + limit >= total)) break;
     if (offset + limit >= maxRecords && total === null) total = maxRecords + 1;
   }
-  const inventory = await inBatches([...orders], async ([id, order]) => {
+  const reissued = [...orders.values()].filter(order => Number(order.reissues_count) > 0 && digiId.test(String(order.id)));
+  for (let offset = 0; offset < reissued.length; offset += 8) {
+    const histories = await Promise.all(reissued.slice(offset, offset + 8).map(async order => ({
+      order, leaves: await listDigiReissues(provider, token, String(order.id), fetcher),
+    })));
+    for (const { order, leaves } of histories) {
+      for (const leaf of leaves) {
+        const id = String(leaf.id);
+        if (!orders.has(id)) orders.set(id, { id: order.id, status: 'issued', historical: true });
+      }
+    }
+    if (orders.size > maxRecords) break;
+  }
+  const inventory = await inBatches([...orders].slice(0, maxRecords), async ([id, order]) => {
     const cert = await get(fetcher, provider.origin, '/services/v2/certificate/' + id + '/download/format/pem_nointermediate',
       { ...headers, accept: 'application/x-pem-file' }, true);
-    return metadata(cert, { externalId: id, providerStatus: order.status, reason: null, revokedAt: null,
-      orderId: /^[1-9][0-9]{0,14}$/.test(String(order.id)) ? String(order.id) : null,
-      renewed: order.is_renewed === true });
+    return certificateMetadata(cert, { externalId: id, providerStatus: order.status, reason: null, revokedAt: null,
+      orderId: digiId.test(String(order.id)) ? String(order.id) : null,
+      renewed: order.is_renewed === true, ...(order.historical && { historical: true }) });
   });
-  return { ...inventory, total: total ?? orders.size, complete: (total ?? orders.size) <= maxRecords && !inventory.skipped };
+  const available = Math.max(total ?? 0, orders.size);
+  return { ...inventory, total: available, complete: available <= maxRecords && !inventory.skipped };
 }
 
 export class IssuerLifecycle {
@@ -240,7 +270,11 @@ export class IssuerLifecycle {
       const current = source.inventory;
       const coverage = !current ? 'unverified' : source.error || now - Date.parse(current.observedAt) > source.intervalMinutes * 120000 ?
         'stale' : current.complete ? 'current' : 'partial';
-      const certificates = (current?.certificates ?? []).map(certificate => {
+      const inventory = new Map((current?.certificates ?? []).map(certificate => [certificate.fingerprint, certificate]));
+      for (const record of this.managedHistory?.(target, source.id, source.revision) ?? []) {
+        if (record.providerStatus === 'revoked' || !inventory.has(record.fingerprint)) inventory.set(record.fingerprint, record);
+      }
+      const certificates = [...inventory.values()].map(certificate => {
         const paths = observed.get(certificate.fingerprint)?.paths ?? [];
         const linked = observed.get(certificate.fingerprint)?.services.filter(service => !service.suppressed) ?? [];
         const remaining = Math.ceil((Date.parse(certificate.expiresAt) - now) / day);

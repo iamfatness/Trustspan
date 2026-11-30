@@ -626,23 +626,36 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       'renewal-window': 'Renewal window', 'client-rejected': 'Client rejected trust',
       'renewed-order-prior-certificate-observed': 'Renewed order · prior certificate still observed' };
     function actionAccess(parent, source) {
-      if (!target.integrations || !view.storageReady || source.kind !== 'vault-pki') return;
+      if (!target.integrations || !view.storageReady || !['vault-pki', 'digicert'].includes(source.kind)) return;
+      const digi = source.kind === 'digicert';
       const details = node(parent, 'details', '', 'trust-draft');
       node(details, 'summary', source.actionAccess?.active ? 'Edit issuer action access' : 'Enable issuer actions');
       const saved = source.actionAccess;
       const form = node(details, 'form', '', 'trust-form');
-      const role = field(form, 'Vault signing role (optional)', { value: saved?.role, optional: true });
-      const ttl = field(form, 'Maximum replacement lifetime in hours', { type: 'number', value: saved?.ttlHours ?? 720 });
-      ttl.min = '1';
-      ttl.max = '2160';
+      const role = digi ? null : field(form, 'Vault signing role (optional)', { value: saved?.role, optional: true });
+      const ttl = digi ? null : field(form, 'Maximum replacement lifetime in hours', { type: 'number', value: saved?.ttlHours ?? 720 });
+      if (ttl) {
+        ttl.min = '1';
+        ttl.max = '2160';
+      }
       const issuer = field(form, 'Issuing CA certificate (PEM)', { type: 'textarea', value: saved?.issuerCertificate });
-      const token = field(form, 'Separate Vault action credential', { type: 'password', optional: Boolean(saved?.active),
-        hint: 'Limit this credential to the selected signing role or revocation endpoint.' });
-      const revoke = field(form, 'Allow approved leaf revocation', { type: 'checkbox', value: saved?.allowRevoke });
+      const token = field(form, digi ? 'Separate CertCentral action key' : 'Separate Vault action credential', { type: 'password', optional: Boolean(saved?.active),
+        hint: digi ? 'Use a key scoped to this division with CertCentral approval enabled.' : 'Limit this credential to the selected signing role or revocation endpoint.' });
+      const reissue = digi ? field(form, 'Allow same-order TLS reissue', { type: 'checkbox', value: saved?.allowReissue }) : null;
+      const revoke = field(form, 'Allow approved leaf revocation', { type: 'checkbox', value: saved?.allowRevoke,
+        hint: digi ? 'Set Certificate Revocations (API Only) to Revoke individual certificates in CertCentral.' : null });
+      const crl = digi ? field(form, 'Issuer CRL URL', { type: 'url', optional: true, value: saved?.crlUrl,
+        hint: 'Use the HTTPS endpoint for the pinned issuer CRL.' }) : null;
+      if (crl) {
+        const requirements = () => { crl.required = revoke.checked; crl.closest('label').style.display = revoke.checked ? '' : 'none'; };
+        revoke.addEventListener('change', requirements);
+        requirements();
+      }
       const binding = { provider: source.id, providerRevision: source.revision, revision: saved?.revision ?? null };
       perform(form, 'Save issuer action access', async () => {
         await api('issuer-write-access', { ...binding, token: token.value,
-          configuration: { role: role.value.trim() || null, ttlHours: ttl.valueAsNumber, issuerCertificate: issuer.value.trim(), allowRevoke: revoke.checked } });
+          configuration: { role: role?.value.trim() || null, ttlHours: ttl?.valueAsNumber ?? null, issuerCertificate: issuer.value.trim(),
+            allowRevoke: revoke.checked, ...(digi && { allowReissue: reissue.checked, crlUrl: revoke.checked ? crl.value.trim() : null }) } });
         await render();
       });
       if (saved) perform(node(details, 'form', '', 'trust-form'), 'Remove issuer action access', async () => {
@@ -655,7 +668,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const access = source.actionAccess;
       if (target.issuerActions !== 'operator' || !access?.active || !['current', 'partial'].includes(source.coverage) ||
         !['issued', 'revoked'].includes(certificate.providerStatus)) return;
-      const choices = [...(access.role ? [['renew', 'Issue a replacement from a CSR']] : []),
+      const choices = [...(access.role || (access.allowReissue && !certificate.historical && certificate.providerStatus === 'issued') ?
+        [['renew', access.allowReissue ? 'Reissue on the current order' : 'Issue a replacement from a CSR']] : []),
         ...(access.allowRevoke && certificate.providerStatus === 'issued' ? [['revoke', 'Revoke this leaf']] : [])];
       if (!choices.length) return;
       const details = node(parent, 'details', '', 'trust-draft');
@@ -684,13 +698,18 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const query = 'issuer-action?id=' + proposal.id;
         const item = node(block, 'details', '', 'trust-draft');
         const statusLabel = { pending: 'Awaiting approval', approved: 'Approved', dispatching: 'Request sent to issuer',
-          uncertain: 'Issuer result unconfirmed', 'provider-applied': 'Issuer confirmed', cancelled: 'Withdrawn' };
+          uncertain: 'Issuer result unconfirmed', 'provider-pending': record.providerRequest?.status === 'approved' ?
+            'Awaiting issuer evidence' : 'CertCentral request pending', 'provider-rejected': 'Rejected by CertCentral',
+          'provider-applied': 'Issuer confirmed', cancelled: 'Withdrawn' };
         node(item, 'summary', [proposal.action === 'renew' ? 'Replacement' : 'Revocation',
           proposal.provider, proposal.fingerprint.slice(0, 12) + '…', statusLabel[record.status] ?? words(record.status)].join(' · '));
         node(item, 'p', proposal.reason);
         node(item, 'p', 'Requested by ' + proposal.operator + (record.approval ? ' · Approved by ' + record.approval.actor : ''), 'meta');
         node(item, 'code', proposal.fingerprint, 'trust-fingerprint');
-        if (proposal.replacement) node(item, 'p', 'Approved names · ' + proposal.replacement.dns.join(', ') + ' · ' + proposal.ttlHours + ' hours', 'meta');
+        if (proposal.replacement) node(item, 'p', 'Approved names · ' + proposal.replacement.dns.join(', ') + ' · ' +
+          (proposal.orderValidThrough ? 'Order expires ' + proposal.orderValidThrough : proposal.ttlHours + ' hours'), 'meta');
+        if (proposal.orderId) node(item, 'p', 'CertCentral order ' + proposal.orderId + ' · Certificate ' + proposal.certificateId, 'meta');
+        if (record.providerRequest) node(item, 'p', 'CertCentral request ' + record.providerRequest.id + ' · ' + record.providerRequest.status, 'meta');
         if (!proposal.impact.length) node(item, 'p', 'No affected client paths are known.', 'meta');
         else {
           const paths = node(item, 'ul', '', 'trust-paths');
@@ -713,7 +732,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           });
         }
         if (target.issuerActions === 'operator' && proposal.operator === target.principal) {
-          if (record.status === 'approved') perform(node(item, 'form', '', 'trust-form'), 'Execute approved ' + proposal.action, async () => {
+          if (record.status === 'approved') perform(node(item, 'form', '', 'trust-form'),
+            proposal.providerKind === 'digicert' ? 'Submit to CertCentral' : 'Execute approved ' + proposal.action, async () => {
             await api(query + '&operation=execute', {});
             await render();
           });
@@ -721,10 +741,10 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             await api(query + '&operation=cancel', {});
             await render();
           });
-          if (['uncertain', 'dispatching'].includes(record.status)) {
+          if (['uncertain', 'dispatching', 'provider-pending'].includes(record.status)) {
             const form = node(item, 'form', '', 'trust-form');
-            const serial = proposal.action === 'renew' ? field(form, 'Replacement serial from Vault') : null;
-            perform(form, 'Reconcile issuer result', async () => {
+            const serial = proposal.action === 'renew' && proposal.providerKind !== 'digicert' ? field(form, 'Replacement serial from Vault') : null;
+            perform(form, proposal.providerKind === 'digicert' ? 'Check CertCentral status' : 'Reconcile issuer result', async () => {
               await api(query + '&operation=reconcile', { serial: serial?.value.trim() ?? null });
               await render();
             });
@@ -845,7 +865,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         source.inventory.skipped + ' certificates could not be read.' : ''), 'meta');
       for (const certificate of entries) {
         const item = node(block, 'details', '', 'trust-draft');
-        node(item, 'summary', (certificate.subject || certificate.serial) + ' · ' + certificate.providerStatus);
+        node(item, 'summary', (certificate.subject || certificate.serial) + ' · ' + certificate.providerStatus +
+          (certificate.historical ? ' · Prior leaf' : ''));
         node(item, 'p', 'Expires ' + new Date(certificate.expiresAt).toLocaleDateString(), 'meta');
         if (certificate.template) node(item, 'p', 'Template · ' + certificate.template, 'meta');
         node(item, 'code', certificate.fingerprint, 'trust-fingerprint');

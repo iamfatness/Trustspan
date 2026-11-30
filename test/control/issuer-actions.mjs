@@ -7,10 +7,12 @@ import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { digest, evidenceKeyId, seal, target as targetEnrollment } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { IssuerActions, issuerApproval } from '../../src/trust-issuer-actions.mjs';
+import { digiCrlEvidence } from '../../src/trust-digicert-actions.mjs';
 import { IssuerLifecycle } from '../../src/trust-issuers.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
@@ -38,7 +40,9 @@ const targets = new Map([[target, scope]]);
 const db = new DatabaseSync(':memory:');
 const trust = new TrustOperations(db, targets);
 const origin = 'https://vault.fixture.invalid';
-const setup = new TrustSetup(db, targets, new Map(), { storageKey: 'a'.repeat(64), allowedOrigins: origin });
+const digiOrigin = 'https://certcentral.fixture.invalid';
+const crlOrigin = 'https://crl.fixture.invalid';
+const setup = new TrustSetup(db, targets, new Map(), { storageKey: 'a'.repeat(64), allowedOrigins: [origin, digiOrigin, crlOrigin].join(',') });
 const topology = new TrustTopology(trust, () => null);
 trust.topology = topology;
 const lifecycle = new IssuerLifecycle(trust, setup, target => topology.map(target), () => true);
@@ -50,9 +54,61 @@ const newSerial = '10:01';
 const records = new Map();
 let signCalls = 0;
 let revokeCalls = 0;
+const requests = [];
+let primary = 501;
+let division = 41;
+let crlFile = 'issuer.crl.pem';
+let issueCalls = 0;
+let retireCalls = 0;
+const digiLeaves = new Map([[501, 'digi-prior'], [502, 'digi-next']]);
+const order = () => ({ id: 73, container: { id: division }, product: { type: 'ssl_certificate' }, status: 'issued',
+  certificate: { id: primary, server_platform: { id: 2 } }, order_valid_till: new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10),
+  reissues_count: primary === 501 ? 0 : 1, requests });
+const digiFetcher = (url, request) => {
+  const token = request.headers['x-dc-devkey'];
+  const endpoint = url.pathname.replace(/^\/services\/v2/, '');
+  if (request.body) {
+    assert.equal(token, 'fixture-digi-write');
+    const body = JSON.parse(request.body);
+    assert.equal(body.skip_approval, false);
+    const reissue = request.method === 'POST';
+    if (reissue) {
+      assert.equal(endpoint, '/order/certificate/73/reissue');
+      assert.deepEqual(body.certificate, { common_name: 'localhost', dns_names: [],
+        csr: read('digi-next.csr').replace(/[\r\n]+/g, ''), server_platform: { id: 2 } });
+      issueCalls++;
+    } else {
+      assert.equal(request.method, 'PUT');
+      assert.equal(endpoint, '/certificate/501/revoke');
+      assert.equal(primary, 502);
+      retireCalls++;
+    }
+    const entry = { id: 901 + requests.length, order: { id: 73, container: { id: 41 } }, type: reissue ? 'reissue' : 'revoke',
+      status: 'pending', date: new Date().toISOString(), comments: reissue ? body.comments : body.comment, user: { email: 'private@fixture.invalid' } };
+    assert.match(entry.comments, /^Trustspan issuer action [a-f0-9]{64}$/);
+    requests.push(entry);
+    if (!reissue && retireCalls === 2) throw new Error('Fixture drops the revocation request response');
+    return Response.json(reissue ? { id: 73, requests: [{ id: entry.id }] } : entry);
+  }
+  assert.equal(token, 'fixture-digi-read');
+  if (endpoint === '/order/certificate') return Response.json({ orders: [order()], page: { total: 1 } });
+  if (endpoint === '/order/certificate/73') return Response.json(order());
+  // CertCentral history contains the reissue. The original is retained by Trustspan's signed action record.
+  if (endpoint === '/order/certificate/73/reissue') return Response.json({ certificates: [{ id: 502, status: 'issued' }] });
+  if (endpoint.startsWith('/request/')) return Response.json(requests.find(item => item.id === Number(endpoint.split('/').at(-1))));
+  const leaf = digiLeaves.get(Number(endpoint.split('/')[2]));
+  assert.equal(endpoint, '/certificate/' + (leaf === 'digi-prior' ? 501 : 502) + '/download/format/pem_nointermediate');
+  return new Response(read(leaf + '.pem'));
+};
 const fetcher = async (url, request) => {
-  assert.equal(url.origin, origin);
   assert.equal(request.redirect, 'error');
+  if (url.origin === crlOrigin) {
+    assert.deepEqual(request.headers, { accept: 'application/pkix-crl' });
+    assert.equal(url.pathname, '/checkout.crl');
+    return new Response(readFileSync(path(crlFile)));
+  }
+  if (url.origin === digiOrigin) return digiFetcher(url, request);
+  assert.equal(url.origin, origin);
   const token = request.headers['x-vault-token'];
   const endpoint = decodeURIComponent(url.pathname);
   if (endpoint === '/v1/checkout-pki/certs') {
@@ -117,7 +173,8 @@ extendedKeyUsage = serverAuth
   openssl('req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc', '-days', '3',
     '-subj', '/CN=Fixture Issuer', '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
     '-keyout', 'ca.key', '-out', 'ca.pem');
-  for (const [name, san] of [['prior', 'localhost'], ['successor', 'localhost'], ['broader', 'localhost,DNS:unapproved.example']]) {
+  for (const [name, san] of [['prior', 'localhost'], ['successor', 'localhost'], ['broader', 'localhost,DNS:unapproved.example'],
+    ['digi-prior', 'localhost'], ['digi-next', 'localhost']]) {
     openssl('req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc', '-subj', '/CN=localhost',
       '-addext', 'subjectAltName=DNS:' + san, '-keyout', name + '.key', '-out', name + '.csr');
     if (name !== 'broader') openssl('ca', '-batch', '-config', 'ca.cnf', '-in', name + '.csr', '-out', name + '.pem', '-notext');
@@ -144,7 +201,7 @@ extendedKeyUsage = serverAuth
     successCriterion: 'Authorize checkout', maxAgeSeconds: 120 });
   const policy = hash('issuer replacement policy');
   trust.monitor(target, workflow.id, operator.id, { version: workflow.version, policy });
-  for (const name of ['prior', 'successor']) {
+  for (const name of ['prior', 'successor', 'digi-prior', 'digi-next']) {
     const server = createServer({ cert: read(name + '.pem'), key: read(name + '.key') }, (_, res) => res.end('checkout passed'));
     servers.push(server);
     server.listen(0, 'localhost');
@@ -201,6 +258,108 @@ extendedKeyUsage = serverAuth
     verification, issuedBeforeClientUse: priorDeploy.evidence, renewed: renewed.evidence, revoked: revoked.evidence,
   }, null, 2) + '\n');
   console.log('Verified scoped replacement, independent approval, one dispatch, uncertain revocation reconciliation, and real client CRL enforcement.');
+
+  lifecycle.configure(target, 'admin', { id: 'certcentral', revision: null, token: 'fixture-digi-read', provider: {
+    kind: 'digicert', label: 'Checkout CertCentral', origin: digiOrigin, scope: '41', namespace: '', intervalMinutes: 5, renewalDays: 10,
+  } });
+  const digiProvider = lifecycle.snapshots(target).find(item => item.id === 'certcentral');
+  const digiAccess = { provider: 'certcentral', providerRevision: digiProvider.revision, revision: null, token: 'fixture-digi-write',
+    configuration: { role: null, ttlHours: null, issuerCertificate: read('ca.pem'), allowReissue: true, allowRevoke: true,
+      crlUrl: crlOrigin + '/checkout.crl' } };
+  assert.throws(() => actions.configure(target, 'admin', { ...digiAccess, token: 'fixture-digi-read' }), /separate inventory/);
+  assert.throws(() => actions.configure(target, 'admin', { ...digiAccess, configuration: { ...digiAccess.configuration,
+    crlUrl: 'https://external.fixture.invalid/checkout.crl' } }), /allowed HTTPS CRL/);
+  actions.configure(target, 'admin', digiAccess);
+  await lifecycle.refresh(target, 'certcentral', fetcher);
+  await probe(servers[2]);
+  const digiFingerprint = digest(new X509Certificate(read('digi-prior.pem')).raw);
+  const ask = { provider: 'certcentral', action: 'renew', fingerprint: digiFingerprint, csr: read('digi-next.csr'),
+    reason: 'Reissue the checkout leaf using the existing certificate order' };
+  const reissue = await actions.propose(target, operator, ask);
+  const requestId = reissue.proposal.id;
+  actions.approve(target, requestId, approver, signed(reissue));
+  division = 42;
+  await assert.rejects(actions.execute(target, requestId, operator), /outside the enrolled division/);
+  division = 41;
+  assert.equal(issueCalls, 0);
+  const sent = await actions.execute(target, requestId, operator);
+  assert.equal(sent.status, 'provider-pending');
+  assert.equal(sent.providerRequest.status, 'pending');
+  const beforeIssue = actions.report(target, requestId);
+  assert.equal((await actions.execute(target, requestId, operator)).status, 'provider-pending');
+  assert.equal(issueCalls, 1);
+  requests[0].status = 'approved';
+  assert.equal((await actions.reconcile(target, requestId, operator, null)).status, 'provider-pending');
+  primary = 502;
+  const issued = await actions.reconcile(target, requestId, operator, null);
+  assert.equal(issued.status, 'provider-applied', issued.diagnostic);
+  assert.equal(actions.report(target, requestId).client, 'unverified');
+  await lifecycle.refresh(target, 'certcentral', fetcher);
+  assert.ok(!lifecycle.snapshots(target).find(item => item.id === 'certcentral').inventory.certificates.some(item => item.externalId === '501'));
+
+  const revoke = { ...ask, action: 'revoke', csr: null, reason: 'Retire the predecessor after the checkout key rotation' };
+  const rejected = await actions.propose(target, operator, revoke);
+  actions.approve(target, rejected.proposal.id, approver, signed(rejected));
+  assert.equal((await actions.execute(target, rejected.proposal.id, operator)).status, 'provider-pending');
+  requests[1].status = 'rejected';
+  assert.equal((await actions.reconcile(target, rejected.proposal.id, operator, null)).status, 'provider-rejected');
+  const retirement = await actions.propose(target, operator, { ...revoke, reason: 'Retry retirement after separate CertCentral approval review' });
+  const retirementId = retirement.proposal.id;
+  actions.approve(target, retirementId, approver, signed(retirement));
+  assert.equal((await actions.execute(target, retirementId, operator)).status, 'uncertain');
+  assert.equal((await actions.execute(target, retirementId, operator)).status, 'uncertain');
+  assert.equal(retireCalls, 2);
+  requests[2].status = 'approved';
+  requests[2].order.id = 74;
+  await assert.rejects(actions.reconcile(target, retirementId, operator, null), /another order/);
+  requests[2].order.id = 73;
+  actions.tick(targets.keys());
+  let awaitingCrl = actions.read(target, retirementId);
+  for (let attempt = 0; attempt < 60 && awaitingCrl.status === 'uncertain'; attempt++) {
+    await delay(10);
+    awaitingCrl = actions.read(target, retirementId);
+  }
+  assert.equal(awaitingCrl.status, 'provider-pending');
+  assert.equal(awaitingCrl.providerRequest.status, 'approved');
+  assert.match(awaitingCrl.diagnostic, /Waiting for the issuer CRL/);
+  const waitingForCrl = actions.report(target, retirementId);
+  assert.equal(waitingForCrl.client, 'unverified');
+  openssl('ca', '-config', 'ca.cnf', '-revoke', 'digi-prior.pem', '-crl_reason', 'keyCompromise', '-batch');
+  openssl('ca', '-config', 'ca.cnf', '-gencrl', '-out', 'digi-crl.pem', '-batch');
+  openssl('crl', '-in', 'digi-crl.pem', '-outform', 'DER', '-out', 'digi.crl');
+  crlFile = 'digi.crl';
+  const corrupt = readFileSync(path(crlFile));
+  corrupt[corrupt.length - 1] ^= 1;
+  assert.throws(() => digiCrlEvidence(corrupt, new X509Certificate(read('ca.pem')), new X509Certificate(read('digi-prior.pem')), Date.now()),
+    /signature verification failed/);
+  const retired = await actions.reconcile(target, retirementId, operator, null);
+  assert.equal(retired.status, 'provider-applied', retired.diagnostic);
+  const managed = lifecycle.state(target).find(item => item.id === 'certcentral').inventory.certificates.find(item => item.fingerprint === digiFingerprint);
+  assert.deepEqual(managed.findings.slice(0, 2), ['compromise-reported', 'revoked']);
+  const notices = db.prepare('SELECT document FROM trust_notifications').all().map(row => JSON.parse(row.document));
+  assert.ok(notices.some(item => item.fingerprint === digiFingerprint && item.kind === 'issuer-certificate-compromise-reported' &&
+    item.recipients.includes(group.id)));
+  assert.equal(actions.report(target, retirementId).client, 'unverified');
+  const service = await probe(servers[3], { crlFile: path('digi-crl.pem'),
+    retiredChallenge: { url: 'https://localhost:' + servers[2].address().port + '/', identitySha256: digiFingerprint } });
+  assert.equal(service.identitySha256, digest(new X509Certificate(read('digi-next.pem')).raw));
+  assert.deepEqual(service.retirement, { identitySha256: digiFingerprint, outcome: 'rejected', reason: 'certificate-revoked' });
+  const digiRenewed = actions.report(target, requestId);
+  const digiRevoked = actions.report(target, retirementId);
+  for (const report of [beforeIssue, waitingForCrl]) {
+    assert.equal(verifyTrustExport(report.evidence, 'issuer-action-report', scope).client, 'unverified');
+  }
+  for (const report of [digiRenewed, digiRevoked]) {
+    assert.equal(report.client, 'verified');
+    assert.equal(verifyTrustExport(report.evidence, 'issuer-action-report', scope).client, 'verified');
+  }
+  assert.doesNotMatch(JSON.stringify([digiRenewed, digiRevoked]), /fixture-digi-write|fixture-digi-read|private@fixture.invalid|PRIVATE KEY|BEGIN CERTIFICATE REQUEST/);
+  if (process.env.TRUSTSPAN_DIGICERT_ACTION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_DIGICERT_ACTION_EVIDENCE, JSON.stringify({
+    scope: 'Local CertCentral response fixture, disposable CA, real HTTPS and signed CRL validation', verification,
+    pendingProviderApproval: beforeIssue.evidence, approvedAwaitingCrl: waitingForCrl.evidence,
+    reissued: digiRenewed.evidence, revoked: digiRevoked.evidence,
+  }, null, 2) + '\n');
+  console.log('Verified CertCentral reissue, rejected and uncertain requests, exact-leaf signed CRL evidence, and independent HTTPS verification.');
 } finally {
   for (const server of servers) if (server.listening) await new Promise(resolve => server.close(resolve));
   db.close();

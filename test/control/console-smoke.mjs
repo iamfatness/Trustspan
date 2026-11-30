@@ -555,6 +555,51 @@ try {
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-issuer-action-' + width + '.png'), fullPage: true,
     });
   }
+  const certcentral = { ...issuerProposal, id: hash('certcentral browser approval'), provider: 'certcentral', providerKind: 'digicert',
+    orderId: '73', certificateId: '501' };
+  let digiReview = { proposal: certcentral, status: 'approved', approval: { actor: 'approver-console' } };
+  await page.unroute('**/api/v1/trust-settings/*/issuers');
+  await page.route('**/api/v1/trust-settings/*/issuers', route => route.fulfill({ json: {
+    storageReady: true, targetSha256: selected.targetSha256, actions: [digiReview], issuers: [{
+      id: certcentral.provider, label: 'Checkout CertCentral', kind: 'digicert', scope: '41', origin: 'https://www.digicert.com',
+      coverage: 'current', checkedAt: new Date().toISOString(), actionAccess: { active: true, allowReissue: true, allowRevoke: true },
+      inventory: { certificates: [{ fingerprint: issuerFingerprint, subject: 'CN=checkout.fixture', expiresAt: new Date(Date.now() + 86400000).toISOString(),
+        remaining: 1, providerStatus: 'issued', historical: true, findings: [], paths: [] }] },
+    }],
+  } }));
+  await page.unroute('**/api/v1/trust-settings/*/issuer-action?*');
+  await page.route('**/api/v1/trust-settings/*/issuer-action?*', async route => {
+    const operation = new URL(route.request().url()).searchParams.get('operation');
+    if (operation === 'execute') {
+      assert.deepEqual(route.request().postDataJSON(), {});
+      digiReview = { ...digiReview, status: 'provider-pending', providerRequest: { id: '902', status: 'pending' } };
+    } else if (operation === 'reconcile') {
+      assert.deepEqual(route.request().postDataJSON(), { serial: null });
+      digiReview = { ...digiReview, providerRequest: { id: '902', status: 'approved' }, diagnostic: 'Waiting for the issuer CRL to contain the approved leaf' };
+    }
+    await route.fulfill({ json: { ...digiReview, client: 'unverified' } });
+  });
+  await settingsView.selectOption('integrations');
+  await settingsView.selectOption('issuers');
+  await page.getByText(/CN=checkout.fixture · issued · Prior leaf/).click();
+  await page.getByText('Request an issuer action', { exact: true }).click();
+  assert.deepEqual(await page.getByLabel('Issuer action', { exact: true }).locator('option').allTextContents(), ['Revoke this leaf']);
+  await page.getByText(/Revocation · certcentral.*Approved/).click();
+  await page.getByRole('button', { name: 'Submit to CertCentral' }).click();
+  await page.getByText(/Revocation · certcentral.*CertCentral request pending/).click();
+  await page.getByRole('button', { name: 'Check CertCentral status' }).click();
+  await page.getByText(/Revocation · certcentral.*Awaiting issuer evidence/).click();
+  await page.getByText('CertCentral request 902 · approved', { exact: true }).waitFor();
+  const crlPending = page.getByText('Waiting for the issuer CRL to contain the approved leaf', { exact: true });
+  await crlPending.waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+      await crlPending.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-certcentral-pending-' + width + '.png') });
+    }
+  }
   const westTarget = 'west-fixture';
   const westVersion = hash('west workflow');
   const eastRelease = 'a'.repeat(32);
