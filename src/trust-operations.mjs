@@ -143,6 +143,10 @@ export class TrustOperations {
         Object.fromEntries(paths.filter(path => prior?.decisions?.[path.id]).map(path => [path.id, prior.decisions[path.id]])),
       paths, this.scope(target).trust.evidenceKeys, vantages, outcomes);
       if (Object.keys(decisions).length) record.decisions = decisions;
+      for (const [path, locations] of Object.entries(vantages)) {
+        assert.ok(!locations[0].endpoint || (!outcomes[path] && !decisions[path]),
+          'Use a separate workflow path for correlated application or verifier checks');
+      }
       const consumers = validateConsumerRules(Object.hasOwn(input, 'consumers') ? input.consumers :
         (prior?.consumers ?? []).filter(rule => paths.some(path => path.id === rule.path)),
         paths, this.scope(target).trust.evidenceKeys, vantages, [...Object.values(outcomes), ...Object.values(decisions)].map(rule => rule.signer));
@@ -183,10 +187,10 @@ export class TrustOperations {
     if (Object.hasOwn(payload, 'endpoint')) {
       const { endpoint } = payload;
       requireShape(endpoint, ['hostname', 'port', ...(Object.hasOwn(endpoint, 'operation') ? ['operation'] : [])]);
-      if (Object.hasOwn(endpoint, 'operation')) assert.equal(endpoint.operation, 'wsman-identify', 'Unknown signed HTTPS operation');
+      if (Object.hasOwn(endpoint, 'operation')) assert.ok(['wsman-identify', 'ldaps-root-dse'].includes(endpoint.operation), 'Unknown signed probe operation');
       assert.ok(typeof endpoint.hostname === 'string' && endpoint.hostname.length <= 253 &&
         (isIP(endpoint.hostname) || /^[a-z0-9][a-z0-9.-]*$/i.test(endpoint.hostname)) &&
-        Number.isInteger(endpoint.port) && endpoint.port >= 1 && endpoint.port <= 65535, 'Invalid signed HTTPS endpoint');
+        Number.isInteger(endpoint.port) && endpoint.port >= 1 && endpoint.port <= 65535, 'Invalid signed probe endpoint');
     }
     if (Object.hasOwn(payload, 'vantage')) assert.match(payload.vantage, identifier);
     if (Object.hasOwn(payload, 'operationSha256')) assert.match(payload.operationSha256, sha256);
@@ -255,9 +259,11 @@ export class TrustOperations {
       assert.equal(payload.version, workflow.version, 'Workflow changed since this check was issued');
       assert.ok(workflow.paths.some(path => path.id === payload.path), 'Observation is outside required paths');
       const required = workflow.vantages?.[payload.path];
-      if (required) assert.ok(required.some(item => item.id === payload.vantage && item.signer === signer),
-        'The check must be signed by the enrolled observer for this path and location');
-      else assert.ok(!Object.hasOwn(payload, 'vantage'), 'This path has no enrolled observer locations');
+      if (required) {
+        const observer = required.find(item => item.id === payload.vantage && item.signer === signer);
+        assert.ok(observer, 'The check must be signed by the enrolled observer for this path and location');
+        if (observer.endpoint) assert.deepEqual(payload.endpoint, observer.endpoint, 'The check must use the enrolled LDAPS endpoint');
+      } else assert.ok(!Object.hasOwn(payload, 'vantage'), 'This path has no enrolled observer locations');
       const sources = Object.values(workflow.outcomes ?? {});
       assert.ok(!sources.some(rule => rule.signer === signer), 'An application outcome key cannot sign workflow probes');
       assert.ok(!Object.values(workflow.decisions ?? {}).some(rule => rule.signer === signer), 'A verifier key cannot sign workflow probes');

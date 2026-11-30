@@ -654,6 +654,10 @@ function paintDraft(parent, row, draft) {
       const list = put(put(locations, 'label', 'Location and signing key digest, one pair per line', 'trust-field'), 'textarea', '');
       list.placeholder = 'location=observer-key-digest';
       list.value = (confirmed?.vantages?.[edge.id] ?? []).map(observer => observer.id + '=' + observer.signer).join('\n');
+      const endpoint = confirmed?.vantages?.[edge.id]?.[0]?.endpoint;
+      const ldaps = field(locations, 'LDAPS endpoint for ' + edge.to.name, 'text', endpoint && 'ldaps://' + endpoint.hostname + ':' + endpoint.port);
+      ldaps.required = false;
+      ldaps.placeholder = 'ldaps://dc.corp.example:636';
       locations.open = Boolean(list.value);
       const outcomeDetails = put(item, 'details', '', 'trust-draft');
       put(outcomeDetails, 'summary', 'Application outcome for ' + edge.to.name);
@@ -690,7 +694,7 @@ function paintDraft(parent, row, draft) {
       verifier.open = Boolean(decision);
       const consumers = consumerFields(item, edge, (confirmed?.consumers ?? []).filter(rule => rule.path === edge.id));
       const telemetry = telemetryFields(item, edge, (confirmed?.telemetry ?? []).filter(rule => rule.path === edge.id));
-      required.push({ check, id: edge.id, list, assertion, source, signer, provenance,
+      required.push({ check, id: edge.id, list, ldaps, assertion, source, signer, provenance,
         profile, action, verifierSource, verifierKey, issuer, audience, retired, consumers, telemetry });
     }
     name.append(document.createTextNode(edge.from.name + ' → ' + edge.to.name));
@@ -708,11 +712,19 @@ function paintDraft(parent, row, draft) {
   freshness.max = '86400';
   trustAction(form, 'Confirm required paths', credential => {
     const included = required.filter(item => item.check.checked);
+    if (included.some(item => item.ldaps.value.trim() && !item.list.value.trim())) {
+      throw new Error('Add at least one observer location for the LDAPS endpoint.');
+    }
     const vantages = Object.fromEntries(included.filter(item => item.list.value.trim()).map(item => {
+      const url = item.ldaps.value.trim() ? new URL(item.ldaps.value.trim()) : null;
+      if (url && (url.protocol !== 'ldaps:' || url.username || url.password || url.search || url.hash || !['', '/'].includes(url.pathname))) {
+        throw new Error('Use an LDAPS URL with only a hostname and optional port.');
+      }
+      const endpoint = url && { hostname: url.hostname.toLowerCase(), port: Number(url.port || 636), operation: 'ldaps-root-dse' };
       const locations = item.list.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
         const [id, signer, ...extra] = line.split('=');
         if (!id || !signer || extra.length) throw new Error('Enter each observer as a location followed by = and its signing key digest.');
-        return { id: id.trim(), signer: signer.trim() };
+        return { id: id.trim(), signer: signer.trim(), ...(endpoint && { endpoint }) };
       });
       return [item.id, locations];
     }));

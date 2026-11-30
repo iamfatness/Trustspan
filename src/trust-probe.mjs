@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { seal } from './operator-evidence.mjs';
 import { hash, identifier, sha256 } from './release-state.mjs';
 import { checkWorkflowDns, observedLookup } from './trust-dns.mjs';
+import { ldapsEndpoint, ldapsOperation, rootDseRequest, rootDseResponse } from './trust-ldaps.mjs';
 
 const authErrors = new Set(['CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'CERT_REVOKED', 'DEPTH_ZERO_SELF_SIGNED_CERT',
   'ERR_TLS_CERT_ALTNAME_INVALID', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_GET_ISSUER_CERT',
@@ -124,9 +125,52 @@ function operation(url, config, options) {
   });
 }
 
-function retiredControl(config, options) {
+function directoryOperation(endpoint, config, options) {
+  const { hostname, port } = endpoint;
+  return new Promise(resolve => {
+    const socket = connect({ ...options, host: hostname, servername: hostname, port, rejectUnauthorized: true });
+    const response = rootDseResponse(hostname);
+    let identitySha256 = null;
+    let trust = 'unknown';
+    let transport;
+    const finish = (operation, detail) => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve({ trust, operation, identitySha256, detail, ...(transport && { transport }) });
+    };
+    const timer = setTimeout(() => finish('unverified', 'LDAPS probe timed out'), 10000);
+    socket.once('secureConnect', () => {
+      const identities = chain(socket);
+      identitySha256 = identities[0] ?? null;
+      if (!identitySha256) return finish('unverified', 'No peer identity observed');
+      transport = transportEvidence(socket);
+      trust = identities.some(value => config.disallowedIdentities.includes(value)) ||
+        (config.expectedIdentity && identitySha256 !== config.expectedIdentity) ? 'disallowed' : 'accepted';
+      if (trust === 'disallowed') return finish('unverified', 'Observed an LDAPS peer identity outside policy');
+      socket.write(rootDseRequest);
+    });
+    socket.on('data', chunk => {
+      try {
+        const passed = response(chunk);
+        if (passed !== null) finish(passed ? 'passed' : 'failed',
+          passed ? 'AD DS root DSE matched the enrolled directory host' : 'AD DS root DSE did not meet the workflow criterion');
+      } catch {
+        finish('failed', 'Invalid LDAP response to the root DSE search');
+      }
+    });
+    socket.once('error', error => {
+      if (authErrors.has(error.code) && !identitySha256) {
+        trust = 'rejected';
+        finish('unverified', String(error.code));
+      } else finish('unverified', 'Client could not complete the LDAPS probe');
+    });
+    socket.once('close', () => finish('unverified', 'Incomplete LDAP response'));
+  });
+}
+
+function retiredControl(config, options, directory) {
   if (!config) return null;
-  const url = endpoint(config.url);
+  const url = directory ? ldapsEndpoint(config.url) : endpoint(config.url);
   assert.match(config.identitySha256, sha256);
   return new Promise(resolve => {
     const socket = connect({ ...options, host: url.hostname, servername: url.hostname,
@@ -165,22 +209,28 @@ export async function runTrustProbe(config, dependencies) {
   assert.ok(!config.correlateOutcome || !config.operationSha256, 'Use a generated or a supplied operation reference');
   const operationSha256 = config.correlateOutcome ? randomBytes(32).toString('hex') : config.operationSha256;
   assert.ok(['live', 'rehearsal'].includes(config.lane), 'Choose the check lane');
-  assert.ok(Number.isInteger(config.expectedStatus) && config.expectedStatus >= 200 && config.expectedStatus < 300,
-    'Configure the expected successful HTTP status');
-  if (config.expectedBodySha256) assert.match(config.expectedBodySha256, sha256);
+  const directory = config.operation === ldapsOperation;
+  if (directory) {
+    assert.ok(config.expectedStatus === undefined && config.expectedBodySha256 === undefined && operationSha256 === undefined,
+      'An LDAPS root DSE probe uses the enrolled hostname and directory response');
+  } else {
+    assert.ok(config.operation === undefined || config.operation === 'wsman-identify', 'Unknown probe operation');
+    assert.ok(Number.isInteger(config.expectedStatus) && config.expectedStatus >= 200 && config.expectedStatus < 300,
+      'Configure the expected successful HTTP status');
+    if (config.expectedBodySha256) assert.match(config.expectedBodySha256, sha256);
+  }
   if (config.expectedIdentity) assert.match(config.expectedIdentity, sha256);
   assert.ok(Array.isArray(config.disallowedIdentities) && config.disallowedIdentities.every(value => sha256.test(value)),
     'Configure disallowed certificate fingerprints');
-  const url = endpoint(config.url);
-  assert.ok(config.operation === undefined || config.operation === 'wsman-identify', 'Unknown HTTPS probe operation');
+  const url = directory ? ldapsEndpoint(config.url) : endpoint(config.url);
   const options = tlsOptions(config);
   const dns = config.dns ? await checkWorkflowDns(config.dns, url.hostname, dependencies) : null;
   const operationOptions = { ...options, ...(dns && { lookup: observedLookup.bind(null, dns) }),
     ...(operationSha256 && { headers: { 'x-trustspan-operation': operationSha256 } }) };
   const [result, retirement] = dns && dns.status !== 'resolved' ? [{ trust: 'unknown', operation: 'unverified',
     identitySha256: null, detail: dns.detail }, null] : await Promise.all([
-    operation(url, config, operationOptions),
-    retiredControl(config.retiredChallenge, options),
+    directory ? directoryOperation(url, config, operationOptions) : operation(url, config, operationOptions),
+    retiredControl(config.retiredChallenge, options, directory),
   ]);
   return seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: config.targetSha256, workflow: config.workflow,
     version: config.version, path: config.path, policy: config.policy, lane: config.lane, observedAt: new Date().toISOString(),

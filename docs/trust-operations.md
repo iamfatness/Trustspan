@@ -213,6 +213,24 @@ pwsh -File src/trust-windows-store.ps1 -ProbeAdDs |
 
 In **Windows fleet**, search by SHA-256 fingerprint to see which enrolled controllers still hold or serve the certificate. The signed report includes the NTDS store and the certificate presented on each observed local endpoint. Use separate client evidence to assess client trust. The collector makes no certificate changes. [Signed fixture report](../site/evidence/windows-ldaps-checkout.json)
 
+### Verify LDAPS from enrolled client locations
+
+In **Trust health**, open the workflow and expand **Observer locations** for its required directory path. Enroll at least one location and signing key, and enter the exact domain controller URL in **LDAPS endpoint**. Use port 636 for LDAPS or 3269 for a Global Catalog listener. Use a separate required path for each endpoint you need to verify.
+
+Run the workflow probe from each location with the usual target, workflow revision, path, live policy and pinned observer settings. Set the probe URL to the enrolled endpoint and use the directory operation below. Provide the trust bundle used by the client as needed. Add the expected certificate fingerprint before verifying a planned rotation.
+
+~~~json
+{
+  "url": "ldaps://dc.corp.example:636",
+  "operation": "ldaps-root-dse",
+  "vantage": "branch-office",
+  "caFile": "directory-roots.pem",
+  "disallowedIdentities": []
+}
+~~~
+
+The probe verifies TLS and reads the AD DS root DSE without user credentials. It checks the reported hostname and the presence of a default naming context. It submits the health result and public certificate fingerprint without exporting the directory values. The workflow holds recovery until every required location passes the enrolled operation. The fixture covers TLS rejection, a directory response that points to the wrong host, and verified recovery. Live domain validation remains open. [Microsoft RootDSE attributes](https://learn.microsoft.com/en-us/windows/win32/adschema/rootdse) · [Signed client fixture](../site/evidence/windows-ldaps-workflow.json)
+
 ### Delegate AD CS issuance and renewal
 
 Under the CA in **Issuer lifecycle**, refresh the signed inventory. In **Delegated AD CS enrollment**, select a published version 2 or later template. Pin its directory OID and the issuing CA certificate. Set the allowed DNS suffix, maximum lifetime and an enrolled action runner signing key. The domain-joined runner uses a Windows identity with enrollment rights for the selected template. Configure the template for server authentication with digital signature and optional key encipherment. Use the CA and template ACLs to enforce where the Windows identity may submit. [Microsoft template extension](https://learn.microsoft.com/en-us/windows/win32/api/certenroll/nn-certenroll-ix509extensiontemplate)

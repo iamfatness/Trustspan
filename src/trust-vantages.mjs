@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { evidenceKeyId } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
+import { ldapsEndpoint } from './trust-ldaps.mjs';
 
 export function validateVantages(value, paths, evidenceKeys) {
   assert.ok(value && typeof value === 'object' && !Array.isArray(value), 'Set locations by required path');
@@ -13,7 +14,11 @@ export function validateVantages(value, paths, evidenceKeys) {
     assert.ok(Array.isArray(locations) && locations.length >= 1 && locations.length <= 12, 'Enter one to twelve observer locations per path');
     const seen = new Set();
     for (const item of locations) {
-      requireShape(item, ['id', 'signer']);
+      requireShape(item, ['id', 'signer', ...(Object.hasOwn(item, 'endpoint') ? ['endpoint'] : [])]);
+      if (Object.hasOwn(item, 'endpoint')) {
+        const { hostname, port } = item.endpoint;
+        assert.deepEqual(item.endpoint, ldapsEndpoint('ldaps://' + hostname + ':' + port), 'Use the exact enrolled LDAPS endpoint');
+      }
       assert.match(item.id, identifier, 'Use a lowercase observer location identifier');
       assert.match(item.signer, sha256, 'Pin the observer signing key digest');
       assert.ok(enrolled.has(item.signer), 'Observer key is outside target enrollment');
@@ -24,6 +29,8 @@ export function validateVantages(value, paths, evidenceKeys) {
       locationKeys.set(item.id, item.signer);
       keyLocations.set(item.signer, item.id);
     }
+    assert.ok(locations.every(item => hash(item.endpoint ?? null) === hash(locations[0].endpoint ?? null)),
+      'Use the same LDAPS endpoint for every observer on this path');
     return [path, [...locations].sort((a, b) => a.id.localeCompare(b.id))];
   }));
 }
