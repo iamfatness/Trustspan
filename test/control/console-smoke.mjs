@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import './incident-inbox.mjs';
 import { spawn, execFileSync } from 'node:child_process';
 import { createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
