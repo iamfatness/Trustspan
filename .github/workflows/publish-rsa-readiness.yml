@@ -14,6 +14,8 @@ jobs:
   kit:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
+    outputs:
+      version: ${{ steps.package.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -22,8 +24,11 @@ jobs:
         with:
           node-version: '24'
       - name: Test the portable kit and public pages
+        id: package
         run: |
-          test "$(node -p 'require("./package.json").version')" = 0.6.1
+          version="$(node -p 'require("./package.json").version')"
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          archive="trustspan-rsa-readiness-v$version.zip"
           mkdir -p kit/src kit/test dist
           cp LICENSE THIRD_PARTY_NOTICES.md kit/
           cp docs/rsa-readiness.md kit/README.md
@@ -32,8 +37,8 @@ jobs:
           cp src/{assess,evidence,https-assessment,https-authentication,tls-observation}.mjs kit/src/
           cp test/https-assessment.mjs kit/test/
           (cd kit && node --test test/https-assessment.mjs)
-          (cd kit && find . -exec touch -t 200001010000 {} + && zip -Xqr ../dist/trustspan-rsa-readiness-v0.6.1.zip .)
-          (cd dist && sha256sum trustspan-rsa-readiness-v0.6.1.zip > SHA256SUMS)
+          (cd kit && find . -exec touch -t 200001010000 {} + && zip -Xqr "../dist/$archive" .)
+          (cd dist && sha256sum "$archive" > SHA256SUMS)
           node site/build-worker.mjs dist/site-worker.mjs
           node test/release-site.mjs dist/site-worker.mjs
           sha256sum dist/site-worker.mjs
@@ -43,7 +48,7 @@ jobs:
           path: dist/
           if-no-files-found: error
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && needs.kit.outputs.version == '0.6.1'
     needs: kit
     runs-on: ubuntu-26.04
     timeout-minutes: 5
