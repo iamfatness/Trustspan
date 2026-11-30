@@ -10,6 +10,7 @@ import { evaluateDecision, matchDecisionRule, summarizeDecisions, validateDecisi
 import { verifyTransition } from './trust-transitions.mjs';
 import { verifyConsumerProof } from './trust-consumers.mjs';
 import { compliantRotationLive, exceptionRequest, orderRequest, rotationExposures, verifyRotationAuthorization } from './trust-emergency.mjs';
+import { verifyRuntimeReport } from './trust-telemetry.mjs';
 
 function verifyDecisions(item, probe, rule, scope, expected) {
   if (!rule) {
@@ -144,10 +145,12 @@ function verifyPaths(paths, scope, expected) {
 }
 
 export function verifyTrustExport(document, kind, scope, waveScopes = new Map(), now = Date.now()) {
-  assert.ok(['workflow-rehearsal', 'trust-rollout', 'trust-impact', 'trust-incident', 'trust-transition'].includes(kind), 'Unknown trust export kind');
+  assert.ok(['workflow-rehearsal', 'trust-rollout', 'trust-impact', 'trust-incident', 'trust-transition', 'trust-runtime-report'].includes(kind),
+    'Unknown trust export kind');
   const { payload } = openSignedEnvelope(document, kind, [scope.coordinator]);
   assert.ok(Number.isFinite(Date.parse(payload.at)) && Date.parse(payload.at) <= now + 5000, 'Export time is invalid');
   if (kind === 'trust-transition') return verifyTransition(payload, scope);
+  if (kind === 'trust-runtime-report') return verifyRuntimeReport(payload, scope);
   if (kind === 'trust-incident') {
     assert.equal(payload.targetSha256, scope.selected.targetSha256);
     assert.ok(payload.events.length > 0 && payload.events[0].open && payload.events.length === payload.checks.length,

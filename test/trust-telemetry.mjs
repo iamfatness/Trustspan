@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { evidenceKeyId, openSignedEnvelope, seal, target as enrolledTarget } from '../src/operator-evidence.mjs';
+import { verificationScope } from '../src/release-journal.mjs';
+import { hash } from '../src/release-state.mjs';
+import { signDecision } from '../src/trust-decisions.mjs';
+import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
+import { TrustOperations } from '../src/trust-operations.mjs';
+import { signTelemetry, telemetryProfiles } from '../src/trust-telemetry.mjs';
+import { telemetryBatch, readTelemetrySource } from '../src/trust-telemetry-collector.mjs';
+import { verifyTrustExport } from '../src/trust-verify.mjs';
+
+const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+const [observer, adapter, verifier, business, coordinator] = Array.from({ length: 5 }, key);
+const target = 'east-telemetry';
+const encode = key => key.export({ format: 'pem', type: 'spki' });
+const manifest = { schemaVersion: 1, targetId: target, environment: 'isolated-east', topology: 'operator-runner',
+  profile: 'gateway-tls', policySha256: hash('east telemetry fixture') };
+const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: encode(coordinator.publicKey), trust: {
+  schemaVersion: 1, environment: manifest.environment, targetSha256: enrolledTarget(manifest).targetSha256, maxObservationAgeSeconds: 120,
+  maxApprovalAgeSeconds: 120, approvalKeys: [encode(key().publicKey)],
+  evidenceKeys: [observer, adapter, verifier, business].map(pair => encode(pair.publicKey)),
+} };
+const scope = { ...verificationScope(verification), privateKey: coordinator.privateKey };
+const db = new DatabaseSync(':memory:');
+const trust = new TrustOperations(db, new Map([[target, scope]]));
+const start = Date.now() - 70_000;
+const at = offset => new Date(start + offset).toISOString();
+const from = { id: 'entry:checkout', name: 'Customer' };
+const group = { id: 'payments-support', name: 'Payments support' };
+const entry = { id: 'checkout', name: 'Checkout gateway', ci: { id: 'checkout', support: group, owner: group } };
+const path = hash({ from: from.id, to: entry.id });
+const graph = trust.discover(target, { workflows: [{ id: 'checkout', name: 'Checkout', entry,
+  edges: [{ id: path, from, to: entry, sources: ['configured-entry'] }] }] }, start);
+const rules = telemetryProfiles.map(profile => ({ path, source: profile + '-east', profile, vantage: 'storefront',
+  signer: evidenceKeyId(adapter.publicKey), heartbeatSeconds: 30, windowSeconds: 60, minSamples: 1, maxFailurePercent: 25,
+  allowedAlgorithms: profile === 'token' ? ['es256'] : [], maxLifetimeSeconds: profile === 'token' ? 900 : null }));
+const input = { snapshot: hash(graph), requiredPaths: [path], successCriterion: 'Order accepted and settled', maxAgeSeconds: 120,
+  vantages: { [path]: [{ id: 'storefront', signer: evidenceKeyId(observer.publicKey) }] },
+  decisions: { [path]: { profile: 'signed-webhook', action: 'settle-order', source: 'settlement-verifier', signer: evidenceKeyId(verifier.publicKey),
+    issuerSha256: null, audienceSha256: null, retiredCredentialSha256: null } },
+  outcomes: { [path]: { source: 'settlement', assertion: 'order-settled', signer: evidenceKeyId(business.publicKey), provenance: 'application' } },
+  telemetry: rules };
+assert.throws(() => trust.confirm(target, 'checkout', 'operator', { ...input,
+  telemetry: [{ ...rules[0], signer: evidenceKeyId(observer.publicKey) }] }, start), /distinct enrolled signing key/);
+const workflow = trust.confirm(target, 'checkout', 'operator', input, start);
+const policy = hash('live candidate');
+trust.monitor(target, workflow.id, 'operator', { version: workflow.version, policy }, start);
+const shared = { targetSha256: scope.selected.targetSha256, workflow: workflow.id, version: workflow.version, path, policy,
+  lane: 'live', vantage: 'storefront' };
+const operationSha256 = hash('settlement request');
+const binding = { ...shared, operationSha256 };
+const signedProbe = { schemaVersion: 1, kind: 'workflow-check', ...binding, observedAt: at(5),
+  identitySha256: hash('certificate'), trust: 'accepted', operation: 'passed', detail: 'Transport accepted' };
+assert.throws(() => trust.observe(target, workflow.id, seal(signedProbe, adapter.privateKey), start + 5), /enrolled observer/);
+trust.observe(target, workflow.id, seal(signedProbe, observer.privateKey), start + 5);
+trust.observeDecision(target, workflow.id, signDecision({ ...binding, profile: 'signed-webhook', action: 'settle-order',
+  source: 'settlement-verifier', eventSha256: hash('verifier accepted'), observedAt: at(6), purpose: 'operation', result: 'accepted',
+  reason: 'authorized', credentialSha256: hash('webhook key'), issuerSha256: null, audienceSha256: null }, verifier.privateKey), start + 6);
+trust.observeOutcome(target, workflow.id, signWorkflowOutcome({ ...binding, source: 'settlement', assertion: 'order-settled',
+  provenance: 'application', eventSha256: hash('application received'), observedAt: at(7), result: 'passed' }, business.privateKey), start + 7);
+
+const item = (name, properties = {}) => ({ id: hash(name), at: at(8), outcome: 'passed', reason: 'accepted', algorithm: null,
+  lifetimeSeconds: null, operationSha256: null, ...properties });
+const config = profile => ({ ...shared, profile, source: profile + '-east' });
+const ingest = (profile, events, offset, coverage = 'complete', overrides = {}) => {
+  const body = telemetryBatch({ ...config(profile), ...overrides }, events, 'normalized', at(offset), coverage);
+  return trust.observeTelemetry(target, workflow.id, signTelemetry(body, adapter.privateKey), start + offset);
+};
+const digest = hash('legacy same record');
+const gateway = telemetryBatch(config('tls'), [
+  { id: 'failed-client-1', at: at(8), tlsVersion: '-', transportFailure: 'private raw certificate details', authorization: 'Bearer private-body' },
+  { id: 'good-client-2', at: at(9), tlsVersion: 'TLSv1.3', transportFailure: '-' },
+], 'envoy', at(10));
+assert.doesNotMatch(JSON.stringify(gateway), /private|authorization/);
+assert.equal(trust.observeTelemetry(target, workflow.id, signTelemetry(gateway, adapter.privateKey), start + 10).accepted, 2);
+assert.equal(trust.observeTelemetry(target, workflow.id, signTelemetry(gateway, adapter.privateKey), start + 11).accepted, 0);
+assert.throws(() => trust.observeTelemetry(target, workflow.id, signTelemetry(gateway, observer.privateKey), start + 11), /source.*signer/);
+assert.equal(ingest('tls', gateway.events, 11).accepted, 0, 'A new batch can overlap without double counting');
+const tokens = [item('long-lived', { algorithm: 'es256', lifetimeSeconds: 1200, operationSha256 }),
+  item('unexpected-rsa', { id: digest, algorithm: 'rs256', lifetimeSeconds: null }), item('unknown-lifetime', { algorithm: 'es256' })];
+ingest('token', tokens, 12);
+assert.throws(() => ingest('token', [{ ...tokens[1], lifetimeSeconds: 10 }], 13), /Conflicting reuse of telemetry event ID/);
+ingest('token', [item('shadow result', { algorithm: 'es256', lifetimeSeconds: 30 })], 13, 'complete', { lane: 'rehearsal' });
+for (const [profile, reason] of [['artifact', 'provenance-rejected'], ['federation', 'issuer-denied'], ['webhook', 'invalid-signature']]) {
+  ingest(profile, [item(reason, { outcome: 'failed', reason })], 13);
+}
+const report = trust.runtimeReport(target, workflow.id, start + 14);
+const tokenRow = report.sources.find(item => item.rule.profile === 'token');
+assert.deepEqual(tokenRow.counts, { passed: 0, failed: 2, unknown: 1 });
+assert.equal(tokenRow.status, 'degraded');
+assert.equal(tokenRow.recent.find(item => item.event.operationSha256 === operationSha256).correlated.outcome.result, 'passed');
+assert.equal(tokenRow.recent.find(item => item.event.operationSha256 === operationSha256).correlated.verifier.result, 'accepted');
+assert.equal(verifyTrustExport(report.evidence, 'trust-runtime-report', scope, new Map(), start + 14).degraded, 5);
+const modified = openSignedEnvelope(report.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
+modified.sources.find(item => item.rule.profile === 'token').failurePercent = 0;
+assert.throws(() => verifyTrustExport(seal(modified, coordinator.privateKey), 'trust-runtime-report', scope, new Map(), start + 14));
+assert.equal(trust.view(target, start + 14).workflows[0].health.state, 'healthy', 'Passive anomalies are separate from verified workflow outcomes');
+ingest('tls', [], 15, 'unavailable');
+assert.equal(trust.runtimeReport(target, workflow.id, start + 16).sources.find(row => row.rule.profile === 'tls').status, 'unavailable');
+ingest('tls', [], 17);
+assert.equal(trust.runtimeReport(target, workflow.id, start + 17).sources.find(row => row.rule.profile === 'tls').status, 'partial');
+trust.tick(target, start + 30_020);
+const sourceOutage = trust.runtimeReport(target, workflow.id, start + 30_020);
+assert.equal(sourceOutage.sources.find(row => row.rule.profile === 'token').status, 'stale');
+ingest('tls', [], 30_021);
+assert.equal(trust.runtimeReport(target, workflow.id, start + 30_021).sources.find(row => row.rule.profile === 'tls').status, 'partial');
+const queued = db.prepare('SELECT document FROM trust_notifications ORDER BY rowid').all().map(row => JSON.parse(row.document));
+assert.equal(queued.filter(item => item.kind === 'trust-runtime-anomaly').length, 5);
+assert.ok(queued.some(item => item.kind === 'trust-runtime-coverage-gap' && item.findings[0].status === 'stale'));
+assert.ok(queued.every(message => message.recipients.includes(group.id)));
+const notifications = [];
+await trust.deliver(target, { routes: [{ id: 'ops', group: group.id, type: 'teams', url: 'https://fixture.invalid/teams' }] },
+  async (_, options) => { notifications.push(JSON.parse(options.body)); return new Response(null, { status: 204 }); }, start + 30_030);
+assert.ok(notifications[0].attachments[0].content.body.some(block => block.text.includes('trust-runtime-anomaly')));
+
+const read = await readTelemetrySource({ type: 'grail', origin: 'https://tenant.apps.dynatrace.com',
+  tokenEnv: 'GRAIL_FIXTURE_TOKEN', query: 'fetch logs | fields id', format: 'envoy' }, {
+  env: { GRAIL_FIXTURE_TOKEN: 'isolated-token' }, fetcher: async (url, request) => {
+    assert.ok(url.startsWith('https://tenant.apps.dynatrace.com/platform/storage/query/v1/query:'));
+    assert.equal(request.headers.authorization, 'Bearer isolated-token');
+    return Response.json({ state: 'SUCCEEDED', result: { records: [{ id: 'fixture' }] } });
+  },
+});
+assert.deepEqual(read, { rows: [{ id: 'fixture' }], coverage: 'complete' });
+const sampled = await readTelemetrySource({ type: 'grail', origin: 'https://tenant.apps.dynatrace.com',
+  tokenEnv: 'GRAIL_FIXTURE_TOKEN', query: 'fetch logs | fields id', format: 'envoy' }, {
+  env: { GRAIL_FIXTURE_TOKEN: 'isolated-token' }, fetcher: async () =>
+    Response.json({ state: 'SUCCEEDED', result: { records: [], metadata: { grail: { sampled: true } } } }),
+});
+assert.equal(sampled.coverage, 'unavailable');
+if (process.env.TRUSTSPAN_RUNTIME_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_RUNTIME_EVIDENCE, JSON.stringify({
+  scope: 'Synthetic checkout activity, fixture Grail queries, and isolated Teams receiver',
+  verification, anomaly: report.evidence, sourceOutage: sourceOutage.evidence,
+}, null, 2) + '\n');
+db.close();
+console.log('Verified normalized runtime signals, scoped operation correlation, heartbeat and threshold rules, deduplication, Grail collection, and Teams routing.');

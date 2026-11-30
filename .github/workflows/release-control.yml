@@ -22,6 +22,7 @@ jobs:
       - run: node test/trust-operations.mjs
       - run: node test/trust-outcomes.mjs
       - run: node test/trust-decisions.mjs
+      - run: node test/trust-telemetry.mjs
       - run: node test/trust-probe.mjs
       - run: node test/trust-dns.mjs
       - run: node test/trust-setup.mjs

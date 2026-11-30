@@ -1,0 +1,249 @@
+import assert from 'node:assert/strict';
+import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
+import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
+import { checkStream } from './trust-vantages.mjs';
+
+export const telemetryProfiles = ['tls', 'token', 'artifact', 'federation', 'webhook'];
+export const runtimeAlerts = ['degraded', 'stale', 'partial', 'unavailable'];
+const failures = {
+  tls: ['handshake-rejected', 'trust-rejected'],
+  token: ['invalid-signature', 'issuer-denied', 'audience-denied', 'expired', 'revoked', 'policy-denied'],
+  artifact: ['invalid-signature', 'signer-denied', 'provenance-rejected', 'digest-mismatch'],
+  federation: ['invalid-signature', 'issuer-denied', 'audience-denied', 'expired', 'policy-denied'],
+  webhook: ['invalid-signature', 'signer-denied', 'expired', 'replay-denied', 'policy-denied'],
+};
+const algorithm = /^[a-z0-9][a-z0-9_.+-]{0,63}$/;
+const date = time => new Date(time).toISOString();
+const validTime = value => Number.isFinite(Date.parse(value)) && value === date(Date.parse(value));
+const bounded = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
+const fields = ['source', 'path', 'vantage', 'profile', 'signer', 'heartbeatSeconds', 'windowSeconds', 'minSamples', 'maxFailurePercent',
+  'allowedAlgorithms', 'maxLifetimeSeconds'];
+
+export function validateTelemetryRules(value, paths, keys, vantages, reserved) {
+  assert.ok(Array.isArray(value) && value.length <= 50, 'Enroll up to fifty runtime sources per workflow');
+  const pathsById = new Set(paths.map(item => item.id));
+  const enrolled = new Set(keys.map(evidenceKeyId));
+  const sources = new Set();
+  return value.map(rule => {
+    requireShape(rule, fields);
+    assert.match(rule.source, identifier);
+    assert.ok(!sources.has(rule.source), 'Runtime source IDs must be unique within a workflow');
+    assert.ok(pathsById.has(rule.path), 'Runtime telemetry is outside required paths');
+    const locations = vantages[rule.path];
+    assert.ok(locations ? locations.some(item => item.id === rule.vantage) : rule.vantage === null, 'Use an enrolled observer location');
+    assert.ok(telemetryProfiles.includes(rule.profile), 'Choose a supported runtime telemetry profile');
+    assert.match(rule.signer, sha256);
+    assert.ok(enrolled.has(rule.signer) && !reserved.has(rule.signer), 'Runtime telemetry needs a distinct enrolled signing key');
+    assert.ok(bounded(rule.heartbeatSeconds, 30, 3600) && bounded(rule.windowSeconds, rule.heartbeatSeconds, 3600), 'Invalid telemetry freshness or window');
+    assert.ok(bounded(rule.minSamples, 1, 10_000) && bounded(rule.maxFailurePercent, 0, 100), 'Invalid runtime threshold');
+    assert.ok(Array.isArray(rule.allowedAlgorithms) && rule.allowedAlgorithms.length <= 20 && rule.allowedAlgorithms.every(item => typeof item === 'string' &&
+      algorithm.test(item)) && new Set(rule.allowedAlgorithms).size === rule.allowedAlgorithms.length, 'Enter up to twenty distinct algorithm or protocol identifiers');
+    assert.ok(rule.maxLifetimeSeconds === null || (['token', 'federation'].includes(rule.profile) && bounded(rule.maxLifetimeSeconds, 1, 31_536_000)),
+      'Only token or federation telemetry can limit lifetime');
+    sources.add(rule.source);
+    return { ...rule, allowedAlgorithms: [...rule.allowedAlgorithms].sort() };
+  }).sort((a, b) => a.source.localeCompare(b.source));
+}
+
+export function validateTelemetry(event) {
+  requireShape(event, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'version', 'path', 'vantage', 'policy', 'lane',
+    'source', 'profile', 'batchSha256', 'observedAt', 'coverage', 'events']);
+  for (const key of ['targetSha256', 'version', 'path', 'policy', 'batchSha256']) assert.match(event[key], sha256);
+  for (const key of ['workflow', 'source']) assert.match(event[key], identifier);
+  if (event.vantage !== null) assert.match(event.vantage, identifier);
+  assert.ok(telemetryProfiles.includes(event.profile) && ['live', 'rehearsal'].includes(event.lane), 'Invalid telemetry profile or lane');
+  assert.ok(validTime(event.observedAt) && ['complete', 'partial', 'unavailable'].includes(event.coverage), 'Invalid source heartbeat');
+  assert.ok(Array.isArray(event.events) && event.events.length <= 250 && (event.coverage !== 'unavailable' || !event.events.length),
+    'Submit up to 250 events per available batch');
+  const seen = new Set();
+  for (const item of event.events) {
+    requireShape(item, ['id', 'at', 'outcome', 'reason', 'algorithm', 'lifetimeSeconds', 'operationSha256']);
+    assert.match(item.id, sha256);
+    assert.ok(!seen.has(item.id), 'Telemetry batch repeats an event ID');
+    seen.add(item.id);
+    assert.ok(validTime(item.at) && item.at <= event.observedAt && Date.parse(item.at) >= Date.parse(event.observedAt) - 86_400_000,
+      'Telemetry event is outside the collection window');
+    if (item.operationSha256 !== null) assert.match(item.operationSha256, sha256);
+    if (item.algorithm !== null) assert.match(item.algorithm, algorithm, 'Use a normalized algorithm or protocol identifier');
+    if (item.lifetimeSeconds !== null) assert.ok(['token', 'federation'].includes(event.profile) && bounded(item.lifetimeSeconds, 0, 31_536_000));
+    assert.ok(item.outcome === 'passed' && item.reason === 'accepted' || item.outcome === 'unknown' && item.reason === 'unobserved' ||
+      item.outcome === 'failed' && failures[event.profile].includes(item.reason), 'Use a normalized result for the enrolled telemetry profile');
+  }
+  return event;
+}
+
+export function signTelemetry(event, key) {
+  return seal(validateTelemetry({ ...event, schemaVersion: 1, kind: 'workflow-telemetry' }), key);
+}
+
+function classification(rule, item) {
+  if (item.outcome !== 'passed') return { result: item.outcome, reason: item.reason };
+  if (rule.allowedAlgorithms.length && item.algorithm !== null && !rule.allowedAlgorithms.includes(item.algorithm)) {
+    return { result: 'failed', reason: 'unexpected-algorithm' };
+  }
+  if (rule.maxLifetimeSeconds !== null && item.lifetimeSeconds > rule.maxLifetimeSeconds) return { result: 'failed', reason: 'unexpected-lifetime' };
+  if ((rule.allowedAlgorithms.length && item.algorithm === null) || (rule.maxLifetimeSeconds !== null && item.lifetimeSeconds === null)) {
+    return { result: 'unknown', reason: 'policy-fields-unobserved' };
+  }
+  return { result: 'passed', reason: item.reason };
+}
+
+export class TrustTelemetry {
+  constructor(db) {
+    this.db = db;
+    db.exec('CREATE TABLE IF NOT EXISTS trust_runtime_batches (scope TEXT NOT NULL,workflow TEXT NOT NULL,version TEXT NOT NULL,' +
+      ' source TEXT NOT NULL,stream TEXT NOT NULL,observed_at TEXT NOT NULL,received_at TEXT NOT NULL,batch TEXT NOT NULL,coverage TEXT NOT NULL,' +
+      ' document TEXT NOT NULL,PRIMARY KEY(scope,workflow,source,batch),UNIQUE(scope,workflow,version,source,stream,observed_at));' +
+      'CREATE TABLE IF NOT EXISTS trust_runtime_events (scope TEXT NOT NULL,workflow TEXT NOT NULL,version TEXT NOT NULL,source TEXT NOT NULL,' +
+      ' stream TEXT NOT NULL,occurred_at TEXT NOT NULL,received_at TEXT NOT NULL,event TEXT NOT NULL,result TEXT NOT NULL,reason TEXT NOT NULL,' +
+      ' document TEXT NOT NULL,PRIMARY KEY(scope,workflow,source,event));' +
+      'CREATE INDEX IF NOT EXISTS trust_runtime_queries ON trust_runtime_events(scope,workflow,version,source,stream,occurred_at);' +
+      'CREATE INDEX IF NOT EXISTS trust_runtime_expiry ON trust_runtime_events(scope,received_at);' +
+      'CREATE INDEX IF NOT EXISTS trust_runtime_batch_expiry ON trust_runtime_batches(scope,received_at);' +
+      'CREATE TABLE IF NOT EXISTS trust_runtime_status (scope TEXT NOT NULL,workflow TEXT NOT NULL,version TEXT NOT NULL,' +
+      ' source TEXT NOT NULL,stream TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(scope,workflow,version,source,stream));');
+  }
+
+  record(event, document, rule, now) {
+    const { targetSha256: scope, workflow, version, source } = event;
+    const stream = checkStream(event.policy, event.lane, event.vantage);
+    const base = [scope, workflow, version, source, stream];
+    const previous = this.db.prepare('SELECT document FROM trust_runtime_batches WHERE scope=? AND workflow=? AND source=? AND batch=?')
+      .get(scope, workflow, source, event.batchSha256);
+    if (previous) {
+      assert.equal(hash(JSON.parse(previous.document)), hash(document), 'Conflicting reuse of telemetry batch ID');
+      return 0;
+    }
+    const batch = this.db.prepare('INSERT OR IGNORE INTO trust_runtime_batches VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .run(...base, event.observedAt, date(now), event.batchSha256, event.coverage, JSON.stringify(document));
+    assert.equal(batch.changes, 1, 'Conflicting telemetry heartbeat at the same time');
+    const insert = this.db.prepare('INSERT OR IGNORE INTO trust_runtime_events VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+    const lookup = this.db.prepare('SELECT document,version,stream FROM trust_runtime_events WHERE scope=? AND workflow=? AND source=? AND event=?');
+    let accepted = 0;
+    for (const item of event.events) {
+      const { result, reason } = classification(rule, item);
+      if (insert.run(...base, item.at, date(now), item.id, result, reason, JSON.stringify(item)).changes) accepted++;
+      else {
+        const prior = lookup.get(scope, workflow, source, item.id);
+        assert.equal(prior.version, version, 'Telemetry event ID was already used in another workflow revision');
+        assert.equal(prior.stream, stream, 'Telemetry event ID was already used in another lane or policy');
+        assert.equal(hash(JSON.parse(prior.document)), hash(item), 'Conflicting reuse of telemetry event ID');
+      }
+    }
+    return accepted;
+  }
+
+  summary(workflow, scope, policy, lane, now, since, { detail = false, source } = {}) {
+    if (!policy) return [];
+    const at = date(now);
+    return (workflow.telemetry ?? []).filter(rule => !source || rule.source === source).map(rule => {
+      const start = date(Math.max(Date.parse(since), now - rule.windowSeconds * 1000));
+      const stream = checkStream(policy, lane, rule.vantage);
+      const keys = [scope.selected.targetSha256, workflow.id, workflow.version, rule.source, stream];
+      const batchFilter = ' FROM trust_runtime_batches WHERE scope=? AND workflow=? AND version=? AND source=? AND stream=? AND observed_at>=?' +
+        ' AND observed_at<=? AND received_at<=?';
+      const last = this.db.prepare('SELECT observed_at, coverage' + batchFilter + ' ORDER BY observed_at DESC LIMIT 1').get(...keys, since, at, at);
+      const tainted = this.db.prepare('SELECT 1' + batchFilter + " AND coverage<>'complete' LIMIT 1").get(...keys, start, at, at);
+      const oldest = date(Math.max(Date.parse(since), Date.parse(start) - rule.heartbeatSeconds * 1000));
+      const gap = this.db.prepare("SELECT 1 FROM (SELECT observed_at, lag(observed_at, 1, ?) OVER (ORDER BY observed_at) AS prior" +
+        batchFilter + ") WHERE observed_at>=? AND observed_at>strftime('%Y-%m-%dT%H:%M:%fZ',prior,?) LIMIT 1")
+        .get(start, ...keys, oldest, at, at, start, '+' + rule.heartbeatSeconds + ' seconds');
+      const eventFilter = ' FROM trust_runtime_events WHERE scope=? AND workflow=? AND version=? AND source=? AND stream=? AND occurred_at>=?' +
+        ' AND occurred_at<=? AND received_at<=?';
+      const params = [...keys, start, at, at];
+      const counts = { passed: 0, failed: 0, unknown: 0 };
+      const findings = [];
+      for (const row of this.db.prepare('SELECT result,reason,count(*) AS total' + eventFilter + ' GROUP BY result,reason ORDER BY reason').all(...params)) {
+        counts[row.result] += row.total;
+        if (row.result !== 'passed') findings.push({ reason: row.reason, count: row.total });
+      }
+      const known = counts.passed + counts.failed;
+      const rate = known ? counts.failed * 100 / known : null;
+      const deadline = Date.parse(last?.observed_at ?? since) + rule.heartbeatSeconds * 1000;
+      const status = deadline <= now ? 'stale' : !last ? 'awaiting-source' : last.coverage === 'unavailable' ? 'unavailable' : tainted || gap ? 'partial' :
+        known < rule.minSamples ? 'insufficient' : rate > rule.maxFailurePercent ? 'degraded' : 'within-threshold';
+      const recent = detail ? this.db.prepare('SELECT document,result,reason' + eventFilter + ' ORDER BY occurred_at DESC,event LIMIT 20')
+        .all(...params).map(row => ({ event: JSON.parse(row.document), result: row.result, reason: row.reason })) : null;
+      return { rule, path: workflow.paths.find(item => item.id === rule.path), status, start, counts, findings, failurePercent: rate,
+        lastHeartbeat: last?.observed_at ?? null, expiresAt: date(deadline), ...(recent && { recent }) };
+    });
+  }
+
+  correlate(rule, event, workflow, scope, policy, lane, decisions, outcomes, now, since) {
+    if (!event.operationSha256) return null;
+    const keys = [scope.selected.targetSha256, workflow.id, workflow.version, rule.path, checkStream(policy, lane, rule.vantage), event.operationSha256];
+    const row = this.db.prepare('SELECT c.document FROM trust_operation_checks o JOIN trust_checks c ON c.scope=o.scope AND c.workflow=o.workflow' +
+      ' AND c.version=o.version AND c.path=o.path AND c.policy=o.stream AND c.observed_at=o.observed_at' +
+      ' WHERE o.scope=? AND o.workflow=? AND o.version=? AND o.path=? AND o.stream=? AND o.operation=? AND o.observed_at BETWEEN ? AND ?')
+      .get(...keys, since, date(now));
+    if (!row) return null;
+    const { payload: check } = openSignedEnvelope(JSON.parse(row.document), 'workflow-check', scope.trust.evidenceKeys);
+    const verifier = workflow.decisions?.[rule.path];
+    const application = workflow.outcomes?.[rule.path];
+    const receipt = verifier ? decisions.operationInWindow(check, verifier, scope.trust.evidenceKeys, since, date(now)) : null;
+    const outcome = application ? outcomes.assess(check, application, scope.trust.evidenceKeys, now, since, workflow.maxAgeSeconds) : null;
+    return { probeAt: check.observedAt, probeResult: check.operation,
+      verifier: receipt ? { profile: receipt.payload.profile, result: receipt.payload.result, reason: receipt.payload.reason } : null,
+      outcome: outcome ? { assertion: outcome.assertion, result: outcome.status } : null };
+  }
+
+  remember(scope, workflow, policy, row) {
+    const fields = [scope, workflow.id, workflow.version, row.rule.source, checkStream(policy, 'live', row.rule.vantage)];
+    const prior = this.db.prepare('SELECT status FROM trust_runtime_status WHERE scope=? AND workflow=? AND version=? AND source=? AND stream=?')
+      .get(...fields);
+    if (runtimeAlerts.includes(prior?.status) && ['insufficient', 'awaiting-source'].includes(row.status)) return prior.status;
+    if (prior?.status !== row.status) this.db.prepare('INSERT INTO trust_runtime_status VALUES (?,?,?,?,?,?)' +
+      ' ON CONFLICT DO UPDATE SET status=excluded.status').run(...fields, row.status);
+    return prior?.status;
+  }
+
+  prune(scope, now) {
+    const older = date(now - 172_800_000);
+    this.db.prepare('DELETE FROM trust_runtime_events WHERE scope=? AND received_at<?').run(scope, older);
+    this.db.prepare('DELETE FROM trust_runtime_batches WHERE scope=? AND received_at<?').run(scope, older);
+  }
+}
+
+export function verifyRuntimeReport(report, scope) {
+  assert.equal(report.targetSha256, scope.selected.targetSha256);
+  assert.match(report.workflow, identifier);
+  assert.match(report.version, sha256);
+  assert.ok(validTime(report.at) && Array.isArray(report.sources) && report.sources.length <= 50);
+  if (report.policy === null) {
+    assert.equal(report.since, null);
+    assert.equal(report.sources.length, 0);
+  } else {
+    assert.match(report.policy, sha256);
+    assert.ok(validTime(report.since) && report.since <= report.at);
+  }
+  const sources = new Set();
+  for (const row of report.sources) {
+    const { rule, path, counts, findings } = row;
+    assert.equal(path.id, rule.path);
+    assert.match(rule.source, identifier);
+    assert.ok(!sources.has(rule.source), 'Runtime report repeats a cohort');
+    sources.add(rule.source);
+    const deadline = date(Date.parse(row.lastHeartbeat ?? report.since) + rule.heartbeatSeconds * 1000);
+    assert.equal(row.expiresAt, deadline);
+    assert.ok(row.lastHeartbeat === null || validTime(row.lastHeartbeat) && row.lastHeartbeat <= report.at && row.lastHeartbeat >= report.since);
+    assert.equal(row.status === 'stale', deadline <= report.at);
+    assert.equal(row.start, date(Math.max(Date.parse(report.since), Date.parse(report.at) - rule.windowSeconds * 1000)));
+    requireShape(counts, ['passed', 'failed', 'unknown']);
+    assert.ok(Object.values(counts).every(value => bounded(value, 0, Number.MAX_SAFE_INTEGER)));
+    const known = counts.passed + counts.failed;
+    assert.equal(row.failurePercent, known ? counts.failed * 100 / known : null);
+    assert.ok(findings.every(item => bounded(item.count, 1, counts.failed + counts.unknown)));
+    assert.equal(findings.reduce((sum, item) => sum + item.count, 0), counts.failed + counts.unknown);
+    assert.ok(row.recent.length <= Math.min(20, known + counts.unknown));
+    for (const item of row.recent) {
+      assert.ok(validTime(item.event.at) && item.event.at >= row.start && item.event.at <= report.at);
+      assert.deepEqual({ result: item.result, reason: item.reason }, classification(rule, item.event));
+    }
+    if (row.status === 'within-threshold' || row.status === 'degraded') {
+      assert.ok(known >= rule.minSamples);
+      assert.equal(row.status === 'degraded', row.failurePercent > rule.maxFailurePercent);
+    }
+  }
+  return { kind: report.kind, workflow: report.workflow, cohorts: sources.size,
+    degraded: report.sources.filter(row => row.status === 'degraded').length, at: report.at };
+}

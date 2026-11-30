@@ -510,6 +510,14 @@ function paintIncident(parent, target, workflow) {
   });
 }
 
+function trustSelect(parent, title, choices, value) {
+  const input = put(put(parent, 'label', title, 'trust-field'), 'select', '');
+  input.setAttribute('aria-label', title);
+  for (const [code, name] of choices) put(input, 'option', name).value = code;
+  input.value = value;
+  return input;
+}
+
 function consumerFields(parent, path, enrolled) {
   const details = put(parent, 'details', '', 'trust-draft');
   put(details, 'summary', 'Trust consumers for ' + path.to.name);
@@ -518,21 +526,15 @@ function consumerFields(parent, path, enrolled) {
   const add = put(details, 'button', 'Add trust consumer', 'plain');
   add.type = 'button';
   const fields = new Map();
-  const options = (parent, title, choices, value) => {
-    const select = put(put(parent, 'label', title, 'trust-field'), 'select', '');
-    select.setAttribute('aria-label', title);
-    for (const choice of choices) put(select, 'option', label(choice)).value = choice;
-    select.value = value;
-    return select;
-  };
   function append(rule) {
     const item = put(entries, 'fieldset', '', 'trust-path');
     put(item, 'legend', rule.id ?? 'Consumer');
     const id = field(item, 'Consumer ID', 'text', rule.id);
     id.pattern = '[a-z][a-z0-9-]{0,62}';
     const vantage = field(item, 'Enrolled observer location (optional)', 'text', rule.vantage);
-    const store = options(item, 'Trust store', ['certificate-pin', 'public-key-pin', 'static-bundle', 'dynamic-source', 'unknown'], rule.store ?? 'unknown');
-    const refresh = options(item, 'Refresh method', ['automatic', 'manual', 'unknown'], rule.refresh ?? 'unknown');
+    const store = trustSelect(item, 'Trust store', ['certificate-pin', 'public-key-pin', 'static-bundle', 'dynamic-source', 'unknown']
+      .map(value => [value, label(value)]), rule.store ?? 'unknown');
+    const refresh = trustSelect(item, 'Refresh method', ['automatic', 'manual', 'unknown'].map(value => [value, label(value)]), rule.refresh ?? 'unknown');
     const keys = Object.fromEntries([['issuer', 'Issuer'], ['distribution', 'Distribution'], ['runtime', 'Runtime']].map(([key, title]) => {
       const input = field(item, title + ' signing key digest (optional)', 'text', rule[key]);
       input.required = false;
@@ -552,6 +554,61 @@ function consumerFields(parent, path, enrolled) {
     if (!id.value.trim()) { id.focus(); throw new Error('Enter an ID for each trust consumer, or remove its entry.'); }
     return { id: id.value.trim(), path: path.id, vantage: vantage.value.trim() || null, store: store.value, refresh: refresh.value,
       ...Object.fromEntries(Object.entries(keys).map(([key, input]) => [key, input.value.trim() || null])) };
+  });
+}
+
+function telemetryFields(parent, path, enrolled) {
+  const details = put(parent, 'details', '', 'trust-draft');
+  put(details, 'summary', 'Runtime sources for ' + path.to.name);
+  const list = put(details, 'div', '');
+  const add = put(details, 'button', 'Add runtime source', 'plain');
+  add.type = 'button';
+  const rows = new Map();
+  function append(rule) {
+    const item = put(list, 'fieldset', '', 'trust-path');
+    put(item, 'legend', rule.source ?? 'Runtime source');
+    const source = field(item, 'Runtime source ID', 'text', rule.source);
+    source.pattern = '[a-z][a-z0-9-]{0,62}';
+    const vantage = field(item, 'Runtime observer location (optional)', 'text', rule.vantage);
+    const profile = trustSelect(item, 'Runtime profile', [['tls', 'TLS'], ['token', 'Token verification'],
+      ['artifact', 'Artifact verification'], ['federation', 'Federation'], ['webhook', 'Signed webhook']], rule.profile ?? 'tls');
+    const signer = field(item, 'Runtime source signing key digest', 'text', rule.signer);
+    signer.pattern = '[a-f0-9]{64}';
+    source.required = vantage.required = signer.required = false;
+    const numbers = [['heartbeatSeconds', 'Heartbeat freshness (seconds)', 60, 30, 3600], ['windowSeconds', 'Decision window (seconds)', 300, 30, 3600],
+      ['minSamples', 'Minimum known results', 20, 1, 10000], ['maxFailurePercent', 'Maximum failed results (%)', 5, 0, 100],
+      ['maxLifetimeSeconds', 'Maximum token lifetime (seconds, optional)', '', 1, 31536000]];
+    const thresholds = Object.fromEntries(numbers.map(([key, title, fallback, min, max]) => {
+      const input = field(item, title, 'number', rule[key] ?? fallback);
+      input.min = min;
+      input.max = max;
+      input.required = false;
+      return [key, input];
+    }));
+    const refreshProfile = () => {
+      thresholds.maxLifetimeSeconds.closest('label').style.display = ['token', 'federation'].includes(profile.value) ? '' : 'none';
+      thresholds.maxLifetimeSeconds.disabled = !['token', 'federation'].includes(profile.value);
+    };
+    profile.addEventListener('change', refreshProfile);
+    refreshProfile();
+    const allowed = field(item, 'Allowed protocols or algorithms (optional)', 'text', rule.allowedAlgorithms?.join(', '));
+    allowed.required = false;
+    const remove = put(item, 'button', 'Remove runtime source', 'plain');
+    remove.type = 'button';
+    remove.addEventListener('click', () => { rows.delete(item); item.remove(); add.focus(); });
+    rows.set(item, { source, vantage, profile, signer, thresholds, allowed });
+    return source;
+  }
+  for (const rule of enrolled) append(rule);
+  add.addEventListener('click', () => append({}).focus());
+  return () => [...rows.values()].map(({ source, vantage, profile, signer, thresholds, allowed }) => {
+    for (const input of [source, signer]) {
+      if (!input.value.trim()) { input.focus(); throw new Error('Enter a source ID and an enrolled signing key digest.'); }
+    }
+    return { source: source.value.trim(), path: path.id, vantage: vantage.value.trim() || null, profile: profile.value, signer: signer.value.trim(),
+      allowedAlgorithms: allowed.value.toLowerCase().split(/[,\s]+/).filter(Boolean),
+      ...Object.fromEntries(Object.entries(thresholds).map(([key, input]) =>
+        [key, !input.disabled && input.value ? input.valueAsNumber : null])) };
   });
 }
 
@@ -632,8 +689,9 @@ function paintDraft(parent, row, draft) {
       check.addEventListener('change', setVerifier);
       verifier.open = Boolean(decision);
       const consumers = consumerFields(item, edge, (confirmed?.consumers ?? []).filter(rule => rule.path === edge.id));
+      const telemetry = telemetryFields(item, edge, (confirmed?.telemetry ?? []).filter(rule => rule.path === edge.id));
       required.push({ check, id: edge.id, list, assertion, source, signer, provenance,
-        profile, action, verifierSource, verifierKey, issuer, audience, retired, consumers });
+        profile, action, verifierSource, verifierKey, issuer, audience, retired, consumers, telemetry });
     }
     name.append(document.createTextNode(edge.from.name + ' → ' + edge.to.name));
     const sources = edge.sources.map(source =>
@@ -669,7 +727,7 @@ function paintDraft(parent, row, draft) {
     return request('/' + row.target + '/' + draft.id + '/confirm', credential,
       { snapshot: row.snapshotHash, requiredPaths: included.map(item => item.id),
         successCriterion: criterion.value, maxAgeSeconds: Number(freshness.value), vantages, outcomes, decisions,
-        consumers: included.flatMap(item => item.consumers()) }, workflowRoute);
+        consumers: included.flatMap(item => item.consumers()), telemetry: included.flatMap(item => item.telemetry()) }, workflowRoute);
   });
 }
 
@@ -786,6 +844,45 @@ function paintEmergencyReview(parent, rollout, next) {
   }
 }
 
+function paintRuntime(parent, target, workflow) {
+  const details = put(parent, 'details', '', 'trust-draft');
+  put(details, 'summary', 'Runtime telemetry');
+  if (!workflow.policy) put(details, 'p', 'Enable live monitoring to evaluate enrolled sources.', 'meta');
+  const sources = put(details, 'div', '');
+  for (const item of workflow.runtimeStatus ?? []) {
+    const row = put(sources, 'section', '', 'trust-path');
+    put(row, 'strong', [item.rule.source, item.rule.vantage, label(item.status)].filter(Boolean).join(' · '));
+    put(row, 'p', [item.path.from.name + ' → ' + item.path.to.name, item.rule.profile.toUpperCase(),
+      item.lastHeartbeat ? 'Heartbeat ' + new Date(item.lastHeartbeat).toLocaleString() : 'Awaiting heartbeat'].join(' · '), 'meta');
+    put(row, 'p', item.counts.passed + ' passed · ' + item.counts.failed + ' failed · ' + item.counts.unknown + ' unknown', 'meta');
+    if (item.findings.length) put(row, 'p', item.findings.map(finding => label(finding.reason) + ' (' + finding.count + ')').join(' · '), 'meta');
+  }
+  if (!workflow.policy) return;
+  const output = put(details, 'div', '');
+  const route = '/' + target + '/' + workflow.id + '/runtime-report';
+  trustAction(put(details, 'form', '', 'trust-form'), 'View recent runtime events', async credential => {
+    const report = await request(route, credential, undefined, workflowRoute);
+    if (credential !== token || view !== 'trust-health') return;
+    output.replaceChildren();
+    for (const cohort of report.sources) {
+      put(output, 'h4', cohort.rule.source);
+      if (!cohort.recent.length) put(output, 'p', 'No events in the decision window.', 'meta');
+      const list = put(output, 'ul', '', 'trust-paths');
+      for (const item of cohort.recent) {
+        const event = put(list, 'li', [new Date(item.event.at).toLocaleString(), label(item.result), label(item.reason)].join(' · '), 'trust-path');
+        if (item.correlated) put(event, 'p', ['Probe ' + label(item.correlated.probeResult),
+          item.correlated.verifier && 'Verifier ' + label(item.correlated.verifier.result),
+          item.correlated.outcome && 'Application ' + label(item.correlated.outcome.result)].filter(Boolean).join(' · '), 'meta');
+        else if (item.event.operationSha256) put(event, 'p', 'No matching workflow operation observed.', 'meta');
+      }
+    }
+  }, false);
+  trustAction(put(details, 'form', '', 'trust-form'), 'Download signed runtime report', async credential => {
+    const report = await request(route, credential, undefined, workflowRoute);
+    if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-runtime', report.evidence);
+  }, false);
+}
+
 function paintWorkflow(parent, row, workflow, rotationTargets) {
   const article = put(parent, 'article', '', 'details trust-workflow');
   const heading = put(article, 'div', '', 'title-row trust-heading');
@@ -796,6 +893,7 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
   put(article, 'p', 'Owner: ' + workflow.entry.ci.owner.name + ' · Support: ' + workflow.entry.ci.support.name, 'meta');
   if (workflow.unreviewedPaths) put(article, 'p', workflow.unreviewedPaths + ' new paths need review before rollout.', 'meta');
   if (workflow.incident) paintIncident(article, row.target, workflow);
+  if (workflow.telemetry?.length) paintRuntime(article, row.target, workflow);
   const paths = put(article, 'ul', '', 'trust-paths');
   for (const { path, status, observedAt, owner, ownerSource, detail, detailSource, dns, locations, outcome, decisions } of workflow.health.paths) {
     const item = put(paths, 'li', '', 'trust-path');

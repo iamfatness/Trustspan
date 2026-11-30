@@ -76,8 +76,8 @@ export function discoveryWorker(trust, targetIds, integration, writable) {
       try {
         for (const target of targetIds()) {
           const config = integration(target);
-          if (!config) continue;
           trust.tick(target);
+          if (!config) continue;
           if (config.notifications) await trust.deliver(target, config.notifications);
           const due = (states.get(target)?.lastAttempt ?? 0) + config.refreshSeconds * 1000;
           if (Date.now() >= due) void refresh(target).catch(() => {});

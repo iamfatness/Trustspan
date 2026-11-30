@@ -13,6 +13,7 @@ import { verificationScope } from '../../src/release-journal.mjs';
 import { digest, measurement, nonce, seal, target } from '../../src/operator-evidence.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
+import { signTelemetry } from '../../src/trust-telemetry.mjs';
 import { hash } from '../../src/release-state.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'trustspan-console-'));
@@ -30,13 +31,14 @@ const deploymentObserver = key();
 const runtimeObserver = key();
 const issuingObserver = key();
 const distributionObserver = key();
-const roles = { operator: randomBytes(32).toString('hex'), approver: randomBytes(32).toString('hex'), admin: randomBytes(32).toString('hex') };
+const telemetryObserver = key();
+const roles = Object.fromEntries(['operator', 'approver', 'admin', 'collector'].map(role => [role, randomBytes(32).toString('hex')]));
 const manifest = { schemaVersion: 1, targetId: 'console-fixture', environment: 'staging-console', topology: 'operator-runner',
   profile: 'gateway-tls', policySha256: 'a'.repeat(64) };
 const selected = target(manifest);
 const trust = { schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256,
   evidenceKeys: [observer.publicKey, partnerObserver.publicKey, outcomeObserver.publicKey, verifierObserver.publicKey,
-    issuingObserver.publicKey, distributionObserver.publicKey, runtimeObserver.publicKey], approvalKeys: [reviewer.publicKey],
+    issuingObserver.publicKey, distributionObserver.publicKey, runtimeObserver.publicKey, telemetryObserver.publicKey], approvalKeys: [reviewer.publicKey],
   maxObservationAgeSeconds: 600, maxApprovalAgeSeconds: 1200 };
 const verification = { manifest, trust, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey,
   artifactPolicy: { allowedKeys: [publisher.publicKey], retiredKeys: [], verifierKey: admissionObserver.publicKey,
@@ -373,6 +375,12 @@ try {
   await page.getByLabel('Issuer signing key digest (optional)').fill(signer(issuingObserver.publicKey));
   await page.getByLabel('Distribution signing key digest (optional)').fill(signer(distributionObserver.publicKey));
   await page.getByLabel('Runtime signing key digest (optional)').fill(signer(runtimeObserver.publicKey));
+  await page.getByText('Runtime sources for Checkout gateway', { exact: true }).click();
+  await page.getByRole('button', { name: 'Add runtime source' }).click();
+  await page.getByLabel('Runtime source ID').fill('edge-listener');
+  await page.getByLabel('Runtime observer location (optional)').fill('east-client');
+  await page.getByLabel('Runtime source signing key digest').fill(signer(telemetryObserver.publicKey));
+  await page.getByLabel('Minimum known results').fill('1');
   await page.getByRole('button', { name: 'Confirm required paths' }).click();
   await page.getByText(/west-client · Unverified · Awaiting first check/).waitFor();
   await page.getByText(/east-client · Unverified · Awaiting first check/).waitFor();
@@ -383,6 +391,7 @@ try {
   const enrolled = await fetch(base + '/api/v1/trust-workflows/' + selected.targetId,
     { headers: { authorization: 'Bearer ' + roles.operator } }).then(response => response.json());
   assert.equal(enrolled.workflows[0].consumers[0].id, 'checkout-bundle');
+  assert.equal(enrolled.workflows[0].telemetry[0].source, 'edge-listener');
   const nextDigest = hash('fixture successor bundle');
   for (const [stage, digest, source] of [['issued', nextDigest, issuingObserver], ['distributed', nextDigest, distributionObserver],
     ['loaded', hash('fixture old bundle'), runtimeObserver]]) {
@@ -393,17 +402,35 @@ try {
     assert.equal((await send('approver', 'consumer', observation)).status, 403);
     assert.equal((await send('operator', 'consumer', observation)).status, 200);
   }
+  const telemetryTime = new Date().toISOString();
+  const telemetry = signTelemetry({ targetSha256: selected.targetSha256, workflow: 'checkout', version: enrolled.workflows[0].version,
+    path: edges[0].id, policy, lane: 'live', vantage: 'east-client', source: 'edge-listener', batchSha256: hash('fixture runtime batch'),
+    profile: 'tls', observedAt: telemetryTime, coverage: 'complete', events: [{ id: hash('fixture TLS rejection'), at: telemetryTime,
+      outcome: 'failed', reason: 'handshake-rejected', operationSha256: null, algorithm: null, lifetimeSeconds: null }] }, telemetryObserver.privateKey);
+  assert.equal((await send('approver', 'telemetry', telemetry)).status, 403);
+  assert.equal((await send('collector', 'monitor', { version: enrolled.workflows[0].version, policy })).status, 403);
+  assert.equal((await fetch(base + '/api/v1/releases', { headers: { authorization: 'Bearer ' + roles.collector } })).status, 403);
+  assert.equal((await send('collector', 'telemetry', telemetry)).status, 200);
   await page.getByRole('button', { name: 'Trust health' }).click();
   const consumerStatus = page.getByText('checkout-bundle · east-client · loaded different digest', { exact: true });
   await consumerStatus.click();
   await page.getByText('loaded · different digest', { exact: true }).waitFor();
   await page.getByText('exercised · missing', { exact: true }).waitFor();
+  const runtimeDetails = page.locator('details').filter({ has: page.locator('summary').getByText('Runtime telemetry', { exact: true }) });
+  await runtimeDetails.locator('summary').click();
+  await runtimeDetails.getByText('edge-listener · east-client · degraded').waitFor();
+  await runtimeDetails.getByRole('button', { name: 'View recent runtime events' }).click();
+  await runtimeDetails.getByRole('listitem').getByText(/failed · handshake rejected/).waitFor();
+  const runtimeDownload = page.waitForEvent('download');
+  await runtimeDetails.getByRole('button', { name: 'Download signed runtime report' }).click();
+  assert.equal((await runtimeDownload).suggestedFilename(), 'checkout-runtime.json');
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 980 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
       await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-observer-locations-' + width + '.png'), fullPage: true });
       await consumerStatus.locator('..').screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-consumer-' + width + '.png') });
+      await runtimeDetails.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-runtime-' + width + '.png') });
     }
   }
   const westTarget = 'west-fixture';
@@ -481,7 +508,7 @@ try {
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-emergency-review-' + width + '.png'),
     });
   }
-  console.log('Chrome verified trust enrollment, incident and evidence views, emergency planning, and approval upload.');
+  console.log('Chrome verified trust and runtime source enrollment, signed runtime reports, incident views, and emergency approval.');
 } finally {
   await browser?.close();
   server.kill();

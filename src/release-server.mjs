@@ -116,6 +116,10 @@ async function handle(req, res) {
   if (!path.startsWith('/api/v1/')) problem(404, 'Unknown endpoint');
   const principal = await authenticate(req.headers.authorization);
   if (!principal) problem(401, 'Supply an enrolled access token');
+  const workflowRoute = /^\/api\/v1\/trust-workflows\/([a-z][a-z0-9-]{0,62})(?:\/([a-z][a-z0-9-]{0,62})(?:\/([a-z-]+))?)?$/.exec(path);
+  if (principal.role === 'collector' && !(req.method === 'POST' && workflowRoute?.[3] === 'telemetry')) {
+    problem(403, 'Collector access is limited to signed runtime telemetry submissions');
+  }
   if (path === '/api/v1/session' && req.method === 'GET') return json(res, 200, { role: principal.role,
     targets: principal.targets.map(target => ({ id: target, integrations: setup.can(principal, target, 'integrations'),
       topology: setup.can(principal, target, 'topology'), access: principal.role === 'admin' })) });
@@ -232,11 +236,10 @@ async function handle(req, res) {
     requireShape(await body(req), []);
     return json(res, 200, rollouts.complete(rolloutCompletion, principal));
   }
-  const workflowRoute = /^\/api\/v1\/trust-workflows\/([a-z][a-z0-9-]{0,62})(?:\/([a-z][a-z0-9-]{0,62})(?:\/([a-z-]+))?)?$/.exec(path);
   if (workflowRoute) {
     const [, target, id, action] = workflowRoute;
     const topologyAction = (id === 'bind-ci' && !action) || action === 'confirm';
-    allow(principal, target, req.method === 'POST' && !topologyAction ? 'operator' : undefined);
+    allow(principal, target, req.method === 'POST' && !topologyAction && principal.role !== 'collector' ? 'operator' : undefined);
     if (req.method === 'GET' && !id) {
       return json(res, 200, { target, discovery: discovery.status(target), ...trust.view(target) });
     }
@@ -246,6 +249,7 @@ async function handle(req, res) {
     }
     if (req.method === 'GET' && action === 'incident') return json(res, 200, trust.incident(target, id, url.searchParams.get('id')));
     if (req.method === 'GET' && action === 'incident-export') return json(res, 200, trust.exportIncident(target, id, url.searchParams.get('id')));
+    if (req.method === 'GET' && action === 'runtime-report') return json(res, 200, trust.runtimeReport(target, id));
     if (req.method === 'POST') {
       if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
       if (topologyAction && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
@@ -267,6 +271,7 @@ async function handle(req, res) {
       if (action === 'outcome') return json(res, 200, trust.observeOutcome(target, id, input));
       if (action === 'verifier') return json(res, 200, trust.observeDecision(target, id, input));
       if (action === 'consumer') return json(res, 200, trust.observeConsumer(target, id, input));
+      if (action === 'telemetry') return json(res, 200, trust.observeTelemetry(target, id, input));
       if (action === 'incident') return json(res, 200, trust.respond(target, id, principal.id, input));
       if (action === 'rollout') return json(res, 200, rollouts.create(target, id, principal, input));
       if (action === 'rehearse') {

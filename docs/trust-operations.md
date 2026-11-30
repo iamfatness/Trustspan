@@ -110,6 +110,32 @@ node src/trust-consumers.mjs consumer-observation.json
 
 For a retirement rollout with enrolled consumers, set a replacement digest for each consumer. The first wave checks rehearsal evidence. Later waves and completion use live evidence under the rollout policy. To advance, the same digest must be observed at all four stages in order, with fresh observations and fresh use after the applicable wave cutoff. The retired identity must also fail the required client checks for the rollout to record retirement. The signed rollout includes stage evidence and can be verified offline.
 
+### Monitor runtime telemetry
+
+In **Trust health**, review a discovered workflow and expand **Runtime sources** on a required path. Enroll a source ID, profile, signing key digest, and observer location when the path uses them. Set heartbeat freshness, the decision window, minimum known results and the maximum percentage of failed results. TLS profiles can restrict reported protocol versions. Token and federation profiles can set a maximum lifetime. Use a registered public key dedicated to runtime telemetry.
+
+The collector reads an array of records from a JSON file or queries an approved Dynatrace Grail projection. Start with a single listener or upstream connection and one target, workflow, path, and location per source. Configure the same identity and policy bindings as the saved workflow. Use a `collector` principal scoped to the target with `approvalKeyId: null`. That principal can submit signed runtime batches and cannot read console data, edit monitoring, or change a release.
+
+| Collector configuration | Required fields |
+| --- | --- |
+| `binding` | `targetSha256`, `workflow`, `version`, `path`, `vantage` (or null), `policy`, `lane`, `source`, `profile`. |
+| `source` | For Grail, `type: "grail"`, HTTPS `origin`, DQL `query`, `tokenEnv`, and `format`. For an array in a JSON file, use `type: "file"`, `filename`, `format`, and `coverage` (`complete`, `partial`, or `unavailable`). |
+| `signingKeyFile` | Path to the collector's Ed25519 private key. |
+| `coordinator` (optional) | HTTPS `origin`, target ID in `target`, and token environment variable in `tokenEnv`. Without this block the CLI writes the signed envelope to stdout. |
+
+For the `envoy` format, project only `id`, `at`, `tlsVersion`, `transportFailure` and optional `operationSha256`. Use a durable event ID. Use downstream transport failure metadata from a TLS listener's access logs. For an upstream TLS path use the upstream transport failure and version fields together. The adapter discards the raw failure text and ignores fields outside the projection. Missing transport metadata counts as unknown. [Envoy log formatters](https://www.envoyproxy.io/docs/envoy/v1.40.0/configuration/advanced/substitution_formatter)
+
+For Grail, filter the scoped log bucket, listener or service and timeframe before projecting fields. Grant the collector credential access to the relevant bucket and data table. Use a collection window and cadence that stay under 250 records per batch. A full-size Grail result is treated as potentially incomplete. A sampled query or a query failure produces an unavailable heartbeat. Overlapping windows are safe with stable event IDs. [Dynatrace Grail permissions](https://docs.dynatrace.com/docs/platform/grail/organize-data/assign-permissions-in-grail) · [Dynatrace query API](https://docs.dynatrace.com/docs/observe/business-observability/bo-events-capturing/bo-events-capturing-external-sources)
+
+Use the `normalized` format for verifier, artifact, federation and webhook adapters. Each event provides a hashed `id`, UTC `at`, `outcome`, profile-specific `reason`, nullable `algorithm`, nullable `lifetimeSeconds`, and nullable `operationSha256`. Keep event IDs stable across retries and scoped to the workflow revision, source and lane. Use only opaque digests and normalized fields. Applications can use the existing operation reference to join the event to the probe, verifier and application evidence.
+
+~~~powershell
+node src/trust-telemetry-collector.mjs telemetry-config.json
+node src/trust-verify.mjs trust-runtime-report checkout-runtime.json verification.json
+~~~
+
+Run collection on a schedule faster than the configured heartbeat deadline. Trust Health shows counts, threshold breaches, incomplete input, and collector outages per source. Slack, Teams and generic webhook routes use the affected path's support group. The reported rate uses known results, with unknowns counted separately. The signed snapshot preserves current source summaries and up to twenty recent events per source. The offline verifier checks the coordinator signature and report arithmetic. Passive telemetry surfaces degradation and missing coverage separately from signed workflow recovery.
+
 ### File-based installation
 
 Run the existing coordinator with an optional integration file:

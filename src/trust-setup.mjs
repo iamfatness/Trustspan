@@ -90,7 +90,7 @@ export class TrustSetup {
   }
 
   can(principal, target, capability) {
-    if (!principal.targets.includes(target)) return false;
+    if (!principal.targets.includes(target) || principal.role === 'collector') return false;
     if (principal.role === 'admin') return true;
     const grant = this.db.prepare('SELECT enabled FROM trust_access WHERE scope=? AND principal=? AND capability=?')
       .get(this.scope(target), principal.id, capability);
@@ -106,7 +106,7 @@ export class TrustSetup {
   grant(target, actor, input, principals) {
     requireShape(input, ['principal', 'integrations', 'topology']);
     const controlled = principals.find(item => item.id === input.principal && item.targets.includes(target));
-    assert.ok(controlled && controlled.role !== 'admin', 'Choose an enrolled non-admin principal on this target');
+    assert.ok(controlled && !['admin', 'collector'].includes(controlled.role), 'Choose an enrolled principal with editable console permissions');
     assert.ok(permissions.every(value => typeof input[value] === 'boolean'), 'Use explicit access permissions');
     const put = this.db.prepare('INSERT INTO trust_access VALUES (?,?,?,?)' +
       ' ON CONFLICT(scope,principal,capability) DO UPDATE SET enabled=excluded.enabled');

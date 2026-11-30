@@ -43,7 +43,7 @@ function bearer(token) {
   return { authorization: 'Bearer ' + token, accept: 'application/json' };
 }
 
-async function queryGrail(config, query, token, fetcher) {
+export async function queryGrail(config, query, token, fetcher) {
   const base = origin(config.origin);
   assert.ok(typeof query === 'string' && query.length > 0 && query.length <= 16000, 'Expected a deployment-configured DQL query');
   const headers = bearer(token);

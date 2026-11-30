@@ -414,6 +414,10 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const form = node(parent, 'form', '', 'trust-settings-section trust-form');
       node(form, 'h2', principal.id);
       node(form, 'p', 'Release role · ' + principal.role, 'meta');
+      if (principal.role === 'collector') {
+        node(form, 'p', 'Can submit signed runtime telemetry for this target.', 'meta');
+        continue;
+      }
       const integrations = field(form, 'Manage integrations and notification destinations', { type: 'checkbox', value: principal.integrations });
       const topology = field(form, 'Edit service and certificate relationships', { type: 'checkbox', value: principal.topology });
       if (principal.role === 'admin') {

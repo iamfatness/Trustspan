@@ -7,6 +7,7 @@ import { checkStream, pathChecks, summaryState, validateVantages } from './trust
 import { matchOutcomeRule, TrustOutcomes, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { matchDecisionRule, summarizeDecisions, TrustDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { matchConsumer, TrustConsumers, validateConsumerEvidence, validateConsumerRules } from './trust-consumers.mjs';
+import { runtimeAlerts, TrustTelemetry, validateTelemetry, validateTelemetryRules } from './trust-telemetry.mjs';
 
 const date = time => new Date(time).toISOString();
 const parsed = row => row ? JSON.parse(row.document) : null;
@@ -18,6 +19,7 @@ export class TrustOperations {
     this.outcomes = new TrustOutcomes(db);
     this.decisions = new TrustDecisions(db);
     this.consumers = new TrustConsumers(db);
+    this.telemetry = new TrustTelemetry(db);
     this.db.exec(
       'CREATE TABLE IF NOT EXISTS trust_discovery (scope TEXT PRIMARY KEY, document TEXT NOT NULL);' +
       'CREATE TABLE IF NOT EXISTS trust_ci_bindings (scope TEXT NOT NULL, entity TEXT NOT NULL, ci TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL,' +
@@ -104,7 +106,8 @@ export class TrustOperations {
   confirm(target, id, actor, input, now = Date.now()) {
     requireShape(input, ['snapshot', 'requiredPaths', 'successCriterion', 'maxAgeSeconds',
       ...(Object.hasOwn(input, 'vantages') ? ['vantages'] : []), ...(Object.hasOwn(input, 'outcomes') ? ['outcomes'] : []),
-      ...(Object.hasOwn(input, 'decisions') ? ['decisions'] : []), ...(Object.hasOwn(input, 'consumers') ? ['consumers'] : [])]);
+      ...(Object.hasOwn(input, 'decisions') ? ['decisions'] : []), ...(Object.hasOwn(input, 'consumers') ? ['consumers'] : []),
+      ...(Object.hasOwn(input, 'telemetry') ? ['telemetry'] : [])]);
     assert.match(id, identifier);
     assert.match(input.snapshot, sha256);
     assert.ok(typeof input.successCriterion === 'string' && input.successCriterion.trim() && input.successCriterion.length <= 240,
@@ -144,10 +147,17 @@ export class TrustOperations {
         (prior?.consumers ?? []).filter(rule => paths.some(path => path.id === rule.path)),
         paths, this.scope(target).trust.evidenceKeys, vantages, [...Object.values(outcomes), ...Object.values(decisions)].map(rule => rule.signer));
       if (consumers.length) record.consumers = consumers;
+      const reserved = new Set([...Object.values(vantages).flat().map(item => item.signer),
+        ...Object.values(outcomes).map(item => item.signer), ...Object.values(decisions).map(item => item.signer),
+        ...consumers.flatMap(item => [item.issuer, item.distribution, item.runtime])]);
+      const telemetry = validateTelemetryRules(Object.hasOwn(input, 'telemetry') ? input.telemetry :
+        (prior?.telemetry ?? []).filter(rule => paths.some(path => path.id === rule.path)), paths, this.scope(target).trust.evidenceKeys, vantages, reserved);
+      if (telemetry.length) record.telemetry = telemetry;
       const versionOf = value => hash({ id, paths: value.paths.map(path => path.id).sort(),
         successCriterion: value.successCriterion, maxAgeSeconds: value.maxAgeSeconds, ci: value.entry.ci.id,
         ...(value.vantages && { vantages: value.vantages }), ...(value.outcomes && { outcomes: value.outcomes }),
-        ...(value.decisions && { decisions: value.decisions }), ...(value.consumers && { consumers: value.consumers }) });
+        ...(value.decisions && { decisions: value.decisions }), ...(value.consumers && { consumers: value.consumers }),
+        ...(value.telemetry && { telemetry: value.telemetry }) });
       if (prior && versionOf(prior) === versionOf(record)) record.version = prior.version;
       if (prior?.policy) {
         record.policy = prior.policy;
@@ -238,6 +248,7 @@ export class TrustOperations {
       assert.ok(!Object.values(workflow.decisions ?? {}).some(rule => rule.signer === signer), 'A verifier key cannot sign workflow probes');
       assert.ok(!(workflow.consumers ?? []).some(rule => [rule.issuer, rule.distribution, rule.runtime].includes(signer)),
         'A consumer evidence key cannot sign workflow probes');
+      assert.ok(!(workflow.telemetry ?? []).some(rule => rule.signer === signer), 'A passive runtime source cannot sign workflow probes');
       if (workflow.outcomes?.[payload.path] || workflow.decisions?.[payload.path]) {
         assert.match(payload.operationSha256, sha256, 'This path requires an operation reference');
       }
@@ -313,6 +324,61 @@ export class TrustOperations {
       this.consumers.record(payload, document, now);
       return payload;
     });
+  }
+
+  observeTelemetry(target, id, document, now = Date.now()) {
+    const scope = this.scope(target);
+    const { payload, signer } = openSignedEnvelope(document, 'workflow-telemetry', scope.trust.evidenceKeys);
+    validateTelemetry(payload);
+    assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Runtime telemetry is for another target');
+    assert.equal(payload.workflow, id, 'Runtime telemetry is for another workflow');
+    const observed = Date.parse(payload.observedAt);
+    assert.ok(observed <= now + 5000 && observed >= now - 86_400_000, 'Runtime heartbeat is outside the receipt window');
+    return this.transaction(() => {
+      const workflow = this.workflow(target, id);
+      assert.equal(payload.version, workflow.version, 'Workflow changed since this runtime batch was issued');
+      const rule = workflow.telemetry?.find(item => item.source === payload.source);
+      assert.ok(rule && rule.signer === signer && rule.path === payload.path && rule.vantage === payload.vantage && rule.profile === payload.profile,
+        'Telemetry is outside its enrolled source, path, location, profile, or signer');
+      const accepted = this.telemetry.record(payload, document, rule, now);
+      if (payload.lane === 'live' && payload.policy === workflow.policy) this.updateRuntime(target, workflow, now, rule.source);
+      return { source: payload.source, accepted, coverage: payload.coverage, observedAt: payload.observedAt };
+    });
+  }
+
+  runtimeReport(target, id, now = Date.now()) {
+    const scope = this.scope(target);
+    const workflow = this.workflow(target, id);
+    const { policy, monitoringSince: since } = workflow;
+    const sources = this.telemetry.summary(workflow, scope, policy, 'live', now, since, { detail: true }).map(row => ({ ...row,
+      recent: row.recent.map(item => ({ ...item, correlated: this.telemetry.correlate(row.rule, item.event, workflow, scope,
+        policy, 'live', this.decisions, this.outcomes, now, since) })),
+    }));
+    const report = { schemaVersion: 1, kind: 'trust-runtime-report', targetSha256: scope.selected.targetSha256, workflow: id, version: workflow.version,
+      policy: policy ?? null, since: since ?? null, at: date(now), sources };
+    return { ...report, evidence: seal(report, scope.privateKey) };
+  }
+
+  updateRuntime(target, workflow, now, source) {
+    if (!workflow.policy || !workflow.telemetry?.length) return;
+    const scope = this.scope(target);
+    const discovery = this.snapshot(target)?.workflows.find(item => item.id === workflow.id);
+    const rows = this.telemetry.summary(workflow, scope, workflow.policy, 'live', now, workflow.monitoringSince, { source });
+    for (const row of rows) {
+      const previous = this.telemetry.remember(scope.selected.targetSha256, workflow, workflow.policy, row);
+      if (previous === row.status || (!runtimeAlerts.includes(row.status) &&
+        !(row.status === 'within-threshold' && runtimeAlerts.includes(previous)))) continue;
+      const path = row.path;
+      const currentPath = discovery?.edges.find(item => item.id === path.id);
+      const supportGroup = (currentPath ?? path).to.ci?.support ?? discovery?.entry.ci?.support ?? workflow.entry.ci.support;
+      const message = { id: hash({ scope: scope.selected.targetSha256, workflow: workflow.id, version: workflow.version, source: row.rule.source }),
+        kind: row.status === 'within-threshold' ? 'trust-runtime-within-threshold' : row.status === 'degraded' ? 'trust-runtime-anomaly' : 'trust-runtime-coverage-gap',
+        at: date(now), target, workflow: workflow.id, name: workflow.name, recipients: [supportGroup.id],
+        findings: [{ path: path.id, from: path.from.name, to: path.to.name, vantage: row.rule.vantage, supportGroup, status: row.status,
+          detail: row.rule.source + ' · ' + row.counts.failed + ' failed · ' + row.counts.passed + ' passed · ' + row.counts.unknown + ' unknown' }] };
+      this.db.prepare('INSERT OR IGNORE INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)')
+        .run(hash(message), scope.selected.targetSha256, now, JSON.stringify(message));
+    }
   }
 
   monitor(target, id, actor, input, now = Date.now()) {
@@ -494,7 +560,11 @@ export class TrustOperations {
 
   tick(target, now = Date.now()) {
     this.transaction(() => {
-      for (const workflow of this.list(target)) this.updateIncident(target, workflow, now);
+      for (const workflow of this.list(target)) {
+        this.updateIncident(target, workflow, now);
+        this.updateRuntime(target, workflow, now);
+      }
+      this.telemetry.prune(this.scope(target).selected.targetSha256, now);
     });
   }
 
@@ -515,6 +585,7 @@ export class TrustOperations {
     const workflows = this.list(target).map(workflow => ({
       ...workflow, unreviewedPaths: this.newPaths(target, workflow).length,
       health: this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince),
+      ...(workflow.telemetry && { runtimeStatus: this.telemetry.summary(workflow, scope, workflow.policy, 'live', now, workflow.monitoringSince) }),
       ...(workflow.consumers && { consumerState: this.consumers.assess(workflow, scope, workflow.policy, 'live', now, workflow.monitoringSince ?? '') }),
       incident: parsed(this.db.prepare('SELECT document FROM trust_incidents WHERE scope=? AND workflow=?')
         .get(this.scope(target).selected.targetSha256, workflow.id)),
