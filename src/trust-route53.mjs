@@ -80,6 +80,11 @@ function recordContent(type, value) {
 }
 
 export function route53Value(type, content) {
+  if (type === 'DS') {
+    const value = [content.keyTag, content.algorithm, content.digestType, content.digest].join(' ');
+    assert.deepEqual(ds(value), content, 'Use a canonical DNSSEC delegation signer record');
+    return value;
+  }
   normalizeCloudflareDnsValue(type, content);
   if (type !== 'CAA') return content;
   const [, flags, tag, value] = /^(\d+) (\w+) (.*)$/.exec(content);
@@ -251,9 +256,12 @@ export class Route53Dns {
     const client = this.#client(target, writeRole, true);
     const rows = list => ({ Name: proposal.name + '.', Type: proposal.type, TTL: list[0].ttl,
       ResourceRecords: list.map(row => ({ Value: row.providerValue })) });
+    const changes = [...(proposal.before.length ? [{ Action: 'DELETE', ResourceRecordSet: rows(proposal.before) }] : []),
+      ...(proposal.after.length ? [{ Action: 'CREATE', ResourceRecordSet: rows(proposal.after) }] : [])];
+    assert.ok(changes.length, 'The approved record set did not change');
     const data = await client.send(new ChangeResourceRecordSetsCommand({ HostedZoneId: proposal.zone, ChangeBatch: {
       Comment: 'Trustspan DNS change ' + proposal.id,
-      Changes: [{ Action: 'DELETE', ResourceRecordSet: rows(proposal.before) }, { Action: 'CREATE', ResourceRecordSet: rows(proposal.after) }],
+      Changes: changes,
     } }), { abortSignal: AbortSignal.timeout(20_000) });
     assert.ok(typeof data.ChangeInfo?.Id === 'string' && /^\/change\/[A-Z0-9]{1,64}$/.test(data.ChangeInfo.Id) &&
       ['PENDING', 'INSYNC'].includes(data.ChangeInfo.Status), 'Route 53 returned an unverified change receipt');

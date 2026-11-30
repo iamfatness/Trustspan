@@ -28,6 +28,7 @@ assert.match(home, /Illustrative scenario/);
 assert.match(home, /shapes how clients see you/);
 assert.match(home, /Decide if a change is ready\. Verify rollback\./);
 assert.match(home, /an enrolled Windows listener still serves the old certificate/);
+assert.match(home, /publish overlapping DNSSEC delegation records with independent approval/);
 assert.match(home, /href="\/evidence\/#trust-operations"/);
 assert.match(html, /id="trust-operations"/);
 assert.match(html, /Live Dynatrace and ServiceNow tenants and customer notification destinations still need validation/);

@@ -20,11 +20,11 @@ export function providerName(value, wildcard = false, service = wildcard) {
   return name;
 }
 
-async function request(path, token, fetcher, signal, patch) {
+async function request(path, token, fetcher, signal, body, method = 'PATCH') {
   const timeout = AbortSignal.timeout(12_000);
   const response = await fetcher(new URL(origin + path), { redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    headers: { authorization: 'Bearer ' + token, accept: 'application/json', ...(patch && { 'content-type': 'application/json' }) },
-    ...(patch && { method: 'PATCH', body: JSON.stringify(patch) }) });
+    headers: { authorization: 'Bearer ' + token, accept: 'application/json', ...(body && { 'content-type': 'application/json' }) },
+    ...(body && { method, body: JSON.stringify(body) }) });
   if (!response.ok) {
     const error = new Error('Cloudflare returned HTTP ' + response.status);
     error.status = response.status;
@@ -54,16 +54,38 @@ export function normalizeCloudflareDnsValue(type, content) {
   return new SocketAddress({ address: content, family: family === 4 ? 'ipv4' : 'ipv6' }).address;
 }
 
+function wireValue(type, value) {
+  if (type === 'DS') return { data: { key_tag: value.keyTag, algorithm: value.algorithm, digest_type: value.digestType, digest: value.digest } };
+  const content = normalizeCloudflareDnsValue(type, value);
+  if (type === 'CAA') {
+    const [, flags, tag, value] = /^(\d+) (\w+) (.*)$/.exec(content);
+    return { data: { flags: Number(flags), tag, value } };
+  }
+  return { content };
+}
+
 export async function replaceCloudflareDnsValue(zoneId, recordId, type, value, token, fetcher = fetch) {
   assert.match(zoneId, cloudflareId);
   assert.match(recordId, cloudflareId);
-  const content = normalizeCloudflareDnsValue(type, value);
-  let patch = { content };
-  if (type === 'CAA') {
-    const [, flags, tag, value] = /^(\d+) (\w+) (.*)$/.exec(content);
-    patch = { data: { flags: Number(flags), tag, value } };
+  await request('/zones/' + zoneId + '/dns_records/' + recordId, token, fetcher, null, wireValue(type, value));
+}
+
+export async function changeCloudflareRecordSet(proposal, token, fetcher = fetch) {
+  assert.match(proposal.zone, cloudflareId);
+  const retained = new Map(proposal.after.filter(row => row.id !== null).map(row => [row.id, row]));
+  const deletes = [];
+  const patches = [];
+  for (const row of proposal.before) {
+    assert.match(row.id, cloudflareId);
+    const next = retained.get(row.id);
+    if (!next) deletes.push({ id: row.id });
+    else if (row.ttl !== next.ttl) patches.push({ id: row.id, ttl: next.ttl });
   }
-  await request('/zones/' + zoneId + '/dns_records/' + recordId, token, fetcher, null, patch);
+  const posts = proposal.after.filter(row => row.id === null).map(row => ({ name: row.name, type: row.type, ttl: row.ttl,
+    ...(['A', 'AAAA'].includes(row.type) && { proxied: false }), ...wireValue(row.type, row.content) }));
+  const changes = { ...(deletes.length && { deletes }), ...(patches.length && { patches }), ...(posts.length && { posts }) };
+  assert.ok(Object.keys(changes).length, 'The approved record set did not change');
+  await request('/zones/' + proposal.zone + '/dns_records/batch', token, fetcher, null, changes, 'POST');
 }
 
 function zone(values, accountId) {
@@ -114,19 +136,21 @@ function record(values, suffix) {
   const { type, id, ttl } = values;
   assert.ok(bounded(ttl, 1, 0x7fffffff));
   const proxied = values.proxied === true;
+  const privateRouting = values.private_routing === true;
   let content;
   if (type === 'A' || type === 'AAAA') {
     assert.ok(typeof values.content === 'string' && !values.content.includes('%') && isIP(values.content) === (type === 'A' ? 4 : 6));
     // Proxied origin addresses are unnecessary for comparing what public clients resolve.
-    content = proxied ? null : new SocketAddress({ address: values.content, family: type === 'A' ? 'ipv4' : 'ipv6' }).address;
+    content = proxied || privateRouting ? null : new SocketAddress({ address: values.content, family: type === 'A' ? 'ipv4' : 'ipv6' }).address;
   } else if (type === 'CAA') {
     const { flags, tag, value } = values.data ?? {};
     assert.ok(bounded(flags, 0, 255) && /^[A-Za-z0-9]{1,15}$/.test(tag ?? '') && typeof value === 'string' && /^[\x20-\x7e]{0,200}$/.test(value));
     content = flags + ' ' + tag.toLowerCase() + ' ' + value;
   } else if (type === 'DS') content = ds(values.data);
-  else if (type === 'CNAME' || type === 'NS') content = proxied ? null : providerName(values.content, false, type === 'CNAME');
+  else if (type === 'CNAME' || type === 'NS') content = proxied || privateRouting ? null : providerName(values.content, false, type === 'CNAME');
   const modified = Date.parse(values.modified_on);
-  return { id, name, type, ttl, proxied, content, ...(proxied && Number.isFinite(modified) && { changedAt: new Date(modified).toISOString() }) };
+  return { id, name, type, ttl, proxied, content, ...(privateRouting && { privateRouting }),
+    ...((proxied || privateRouting) && Number.isFinite(modified) && { changedAt: new Date(modified).toISOString() }) };
 }
 
 async function records(base, name, token, fetcher, signal) {

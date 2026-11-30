@@ -1545,6 +1545,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
   function renderDnsProviders(parent, view, target) {
     const editable = target.integrations && view.storageReady;
     const providerName = kind => kind === 'route53' ? 'Route 53' : 'Cloudflare';
+    const recordText = row => row.type === 'DS' ?
+      [row.content.keyTag, row.content.algorithm, row.content.digestType, row.content.digest].join(' ') : row.content;
+    const ttlText = (ttl, provider) => ttl === 1 && provider !== 'route53' ? 'Auto TTL' : ttl + ' s';
     function editor(container, source, kind = source?.kind ?? 'cloudflare') {
       const route = kind === 'route53';
       const provider = providerName(kind);
@@ -1662,7 +1665,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const detail = node(group, 'details', '', 'trust-draft');
         node(detail, 'summary', [proposal.name, proposal.type, statuses[status]].join(' · '));
         for (const [label, rows] of [['Before', proposal.before], ['After', proposal.after]]) {
-          node(detail, 'p', label + ' · ' + rows.map(row => row.content).join(' | '), 'meta');
+          const values = proposal.operation === 'record-set' ? rows.map(row => recordText(row) + ' (' + ttlText(row.ttl, proposal.provider) + ')') :
+            rows.map(recordText);
+          node(detail, 'p', label + ' · ' + (values.length ? values.join(' | ') : 'No records'), 'meta trust-fingerprint');
         }
         const impact = node(detail, 'ul', '', 'trust-paths');
         for (const path of proposal.impact) node(impact, 'li', [path.workflow, path.owner, path.vantage].filter(Boolean).join(' · '), 'trust-path');
@@ -1746,13 +1751,12 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           status.textContent = records.length ? '' : 'No supported records in this snapshot.';
           const list = node(contents, 'ul', '', 'trust-paths');
           for (const record of records) {
-            const value = record.proxied ? 'Proxied' : record.type === 'DS' ?
-              [record.content.keyTag, record.content.algorithm, record.content.digestType, record.content.digest].join(' ') : record.content;
+            const value = record.proxied ? 'Proxied' : record.privateRouting ? 'Private routing' : recordText(record);
             const row = node(list, 'li', '', 'trust-path');
-            const ttl = record.alias ? 'Route 53 alias' : record.ttl === 1 && source.kind !== 'route53' ? 'Auto TTL' : record.ttl + ' s';
+            const ttl = record.alias ? 'Route 53 alias' : ttlText(record.ttl, source.kind);
             node(row, 'span', [record.name, record.type, value, ttl, record.routing === 'policy' ? 'Routing policy' : null]
               .filter(Boolean).join(' · '), 'meta trust-fingerprint');
-            if (target.dnsActions === 'operator' && view.actionAccess?.[zone.id]?.active && !record.proxied && !record.alias && record.routing !== 'policy' &&
+            if (target.dnsActions === 'operator' && view.actionAccess?.[zone.id]?.active && !record.proxied && !record.privateRouting && !record.alias && record.routing !== 'policy' &&
                 ['A', 'AAAA', 'CAA'].includes(record.type) && !record.name.startsWith('*.') && !record.name.includes('_')) {
               const edit = node(row, 'details', '', 'trust-draft');
               node(edit, 'summary', 'Request value replacement');
@@ -1772,6 +1776,71 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       });
     }
 
+    function recordSetEditor(parent, source, zone) {
+      if (target.dnsActions !== 'operator' || !view.actionAccess?.[zone.id]?.active ||
+        zone.observation?.recordsComplete !== true || zone.coverage === 'stale') return;
+      const panel = node(parent, 'details', '', 'trust-draft');
+      node(panel, 'summary', 'Request record-set change');
+      const form = node(panel, 'form', '', 'trust-settings-form');
+      const name = field(form, 'Record-set DNS name', { value: zone.name });
+      const type = field(form, 'Record-set type', { choices: ['A', 'AAAA', 'CAA'].map(value => [value, value]), value: 'A' });
+      const desired = field(form, 'Desired DNS values, one per line', { type: 'textarea', optional: true,
+        hint: 'Include every value you want to keep.' });
+      const remove = field(form, 'Remove the entire record set', { type: 'checkbox', optional: true });
+      const ttl = field(form, 'Record-set TTL in seconds', { type: 'number', value: 300, optional: true,
+        hint: source.kind === 'route53' ? 'This TTL applies to the whole set.' : 'Enter 1 for Auto TTL or a value from 60 to 86,400 seconds.' });
+      ttl.min = source.kind === 'route53' ? '0' : '1';
+      ttl.max = source.kind === 'route53' ? '2147483647' : '86400';
+      const read = node(form, 'button', 'Load current record set', 'plain');
+      read.type = 'button';
+      const loaded = node(form, 'p', '', 'meta');
+      loaded.setAttribute('role', 'status');
+      read.addEventListener('click', async () => {
+        read.disabled = true;
+        const owner = name.value.trim().toLowerCase().replace(/\.$/, '');
+        const family = type.value;
+        try {
+          const { records } = await api('dns-providers?zone=' + encodeURIComponent(zone.id));
+          if (owner !== name.value.trim().toLowerCase().replace(/\.$/, '') || family !== type.value) return;
+          const rows = records.filter(row => row.name === owner && row.type === family);
+          if (rows.some(row => row.alias || row.proxied || row.privateRouting || row.routing === 'policy')) throw new Error('Use a simple unproxied DNS record set.');
+          desired.value = rows.map(recordText).sort().join('\n');
+          remove.checked = false;
+          if (rows.length) ttl.value = rows[0].ttl;
+          loaded.textContent = rows.length + ' current values loaded';
+        } catch (error) { loaded.textContent = error.message; }
+        finally { read.disabled = false; }
+      });
+      perform(form, 'Request record-set approval', async () => {
+        const values = desired.value.split(/\r?\n/).filter(value => value.trim()).map(value => type.value === 'CAA' ? value.trimStart() : value.trim());
+        if (remove.checked && values.length) throw new Error('Clear the DNS values to request removal of the whole record set.');
+        if (!remove.checked && !values.length) throw new Error('Enter the desired values or select Remove the entire record set.');
+        await api('dns-action?operation=propose', { operation: 'record-set', source: source.id, zone: zone.id,
+          name: name.value.trim(), type: type.value, values, ttl: values.length ? ttl.valueAsNumber : null, child: null });
+        await render();
+      });
+      const children = zone.visibility === 'private' ? [] : view.sources.flatMap(entry => entry.zones.filter(child =>
+        child.visibility !== 'private' && child.name.endsWith('.' + zone.name) && child.observation?.dnssec?.status === 'active' &&
+        child.coverage !== 'stale').map(child => [entry.id + '|' + child.id, [child.name, entry.label].join(' · ')]));
+      if (!children.length) return;
+      const dsPanel = node(parent, 'details', '', 'trust-draft');
+      node(dsPanel, 'summary', 'Publish child DNSSEC records');
+      const dsForm = node(dsPanel, 'form', '', 'trust-settings-form');
+      const child = field(dsForm, 'Signed child zone', { choices: [['', 'Choose a child zone'], ...children] });
+      const dsTtl = field(dsForm, 'DNSSEC DS TTL in seconds', { type: 'number', value: 300,
+        hint: 'If the parent has existing DS records, use their current TTL.' });
+      dsTtl.min = ttl.min;
+      dsTtl.max = ttl.max;
+      perform(dsForm, 'Request DNSSEC publication approval', async () => {
+        const [childSource, childId] = child.value.split('|');
+        const selected = view.sources.find(entry => entry.id === childSource)?.zones.find(entry => entry.id === childId);
+        if (!selected) throw new Error('Choose an enrolled child zone.');
+        await api('dns-action?operation=propose', { operation: 'record-set', source: source.id, zone: zone.id,
+          name: selected.name, type: 'DS', values: null, ttl: dsTtl.valueAsNumber, child: { source: childSource, zone: childId } });
+        await render();
+      });
+    }
+
     for (const source of view.sources) {
       const block = section(parent, source.label);
       const provider = providerName(source.kind);
@@ -1788,6 +1857,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           recordList(detail, zone, source);
         }
         writeAccess(detail, source, zone);
+        recordSetEditor(detail, source, zone);
         if (!zone.paths.length) node(detail, 'p', 'No monitored workflow DNS policy links this zone.', 'meta');
         for (const path of zone.paths) {
           const story = node(detail, 'div', '', 'trust-path');

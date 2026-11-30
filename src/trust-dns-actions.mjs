@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { freshness, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, requireShape, sha256 } from './release-state.mjs';
-import { cloudflareId, normalizeCloudflareDnsValue, replaceCloudflareDnsValue } from './trust-cloudflare-dns.mjs';
+import { changeCloudflareRecordSet, cloudflareId, normalizeCloudflareDnsValue, providerName, replaceCloudflareDnsValue } from './trust-cloudflare-dns.mjs';
 import { dnsPolicy, matchesDnsPolicy } from './trust-dns.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { dnsProviderKind } from './trust-dns-providers.mjs';
@@ -15,16 +15,49 @@ const types = ['A', 'AAAA', 'CAA'];
 const tokenPattern = /^[!-~]{8,4096}$/;
 const key = ({ zone, name, type }) => hash({ zone, name, type });
 
-function recordSet(snapshot, name, type, route53) {
+const valueKey = (type, value) => type === 'DS' ? route53Value(type, value) : value;
+const keys = (type, values) => values.map(value => valueKey(type, value)).sort();
+
+function assertAuthoritative(snapshot, name) {
+  assert.ok(!snapshot.records.some(row => row.type === 'NS' && row.name !== snapshot.name &&
+    (row.name === name || name.endsWith('.' + row.name))), 'Choose the provider for the authoritative DNS zone');
+}
+
+function recordSet(snapshot, name, type, route53, includeEmpty = false) {
   assert.ok(snapshot.status === 'active' && snapshot.recordsComplete, 'The provider must report an active zone and complete record inventory');
   const owner = snapshot.records.filter(record => record.name === name);
   const rows = owner.filter(record => record.type === type);
-  assert.ok(rows.length && rows.length <= 32 && !rows.some(record => record.proxied || record.alias || record.routing === 'policy') &&
+  assert.ok((includeEmpty || rows.length) && rows.length <= 32 &&
+    !rows.some(record => record.proxied || record.privateRouting || record.alias || record.routing === 'policy') &&
     !owner.some(record => record.type === 'CNAME'),
-    'Use an existing unproxied A, AAAA, or CAA record set without an alias');
+    'Use a simple unproxied DNS record set without an alias');
   if (route53) assert.ok(rows.every(row => typeof row.providerValue === 'string' && row.routing === 'simple' && row.ttl === rows[0].ttl) &&
-    new Set(rows.map(row => row.content)).size === rows.length, 'Use one simple Route 53 set with distinct values and a shared TTL');
+    new Set(keys(type, rows.map(row => row.content))).size === rows.length, 'Use one simple Route 53 set with distinct values and a shared TTL');
+  if (includeEmpty) assert.ok(new Set(keys(type, rows.map(row => row.content))).size === rows.length, 'Resolve duplicate values before editing the set');
   return rows;
+}
+
+function ttlFor(provider, ttl, populated) {
+  assert.ok(populated ? Number.isSafeInteger(ttl) && (provider === 'cloudflare' ? ttl === 1 || ttl >= 60 && ttl <= 86400 :
+    ttl >= 0 && ttl <= 0x7fffffff) : ttl === null, 'Enter a supported provider TTL or leave it empty when removing the full set');
+  return ttl;
+}
+
+function desiredSet(provider, name, type, before, values, ttl) {
+  assert.ok(Array.isArray(values) && values.length <= 32, 'Use up to 32 values in a DNS record set');
+  ttlFor(provider, ttl, values.length > 0);
+  const proposed = values.map(content => type === 'DS' ? content : normalizeCloudflareDnsValue(type, content));
+  const normalized = keys(type, proposed);
+  assert.equal(new Set(normalized).size, values.length, 'DNS record values must be distinct');
+  const prior = new Map(before.map(row => [valueKey(type, row.content), row]));
+  const contentByValue = new Map(proposed.map(content => [valueKey(type, content), content]));
+  return normalized.map(value => {
+    const row = prior.get(value);
+    if (row) return { ...row, ttl };
+    const content = contentByValue.get(value);
+    return { id: null, name, type, ttl, proxied: false, content,
+      ...(provider === 'route53' && { routing: 'simple', providerValue: route53Value(type, content) }) };
+  });
 }
 
 function afterValue(row, content, route53) {
@@ -32,6 +65,12 @@ function afterValue(row, content, route53) {
 }
 
 function sameResult(proposal, rows) {
+  if (proposal.operation === 'record-set') {
+    const projection = list => list.map(({ name, type, ttl, content, proxied, privateRouting, alias, routing }) =>
+      hash({ name, type, ttl, content, proxied, privateRouting, alias, routing })).sort();
+    return hash(projection(rows)) === hash(projection(proposal.after)) && (proposal.provider === 'route53' ||
+      proposal.after.every(row => row.id === null || rows.some(actual => actual.id === row.id && valueKey(row.type, actual.content) === valueKey(row.type, row.content))));
+  }
   if (proposal.provider !== 'route53') return hash(rows) === hash(proposal.after);
   const normalized = list => list.map(({ id, providerValue, ...fields }) => hash(fields)).sort();
   return hash(normalized(rows)) === hash(normalized(proposal.after));
@@ -57,16 +96,21 @@ function approval(document, proposal, scope, now) {
 export function dnsChangeClient(record, observations) {
   const { proposal, result } = record;
   if (record.status !== 'provider-observed' || !result || !proposal.impact.length) return 'unverified';
-  const values = [...new Set(proposal.after.map(row => row.content))].sort();
+  const values = [...new Set(keys(proposal.type, proposal.after.map(row => row.content)))].sort();
   return proposal.impact.every(row => {
     const proof = observations.find(item => item.workflow === row.workflow && item.version === row.version && item.policy === row.policy);
     const path = proof?.paths.find(item => item.path.id === row.path);
     const check = path && pathChecks(path).find(item => (item.vantage ?? null) === row.vantage);
     if (!check?.evidence || check.status !== 'healthy' || check.observedAt <= result.at || check.dns?.status !== 'resolved' ||
         check.dns.policySha256 !== row.dnsPolicy || !matchesDnsPolicy(row.enrollment, check)) return false;
+    if (proposal.type === 'DS') {
+      const audit = check.dns.zoneAudit;
+      return audit?.queries.DS === 'authenticated' && check.dns.authenticated &&
+        hash(keys('DS', audit.delegation)) === hash(values);
+    }
     if (proposal.type !== 'CAA') return hash(check.dns.addresses) === hash(values);
     const caa = check.dns.effectiveCaa?.steps.at(-1);
-    return caa?.owner === proposal.name && hash(caa.records) === hash(values);
+    return caa?.owner === (values.length ? proposal.name : null) && hash(caa.records) === hash(values);
   }) ? 'verified' : 'unverified';
 }
 
@@ -151,13 +195,34 @@ export class DnsActions {
     return this.db.prepare('SELECT hold_id FROM restore_guard WHERE singleton=1').get()?.hold_id ?? null;
   }
 
-  #impact(target, source, zone, name, type, now) {
-    const links = this.providers.affectedPaths(target, source, zone, name, type, now);
+  async #child(target, parent, name, input) {
+    const { source, zone } = this.providers.connection(target, input.source, input.zone);
+    assert.ok(name === zone.name && name.endsWith('.' + parent.name) && parent.visibility !== 'private' && zone.visibility !== 'private',
+      'Choose an enrolled public child below the public parent DNS zone');
+    const child = await this.providers.readZone(target, source, zone);
+    const delegation = parent.records.filter(row => row.type === 'NS' && row.name === child.name);
+    assert.ok(child.status === 'active' && child.dnssec?.status === 'active' && child.nameservers.length &&
+      delegation.every(row => !row.alias && row.routing !== 'policy') &&
+      hash(delegation.map(row => row.content).sort()) === hash([...child.nameservers].sort()) &&
+      !parent.records.some(row => row.type === 'NS' && row.name !== parent.name && child.name.endsWith('.' + row.name)),
+    'The parent nameservers must match the active DNSSEC child delegation');
+    const signingKeys = child.dnssec.expectedDsRecords ?? [child.dnssec.expectedDs].filter(Boolean);
+    assert.ok(signingKeys.length && signingKeys.length <= 32, 'The child provider did not return active DS material');
+    const unique = new Map(signingKeys.map(key => [valueKey('DS', key), key]));
+    return { source: source.id, zone: zone.id, revision: source.revision, nameservers: [...child.nameservers].sort(),
+      keys: [...unique].sort(([a], [b]) => a.localeCompare(b)).map(([, key]) => key) };
+  }
+
+  #impact(target, source, zone, name, type, now, delegation) {
+    const selected = delegation && this.providers.connection(target, delegation.source, delegation.zone);
+    const links = this.providers.affectedPaths(target, selected?.source ?? source, selected?.zone ?? zone, name, type, now);
     assert.ok(links.length && links.length <= 64, 'Link the record set to one to 64 monitored workflow locations');
     return links.map(({ workflow, path, enrollment, check, association }) => {
       const rule = dnsPolicy(enrollment.config, enrollment.config.name);
       assert.ok(workflow.policy && path.owner?.id && (type !== 'CAA' || rule.effectiveCaa),
         'Assign workflow owners and enroll effective CAA checks for every affected CAA path');
+      if (type === 'DS') assert.ok(enrollment.config.requireDnssec && rule.zoneChecks?.requireDs,
+        'Require authenticated DNSSEC delegation checks on every affected child workflow path');
       return { workflow: workflow.id, version: workflow.version, policy: workflow.policy, path: path.path.id,
         vantage: check.vantage ?? null, owner: path.owner.id, dnsPolicy: rule.policySha256,
         enrollment: { config: enrollment.config, updatedAt: enrollment.updatedAt }, ...(association && { association }) };
@@ -165,28 +230,51 @@ export class DnsActions {
   }
 
   async propose(target, principal, input) {
-    requireShape(input, ['source', 'zone', 'record', 'value']);
     assert.equal(principal.role, 'operator');
-    assert.match(input.record, cloudflareId);
+    const editSet = input.operation === 'record-set';
+    requireShape(input, editSet ? ['operation', 'source', 'zone', 'name', 'type', 'values', 'ttl', 'child'] : ['source', 'zone', 'record', 'value']);
+    if (!editSet) assert.match(input.record, cloudflareId);
     const { source, zone, access } = this.#connection(target, input.source, input.zone);
     const kind = dnsProviderKind(source);
     const isAws = kind === 'route53';
     const snapshot = await this.providers.readZone(target, source, zone);
-    const row = snapshot.records.find(item => item.id === input.record);
-    assert.ok(row && types.includes(row.type), 'Choose an existing A, AAAA, or CAA record');
-    const { name, type } = row;
+    const row = editSet ? null : snapshot.records.find(item => item.id === input.record);
+    const name = editSet ? providerName(input.name) : row?.name;
+    const type = editSet ? input.type : row?.type;
+    assert.ok(types.includes(type) || editSet && type === 'DS', 'Choose an existing A, AAAA or CAA record, or an enrolled child DS delegation');
+    assert.ok(name === zone.name || name.endsWith('.' + zone.name), 'Choose a name inside the selected zone');
     assert.ok(!name.startsWith('*.') && !name.includes('_'), 'Choose a specific DNS hostname');
-    const before = recordSet(snapshot, name, type, isAws);
-    const content = normalizeCloudflareDnsValue(type, input.value);
-    assert.ok(!before.some(item => item.content === content), 'Enter a value not already present in the record set');
-    const after = before.map(item => item.id === row.id ? afterValue(item, content, isAws) : item);
+    const before = recordSet(snapshot, name, type, isAws, editSet);
+    let after;
+    let delegation;
+    if (!editSet) {
+      const content = normalizeCloudflareDnsValue(type, input.value);
+      assert.ok(!before.some(item => item.content === content), 'Enter a value not already present in the record set');
+      after = before.map(item => item.id === row.id ? afterValue(item, content, isAws) : item);
+    } else if (type === 'DS') {
+      requireShape(input.child, ['source', 'zone']);
+      assert.equal(input.values, null, 'DNSSEC additions come from the enrolled child signing keys');
+      delegation = await this.#child(target, snapshot, name, input.child);
+      const retained = new Set(keys('DS', before.map(item => item.content)));
+      const additions = delegation.keys.filter(value => !retained.has(valueKey('DS', value)));
+      assert.ok(additions.length && before.every(item => item.ttl === input.ttl), 'Publish new DS records while preserving existing records and their TTL');
+      after = desiredSet(kind, name, type, before, [...before.map(item => item.content), ...additions], input.ttl);
+    } else {
+      assert.equal(input.child, null);
+      assertAuthoritative(snapshot, name);
+      after = desiredSet(kind, name, type, before, input.values, input.ttl);
+      const current = before.map(item => [item.ttl, item.content]).sort();
+      const requested = after.map(item => [item.ttl, item.content]).sort();
+      assert.notEqual(hash(current), hash(requested), 'Choose a change to record values or TTL');
+    }
     return this.trust.transaction(() => {
       this.#connection(target, source.id, zone.id, { sourceRevision: source.revision, accessRevision: access.revision });
       const now = Date.now();
-      const impact = this.#impact(target, source, zone, name, type, now);
+      const impact = this.#impact(target, source, zone, name, type, now, delegation);
       const proposal = { targetSha256: this.setup.scope(target), operator: principal.id, at: date(now), source: source.id,
         sourceRevision: source.revision, accessRevision: access.revision, account: source.config.accountId,
-        zone: zone.id, zoneName: zone.name, record: row.id, name, type, before, after, impact, provider: kind,
+        zone: zone.id, zoneName: zone.name, ...(editSet ? { operation: 'record-set', ...(delegation && { delegation }) } : { record: row.id }),
+        name, type, before, after, impact, provider: kind,
         generation: this.#generation(), ...(isAws && { visibility: zone.visibility }) };
       proposal.id = hash(proposal);
       const authority = key(proposal);
@@ -245,8 +333,12 @@ export class DnsActions {
     const isAws = proposal.provider === 'route53';
     const token = isAws ? null : this.setup.open(target, access.secret).token;
     const snapshot = await this.providers.readZone(target, source, zone);
-    assert.deepEqual(recordSet(snapshot, proposal.name, proposal.type, isAws), proposal.before,
+    const editSet = proposal.operation === 'record-set';
+    assert.deepEqual(recordSet(snapshot, proposal.name, proposal.type, isAws, editSet), proposal.before,
       (isAws ? 'Route 53' : 'Cloudflare') + ' record set changed after review');
+    if (proposal.delegation) assert.deepEqual(await this.#child(target, snapshot, proposal.name, proposal.delegation), proposal.delegation,
+      'DNSSEC signing keys or child nameservers changed after review');
+    else if (editSet) assertAuthoritative(snapshot, proposal.name);
     const claimed = this.trust.transaction(() => {
       const record = this.#read(target, id);
       if (record.status !== 'approved') return false;
@@ -255,7 +347,11 @@ export class DnsActions {
       this.#connection(target, proposal.source, proposal.zone, proposal);
       const now = Date.now();
       approval(record.approval.document, proposal, this.trust.scope(target), now);
-      assert.deepEqual(this.#impact(target, source, zone, proposal.name, proposal.type, now), proposal.impact,
+      if (proposal.delegation) {
+        const child = this.providers.connection(target, proposal.delegation.source, proposal.delegation.zone);
+        assert.equal(child.source.revision, proposal.delegation.revision, 'Child zone enrollment changed after review');
+      }
+      assert.deepEqual(this.#impact(target, source, zone, proposal.name, proposal.type, now, proposal.delegation), proposal.impact,
         'Affected workflow paths, owners, or DNS policies changed after review');
       this.#save({ ...record, status: 'dispatching', dispatchedAt: date(now) });
       return true;
@@ -266,9 +362,12 @@ export class DnsActions {
     let rejected = false;
     let receipt;
     try {
-      const { content } = proposal.after.find(row => row.id === proposal.record);
       if (isAws) receipt = await this.providers.route53.replace(target, source.config.readRole, access.roleArn, proposal);
-      else await replaceCloudflareDnsValue(zone.id, proposal.record, proposal.type, content, token, this.fetcher);
+      else if (editSet) await changeCloudflareRecordSet(proposal, token, this.fetcher);
+      else {
+        const { content } = proposal.after.find(row => row.id === proposal.record);
+        await replaceCloudflareDnsValue(zone.id, proposal.record, proposal.type, content, token, this.fetcher);
+      }
       acknowledged = true;
     } catch (error) {
       // A timeout or unexpected reply can follow a successful provider write.
@@ -297,7 +396,7 @@ export class DnsActions {
     assert.equal(zone.name, proposal.zoneName, 'DNS provider zone binding changed');
     assert.equal(zone.visibility, proposal.visibility, 'DNS provider zone visibility changed');
     const snapshot = await this.providers.readZone(target, source, zone);
-    const rows = recordSet(snapshot, proposal.name, proposal.type, proposal.provider === 'route53');
+    const rows = recordSet(snapshot, proposal.name, proposal.type, proposal.provider === 'route53', proposal.operation === 'record-set');
     return this.trust.transaction(() => {
       const current = this.#read(target, id);
       if (!sent.includes(current.status) || !sameResult(proposal, rows)) return current;
@@ -322,7 +421,7 @@ export class DnsActions {
       let sameImpact = false;
       try {
         const { source, zone } = this.providers.connection(target, proposal.source, proposal.zone);
-        sameImpact = hash(this.#impact(target, source, zone, proposal.name, proposal.type, now)) === hash(proposal.impact);
+        sameImpact = hash(this.#impact(target, source, zone, proposal.name, proposal.type, now, proposal.delegation)) === hash(proposal.impact);
       } catch (error) {
         if (error.code !== 'ERR_ASSERTION') throw error;
       }
@@ -346,12 +445,31 @@ export function verifyDnsChangeRecord(record, scope) {
   const { proposal } = record;
   dnsChangeApproval(proposal, proposal.at);
   assert.equal(proposal.targetSha256, scope.selected.targetSha256, 'DNS request belongs to another target');
-  const row = proposal.after.find(item => item.id === proposal.record);
-  assert.ok(types.includes(proposal.type) && row?.type === proposal.type && row.name === proposal.name &&
-    normalizeCloudflareDnsValue(row.type, row.content) === row.content);
-  assert.ok(proposal.before.some(item => item.id === proposal.record) && !proposal.before.some(item => item.content === row.content));
-  assert.deepEqual(proposal.after, proposal.before.map(item => item.id === row.id ? afterValue(item, row.content, proposal.provider === 'route53') : item),
-    'Approved DNS request changes more than the selected value');
+  if (proposal.operation === 'record-set') {
+    assert.ok(['cloudflare', 'route53'].includes(proposal.provider));
+    assert.ok(types.includes(proposal.type) || proposal.type === 'DS');
+    const values = proposal.after.map(row => row.content);
+    const ttl = proposal.after[0]?.ttl ?? null;
+    assert.deepEqual(proposal.after, desiredSet(proposal.provider, proposal.name, proposal.type, proposal.before, values, ttl));
+    if (proposal.type === 'DS') {
+      const child = proposal.delegation;
+      assert.ok(child && proposal.name.endsWith('.' + proposal.zoneName) && child.nameservers.length && child.keys.length);
+      assert.match(child.revision, sha256);
+      const active = new Set(keys('DS', child.keys));
+      const previous = new Set(keys('DS', proposal.before.map(row => row.content)));
+      const wanted = new Set(keys('DS', values));
+      assert.ok([...previous].every(key => wanted.has(key)) && proposal.before.every(row => row.ttl === ttl) &&
+        [...wanted].filter(key => !previous.has(key)).length > 0 &&
+        [...wanted].every(key => previous.has(key) || active.has(key)), 'DNSSEC publication must preserve the predecessor DS material');
+    }
+  } else {
+    const row = proposal.after.find(item => item.id === proposal.record);
+    assert.ok(types.includes(proposal.type) && row?.type === proposal.type && row.name === proposal.name &&
+      normalizeCloudflareDnsValue(row.type, row.content) === row.content);
+    assert.ok(proposal.before.some(item => item.id === proposal.record) && !proposal.before.some(item => item.content === row.content));
+    assert.deepEqual(proposal.after, proposal.before.map(item => item.id === row.id ? afterValue(item, row.content, proposal.provider === 'route53') : item),
+      'Approved DNS request changes more than the selected value');
+  }
   assert.ok([...waiting, ...sent, 'cancelled', 'provider-rejected', 'provider-observed'].includes(record.status));
   if (record.approval) {
     assert.notEqual(record.approval.actor, proposal.operator);

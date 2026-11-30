@@ -25,6 +25,7 @@ function relation(zone, enrollment, check, coverage, now, bindingAt) {
   if (!zone || zone.status !== 'active' || !evidence || coverage === 'stale') return { resolver: evidence, relations };
   const hostRecords = zone.records.filter(item => item.name === rule.name && [rule.recordType, 'CNAME'].includes(item.type));
   if (hostRecords.some(item => item.proxied)) relations.address = 'proxied';
+  else if (hostRecords.some(item => item.privateRouting)) relations.address = 'private-routing';
   else if (hostRecords.some(item => item.type === 'CNAME' || item.alias)) relations.address = 'alias';
   else if (hostRecords.some(item => item.routing === 'policy')) relations.address = 'routing-policy';
   else if (zone.recordsComplete && hostRecords.length && evidence.addresses.length) {
@@ -190,7 +191,7 @@ export class DnsProviders {
   affectedPaths(target, source, zone, name, type, now) {
     return this.#zoneLinks(this.#sources(target), this.#links(target, now), source, zone).filter(({ enrollment }) => {
       const rule = enrollment.config;
-      return type === 'CAA' ? rule.name === name || rule.name.endsWith('.' + name) :
+      return type === 'DS' ? rule.zone === name : type === 'CAA' ? rule.name === name || rule.name.endsWith('.' + name) :
         rule.name === name && rule.recordType === type;
     });
   }
