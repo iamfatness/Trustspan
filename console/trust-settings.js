@@ -1105,22 +1105,58 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       });
     }
 
+    function kmsActionEditor(container, source, access) {
+      if (!access?.roles?.length && !access?.revision) return;
+      const details = node(container, 'details', '', 'trust-draft');
+      node(details, 'summary', access.active ? 'Edit KMS action access' : 'Enroll KMS action access');
+      const binding = { source: source.id, sourceRevision: source.revision, revision: access.revision };
+      if (access.roles?.length) {
+        const form = node(details, 'form', '', 'trust-form');
+        const role = field(form, 'AWS action role', { choices: access.roles.map(arn => [arn, arn]),
+          value: access.roles.includes(access.roleArn) ? access.roleArn : access.roles[0] });
+        const cutover = field(form, 'Allow approved alias cutovers', { type: 'checkbox', value: access.cutover });
+        const disable = field(form, 'Allow approved predecessor retirement', { type: 'checkbox', value: access.disable });
+        perform(form, 'Save KMS action access', async () => {
+          await api('managed-key-access', { ...binding, token: '', configuration: { roleArn: role.value, cutover: cutover.checked, disable: disable.checked } });
+          await render();
+        });
+      }
+      if (access.revision) perform(node(details, 'form', '', 'trust-form'), 'Remove KMS action access', async () => {
+        await api('managed-key-access', { ...binding, token: '', configuration: null });
+        await render();
+      });
+    }
+
     function requestAction(container, source, access) {
       const current = source.observation;
-      if (target.keyActions !== 'operator' || !access?.active || source.coverage !== 'current' || !current?.publicSigning ||
-          current.supportsEncryption || current.exportable || current.imported || current.autoRotate !== 0) return;
-      const choices = [...(access.rotate ? [['rotate', 'Rotate signing key']] : []),
-        ...(access.retire && current.minVerify < current.latest ? [['retire', 'Retire signing version ' + current.minVerify]] : [])];
+      const aws = source.kind === 'aws-kms';
+      if (target.keyActions !== 'operator' || !access?.active || !['current', ...(aws ? ['partial'] : [])].includes(source.coverage) || !current?.publicSigning) return;
+      if (aws ? current.keyState !== 'Enabled' || !source.reference.startsWith('alias/') :
+        current.supportsEncryption || current.exportable || current.imported || current.autoRotate !== 0) return;
+      const choices = aws ? [...(access.cutover ? [['cutover', 'Switch the KMS alias']] : []),
+        ...(access.disable ? [['disable', 'Retire the predecessor key']] : [])] :
+        [...(access.rotate ? [['rotate', 'Rotate signing key']] : []),
+          ...(access.retire && current.minVerify < current.latest ? [['retire', 'Retire signing version ' + current.minVerify]] : [])];
       if (!choices.length) return;
       const details = node(container, 'details', '', 'trust-draft');
       node(details, 'summary', 'Request a managed key change');
       const form = node(details, 'form', '', 'trust-form');
       const action = field(form, 'Key action', { choices, value: choices[0][0] });
+      const successor = aws ? field(form, 'Successor KMS key ARN', { optional: true }) : null;
+      if (successor) {
+        const showSuccessor = () => {
+          successor.closest('label').style.display = action.value === 'cutover' ? '' : 'none';
+          successor.required = action.value === 'cutover';
+        };
+        action.addEventListener('change', showSuccessor);
+        showSuccessor();
+      }
       const reason = field(form, 'Key change reason', { type: 'textarea' });
       reason.minLength = 10;
       reason.maxLength = 1200;
       perform(form, 'Request key approval', async () => {
-        await api('managed-key-action?operation=propose', { source: source.id, action: action.value, reason: reason.value.trim() });
+        await api('managed-key-action?operation=propose', { source: source.id, action: action.value, reason: reason.value.trim(),
+          ...(action.value === 'cutover' && { successor: successor.value.trim() }) });
         await render();
       });
     }
@@ -1128,19 +1164,29 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     function actionReviews() {
       if (!view.actions?.length) return;
       const block = section(parent, 'Managed key requests');
-      const captions = { pending: 'Awaiting approval', approved: 'Approved', cancelled: 'Withdrawn', dispatching: 'Sent to Vault',
-        uncertain: 'Waiting for Vault read-back', 'provider-observed': 'Vault state observed', 'provider-rejected': 'Vault denied the write' };
       for (const record of view.actions) {
         const { proposal } = record;
+        const aws = ['cutover', 'disable'].includes(proposal.action);
+        const provider = aws ? 'AWS KMS' : 'Vault';
+        const captions = { pending: 'Awaiting approval', approved: 'Approved', cancelled: 'Withdrawn', dispatching: 'Sent to ' + provider,
+          uncertain: 'Waiting for ' + provider + ' read-back', 'provider-observed': provider + ' state observed', 'provider-rejected': provider + ' denied the write' };
         const query = 'managed-key-action?id=' + proposal.id;
         const item = node(block, 'details', '', 'trust-draft');
-        const title = proposal.action === 'rotate' ? 'Rotation' : 'Retirement';
+        const title = { rotate: 'Rotation', cutover: 'Alias cutover', disable: 'KMS retirement', retire: 'Retirement' }[proposal.action];
         node(item, 'summary', [title, proposal.source, captions[record.status] ?? words(record.status)].join(' · '));
         node(item, 'p', proposal.reason);
         node(item, 'p', 'Requested by ' + proposal.operator + (record.approval ? ' · Approved by ' + record.approval.actor : ''), 'meta');
-        node(item, 'p', proposal.action === 'rotate' ? 'Current version ' + proposal.before.latest :
-          'Retire version ' + proposal.before.previous.version + ' · Successor version ' + proposal.before.successor.version, 'meta');
-        node(item, 'code', proposal.before.previous.fingerprint, 'trust-fingerprint');
+        if (aws) {
+          node(item, 'p', proposal.before.alias, 'meta trust-fingerprint');
+          node(item, 'p', 'Predecessor ' + proposal.before.previous.version, 'meta trust-fingerprint');
+          if (proposal.before.previous.fingerprint) node(item, 'code', proposal.before.previous.fingerprint, 'trust-fingerprint');
+          node(item, 'p', 'Successor ' + proposal.before.successor.version, 'meta trust-fingerprint');
+          if (proposal.before.successor.fingerprint) node(item, 'code', proposal.before.successor.fingerprint, 'trust-fingerprint');
+        } else {
+          node(item, 'p', proposal.action === 'rotate' ? 'Current version ' + proposal.before.latest :
+            'Retire version ' + proposal.before.previous.version + ' · Successor version ' + proposal.before.successor.version, 'meta');
+          node(item, 'code', proposal.before.previous.fingerprint, 'trust-fingerprint');
+        }
         const paths = node(item, 'ul', '', 'trust-paths');
         for (const path of proposal.impact) node(paths, 'li', [path.workflow, path.vantage, path.owner].filter(Boolean).join(' · '), 'trust-path');
         const open = ['pending', 'approved'].includes(record.status);
@@ -1160,15 +1206,20 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         if (target.keyActions === 'operator' && proposal.operator === target.principal) {
           const buttons = [...(open ? [['cancel', 'Withdraw key request']] : []),
             ...(record.status === 'approved' ? [['execute', 'Execute approved key change']] : []),
-            ...(['uncertain', 'dispatching'].includes(record.status) ? [['reconcile', 'Check Vault status']] : [])];
+            ...(['uncertain', 'dispatching'].includes(record.status) ? [['reconcile', 'Check ' + provider + ' status']] : [])];
           for (const [operation, label] of buttons) perform(node(item, 'form', '', 'trust-form'), label, async () => {
             await api(query + '&operation=' + operation, {});
             await render();
           });
         }
         if (record.result) {
-          node(item, 'p', 'Active version ' + record.result.latest + ' · Verification floor ' + record.result.minVerify, 'meta');
-          node(item, 'p', record.acknowledged ? 'Vault acknowledged the write.' : 'Vault returned the expected state. The write response remains unconfirmed.', 'meta');
+          if (aws) {
+            node(item, 'p', 'Alias now resolves to ' + record.result.active.version, 'meta trust-fingerprint');
+            if (record.result.retired) node(item, 'p', 'KMS reports the predecessor disabled.', 'meta');
+          } else node(item, 'p', 'Active version ' + record.result.latest + ' · Verification floor ' + record.result.minVerify, 'meta');
+          node(item, 'p', record.acknowledged ? provider + ' acknowledged the write.' :
+            provider + ' returned the expected state. The write response remains unconfirmed.', 'meta');
+          if (record.requestId) node(item, 'p', 'AWS request ID ' + record.requestId, 'meta trust-fingerprint');
           const checks = node(item, 'details', '', 'trust-draft');
           node(checks, 'summary', 'Key client evidence');
           const status = node(checks, 'p', '', 'meta');
@@ -1322,7 +1373,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
               'Manually linked · client evidence unverified'].filter(Boolean).join(' · '), 'meta');
         }
       } else node(block, 'p', 'No signed verifier matches or manual workflow links.', 'meta');
-      if (!aws) requestAction(block, source, access);
+      requestAction(block, source, access);
       if (aws ? editable : vaultEditable) {
         perform(node(block, 'form', '', 'trust-form'), 'Refresh key inventory', async () => {
           await api('refresh-key', { id: source.id });
@@ -1334,7 +1385,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           if (aws) kmsEditor(edit, source);
           else vaultEditor(edit, source);
         }
-        if (!aws) actionEditor(block, source, access);
+        if (aws) kmsActionEditor(block, source, access);
+        else actionEditor(block, source, access);
         const disconnect = node(block, 'details', '', 'trust-draft');
         node(disconnect, 'summary', 'Remove this connection');
         perform(node(disconnect, 'form', '', 'trust-form'), 'Remove managed key connection', async () => {

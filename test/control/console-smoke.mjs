@@ -56,10 +56,12 @@ const verify = put('verification.json', verification);
 const approveKey = put('approve.pem', reviewer.privateKey);
 const port = 35621;
 const awsRole = 'arn:aws:iam::123456789012:role/TrustspanInventory';
+const awsWriter = 'arn:aws:iam::123456789012:role/TrustspanChanges';
 const server = spawn(process.execPath, ['src/release-server.mjs', config, join(dir, 'test.sqlite')],
   { env: { ...process.env, TRUSTSPAN_PORT: String(port), TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: randomBytes(32).toString('hex'),
     TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS: 'https://127.0.0.1:1',
-    TRUSTSPAN_AWS_KMS_ROLES: JSON.stringify({ [selected.targetId]: [{ roleArn: awsRole }] }) },
+    TRUSTSPAN_AWS_KMS_ROLES: JSON.stringify({ [selected.targetId]: [{ roleArn: awsRole }] }),
+    TRUSTSPAN_AWS_KMS_WRITE_ROLES: JSON.stringify({ [selected.targetId]: [{ roleArn: awsWriter }] }) },
     windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] });
 const base = 'http://127.0.0.1:' + port;
 const until = async fn => {
@@ -641,11 +643,17 @@ try {
     matches: [{ name: 'Checkout', from: 'Webhook', to: 'Gateway', owner: { name: 'Payments support' },
       basis: 'signed-verifier', version: 2, client: 'accepted' }] }];
   let keyRecord = null;
+  let cloudRecord = null;
+  let cloudAccess = false;
   const keyProposal = { id: hash('key rotation request'), source: keyItems[0].id, operator: 'operator-console', action: 'rotate',
     reason: 'Rotate payment webhook signing key', before: { latest: 2, previous: { fingerprint: keyIdentity, version: 2 } },
     impact: [{ workflow: 'checkout', owner: 'Payments support' }] };
   const keyArn = 'arn:aws:kms:us-east-1:123456789012:key/6671408a-378a-4614-a63a-08acf86cb903';
+  const nextArn = 'arn:aws:kms:us-east-1:123456789012:key/f0459768-b5b4-4f6e-9e93-b18402d466a8';
   const cloudAlias = 'alias/payments/checkout';
+  const cloudProposal = { id: hash('cloud key change request'), source: 'cloud-checkout', operator: 'operator-console', action: 'cutover',
+    reason: 'Replace the checkout signing key behind its alias', before: { alias: cloudAlias, previous: { version: keyArn }, successor: { version: nextArn } },
+    impact: [{ workflow: 'checkout', vantage: 'east', owner: 'Payments support' }] };
   await page.route('**' + keyDiscoverAPI, async route => {
     assert.deepEqual(route.request().postDataJSON(), { roleArn: awsRole, region: 'us-east-1', prefix: 'alias/payments/' });
     await route.fulfill({ json: { aliases: [{ name: cloudAlias, keyArn }], scanned: 1, partial: true } });
@@ -670,12 +678,41 @@ try {
           matches: [{ ...keyItems[0].matches[0], basis: 'declared' }] };
       }
     }
-    await route.fulfill({ json: { storageReady: true, awsRoles: [awsRole], sources: keyItems, actions: keyRecord ? [keyRecord] : [],
-      actionAccess: { [keyItems[0].id]: { revision: hash('key access'), active: true, rotate: true, retire: true } },
+    await route.fulfill({ json: { storageReady: true, awsRoles: [awsRole], sources: keyItems, actions: [keyRecord, cloudRecord].filter(Boolean),
+      actionAccess: { [keyItems[0].id]: { revision: hash('key access'), active: true, rotate: true, retire: true }, 'cloud-checkout': {
+        revision: cloudAccess ? hash('cloud-key-access') : null, active: cloudAccess, cutover: cloudAccess, disable: cloudAccess,
+        roles: [awsWriter], roleArn: cloudAccess ? awsWriter : null,
+      } },
       paths: [{ workflow: 'checkout', path: keyPath, name: 'Checkout', from: 'Webhook', to: 'Gateway' }] } });
   });
+  await page.route('**' + keyAccessAPI, async route => {
+    assert.deepEqual(route.request().postDataJSON(), { source: 'cloud-checkout', sourceRevision: keyItems[1].revision,
+      revision: null, token: '', configuration: { roleArn: awsWriter, cutover: true, disable: true } });
+    cloudAccess = true;
+    keyItems[1].observation = { ...keyItems[1].observation, publicSigning: true, keyState: 'Enabled' };
+    await route.fulfill({ json: {} });
+  });
   await page.route('**' + keyActionAPI + '?*', async route => {
-    const operation = new URL(route.request().url()).searchParams.get('operation');
+    const params = new URL(route.request().url()).searchParams;
+    const operation = params.get('operation');
+    const input = route.request().postDataJSON();
+    if (input?.source === cloudProposal.source || params.get('id') === cloudProposal.id) {
+      if (operation === 'propose') {
+        assert.deepEqual(input, { source: cloudProposal.source, action: 'cutover', reason: cloudProposal.reason, successor: nextArn });
+        cloudRecord = { proposal: cloudProposal, status: 'pending' };
+      } else if (operation === 'approve') {
+        assert.deepEqual(input, { payload: 'browser KMS action approval' });
+        cloudRecord = { ...cloudRecord, status: 'approved', approval: { actor: 'approver-console' } };
+      } else if (operation === 'execute') {
+        assert.deepEqual(input, {});
+        cloudRecord = { ...cloudRecord, status: 'uncertain' };
+      } else if (operation === 'reconcile') {
+        assert.deepEqual(input, {});
+        cloudRecord = { ...cloudRecord, status: 'provider-observed', acknowledged: false, result: { active: { version: nextArn } } };
+      }
+      await route.fulfill({ json: { ...cloudRecord, client: 'unverified' } });
+      return;
+    }
     if (operation === 'propose') {
       assert.deepEqual(route.request().postDataJSON(), { source: keyProposal.source, action: 'rotate', reason: keyProposal.reason });
       keyRecord = { proposal: keyProposal, status: 'pending' };
@@ -750,8 +787,7 @@ try {
   await addKms.getByRole('button', { name: 'Use selected alias' }).click();
   assert.equal(await addKms.getByLabel('KMS alias or key ARN').inputValue(), cloudAlias);
   await addKms.getByRole('button', { name: 'Save KMS key connection' }).click();
-  const cloudBlock = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Checkout KMS', exact: true }) })
-    .filter({ has: page.getByText('ECC_NIST_EDWARDS25519 · Disabled') }).last();
+  const cloudBlock = page.locator('.trust-settings-section').filter({ has: page.getByRole('heading', { name: 'Checkout KMS', exact: true }) });
   await cloudBlock.getByText(/Signed verifier · KMS key.*accepted/).waitFor();
   await cloudBlock.getByText('Observed key identities', { exact: true }).click();
   await cloudBlock.getByText(/Disabled · Previously observed public key/).waitFor();
@@ -760,6 +796,47 @@ try {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await cloudBlock.screenshot({
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-aws-kms-' + width + '.png'),
+    });
+  }
+  await cloudBlock.getByText('Enroll KMS action access', { exact: true }).click();
+  await cloudBlock.getByLabel('Allow approved alias cutovers').check();
+  await cloudBlock.getByLabel('Allow approved predecessor retirement').check();
+  await cloudBlock.getByRole('button', { name: 'Save KMS action access' }).click();
+  await cloudBlock.getByText('Request a managed key change', { exact: true }).click();
+  await cloudBlock.getByLabel('Key action', { exact: true }).selectOption('disable');
+  await cloudBlock.getByLabel('Successor KMS key ARN').waitFor({ state: 'hidden' });
+  await cloudBlock.getByLabel('Key action', { exact: true }).selectOption('cutover');
+  await cloudBlock.getByLabel('Successor KMS key ARN').fill(nextArn);
+  await cloudBlock.getByLabel('Key change reason').fill(cloudProposal.reason);
+  await cloudBlock.getByRole('button', { name: 'Request key approval' }).click();
+  const cloudPending = page.getByText('Alias cutover · cloud-checkout · Awaiting approval', { exact: true });
+  await cloudPending.waitFor();
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Download key approval request', includeHidden: true }).waitFor({ state: 'attached' });
+  await cloudPending.click();
+  await page.getByLabel('Signed key approval').setInputFiles({ name: 'aws-approval.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ payload: 'browser KMS action approval' })) });
+  await page.getByRole('button', { name: 'Submit key approval' }).click();
+  const cloudApproved = page.getByText('Alias cutover · cloud-checkout · Approved', { exact: true });
+  await cloudApproved.waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Execute approved key change', includeHidden: true }).waitFor({ state: 'attached' });
+  await cloudApproved.click();
+  await page.getByRole('button', { name: 'Execute approved key change' }).click();
+  await page.getByText('Alias cutover · cloud-checkout · Waiting for AWS KMS read-back', { exact: true }).click();
+  await page.getByRole('button', { name: 'Check AWS KMS status' }).click();
+  const cloudObserved = page.getByText('Alias cutover · cloud-checkout · AWS KMS state observed', { exact: true });
+  await cloudObserved.click();
+  const cloudReview = cloudObserved.locator('..');
+  await cloudReview.getByText('Key client evidence', { exact: true }).click();
+  await cloudReview.getByText('Awaiting fresh evidence from affected verifiers', { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await cloudReview.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-aws-kms-cutover-' + width + '.png'),
     });
   }
   const westTarget = 'west-fixture';

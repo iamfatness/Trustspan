@@ -105,7 +105,8 @@ const discovery = discoveryWorker(trust, () => targets.keys(), target => setup.e
 const issuerLifecycle = new IssuerLifecycle(trust, setup, target => topology.map(target), writable);
 topology.issuerInventory = target => issuerLifecycle.snapshots(target);
 const issuerActions = new IssuerActions(trust, issuerLifecycle, setup, topology, writable);
-const managedKeys = new ManagedKeys(trust, setup, writable, fetch, new AwsKmsInventory(process.env.TRUSTSPAN_AWS_KMS_ROLES));
+const managedKeys = new ManagedKeys(trust, setup, writable, fetch, new AwsKmsInventory(process.env.TRUSTSPAN_AWS_KMS_ROLES,
+  undefined, process.env.TRUSTSPAN_AWS_KMS_WRITE_ROLES));
 const keyActions = new ManagedKeyActions(trust, setup, managedKeys, writable);
 const port = Number(process.env.TRUSTSPAN_PORT ?? 8788);
 assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid listener port');
@@ -195,7 +196,8 @@ async function handle(req, res) {
       if (action === 'managed-keys') {
         const view = managedKeys.view(target);
         if (!setup.can(principal, target, 'integrations')) view.awsRoles = [];
-        return json(res, 200, { ...view, actionAccess: keyActions.access(target), actions: keyActions.list(target) });
+        return json(res, 200, { ...view, actionAccess: keyActions.access(target, setup.can(principal, target, 'integrations')),
+          actions: keyActions.list(target) });
       }
       if (action === 'managed-key-action') return json(res, 200, keyActions.report(target, url.searchParams.get('id')));
       if (action === 'cbom') {
@@ -236,7 +238,7 @@ async function handle(req, res) {
       }
       if (action === 'managed-key-access') {
         keyActions.configure(target, principal.id, input);
-        return json(res, 200, { actionAccess: keyActions.access(target) });
+        return json(res, 200, { actionAccess: keyActions.access(target, true) });
       }
       if (action === 'managed-key-action') {
         const operation = url.searchParams.get('operation');

@@ -70,6 +70,10 @@ spec:
             - name: TRUSTSPAN_AWS_KMS_ROLES
               value: {{ .Values.trustIntegrations.awsKmsRoles | toJson | quote }}
             {{- end }}
+            {{- if .Values.trustIntegrations.awsKmsWriteRoles }}
+            - name: TRUSTSPAN_AWS_KMS_WRITE_ROLES
+              value: {{ .Values.trustIntegrations.awsKmsWriteRoles | toJson | quote }}
+            {{- end }}
             {{- if .Values.issuerCAConfigMap }}
             - name: NODE_EXTRA_CA_CERTS
               value: /etc/trustspan/issuer/ca.pem

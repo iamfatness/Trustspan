@@ -13,7 +13,7 @@ import { compliantRotationLive, exceptionRequest, orderRequest, rotationExposure
 import { verifyRuntimeReport } from './trust-telemetry.mjs';
 import { verifyGraphImpact, verifyTargetGraphImpact } from './trust-graph.mjs';
 import { issuerClientState, verifyIssuerApproval } from './trust-issuer-actions.mjs';
-import { managedKeyClient, readyToRetire, verifyManagedKeyAction } from './trust-managed-key-actions.mjs';
+import { keyPreparationSince, managedKeyClient, readyToRetire, retiresKey, verifyManagedKeyAction } from './trust-managed-key-actions.mjs';
 
 function verifyDecisions(item, probe, rule, scope, expected) {
   if (!rule) {
@@ -169,8 +169,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         verifyPaths(proof.paths, scope, proof);
       }
     }
-    verifyKeyPaths(payload.preparation ?? [], payload.proposal.before.successor?.createdAt, payload.dispatchedAt);
-    if (payload.dispatchedAt && payload.proposal.action === 'retire') {
+    verifyKeyPaths(payload.preparation ?? [], keyPreparationSince(payload.proposal), payload.dispatchedAt);
+    if (payload.dispatchedAt && retiresKey(payload.proposal.action)) {
       assert.ok(readyToRetire(payload.proposal, payload.preparation, scope), 'Retirement lacks fresh successor admission proof');
     }
     verifyKeyPaths(payload.observations, payload.result?.at, payload.result ? payload.at : null);

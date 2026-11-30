@@ -10,6 +10,7 @@ trustIntegrations:
   consoleSettingsSecret: ""
   allowedOrigins: ""
   awsKmsRoles: {}
+  awsKmsWriteRoles: {}
 serviceAccountAnnotations: {}
 storage:
   existingClaim: ""

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createPublicKey } from 'node:crypto';
-import { DescribeKeyCommand, GetPublicKeyCommand, KMSClient, paginateListAliases } from '@aws-sdk/client-kms';
+import { DescribeKeyCommand, DisableKeyCommand, GetPublicKeyCommand, KMSClient, ListAliasesCommand, paginateListAliases, UpdateAliasCommand } from '@aws-sdk/client-kms';
 import { fromTemporaryCredentials } from '@aws-sdk/credential-providers';
 import { calculateJwkThumbprint } from 'jose';
 import { digest } from './operator-evidence.mjs';
@@ -27,12 +27,13 @@ const clientConfig = (service, region) => ({ region, endpoint: hostname(service,
 const prefix = (region, account) => 'arn:' + partition(region) + ':kms:' + region + ':' + account + ':';
 const send = (client, command, abortSignal) => client.send(command, { abortSignal });
 
-function sdkClient({ region, roleArn, externalId }) {
+function sdkClient({ region, roleArn, externalId, write = false }) {
   const credentials = fromTemporaryCredentials({
-    params: { RoleArn: roleArn, RoleSessionName: 'TrustspanKmsInventory', DurationSeconds: 900, ...(externalId && { ExternalId: externalId }) },
+    params: { RoleArn: roleArn, RoleSessionName: write ? 'TrustspanKmsChange' : 'TrustspanKmsInventory',
+      DurationSeconds: 900, ...(externalId && { ExternalId: externalId }) },
     clientConfig: clientConfig('sts', region),
   });
-  return new KMSClient({ ...clientConfig('kms', region), credentials });
+  return new KMSClient({ ...clientConfig('kms', region), ...(write && { maxAttempts: 1 }), credentials });
 }
 
 function physicalArn(metadata, scope) {
@@ -54,25 +55,35 @@ async function identity(value, spec) {
   return { fingerprint, jwkThumbprint };
 }
 
+function configuredRoles(encoded) {
+  const targets = new Map();
+  const configuration = encoded ? JSON.parse(encoded) : {};
+  assert.ok(configuration && typeof configuration === 'object' && !Array.isArray(configuration), 'Set AWS KMS roles by target');
+  for (const [target, roles] of Object.entries(configuration)) {
+    assert.match(target, identifier);
+    assert.ok(Array.isArray(roles) && roles.length <= 16, 'Choose up to sixteen AWS roles per target');
+    const allowed = new Map();
+    for (const entry of roles) {
+      requireShape(entry, ['roleArn', ...(entry && Object.hasOwn(entry, 'externalId') ? ['externalId'] : [])]);
+      assert.match(entry.roleArn, rolePattern, 'Expected the full IAM role ARN');
+      assert.ok(!allowed.has(entry.roleArn), 'Duplicate AWS KMS role on a target');
+      if (entry.externalId !== undefined) assert.match(entry.externalId, /^[A-Za-z0-9+=,.@:/_-]{2,1224}$/, 'Invalid STS external ID');
+      allowed.set(entry.roleArn, entry.externalId ?? null);
+    }
+    targets.set(target, allowed);
+  }
+  return targets;
+}
+
 export class AwsKmsInventory {
-  constructor(encoded, makeClient = sdkClient) {
+  constructor(encoded, makeClient = sdkClient, writeRoles) {
     this.makeClient = makeClient;
     this.clients = new Map();
-    this.targets = new Map();
-    const configuration = encoded ? JSON.parse(encoded) : {};
-    assert.ok(configuration && typeof configuration === 'object' && !Array.isArray(configuration), 'Set AWS KMS roles by target');
-    for (const [target, roles] of Object.entries(configuration)) {
-      assert.match(target, identifier);
-      assert.ok(Array.isArray(roles) && roles.length <= 16, 'Choose up to sixteen AWS roles per target');
-      const allowed = new Map();
-      for (const entry of roles) {
-        requireShape(entry, ['roleArn', ...(Object.hasOwn(entry, 'externalId') ? ['externalId'] : [])]);
-        assert.match(entry.roleArn, rolePattern, 'Expected the full IAM role ARN');
-        assert.ok(!allowed.has(entry.roleArn), 'Duplicate AWS KMS role on a target');
-        if (entry.externalId !== undefined) assert.match(entry.externalId, /^[A-Za-z0-9+=,.@:/_-]{2,1224}$/, 'Invalid STS external ID');
-        allowed.set(entry.roleArn, entry.externalId ?? null);
-      }
-      this.targets.set(target, allowed);
+    this.targets = configuredRoles(encoded);
+    this.writers = configuredRoles(writeRoles);
+    const readers = new Set([...this.targets.values()].flatMap(roles => [...roles.keys()]));
+    for (const roles of this.writers.values()) {
+      for (const role of roles.keys()) assert.ok(!readers.has(role), 'Use distinct AWS KMS inventory and action roles');
     }
   }
 
@@ -80,12 +91,13 @@ export class AwsKmsInventory {
     return [...(this.targets.get(target)?.keys() ?? [])];
   }
 
-  #context(target, roleArn, region) {
+  #context(target, roleArn, region, write = false) {
     const role = rolePattern.exec(roleArn);
-    assert.ok(role && this.targets.get(target)?.has(roleArn), 'Choose an AWS role approved for this Trustspan target');
+    const entries = (write ? this.writers : this.targets).get(target);
+    assert.ok(role && entries?.has(roleArn), 'Choose an AWS role approved for this Trustspan target');
     assert.ok(typeof region === 'string' && regionPattern.test(region) && role[1] === partition(region) && !/^us-iso/.test(region),
       'Choose an AWS Region in the enrolled role’s partition');
-    return { scope: prefix(region, role[2]), externalId: this.targets.get(target).get(roleArn) };
+    return { scope: prefix(region, role[2]), externalId: entries.get(roleArn) };
   }
 
   validate(target, { roleArn, region, reference }) {
@@ -96,12 +108,21 @@ export class AwsKmsInventory {
     return { roleArn, region, reference };
   }
 
-  #client(target, roleArn, region) {
-    const { scope, externalId } = this.#context(target, roleArn, region);
-    const key = JSON.stringify([target, roleArn, region]);
+  actionRoles(target, config) {
+    if (!alias.test(config.reference) || !this.targets.get(target)?.has(config.roleArn)) return [];
+    const reader = rolePattern.exec(config.roleArn);
+    return [...(this.writers.get(target)?.keys() ?? [])].filter(role => {
+      const writer = rolePattern.exec(role);
+      return reader && writer[1] === reader[1] && writer[2] === reader[2];
+    });
+  }
+
+  #client(target, roleArn, region, write = false) {
+    const { scope, externalId } = this.#context(target, roleArn, region, write);
+    const key = JSON.stringify([target, roleArn, region, write]);
     let client = this.clients.get(key);
     if (!client) {
-      client = this.makeClient({ roleArn, region, externalId });
+      client = this.makeClient({ roleArn, region, externalId, ...(write && { write }) });
       if (this.clients.size >= 64) {
         const oldest = this.clients.keys().next().value;
         this.clients.delete(oldest);
@@ -109,6 +130,36 @@ export class AwsKmsInventory {
       this.clients.set(key, client);
     }
     return { client, scope };
+  }
+
+  async requireDetached(target, config, keyArn) {
+    this.validate(target, { ...config, reference: keyArn });
+    const { client } = this.#client(target, config.roleArn, config.region);
+    const response = await send(client, new ListAliasesCommand({ KeyId: keyArn, Limit: 1 }), AbortSignal.timeout(25_000));
+    assert.ok(Array.isArray(response.Aliases) && !response.Aliases.length && !response.Truncated && !response.NextMarker,
+      'AWS KMS still reports an alias on the predecessor, or alias coverage is incomplete');
+  }
+
+  async confirmAlias(target, config, keyArn) {
+    assert.match(config.reference, alias);
+    const { client, scope } = this.#client(target, config.roleArn, config.region);
+    const { KeyMetadata } = await send(client, new DescribeKeyCommand({ KeyId: scope + config.reference }), AbortSignal.timeout(25_000));
+    assert.equal(physicalArn(KeyMetadata, scope), keyArn, 'AWS KMS alias target changed during verification');
+    assert.equal(KeyMetadata.KeyState, 'Enabled', 'AWS KMS alias target is no longer enabled');
+  }
+
+  async write(target, config, roleArn, proposal) {
+    assert.ok(this.actionRoles(target, config).includes(roleArn), 'Choose a separate AWS action role from the enrolled account and Region');
+    assert.equal(proposal.before.alias, config.reference);
+    assert.ok(['cutover', 'disable'].includes(proposal.action), 'Choose a supported AWS KMS write');
+    const reference = proposal.action === 'cutover' ? proposal.before.successor.version : proposal.before.previous.version;
+    this.validate(target, { ...config, reference });
+    const { client } = this.#client(target, roleArn, config.region, true);
+    const command = proposal.action === 'cutover' ? new UpdateAliasCommand({ AliasName: config.reference, TargetKeyId: reference }) :
+      new DisableKeyCommand({ KeyId: reference });
+    const output = await send(client, command, AbortSignal.timeout(30_000));
+    const requestId = output?.$metadata?.requestId;
+    return typeof requestId === 'string' && /^[A-Za-z0-9-]{1,128}$/.test(requestId) ? requestId : null;
   }
 
   async discover(target, input) {
