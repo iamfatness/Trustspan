@@ -1,0 +1,130 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as httpServer } from 'node:http';
+import { createServer as httpsServer, request } from 'node:https';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { evidenceKeyId } from '../../src/operator-evidence.mjs';
+import { hash } from '../../src/release-state.mjs';
+import { collectRuntimeConsumer, processConsumerResponder } from '../../src/trust-consumer-collector.mjs';
+import { signConsumerEvidence, TrustConsumers } from '../../src/trust-consumers.mjs';
+
+const pemDirectory = mkdtempSync(join(tmpdir(), 'trustspan-process-'));
+const socketPath = join(pemDirectory, 'state.sock');
+const stamp = () => new Date().toISOString();
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const pem = name => readFileSync(join(pemDirectory, name + '.pem'));
+const shell = args => execFileSync('openssl', args, { cwd: pemDirectory, stdio: 'pipe' });
+function root(name) {
+  shell(['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '2', '-subj', '/CN=' + name,
+    '-keyout', name + '-key.pem', '-out', name + '.pem']);
+}
+function certificate(name, issuer, extension) {
+  shell(['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-subj', '/CN=' + name,
+    '-keyout', name + '-key.pem', '-out', name + '.csr']);
+  writeFileSync(join(pemDirectory, name + '.ext'), extension + '\n');
+  shell(['x509', '-req', '-days', '2', '-in', name + '.csr', '-CA', issuer + '.pem', '-CAkey', issuer + '-key.pem',
+    '-CAcreateserial', '-extfile', name + '.ext', '-out', name + '.pem']);
+}
+
+const binding = { targetSha256: hash('process target'), workflow: 'checkout', version: hash('plan'), path: hash('checkout application'),
+  policy: hash('test release policy'), lane: 'live', vantage: 'storefront', consumer: 'payment-verifier' };
+const makeKey = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+const [issuer, distribution, runtime] = [makeKey(), makeKey(), makeKey()];
+const rule = { id: binding.consumer, path: binding.path, vantage: binding.vantage, store: 'static-bundle', refresh: 'manual',
+  issuer: evidenceKeyId(issuer.publicKey), distribution: evidenceKeyId(distribution.publicKey), runtime: evidenceKeyId(runtime.publicKey) };
+const scope = { selected: { targetSha256: binding.targetSha256 }, trust: { evidenceKeys: [issuer, distribution, runtime].map(key => key.publicKey) } };
+const database = new DatabaseSync(':memory:');
+const store = new TrustConsumers(database);
+const workflow = { id: binding.workflow, version: binding.version, maxAgeSeconds: 120, consumers: [rule] };
+const servers = [];
+const start = stamp();
+let loaded;
+let exercised = null;
+const record = (event, key) => store.record(event, signConsumerEvidence(event, key.privateKey), Date.now());
+const assess = expected => store.assess(workflow, scope, binding.policy, 'live', Date.now(), start, { [rule.id]: expected }, true)[0];
+const collect = async () => {
+  const events = await collectRuntimeConsumer(binding, socketPath);
+  for (const event of events) record(event, runtime);
+  return events;
+};
+try {
+  root('server-root');
+  root('old-root');
+  root('new-root');
+  certificate('checkout', 'server-root', 'extendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1');
+  certificate('old-client', 'old-root', 'extendedKeyUsage=clientAuth');
+  certificate('new-client', 'new-root', 'extendedKeyUsage=clientAuth');
+  const bundle = join(pemDirectory, 'checkout-trust.pem');
+  writeFileSync(bundle, pem('old-root'));
+  const identity = { key: pem('checkout-key'), cert: pem('checkout') };
+  const seen = new WeakMap();
+  const service = httpsServer({ ...identity, ca: readFileSync(bundle), requestCert: true, rejectUnauthorized: true },
+    (incoming, response) => {
+      if (incoming.method !== 'GET' || incoming.url !== '/checkout') {
+        response.writeHead(404).end();
+        return;
+      }
+      const effective = seen.get(incoming.socket);
+      response.end('checkout accepted', () => { exercised = { digest: effective, stateAt: stamp() }; });
+    });
+  loaded = { digest: digest(readFileSync(bundle)), stateAt: stamp() };
+  service.on('secureConnection', socket => seen.set(socket, loaded.digest));
+  service.listen(0, '127.0.0.1');
+  servers.push(service);
+  await once(service, 'listening');
+  const stateService = httpServer(processConsumerResponder(binding, () => ({ loaded, exercised })));
+  stateService.listen(socketPath);
+  servers.push(stateService);
+  await once(stateService, 'listening');
+  chmodSync(socketPath, 0o600);
+  const checkout = name => new Promise((resolve, reject) => {
+    const connection = request({ hostname: '127.0.0.1', port: service.address().port, path: '/checkout',
+      key: pem(name + '-key'), cert: pem(name), ca: pem('server-root'), agent: false, signal: AbortSignal.timeout(2000) }, response => {
+      response.setEncoding('utf8');
+      let body = '';
+      response.on('data', chunk => { body += chunk; });
+      response.on('end', () => resolve(body));
+    });
+    connection.on('error', reject);
+    connection.end();
+  });
+
+  assert.equal(await checkout('old-client'), 'checkout accepted');
+  const oldDigest = loaded.digest;
+  const newDigest = digest(pem('new-root'));
+  for (const [stage, key] of [['issued', issuer], ['distributed', distribution]]) {
+    const observedAt = stamp();
+    if (stage === 'distributed') writeFileSync(bundle, pem('new-root'));
+    record({ ...binding, stage, digest: newDigest, stateAt: observedAt, observedAt, validUntil: null }, key);
+  }
+  assert.equal(digest(readFileSync(bundle)), newDigest);
+  assert.equal(await checkout('old-client'), 'checkout accepted');
+  await assert.rejects(checkout('new-client'));
+  await collect();
+  assert.equal(assess(newDigest).status, 'loaded-different-digest');
+  assert.equal(assess(newDigest).stages.exercised.event.digest, oldDigest);
+  await assert.rejects(collectRuntimeConsumer({ ...binding, vantage: 'other-location' }, socketPath), /another enrollment/);
+
+  const next = readFileSync(bundle);
+  service.setSecureContext({ ...identity, ca: next });
+  service.setTicketKeys(randomBytes(48));
+  loaded = { digest: digest(next), stateAt: stamp() };
+  await collect();
+  assert.equal(assess(newDigest).status, 'exercised-different-digest');
+  await assert.rejects(checkout('old-client'));
+  assert.equal(await checkout('new-client'), 'checkout accepted');
+  await collect();
+  assert.equal(assess(newDigest).status, 'ready');
+  const missing = await collectRuntimeConsumer(binding, join(pemDirectory, 'missing.sock'));
+  assert.ok(missing.every(event => event.digest === null && event.stateAt === null));
+  console.log('Verified file delivery, manual TLS process reload, independent use, and unknown state when the collector is unavailable.');
+} finally {
+  for (const server of servers) await new Promise(resolve => server.close(resolve));
+  database.close();
+  rmSync(pemDirectory, { recursive: true, force: true });
+}
