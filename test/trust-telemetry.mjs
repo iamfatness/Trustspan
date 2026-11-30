@@ -11,6 +11,7 @@ import { TrustOperations } from '../src/trust-operations.mjs';
 import { signTelemetry, telemetryProfiles } from '../src/trust-telemetry.mjs';
 import { telemetryBatch, readTelemetrySource } from '../src/trust-telemetry-collector.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
+import { inventoryCbom } from '../src/trust-cbom.mjs';
 
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const [observer, adapter, verifier, business, coordinator] = Array.from({ length: 5 }, key);
@@ -79,6 +80,23 @@ assert.equal(trust.observeTelemetry(target, workflow.id, signTelemetry(gateway, 
 assert.equal(trust.observeTelemetry(target, workflow.id, signTelemetry(gateway, adapter.privateKey), start + 11).accepted, 0);
 assert.throws(() => trust.observeTelemetry(target, workflow.id, signTelemetry(gateway, observer.privateKey), start + 11), /source.*signer/);
 assert.equal(ingest('tls', gateway.events, 11).accepted, 0, 'A new batch can overlap without double counting');
+const certificateSha256 = hash('mesh client leaf');
+const verifiedIssuerSha256 = hash('mesh verified issuer');
+const meshPeer = { peerFingerprint: certificateSha256.toUpperCase(), verifiedIssuerFingerprint: verifiedIssuerSha256 };
+const meshGateway = telemetryBatch(config('tls'), [
+  { id: 'verified-peer', at: at(8), tlsVersion: 'TLSv1.3', ...meshPeer },
+  { id: 'unverified-issuer', at: at(9), tlsVersion: 'TLSv1.3', ...meshPeer, verifiedIssuerFingerprint: '-' },
+  { id: 'rejected-peer', at: at(9), tlsVersion: 'TLSv1.3', ...meshPeer, transportFailure: 'certificate verify failed' },
+], 'envoy-mtls', at(10));
+const meshEvents = Object.fromEntries(meshGateway.events.map(event => [event.outcome, event]));
+assert.equal(meshGateway.events.length, 3);
+assert.deepEqual(meshEvents.passed.tlsPeer, { certificateSha256, verifiedIssuerSha256 });
+assert.equal(meshEvents.unknown.tlsPeer, undefined);
+assert.equal(meshEvents.failed.tlsPeer, undefined);
+signTelemetry(meshGateway, adapter.privateKey);
+const invalidMeshGateway = structuredClone(meshGateway);
+invalidMeshGateway.events.find(event => event.outcome === 'failed').tlsPeer = meshEvents.passed.tlsPeer;
+assert.throws(() => signTelemetry(invalidMeshGateway, adapter.privateKey), /verified TLS peer requires an accepted TLS event/);
 const tokens = [item('long-lived', { algorithm: 'es256', lifetimeSeconds: 1200, operationSha256 }),
   item('unexpected-rsa', { id: digest, algorithm: 'rs256', lifetimeSeconds: null }), item('unknown-lifetime', { algorithm: 'es256' })];
 ingest('token', tokens, 12);
@@ -115,6 +133,26 @@ const notifications = [];
 await trust.deliver(target, { routes: [{ id: 'ops', group: group.id, type: 'teams', url: 'https://fixture.invalid/teams' }] },
   async (_, options) => { notifications.push(JSON.parse(options.body)); return new Response(null, { status: 204 }); }, start + 30_030);
 assert.ok(notifications[0].attachments[0].content.body.some(block => block.text.includes('trust-runtime-anomaly')));
+
+const livePeer = { ...meshEvents.passed, at: at(30_031) };
+ingest('tls', [livePeer], 30_031);
+const rehearsalCertificate = hash('rehearsal client leaf');
+ingest('tls', [{ ...livePeer, id: hash('rehearsal peer'), tlsPeer: {
+  ...livePeer.tlsPeer, certificateSha256: rehearsalCertificate,
+} }], 30_032, 'complete', { lane: 'rehearsal' });
+const inventoryAt = offset => inventoryCbom(trust, { map: () => ({ certificates: [] }) }, target, start + offset);
+const currentInventory = inventoryAt(30_032);
+const storefront = currentInventory.rows.find(row => row.vantage === 'storefront');
+assert.deepEqual(storefront.peerEvidence[0].peers, [{ certificateSha256, verifiedIssuerSha256, observedAt: livePeer.at }]);
+const peerComponents = currentInventory.bom.components.filter(item => item.hashes?.some(
+  digest => [certificateSha256, verifiedIssuerSha256].includes(digest.content)));
+assert.equal(peerComponents.length, 2);
+const pathService = currentInventory.bom.services.find(item => item.properties.some(property => property.name === 'trustspan:mtls-source'));
+assert.ok(peerComponents.every(item => currentInventory.bom.dependencies.some(edge =>
+  edge.ref === pathService['bom-ref'] && edge.dependsOn.includes(item['bom-ref']))));
+assert.doesNotMatch(JSON.stringify(currentInventory), new RegExp(rehearsalCertificate));
+assert.equal(inventoryAt(30_030).rows.some(row => row.peerEvidence), false, 'Exclude evidence received after export time');
+assert.equal(inventoryAt(60_032).rows.some(row => row.peerEvidence), false, 'Exclude stale evidence');
 
 const read = await readTelemetrySource({ type: 'grail', origin: 'https://tenant.apps.dynatrace.com',
   tokenEnv: 'GRAIL_FIXTURE_TOKEN', query: 'fetch logs | fields id', format: 'envoy' }, {

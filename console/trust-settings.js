@@ -84,7 +84,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       ' SSH host checks verified · ' + coverage.sshUserVerified + ' user certificates accepted', 'meta');
     if (coverage.verifierRequired) node(block, 'p',
       `${coverage.verifierObserved} of ${coverage.verifierRequired} required verifier decisions have current signed evidence`, 'meta');
-    for (const { workflow, from, to, vantage, transport, verifiers, ssh } of rows) {
+    for (const { workflow, from, to, vantage, transport, verifiers, ssh, peerEvidence = [] } of rows) {
       const path = node(paths, 'li', '', 'trust-path');
       node(path, 'strong', [workflow, from + ' → ' + to, vantage].filter(Boolean).join(' · '));
       if (ssh) {
@@ -92,13 +92,25 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           ' · User certificate · ' + words(ssh.userTrust), 'meta');
         if (ssh.hostKey) node(path, 'p', 'Pinned key · ' + ssh.hostKey.algorithm + ' · ' + ssh.hostKey.bits + ' bits', 'meta');
       } else if (!transport) {
-        node(path, 'p', 'Current cryptographic use is unverified.', 'meta');
+        node(path, 'p', 'Current TLS client probe metadata is unavailable.', 'meta');
       } else {
         node(path, 'p', [transport.protocol, transport.cipher, transport.keyExchange ? 'Key establishment · ' + transport.keyExchange :
           'Key establishment unverified'].filter(Boolean).join(' · '), 'meta');
         node(path, 'p', [transport.publicKeyAlgorithm ? 'Server public key · ' + transport.publicKeyAlgorithm : 'Server public key algorithm unverified',
           transport.rsaBits ? transport.rsaBits + ' bits' : transport.curve, transport.signatureOid ? 'Certificate signature OID · ' + transport.signatureOid :
             'Certificate signature algorithm unverified'].filter(Boolean).join(' · '), 'meta');
+      }
+      for (const source of peerEvidence) {
+        const details = node(path, 'details', '', 'trust-draft');
+        node(details, 'summary', ['Verified mTLS client certificates', source.source, words(source.status)].join(' · '));
+        for (const peer of source.peers) {
+          node(details, 'p', 'Client certificate SHA-256', 'meta');
+          node(details, 'code', peer.certificateSha256, 'trust-fingerprint');
+          node(details, 'p', 'Verified issuer SHA-256', 'meta');
+          node(details, 'code', peer.verifiedIssuerSha256, 'trust-fingerprint');
+          node(details, 'p', peer.observedAt, 'meta');
+        }
+        if (source.truncated) node(details, 'p', 'Showing the 20 most recently observed certificate and issuer pairs.', 'meta');
       }
       for (const item of verifiers) {
         node(path, 'p', [item.profile ?? 'Verifier', item.purpose, item.status].join(' · ').replaceAll('-', ' '), 'meta');

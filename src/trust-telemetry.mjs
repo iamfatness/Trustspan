@@ -57,7 +57,8 @@ export function validateTelemetry(event) {
     'Submit up to 250 events per available batch');
   const seen = new Set();
   for (const item of event.events) {
-    requireShape(item, ['id', 'at', 'outcome', 'reason', 'algorithm', 'lifetimeSeconds', 'operationSha256']);
+    requireShape(item, ['id', 'at', 'outcome', 'reason', 'algorithm', 'lifetimeSeconds', 'operationSha256',
+      ...(Object.hasOwn(item, 'tlsPeer') ? ['tlsPeer'] : [])]);
     assert.match(item.id, sha256);
     assert.ok(!seen.has(item.id), 'Telemetry batch repeats an event ID');
     seen.add(item.id);
@@ -66,6 +67,12 @@ export function validateTelemetry(event) {
     if (item.operationSha256 !== null) assert.match(item.operationSha256, sha256);
     if (item.algorithm !== null) assert.match(item.algorithm, algorithm, 'Use a normalized algorithm or protocol identifier');
     if (item.lifetimeSeconds !== null) assert.ok(['token', 'federation'].includes(event.profile) && bounded(item.lifetimeSeconds, 0, 31_536_000));
+    if (Object.hasOwn(item, 'tlsPeer')) {
+      requireShape(item.tlsPeer, ['certificateSha256', 'verifiedIssuerSha256']);
+      assert.ok(event.profile === 'tls' && item.outcome === 'passed' && /^tlsv1(?:\.[0-3])?$/.test(item.algorithm ?? ''),
+        'A verified TLS peer requires an accepted TLS event');
+      for (const value of Object.values(item.tlsPeer)) assert.match(value, sha256);
+    }
     assert.ok(item.outcome === 'passed' && item.reason === 'accepted' || item.outcome === 'unknown' && item.reason === 'unobserved' ||
       item.outcome === 'failed' && failures[event.profile].includes(item.reason), 'Use a normalized result for the enrolled telemetry profile');
   }
@@ -166,6 +173,24 @@ export class TrustTelemetry {
         .all(...params).map(row => ({ event: JSON.parse(row.document), result: row.result, reason: row.reason })) : null;
       return { rule, path: workflow.paths.find(item => item.id === rule.path), status, start, counts, findings, failurePercent: rate,
         lastHeartbeat: last?.observed_at ?? null, expiresAt: date(deadline), ...(recent && { recent }) };
+    });
+  }
+
+  verifiedPeers(workflow, scope, now) {
+    const at = date(now);
+    const query = this.db.prepare(`SELECT json_extract(document,'$.tlsPeer.certificateSha256') AS certificateSha256,
+      json_extract(document,'$.tlsPeer.verifiedIssuerSha256') AS verifiedIssuerSha256,
+      max(occurred_at) AS observedAt FROM trust_runtime_events
+      WHERE scope=? AND workflow=? AND version=? AND source=? AND stream=? AND occurred_at>=?
+        AND occurred_at<=? AND received_at<=? AND result='passed' AND json_type(document,'$.tlsPeer')='object'
+      GROUP BY certificateSha256,verifiedIssuerSha256 ORDER BY observedAt DESC, certificateSha256, verifiedIssuerSha256 LIMIT 21`);
+    return (workflow.runtimeStatus ?? []).flatMap(({ rule, status }) => {
+      if (rule.profile !== 'tls' || ['stale', 'unavailable', 'awaiting-source'].includes(status)) return [];
+      const earliest = date(Math.max(Date.parse(workflow.monitoringSince), now - rule.heartbeatSeconds * 1000));
+      const rows = query.all(scope, workflow.id, workflow.version, rule.source,
+        checkStream(workflow.policy, 'live', rule.vantage), earliest, at, at);
+      return rows.length ? [{ path: rule.path, vantage: rule.vantage, source: rule.source, status,
+        truncated: rows.length > 20, peers: rows.slice(0, 20).map(row => ({ ...row })) }] : [];
     });
   }
 

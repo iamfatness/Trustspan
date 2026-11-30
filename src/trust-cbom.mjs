@@ -115,6 +115,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
     }
   }
   for (const workflow of workflows) {
+    const peerSources = workflow.runtimeStatus?.length ? trust.telemetry.verifiedPeers(workflow, scope, now) : [];
     const checks = workflow.health.paths.flatMap(item => pathChecks(item).map(check => ({ ...check, path: item.path })));
     for (const check of checks) {
       const fresh = Date.parse(check.expiresAt) > now;
@@ -128,8 +129,10 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       } : null;
       const verifiers = (check.decisions ?? []).map(({ decision, purpose, status, observedAt }) => ({ purpose, status, observedAt,
         ...(decision && { profile: decision.profile, credential: decision.credentialSha256, artifact: decision.artifactSha256 ?? null }) }));
+      const peerEvidence = peerSources.filter(item => item.path === check.path.id && item.vantage === (check.vantage ?? null));
       const row = { workflow: workflow.name, from: check.path.from.name, to: check.path.to.name,
         status: check.status, observedAt: check.observedAt, transport, verifiers, ...(ssh && { ssh }),
+        ...(peerEvidence.length && { peerEvidence }),
         ...(check.vantage && { vantage: check.vantage }) };
       rows.push(row);
       const pathRef = ref('path', { workflow: workflow.id, path: check.path.id, ...(check.vantage && { vantage: check.vantage }) });
@@ -139,6 +142,21 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       const app = { name: 'Workflow path ' + pathRef.slice(-12), 'bom-ref': pathRef, properties: [] };
       services.push(app);
       if (ssh) addSsh(app, enrollment, fresh ? check.ssh : null, check.observedAt);
+      for (const source of peerEvidence) {
+        app.properties.push(property('mtls-source', source.source), property('mtls-source-coverage', JSON.stringify({
+          source: source.source, status: source.status, truncated: source.truncated,
+        })));
+        for (const peer of source.peers) {
+          const leaf = ref('certificate', peer.certificateSha256);
+          const issuer = ref('certificate', peer.verifiedIssuerSha256);
+          if (!components.has(leaf)) addCertificate({ sha256: peer.certificateSha256 });
+          if (!components.has(issuer)) addCertificate({ sha256: peer.verifiedIssuerSha256 });
+          app.properties.push(property('mtls-verified-peer', JSON.stringify({
+            source: source.source, client: leaf, verifiedIssuer: issuer, observedAt: peer.observedAt,
+          })));
+          addUses(pathRef, [leaf, issuer]);
+        }
+      }
       for (const item of verifiers) {
         app.properties.push(property('verifier-coverage', item.purpose + ':' + item.status));
         if (!item.credential) continue;
