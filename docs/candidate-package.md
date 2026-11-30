@@ -31,6 +31,16 @@ The same connected fixture generation also records `delegated-agent-action.json`
 node test/control/verify-delegated-action.mjs /path/to/delegated-agent-action.json "$(cat /path/to/SOURCE_COMMIT)"
 ```
 
+## Verify the shared CA cutover on a current candidate
+
+The RSA evidence directory contains three signed policy and recovery rehearsals per staging target. Current candidates also include five live gateway observations in each target’s `trust-overlap` directory. The independent verifier checks that each cluster uses its own coordinator signing key and trust anchors. It checks acceptance of both chains during overlap, rejection of the retired upstream chain while ingress TLS still works, and successful workload delivery using the replacement chain.
+
+Run from the candidate source checkout after extracting the RSA evidence archive. The directory passed to the verifier must contain both `stage-east` and `stage-west`.
+
+```sh
+node test/control/verify-rsa-matrix.mjs /path/to/extracted-rsa-evidence "$(cat /path/to/SOURCE_COMMIT)"
+```
+
 ## Verify emergency rotation and supply-chain recovery
 
 The candidate evidence archive also includes `emergency-rotation.json` and `artifact-recovery.json`. An independent install runner reproduces both scenarios from the extracted CLI and verifies the installed and packaged reports against the source commit. The emergency drill uses two isolated target fixtures, and artifact recovery uses local HTTPS and a file-backed deployment. The signed reports carry the hold, the affected paths and consumer state, the manual response, and the recovery evidence.

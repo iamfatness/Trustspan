@@ -37,7 +37,6 @@ jobs:
           bash test/control/bootstrap.sh "$RUNNER_TEMP/trustspan-rsa" rsa
           bash test/control/clean-runner.sh build "$RUNNER_TEMP/trustspan-rsa"
       - name: Exercise live trust overlap and retirement
-        if: matrix.target == 'stage-east'
         run: bash test/control/trust-overlap.sh "$RUNNER_TEMP/trustspan-rsa" "rehearsal/$STAGING_TARGET/trust-overlap"
       - name: Rehearse RSA retirement three times from clean runners
         run: |
