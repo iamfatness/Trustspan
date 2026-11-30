@@ -40,3 +40,5 @@ The collector issues named `get` operations for the enrolled Certificate, Certif
 A successful issuance can coexist with an older certificate still being served. The report presents `issued`, `trust`, and each probe's `leafComparison` and `anchorComparison` separately. A `different` result describes the sampled mismatch; repeat it after rollout or renewal to confirm whether it persists. A missing matching request, denied read, or stale resource status yields incomplete evidence. Endpoints can be enrolled without a Certificate or Bundle reference when the platform uses another PKI path.
 
 [cert-manager Certificate API](https://cert-manager.io/docs/reference/api-docs/#cert-manager.io/v1.Certificate) · [trust-manager](https://cert-manager.io/docs/trust/trust-manager/)
+
+The [certificate inventory workflow](https://github.com/iamfatness/Trustspan/actions/workflows/certificate-inventory.yml) stages an RSA-to-EC renewal and measures the serving discrepancy before a workload restart, using cert-manager v1.21.2 and trust-manager v0.26.0 in a disposable cluster.
