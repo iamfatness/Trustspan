@@ -16,6 +16,7 @@ import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { signTelemetry } from '../../src/trust-telemetry.mjs';
 import { signGraphSnapshot } from '../../src/trust-graph.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { signWindowsFleet } from '../../src/trust-windows-fleet.mjs';
 import { hash } from '../../src/release-state.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'trustspan-console-'));
@@ -79,7 +80,8 @@ try {
   const trustPreview = new TrustOperations(db, new Map([[selected.targetId, { selected }]]));
   const owner = { id: 'owner', name: 'Checkout owner' };
   const support = { id: 'support', name: 'Payments support' };
-  const entry = { id: 'checkout-service', name: 'Checkout gateway', ci: { id: 'checkout-ci', owner, support } };
+  const fleetHost = 'gateway-a.corp.example';
+  const entry = { id: 'checkout-service', name: 'Checkout gateway', ci: { id: 'checkout-ci', fqdn: fleetHost, owner, support } };
   const browserEntry = { id: 'entry:checkout', name: 'Customer browser' };
   const partner = { id: 'partner', name: 'Settlement partner' };
   const edges = [{ id: hash({ from: browserEntry.id, to: entry.id }), from: browserEntry, to: entry,
@@ -105,6 +107,10 @@ try {
   const adcsActionAPI = keyAPI.replace(/managed-keys$/, 'adcs-action');
   const adcsAccessAPI = keyAPI.replace(/managed-keys$/, 'adcs-action-access');
   const adcsRunnerAPI = keyAPI.replace(/managed-keys$/, 'adcs-runner');
+  const fleetAPI = keyAPI.replace(/managed-keys$/, 'windows-fleet');
+  const fleetObservationAPI = fleetAPI + '-observation';
+  const fleetEnrollAPI = fleetAPI + '-enroll';
+  const windowsObservationAPI = fleetAPI.replace(/windows-fleet$/, 'windows-observation');
   const dnsAccount = 'a'.repeat(32);
   const dnsZone = { id: 'b'.repeat(32), name: 'corp.example' };
   const invalidDns = { id: 'cloudflare-edge', revision: null, accountId: dnsAccount, token: '' };
@@ -120,6 +126,9 @@ try {
   assert.equal((await keyRequest('collector', adcsActionAPI + '?operation=propose', {})).status, 403);
   assert.equal((await keyRequest('operator', adcsRunnerAPI + '?operation=submit', {})).status, 403);
   assert.equal((await keyRequest('collector', adcsRunnerAPI + '?operation=submit', {})).status, 409);
+  assert.equal((await keyRequest('approver', fleetAPI, {})).status, 403);
+  assert.equal((await keyRequest('approver', fleetEnrollAPI, {})).status, 403);
+  assert.equal((await keyRequest('collector', fleetAPI)).status, 403);
   const initialKey = { id: 'payments-test', revision: null, token: 'fixture-key-token', configuration: { label: 'Endpoint RBAC test',
     origin: 'https://127.0.0.1:1', namespace: '', scope: 'transit', name: 'payments', intervalMinutes: 5, bindings: [] } };
   assert.equal((await keyRequest('approver', keyAPI, initialKey)).status, 403);
@@ -401,6 +410,55 @@ try {
   await page.unroute(issuersPath);
   await page.unroute('**' + adcsAccessAPI);
   await page.unroute('**' + adcsActionAPI + '?*');
+  await settingsView.selectOption('windows-fleet');
+  await page.getByText('Add Windows directory scope', { exact: true }).click();
+  await page.getByLabel('Directory scope ID').fill('web-ou');
+  await page.getByLabel('Active Directory DNS domain').fill('corp.example');
+  await page.getByLabel('Directory search base').fill('OU=Web,DC=corp,DC=example');
+  const fleetKey = key => digest(createPublicKey(key.publicKey).export({ type: 'spki', format: 'der' }));
+  await page.getByLabel('Directory signing key').selectOption(fleetKey(graphObserver));
+  await page.getByRole('button', { name: 'Save Windows directory scope' }).click();
+  await page.getByText('web-ou · corp.example · unverified', { exact: true }).waitFor();
+  const savedFleet = await (await keyRequest('operator', fleetAPI)).json();
+  const directoryScope = savedFleet.sources[0];
+  const directoryDocument = signWindowsFleet({ source: directoryScope.id, revision: directoryScope.revision,
+    targetSha256: savedFleet.targetSha256, domain: directoryScope.domain, searchBase: directoryScope.searchBase },
+  { domain: directoryScope.domain, searchBase: directoryScope.searchBase, state: 'current', hosts: [fleetHost] }, graphObserver.privateKey);
+  assert.equal((await keyRequest('collector', fleetObservationAPI, directoryDocument)).status, 200);
+  await settingsView.selectOption('topology');
+  await settingsView.selectOption('windows-fleet');
+  await page.getByText('web-ou · corp.example · current', { exact: true }).click();
+  await page.getByText('Review discovered hosts', { exact: true }).click();
+  await page.getByText(fleetHost, { exact: true }).click();
+  await page.getByText('Checkout gateway · ServiceNow CI FQDN', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Service for ' + fleetHost).inputValue(), entry.id);
+  await page.getByLabel('Signing key for ' + fleetHost).selectOption(fleetKey(partnerObserver));
+  await page.getByRole('button', { name: 'Select host for enrollment' }).click();
+  await page.getByRole('button', { name: 'Enroll selected Windows hosts' }).click();
+  await page.getByRole('heading', { name: 'Enrolled Windows hosts' }).waitFor();
+  const oldWindowsLeaf = hash('old Windows TLS leaf');
+  const [windowsEnrollment] = (await (await keyRequest('operator', fleetAPI)).json()).enrolled;
+  const expiry = new Date(Date.now() + 86400000).toISOString();
+  const hostPayload = { schemaVersion: 1, kind: 'windows-stores', targetSha256: savedFleet.targetSha256,
+    enrollment: windowsEnrollment.id, revision: windowsEnrollment.revision, observedAt: new Date().toISOString(),
+    inventory: { host: fleetHost, stores: [{ name: 'My', state: 'current', certificates: [{ sha256: oldWindowsLeaf, expiresAt: expiry }] },
+      { name: 'Root', state: 'current', certificates: [] }], iis: { state: 'current', bindings: [{ site: 'Checkout', ip: '*', port: 443, hostname: fleetHost,
+        mode: 'sni', store: 'My', configured: { sha256: hash('new Windows TLS leaf'), expiresAt: expiry }, local: { sha256: oldWindowsLeaf, expiresAt: expiry } }] } } };
+  assert.equal((await keyRequest('collector', windowsObservationAPI, seal(hostPayload, graphObserver.privateKey))).status, 409);
+  assert.equal((await keyRequest('collector', windowsObservationAPI, seal(hostPayload, partnerObserver.privateKey))).status, 200);
+  await page.getByLabel('Certificate SHA-256 fingerprint', { exact: true }).fill(oldWindowsLeaf);
+  await page.getByRole('button', { name: 'Find certificate in fleet' }).click();
+  const fleetMismatch = page.getByText('IIS is configured for a different certificate while local TLS still presents the selected one.', { exact: true });
+  await fleetMismatch.waitFor();
+  const fleetResult = await (await keyRequest('operator', fleetAPI + '-report?fingerprint=' + oldWindowsLeaf)).json();
+  assert.equal(verifyTrustExport(fleetResult.evidence, 'windows-fleet-report', verificationScope(verification)).matchingLocalListeners, 1);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await fleetMismatch.locator('..').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-windows-fleet-' + width + '.png'),
+    });
+  }
   await settingsView.selectOption('impact');
   await page.getByRole('heading', { name: 'Workflow impact' }).waitFor();
   await page.getByLabel('Dependency', { exact: true }).selectOption(hash('fixture-cert'));
@@ -496,9 +554,11 @@ try {
   await page.getByLabel('Service deployed on the host').selectOption('checkout-service');
   await page.getByRole('button', { name: 'Save Windows store enrollment' }).click();
   await page.getByRole('heading', { name: 'Windows certificate stores' }).waitFor();
-  await page.getByText('checkout.corp.example · Checkout gateway', { exact: true }).click();
-  await page.getByText('Windows store collector enrollment', { exact: true }).click();
-  await page.getByText(/"enrollment": "[a-f0-9]{64}"/).waitFor();
+  const checkoutHost = page.getByText('checkout.corp.example · Checkout gateway', { exact: true });
+  await checkoutHost.click();
+  const checkoutWindowsSettings = checkoutHost.locator('..');
+  await checkoutWindowsSettings.getByText('Windows store collector enrollment', { exact: true }).click();
+  await checkoutWindowsSettings.getByText(/"enrollment": "[a-f0-9]{64}"/).waitFor();
   await page.getByRole('button', { name: 'Trust health' }).click();
   await page.locator('summary').getByText('Checkout', { exact: true }).click();
   await page.getByText('Observer locations for Checkout gateway', { exact: true }).click();

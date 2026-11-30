@@ -148,11 +148,12 @@ async function fetchCmdb(serviceNow, fetcher, token) {
     }
   }
   const records = await cmdbRows(serviceNow, serviceNow.table ?? 'cmdb_ci_service', 'sys_idIN' + [...ciIds].join(','),
-    ['sys_id', 'name', 'correlation_id', ...Object.values(field)], fetcher, token);
+    [...new Set(['sys_id', 'name', 'correlation_id', 'fqdn', ...Object.values(field)])], fetcher, token);
   const cmdb = records.filter(row => ciIds.has(value(row.sys_id))).map(row => ({
     id: value(row.sys_id), name: text(label(row.name)), externalId: text(value(row.correlation_id)),
     owner: reference(row[field.owner]), support: reference(row[field.support]), change: reference(row[field.change]),
     criticality: text(label(row[field.criticality])),
+    ...(typeof value(row.fqdn) === 'string' && value(row.fqdn).trim() && { fqdn: value(row.fqdn).trim().toLowerCase().replace(/\.$/, '') }),
   }));
   const recordIds = new Set(cmdb.map(ci => ci.id));
   return { cmdb, relationships: relationships.filter(row => recordIds.has(row.from) && recordIds.has(row.to)) };

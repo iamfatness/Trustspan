@@ -24,6 +24,7 @@ import { AwsKmsInventory } from './trust-aws-kms.mjs';
 import { DnsProviders } from './trust-dns-providers.mjs';
 import { DnsActions } from './trust-dns-actions.mjs';
 import { AdcsActions } from './trust-adcs-actions.mjs';
+import { WindowsFleet } from './trust-windows-fleet.mjs';
 import { ManagedKeyActions } from './trust-managed-key-actions.mjs';
 import { impactReport, impactSubjects } from './trust-impact.mjs';
 import { inventoryCbom } from './trust-cbom.mjs';
@@ -109,6 +110,7 @@ const issuerLifecycle = new IssuerLifecycle(trust, setup, target => topology.map
 topology.issuerInventory = target => issuerLifecycle.snapshots(target);
 const issuerActions = new IssuerActions(trust, issuerLifecycle, setup, topology, writable);
 const adcsActions = new AdcsActions(trust, setup, issuerLifecycle, topology, writable);
+const windowsFleet = new WindowsFleet(trust, setup, topology);
 const managedKeys = new ManagedKeys(trust, setup, writable, fetch, new AwsKmsInventory(process.env.TRUSTSPAN_AWS_KMS_ROLES,
   undefined, process.env.TRUSTSPAN_AWS_KMS_WRITE_ROLES));
 const keyActions = new ManagedKeyActions(trust, setup, managedKeys, writable);
@@ -135,8 +137,18 @@ async function handle(req, res) {
   if (!principal) problem(401, 'Supply an enrolled access token');
   const workflowRoute = /^\/api\/v1\/trust-workflows\/([a-z][a-z0-9-]{0,62})(?:\/([a-z][a-z0-9-]{0,62})(?:\/([a-z-]+))?)?$/.exec(path);
   const adcsRunnerRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/adcs-runner$/.exec(path);
-  if (principal.role === 'collector' && !(req.method === 'POST' && (adcsRunnerRoute || ['telemetry', 'graph-source'].includes(workflowRoute?.[3])))) {
+  const fleetReceipt = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(windows-observation|windows-fleet-observation)$/.exec(path);
+  if (principal.role === 'collector' && !(req.method === 'POST' && (adcsRunnerRoute || fleetReceipt || ['telemetry', 'graph-source'].includes(workflowRoute?.[3])))) {
     problem(403, 'Collector access is limited to signed source submissions');
+  }
+  if (fleetReceipt && req.method === 'POST') {
+    const [, target, operation] = fleetReceipt;
+    if (principal.role === 'collector') allow(principal, target, 'collector');
+    else allow(principal, target, 'operator');
+    if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+    const input = await body(req);
+    return json(res, 200, operation === 'windows-fleet-observation' ? windowsFleet.publish(target, input) :
+      topology.publishWindowsStores(target, input, Date.now(), principal.role === 'collector'));
   }
   if (path === '/api/v1/session' && req.method === 'GET') return json(res, 200, { role: principal.role,
     targets: principal.targets.map(target => ({ id: target, integrations: setup.can(principal, target, 'integrations'),
@@ -202,7 +214,7 @@ async function handle(req, res) {
     if (req.method === 'GET') return json(res, 200, { workflows: trust.list(transitionsTarget).map(({ id, name, policy }) => ({ id, name, policy })) });
     return json(res, 200, transitionReport(trust, transitionsTarget, await body(req)));
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-observation|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-write-access|dns-action)$/.exec(path);
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-enroll|windows-fleet-report|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-write-access|dns-action)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
@@ -214,6 +226,10 @@ async function handle(req, res) {
       if (action === 'integrations') return json(res, 200, { ...setup.view(target), discovery: discovery.status(target) });
       if (action === 'access') return json(res, 200, { principals: setup.access(target, principals) });
       if (action === 'topology') return json(res, 200, topology.map(target));
+      if (action === 'windows-fleet') return json(res, 200, windowsFleet.view(target, setup.can(principal, target, 'topology') ||
+        setup.can(principal, target, 'integrations')));
+      if (action === 'windows-fleet-report') return json(res, 200, windowsFleet.report(target, url.searchParams.get('fingerprint'), Date.now(),
+        Number(url.searchParams.get('offset') ?? 0)));
       if (action === 'dns-providers') {
         const view = dnsProviders.view(target, Date.now(), url.searchParams.get('zone'));
         return json(res, 200, view.sources ? { ...view, actionAccess: dnsActions.access(target, view.sources), actions: dnsActions.list(target) } : view);
@@ -254,7 +270,9 @@ async function handle(req, res) {
     if (req.method === 'POST') {
       if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
       if (action === 'topology' && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
-      if (['adcs-observation', 'windows-observation'].includes(action)) allow(principal, target, 'operator');
+      if (action === 'adcs-observation') allow(principal, target, 'operator');
+      if (action === 'windows-fleet' && !setup.can(principal, target, 'integrations')) problem(403, 'Integration management access is required');
+      if (action === 'windows-fleet-enroll' && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
       if (['issuers', 'refresh-issuer', 'issuer-write-access', 'adcs-action-access', 'managed-keys', 'refresh-key', 'managed-key-access', 'managed-key-discovery'].includes(action) &&
         !setup.can(principal, target, 'integrations')) {
         problem(403, 'Integration management access is required');
@@ -263,6 +281,14 @@ async function handle(req, res) {
         problem(403, 'Integration management access is required');
       }
       const input = await body(req);
+      if (action === 'windows-fleet') {
+        windowsFleet.configure(target, principal.id, input);
+        return json(res, 200, windowsFleet.view(target, true));
+      }
+      if (action === 'windows-fleet-enroll') {
+        windowsFleet.enroll(target, principal.id, input);
+        return json(res, 200, windowsFleet.view(target, true));
+      }
       if (action === 'adcs-action-access') {
         adcsActions.configure(target, principal.id, input);
         return json(res, 200, { access: adcsActions.access(target, input.provider) });
@@ -394,7 +420,6 @@ async function handle(req, res) {
       if (action === 'access') return json(res, 200, { principals: setup.grant(target, principal.id, input, principals) });
       if (action === 'topology') return json(res, 200, topology.edit(target, principal.id, input));
       if (action === 'adcs-observation') return json(res, 200, issuerLifecycle.publishAdcs(target, input));
-      if (action === 'windows-observation') return json(res, 200, topology.publishWindowsStores(target, input));
       if (action === 'issuers') {
         issuerLifecycle.configure(target, principal.id, input);
         if (input.provider && input.provider.kind !== 'adcs') void issuerLifecycle.refresh(target, input.id).catch(() => {});

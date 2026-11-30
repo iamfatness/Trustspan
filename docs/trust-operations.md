@@ -126,6 +126,26 @@ pwsh -File src/trust-windows-store.ps1 |
 
 This collector reads public certificates from `LocalMachine\My` and `LocalMachine\Root`. The map tracks freshness for each enrolled host, links fingerprints to the associated service, and uses them to identify potential workflow exposure. Installation, issuer status and a client-observed certificate are distinct evidence sources.
 
+### Discover Windows hosts and find certificates still in use
+
+Open **Trust setup → Windows fleet**. An integration manager enrolls a directory DNS domain, search base and directory signing key. Export the collector configuration to a domain-joined runner and set its target-scoped collector bearer and signing key. The runner reads enabled AD computer accounts with DNS names from the selected subtree, capped at 500 entries. It reports unavailable or partial coverage when applicable. [Microsoft DirectorySearcher](https://learn.microsoft.com/en-us/dotnet/api/system.directoryservices.directorysearcher)
+
+~~~powershell
+pwsh -File src/trust-windows-directory.ps1 -Domain corp.example -SearchBase 'OU=Web,DC=corp,DC=example' |
+  node src/trust-windows-fleet.mjs C:\trustspan\windows-directory.json
+~~~
+
+Review discovered hostnames. Exact ServiceNow CI or enrolled workflow DNS name matches suggest a service. The operator can correct the suggested service or choose one for an unmatched host. Select a target-enrolled signing key for each host and enroll up to 50 at once. The console provides per-host collector configuration when the batch completes. In the enrolled host view you can correct an existing association and reissue the collector configuration.
+
+~~~powershell
+pwsh -File src/trust-windows-store.ps1 -InspectIis -ProbeIis |
+  node src/trust-windows-store.mjs C:\trustspan\windows-host.json
+~~~
+
+Run on the host with read access to its machine certificate stores and IIS configuration. **InspectIis** reads HTTPS bindings. **ProbeIis** additionally attempts a local TLS handshake on addresses assigned to that machine or on loopback, with the configured server name when available. The collector defaults to at most 32 bindings and 12 listeners probed per collection. Missing or unprobed certificates remain unverified. The local handshake records the presented public leaf. The workflow's enrolled client probes still decide customer trust and recovery. [Microsoft IIS binding model](https://learn.microsoft.com/en-us/dotnet/api/microsoft.web.administration.binding.protocol?view=iis-dotnet)
+
+Search by the previous certificate's SHA-256 fingerprint to see which stores still contain it, which IIS bindings point to it, and which local TLS listeners still serve it. The fleet report pages include up to 50 host enrollments and keep signed evidence for each host. Verify a downloaded page using `node src/trust-verify.mjs windows-fleet-report report.json verification.json`. The fixture uses directory and IIS configuration data with real loopback TLS. End-to-end domain and IIS service qualification is deferred.
+
 ### Delegate AD CS issuance and renewal
 
 Under the CA in **Issuer lifecycle**, refresh the signed inventory. In **Delegated AD CS enrollment**, select a published version 2 or later template. Pin its directory OID and the issuing CA certificate. Set the allowed DNS suffix, maximum lifetime and an enrolled action runner signing key. The domain-joined runner uses a Windows identity with enrollment rights for the selected template. Configure the template for server authentication with digital signature and optional key encipherment. Use the CA and template ACLs to enforce where the Windows identity may submit. [Microsoft template extension](https://learn.microsoft.com/en-us/windows/win32/api/certenroll/nn-certenroll-ix509extensiontemplate)

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { validateDnsPolicy } from './trust-dns.mjs';
-import { freshness, openSignedEnvelope } from './operator-evidence.mjs';
+import { evidenceKeyId, freshness, openSignedEnvelope } from './operator-evidence.mjs';
 import { validateWindowsStores, windowsHostname } from './trust-windows-store.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 
@@ -160,6 +160,14 @@ export class TrustTopology {
           certificate.services.push({ id: enrollment.service, source, host: enrollment.host });
         }
       }
+      for (const binding of enrollment.iis?.bindings ?? []) {
+        for (const [kind, leaf] of [['windows-iis-binding', binding.configured], ['windows-local-tls', binding.local]]) {
+          if (!leaf) continue;
+          const certificate = add(leaf, kind, enrollment.observedAt, enrollment.iis.state);
+          certificate.services.push({ id: enrollment.service, source: kind, host: enrollment.host, site: binding.site,
+            port: binding.port, hostname: binding.hostname });
+        }
+      }
     }
     for (const { id, kind, value } of corrections) {
       if (kind !== 'certificate') continue;
@@ -171,6 +179,44 @@ export class TrustTopology {
     return { revision: hash({ snapshot, corrections }), services: snapshot?.services ?? [],
       workflows: snapshot?.workflows ?? [], cis: snapshot?.ciOptions ?? [], certificates: [...certificates.values()], corrections,
       targetSha256: this.scope(target), windowsStores };
+  }
+
+  #windowsValue(target, map, value, prior) {
+    requireShape(value, ['host', 'service', 'maxAgeSeconds', ...(Object.hasOwn(value, 'signer') ? ['signer'] : [])]);
+    assert.ok(typeof value.host === 'string' && map.services.some(item => item.id === value.service) && !value.service.startsWith('entry:'),
+      'Choose the service for this host');
+    const host = value.host.toLowerCase().replace(/\.$/, '');
+    assert.match(host, windowsHostname, 'Enter the Windows DNS hostname');
+    assert.ok(Number.isInteger(value.maxAgeSeconds) && value.maxAgeSeconds >= 300 && value.maxAgeSeconds <= 604800,
+      'Store freshness must be between 300 seconds and seven days');
+    const signer = value.signer ?? null;
+    if (signer !== null) {
+      assert.match(signer, sha256, 'Choose an enrolled Windows host signing key');
+      assert.ok(this.trust.scope(target).trust.evidenceKeys.some(key => evidenceKeyId(key) === signer), 'Windows signing key is outside the target');
+      assert.ok(!map.windowsStores.some(item => item.id !== prior?.id && item.signer === signer && item.host !== host),
+        'Use a separate signing key for each Windows host');
+    }
+    return { ...value, host, ...(signer !== null && { signer }), revision: hash({ value, prior: prior?.revision, at: new Date().toISOString() }) };
+  }
+
+  enrollWindowsBatch(target, actor, revision, entries) {
+    assert.ok(Array.isArray(entries) && entries.length >= 1 && entries.length <= 50, 'Select up to 50 Windows hosts');
+    return this.trust.transaction(() => {
+      const map = this.map(target);
+      assert.equal(revision, map.revision, 'Topology changed. Reload before enrolling hosts.');
+      const insert = this.db.prepare("INSERT INTO trust_topology_edits VALUES (?,'windows-store',?,?)");
+      const history = this.db.prepare('INSERT INTO trust_topology_history VALUES (?,?,?,?,?)');
+      for (const entry of entries) {
+        assert.ok(entry.signer, 'Pin an enrolled signing key for each Windows host');
+        const value = this.#windowsValue(target, map, entry);
+        assert.ok(!map.windowsStores.some(row => row.host === value.host), 'This Windows host is already enrolled');
+        const id = hash({ host: value.host, service: value.service });
+        insert.run(this.scope(target), id, JSON.stringify(value));
+        history.run(this.scope(target), actor, 'set', JSON.stringify({ kind: 'windows-store', id, value: entry }), new Date().toISOString());
+        map.windowsStores.push({ id, ...value });
+      }
+      return this.map(target);
+    });
   }
 
   edit(target, actor, input) {
@@ -195,15 +241,17 @@ export class TrustTopology {
           persisted = { ...value, config: validateDnsPolicy(value.config), updatedAt: new Date().toISOString() };
         }
         if (kind === 'windows-store') {
-          requireShape(value, ['host', 'service', 'maxAgeSeconds']);
-          assert.ok(typeof value.host === 'string' && exists(value.service) && !value.service.startsWith('entry:'), 'Choose the service for this host');
-          const host = value.host.toLowerCase().replace(/\.$/, '');
-          assert.match(host, windowsHostname, 'Enter the Windows DNS hostname');
-          assert.ok(Number.isInteger(value.maxAgeSeconds) && value.maxAgeSeconds >= 300 && value.maxAgeSeconds <= 604800,
-            'Store freshness must be between 300 seconds and seven days');
-          id = hash({ host, service: value.service });
-          const prior = map.corrections.find(item => item.kind === kind && item.id === id)?.value.revision;
-          persisted = { ...value, host, revision: hash({ value, prior, at: new Date().toISOString() }) };
+          const prior = map.windowsStores.find(row => row.id === input.id);
+          const normalized = this.#windowsValue(target, map, value, prior);
+          id = hash({ host: normalized.host, service: normalized.service });
+          const existing = map.windowsStores.find(row => row.id === id);
+          if (input.id) {
+            assert.ok(prior, 'Unknown Windows host enrollment');
+            assert.ok(!existing || existing.id === prior.id, 'The corrected Windows host and service are already enrolled');
+            if (id !== prior.id) this.db.prepare("DELETE FROM trust_topology_edits WHERE scope=? AND kind='windows-store' AND id=?")
+              .run(this.scope(target), prior.id);
+          }
+          persisted = !prior && existing ? this.#windowsValue(target, map, value, existing) : normalized;
         }
         if (kind === 'service') {
           requireShape(value, ['name', 'ci']);
@@ -266,15 +314,18 @@ export class TrustTopology {
       const row = stored.get(scope, id);
       const current = row?.revision === value.revision ? row : null;
       const stale = current && now - Date.parse(current.observed_at) > value.maxAgeSeconds * 1000;
-      const stores = (current ? JSON.parse(current.document).inventory.stores : []).map(store =>
+      const inventory = current ? JSON.parse(current.document).inventory : null;
+      const stores = (inventory?.stores ?? []).map(store =>
         ({ ...store, state: stale && store.state !== 'unverified' ? 'stale' : store.state }));
-      return { id, ...value, observedAt: current?.observed_at ?? null, stores };
+      const iis = inventory?.iis && { ...inventory.iis,
+        state: stale && ['current', 'partial'].includes(inventory.iis.state) ? 'stale' : inventory.iis.state };
+      return { id, ...value, observedAt: current?.observed_at ?? null, stores, ...(iis && { iis }) };
     });
   }
 
-  publishWindowsStores(target, document, now = Date.now()) {
+  publishWindowsStores(target, document, now = Date.now(), requirePin = false) {
     const scope = this.scope(target);
-    const { payload } = openSignedEnvelope(document, 'windows-stores', this.trust.scope(target).trust.evidenceKeys);
+    const { payload, signer } = openSignedEnvelope(document, 'windows-stores', this.trust.scope(target).trust.evidenceKeys);
     requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'enrollment', 'revision', 'observedAt', 'inventory']);
     assert.equal(payload.targetSha256, scope, 'Windows collection belongs to a different target');
     assert.match(payload.enrollment, sha256);
@@ -284,6 +335,7 @@ export class TrustTopology {
       const enrollment = this.corrections(target).find(item => item.kind === 'windows-store' && item.id === payload.enrollment)?.value;
       assert.equal(enrollment?.revision, payload.revision, 'Windows enrollment changed');
       assert.ok(enrollment && enrollment.host === inventory.host, 'Windows collection is for a different host');
+      if (requirePin || enrollment.signer || inventory.iis) assert.equal(signer, enrollment.signer, 'Use the host’s pinned Windows signing key');
       const saved = this.db.prepare('SELECT revision,observed_at,document FROM trust_windows_stores WHERE scope=? AND id=?')
         .get(scope, payload.enrollment);
       if (saved?.revision === payload.revision && saved.observed_at >= payload.observedAt) {

@@ -33,6 +33,7 @@ jobs:
       - run: node test/control/artifact-admission.mjs
       - run: node test/control/issuer-actions.mjs
       - run: node test/control/adcs-actions.mjs
+      - run: node test/control/windows-fleet.mjs
       - run: node test/control/managed-keys.mjs
       - run: node test/control/aws-kms.mjs
       - run: node test/control/dns-providers.mjs

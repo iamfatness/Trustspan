@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
-import 'reflect-metadata';
-import { AsnParser, AsnProp, AsnPropTypes } from '@peculiar/asn1-schema';
-import { X509Certificate as CertificateDetails } from '@peculiar/x509';
+import { createRequire } from 'node:module';
 import { evidenceKeyId, freshness, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { assessImpact } from './trust-impact.mjs';
@@ -18,15 +16,29 @@ const active = ['pending', 'approved', 'queued', 'dispatching', 'provider-pendin
 const receiptStatus = { issued: 'provider-issued', denied: 'provider-denied', blocked: 'provider-held', pending: 'provider-pending', uncertain: 'uncertain' };
 const own = (record, principal) => assert.ok(principal.role === 'operator' && record.proposal.operator === principal.id,
   'Use the requesting AD CS operator');
+const require = createRequire(import.meta.url);
+let decodeTemplate;
 
-class CertificateTemplate {
-  oid = '';
-  majorVersion;
-  minorVersion;
+function templateOid(issued) {
+  if (!decodeTemplate) {
+    require('reflect-metadata');
+    const { AsnParser, AsnProp, AsnPropTypes } = require('@peculiar/asn1-schema');
+    const { X509Certificate: CertificateDetails } = require('@peculiar/x509');
+    class CertificateTemplate {
+      oid = '';
+      majorVersion;
+      minorVersion;
+    }
+    AsnProp({ type: AsnPropTypes.ObjectIdentifier })(CertificateTemplate.prototype, 'oid');
+    AsnProp({ type: AsnPropTypes.Integer, optional: true })(CertificateTemplate.prototype, 'majorVersion');
+    AsnProp({ type: AsnPropTypes.Integer, optional: true })(CertificateTemplate.prototype, 'minorVersion');
+    decodeTemplate = leaf => {
+      const entries = new CertificateDetails(leaf.raw).getExtensions('1.3.6.1.4.1.311.21.7');
+      return entries.length === 1 ? AsnParser.parse(entries[0].value, CertificateTemplate).oid : null;
+    };
+  }
+  return decodeTemplate(issued);
 }
-AsnProp({ type: AsnPropTypes.ObjectIdentifier })(CertificateTemplate.prototype, 'oid');
-AsnProp({ type: AsnPropTypes.Integer, optional: true })(CertificateTemplate.prototype, 'majorVersion');
-AsnProp({ type: AsnPropTypes.Integer, optional: true })(CertificateTemplate.prototype, 'minorVersion');
 
 export function adcsApproval(proposal, at) {
   const { id, ...body } = proposal;
@@ -52,9 +64,7 @@ export function validateAdcsLeaf(text, proposal, now, claimedAt) {
   assert.equal(keyHash(issued), proposal.replacement.publicKeySha256, 'AD CS returned a certificate for a different key');
   const { commonName, dns, subject } = proposal.replacement;
   assert.deepEqual(leafNames(issued), { commonName, dns, subject }, 'AD CS returned a different subject or SAN set');
-  const template = new CertificateDetails(issued.raw).getExtensions('1.3.6.1.4.1.311.21.7');
-  assert.ok(template.length === 1 && AsnParser.parse(template[0].value, CertificateTemplate).oid === proposal.templateOid,
-    'AD CS returned a certificate from a different template');
+  assert.equal(templateOid(issued), proposal.templateOid, 'AD CS returned a certificate from a different template');
   const allowed = usage(issued);
   assert.deepEqual(allowed.extended, ['1.3.6.1.5.5.7.3.1'], 'The AD CS leaf must be dedicated to TLS server authentication');
   assert.ok(Number.isInteger(allowed.key) && (allowed.key & 1) && !(allowed.key & ~(1 | 4)),
