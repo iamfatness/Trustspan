@@ -385,6 +385,7 @@ async function handle(req, res) {
         } catch (error) {
           if (error.code === 'ERR_ASSERTION') throw error;
           problem(502, input.kind === 'route53' ? 'Could not discover Route 53 zones. Check the inventory role and ListHostedZones access.' :
+            input.kind === 'azure-dns' ? 'Could not discover Azure DNS zones. Check the Entra application and subscription read access.' :
             'Could not discover Cloudflare DNS zones. Check the account and the read token.');
         }
       }

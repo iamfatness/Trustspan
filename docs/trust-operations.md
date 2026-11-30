@@ -2,6 +2,8 @@
 
 Trustspan helps a platform security team understand what a business workflow trusts, detect when it breaks, and prove service has recovered. A workflow has a business outcome, an owner in the ServiceNow CMDB, and a set of required client-to-service paths. The same workflow drives live monitoring, rehearsal, and rollout decisions.
 
+For the planned live trust graph, cryptographic inventory, impact queries, runtime telemetry, and emergency rotation drills, see the [platform coverage and gaps](trust-observability-gap-analysis.md), [delivery plan](trust-observability-plan.md), and [technical specification](trust-observability-spec.md).
+
 ## Pilot setup
 
 ### Set up integrations in the console
@@ -259,6 +261,12 @@ Allow the read role to discover account zones with `route53:ListHostedZones` whe
 In **Trust setup → DNS providers**, select **Add Route 53 DNS connection**, choose the approved inventory role, and discover or manually enter the public or private hosted zones. Under **Workflow DNS zone associations**, select the correct source and hosted zone for each ambiguous or private DNS name. Enroll private resolver checks from the relevant client networks. Aliases and routing policies appear in inventory with their routing semantics and are excluded from direct address-set comparison. Public DNSSEC configuration and active signing-key DS records appear beside the signed delegation observations. Private zones show DNSSEC as inapplicable.
 
 After an integration manager selects a scoped action role for the zone, request value replacement for an existing simple A, AAAA or CAA record. The same independent DNS approval and offline verifier apply. Route 53 receives one transactional batch that deletes the exact approved previous set and creates the replacement while preserving TTL and the other values. A stale predecessor causes the transaction to fail. If the write response is unavailable, **Check Route 53 result** only reads. Provider read-back, any submission receipt, and fresh signed client verification remain separate. [Route 53 transactional change batches](https://docs.aws.amazon.com/Route53/latest/APIReference/API_ChangeResourceRecordSets.html) · [Route 53 record listing and pending state](https://docs.aws.amazon.com/Route53/latest/APIReference/API_ListResourceRecordSets.html)
+
+### Discover and monitor Azure DNS zones
+
+Create a Microsoft Entra application with read access to the required Azure DNS and Private DNS resources. In **Trust setup → DNS providers**, select **Add Azure DNS connection** and enter the tenant ID, application ID, subscription ID, and application secret. Subscription discovery requires permission to list zones in the subscription. To use a narrower resource scope, enter each zone's full Azure resource ID and select its visibility. [Azure public zone discovery](https://learn.microsoft.com/en-us/rest/api/dns/zones/list) · [Azure private zone discovery](https://learn.microsoft.com/en-us/rest/api/dns/privatedns/private-zones/list?view=rest-dns-privatedns-2018-09-01)
+
+Under **Workflow DNS zone associations**, select the exact cloud zone for ambiguous names and private resolver paths. Public zones include DNSSEC metadata when the application can read the zone's DNSSEC configuration. If that read fails, the console shows partial coverage alongside the available records. Azure alias targets appear in inventory without being treated as literal addresses. A provider change to a workflow's associated records can notify the workflow owner, while fresh signed resolver evidence shows what that client sees. This integration supports inventory and monitoring. Live Azure tenant qualification remains open. [Azure DNSSEC configuration](https://learn.microsoft.com/en-us/azure/dns/dnssec-how-to?tabs=sign-portal)
 
 ### Record sets and child DNSSEC publication
 

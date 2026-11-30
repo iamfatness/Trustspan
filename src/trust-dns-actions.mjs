@@ -203,7 +203,7 @@ export class DnsActions {
   }
 
   access(target, sources, editable = false) {
-    return Object.fromEntries(sources.flatMap(source => source.zones.map(zone => {
+    return Object.fromEntries(sources.filter(source => dnsProviderKind(source) !== 'azure-dns').flatMap(source => source.zones.map(zone => {
       const row = this.#access(target, zone.id);
       const isAws = dnsProviderKind(source) === 'route53';
       const roles = isAws ? this.providers.route53.actionRoles(target, source.readRole, zone.id) : [];
@@ -215,6 +215,7 @@ export class DnsActions {
   configure(target, actor, input) {
     this.trust.transaction(() => {
       const { source, zone } = this.providers.connection(target, input.source, input.zone);
+      assert.notEqual(dnsProviderKind(source), 'azure-dns', 'Azure DNS is enrolled for inventory and workflow comparison');
       const isAws = dnsProviderKind(source) === 'route53';
       const field = isAws ? 'roleArn' : 'token';
       requireShape(input, ['source', 'zone', 'revision', field]);
@@ -245,6 +246,7 @@ export class DnsActions {
 
   #connection(target, sourceId, zoneId, proposal) {
     const { source, zone } = this.providers.connection(target, sourceId, zoneId);
+    assert.notEqual(dnsProviderKind(source), 'azure-dns', 'Azure DNS is enrolled for inventory and workflow comparison');
     const access = this.#access(target, zone.id);
     assert.ok(access?.source === source.id && access.sourceRevision === source.revision, 'Configure write access for this enrolled zone revision');
     if (dnsProviderKind(source) === 'route53') assert.ok(this.providers.route53.actionRoles(target, source.config.readRole, zone.id).includes(access.roleArn),

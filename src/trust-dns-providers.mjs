@@ -4,12 +4,14 @@ import { pathChecks } from './trust-vantages.mjs';
 import { cloudflareId, discoverCloudflareZones, providerName, readCloudflareZone } from './trust-cloudflare-dns.mjs';
 import { matchesDnsPolicy } from './trust-dns.mjs';
 import { hostedZoneId } from './trust-route53.mjs';
+import { azureDnsConfig, azureDnsToken, azureDnsZoneId, azureZoneIdentity, discoverAzureDnsZones, readAzureDnsZone } from './trust-azure-dns.mjs';
 
 const date = now => new Date(now).toISOString();
 const exact = (a, b) => hash([...new Set(a)].sort()) === hash([...new Set(b)].sort());
 const tokenPattern = /^[!-~]{8,4096}$/;
 export const dnsProviderKind = source => source.config?.kind ?? source.kind ?? 'cloudflare';
-const zonePattern = kind => kind === 'route53' ? hostedZoneId : cloudflareId;
+const zonePattern = kind => ({ route53: hostedZoneId, 'azure-dns': azureDnsZoneId }[kind] ?? cloudflareId);
+const providerLabel = source => ({ route53: 'Route 53', 'azure-dns': 'Azure DNS' }[dnsProviderKind(source)] ?? 'Cloudflare');
 
 function visibleRecords(zone, hostname) {
   return zone.records.filter(record => record.name === hostname ||
@@ -93,7 +95,26 @@ export class DnsProviders {
     return { prior, token: input };
   }
 
+  #azureCredential(target, prior, config, token) {
+    if (token === '') {
+      assert.ok(prior?.config.azure && hash(prior.config.azure) === hash(config), 'Enter the client secret for this Azure DNS connection');
+      return this.setup.open(target, prior.secret).token;
+    }
+    assert.ok(typeof token === 'string' && tokenPattern.test(token), 'Enter the Microsoft Entra client secret');
+    return token;
+  }
+
   async discover(target, input) {
+    if (input.kind === 'azure-dns') {
+      requireShape(input, ['kind', 'id', 'revision', 'azure', 'token']);
+      assert.match(input.id, identifier);
+      const prior = this.#sources(target).find(source => source.id === input.id);
+      assert.equal(input.revision, prior?.revision ?? null, 'DNS provider connection changed');
+      assert.ok(!prior || dnsProviderKind(prior) === 'azure-dns', 'Use a new connection ID to change DNS providers');
+      const config = azureDnsConfig(input.azure);
+      const token = await azureDnsToken(config, this.#azureCredential(target, prior, config, input.token), this.fetcher);
+      return discoverAzureDnsZones(config, token, this.fetcher);
+    }
     if (input.kind === 'route53') {
       requireShape(input, ['kind', 'id', 'revision', 'readRole']);
       assert.match(input.id, identifier);
@@ -119,9 +140,10 @@ export class DnsProviders {
         this.db.prepare('DELETE FROM trust_dns_snapshots WHERE scope=? AND source=?').run(scope, input.id);
       } else {
         const kind = dnsProviderKind(input.configuration);
-        assert.ok(['route53', 'cloudflare'].includes(kind), 'Choose a supported DNS provider');
+        assert.ok(['route53', 'cloudflare', 'azure-dns'].includes(kind), 'Choose a supported DNS provider');
         requireShape(input.configuration, ['label', 'intervalMinutes', 'zones',
-          ...(kind === 'route53' ? ['kind', 'readRole'] : ['accountId', ...(Object.hasOwn(input.configuration, 'kind') ? ['kind'] : [])])]);
+          ...(kind === 'route53' ? ['kind', 'readRole'] : kind === 'azure-dns' ? ['kind', 'azure'] :
+            ['accountId', ...(Object.hasOwn(input.configuration, 'kind') ? ['kind'] : [])])]);
         const { label, intervalMinutes, zones, readRole } = input.configuration;
         const sources = this.#sources(target);
         const prior = sources.find(source => source.id === input.id);
@@ -129,7 +151,13 @@ export class DnsProviders {
         assert.ok(!prior || dnsProviderKind(prior) === kind, 'Use a new connection ID to change DNS providers');
         let accountId = input.configuration.accountId;
         let secret;
-        if (kind === 'route53') {
+        let azure;
+        if (kind === 'azure-dns') {
+          azure = azureDnsConfig(input.configuration.azure);
+          accountId = azure.subscriptionId;
+          const token = this.#azureCredential(target, prior, azure, input.token);
+          secret = input.token ? this.setup.secretBox(target, { token }) : prior.secret;
+        } else if (kind === 'route53') {
           assert.ok(this.route53 && input.token === '', 'Route 53 uses a deployment-approved IAM role');
           accountId = this.route53.validate(target, readRole);
           secret = '';
@@ -143,20 +171,27 @@ export class DnsProviders {
         assert.ok(Array.isArray(zones) && zones.length > 0 && zones.length <= 16, 'Select one to sixteen DNS zones');
         const claimed = new Set(sources.filter(source => source.id !== input.id).flatMap(source => source.config.zones.map(item => item.id)));
         const selected = zones.map(value => {
-          requireShape(value, ['id', 'name', ...(kind === 'route53' ? ['visibility'] : [])]);
+          requireShape(value, ['id', 'name', ...(kind !== 'cloudflare' ? ['visibility'] : [])]);
+          if (kind === 'azure-dns') {
+            const selected = azureZoneIdentity(value.id, accountId);
+            assert.equal(selected.name, providerName(value.name), 'Azure DNS zone name differs from its resource ID');
+            assert.equal(selected.visibility, value.visibility, 'Azure DNS visibility differs from its resource ID');
+            value = selected;
+          }
           assert.match(value.id, zonePattern(kind), 'Enter the provider zone ID');
           assert.ok(!claimed.has(value.id), 'This DNS zone is already enrolled on the target');
           claimed.add(value.id);
           const name = providerName(value.name);
           assert.ok(name.includes('.'), 'Enter the complete DNS zone name');
           if (kind === 'route53') assert.ok(['public', 'private'].includes(value.visibility), 'Choose the Route 53 hosted zone visibility');
-          return { id: value.id, name, ...(kind === 'route53' && { visibility: value.visibility }) };
+          return { id: value.id, name, ...(kind !== 'cloudflare' && { visibility: value.visibility }) };
         });
-        const config = { label: label.trim(), accountId, intervalMinutes, zones: selected, ...(kind === 'route53' && { kind, readRole }) };
+        const config = { label: label.trim(), accountId, intervalMinutes, zones: selected, ...(kind === 'route53' && { kind, readRole }), ...(azure && { kind, azure }) };
         const revision = hash({ config, secret, prior: prior?.revision ?? null });
         this.db.prepare('INSERT INTO trust_dns_sources VALUES (?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET ' +
           'revision=excluded.revision,config=excluded.config,secret=excluded.secret').run(scope, input.id, revision, JSON.stringify(config), secret);
         const keep = new Set(selected.filter(item => prior?.config.accountId === accountId && prior.config.readRole === readRole &&
+          hash(prior.config.azure ?? null) === hash(azure ?? null) &&
           prior.config.zones.some(saved => saved.id === item.id && saved.name === item.name && saved.visibility === item.visibility)).map(item => item.id));
         for (const saved of prior?.config.zones ?? []) {
           if (keep.has(saved.id)) {
@@ -182,7 +217,11 @@ export class DnsProviders {
     return { source, zone };
   }
 
-  readZone(target, source, zone) {
+  async readZone(target, source, zone, azureToken = null) {
+    if (dnsProviderKind(source) === 'azure-dns') {
+      const token = await (azureToken ?? azureDnsToken(source.config.azure, this.setup.open(target, source.secret).token, this.fetcher));
+      return readAzureDnsZone(source.config.azure, zone, token, this.fetcher);
+    }
     if (dnsProviderKind(source) === 'route53') return this.route53.readZone(target, source.config.readRole, zone);
     const { token } = this.setup.open(target, source.secret);
     return readCloudflareZone(source.config.accountId, zone, token, this.fetcher);
@@ -255,7 +294,7 @@ export class DnsProviders {
     const scope = this.setup.scope(target);
     const sources = this.#sources(target);
     if (selectedZone !== null) {
-      assert.ok(cloudflareId.test(selectedZone) || hostedZoneId.test(selectedZone), 'Enter an enrolled DNS zone ID');
+      assert.ok(cloudflareId.test(selectedZone) || hostedZoneId.test(selectedZone) || azureDnsZoneId.test(selectedZone), 'Enter an enrolled DNS zone ID');
       const owner = sources.find(source => source.config.zones.some(zone => zone.id === selectedZone));
       assert.ok(owner, 'Unknown DNS zone for this target');
       return { records: this.#snapshot(scope, owner, selectedZone).observation?.records ?? [] };
@@ -298,11 +337,13 @@ export class DnsProviders {
   }
 
   async #refresh(target, scope, source) {
-    const provider = dnsProviderKind(source) === 'route53' ? 'Route 53' : 'Cloudflare';
+    const provider = providerLabel(source);
+    const azureToken = dnsProviderKind(source) === 'azure-dns' ?
+      Promise.resolve().then(() => azureDnsToken(source.config.azure, this.setup.open(target, source.secret).token, this.fetcher)) : null;
     for (let i = 0; i < source.config.zones.length; i += 3) {
       const results = await Promise.all(source.config.zones.slice(i, i + 3).map(async zone => {
         try {
-          const data = await this.readZone(target, source, zone);
+          const data = await this.readZone(target, source, zone, azureToken);
           return { zone, current: { ...data, observedAt: date(Date.now()) }, error: null };
         } catch (cause) {
           const status = cause.status ?? cause.$metadata?.httpStatusCode;
@@ -329,7 +370,7 @@ export class DnsProviders {
 
   #notify(target, scope, source, zone, prior, current, paths, at) {
     const seen = new Map();
-    const provider = dnsProviderKind(source) === 'route53' ? 'Route 53' : 'Cloudflare';
+    const provider = providerLabel(source);
     for (const { workflow, path, enrollment, check } of paths) {
       if (!workflow.policy || !path.owner?.id) continue;
       const name = enrollment.config.name;
