@@ -406,7 +406,82 @@ try {
       await consumerStatus.locator('..').screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-consumer-' + width + '.png') });
     }
   }
-  console.log('Chrome verified artifact review, trust and consumer enrollment, stale consumer status, impact, CBOM, transitions, and incident response.');
+  const westTarget = 'west-fixture';
+  const westVersion = hash('west workflow');
+  const eastRelease = 'a'.repeat(32);
+  const westRelease = 'b'.repeat(32);
+  const rotationId = hash('browser rotation plan');
+  const eastPolicy = hash('east candidate policy');
+  const westPolicy = hash('west candidate policy');
+  const eastRetired = hash('east retired issuer');
+  const westRetired = hash('west retired issuer');
+  const eastReplacement = hash('east replacement');
+  const westReplacement = hash('west replacement');
+  const rows = [enrolled, { ...enrolled, target: westTarget, snapshot: null,
+    workflows: [{ ...enrolled.workflows[0], version: westVersion }] }];
+  const approvedWaves = [{ target: selected.targetId, releaseId: eastRelease, status: 'approved' },
+    { target: westTarget, releaseId: westRelease, status: 'approved' }];
+  let emergencyPlan = null;
+  let authorized = false;
+  await page.route('**/api/v1/trust-workflows', route => route.fulfill({ json: { targets: rows } }));
+  await page.route('**/api/v1/releases', route => route.fulfill({ json: { releases: approvedWaves } }));
+  await page.route('**/api/v1/trust-rollouts', route => route.fulfill({ json: { rollouts: emergencyPlan ? [emergencyPlan] : [] } }));
+  await page.route('**/checkout/rollout', async route => {
+    const input = route.request().postDataJSON();
+    assert.deepEqual(input.waves, [eastRelease, westRelease]);
+    assert.deepEqual(input.emergency, [
+      { version: enrolled.workflows[0].version, policy: eastPolicy, retiredIdentity: eastRetired, consumerTargets: { 'checkout-bundle': eastReplacement } },
+      { version: westVersion, policy: westPolicy, retiredIdentity: westRetired, consumerTargets: { 'checkout-bundle': westReplacement } },
+    ]);
+    emergencyPlan = { id: rotationId, workflowId: 'checkout', emergency: true, status: 'held', orderApproved: false,
+      blockedReason: 'Rollout held: an independent, current emergency order approval is required',
+      waves: approvedWaves.map(({ releaseId, ...item }) => ({ ...item, id: releaseId })) };
+    await route.fulfill({ json: emergencyPlan });
+  });
+  await page.route('**/rotation-authorization*', async route => {
+    if (route.request().method() === 'GET') await route.fulfill({ json: { rollout: rotationId, type: 'order' } });
+    else {
+      assert.deepEqual(route.request().postDataJSON(), { payload: 'synthetic browser upload' });
+      authorized = true;
+      emergencyPlan.orderApproved = true;
+      emergencyPlan.blockedReason = 'Rollout held: checkout-bundle · loaded different digest';
+      emergencyPlan.exposures = [{ consumer: 'checkout-bundle' }];
+      await route.fulfill({ json: emergencyPlan });
+    }
+  });
+  await page.getByRole('button', { name: 'Trust health' }).click();
+  const planner = page.locator('details').filter({ has: page.locator('summary').getByText('Emergency rotation', { exact: true }) }).first();
+  await planner.locator('summary').click();
+  await planner.getByLabel('Shadow checks started').fill('2026-11-29T18:00');
+  await planner.getByLabel('Candidate policy for ' + selected.targetId).fill(eastPolicy);
+  await planner.getByLabel('Retired identity for ' + selected.targetId).fill(eastRetired);
+  await planner.getByLabel('Replacement digest for checkout-bundle in ' + selected.targetId).fill(eastReplacement);
+  await planner.getByRole('button', { name: 'Add wave' }).click();
+  await planner.getByLabel('Wave release target').nth(1).selectOption(westTarget);
+  await planner.getByLabel('Candidate policy for ' + westTarget).fill(westPolicy);
+  await planner.getByLabel('Retired identity for ' + westTarget).fill(westRetired);
+  await planner.getByLabel('Replacement digest for checkout-bundle in ' + westTarget).fill(westReplacement);
+  await planner.getByRole('button', { name: 'Create emergency rotation' }).click();
+  const rotation = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'checkout · Emergency rotation · held' }) });
+  const orderDownload = page.waitForEvent('download');
+  await rotation.getByRole('button', { name: 'Download emergency order' }).click();
+  assert.equal((await orderDownload).suggestedFilename(), 'trustspan-rotation-order.json');
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await rotation.getByLabel('Signed rotation authorization').setInputFiles({
+    name: 'authorization.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ payload: 'synthetic browser upload' })),
+  });
+  await rotation.getByRole('button', { name: 'Submit rotation authorization' }).click();
+  await rotation.getByText('Rollout held: checkout-bundle · loaded different digest').waitFor();
+  assert.equal(authorized, true);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await rotation.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-emergency-review-' + width + '.png'),
+    });
+  }
+  console.log('Chrome verified trust enrollment, incident and evidence views, emergency planning, and approval upload.');
 } finally {
   await browser?.close();
   server.kill();

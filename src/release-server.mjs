@@ -210,6 +210,15 @@ async function handle(req, res) {
   }
   const rolloutExport = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/export$/.exec(path)?.[1];
   if (rolloutExport && req.method === 'GET') return json(res, 200, rollouts.export(rolloutExport, principal));
+  const rolloutAuthorization = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/rotation-authorization$/.exec(path)?.[1];
+  if (rolloutAuthorization && req.method === 'GET') {
+    return json(res, 200, rollouts.rotationRequest(rolloutAuthorization, principal, url.searchParams.get('type')));
+  }
+  if (rolloutAuthorization && req.method === 'POST') {
+    if (principal.role !== 'approver') problem(403, 'Approver access is required');
+    if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+    return json(res, 200, rollouts.authorizeRotation(rolloutAuthorization, principal, await body(req)));
+  }
   const rolloutReplacement = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/replace-wave$/.exec(path)?.[1];
   if (rolloutReplacement && req.method === 'POST') {
     if (principal.role !== 'operator') problem(403, 'Operator access is required');

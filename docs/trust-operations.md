@@ -288,6 +288,21 @@ node src/trust-verify.mjs workflow-rehearsal rehearsal.json east-verification.js
 node src/trust-verify.mjs trust-rollout rollout.json east-verification.json west-verification.json
 ~~~
 
+### Run an emergency rotation
+
+Confirm the workflow and its required consumers separately in each environment. Approve a release for every environment. Under **Trust health**, open **Emergency rotation** on the first target and add the other waves in order. Set each target's candidate policy, retired identity and consumer replacement digests. Start the shadow window before collecting candidate rehearsal evidence on the actual wave targets. Rehearsals require successful operations and rejection of the specific retired identity.
+
+An approver with access to all wave targets downloads the order, signs it with the coordinating target's enrolled approval key, and uploads the signed authorization. Approve for up to 24 hours. For an eligible shadow consumer gap, download the separate exception request. It names the exact release, affected consumers, stage, expected digest and observed exposure. Sign for up to 15 minutes and include why the change needs to proceed while that gap is open.
+
+~~~powershell
+$expires = [DateTime]::UtcNow.AddMinutes(10).ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+node src/trust-emergency.mjs trustspan-rotation-exception.json approver.pem $expires 'Deploy the corrective wave while the partner bundle is refreshed'
+~~~
+
+The exception applies only to the named shadow consumer gaps. The coordinator rechecks scope and expiry at promotion and dispatch. The wave decision records the approver, reason, expiry and exposure. Failed shadow checks, failed negative controls, baseline health failures and missing recovery evidence from a preceding wave still hold the rollout. After each deployment, enable the candidate policy for live monitoring in that target. Collect fresh evidence of replacement use and retired-identity rejection before proceeding to the next environment. Complete only after every environment proves that same result. Export the rollout evidence and verify using the coordinating target's verification file followed by the other wave targets' verification files.
+
+Replay with `node test/control/emergency-rotation.mjs`. The fixture uses two isolated coordinator targets, distinct signers, synthetic client observations, and signed release journals. To retain the impact reports, CycloneDX inventories, transition counts, held decisions and verified retirement, set `TRUSTSPAN_ROTATION_EVIDENCE` to an output file.
+
 ## Major release acceptance
 
 See the [next major release plan](next-major-release-plan.md) for the release objective, execution sequence, and launch decision.

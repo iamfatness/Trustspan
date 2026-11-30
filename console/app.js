@@ -673,7 +673,120 @@ function paintDraft(parent, row, draft) {
   });
 }
 
-function paintWorkflow(parent, row, workflow) {
+function paintEmergencyPlanner(parent, candidates, initial, workflowId) {
+  const details = put(parent, 'details', '', 'trust-draft');
+  put(details, 'summary', 'Emergency rotation');
+  const context = candidates.find(item => item.target === initial);
+  if (!context || candidates.length < 2) {
+    put(details, 'p', 'Approve a release and confirm this workflow in at least two targets to plan an emergency rotation.', 'meta');
+    return;
+  }
+  const form = put(details, 'form', '', 'trust-form');
+  const since = field(form, 'Shadow checks started', 'datetime-local');
+  const waves = put(form, 'ol', '', 'trust-paths');
+  const add = put(form, 'button', 'Add wave', 'plain');
+  add.type = 'button';
+  const configured = new Map();
+  function updateOptions() {
+    const used = [...configured.values()].map(item => item.select.value).filter(Boolean);
+    for (const { select } of configured.values()) {
+      for (const option of select.options) option.disabled = option.value !== select.value && used.includes(option.value);
+    }
+    add.disabled = configured.size >= candidates.length;
+  }
+  function append(first) {
+    const item = put(waves, 'li', '', 'trust-path');
+    const select = put(put(item, 'label', 'Wave release target', 'trust-field'), 'select', '');
+    select.setAttribute('aria-label', 'Wave release target');
+    select.required = true;
+    if (!first) put(select, 'option', 'Choose a target').value = '';
+    for (const wave of first ? [context] : candidates.filter(wave => wave.target !== initial)) {
+      put(select, 'option', wave.target + ' · ' + wave.release.releaseId.slice(0, 8)).value = wave.target;
+    }
+    const content = put(item, 'div', '');
+    const configuration = { select };
+    configured.set(item, configuration);
+    const configure = () => {
+      content.replaceChildren();
+      const wave = candidates.find(candidate => candidate.target === select.value);
+      if (wave) {
+        configuration.wave = wave;
+        configuration.policy = field(content, 'Candidate policy for ' + wave.target, 'text');
+        configuration.retired = field(content, 'Retired identity for ' + wave.target, 'text');
+        configuration.replacements = (wave.workflow.consumers ?? []).map(rule =>
+          [rule.id, field(content, 'Replacement digest for ' + rule.id + ' in ' + wave.target, 'text')]);
+        for (const input of [configuration.policy, configuration.retired, ...configuration.replacements.map(([, input]) => input)]) {
+          input.pattern = '[a-f0-9]{64}';
+        }
+      }
+      updateOptions();
+    };
+    if (!first) {
+      const remove = put(item, 'button', 'Remove wave', 'plain');
+      remove.type = 'button';
+      remove.addEventListener('click', () => { item.remove(); configured.delete(item); updateOptions(); add.focus(); });
+    }
+    select.addEventListener('change', configure);
+    configure();
+    if (!first) select.focus();
+  }
+  append(true);
+  add.addEventListener('click', () => append(false));
+  trustAction(form, 'Create emergency rotation', credential => {
+    if (configured.size < 2) { add.focus(); throw new Error('Add at least one more release wave.'); }
+    const order = [...configured.values()];
+    const emergency = order.map(({ wave, policy, retired, replacements }) => ({
+      version: wave.workflow.version, policy: policy.value.trim(), retiredIdentity: retired.value.trim(),
+      consumerTargets: Object.fromEntries(replacements.map(([id, input]) => [id, input.value.trim()])),
+    }));
+    const first = emergency[0];
+    return request('/' + initial + '/' + workflowId + '/rollout', credential, {
+      version: first.version, policy: first.policy, retiredIdentity: first.retiredIdentity, since: new Date(since.value).toISOString(),
+      waves: order.map(({ wave }) => wave.release.releaseId), emergency,
+    }, workflowRoute);
+  });
+}
+
+function paintEmergencyReview(parent, rollout, next) {
+  put(parent, 'p', rollout.status === 'complete' ? 'Retirement verified in every wave target' :
+    rollout.orderApproved ? 'Emergency order approved' : 'Awaiting independent approval of the order', 'meta');
+  for (const proof of [rollout.shadow, ...(rollout.rotationLive ?? [])].filter(Boolean)) {
+    const details = put(parent, 'details', '', 'trust-draft');
+    put(details, 'summary', proof.target + ' · ' + (proof.lane === 'rehearsal' ? 'Shadow checks' : 'Live checks') +
+      ' · ' + healthLabels[proof.evidence.state]);
+    for (const path of proof.evidence.paths) put(details, 'p', path.path.from.name + ' → ' + path.path.to.name + ' · ' + healthLabels[path.status], 'meta');
+    for (const row of proof.consumerProof ?? []) paintConsumer(details, row);
+  }
+  for (const exception of rollout.usedExceptions ?? []) {
+    const details = put(parent, 'details', '', 'trust-draft');
+    put(details, 'summary', 'Exception used in ' + exception.target);
+    put(details, 'p', exception.actor + ' · Expires ' + new Date(exception.expiresAt).toLocaleString(), 'meta');
+    put(details, 'p', exception.reason);
+    const list = put(details, 'ul', '', 'trust-paths');
+    for (const exposure of exception.exposures) put(list, 'li', exposure.consumer + ' · ' + label(exposure.status), 'trust-path');
+  }
+  if (!next || !['operator', 'approver'].includes(role)) return;
+  const route = '/' + rollout.id + '/rotation-authorization';
+  for (const [type, title] of [['order', 'Download emergency order'], ['exception', 'Download exception request']]) {
+    if (type === 'exception' && !rollout.exposures?.length) continue;
+    trustAction(put(parent, 'form', '', 'trust-form'), title, async credential => {
+      const data = await request(route + '?type=' + type, credential, undefined, '/trust-rollouts');
+      if (credential === token && view === 'trust-health') downloadTrustRecord('trustspan-rotation-' + type, data);
+    }, false);
+  }
+  if (role === 'approver') {
+    const form = put(parent, 'form', '', 'trust-form');
+    const signed = field(form, 'Signed rotation authorization', 'file');
+    signed.accept = '.json,application/json';
+    trustAction(form, 'Submit rotation authorization', async credential => {
+      if (signed.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
+      const data = JSON.parse(await signed.files[0].text());
+      return request(route, credential, data, '/trust-rollouts');
+    });
+  }
+}
+
+function paintWorkflow(parent, row, workflow, rotationTargets) {
   const article = put(parent, 'article', '', 'details trust-workflow');
   const heading = put(article, 'div', '', 'title-row trust-heading');
   put(heading, 'h3', workflow.name);
@@ -805,9 +918,10 @@ function paintWorkflow(parent, row, workflow) {
     { version: workflow.version, waves: waves.value.split(',').map(item => item.trim()), policy: rolloutPolicy.value,
       since: new Date(rolloutSince.value).toISOString(), retiredIdentity: retired.value || null,
       ...(replacements.some(([, item]) => item.value) && { consumerTargets: Object.fromEntries(replacements.map(([id, item]) => [id, item.value])) }) }, workflowRoute));
+  paintEmergencyPlanner(article, rotationTargets, row.target, workflow.id);
 }
 
-function paintTrustHealth(targets, rollouts) {
+function paintTrustHealth(targets, rollouts, availableReleases) {
   const list = byId('trust-health-targets');
   list.replaceChildren();
   for (const row of targets) {
@@ -822,7 +936,14 @@ function paintTrustHealth(targets, rollouts) {
       (row.snapshot ? 'Last discovery ' + new Date(row.snapshot.refreshedAt).toLocaleString() :
         row.discovery.configured ? 'Waiting for the first discovery run.' : 'Dynatrace and ServiceNow are not configured for this target.');
     put(section, 'p', status, 'meta');
-    for (const workflow of row.workflows) paintWorkflow(section, row, workflow);
+    for (const workflow of row.workflows) {
+      const rotationTargets = targets.flatMap(item => {
+        const reviewed = item.workflows.find(candidate => candidate.id === workflow.id);
+        const release = availableReleases.find(candidate => candidate.target === item.target && candidate.status === 'approved');
+        return reviewed && release ? [{ target: item.target, workflow: reviewed, release }] : [];
+      });
+      paintWorkflow(section, row, workflow, rotationTargets);
+    }
     if (row.snapshot?.workflows.length) {
       put(section, 'h3', 'Discovered paths');
       for (const draft of row.snapshot.workflows) paintDraft(section, row, draft);
@@ -849,7 +970,7 @@ function paintTrustHealth(targets, rollouts) {
   listRollouts.replaceChildren();
   for (const rollout of rollouts) {
     const card = put(listRollouts, 'article', '', 'details trust-workflow');
-    put(card, 'h3', rollout.workflowId + ' · ' + label(rollout.status));
+    put(card, 'h3', rollout.workflowId + (rollout.emergency ? ' · Emergency rotation · ' : ' · ') + label(rollout.status));
     if (rollout.blockedReason) put(card, 'p', rollout.blockedReason, 'meta');
     for (const consumer of rollout.consumerReadiness ?? []) paintConsumer(card, consumer);
     const waves = put(card, 'ol', '');
@@ -862,6 +983,7 @@ function paintTrustHealth(targets, rollouts) {
         ' · ' + new Date(wave.recoveredAt).toLocaleString());
     }
     const next = rollout.waves.find(wave => wave.status !== 'verified');
+    if (rollout.emergency) paintEmergencyReview(card, rollout, next);
     if (role === 'operator' && next && rollout.status === 'approved') {
       trustAction(put(card, 'form', '', 'trust-form'), 'Promote ' + next.target,
         credential => request('/' + next.id + '/promote', credential, {}));
@@ -892,11 +1014,12 @@ async function refreshTrustHealth() {
   notice.textContent = 'Loading workflow and rollout evidence…';
   refresh.disabled = true;
   try {
-    const [{ targets }, { rollouts }] = await Promise.all([
+    const [{ targets }, { rollouts }, available] = await Promise.all([
       request('', token, undefined, workflowRoute), request('', token, undefined, '/trust-rollouts'),
+      role === 'operator' ? request('') : { releases: [] },
     ]);
     if (version !== trustGeneration) return;
-    paintTrustHealth(targets, rollouts);
+    paintTrustHealth(targets, rollouts, available.releases);
     notice.textContent = '';
   } catch (error) {
     if (version === trustGeneration) notice.textContent = error.message;
