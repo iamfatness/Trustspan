@@ -39,6 +39,7 @@ for (const [id, profile, policy] of policies) {
   const argo = deploy ? { context, namespace: 'argocd', project: 'trustspan', application: id, repoURL, path: id,
     destinationNamespace: id } : null;
   verification.deploymentBinding = argo ? hash(argo) : null;
+  if (profile === rsaRetirementProfile) verification.policyEpoch = 1;
   config.targets.push({ verification, coordinatorKeyPath: coordinator.path, argo });
   for (const role of ['operator', 'approver', 'reviewer']) {
     const token = randomBytes(32).toString('hex');

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { argoStep } from '../src/release-argo.mjs';
 import { verificationScope, verifyReleaseExport } from '../src/release-journal.mjs';
 import { approvalRequest, assertIncidentDispatch, hash } from '../src/release-state.mjs';
@@ -99,4 +102,36 @@ try {
   console.log('Signed RSA gate, independent approval, stale dispatch hold, rollback eligibility, drift and offline replay passed.');
 } finally {
   store.close();
+}
+
+const folder = mkdtempSync(join(tmpdir(), 'trustspan-policy-'));
+const db = join(folder, 'release.sqlite');
+const enrolled = (policyEpoch, other = {}) => new Map([[manifest.targetId, {
+  ...verificationScope({ ...config, policyEpoch, ...other }), privateKey: coordinator.privateKey,
+}]]);
+const staged = new ReleaseStore(db, enrolled(1));
+let updated;
+try {
+  const push = (writer, action, data, id = null) =>
+    writer.append({ id, target: manifest.targetId, actor: 'operator', action, data, now, idempotency: hash(nonce()) });
+  assert.throws(() => push(staged, 'propose', { ...proposal(), policyEpoch: 2 }), /policy epoch differs/);
+  const { releaseId } = push(staged, 'propose', { ...proposal(), policyEpoch: 1 });
+  const recorded = staged.read(releaseId).state;
+  const approve = { approval: seal(approvalRequest(recorded, at()), approver.privateKey) };
+  staged.append({ id: releaseId, target: manifest.targetId, actor: 'approver', action: 'approve',
+    data: approve, idempotency: hash(nonce()), now });
+  assert.throws(() => new ReleaseStore(db, enrolled(1, { deploymentBinding: hash('different enrollment') })), /new epoch/);
+  updated = new ReleaseStore(db, enrolled(2));
+  assert.throws(() => staged.assertDispatch(recorded, now), /superseded/);
+  assert.throws(() => push(staged, 'promote', {}, releaseId), /superseded/);
+  assert.throws(() => push(updated, 'promote', {}, releaseId), /enrollment changed/);
+  assert.throws(() => new ReleaseStore(db, enrolled(1)), /went backwards/);
+  assert.equal(push(updated, 'expire', {}, releaseId).status, 'expired');
+  assert.equal(verifyReleaseExport(updated.export(releaseId), staged.targets.get(manifest.targetId), now).status, 'expired');
+  assert.equal(push(updated, 'propose', { ...proposal(), policyEpoch: 2 }).status, 'awaiting-approval');
+  console.log('A policy epoch advance invalidated existing approval, prevented downgrade and preserved replay of the old journal.');
+} finally {
+  updated?.close();
+  staged.close();
+  rmSync(folder, { recursive: true, force: true });
 }

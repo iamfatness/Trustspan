@@ -259,10 +259,13 @@ async function rsaGateway(target) {
   };
   const candidate = async (variant, recovery = 'recovery') => ({
     baseline: await baseline(), sourceCommit, baselineGit: git('baseline'), candidateGit: git(variant),
+    policyEpoch: JSON.parse(readFileSync(stored(target, 'verification.json'), 'utf8')).policyEpoch,
     expectedRevision: revisionFor(target, variant), candidate: await preview(variant, 'promotion'),
     recoveryGit: git(recovery), recoveryRevision: revisionFor(target, recovery), recovery: await preview(recovery, 'recovery-preview'),
   });
 
+  const staleEpoch = { ...await candidate('candidate'), policyEpoch: 0 };
+  await request(target, 'operator', '', { target, proposal: staleEpoch }, undefined, 409);
   const blocked = await propose(target, await candidate('affected'));
   assert.equal(blocked.status, 'blocked');
   assert.equal(blocked.finding, 'upstream-rsa-retirement');
