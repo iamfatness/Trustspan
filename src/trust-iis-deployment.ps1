@@ -96,14 +96,41 @@ function Read-ApprovedWinRmBinding {
     return $selector
 }
 
+function Assert-ApprovedAdDsStore {
+    $service = Get-Service -Name NTDS
+    if ($service.Status -ne 'Running') { throw 'The enrolled AD DS service is unavailable.' }
+    $ports = @(foreach ($port in [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()) {
+        if ($port.Port -in @(636, 3269)) { $port.Port }
+    })
+    if (($ports -contains 3269 -and 3269 -notin $intent.ports) -or
+        ($intent.action -ceq 'deploy' -and @($intent.ports | Where-Object { $_ -notin $ports }).Count)) {
+        throw 'The active directory TLS ports differ from the approved client scope.'
+    }
+    $current = @([Trustspan.NtdsPersonalStore]::Read(2))
+    if ($current.Count -ne 1) { throw 'The NTDS Personal store must contain exactly one predecessor.' }
+    $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($current[0]))
+    try {
+        if ($certificate.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256).ToLowerInvariant() -cne $intent.before) {
+            throw 'The NTDS certificate changed after approval.'
+        }
+    } finally { $certificate.Dispose() }
+    $predecessor = Find-LocalCertificate $intent.before
+    if (-not $predecessor -or -not $predecessor.HasPrivateKey) { throw 'Retain the predecessor and its key in the machine Personal store.' }
+}
+
 $winrm = $intent.binding.listener -ceq 'winrm'
+$directory = $intent.binding.listener -ceq 'ldaps'
 try {
     if ($intent.hostname -cne (Read-Hostname) -or $intent.before -notmatch '^[a-f0-9]{64}$' -or
         $intent.after -notmatch '^[a-f0-9]{64}$' -or $intent.after -ceq $intent.before -or
         $intent.action -notin @('deploy', 'rollback') -or
         ($winrm -and ($intent.binding.mode -cne 'ip' -or $intent.binding.site -cne 'WinRM HTTPS' -or $intent.binding.port -ne 5986)) -or
-        (-not $winrm -and ($intent.binding.listener -or $intent.binding.mode -cne 'sni')) -or
-        $intent.binding.store -ine 'My' -or $intent.certificate -notmatch '^[A-Za-z0-9+/]+={0,2}$' -or
+        ($directory -and ($intent.hostname -cne $intent.binding.hostname -or $intent.binding.mode -cne 'ip' -or
+            $intent.binding.ip -cne '*' -or $intent.binding.site -cne 'AD DS NTDS' -or $intent.binding.port -ne 636 -or
+            $intent.binding.store -cne 'NTDS-My' -or 636 -notin $intent.ports -or
+            @($intent.ports | Where-Object { $_ -notin @(636, 3269) }).Count)) -or
+        (-not $winrm -and -not $directory -and ($intent.binding.listener -or $intent.binding.mode -cne 'sni')) -or
+        (-not $directory -and $intent.binding.store -ine 'My') -or $intent.certificate -notmatch '^[A-Za-z0-9+/]+={0,2}$' -or
         $intent.certificate.Length -gt 22000) {
         throw 'The deployment is outside this host or the approved Windows certificate scope.'
     }
@@ -117,7 +144,10 @@ try {
     } finally {
         $intended.Dispose()
     }
-    if ($winrm) {
+    if ($directory) {
+        Add-Type -Path (Join-Path $PSScriptRoot 'trust-ntds-store.cs')
+        Assert-ApprovedAdDsStore
+    } elseif ($winrm) {
         [void](Read-ApprovedWinRmBinding)
     } else {
         Add-Type -Path (Join-Path $env:windir 'System32\inetsrv\Microsoft.Web.Administration.dll')
@@ -137,7 +167,11 @@ try {
         $installed = Find-LocalCertificate $intent.after
         if (-not $installed -or -not $installed.HasPrivateKey) { throw 'A matching machine private key could not be attached.' }
     }
-    if ($winrm) {
+    if ($directory) {
+        Assert-ApprovedAdDsStore
+        $phase = 'uncertain'
+        [Trustspan.NtdsPersonalStore]::Replace($intent.before, $intent.after, $installed)
+    } elseif ($winrm) {
         $selector = Read-ApprovedWinRmBinding
         $phase = 'uncertain'
         Set-WSManInstance -ResourceURI 'winrm/config/listener' -SelectorSet @{ Address = $selector; Transport = 'HTTPS' } `

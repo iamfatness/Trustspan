@@ -138,6 +138,24 @@ const directoryHealth = name => openSignedEnvelope(ldapsWorkflow[name], 'workflo
 assert.equal(directoryHealth('trustBroken').incident.open, true);
 assert.deepEqual(directoryHealth('operationFailed').incident, directoryHealth('trustBroken').incident);
 assert.deepEqual(directoryHealth('recovered').incident, { id: directoryHealth('trustBroken').incident.id, open: false });
+assert.match(html, /href="\/evidence\/windows-adds-deployment\.json"/);
+const adDsDeploymentResponse = get('/evidence/windows-adds-deployment.json');
+assert.equal(adDsDeploymentResponse.status, 200);
+const adDsDeployment = await adDsDeploymentResponse.json();
+const adDsScope = verificationScope(adDsDeployment.verification);
+const adDsChange = name => openSignedEnvelope(adDsDeployment[name], 'iis-deployment-report', [adDsScope.coordinator]).payload;
+assert.equal(adDsChange('partialStore').status, 'uncertain');
+for (const [name, local, client] of [['staleCatalog', 'unverified', 'unverified'], ['deployment', 'verified', 'verified'],
+  ['incompleteRollback', 'verified', 'unverified'], ['rollback', 'verified', 'verified']]) {
+  const signed = adDsChange(name);
+  assert.equal(signed.proposal.binding.listener, 'ldaps');
+  assert.equal(signed.result.local, local);
+  assert.equal(signed.client, client);
+  const receipt = openSignedEnvelope(signed.receipt, 'iis-deployment-receipt', adDsScope.trust.evidenceKeys);
+  assert.equal(receipt.signer, signed.proposal.host.signer);
+  assert.equal(receipt.payload.actionId, signed.proposal.id);
+}
+assert.equal(adDsChange('rollback').proposal.rollbackOf, adDsChange('deployment').proposal.id);
 assert.match(html, /Compare Cloudflare, Route 53, and Azure DNS records with signed resolver checks/);
 assert.match(html, /href="\/evidence\/route53-checkout\.json"/);
 assert.match(html, /href="\/evidence\/azure-dns-checkout\.json"/);
