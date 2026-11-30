@@ -272,7 +272,6 @@ for (const [document, role] of [[mesh.leafImpact, 'client'], [mesh.issuerImpact,
   const batch = openSignedEnvelope(proof.receipt, 'workflow-telemetry', meshScope.trust.evidenceKeys).payload;
   assert.ok(batch.events.some(item => item.reason === 'handshake-rejected' && !item.tlsPeer));
 }
-const ctPath = '/evidence/certificate-transparency.json';
 const processPath = '/evidence/process-consumer.json';
 assert.ok(html.includes('href="' + processPath + '"'));
 const processResponse = get(processPath);
@@ -286,6 +285,24 @@ for (const [step, status] of [['awaitingLoad', 'loaded-different-digest'], ['awa
   const { payload } = openSignedEnvelope(document, 'trust-consumer-report', [processScope.coordinator]);
   assert.equal(payload.consumers[0].status, status);
 }
+const partnerImpactPath = '/evidence/partner-consumer-impact.json';
+assert.ok(html.includes('href="' + partnerImpactPath + '"'));
+const partnerImpactResponse = get(partnerImpactPath);
+assert.equal(partnerImpactResponse.status, 200);
+const partnerImpact = await partnerImpactResponse.json();
+const partnerImpactScope = verificationScope(partnerImpact.verification);
+const partnerImpactAt = document => openSignedEnvelope(document, 'trust-impact', [partnerImpactScope.coordinator]).payload;
+const beforePartner = verifyTrustExport(partnerImpact.before, 'trust-impact', partnerImpactScope);
+assert.equal(beforePartner.consumerObserved, 1);
+const afterPartner = verifyTrustExport(partnerImpact.after, 'trust-impact', partnerImpactScope);
+assert.equal(afterPartner.consumerObserved, undefined);
+assert.equal(beforePartner.subject.id, afterPartner.subject.id);
+const remaining = partnerImpactAt(partnerImpact.after).workflows[0].matches;
+assert.equal(remaining.length, 1);
+assert.equal(remaining[0].confidence, 'potential');
+assert.equal(remaining[0].owner.id, 'partner-support');
+assert.equal(remaining[0].consumerAssociations[0].use, 'source-unenrolled');
+const ctPath = '/evidence/certificate-transparency.json';
 assert.ok(html.includes('href="' + ctPath + '"'));
 const ctResponse = get(ctPath);
 assert.equal(ctResponse.status, 200);

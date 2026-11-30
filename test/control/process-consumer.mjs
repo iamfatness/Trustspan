@@ -8,13 +8,14 @@ import { createServer as httpsServer, request } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { evidenceKeyId, target as enrolledTarget } from '../../src/operator-evidence.mjs';
+import { evidenceKeyId, openSignedEnvelope, seal, target as enrolledTarget } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { collectRuntimeConsumer, processConsumerResponder } from '../../src/trust-consumer-collector.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { currentImpactSubjects, impactReport } from '../../src/trust-impact.mjs';
 
 const pemDirectory = mkdtempSync(join(tmpdir(), 'trustspan-process-'));
 const socketPath = join(pemDirectory, 'state.sock');
@@ -57,21 +58,23 @@ const trust = new TrustOperations(database, new Map([[target, scope]]));
 const servers = [];
 const start = stamp();
 const group = { id: 'payments-support', name: 'Payments support' };
+const externalGroup = { id: 'partner-support', name: 'Settlement partner support' };
 const from = { id: 'entry:checkout', name: 'Storefront' };
 const entry = { id: 'checkout', name: 'Payment verifier', ci: { id: 'checkout', support: group, owner: group } };
+const partner = { id: 'settlement-partner', name: 'Settlement partner', ci: { id: 'settlement-partner', support: externalGroup, owner: externalGroup } };
 binding.path = rule.path = hash({ from: from.id, to: entry.id });
+const partnerPath = hash({ from: entry.id, to: partner.id });
 const graph = trust.discover(target, { workflows: [{ id: binding.workflow, name: 'Checkout', entry,
-  edges: [{ id: binding.path, from, to: entry, sources: ['configured-entry'] }] }] }, Date.parse(start));
-const workflow = trust.confirm(target, binding.workflow, 'fixture-operator', { snapshot: hash(graph),
-  requiredPaths: [binding.path], successCriterion: 'Checkout accepted', maxAgeSeconds: 120, consumers: [rule],
-  vantages: { [binding.path]: [{ id: binding.vantage, signer: evidenceKeyId(observer.publicKey) }] } }, Date.parse(start));
-binding.version = workflow.version;
-trust.monitor(target, binding.workflow, 'fixture-operator', { version: workflow.version, policy: binding.policy }, Date.parse(start));
+  edges: [{ id: binding.path, from, to: entry, sources: ['configured-entry'] },
+    { id: partnerPath, from: entry, to: partner, sources: ['manual'] }] }] }, Date.parse(start));
+const topology = { map: () => ({ revision: hash(graph), certificates: [], corrections: [], services: [], workflows: graph.workflows }) };
+let workflow;
 let loaded;
 let exercised = null;
 const signed = (event, key = runtime) => signConsumerEvidence(event, key.privateKey);
 const record = (event, key) => trust.observeConsumer(target, binding.workflow, signed(event, key));
-const assess = expected => trust.consumers.assess(workflow, scope, binding.policy, 'live', Date.now(), start, { [rule.id]: expected }, true)[0];
+const assess = expected => trust.consumers.assess(workflow, scope, binding.policy, 'live', Date.now(), start, { [rule.id]: expected }, true)
+  .find(item => item.rule.id === rule.id);
 const report = ready => {
   const result = trust.consumerReport(target, binding.workflow);
   assert.equal(verifyTrustExport(result.evidence, 'trust-consumer-report', scope).ready, ready);
@@ -91,6 +94,14 @@ try {
   certificate('new-client', 'new-root', 'extendedKeyUsage=clientAuth');
   const bundle = join(pemDirectory, 'checkout-trust.pem');
   writeFileSync(bundle, pem('old-root'));
+  const oldDigest = digest(readFileSync(bundle));
+  const partnerRule = { id: 'external-settlement', path: partnerPath, vantage: null, store: 'static-bundle', refresh: 'manual',
+    declaredDigest: oldDigest, issuer: null, distribution: null, runtime: null };
+  workflow = trust.confirm(target, binding.workflow, 'fixture-operator', { snapshot: hash(graph),
+    requiredPaths: [binding.path, partnerPath], successCriterion: 'Checkout accepted', maxAgeSeconds: 120, consumers: [rule, partnerRule],
+    vantages: { [binding.path]: [{ id: binding.vantage, signer: evidenceKeyId(observer.publicKey) }] } }, Date.parse(start));
+  binding.version = workflow.version;
+  trust.monitor(target, binding.workflow, 'fixture-operator', { version: workflow.version, policy: binding.policy }, Date.parse(start));
   const identity = { key: pem('checkout-key'), cert: pem('checkout') };
   const seen = new WeakMap();
   const service = httpsServer({ ...identity, ca: readFileSync(bundle), requestCert: true, rejectUnauthorized: true },
@@ -125,7 +136,6 @@ try {
   });
 
   assert.equal(await checkout('old-client'), 'checkout accepted');
-  const oldDigest = loaded.digest;
   const newDigest = digest(pem('new-root'));
   for (const [stage, key] of [['issued', issuer], ['distributed', distribution]]) {
     const observedAt = stamp();
@@ -139,6 +149,23 @@ try {
   assert.equal(assess(newDigest).status, 'loaded-different-digest');
   assert.equal(assess(newDigest).stages.exercised.event.digest, oldDigest);
   const awaitingLoad = report(0);
+  const subject = { kind: 'consumer-digest', id: oldDigest };
+  const beforeImpact = impactReport(trust, topology, target, subject);
+  assert.ok(currentImpactSubjects(trust, topology, target).some(item => item.id === oldDigest && item.kind === subject.kind));
+  const impacted = beforeImpact.workflows[0].matches;
+  const localImpact = impacted.find(match => match.path.id === binding.path);
+  assert.equal(localImpact.confidence, 'consumer-observed');
+  assert.equal(localImpact.owner.id, group.id);
+  assert.deepEqual(localImpact.consumerAssociations[0].matching.map(item => item.stage), ['loaded', 'exercised']);
+  const partnerImpact = impacted.find(match => match.path.id === partnerPath);
+  assert.equal(partnerImpact.confidence, 'potential');
+  assert.equal(partnerImpact.owner.id, externalGroup.id);
+  assert.equal(partnerImpact.consumerAssociations[0].use, 'source-unenrolled');
+  assert.ok(beforeImpact.gaps.some(gap => gap.path.id === partnerPath && gap.reason.includes('incomplete load or use')));
+  assert.equal(verifyTrustExport(beforeImpact.evidence, 'trust-impact', scope).consumerObserved, 1);
+  const tampered = openSignedEnvelope(beforeImpact.evidence, 'trust-impact', [coordinator.publicKey]).payload;
+  tampered.workflows[0].matches.find(match => match.path.id === partnerPath).consumerAssociations[0].observed = true;
+  assert.throws(() => verifyTrustExport(seal(tampered, coordinator.privateKey), 'trust-impact', scope), /disagree with stage receipts/);
   await assert.rejects(collectRuntimeConsumer({ ...binding, vantage: 'other-location' }, socketPath), /another enrollment/);
 
   const next = readFileSync(bundle);
@@ -153,6 +180,9 @@ try {
   await collect();
   assert.equal(assess(newDigest).status, 'ready');
   const ready = report(1);
+  const afterImpact = impactReport(trust, topology, target, subject);
+  assert.deepEqual(afterImpact.workflows[0].matches.map(match => match.path.id), [partnerPath]);
+  assert.equal(verifyTrustExport(afterImpact.evidence, 'trust-impact', scope).consumerObserved, undefined);
   const missing = await collectRuntimeConsumer(binding, join(pemDirectory, 'missing.sock'));
   assert.ok(missing.every(event => event.digest === null && event.stateAt === null));
   assert.throws(() => trust.observeConsumerRuntime(target, binding.workflow, missing.map(event => signed(event, issuer))), /enrolled/);
@@ -162,6 +192,10 @@ try {
   if (process.env.TRUSTSPAN_PROCESS_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_PROCESS_EVIDENCE, JSON.stringify({
     scope: 'Loopback Linux Node.js mTLS application with manual verifier bundle reload and a private runtime socket',
     verification, awaitingLoad, awaitingUse, ready,
+  }, null, 2) + '\n');
+  if (process.env.TRUSTSPAN_CONSUMER_IMPACT_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_CONSUMER_IMPACT_EVIDENCE, JSON.stringify({
+    scope: 'Live loopback checkout verifier and a declared settlement partner without a runtime source',
+    verification, before: beforeImpact.evidence, after: afterImpact.evidence,
   }, null, 2) + '\n');
   console.log('Verified file delivery, manual TLS process reload, independent use, and unknown state when the collector is unavailable.');
 } finally {

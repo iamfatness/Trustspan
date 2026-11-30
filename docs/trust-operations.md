@@ -473,6 +473,8 @@ node src/trust-verify.mjs trust-transition transition.json verification.json
 
 In **Trust health**, open a discovered workflow and expand **Trust consumers** on a required path. Add a consumer for each store or instance that should participate in retirement. Choose its observer location when the path has enrolled locations, store type, and refresh method. Pin the key digests for the issuer, distribution source, and runtime collector. Add their public keys to the target evidence enrollment. A consumer may be enrolled before its sources are available. Trustspan shows the missing source and holds replacement verification until it has evidence.
 
+For an embedded client or an external partner, enter the known dependency under **Declared dependency SHA-256**. Use the canonical digest of the exact bundle or pinned material. In **Workflow impact**, select **Certificate** for a certificate pin or **Consumer trust material** for another trust store. The report shows the enrolled path, location, support group, refresh method, and matching signed stages. A declaration remains a potential dependency until current load or use evidence is available. Update the declaration when the owner confirms that the configured pin changed.
+
 Collectors submit one signed observation per stage. Use a canonical SHA-256 digest for the same certificate, public key, artifact, or bundle across every source for a consumer. Record that digest at each stage from the actual source. The process collector must get effective state from the process or verifier. A manifest, file on disk, or sync receipt can establish distribution.
 
 | Stage | Source and required observation |

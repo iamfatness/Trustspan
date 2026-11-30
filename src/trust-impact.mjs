@@ -2,15 +2,23 @@ import assert from 'node:assert/strict';
 import { seal } from './operator-evidence.mjs';
 import { hash, requireShape, sha256 } from './release-state.mjs';
 import { pathChecks } from './trust-vantages.mjs';
+import { consumerAssociation } from './trust-consumers.mjs';
 
-const types = ['certificate', 'credential', 'dns', 'service'];
+const types = ['certificate', 'credential', 'consumer-digest', 'dns', 'service'];
 
 export function impactSubjects(map, confirmed, runtime = new Map()) {
   const dns = [...new Set(map.corrections.filter(item => item.kind === 'dns').map(item => item.value.config.name))];
   const credentials = new Map();
+  const consumerDigests = new Map();
   const certificates = new Map(map.certificates.map(item => [item.sha256,
     [...new Set((item.issuers ?? []).map(issuer => issuer.label))].join(', ') || item.sha256]));
   for (const workflow of confirmed) {
+    for (const { rule, stages } of workflow.consumerState ?? []) {
+      for (const digest of [rule.declaredDigest, ...Object.values(stages).map(item => item.event?.digest)].filter(Boolean)) {
+        const subjects = rule.store === 'certificate-pin' ? certificates : consumerDigests;
+        if (!subjects.has(digest)) subjects.set(digest, rule.id);
+      }
+    }
     for (const { peers } of runtime.get(workflow.id) ?? []) {
       for (const { certificateSha256, verifiedIssuerSha256 } of peers) {
         if (!certificates.has(certificateSha256)) certificates.set(certificateSha256, 'mTLS client certificate');
@@ -31,6 +39,7 @@ export function impactSubjects(map, confirmed, runtime = new Map()) {
   return [
     ...[...certificates].map(([id, name]) => ({ kind: 'certificate', id, name })),
     ...[...credentials].map(([id, name]) => ({ kind: 'credential', id, name })),
+    ...[...consumerDigests].map(([id, name]) => ({ kind: 'consumer-digest', id, name })),
     ...dns.map(name => ({ kind: 'dns', id: name, name })),
     ...map.services.filter(item => !item.id.startsWith('entry:')).map(item => ({ kind: 'service', id: item.id, name: item.name })),
   ];
@@ -69,7 +78,7 @@ function routesFromEntry(edges, entry) {
 export function assessImpact(map, confirmed, input, now = Date.now(), runtime = new Map()) {
   requireShape(input, ['kind', 'id']);
   assert.ok(types.includes(input.kind) && typeof input.id === 'string' && input.id.length <= 255, 'Choose a trust dependency');
-  if (['certificate', 'credential'].includes(input.kind)) assert.match(input.id, sha256, 'Enter a SHA-256 fingerprint');
+  if (['certificate', 'credential', 'consumer-digest'].includes(input.kind)) assert.match(input.id, sha256, 'Enter a SHA-256 fingerprint');
   const subject = impactSubjects(map, confirmed).find(item => item.kind === input.kind && item.id === input.id) ??
     (input.kind === 'certificate' && [...runtime.values()].some(entries => entries.length) ?
       { kind: 'certificate', id: input.id, name: 'mTLS certificate dependency' } : null);
@@ -97,6 +106,7 @@ export function assessImpact(map, confirmed, input, now = Date.now(), runtime = 
     const edges = new Map(discovery?.edges.map(edge => [edge.id, edge]));
     for (const { path } of paths.values()) if (!edges.has(path.id)) edges.set(path.id, path);
     const route = routesFromEntry([...edges.values()], discovery?.entry ?? workflow.entry);
+    const consumerContext = { at: new Date(now).toISOString(), since: workflow?.monitoringSince, maxAgeSeconds: workflow?.maxAgeSeconds };
     const matches = [];
     for (const edge of edges.values()) {
       const observation = paths.get(edge.id);
@@ -106,35 +116,53 @@ export function assessImpact(map, confirmed, input, now = Date.now(), runtime = 
         const vantage = check?.vantage ? { vantage: check.vantage } : {};
         const runtimeAssociations = (runtime.get(id) ?? []).filter(item =>
           item.rule.path === edge.id && item.rule.vantage === (check?.vantage ?? null));
+        const consumerAssociations = (workflow?.consumerState ?? []).filter(({ rule }) =>
+          rule.path === edge.id && rule.vantage === (check?.vantage ?? null) &&
+          input.kind === (rule.store === 'certificate-pin' ? 'certificate' : 'consumer-digest'))
+          .map(item => consumerAssociation(item, input.id, consumerContext)).filter(Boolean);
         const pathLink = links.get(hash({ workflow: id, path: edge.id, vantage: check?.vantage ?? null }));
         const verifierRule = workflow?.decisions?.[edge.id];
         const credentialChecks = input.kind === 'credential' ? (check?.decisions ?? []).filter(item => item.decision?.credentialSha256 === input.id) : [];
         const presented = credentialChecks.find(item => item.purpose === 'operation');
         const retirementControl = credentialChecks.some(item => item.purpose === 'retirement');
-        const basis = input.kind === 'certificate' ? [...new Set([
+        const basis = input.kind === 'certificate' ? [
           ...(pathLink ? [pathLink.source] : []), ...(serviceLink ?? []),
           ...runtimeAssociations.map(item => 'mtls-' + item.role),
-        ])] : input.kind === 'credential' ? [
+        ] : input.kind === 'credential' ? [
           ...(presented ? ['presented-to-verifier'] : []), ...(retirementControl ? ['retirement-control'] : []),
           ...(verifierRule?.retiredCredentialSha256 === input.id ? ['retirement-policy'] : []),
-        ] : input.kind === 'dns' ? (dns.has(key) ? ['dns-policy'] : []) : edge.to.id === input.id ? edge.sources : [];
+        ] : input.kind === 'dns' ? (dns.has(key) ? ['dns-policy'] : []) : input.kind === 'service' && edge.to.id === input.id ? [...edge.sources] : [];
+        for (const link of consumerAssociations) {
+          if (link.declared) basis.push('declared-consumer');
+          for (const item of link.matching) basis.push('consumer-' + item.stage);
+        }
+        const associations = [...new Set(basis)];
         graph.push({ workflow: id, edge: edgeRecord(edge), required: Boolean(check), ...vantage,
-          health: check?.status ?? null, observedAt: check?.observedAt ?? null, associations: basis });
+          health: check?.status ?? null, observedAt: check?.observedAt ?? null, associations });
         if (!check || check.status === 'unverified') gaps.push({ workflow: id, name, path: edgeRecord(edge), ...vantage,
           reason: check ? 'Required path lacks current evidence' : 'Discovered path is outside confirmed monitoring' });
-        if (!basis.length) continue;
+        for (const link of consumerAssociations) {
+          if ([link.load, link.use].some(status => ['missing', 'stale', 'unknown', 'source-unenrolled'].includes(status))) {
+            gaps.push({ workflow: id, name, path: edgeRecord(edge), ...vantage,
+              reason: 'Consumer ' + link.id + ' has incomplete load or use evidence' });
+          }
+        }
+        if (!associations.length) continue;
         const chain = route(edge.from.id);
         const currentPresentation = presented && ['accepted', 'denied', 'policy-violation'].includes(presented.status) &&
           Date.parse(check.expiresAt) > now;
         const evidence = (check?.status !== 'unverified' || currentPresentation) ? check?.evidence : null;
         const direct = evidence && (input.kind === 'certificate' ? !check.ssh && check.identitySha256 === input.id && check.trust === 'accepted' :
-          input.kind === 'credential' ? currentPresentation : input.kind === 'dns' ? check.dns?.name === input.id : edge.sources.includes('trace'));
+          input.kind === 'credential' ? currentPresentation : input.kind === 'dns' ? check.dns?.name === input.id :
+            input.kind === 'service' && edge.sources.includes('trace'));
         const observed = direct && chain.fromEntry;
-        const confidence = observed ? 'observed' : runtimeAssociations.length && chain.fromEntry ? 'runtime-observed' : 'potential';
-        matches.push({ path: edgeRecord(edge), chain, basis, ...vantage, confidence,
+        const confidence = observed ? 'observed' : runtimeAssociations.length && chain.fromEntry ? 'runtime-observed' :
+          consumerAssociations.some(item => item.observed) && chain.fromEntry ? 'consumer-observed' : 'potential';
+        matches.push({ path: edgeRecord(edge), chain, basis: associations, ...vantage, confidence,
           status: check?.status ?? 'unmonitored', owner: observation?.owner ?? edge.to.ci?.support ?? null,
           observedAt: check?.observedAt ?? null, evidence: observed ? evidence : null,
           ...(runtimeAssociations.length && { runtimeAssociations, runtimePolicy: workflow.policy }),
+          ...(consumerAssociations.length && { consumerAssociations }),
           ...(input.kind === 'credential' && observed && { verifierRule, verifierReceipt: presented.evidence,
             verifierStatus: presented.status, maxAgeSeconds: workflow.maxAgeSeconds }) });
       }
@@ -151,6 +179,11 @@ export function impactReport(trust, topology, target, input, now = Date.now()) {
     new Map(workflows.map(workflow => [workflow.id, trust.telemetry.peerReceipts(workflow, scope.selected.targetSha256, now, input.id)])) :
     new Map();
   const report = assessImpact(topology.map(target), workflows, input, now, runtime);
+  for (const row of report.workflows) {
+    if (workflows.find(workflow => workflow.id === row.workflow)?.policy && row.matches.some(match => match.consumerAssociations?.length)) {
+      row.consumerEvidence = trust.consumerReport(target, row.workflow, now).evidence;
+    }
+  }
   const evidence = seal({ schemaVersion: 1, kind: 'trust-impact', targetSha256: scope.selected.targetSha256,
     at: new Date(now).toISOString(), ...report }, scope.privateKey);
   return { ...report, evidence };

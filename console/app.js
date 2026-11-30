@@ -721,6 +721,9 @@ function consumerFields(parent, path, enrolled) {
     const store = trustSelect(item, 'Trust store', ['certificate-pin', 'public-key-pin', 'static-bundle', 'dynamic-source', 'unknown']
       .map(value => [value, label(value)]), rule.store ?? 'unknown');
     const refresh = trustSelect(item, 'Refresh method', ['automatic', 'manual', 'unknown'].map(value => [value, label(value)]), rule.refresh ?? 'unknown');
+    const declaredDigest = field(item, 'Declared dependency SHA-256 (optional)', 'text', rule.declaredDigest);
+    declaredDigest.required = false;
+    declaredDigest.pattern = '[a-f0-9]{64}';
     const keys = Object.fromEntries([['issuer', 'Issuer'], ['distribution', 'Distribution'], ['runtime', 'Runtime']].map(([key, title]) => {
       const input = field(item, title + ' signing key digest (optional)', 'text', rule[key]);
       input.required = false;
@@ -731,14 +734,15 @@ function consumerFields(parent, path, enrolled) {
     remove.type = 'button';
     remove.addEventListener('click', () => { fields.delete(item); item.remove(); add.focus(); });
     id.required = vantage.required = false;
-    fields.set(item, { id, vantage, store, refresh, keys });
+    fields.set(item, { id, vantage, store, refresh, declaredDigest, keys });
     return id;
   }
   for (const rule of enrolled) append(rule);
   add.addEventListener('click', () => append({}).focus());
-  return () => [...fields.values()].map(({ id, vantage, store, refresh, keys }) => {
+  return () => [...fields.values()].map(({ id, vantage, store, refresh, declaredDigest, keys }) => {
     if (!id.value.trim()) { id.focus(); throw new Error('Enter an ID for each trust consumer, or remove its entry.'); }
     return { id: id.value.trim(), path: path.id, vantage: vantage.value.trim() || null, store: store.value, refresh: refresh.value,
+      ...(declaredDigest.value.trim() && { declaredDigest: declaredDigest.value.trim() }),
       ...Object.fromEntries(Object.entries(keys).map(([key, input]) => [key, input.value.trim() || null])) };
   });
 }

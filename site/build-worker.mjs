@@ -17,6 +17,7 @@ const files = {
   '/evidence/trust-operations-checkout.json': ['evidence/trust-operations-checkout.json', 'application/json; charset=utf-8'],
   '/evidence/envoy-mtls-impact.json': ['evidence/envoy-mtls-impact.json', 'application/json; charset=utf-8'],
   '/evidence/process-consumer.json': ['evidence/process-consumer.json', 'application/json; charset=utf-8'],
+  '/evidence/partner-consumer-impact.json': ['evidence/partner-consumer-impact.json', 'application/json; charset=utf-8'],
   '/evidence/partner-order-outage.json': ['evidence/partner-order-outage.json', 'application/json; charset=utf-8'],
   '/evidence/delegated-agent-action.json': ['evidence/delegated-agent-action.json', 'application/json; charset=utf-8'],
   '/evidence/emergency-rotation.json': ['evidence/emergency-rotation.json', 'application/json; charset=utf-8'],
