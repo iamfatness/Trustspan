@@ -271,7 +271,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   }
   if (kind === 'issuer-action-report') {
     verifyIssuerApproval(payload, scope);
-    if ((payload.proposal.action === 'disable-version' || ['aws-acm-public', 'acme'].includes(payload.proposal.providerKind)) && payload.dispatchedAt) {
+    if ((payload.proposal.action === 'disable-version' || ['aws-acm-public', 'acme', 'google-ca'].includes(payload.proposal.providerKind)) && payload.dispatchedAt) {
       const approved = new Set();
       for (const proof of payload.preparation ?? []) {
         assert.ok(proof.at === payload.dispatchedAt && proof.lane === 'live' && !approved.has(proof.workflow) &&

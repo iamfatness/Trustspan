@@ -334,6 +334,24 @@ const googleLinked = googleExposure.certificates.filter(certificate => certifica
 assert.equal(googleLinked.length, 1);
 assert.equal(googleLinked[0].reason, 'key-compromise');
 assert.equal(googleLinked[0].paths[0].owner, 'payments-support');
+const googleRetirementPath = '/evidence/google-ca-retirement.json';
+assert.ok(html.includes('href="' + googleRetirementPath + '"'));
+const googleRetirementResponse = get(googleRetirementPath);
+assert.equal(googleRetirementResponse.status, 200);
+const googleRetirement = await googleRetirementResponse.json();
+const googleRetirementScope = verificationScope(googleRetirement.verification);
+const googleAction = document => openSignedEnvelope(document, 'issuer-action-report', [googleRetirementScope.coordinator]).payload;
+const googleBeforeClient = googleAction(googleRetirement.pendingClient);
+const googleAfterClient = googleAction(googleRetirement.report);
+const { payload: googleApproval } = openSignedEnvelope(googleAfterClient.approval.document, 'issuer-action-approval',
+  googleRetirementScope.trust.approvalKeys);
+assert.deepEqual(googleApproval, issuerApproval(googleAfterClient.proposal, googleApproval.at));
+assert.equal(googleAfterClient.proposal.providerKind, 'google-ca');
+assert.equal(googleAfterClient.providerResult.certificateId, googleAfterClient.proposal.certificateId);
+assert.equal(googleAfterClient.providerResult.googleRevocationCode, googleAfterClient.proposal.revocationReason);
+assert.equal(googleBeforeClient.client, 'unverified');
+assert.equal(googleAfterClient.client, 'verified');
+assert.equal(googleAfterClient.proposal.impact.length, 2);
 assert.ok(html.includes('href="' + ctPath + '"'));
 const ctResponse = get(ctPath);
 assert.equal(ctResponse.status, 200);
