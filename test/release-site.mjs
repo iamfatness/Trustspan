@@ -67,13 +67,12 @@ console.log('The v0.6 release, install guide, partner kit and offline evidence a
 
 assert.match(home, /href="\/evidence\/#release-candidate"/);
 assert.match(html, /href="#release-candidate"/);
-const candidate = html.match(/<section id="release-candidate"[^>]*>([\s\S]*?)<\/section>/)?.[1];
-assert.ok(candidate, 'Missing release candidate section');
-assert.match(candidate, /1\.0\.0-rc\.1/);
-assert.match(candidate, /\/actions\/runs\/\d+/);
-assert.match(candidate, /\/blob\/[a-f0-9]{40}\/docs\/candidate-package\.md/);
-assert.doesNotMatch(candidate, /\/releases\/download\//);
-console.log('The 1.0 candidate links to its build and source-pinned instructions.');
+const release = html.match(/<section id="release-candidate"[^>]*>([\s\S]*?)<\/section>/)?.[1];
+assert.ok(release, 'Missing 1.0 release section');
+assert.match(release, /\/releases\/tag\/v1\.0\.0/);
+assert.match(release, /\/releases\/download\/v1\.0\.0\/trustspan-release-evidence\.zip/);
+assert.match(release, /\/blob\/v1\.0\.0\/docs\/candidate-package\.md/);
+console.log('The 1.0 release, signed evidence, and verification guide are linked.');
 
 assert.match(home, /href="\/rsa-readiness\/"/);
 const readiness = get('/rsa-readiness/');
