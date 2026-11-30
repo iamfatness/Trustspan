@@ -1994,7 +1994,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             const value = record.proxied ? 'Proxied' : record.privateRouting ? 'Private routing' : recordText(record);
             const row = node(list, 'li', '', 'trust-path');
             const ttl = record.alias ? providerName(source.kind) + ' alias' : ttlText(record.ttl, source.kind);
-            node(row, 'span', [record.name, record.type, value, ttl, record.routing === 'policy' ? 'Routing policy' : null]
+            node(row, 'span', [record.name, record.type, value, ttl, record.routing === 'policy' ? 'Routing policy' : null, record.managed ? 'Provider-managed' : null]
               .filter(Boolean).join(' · '), 'meta trust-fingerprint');
             if (source.kind !== 'azure-dns' && target.dnsActions === 'operator' && view.actionAccess?.[zone.id]?.active && !record.proxied && !record.privateRouting && !record.alias && record.routing !== 'policy' &&
                 ['A', 'AAAA', 'CAA'].includes(record.type) && !record.name.startsWith('*.') && !record.name.includes('_')) {
@@ -2045,6 +2045,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           const { records } = await api('dns-providers?zone=' + encodeURIComponent(zone.id));
           if (owner !== name.value.trim().toLowerCase().replace(/\.$/, '') || family !== type.value) return;
           const rows = records.filter(row => row.name === owner && row.type === family);
+          if (rows.some(row => row.managed)) throw new Error('Choose a record set that the provider does not manage automatically.');
           if (rows.some(row => row.alias || row.proxied || row.privateRouting || row.routing === 'policy')) throw new Error('Use a simple unproxied DNS record set.');
           desired.value = rows.map(recordText).sort().join('\n');
           remove.checked = false;

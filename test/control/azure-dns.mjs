@@ -56,6 +56,7 @@ let race = false;
 let lostReply = false;
 let writes = 0;
 let denyWriterToken = false;
+let autoRegistered = false;
 const date = now => new Date(now).toISOString();
 const properties = value => value === pub ? { zoneType: 'Public', nameServers: ['ns1.example.'], metadata: { private: 'fixture-private-tags' } } :
   { provisioningState: 'Succeeded', numberOfRecordSets: 2 };
@@ -65,7 +66,7 @@ const rr = (selected, type, short, properties) => ({ id: selected.id + '/' + typ
 const privateMetadata = { value: 'fixture-private-tags' };
 const etag = () => '"etag-' + revision + '"';
 const privateRecord = () => ({ id: priv.id + '/A/pay', name: 'pay', etag: etag(),
-  properties: { ttl: privateTtl, metadata: privateMetadata, aRecords: [{ ipv4Address: privateAddress }] } });
+  properties: { ttl: privateTtl, metadata: privateMetadata, isAutoRegistered: autoRegistered, aRecords: [{ ipv4Address: privateAddress }] } });
 
 async function fetcher(url, options) {
   assert.equal(options.redirect, 'error');
@@ -258,6 +259,9 @@ try {
   assert.doesNotMatch(JSON.stringify(access), /fixture-only|fixture.arm/);
   await assert.rejects(propose({ ...request, zone: pub.id }), /Configure write access/);
   await assert.rejects(propose({ ...request, type: 'CAA' }), /type supported/);
+  autoRegistered = true;
+  await assert.rejects(propose(request), /provider-managed records/);
+  autoRegistered = false;
   const stale = await propose(request);
   await assert.rejects(execute(stale), /Independent approval/);
   approve(stale);

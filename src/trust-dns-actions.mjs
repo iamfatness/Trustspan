@@ -31,9 +31,9 @@ function recordSet(snapshot, name, type, route53, includeEmpty = false) {
   const owner = snapshot.records.filter(record => record.name === name);
   const rows = owner.filter(record => record.type === type);
   assert.ok((includeEmpty || rows.length) && rows.length <= 32 &&
-    !rows.some(record => record.proxied || record.privateRouting || record.alias || record.routing === 'policy') &&
+    !rows.some(record => record.proxied || record.privateRouting || record.alias || record.managed || record.routing === 'policy') &&
     !owner.some(record => record.type === 'CNAME'),
-    'Use a simple unproxied DNS record set without an alias');
+    'Use a simple unproxied DNS record set without an alias or provider-managed records');
   if (route53) assert.ok(rows.every(row => typeof row.providerValue === 'string' && row.routing === 'simple' && row.ttl === rows[0].ttl) &&
     new Set(keys(type, rows.map(row => row.content))).size === rows.length, 'Use one simple Route 53 set with distinct values and a shared TTL');
   if (includeEmpty) assert.ok(new Set(keys(type, rows.map(row => row.content))).size === rows.length, 'Resolve duplicate values before editing the set');
@@ -70,8 +70,8 @@ function afterValue(row, content, route53) {
 
 function sameResult(proposal, rows) {
   if (proposal.operation === 'record-set') {
-    const projection = list => list.map(({ name, type, ttl, content, proxied, privateRouting, alias, routing }) =>
-      hash({ name, type, ttl, content, proxied, privateRouting, alias, routing })).sort();
+    const projection = list => list.map(({ name, type, ttl, content, proxied, privateRouting, alias, routing, managed }) =>
+      hash({ name, type, ttl, content, proxied, privateRouting, alias, routing, managed })).sort();
     return hash(projection(rows)) === hash(projection(proposal.after)) && (proposal.provider === 'route53' ||
       proposal.after.every(row => row.id === null || rows.some(actual => actual.id === row.id && valueKey(row.type, actual.content) === valueKey(row.type, row.content))));
   }

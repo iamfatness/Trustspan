@@ -55,6 +55,7 @@ export async function readAzureDnsRecordSet(zone, name, type, token, fetcher) {
   }
   assert.equal(result?.id?.toLowerCase(), url.pathname.toLowerCase(), 'Azure returned a different record set');
   assert.match(result.etag, azureDnsEtag, 'Azure must report a record set ETag');
+  assert.ok(result.properties.isAutoRegistered !== true, 'Azure-managed DNS records cannot be changed through Trustspan');
   const { metadata } = result.properties;
   return { etag: result.etag, rows: records([result], zone), metadata };
 }
@@ -195,7 +196,7 @@ function records(rows, current) {
     const content = alias ? [null] : values(type, data);
     assert.ok(content.length <= 50, 'Azure returned too many values in one DNS record set');
     return content.map(value => ({ id: hash({ set: raw.id.toLowerCase(), value }), name, type, content: value, ttl, proxied: false,
-      ...(alias && { alias: true }) }));
+      ...(alias && { alias: true }), ...(data.isAutoRegistered === true && { managed: true }) }));
   });
   return records.sort((a, b) => a.name.localeCompare(b.name) || a.type.localeCompare(b.type) || a.id.localeCompare(b.id));
 }
