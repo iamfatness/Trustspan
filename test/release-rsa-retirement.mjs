@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { argoStep } from '../src/release-argo.mjs';
 import { verificationScope, verifyReleaseExport } from '../src/release-journal.mjs';
 import { approvalRequest, assertIncidentDispatch, hash } from '../src/release-state.mjs';
+import { holdStatement } from '../src/release-policy-hold.mjs';
 import { ReleaseStore } from '../src/release-store.mjs';
 import { measurement, nonce, rsaRetirementProfile, seal, target } from '../src/operator-evidence.mjs';
 
@@ -134,4 +135,45 @@ try {
   updated?.close();
   staged.close();
   rmSync(folder, { recursive: true, force: true });
+}
+
+const holdFolder = mkdtempSync(join(tmpdir(), 'trustspan-policy-hold-'));
+const holdDb = join(holdFolder, 'release.sqlite');
+let writer = new ReleaseStore(holdDb, enrolled(1));
+let clock = now;
+try {
+  const epochOne = writer.targets.get(manifest.targetId);
+  const hold = seal(holdStatement({ owner: 'operator', reference: 'INC-123',
+    expiresAt: new Date(clock + 2000).toISOString() }, epochOne, clock), approver.privateKey);
+  const reviewerFingerprint = JSON.parse(Buffer.from(hold.protected, 'base64url')).kid;
+  const principals = [{ id: 'incident-reviewer', role: 'approver',
+    targets: [manifest.targetId], approvalKeyId: reviewerFingerprint }];
+  const input = { target: manifest.targetId, actor: 'operator', principals, hold, now: clock, idempotency: hash(nonce()) };
+  assert.throws(() => writer.applyPolicyHold({ ...input, actor: 'someone-else' }), /authenticated operator/);
+  assert.throws(() => writer.applyPolicyHold({ ...input, principals: [] }), /independently enrolled/);
+  assert.equal(writer.applyPolicyHold(input).state, 'active');
+  assert.equal(writer.applyPolicyHold(input).state, 'active');
+  assert.throws(() => writer.assertDispatch({ target: manifest.targetId }, clock), /hold is active/);
+  writer.close();
+  writer = new ReleaseStore(holdDb, enrolled(1));
+  clock += 2001;
+  assert.throws(() => writer.assertDispatch({ target: manifest.targetId }, clock), /fresh evaluation and approval/);
+  writer.close();
+  writer = new ReleaseStore(holdDb, enrolled(2));
+  const proposed = writer.append({ target: manifest.targetId, actor: 'operator', action: 'propose',
+    data: { ...proposal(), policyEpoch: 2 }, now: clock, idempotency: hash(nonce()) });
+  assert.throws(() => writer.append({ id: proposed.releaseId, target: manifest.targetId, actor: 'operator', action: 'promote',
+    data: {}, now: clock, idempotency: hash(nonce()) }), /Approval|approved|approved release/i);
+  const approvedAt = new Date(clock).toISOString();
+  const state = writer.read(proposed.releaseId).state;
+  const data = { approval: seal(approvalRequest(state, approvedAt), approver.privateKey) };
+  writer.append({ id: proposed.releaseId, target: manifest.targetId, actor: 'incident-reviewer', action: 'approve',
+    data, now: clock, idempotency: hash(nonce()) });
+  writer.append({ id: proposed.releaseId, target: manifest.targetId, actor: 'operator', action: 'promote',
+    data: {}, now: clock, idempotency: hash(nonce()) });
+  writer.assertDispatch(writer.pending()[0], clock);
+  console.log('An independently signed hold survived restart and blocked dispatch until a fresh policy epoch and approval.');
+} finally {
+  writer.close();
+  rmSync(holdFolder, { recursive: true, force: true });
 }

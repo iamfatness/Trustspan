@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { nonce, rsaRetirementProfile, seal } from './operator-evidence.mjs';
 import { assertIncidentDispatch, finished, hash, reduceRelease, sha256 } from './release-state.mjs';
 import { checkpoint, replay, summary, verificationScope } from './release-journal.mjs';
+import { assertPolicyAllowsDispatch, holdSchema, listHolds, recordHold } from './release-policy-hold.mjs';
 import { restoreGuard, restoreSchema } from './restore-guard.mjs';
 
 export class ReleaseStore {
@@ -18,6 +19,7 @@ export class ReleaseStore {
       'CREATE TABLE IF NOT EXISTS observations (target TEXT NOT NULL, challenge TEXT NOT NULL, PRIMARY KEY (target, challenge));'
     );
     this.db.exec(restoreSchema);
+    this.db.exec(holdSchema);
     this.db.exec('CREATE TABLE IF NOT EXISTS policy_epochs (target TEXT PRIMARY KEY, epoch INTEGER NOT NULL, verification_hash TEXT NOT NULL)');
     try {
       this.#registerPolicyEpochs();
@@ -62,7 +64,28 @@ export class ReleaseStore {
     assert.ok(!guard || guard.reconciled_at, 'Restored coordinator is in reconcile-only mode');
     const scope = this.targets.get(state.target);
     assert.ok(scope && this.#currentPolicy(state.target, scope), 'Target policy epoch was superseded');
+    assertPolicyAllowsDispatch(this.db, scope, now);
     assertIncidentDispatch(state, scope, now);
+  }
+
+  policyHolds(target) {
+    const scope = this.targets.get(target);
+    assert.ok(scope, 'Target configuration is unavailable');
+    return listHolds(this.db, scope);
+  }
+
+  applyPolicyHold({ target, actor, principals, hold, idempotency, now = Date.now() }) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const scope = this.targets.get(target);
+      assert.ok(scope && this.#currentPolicy(target, scope), 'Target policy epoch was superseded');
+      const result = recordHold(this.db, scope, actor, principals, hold, idempotency, now);
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   restoration() {
@@ -113,6 +136,7 @@ export class ReleaseStore {
         return result;
       }
       assert.ok(this.#currentPolicy(target, scope), 'Target policy epoch was superseded');
+      if (['promote', 'rollback'].includes(action)) assertPolicyAllowsDispatch(this.db, scope, now);
       const creating = action === 'propose';
       assert.equal(creating, id === null, 'Proposal/release ID mismatch');
       const releaseIdentifier = id ?? nonce();

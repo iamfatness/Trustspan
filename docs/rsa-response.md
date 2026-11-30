@@ -48,3 +48,17 @@ node src/release-cli.mjs verify --config rehearsal/stage-east-trust.json --bundl
 Set a positive integer `policyEpoch` in the strict target's verification enrollment. Include that epoch in every new proposal. The exact proposal digest signed by the approver binds the epoch together with the target, source and staged revisions. Increment the epoch when the effective policy or enrollment changes. The coordinator records the highest enrolled epoch in its database and rejects a lower epoch or a changed enrollment at the same epoch.
 
 When a new epoch is loaded, an undeployed proposal from an earlier epoch can be closed and replaced with new evidence and a fresh approval. An already started operation requires operator reconciliation before a new release. The coordinator keeps its earlier signed history available for review. Retain the deployed enrollment and its current epoch outside the backup database so a restored backup can be checked against current policy.
+
+## Activate an emergency TLS hold
+
+A scoped operator prepares a request containing their `owner` principal ID, an incident or advisory `reference` and a UTC `expiresAt` within 24 hours. A separately enrolled approver reviews the request and signs it for the current target and policy epoch. Use a new SHA-256 idempotency key for each hold. Retrying the same signed request with the same key is safe.
+
+```sh
+node src/release-cli.mjs sign-hold --config verification.json \
+  --request hold-request.json --key approver.key --out hold.json
+curl --fail --request POST --header "Authorization: Bearer $TRUSTSPAN_OPERATOR_TOKEN" \
+  --header "Idempotency-Key: $TRUSTSPAN_HOLD_KEY" --header 'Content-Type: application/json' \
+  --data-binary @hold.json https://coordinator.example/api/v1/policy-holds/my-target
+```
+
+An active hold blocks new Argo CD operations for the target even if its epoch changes. A receipt for an operation already in flight remains recordable. On expiry, load a new policy epoch and obtain new approval for any deployment. Evidence collection and review can continue while the hold is active. In an incident handoff, retain the approved hold document outside the coordinator backup and restore any still-current signed hold recorded after the snapshot before resuming the coordinator. Reconcile an older hold that targets a superseded enrollment with the independent approver before resuming.
