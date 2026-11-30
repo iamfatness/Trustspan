@@ -65,7 +65,7 @@ jobs:
             test/control/issuer-actions.mjs test/control/adcs-actions.mjs test/control/windows-fleet.mjs \
             test/control/managed-keys.mjs test/control/aws-kms.mjs test/control/aws-acm.mjs test/control/azure-key-vault.mjs test/control/dns-providers.mjs test/control/route53.mjs \
             test/control/azure-dns.mjs test/control/azure-dnssec.mjs test/control/dnssec-proof.mjs test/control/windows-dns.mjs test/trust-dns.mjs \
-            test/trust-federated-access.mjs test/control/certificate-transparency.mjs \
+            test/trust-federated-access.mjs test/control/certificate-transparency.mjs test/control/acme-protocol.mjs test/control/acme-retirement.mjs \
             | tar -xf - -C "$RUNNER_TEMP/cli"
           (
             cd "$RUNNER_TEMP/cli"
@@ -166,6 +166,8 @@ jobs:
             node test/trust-dns.mjs
             node test/trust-federated-access.mjs
             node test/control/certificate-transparency.mjs
+            node test/control/acme-protocol.mjs
+            node test/control/acme-retirement.mjs
           )
           node test/control/verify-matrix.mjs "$RUNNER_TEMP/evidence" "$GITHUB_SHA"
           node test/control/verify-rsa-matrix.mjs "$RUNNER_TEMP/rsa-evidence" "$GITHUB_SHA"
