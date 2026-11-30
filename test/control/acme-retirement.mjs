@@ -221,7 +221,7 @@ try {
   await observe('east', old);
   await observe('west', old);
   await observe('east', next);
-  await assert.rejects(actions.propose(target, operator, request), /Verify the exact replacement/);
+  await assert.rejects(actions.propose(target, operator, request), /Verify the exact (ACME|Google CA) replacement/);
   await observe('west', next);
   const { proposal } = await actions.propose(target, operator, request);
   await assert.rejects(actions.execute(target, proposal.id, operator), /Independent approval/);
@@ -230,7 +230,7 @@ try {
   await assert.rejects(actions.execute(target, proposal.id, operator), /predecessor leaf changed/);
   oldResponse = old.pem;
   await observe('west', old);
-  await assert.rejects(actions.execute(target, proposal.id, operator), /Verify the exact replacement/);
+  await assert.rejects(actions.execute(target, proposal.id, operator), /Verify the exact (ACME|Google CA) replacement/);
   assert.equal(revocations, 0);
   await observe('west', next);
   assert.equal((await actions.execute(target, proposal.id, operator)).status, 'uncertain');
