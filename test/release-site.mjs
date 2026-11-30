@@ -23,6 +23,18 @@ const delegatedAction = get('/evidence/delegated-agent-action.json');
 assert.equal(delegatedAction.status, 200);
 assert.deepEqual(verifyDelegatedAction(await delegatedAction.json()),
   { workflow: 'checkout', controlStayedHealthy: true, retiredGrantRejected: true, recoveryVerified: true });
+const federatedAccessPath = '/evidence/federated-access-checkout.json';
+assert.ok(html.includes('href="' + federatedAccessPath + '"'));
+const federatedAccessResponse = get(federatedAccessPath);
+assert.equal(federatedAccessResponse.status, 200);
+const federatedAccess = await federatedAccessResponse.json();
+const federatedAccessScope = verificationScope(federatedAccess.verification);
+const verifiedFederatedAccess = verifyTrustExport(federatedAccess.report, 'trust-incident', federatedAccessScope,
+  new Map(), Date.parse(federatedAccess.verifiedAt));
+assert.equal(verifiedFederatedAccess.recoveryVerified, true);
+const { payload: federatedIncident } = openSignedEnvelope(federatedAccess.report, 'trust-incident', [federatedAccessScope.coordinator]);
+assert.ok(federatedIncident.checks.at(-1).paths.some(path => path.decisions?.some(item =>
+  item.decision?.profile === 'federated-session' && item.purpose === 'retirement' && item.status === 'rejected')));
 for (const [name, verify] of [['emergency-rotation', verifyEmergencyRotation], ['artifact-recovery', verifyArtifactRecovery]]) {
   const reportPath = '/evidence/' + name + '.json';
   assert.ok(html.includes('href="' + reportPath + '"'));
