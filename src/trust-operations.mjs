@@ -234,7 +234,7 @@ export class TrustOperations {
       assert.ok(typeof dns.detail === 'string' && dns.detail.length <= 200, 'Invalid DNS check detail');
       if (Object.hasOwn(dns, 'zoneAudit')) {
         assert.equal(dns.resolver, 'doh', 'DNS zone evidence requires DoH');
-        validateZoneAudit(dns.zoneAudit, dns.zone, payload.observedAt);
+        validateZoneAudit(dns.zoneAudit, dns.zone, payload.observedAt, dns);
       }
       if (Object.hasOwn(dns, 'effectiveCaa')) {
         assert.equal(dns.resolver, 'doh', 'Effective CAA evidence requires DoH');

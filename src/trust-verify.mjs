@@ -130,7 +130,7 @@ function verifyPaths(paths, scope, expected) {
     }
     assert.equal(hash(payload.dns ?? null), hash(item.dns ?? null), 'DNS result differs from the signed probe');
     if (payload.dns?.effectiveCaa) validateEffectiveCaa(payload.dns.effectiveCaa, payload.dns.name);
-    if (payload.dns?.zoneAudit) validateZoneAudit(payload.dns.zoneAudit, payload.dns.zone, payload.observedAt);
+    if (payload.dns?.zoneAudit) validateZoneAudit(payload.dns.zoneAudit, payload.dns.zone, payload.observedAt, payload.dns);
     assert.equal(hash(payload.transport ?? null), hash(item.transport ?? null), 'TLS metadata differs from the signed probe');
     assert.equal(hash(payload.endpoint ?? null), hash(item.endpoint ?? null),
       location?.endpoint ? 'Enrolled endpoint differs from the signed probe' : 'HTTPS endpoint differs from the signed probe');
