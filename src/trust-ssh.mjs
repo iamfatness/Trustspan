@@ -174,17 +174,17 @@ export function readSshOutcome(log, fingerprint) {
 }
 
 export function readSshCaOutcome(log, fingerprint, hostname) {
-  if (/^Host key verification failed\.\r?$/m.test(log) ||
+  if (/^(?:error: )?(?:Host key verification failed\.|Certificate invalid: [^\r\n]+|No [^\r\n]+ host key is known for [^\r\n]+ strict checking\.)\r?$/m.test(log) ||
       /^Unable to negotiate with [^\r\n]+: no matching host key type found\./m.test(log)) return ['rejected', 'unverified', null];
   const offered = /^debug1: Server host certificate: ([a-z0-9.-]+)-cert-v01@openssh\.com SHA256:([A-Za-z0-9+/]{43}), serial (\d{1,20}) ID "[^\r\n]*" CA [a-z0-9.-]+ SHA256:([A-Za-z0-9+/]{43}) valid [^\r\n]+\r?$/m.exec(log);
+  if (offered && Buffer.from(offered[4], 'base64').toString('hex') !== fingerprint) return ['rejected', 'unverified', null];
   const matching = log.split(/\r?\n/).some(line => line.startsWith("debug1: Host '" + hostname.slice(0, 200) + "' is known and matches the ") &&
     line.endsWith(' host certificate.'));
   // OpenSSH logs the CA match before it verifies the host principal and validity.
   const completed = /^debug[12]: SSH2_MSG_SERVICE_ACCEPT received\r?$/m.test(log) ||
     /^Authenticated to [^\r\n]+ using "publickey"\.\r?$/m.test(log) ||
     /^[^\r\n]+: Permission denied \(publickey[^)]*\)\.\r?$/m.test(log);
-  if (!offered || !matching || !completed || !algorithms.has(offered[1]) ||
-      Buffer.from(offered[4], 'base64').toString('hex') !== fingerprint) return ['unverified', 'unverified', null];
+  if (!offered || !matching || !completed || !algorithms.has(offered[1])) return ['unverified', 'unverified', null];
   const certificate = { publicKeyFingerprint: Buffer.from(offered[2], 'base64').toString('hex'),
     algorithm: offered[1], serial: offered[3], caFingerprint: fingerprint };
   if (/^Authenticated to [^\r\n]+ using "publickey"\.\r?$/m.test(log)) return ['verified', 'accepted', certificate];

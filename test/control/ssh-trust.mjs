@@ -194,7 +194,7 @@ try {
   assert.deepEqual(readSshCaOutcome(clientLog(1), caEndpoint.hostCaSha256, caEndpoint.hostname), ['unverified', 'unverified', null]);
   const authLog = 'Authenticated to 127.0.0.1 ([127.0.0.1]:2222) using "publickey".\n';
   assert.deepEqual(readSshCaOutcome(clientLog(2, publicPin('wrong-host-ca.pub')) + authLog, caEndpoint.hostCaSha256, caEndpoint.hostname),
-    ['unverified', 'unverified', null]);
+    ['rejected', 'unverified', null]);
   const caProbe = async (variant, diagnostic) => {
     await startDaemon(variant);
     await delay(5);
