@@ -18,6 +18,7 @@ const files = {
   '/evidence/partner-order-outage.json': ['evidence/partner-order-outage.json', 'application/json; charset=utf-8'],
   '/evidence/windows-fleet-checkout.json': ['evidence/windows-fleet-checkout.json', 'application/json; charset=utf-8'],
   '/evidence/windows-dns-checkout.json': ['evidence/windows-dns-checkout.json', 'application/json; charset=utf-8'],
+  '/evidence/windows-dns-change.json': ['evidence/windows-dns-change.json', 'application/json; charset=utf-8'],
   '/evidence/windows-winrm-checkout.json': ['evidence/windows-winrm-checkout.json', 'application/json; charset=utf-8'],
   '/evidence/windows-winrm-deployment.json': ['evidence/windows-winrm-deployment.json', 'application/json; charset=utf-8'],
   '/evidence/route53-checkout.json': ['evidence/route53-checkout.json', 'application/json; charset=utf-8'],

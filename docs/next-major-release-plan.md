@@ -70,6 +70,6 @@ Measure coverage as the share of required paths for critical workflows that have
 
 These workstreams extend the same operating model. An issuer, domain, zone, or client reports a signal. Trustspan shows the services it affects, routes it to an accountable owner, and records what restored trust.
 
-Windows DNS uses a signed domain-local collector for AD-integrated zone discovery and manual scope enrollment. Operators can associate the exact private scope with a workflow and compare provider inventory with signed resolver observations. The fixture verifies that a default-scope change leaves the named workflow alone and an associated change reaches its owner. Windows DNS changes and live domain qualification remain open.
+Windows DNS uses a signed domain-local collector for AD-integrated zone discovery and manual scope enrollment. Operators can associate the exact private scope with a workflow, approve changes to a static address or its TTL, and run the approved action once on the enrolled server. A separate signed resolver observation verifies client recovery. The fixtures exercise default and named scope isolation, owner routing, drift, and read-back after a lost write response. Live domain qualification remains open.
 
 [Operator setup and technical acceptance](trust-operations.md) · [Platform roadmap](trust-observability-plan.md) · [Technical specification](trust-observability-spec.md) · [Website source](../site/index.html)

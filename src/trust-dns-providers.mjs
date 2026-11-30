@@ -248,6 +248,14 @@ export class DnsProviders {
     return { source, zone };
   }
 
+  windowsActionSnapshot(target, source, zone, now) {
+    const { observation, error } = this.#snapshot(this.setup.scope(target), source, zone.id);
+    assert.ok(!error && observation?.recordsComplete && observation.adIntegrated &&
+      Date.parse(observation.observedAt) + Math.min(source.config.intervalMinutes * 120_000, 120_000) > now,
+    'Refresh the signed Windows DNS inventory for this Active Directory zone scope');
+    return observation;
+  }
+
   async readZone(target, source, zone, azureToken = null) {
     assert.notEqual(dnsProviderKind(source), 'windows-dns', 'Windows DNS inventory arrives through its signed collector');
     if (dnsProviderKind(source) === 'azure-dns') {

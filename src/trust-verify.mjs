@@ -222,7 +222,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       validateObservations(review, payload.proposal.at, checkpoint.readyAt);
       if (payload.dispatchedAt) validateObservations(payload.dispatchProof, payload.dispatchedAt, checkpoint.readyAt);
     }
-    assert.equal(payload.client, dnsChangeClient(payload, payload.observations), 'DNS client result differs from signed workflow evidence');
+    assert.equal(payload.client, dnsChangeClient(payload, payload.observations, scope), 'DNS client result differs from signed workflow evidence');
     return { kind, provider: payload.status, client: payload.client, at: payload.at };
   }
   if (kind === 'managed-key-action-report') {

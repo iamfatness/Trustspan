@@ -305,7 +305,20 @@ powershell.exe -NoProfile -File src/trust-windows-dns.ps1 -ConfigPath windows-dn
   node src/trust-windows-dns.mjs windows-dns-corp.json
 ```
 
-The collector uses the DNS Server PowerShell module and reports A, AAAA, CNAME, NS, and CAA when returned by the provider. It caps each submission at 16 zone scopes and 1,500 supported records. Missing, partial, and expired observations remain visible in the console. If inventory stops arriving, the workflow owner receives a coverage-loss notification after two collection intervals. Use separate workflow paths when different client locations should resolve through different scopes. After editing a connection, download the new configuration before collecting again. Download the signed inventory and verify it with `node src/trust-verify.mjs windows-dns-report report.json verification.json`. Windows DNS record changes and live domain qualification remain open. [Read Windows DNS resource records](https://learn.microsoft.com/en-us/powershell/module/dnsserver/get-dnsserverresourcerecord?view=windowsserver2025-ps)
+The collector uses the DNS Server PowerShell module and reports A, AAAA, CNAME, NS, and CAA when returned by the provider. It caps each submission at 16 zone scopes and 1,500 supported records. Missing, partial, and expired observations remain visible in the console. If inventory stops arriving, the workflow owner receives a coverage-loss notification after two collection intervals. Use separate workflow paths when different client locations should resolve through different scopes. After editing a connection, download the new configuration before collecting again. Download the signed inventory and verify it with `node src/trust-verify.mjs windows-dns-report report.json verification.json`. Live domain qualification remains open. [Read Windows DNS resource records](https://learn.microsoft.com/en-us/powershell/module/dnsserver/get-dnsserverresourcerecord?view=windowsserver2025-ps)
+
+### Approve a static Windows DNS address change
+
+Open the intended zone scope in **DNS providers** and enable **DNS write access** using a separate enrolled runner signing key. Refresh the signed inventory and associate the scope with owned, monitored workflows. Use **Request record-set change** to edit the value or TTL of a single static A or AAAA record in an AD-integrated primary zone. The independent approver signs the downloaded request with `node src/trust-dns-approve.mjs dns-proposal.json approver-key.pem`.
+
+Download the runner settings from the approved request. Run PowerShell 7 with the DNS Server module on the enrolled server under the Windows identity delegated to change the record. Protect the state directory and runner key. Set `TRUSTSPAN_WINDOWS_DNS_TOKEN` to a target-scoped collector bearer and supply the trusted coordinator verification file. Schedule the change so the record has one writer while the action runs and AD replication settles.
+
+```powershell
+node src/trust-windows-dns-runner.mjs apply C:\trustspan\windows-dns-runner.json '<change-id>'
+node src/trust-windows-dns-runner.mjs inspect C:\trustspan\windows-dns-runner.json '<change-id>'
+```
+
+Before writing, the runner rechecks the exact server, scope, predecessor address and TTL. Drift or a delegation holds the write. If the result is unclear, use read-only inspection to reconcile it. The signed DNS change report records server read-back and the separate fresh resolver checks that verify client recovery. [Windows DNS record updates](https://learn.microsoft.com/en-us/powershell/module/dnsserver/set-dnsserverresourcerecord)
 
 ### Record sets and child DNSSEC publication
 
