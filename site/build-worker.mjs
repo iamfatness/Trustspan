@@ -21,6 +21,7 @@ const files = {
   '/evidence/windows-winrm-deployment.json': ['evidence/windows-winrm-deployment.json', 'application/json; charset=utf-8'],
   '/evidence/route53-checkout.json': ['evidence/route53-checkout.json', 'application/json; charset=utf-8'],
   '/evidence/azure-dns-checkout.json': ['evidence/azure-dns-checkout.json', 'application/json; charset=utf-8'],
+  '/evidence/azure-dnssec-retirement.json': ['evidence/azure-dnssec-retirement.json', 'application/json; charset=utf-8'],
   '/evidence/dnssec-retirement.json': ['evidence/dnssec-retirement.json', 'application/json; charset=utf-8'],
   '/evidence/acm-renewal.json': ['evidence/acm-renewal.json', 'application/json; charset=utf-8'],
   '/evidence/aws-private-ca-revocation.json': ['evidence/aws-private-ca-revocation.json', 'application/json; charset=utf-8'],

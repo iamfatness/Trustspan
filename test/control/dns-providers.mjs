@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { generateKeyPairSync } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,7 +8,7 @@ import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { discoverCloudflareZones } from '../../src/trust-cloudflare-dns.mjs';
 import { dnsPolicy } from '../../src/trust-dns.mjs';
-import { canonicalDnsName } from '../../src/trust-dnssec.mjs';
+import { dnssecFixture } from './dnssec-proof.mjs';
 import { DnsProviders } from '../../src/trust-dns-providers.mjs';
 import { DnsActions, dnsChangeApproval } from '../../src/trust-dns-actions.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
@@ -39,31 +39,9 @@ const host = 'checkout.' + checkout.name;
 const child = { id: 'f'.repeat(32), name: host };
 const nameserver = 'ns1.shop.example';
 const childNameserver = 'ns1.checkout.example';
-const ownerName = canonicalDnsName(host);
-function dnsKey() {
-  const key = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-  const { x, y } = key.publicKey.export({ format: 'jwk' });
-  const rdata = Buffer.concat([Buffer.from([1, 1, 3, 13]), Buffer.from(x, 'base64url'), Buffer.from(y, 'base64url')]);
-  const sum = rdata.reduce((total, value, index) => total + (index % 2 ? value : value << 8), 0);
-  const ds = { keyTag: (sum + (sum >>> 16)) & 0xffff, algorithm: 13, digestType: 2,
-    digest: createHash('sha256').update(ownerName).update(rdata).digest('hex') };
-  return { ds, rdata, privateKey: key.privateKey };
-}
-const oldKey = dnsKey();
-const newKey = dnsKey();
+const { oldKey, newKey, proof: dnskeyProof } = dnssecFixture(host);
 const predecessor = oldKey.ds;
 const ds = newKey.ds;
-function dnskeyProof(key, at) {
-  const header = Buffer.from([0, 48, 13, 3, 0, 0, 0, 60, 0, 0, 0, 0, 0, 0, 0, 0, key.ds.keyTag >> 8, key.ds.keyTag & 255]);
-  const seconds = Math.floor(Date.parse(at) / 1000);
-  header.writeUInt32BE(seconds + 600, 8);
-  header.writeUInt32BE(seconds - 30, 12);
-  const keys = [oldKey.rdata, newKey.rdata].sort(Buffer.compare);
-  const records = keys.flatMap(row => [ownerName, Buffer.from([0, 48, 0, 1, 0, 0, 0, 60, 0, row.length]), row]);
-  const signature = sign('sha256', Buffer.concat([header, ownerName, ...records]), { key: key.privateKey, dsaEncoding: 'ieee-p1363' });
-  return { collectedAt: at, signers: [key.ds], proof: { keys: keys.map(row => row.toString('base64url')),
-    signatures: [Buffer.concat([header, signature]).toString('base64url')] } };
-}
 const dsData = key => ({ key_tag: key.keyTag, algorithm: key.algorithm, digest_type: key.digestType, digest: key.digest });
 const validCaa = 'ca.example';
 let issuer = validCaa;

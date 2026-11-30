@@ -31,7 +31,7 @@ export function azureDnsToken(config, secret, fetcher) {
 }
 
 export function azureDnsChangeType(visibility, type) {
-  return ['A', 'AAAA'].includes(type) || visibility === 'public' && type === 'CAA';
+  return ['A', 'AAAA'].includes(type) || visibility === 'public' && ['CAA', 'DS'].includes(type);
 }
 
 export const azureDnsEtag = /^(?:W\/)?(?:"[a-zA-Z0-9._:{}=-]{1,128}"|[a-zA-Z0-9._:{}=-]{1,128})$/;
@@ -65,6 +65,7 @@ export async function changeAzureDnsRecordSet(zone, proposal, reviewed, token, f
   assert.equal(reviewed.etag, proposal.etag, 'Azure DNS record set version changed after approval');
   const removing = !proposal.after.length;
   assert.ok(!removing || reviewed.etag, 'Azure DNS deletion requires a reviewed ETag');
+  if (proposal.type === 'DS') assert.ok(!removing && proposal.delegation, 'Azure DNSSEC actions require a child and a retained delegation');
   const headers = { authorization: 'Bearer ' + token, accept: 'application/json',
     ...(reviewed.etag ? { 'If-Match': reviewed.etag } : { 'If-None-Match': '*' }) };
   let body;
@@ -76,6 +77,8 @@ export async function changeAzureDnsRecordSet(zone, proposal, reviewed, token, f
     const rows = proposal.after.map(({ content }) => {
       if (type === 'A') return { ipv4Address: content };
       if (type === 'AAAA') return { ipv6Address: content };
+      if (type === 'DS') return { keyTag: content.keyTag, algorithm: content.algorithm,
+        digest: { algorithmType: content.digestType, value: content.digest.toUpperCase() } };
       const match = /^(\d+) ([a-z0-9]+) (.*)$/i.exec(content);
       assert.ok(match, 'Invalid approved Azure CAA value');
       return { flags: Number(match[1]), tag: match[2], value: match[3] };

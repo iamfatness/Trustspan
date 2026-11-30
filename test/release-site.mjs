@@ -143,6 +143,15 @@ assert.equal(azureDns.beforePrivateRecovery.paths[0].relations.address, 'differe
 assert.equal(azureDns.afterPrivateRecovery.paths[0].relations.address, 'match');
 assert.equal(verifyTrustExport(azureDns.beforeClientProof, 'dns-change-report', azureDnsScope).client, 'unverified');
 assert.equal(verifyTrustExport(azureDns.afterClientProof, 'dns-change-report', azureDnsScope).client, 'verified');
+assert.match(html, /href="\/evidence\/azure-dnssec-retirement\.json"/);
+const azureDnssecResponse = get('/evidence/azure-dnssec-retirement.json');
+assert.equal(azureDnssecResponse.status, 200);
+const azureDnssec = await azureDnssecResponse.json();
+const azureDnssecScope = verificationScope(azureDnssec.verification);
+const verifyAzureDnssec = document => verifyTrustExport(document, 'dns-change-report', azureDnssecScope, new Map(), Date.parse(azureDnssec.verifiedAt));
+assert.equal(verifyAzureDnssec(azureDnssec.publication).client, 'verified');
+assert.equal(verifyAzureDnssec(azureDnssec.beforeClientProof).client, 'unverified');
+assert.equal(verifyAzureDnssec(azureDnssec.retirement).client, 'verified');
 assert.match(html, /href="\/evidence\/windows-dns-checkout\.json"/);
 const windowsDnsResponse = get('/evidence/windows-dns-checkout.json');
 assert.equal(windowsDnsResponse.status, 200);
