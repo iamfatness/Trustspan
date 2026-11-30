@@ -360,6 +360,13 @@ export class AdcsActions {
       });
   }
 
+  issuedEvidence(target, id, now = Date.now()) {
+    const { record } = this.#read(target, id);
+    assert.equal(record.status, 'provider-issued', 'Choose an issued AD CS certificate');
+    const report = { schemaVersion: 1, kind: 'adcs-action-report', at: date(now), ...record, client: 'unverified', observations: [] };
+    return seal(report, this.trust.scope(target).privateKey);
+  }
+
   report(target, id, now = Date.now()) {
     const { record } = this.#read(target, id);
     const { proposal, result } = record;

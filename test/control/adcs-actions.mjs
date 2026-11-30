@@ -14,12 +14,16 @@ import { hash } from '../../src/release-state.mjs';
 import { signAdcsInventory } from '../../src/trust-adcs.mjs';
 import { AdcsActions, adcsApproval } from '../../src/trust-adcs-actions.mjs';
 import { runAdcsEnrollment } from '../../src/trust-adcs-runner.mjs';
+import { iisBindingId, iisDeploymentApproval, IisDeployments } from '../../src/trust-iis-deployment.mjs';
+import { runIisDeployment } from '../../src/trust-iis-runner.mjs';
 import { dnsPolicy } from '../../src/trust-dns.mjs';
 import { fingerprint } from '../../src/trust-issuer-actions.mjs';
 import { IssuerLifecycle } from '../../src/trust-issuers.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { TrustSetup } from '../../src/trust-setup.mjs';
 import { TrustTopology } from '../../src/trust-topology.mjs';
+import { WindowsFleet } from '../../src/trust-windows-fleet.mjs';
+import { signWindowsStores } from '../../src/trust-windows-store.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'trustspan-adcs-action-'));
@@ -205,6 +209,122 @@ try {
   const recovered = actions.report(target, renewal.id);
   assert.equal(verify(recovered).client, 'verified');
   assert.equal(submissions, 2);
+  const fleet = new WindowsFleet(trust, setup, topology);
+  const deployments = new IisDeployments(trust, topology, fleet, actions, () => true);
+  const hostname = 'gateway-01.ad.example';
+  topology.enrollWindowsBatch(target, 'operator', topology.map(target).revision,
+    [{ host: hostname, service: to.id, signer: evidenceKeyId(runner.publicKey), maxAgeSeconds: 900 }]);
+  const [enrolled] = topology.map(target).windowsStores;
+  const binding = { site: 'Checkout', ip: '*', port: 443, hostname: host, mode: 'sni', store: 'My' };
+  const oldLeaf = new X509Certificate(read('initial.pem'));
+  const newLeaf = new X509Certificate(read('renewed.pem'));
+  let configured = oldLeaf;
+  let serving = oldLeaf;
+  let installed = [oldLeaf];
+  let writes = 0;
+  let dropReceipt = false;
+  const oldDigest = fingerprint(oldLeaf);
+  const nextDigest = fingerprint(newLeaf);
+  const rawHost = () => ({ host: hostname, stores: [
+    { name: 'My', state: 'current', certificates: installed.map(leaf => leaf.raw.toString('base64')) },
+    { name: 'Root', state: 'current', certificates: [] },
+  ], iis: { state: 'current', bindings: [{ ...binding, configured: configured.raw.toString('base64'), local: serving.raw.toString('base64') }] } });
+  const publishHost = () => topology.publishWindowsStores(target, signWindowsStores({ targetSha256: scope.selected.targetSha256,
+    enrollment: enrolled.id, revision: enrolled.revision }, rawHost(), runner.privateKey));
+  publishHost();
+  const runnerConfig = { coordinatorOrigin: config.coordinatorOrigin, tokenEnv: config.tokenEnv, verificationFile: config.verificationFile,
+    stateDirectory: join(dir, 'iis-state'), signingKeyFile: config.signingKeyFile, hostname };
+  const runIis = (operation, id, apply) => runIisDeployment(operation, runnerConfig, id, {
+    collect: rawHost, apply,
+    fetcher(url, input) {
+      assert.equal(url.pathname, '/api/v1/trust-settings/domain-stage/iis-runner');
+      const action = url.searchParams.get('operation');
+      const document = JSON.parse(input.body);
+      if (dropReceipt && action === 'result') throw new Error('Fixture drops the post-deploy receipt');
+      try {
+        return Response.json(action === 'result' ? deployments.observe(target, document) : deployments.grant(target, action, document));
+      } catch (error) {
+        if (error.code !== 'ERR_ASSERTION') throw error;
+        return Response.json({ error: error.message }, { status: 409 });
+      }
+    },
+  });
+  const deployRequest = { host: enrolled.id, binding: iisBindingId(binding), issuance: renewal.id, rollbackOf: null, reason: 'Install the checkout replacement in IIS' };
+  const approveDeployment = proposal => deployments.approve(target, proposal.id, approver,
+    seal(iisDeploymentApproval(proposal, at()), approvalKey.privateKey));
+  const iisVerify = report => verifyTrustExport(report.evidence, 'iis-deployment-report', scope);
+  assert.throws(() => deployments.propose(target, operator, { ...deployRequest, issuance: issue.id }), /issued AD CS renewal/);
+  const deploy = deployments.propose(target, operator, deployRequest).proposal;
+  assert.equal(deploy.before, oldDigest);
+  assert.equal(deploy.after, nextDigest);
+  assert.equal(deploy.impact[0].owner, owner.id);
+  assert.throws(() => deployments.control(target, deploy.id, operator, 'queue'), /Independently approve/);
+  approveDeployment(deploy);
+  deployments.control(target, deploy.id, operator, 'queue');
+  const forgedClaim = seal({ schemaVersion: 1, kind: 'iis-deployment-request', actionId: deploy.id, operation: 'apply',
+    nonce: hash('wrong host claim'), at: at(), targetSha256: scope.selected.targetSha256 }, intruder.privateKey);
+  assert.throws(() => deployments.grant(target, 'apply', forgedClaim), /pinned host signing key/);
+  dropReceipt = true;
+  await assert.rejects(runIis('apply', deploy.id, intent => {
+    writes++;
+    assert.equal(intent.before, oldDigest);
+    assert.equal(intent.after, nextDigest);
+    assert.equal(intent.action, 'deploy');
+    assert.equal(intent.certificate, newLeaf.raw.toString('base64'));
+    installed = [oldLeaf, newLeaf];
+    return { execution: 'uncertain' };
+  }), /Saved the IIS receipt/);
+  assert.equal(iisVerify(deployments.report(target, deploy.id)).provider, 'dispatching');
+  dropReceipt = false;
+  await assert.rejects(runIis('apply', deploy.id, () => assert.fail('A dropped result may not dispatch twice')), /HTTP 409/);
+  const installedOnly = await runIis('inspect', deploy.id, () => assert.fail('Inspection must be read-only'));
+  assert.ok(installedOnly.status === 'uncertain' && installedOnly.readback.installed && !installedOnly.readback.configured);
+  const installationProof = deployments.report(target, deploy.id);
+  assert.equal(iisVerify(installationProof).client, 'unverified');
+  configured = newLeaf;
+  await delay(5);
+  assert.equal((await runIis('inspect', deploy.id, () => assert.fail('Inspection must be read-only'))).status, 'configured');
+  const lagging = deployments.report(target, deploy.id);
+  assert.equal(lagging.readback.boundFingerprint, nextDigest);
+  assert.equal(lagging.readback.servedFingerprint, oldDigest);
+  assert.deepEqual(iisVerify(lagging), { kind: 'iis-deployment-report', action: 'deploy', provider: 'configured',
+    local: 'unverified', client: 'unverified', at: iisVerify(lagging).at });
+  await serveLeaf('initial', version);
+  assert.equal(iisVerify(deployments.report(target, deploy.id)).client, 'unverified');
+  serving = newLeaf;
+  await runIis('inspect', deploy.id);
+  assert.equal(iisVerify(deployments.report(target, deploy.id)).local, 'verified');
+  assert.equal(iisVerify(deployments.report(target, deploy.id)).client, 'unverified');
+  await serveLeaf('renewed', version);
+  const deploymentProof = deployments.report(target, deploy.id);
+  assert.equal(iisVerify(deploymentProof).client, 'verified');
+  const tampered = openSignedEnvelope(lagging.evidence, 'iis-deployment-report', [scope.coordinator]).payload;
+  tampered.readback.local = 'verified';
+  assert.throws(() => iisVerify({ evidence: seal(tampered, coordinator.privateKey) }), /differs from the signed host observation/);
+  publishHost();
+  const rollback = deployments.propose(target, operator, { ...deployRequest, rollbackOf: deploy.id, reason: 'Return the listener to the prior certificate' }).proposal;
+  assert.equal(rollback.before, nextDigest);
+  assert.equal(rollback.after, oldDigest);
+  approveDeployment(rollback);
+  deployments.control(target, rollback.id, operator, 'queue');
+  await runIis('apply', rollback.id, intent => {
+    writes++;
+    assert.equal(intent.action, 'rollback');
+    assert.equal(intent.certificate, oldLeaf.raw.toString('base64'));
+    configured = serving = oldLeaf;
+    return { execution: 'returned' };
+  });
+  await serveLeaf('initial', version);
+  const rollbackProof = deployments.report(target, rollback.id);
+  assert.equal(iisVerify(rollbackProof).client, 'verified');
+  assert.equal(writes, 2);
+  assert.equal(installed.length, 2, 'Deployment and rollback must preserve both local keys');
+  if (process.env.TRUSTSPAN_IIS_DEPLOYMENT_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_IIS_DEPLOYMENT_EVIDENCE, JSON.stringify({
+    source: 'Simulated AD CS and IIS mutations with pinned Windows runner claims and real loopback workflow TLS',
+    verification, installedWithoutBinding: installationProof.evidence, bindingWithoutRecovery: lagging.evidence,
+    deployment: deploymentProof.evidence, rollback: rollbackProof.evidence,
+  }, null, 2) + '\n');
+  console.log('Verified approved IIS installation and binding, lost-response read-back, client cutover, and independently approved rollback.');
   await assert.rejects(actions.propose(target, operator, intent), /already issued a certificate for the proposed key/);
   const heldIntent = { ...intent, csr: read('wrong-template.csr') };
   const held = (await actions.propose(target, operator, heldIntent)).proposal;

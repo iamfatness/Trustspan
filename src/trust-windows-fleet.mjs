@@ -196,6 +196,16 @@ export class WindowsFleet {
     return this.topology.enrollWindowsBatch(target, actor, input.topologyRevision, input.hosts);
   }
 
+  hostReceipt(target, id) {
+    assert.match(id, sha256);
+    const row = this.topology.windowsStores(target, this.topology.corrections(target)).find(item => item.id === id);
+    assert.ok(row?.signer, 'Choose an enrolled Windows host with a pinned collector key');
+    const saved = this.db.prepare('SELECT document FROM trust_windows_stores WHERE scope=? AND id=? AND revision=?')
+      .get(this.topology.scope(target), id, row.revision);
+    assert.ok(saved, 'Collect signed Windows host evidence before deployment');
+    return { enrollment: row, evidence: JSON.parse(saved.document).document };
+  }
+
   report(target, fingerprint, now = Date.now(), offset = 0) {
     assert.match(fingerprint, sha256, 'Enter the certificate SHA-256 fingerprint');
     assert.ok(Number.isSafeInteger(offset) && offset >= 0 && offset % reportPageSize === 0, 'Invalid Windows fleet report page');

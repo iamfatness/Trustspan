@@ -163,6 +163,21 @@ The submission is claimable once. If AD CS returns pending or the response is lo
 
 Download the signed action report and run `node src/trust-verify.mjs adcs-action-report report.json verification.json`. Run `node test/control/adcs-actions.mjs` to exercise simulated CA dispositions, real X.509 issuance and loopback TLS. Set `TRUSTSPAN_ADCS_ACTION_EVIDENCE` to retain the signed reports. Live deployment against a Windows domain and template permissions remain to be qualified.
 
+### Approve an IIS certificate deployment or rollback
+
+Generate the renewal CSR in the destination machine context and keep its private key on that host. Complete the AD CS renewal, then collect signed Windows store and IIS evidence with `-InspectIis -ProbeIis`. In **Trust setup → IIS deployment**, select the enrolled host, named SNI HTTPS listener and issued renewal. The request ties the exact IIS listener, predecessor and replacement fingerprints, Windows signing key, and affected workflow owners to the approval.
+
+An independent approver signs the downloaded request with `node src/trust-iis-approve.mjs iis-proposal.json approver-key.pem`. Once the operator queues it, run the action on the enrolled Windows host with PowerShell 7, the pinned host evidence key, a scoped collector bearer and the Windows permissions needed to manage that IIS binding. Restrict the runner's state directory to that Windows identity. Schedule changes to the selected listener so it has one writer during the change.
+
+~~~powershell
+node src/trust-iis-runner.mjs apply C:\trustspan\iis-runner.json '<deployment-id>'
+node src/trust-iis-runner.mjs inspect C:\trustspan\iis-runner.json '<deployment-id>'
+~~~
+
+The runner rechecks the exact listener and current leaf before any write. If the replacement is missing from the machine store, Windows associates the issued leaf with its matching pending machine key. The runner verifies the certificate and private key association before updating the existing IIS SNI binding. Both leaves remain installed. [Microsoft certreq](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/certreq_1#certreq--accept) · [IIS HTTPS binding certificate hash](https://learn.microsoft.com/en-us/dotnet/api/microsoft.web.administration.binding.certificatehash?view=iis-dotnet)
+
+The action is claimable once. After an uncertain or lost response, `inspect` collects signed read-back without executing a write. The console distinguishes the installed leaf, configured binding, locally served leaf, and client-observed workflow result. If a rollback is needed, refresh host inventory and request separate approval to bind the still-installed predecessor. Verify a downloaded report with `node src/trust-verify.mjs iis-deployment-report report.json verification.json`. The local fixture simulates AD CS and IIS writes and uses live loopback TLS for client verification. Windows domain and IIS write qualification is deferred.
+
 ### Monitor DNS on a workflow path
 
 Under **Service and certificate map**, enroll a DNS policy for an existing required path. Choose the endpoint hostname, its zone, and an A or AAAA record. Enter expected IP addresses if the approved answer set is fixed. Copy the displayed `dns` configuration into that path’s probe and run it from the network that uses the workflow. The probe uses the local system resolver by default. For DNSSEC assertions, enter the HTTPS DNS-over-HTTPS endpoint of an approved validating recursive resolver and require authenticated answers. The DNSSEC indicator records that resolver’s Authenticated Data assertion. [DNS over HTTPS](https://www.rfc-editor.org/info/rfc8484/) · [DNSSEC protocol modifications](https://www.rfc-editor.org/info/rfc4035/)

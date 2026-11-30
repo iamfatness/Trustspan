@@ -111,6 +111,9 @@ try {
   const fleetObservationAPI = fleetAPI + '-observation';
   const fleetEnrollAPI = fleetAPI + '-enroll';
   const windowsObservationAPI = fleetAPI.replace(/windows-fleet$/, 'windows-observation');
+  const iisViewAPI = keyAPI.replace(/managed-keys$/, 'iis-deployments');
+  const iisAPI = keyAPI.replace(/managed-keys$/, 'iis-deployment');
+  const iisRunnerAPI = keyAPI.replace(/managed-keys$/, 'iis-runner');
   const dnsAccount = 'a'.repeat(32);
   const dnsZone = { id: 'b'.repeat(32), name: 'corp.example' };
   const invalidDns = { id: 'cloudflare-edge', revision: null, accountId: dnsAccount, token: '' };
@@ -129,6 +132,9 @@ try {
   assert.equal((await keyRequest('approver', fleetAPI, {})).status, 403);
   assert.equal((await keyRequest('approver', fleetEnrollAPI, {})).status, 403);
   assert.equal((await keyRequest('collector', fleetAPI)).status, 403);
+  assert.equal((await keyRequest('approver', iisAPI + '?operation=queue', {})).status, 403);
+  assert.equal((await keyRequest('operator', iisRunnerAPI + '?operation=apply', {})).status, 403);
+  assert.equal((await keyRequest('collector', iisRunnerAPI + '?operation=apply', {})).status, 409);
   const initialKey = { id: 'payments-test', revision: null, token: 'fixture-key-token', configuration: { label: 'Endpoint RBAC test',
     origin: 'https://127.0.0.1:1', namespace: '', scope: 'transit', name: 'payments', intervalMinutes: 5, bindings: [] } };
   assert.equal((await keyRequest('approver', keyAPI, initialKey)).status, 403);
@@ -459,6 +465,72 @@ try {
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-windows-fleet-' + width + '.png'),
     });
   }
+  const iisId = hash('checkout IIS binding');
+  const renewalId = hash('issued AD CS renewal');
+  const newIisLeaf = hash('new IIS binding certificate');
+  const iisHost = { id: windowsEnrollment.id, host: fleetHost, coverage: 'current',
+    bindings: [{ id: iisId, site: 'Checkout', hostname: fleetHost, port: 443, configured: oldWindowsLeaf, local: oldWindowsLeaf }] };
+  let iisRequest = null;
+  await page.route('**' + iisViewAPI, route => route.fulfill({ json: { hosts: [iisHost],
+    renewals: [{ id: renewalId, name: fleetHost, dns: [fleetHost], before: oldWindowsLeaf, after: newIisLeaf }],
+    deployments: iisRequest ? [iisRequest] : [],
+  } }));
+  await page.route('**' + iisAPI + '?*', async route => {
+    const operation = new URL(route.request().url()).searchParams.get('operation');
+    if (operation === 'propose') {
+      const input = route.request().postDataJSON();
+      assert.equal(input.binding, iisId);
+      assert.equal(input.issuance, renewalId);
+      assert.equal(input.host, windowsEnrollment.id);
+      assert.equal(input.rollbackOf, null);
+      iisRequest = { status: 'pending', proposal: { id: hash('console IIS request'), action: 'deploy', binding: iisHost.bindings[0],
+        host: { id: windowsEnrollment.id, hostname: fleetHost }, before: oldWindowsLeaf, after: newIisLeaf, bindingId: iisId,
+        issuanceId: renewalId, operator: 'operator-console', reason: input.reason, impact: [{ workflow: 'checkout', owner: 'payments' }] } };
+    } else if (operation === 'approve') {
+      iisRequest.status = 'approved';
+      iisRequest.approval = { actor: 'approver-console' };
+    } else if (operation === 'queue') iisRequest.status = 'queued';
+    await route.fulfill({ json: { ...iisRequest, client: 'unverified' } });
+  });
+  await settingsView.selectOption('iis-deployments');
+  await page.getByLabel('Windows deployment host').selectOption(windowsEnrollment.id);
+  await page.getByLabel('IIS HTTPS listener').selectOption(iisId);
+  await page.getByLabel('Issued AD CS replacement').selectOption(renewalId);
+  await page.getByLabel('IIS deployment reason').fill('Install the approved checkout certificate');
+  await page.getByRole('button', { name: 'Request IIS deployment approval' }).click();
+  const iisPending = page.getByText(fleetHost + ' · Deployment · Awaiting approval', { exact: true });
+  await iisPending.waitFor();
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Download IIS approval request', includeHidden: true }).waitFor({ state: 'attached' });
+  await iisPending.click();
+  await page.getByLabel('Signed IIS approval').setInputFiles({ name: 'iis-approval.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+  await page.getByRole('button', { name: 'Submit IIS approval' }).click();
+  const iisApproved = page.getByText(fleetHost + ' · Deployment · Approved', { exact: true });
+  await iisApproved.waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Queue approved IIS change', includeHidden: true }).waitFor({ state: 'attached' });
+  await iisApproved.click();
+  await page.getByRole('button', { name: 'Queue approved IIS change' }).click();
+  await page.getByText(fleetHost + ' · Deployment · Ready for Windows runner', { exact: true }).waitFor();
+  iisRequest.status = 'configured';
+  iisRequest.readback = { installed: true, configured: true, local: 'unverified' };
+  await settingsView.selectOption('windows-fleet');
+  await settingsView.selectOption('iis-deployments');
+  const iisConfigured = page.getByText(fleetHost + ' · Deployment · IIS binding confirmed', { exact: true });
+  await iisConfigured.click();
+  await iisConfigured.locator('..').getByText('Awaiting fresh signed client evidence', { exact: true }).waitFor();
+  await iisConfigured.locator('..').getByText('Request IIS rollback', { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await iisConfigured.locator('..').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-iis-deployment-' + width + '.png'),
+    });
+  }
+  await page.unroute('**' + iisViewAPI);
+  await page.unroute('**' + iisAPI + '?*');
   await settingsView.selectOption('impact');
   await page.getByRole('heading', { name: 'Workflow impact' }).waitFor();
   await page.getByLabel('Dependency', { exact: true }).selectOption(hash('fixture-cert'));

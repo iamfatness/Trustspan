@@ -25,6 +25,7 @@ import { DnsProviders } from './trust-dns-providers.mjs';
 import { DnsActions } from './trust-dns-actions.mjs';
 import { AdcsActions } from './trust-adcs-actions.mjs';
 import { WindowsFleet } from './trust-windows-fleet.mjs';
+import { IisDeployments } from './trust-iis-deployment.mjs';
 import { ManagedKeyActions } from './trust-managed-key-actions.mjs';
 import { impactReport, impactSubjects } from './trust-impact.mjs';
 import { inventoryCbom } from './trust-cbom.mjs';
@@ -111,6 +112,7 @@ topology.issuerInventory = target => issuerLifecycle.snapshots(target);
 const issuerActions = new IssuerActions(trust, issuerLifecycle, setup, topology, writable);
 const adcsActions = new AdcsActions(trust, setup, issuerLifecycle, topology, writable);
 const windowsFleet = new WindowsFleet(trust, setup, topology);
+const iisDeployments = new IisDeployments(trust, topology, windowsFleet, adcsActions, writable);
 const managedKeys = new ManagedKeys(trust, setup, writable, fetch, new AwsKmsInventory(process.env.TRUSTSPAN_AWS_KMS_ROLES,
   undefined, process.env.TRUSTSPAN_AWS_KMS_WRITE_ROLES));
 const keyActions = new ManagedKeyActions(trust, setup, managedKeys, writable);
@@ -137,9 +139,20 @@ async function handle(req, res) {
   if (!principal) problem(401, 'Supply an enrolled access token');
   const workflowRoute = /^\/api\/v1\/trust-workflows\/([a-z][a-z0-9-]{0,62})(?:\/([a-z][a-z0-9-]{0,62})(?:\/([a-z-]+))?)?$/.exec(path);
   const adcsRunnerRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/adcs-runner$/.exec(path);
+  const iisRunnerRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/iis-runner$/.exec(path);
   const fleetReceipt = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(windows-observation|windows-fleet-observation)$/.exec(path);
-  if (principal.role === 'collector' && !(req.method === 'POST' && (adcsRunnerRoute || fleetReceipt || ['telemetry', 'graph-source'].includes(workflowRoute?.[3])))) {
+  if (principal.role === 'collector' && !(req.method === 'POST' && (adcsRunnerRoute || iisRunnerRoute || fleetReceipt || ['telemetry', 'graph-source'].includes(workflowRoute?.[3])))) {
     problem(403, 'Collector access is limited to signed source submissions');
+  }
+  if (iisRunnerRoute && req.method === 'POST') {
+    const [, target] = iisRunnerRoute;
+    allow(principal, target, 'collector');
+    if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+    const operation = url.searchParams.get('operation');
+    const input = await body(req);
+    if (operation === 'result') return json(res, 200, iisDeployments.observe(target, input));
+    if (['apply', 'inspect'].includes(operation)) return json(res, 200, iisDeployments.grant(target, operation, input));
+    problem(404, 'Unknown IIS runner operation');
   }
   if (fleetReceipt && req.method === 'POST') {
     const [, target, operation] = fleetReceipt;
@@ -214,7 +227,7 @@ async function handle(req, res) {
     if (req.method === 'GET') return json(res, 200, { workflows: trust.list(transitionsTarget).map(({ id, name, policy }) => ({ id, name, policy })) });
     return json(res, 200, transitionReport(trust, transitionsTarget, await body(req)));
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-enroll|windows-fleet-report|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-write-access|dns-action)$/.exec(path);
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-enroll|windows-fleet-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-write-access|dns-action)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
@@ -230,6 +243,8 @@ async function handle(req, res) {
         setup.can(principal, target, 'integrations')));
       if (action === 'windows-fleet-report') return json(res, 200, windowsFleet.report(target, url.searchParams.get('fingerprint'), Date.now(),
         Number(url.searchParams.get('offset') ?? 0)));
+      if (action === 'iis-deployments') return json(res, 200, iisDeployments.view(target));
+      if (action === 'iis-deployment') return json(res, 200, iisDeployments.report(target, url.searchParams.get('id')));
       if (action === 'dns-providers') {
         const view = dnsProviders.view(target, Date.now(), url.searchParams.get('zone'));
         return json(res, 200, view.sources ? { ...view, actionAccess: dnsActions.access(target, view.sources), actions: dnsActions.list(target) } : view);
@@ -281,6 +296,19 @@ async function handle(req, res) {
         problem(403, 'Integration management access is required');
       }
       const input = await body(req);
+      if (action === 'iis-deployment') {
+        const operation = url.searchParams.get('operation');
+        const id = url.searchParams.get('id');
+        if (operation === 'approve') {
+          allow(principal, target, 'approver');
+          return json(res, 200, iisDeployments.approve(target, id, principal, input));
+        }
+        allow(principal, target, 'operator');
+        if (operation === 'propose') return json(res, 201, iisDeployments.propose(target, principal, input));
+        requireShape(input, []);
+        if (['queue', 'cancel'].includes(operation)) return json(res, 200, iisDeployments.control(target, id, principal, operation));
+        problem(404, 'Unknown IIS deployment operation');
+      }
       if (action === 'windows-fleet') {
         windowsFleet.configure(target, principal.id, input);
         return json(res, 200, windowsFleet.view(target, true));

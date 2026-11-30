@@ -9,7 +9,13 @@ param(
     [int] $MaximumListeners = 32,
 
     [ValidateRange(1, 64)]
-    [int] $MaximumProbes = 12
+    [int] $MaximumProbes = 12,
+
+    [ValidateLength(1, 160)]
+    [string] $IisSite,
+
+    [ValidateLength(1, 253)]
+    [string] $IisHostname
 )
 
 $ErrorActionPreference = 'Stop'
@@ -59,10 +65,11 @@ namespace Trustspan {
 '@
         }
         $rows = [System.Collections.Generic.List[object]]::new()
-        $state = 'current'
+        $state = if ($IisSite -or $IisHostname) { 'partial' } else { 'current' }
         $probed = 0
         $storesByName = @{}
         foreach ($site in $manager.Sites) {
+            if ($IisSite -and $site.Name -cne $IisSite) { continue }
             foreach ($binding in $site.Bindings) {
                 if ($binding.Protocol -ne 'https') { continue }
                 if ($rows.Count -ge $MaximumListeners) {
@@ -72,6 +79,7 @@ namespace Trustspan {
                 $ip = $Matches[1].Trim('[', ']')
                 $port = [int]$Matches[2]
                 $hostname = $Matches[3].TrimEnd('.').ToLowerInvariant()
+                if ($IisHostname -and $hostname -cne $IisHostname) { continue }
                 if ($port -lt 1 -or $port -gt 65535 -or $ip.Contains('%') -or
                     ($hostname -and ($hostname.Length -gt 253 -or $hostname -notmatch '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'))) {
                     $state = 'partial'

@@ -1989,6 +1989,135 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     }
   }
 
+  function renderIisDeployments(parent, view, target) {
+    const history = section(parent, 'IIS certificate changes');
+    const statuses = { pending: 'Awaiting approval', approved: 'Approved', queued: 'Ready for Windows runner',
+      dispatching: 'Claimed by Windows runner', uncertain: 'IIS result unconfirmed', held: 'Held before write',
+      configured: 'IIS binding confirmed', drifted: 'IIS binding changed after confirmation', cancelled: 'Withdrawn' };
+    if (!view.deployments.length) node(history, 'p', 'No IIS certificate changes recorded.', 'meta');
+    for (const record of view.deployments) {
+      const { proposal } = record;
+      const { host, binding } = proposal;
+      const panel = node(history, 'details', '', 'trust-draft');
+      node(panel, 'summary', [binding.hostname, proposal.action === 'deploy' ? 'Deployment' : 'Rollback', statuses[record.status]].join(' · '));
+      node(panel, 'p', proposal.reason);
+      node(panel, 'p', [host.hostname, binding.site, 'Port ' + binding.port].join(' · '), 'meta');
+      node(panel, 'p', 'Before · ' + proposal.before, 'meta trust-fingerprint');
+      node(panel, 'p', 'After · ' + proposal.after, 'meta trust-fingerprint');
+      node(panel, 'p', 'Requested by ' + proposal.operator + (record.approval ? ' · Approved by ' + record.approval.actor : ''), 'meta');
+      const impact = node(panel, 'ul', '', 'trust-paths');
+      for (const item of proposal.impact) node(impact, 'li', [item.workflow, item.owner, item.vantage].filter(Boolean).join(' · '), 'trust-path');
+      const query = 'iis-deployment?id=' + encodeURIComponent(proposal.id);
+      if (record.readback) {
+        const state = record.readback;
+        node(panel, 'p', ['Machine store · ' + (state.installed ? 'Approved leaf installed' : 'Approved leaf unverified'),
+          'IIS binding · ' + (state.configured ? 'Approved leaf configured' : 'Approved leaf unverified'),
+          'Local TLS · ' + (state.local === 'verified' ? 'Approved leaf served' : 'Approved leaf unverified')].join(' · '), 'meta');
+        if (state.servedFingerprint && state.local !== 'verified') node(panel, 'p', 'Observed local TLS fingerprint · ' +
+          state.servedFingerprint, 'meta trust-fingerprint');
+        if (state.observedAt) node(panel, 'p', 'Host read-back · ' + new Date(state.observedAt).toLocaleString(), 'meta');
+      }
+      if (record.status === 'configured') {
+        const proof = node(panel, 'p', '', 'meta');
+        proof.setAttribute('role', 'status');
+        panel.addEventListener('toggle', async () => {
+          if (!panel.open) return;
+          proof.textContent = 'Checking signed client evidence…';
+          try {
+            const result = await api(query);
+            proof.textContent = result.client === 'verified' ? 'Affected client workflows verified' : 'Awaiting fresh signed client evidence';
+          } catch (error) {
+            proof.textContent = error.message;
+          }
+        });
+      }
+      const pending = ['pending', 'approved'].includes(record.status);
+      if (pending && target.issuerActions === 'approver') {
+        const download = node(panel, 'button', 'Download IIS approval request', 'plain');
+        download.type = 'button';
+        download.addEventListener('click', () => downloadTrustRecord('iis-approval-' + proposal.id.slice(0, 12), proposal));
+        const form = node(panel, 'form', '', 'trust-form');
+        const signed = field(form, 'Signed IIS approval', { type: 'file' });
+        signed.accept = '.json,application/json';
+        perform(form, 'Submit IIS approval', async () => {
+          if (signed.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
+          await api(query + '&operation=approve', JSON.parse(await signed.files[0].text()));
+          await render();
+        });
+      }
+      if (target.issuerActions === 'operator') {
+        if (proposal.operator === target.principal) {
+          const control = (operation, label) => perform(node(panel, 'form', '', 'trust-form'), label, async () => {
+            await api(query + '&operation=' + operation, {});
+            await render();
+          });
+          if (record.status === 'approved') control('queue', 'Queue approved IIS change');
+          if (pending || record.status === 'queued') control('cancel', 'Withdraw IIS request');
+        }
+        if (['queued', 'dispatching', 'uncertain', 'configured'].includes(record.status)) {
+          const runner = node(panel, 'details', '', 'trust-draft');
+          node(runner, 'summary', 'Windows IIS runner configuration');
+          const operation = record.status === 'queued' ? 'apply' : 'inspect';
+          node(runner, 'p', 'Run on ' + host.hostname + ' with the pinned host signing key.', 'meta');
+          node(runner, 'pre', JSON.stringify({ coordinatorOrigin: window.location.origin, tokenEnv: 'TRUSTSPAN_COLLECTOR_TOKEN',
+            verificationFile: 'verification.json', signingKeyFile: 'observer.pem', stateDirectory: 'iis-deployment-state', hostname: host.hostname },
+          null, 2), 'trust-collector-config');
+          node(runner, 'pre', 'node src/trust-iis-runner.mjs ' + operation + ' runner.json ' + proposal.id, 'trust-collector-config');
+        }
+        if (record.status === 'configured' && proposal.action === 'deploy') {
+          const rollback = node(panel, 'details', '', 'trust-draft');
+          node(rollback, 'summary', 'Request IIS rollback');
+          const form = node(rollback, 'form', '', 'trust-settings-form');
+          const reason = field(form, 'IIS rollback reason', { type: 'textarea' });
+          perform(form, 'Request rollback approval', async () => {
+            await api('iis-deployment?operation=propose', { host: host.id, binding: proposal.bindingId, issuance: proposal.issuanceId,
+              rollbackOf: proposal.id, reason: reason.value });
+            await render();
+          });
+        }
+      }
+      perform(node(panel, 'form', '', 'trust-form'), 'Download signed IIS deployment report', async () => {
+        const { evidence } = await api(query);
+        downloadTrustRecord('iis-deployment-' + proposal.id.slice(0, 12), evidence);
+      }, { pending: 'Reading evidence…', success: '' });
+    }
+    if (target.issuerActions !== 'operator') return;
+    const create = section(parent, 'Deploy an issued AD CS replacement');
+    const hosts = view.hosts.filter(host => ['current', 'partial'].includes(host.coverage) && host.bindings.length);
+    if (!hosts.length || !view.renewals.length) {
+      node(create, 'p', 'Collect signed IIS listener evidence and complete an approved AD CS renewal to start a deployment.', 'meta');
+      return;
+    }
+    const form = node(create, 'form', '', 'trust-settings-form');
+    const selectedHost = field(form, 'Windows deployment host', { choices: [['', 'Choose a host'], ...hosts.map(row => [row.id, row.host])] });
+    const selectedBinding = field(form, 'IIS HTTPS listener', { choices: [['', 'Choose a listener']] });
+    const selectedRenewal = field(form, 'Issued AD CS replacement', { choices: [['', 'Choose a replacement']] });
+    const reason = field(form, 'IIS deployment reason', { type: 'textarea' });
+    let listeners = [];
+    function replaceChoices(select, placeholder, rows) {
+      select.replaceChildren();
+      node(select, 'option', placeholder).value = '';
+      for (const [id, label] of rows) node(select, 'option', label).value = id;
+    }
+    function refreshRenewals() {
+      const binding = listeners.find(row => row.id === selectedBinding.value);
+      const renewals = binding && binding.configured === binding.local ? view.renewals.filter(row =>
+        row.before === binding.configured && row.dns.includes(binding.hostname)) : [];
+      replaceChoices(selectedRenewal, 'Choose a replacement', renewals.map(row => [row.id, row.name + ' · ' + row.after.slice(0, 12)]));
+    }
+    selectedHost.addEventListener('change', () => {
+      listeners = hosts.find(row => row.id === selectedHost.value)?.bindings ?? [];
+      replaceChoices(selectedBinding, 'Choose a listener', listeners.map(row => [row.id, [row.site, row.hostname, row.port].join(' · ')]));
+      refreshRenewals();
+    });
+    selectedBinding.addEventListener('change', refreshRenewals);
+    perform(form, 'Request IIS deployment approval', async () => {
+      await api('iis-deployment?operation=propose', { host: selectedHost.value, binding: selectedBinding.value,
+        issuance: selectedRenewal.value, rollbackOf: null, reason: reason.value });
+      await render();
+    });
+  }
+
   async function render() {
     const current = ++generation;
     const selected = targets.find(target => target.id === select.value);
@@ -1999,6 +2128,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     const previous = menu.dataset.view || 'topology';
     const options = [['topology', 'Service and certificate map'], ['graph', 'Directed trust graph'], ['impact', 'Workflow impact'],
       ['issuers', 'Issuer lifecycle'], ['managed-keys', 'Managed keys'], ['dns-providers', 'DNS providers'], ['windows-fleet', 'Windows fleet'],
+      ['iis-deployments', 'IIS deployment'],
       ['cbom', 'Cryptographic inventory'], ['transitions', 'Cryptographic transitions']];
     if (selected.integrations) options.push(['integrations', 'Integrations']);
     if (selected.access) options.push(['access', 'Access controls']);
@@ -2015,6 +2145,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       else if (menu.value === 'managed-keys') renderManagedKeys(root, data, selected);
       else if (menu.value === 'dns-providers') renderDnsProviders(root, data, selected);
       else if (menu.value === 'windows-fleet') renderWindowsFleet(root, data, selected);
+      else if (menu.value === 'iis-deployments') renderIisDeployments(root, data, selected);
       else if (menu.value === 'impact') renderImpact(root, data, current);
       else if (menu.value === 'graph') renderGraph(root, data, selected, current);
       else if (menu.value === 'cbom') renderCbom(root, data);
