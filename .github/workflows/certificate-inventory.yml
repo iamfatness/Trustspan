@@ -1,0 +1,38 @@
+name: Certificate inventory
+on:
+  pull_request:
+    paths: ['src/certificate-inventory.mjs', 'src/inventory.mjs', 'src/https-assessment.mjs', 'src/https-authentication.mjs', 'test/certificate-inventory.mjs', 'test/certificate-inventory-live.sh', '.github/workflows/certificate-inventory.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: node test/certificate-inventory.mjs
+  controller-integration:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: staging/https-gate/go.mod
+          cache: false
+      - name: Compare actual cert-manager renewal with the serving endpoint
+        run: |
+          go install sigs.k8s.io/kind@v0.33.0
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          bash test/certificate-inventory-live.sh "$RUNNER_TEMP/certificate-inventory"
