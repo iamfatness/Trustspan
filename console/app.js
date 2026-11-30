@@ -14,6 +14,35 @@ let targetAccess = new Map();
 let incidentGeneration = 0;
 let incidentOffset = 0;
 let incidentNext = null;
+const navigation = byId('console-views');
+const menuButton = byId('mobile-navigation');
+const narrowWorkspace = matchMedia('(max-width: 60rem)');
+
+function showNavigation(open) {
+  navigation.toggleAttribute('data-open', open);
+  menuButton.setAttribute('aria-expanded', String(open));
+  menuButton.querySelector('span').textContent = open ? 'Close menu' : 'Menu';
+}
+
+menuButton.addEventListener('click', () => showNavigation(!navigation.hasAttribute('data-open')));
+narrowWorkspace.addEventListener('change', () => {
+  const focused = navigation.contains(document.activeElement);
+  showNavigation(false);
+  if (focused && narrowWorkspace.matches) menuButton.focus();
+});
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !narrowWorkspace.matches || !navigation.hasAttribute('data-open')) return;
+  showNavigation(false);
+  menuButton.focus();
+});
+navigation.addEventListener('click', event => {
+  if (!event.target.closest('button') || !narrowWorkspace.matches || !navigation.hasAttribute('data-open')) return;
+  showNavigation(false);
+  const heading = [...byId('console-main').querySelectorAll('h1')].find(node => node.getClientRects().length);
+  if (!heading) return;
+  heading.tabIndex = -1;
+  heading.focus();
+});
 
 async function request(path, credential = token, body, route = '/releases') {
   const headers = { authorization: 'Bearer ' + credential };
@@ -114,6 +143,10 @@ function showView(next) {
   byId('show-trust-health').setAttribute('aria-pressed', String(next === 'trust-health'));
   byId('show-trust-settings').setAttribute('aria-pressed', String(next === 'trust-settings'));
   byId('show-incidents').setAttribute('aria-pressed', String(next === 'incidents'));
+  for (const item of navigation.querySelectorAll('button')) {
+    if (item.getAttribute('aria-pressed') === 'true') item.setAttribute('aria-current', 'page');
+    else item.removeAttribute('aria-current');
+  }
   byId('incidents').hidden = next !== 'incidents';
   byId('trust-health').hidden = next !== 'trust-health';
   byId('trust-settings').hidden = next !== 'trust-settings';
@@ -288,6 +321,8 @@ async function refresh(credential) {
     byId('retirement-anchor').replaceChildren();
     byId('retirement-anchor').disabled = true;
     byId('console-views').hidden = true;
+    menuButton.hidden = true;
+    showNavigation(false);
     byId('refresh').disabled = true;
     selected = '';
     token = '';
@@ -302,9 +337,10 @@ async function refresh(credential) {
   trustSettings.update(session.targets ?? []);
   const targetFilter = byId('incident-filters').elements.namedItem('target');
   const currentTarget = targetFilter.value;
-  targetFilter.replaceChildren(new Option('All accessible targets', ''), ...[...targetAccess.keys()].map(id => new Option(id, id)));
+  targetFilter.replaceChildren(new Option('All targets', ''), ...[...targetAccess.keys()].map(id => new Option(id, id)));
   if (targetAccess.has(currentTarget)) targetFilter.value = currentTarget;
   byId('console-views').hidden = false;
+  menuButton.hidden = false;
   showView(selectedView);
   await loadConsoleView(selectedView);
 }
@@ -566,10 +602,10 @@ function paintInboxDetail(incident) {
     chosen?.setAttribute('aria-pressed', 'false');
     chosen?.focus();
   });
-  put(pane, 'p', incident.target + ' · ' + incidentKind(incident), 'section-label');
   const title = put(pane, 'h2', incident.name);
   title.id = 'incident-detail-title';
   title.tabIndex = -1;
+  put(pane, 'p', incident.target + ' · ' + incidentKind(incident), 'incident-context');
   const facts = put(pane, 'dl', '', 'incident-facts');
   put(facts, 'dt', 'Business operation');
   put(facts, 'dd', incident.successCriterion || 'No business outcome recorded');
@@ -627,9 +663,10 @@ async function refreshIncidents(offset = 0) {
       const row = put(list, 'li', '', '');
       const choose = put(row, 'button', '', 'incident-choice');
       choose.type = 'button';
+      choose.dataset.priority = incident.priority;
       choose.setAttribute('aria-pressed', 'false');
       put(choose, 'strong', incident.name);
-      put(choose, 'span', incident.target + ' · ' + incidentKind(incident));
+      put(choose, 'span', incident.target + ' · ' + incidentKind(incident), 'incident-kind');
       const group = incident.findings[0]?.supportGroup?.name ?? incident.recipients[0];
       if (group) put(choose, 'span', group + (incident.acknowledged ? ' · Acknowledged' : ''));
       put(choose, 'time', 'Updated ' + new Date(incident.at).toLocaleString()).dateTime = incident.at;

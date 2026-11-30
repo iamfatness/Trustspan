@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 267 64" fill="none" role="img" aria-labelledby="title">
+  <title id="title">Trustspan</title>
+  <rect width="64" height="64" rx="14" fill="#101B2B"/>
+  <path d="M11 40 31 20l22 20" stroke="#62EBC4" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="m23 45 10-10 11 10" stroke="#B5FAE7" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M1 1h21M11.5 1v29 M27 12v18m0-11c2-5 5-7 10-7 M43 12v10c0 5 2 8 6 8s7-3 7-8V12m0 10v8 M77 14c-2-2-4-2-7-2-4 0-6 2-6 5 0 3 3 4 6 4 4 1 7 2 7 5 0 3-3 5-7 5-3 0-6-1-7-3 M87 6v17c0 5 2 7 6 7h3m-14-18h14 M115 14c-2-2-4-2-7-2-4 0-6 2-6 5 0 3 3 4 6 4 4 1 7 2 7 5 0 3-3 5-7 5-3 0-6-1-7-3 M123 12v27m0-18c0-5 4-9 8-9 5 0 8 4 8 9s-3 9-8 9c-4 0-8-4-8-9 M161 12v18m0-9c0-5-3-9-8-9s-8 4-8 9 3 9 8 9 8-4 8-9 M170 12v18m0-10c0-5 3-8 7-8 5 0 7 3 7 8v10" transform="translate(79 16)" stroke="#F1F6FB" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

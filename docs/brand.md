@@ -19,6 +19,8 @@ The bridge mark uses two paths to represent a transition shared across different
 
 Use Space Grotesk for headlines and the supplied lockups for the wordmark. Use DM Sans for body text and controls. Use blue-hour infrastructure photography as editorial imagery. Keep motion brief and optional.
 
+The console uses the same dark surfaces, wordmark, and typefaces as the public site. The coordinator self-hosts its copy of these assets under `console/brand` so packaged installs work without the public website. Update both copies when the brand assets change. Navigation groups follow the operator's work. Motion identifies the menu and the selected incident, with spatial transitions disabled when the device requests reduced motion.
+
 ## Voice
 
 Lead with an observable behavior. Say what was tested, where it ran, and what the result establishes. Refer to existing standards by name when useful. Identify what still needs a pilot or an independent implementation. Reserve claims of operational readiness for evidence from the intended environment.
