@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { X509Certificate } from 'node:crypto';
-import { ACMClient, DescribeCertificateCommand, GetCertificateCommand, paginateListCertificates } from '@aws-sdk/client-acm';
+import { ACMClient, DescribeCertificateCommand, GetCertificateCommand, paginateListCertificates, RenewCertificateCommand } from '@aws-sdk/client-acm';
 import { fromTemporaryCredentials } from '@aws-sdk/credential-providers';
 import { awsRoleContext, clientConfig, configuredRoles, partition } from './trust-aws-access.mjs';
 import { requireShape } from './release-state.mjs';
@@ -16,12 +16,13 @@ const serial = value => typeof value === 'string' && /^[a-f0-9:]{2,128}$/i.test(
 const domain = value => typeof value === 'string' && /^(?=.{1,253}$)(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*$/i.test(value) ? value : null;
 const limit = 200;
 
-function sdkClient({ region, roleArn, externalId }) {
+function sdkClient({ region, roleArn, externalId, write }) {
   const credentials = fromTemporaryCredentials({
-    params: { RoleArn: roleArn, RoleSessionName: 'TrustspanAcmInventory', DurationSeconds: 900, ...(externalId && { ExternalId: externalId }) },
+    params: { RoleArn: roleArn, RoleSessionName: write ? 'TrustspanAcmRenewal' : 'TrustspanAcmInventory',
+      DurationSeconds: 900, ...(externalId && { ExternalId: externalId }) },
     clientConfig: clientConfig('sts', region),
   });
-  return new ACMClient({ ...clientConfig('acm', region), credentials });
+  return new ACMClient({ ...clientConfig('acm', region), ...(write && { maxAttempts: 1 }), credentials });
 }
 
 function checkArn(arn, prefix) {
@@ -34,6 +35,9 @@ async function readCertificate(client, arn, abortSignal) {
   assert.ok(details?.CertificateArn === arn && statuses.includes(details.Status), 'ACM returned a different certificate or unknown status');
   const resource = { arn, domain: domain(details.DomainName), state: details.Status, serial: serial(details.Serial),
     validFrom: date(details.NotBefore), expiresAt: date(details.NotAfter),
+    type: known(['PRIVATE', 'AMAZON_ISSUED', 'IMPORTED'], details.Type),
+    keyOrigin: known(['AWS_MANAGED', 'ACME', 'CUSTOMER_PROVIDED'], details.CertificateKeyPairOrigin),
+    exportEnabled: details.Options?.Export === 'ENABLED',
     renewalEligibility: known(['ELIGIBLE', 'INELIGIBLE'], details.RenewalEligibility),
     renewalStatus: known(renewalStatuses, details.RenewalSummary?.RenewalStatus),
     renewalUpdatedAt: date(details.RenewalSummary?.UpdatedAt), inUse: Array.isArray(details.InUseBy) ? details.InUseBy.length : null,
@@ -53,18 +57,23 @@ async function readCertificate(client, arn, abortSignal) {
 }
 
 export class AwsAcmInventory {
-  constructor(encoded, makeClient = sdkClient) {
+  constructor(encoded, makeClient = sdkClient, writeRoles) {
     this.makeClient = makeClient;
     this.clients = new Map();
     this.targets = configuredRoles(encoded, 'AWS ACM');
+    this.writers = configuredRoles(writeRoles, 'AWS ACM action');
+    const readers = new Set([...this.targets.values()].flatMap(roles => [...roles.keys()]));
+    for (const roles of this.writers.values()) {
+      for (const role of roles.keys()) assert.ok(!readers.has(role), 'Use separate ACM inventory and action roles');
+    }
   }
 
   roles(target) {
     return [...(this.targets.get(target)?.keys() ?? [])];
   }
 
-  #context(target, { roleArn, region }) {
-    const { account, externalId } = awsRoleContext(this.targets.get(target), roleArn, region);
+  #context(target, { roleArn, region }, write = false) {
+    const { account, externalId } = awsRoleContext((write ? this.writers : this.targets).get(target), roleArn, region);
     return { prefix: 'arn:' + partition(region) + ':acm:' + region + ':' + account + ':certificate/', externalId };
   }
 
@@ -77,13 +86,13 @@ export class AwsAcmInventory {
     return { roleArn: input.roleArn, region: input.region, certificates: [...input.certificates].sort() };
   }
 
-  #client(target, input) {
-    const { prefix, externalId } = this.#context(target, input);
+  #client(target, input, write = false) {
+    const { prefix, externalId } = this.#context(target, input, write);
     const { roleArn, region } = input;
-    const key = JSON.stringify([target, roleArn, region]);
+    const key = JSON.stringify([target, roleArn, region, write]);
     let client = this.clients.get(key);
     if (!client) {
-      client = this.makeClient({ region, roleArn, externalId });
+      client = this.makeClient({ region, roleArn, externalId, ...(write && { write }) });
       if (this.clients.size >= 64) this.clients.delete(this.clients.keys().next().value);
       this.clients.set(key, client);
     }
@@ -125,5 +134,30 @@ export class AwsAcmInventory {
         .catch(() => ({ resource: { arn, coverage: 'unverified' } })))));
     }
     return records;
+  }
+
+  actionRoles(target, input) {
+    const { prefix } = this.#context(target, input);
+    const writers = this.writers.get(target);
+    return [...(writers?.keys() ?? [])].filter(role => role.split(':')[1] === partition(input.region) &&
+      this.#context(target, { region: input.region, roleArn: role }, true).prefix === prefix);
+  }
+
+  #selected(target, input, arn) {
+    const config = this.validate(target, input);
+    assert.ok(config.certificates.includes(arn), 'Choose an ACM certificate enrolled in this source');
+    return config;
+  }
+
+  async inspect(target, input, arn) {
+    const { client } = this.#client(target, this.#selected(target, input, arn));
+    return readCertificate(client, arn, AbortSignal.timeout(25_000));
+  }
+
+  async renew(target, input, roleArn, arn) {
+    const { region } = this.#selected(target, input, arn);
+    assert.ok(this.actionRoles(target, input).includes(roleArn), 'Choose a separate ACM action role in the enrolled AWS account');
+    const { client } = this.#client(target, { region, roleArn }, true);
+    await client.send(new RenewCertificateCommand({ CertificateArn: arn }), { abortSignal: AbortSignal.timeout(20_000) });
   }
 }

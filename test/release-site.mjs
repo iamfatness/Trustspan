@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { X509Certificate } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { openSignedEnvelope } from '../src/operator-evidence.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
 
@@ -30,6 +32,7 @@ assert.match(home, /Decide if a change is ready\. Verify rollback\./);
 assert.match(home, /an enrolled Windows listener still serves the old certificate/);
 assert.match(home, /verify successor signatures and independently approve retirement of old delegation records during a same-algorithm ECDSA rollover/);
 assert.match(home, /compare AWS Certificate Manager renewals with the certificates clients actually see/);
+assert.match(home, /Independently approve eligible AWS Certificate Manager renewals/);
 assert.match(home, /href="\/evidence\/#trust-operations"/);
 assert.match(html, /id="trust-operations"/);
 assert.match(html, /href="https:\/\/github\.com\/iamfatness\/Trustspan\/tree\/main">View current Trust Operations source/);
@@ -58,6 +61,17 @@ const retirementResult = verifyTrustExport(retirement.report, 'dns-change-report
   Date.parse(retirement.verifiedAt));
 assert.equal(retirementResult.client, 'verified');
 assert.equal(retirementResult.provider, 'provider-observed');
+assert.match(html, /href="\/evidence\/acm-renewal\.json"/);
+const acmResponse = get('/evidence/acm-renewal.json');
+assert.equal(acmResponse.status, 200);
+const acm = await acmResponse.json();
+const acmScope = verificationScope(acm.verification);
+const { payload: acmResult } = openSignedEnvelope(acm.report, 'issuer-action-report', [acmScope.coordinator]);
+assert.equal(acmResult.proposal.targetSha256, acmScope.selected.targetSha256);
+assert.equal(acmResult.status, 'provider-applied');
+assert.equal(acmResult.client, 'verified');
+assert.equal(new X509Certificate(acmResult.providerResult.certificate).fingerprint256.replaceAll(':', '').toLowerCase(),
+  acmResult.providerResult.fingerprint);
 const route53Response = get('/evidence/route53-checkout.json');
 assert.equal(route53Response.status, 200);
 const route53 = await route53Response.json();

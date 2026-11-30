@@ -419,12 +419,16 @@ try {
   await page.unroute('**' + adcsAccessAPI);
   await page.unroute('**' + adcsActionAPI + '?*');
   const acmRole = 'arn:aws:iam::123456789012:role/acm-browser-inventory';
+  const acmWriteRole = 'arn:aws:iam::123456789012:role/acm-browser-renewal';
   const acmArn = 'arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012';
+  const acmWriteAPI = '/api/v1/trust-settings/' + selected.targetId + '/issuer-write-access';
+  const acmActionAPI = '/api/v1/trust-settings/' + selected.targetId + '/issuer-action';
   const acmDiscoveryAPI = '/api/v1/trust-settings/' + selected.targetId + '/acm-discovery';
   const acmContext = { roleArn: acmRole, region: 'us-east-1' };
   assert.equal((await keyRequest('approver', acmDiscoveryAPI, acmContext)).status, 403);
   assert.equal((await keyRequest('admin', acmDiscoveryAPI, acmContext)).status, 409);
   let acmSource = null;
+  let acmRenewal = null;
   await page.route('**' + acmDiscoveryAPI, async route => {
     assert.deepEqual(route.request().postDataJSON(), acmContext);
     await route.fulfill({ json: { certificates: [{ arn: acmArn, domain: 'checkout.acm.example', state: 'ISSUED' }], partial: true } });
@@ -436,13 +440,28 @@ try {
         kind: 'aws-acm', label: 'Checkout ACM', origin: '', scope: '', namespace: '', intervalMinutes: 15, renewalDays: 30,
         aws: { ...acmContext, certificates: [acmArn] },
       } });
-      acmSource = { ...payload.provider, id: payload.id, revision: hash('ACM browser issuer'), coverage: 'current', inventory: {
+      acmSource = { ...payload.provider, id: payload.id, revision: hash('ACM browser issuer'), coverage: 'current', acmWriteRoles: [acmWriteRole], inventory: {
         resources: [{ arn: acmArn, domain: 'checkout.acm.example', state: 'ISSUED', coverage: 'current', renewalStatus: 'FAILED' }],
         certificates: [{ subject: 'checkout.acm.example prior leaf', providerStatus: 'issued', fingerprint: hash('ACM prior leaf'),
-          expiresAt: new Date().toISOString(), paths: [], findings: ['acm-replaced-leaf-observed'] }],
+          externalId: acmArn, acmRenewable: true, expiresAt: new Date().toISOString(), paths: [], findings: ['acm-replaced-leaf-observed'] }],
       } };
     }
-    await route.fulfill({ json: { ...initialIssuers, acmRoles: [acmRole], issuers: acmSource ? [acmSource] : [] } });
+    await route.fulfill({ json: { ...initialIssuers, acmRoles: [acmRole], issuers: acmSource ? [acmSource] : [], actions: acmRenewal ? [acmRenewal] : [] } });
+  });
+  await page.route('**' + acmWriteAPI, async route => {
+    assert.deepEqual(route.request().postDataJSON(), { provider: 'checkout-acm', providerRevision: acmSource.revision, revision: null,
+      token: '', configuration: { awsRole: acmWriteRole, issuerCertificate: 'Fixture PEM' } });
+    acmSource.actionAccess = { active: true, revision: hash('ACM renewal access'), awsRole: acmWriteRole };
+    await route.fulfill({ json: { configured: true } });
+  });
+  await page.route('**' + acmActionAPI + '?*', async route => {
+    assert.equal(new URL(route.request().url()).searchParams.get('operation'), 'propose');
+    const body = route.request().postDataJSON();
+    assert.deepEqual(body, { provider: 'checkout-acm', certificateArn: acmArn, fingerprint: hash('ACM prior leaf'), action: 'renew',
+      reason: 'Renew before checkout maintenance', csr: null });
+    acmRenewal = { status: 'pending', proposal: { ...body, id: hash('ACM browser renewal'), providerKind: 'aws-acm',
+      certificateType: 'AMAZON_ISSUED', operator: 'operator-console', impact: [], replacement: { dns: ['checkout.acm.example'] } } };
+    await route.fulfill({ json: acmRenewal });
   });
   await settingsView.selectOption('topology');
   await settingsView.selectOption('issuers');
@@ -460,8 +479,23 @@ try {
   await page.getByText('Managed renewal · FAILED', { exact: true }).waitFor();
   await page.getByText('checkout.acm.example prior leaf · issued', { exact: true }).click();
   await page.getByText('ACM leaf replaced · prior certificate still observed', { exact: true }).waitFor();
+  await page.getByText('Enable ACM renewal actions', { exact: true }).click();
+  await page.getByLabel('ACM renewal role').selectOption(acmWriteRole);
+  await page.getByLabel('ACM issuing CA certificate (PEM)').fill('Fixture PEM');
+  await page.getByRole('button', { name: 'Save ACM renewal access' }).click();
+  await page.getByText('Edit ACM renewal access', { exact: true }).waitFor();
+  await page.getByText('Request ACM renewal', { exact: true }).waitFor({ state: 'attached' });
+  await page.getByText('checkout.acm.example prior leaf · issued', { exact: true }).click();
+  await page.getByText('Request ACM renewal', { exact: true }).click();
+  await page.getByLabel('ACM renewal reason').fill('Renew before checkout maintenance');
+  await page.getByRole('button', { name: 'Request ACM renewal approval' }).click();
+  const acmPending = page.getByText(/^ACM renewal · checkout-acm · .* · Awaiting approval$/);
+  await acmPending.click();
+  await page.getByText('AWS charges a fee for this public ACM renewal.', { exact: true }).waitFor();
   await page.unroute(issuersPath);
   await page.unroute('**' + acmDiscoveryAPI);
+  await page.unroute('**' + acmWriteAPI);
+  await page.unroute('**' + acmActionAPI + '?*');
   await settingsView.selectOption('windows-fleet');
   await page.getByText('Add Windows directory scope', { exact: true }).click();
   await page.getByLabel('Directory scope ID').fill('web-ou');

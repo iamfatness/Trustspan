@@ -147,19 +147,24 @@ export async function readIssuer(provider, token, fetcher = fetch) {
   return { ...inventory, total: available, complete: available <= maxRecords && !inventory.skipped };
 }
 
+export function acmRenewable(resource) {
+  return resource.coverage === 'current' && resource.state === 'ISSUED' && resource.renewalEligibility === 'ELIGIBLE' &&
+    resource.keyOrigin !== 'ACME' && (resource.type === 'PRIVATE' || resource.type === 'AMAZON_ISSUED' && resource.exportEnabled);
+}
+
 function acmInventory(records, previous) {
   const certificates = records.flatMap(({ resource, leaf }) => {
     const matches = (previous?.certificates ?? []).filter(row => row.externalId === resource.arn);
     const status = resource.state?.toLowerCase();
     const fields = { externalId: resource.arn, providerStatus: status, reason: resource.reason, revokedAt: resource.revokedAt,
-      renewalStatus: resource.renewalStatus };
+      renewalStatus: resource.renewalStatus, acmRenewable: Boolean(leaf && acmRenewable(resource)), acmCertificateType: resource.type };
     const current = leaf ? certificateMetadata(leaf, fields) : null;
     const old = matches.filter(row => row.fingerprint !== current?.fingerprint).slice(0, 4).map(row => {
       if (!current && resource.state === 'REVOKED' && resource.serial && row.serial.replace(/^0+(?=.)/, '') === resource.serial &&
         row.validFrom === resource.validFrom && row.expiresAt === resource.expiresAt) {
         return { ...row, ...fields, acmUnverified: false };
       }
-      return { ...row, ...(current && { historical: true, acmSuperseded: true }), acmUnverified: !current };
+      return { ...row, ...(current && { historical: true, acmSuperseded: true }), acmUnverified: !current, acmRenewable: false };
     });
     return current ? [current, ...old] : old;
   });

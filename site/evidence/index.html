@@ -62,7 +62,8 @@
         <p><a href="/evidence/route53-checkout.json">Download the signed Route 53 comparison</a></p>
         <p>The DNSSEC rollover rehearsal uses simulated provider responses and cache timing. Its signed evidence shows the observed overlap, proof that the successor signed, independent approval, and a passing client check after predecessor removal.</p>
         <p><a href="/evidence/dnssec-retirement.json">Download the signed DNSSEC retirement evidence</a></p>
-        <p>The AWS Certificate Manager fixture shows an ACM renewal while checkout still uses the prior certificate. It checks that renewal and compromise signals reach the workflow owner. It also distinguishes provider state from what the signed client checks accept or reject.</p>
+        <p>The AWS Certificate Manager rehearsal follows an approved renewal after the provider response is lost. Read-back observes a replacement on the same ARN. Signed workflow checks first see the prior certificate, then verify checkout with the renewed leaf. The rehearsal uses an AWS SDK transport fixture.</p>
+        <p><a href="/evidence/acm-renewal.json">Download the signed AWS Certificate Manager renewal evidence</a></p>
       </section>
 
       <section id="release-candidate" aria-labelledby="candidate-title">

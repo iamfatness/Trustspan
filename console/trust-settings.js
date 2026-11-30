@@ -745,6 +745,26 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       'renewed-order-prior-certificate-observed': 'Renewed order · prior certificate still observed',
       'acm-renewal-failed': 'ACM managed renewal failed', 'acm-replaced-leaf-observed': 'ACM leaf replaced · prior certificate still observed' };
     function actionAccess(parent, source) {
+      if (source.kind === 'aws-acm') {
+        if (!target.integrations || !source.actionAccess && !source.acmWriteRoles?.length) return;
+        const saved = source.actionAccess;
+        const details = node(parent, 'details', '', 'trust-draft');
+        node(details, 'summary', saved?.active ? 'Edit ACM renewal access' : 'Enable ACM renewal actions');
+        const form = node(details, 'form', '', 'trust-form');
+        const role = field(form, 'ACM renewal role', { choices: [['', 'Choose a scoped action role'],
+          ...(source.acmWriteRoles ?? []).map(arn => [arn, arn])], value: saved?.awsRole ?? '' });
+        const issuer = field(form, 'ACM issuing CA certificate (PEM)', { type: 'textarea', value: saved?.issuerCertificate });
+        const binding = { provider: source.id, providerRevision: source.revision, revision: saved?.revision ?? null, token: '' };
+        perform(form, 'Save ACM renewal access', async () => {
+          await api('issuer-write-access', { ...binding, configuration: { awsRole: role.value, issuerCertificate: issuer.value.trim() } });
+          await render();
+        });
+        if (saved) perform(node(details, 'form', '', 'trust-form'), 'Remove ACM renewal access', async () => {
+          await api('issuer-write-access', { ...binding, configuration: null });
+          await render();
+        });
+        return;
+      }
       if (!target.integrations || !view.storageReady || !['vault-pki', 'digicert'].includes(source.kind)) return;
       const digi = source.kind === 'digicert';
       const details = node(parent, 'details', '', 'trust-draft');
@@ -787,6 +807,22 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const access = source.actionAccess;
       if (target.issuerActions !== 'operator' || !access?.active || !['current', 'partial'].includes(source.coverage) ||
         !['issued', 'revoked'].includes(certificate.providerStatus)) return;
+      if (source.kind === 'aws-acm') {
+        if (!certificate.acmRenewable) return;
+        const details = node(parent, 'details', '', 'trust-draft');
+        node(details, 'summary', 'Request ACM renewal');
+        const form = node(details, 'form', '', 'trust-form');
+        node(form, 'p', 'Use a certificate previously exported from ACM. AWS charges a fee for forced renewal of exportable public certificates.', 'meta');
+        const reason = field(form, 'ACM renewal reason', { type: 'textarea' });
+        reason.minLength = 10;
+        reason.maxLength = 1200;
+        perform(form, 'Request ACM renewal approval', async () => {
+          await api('issuer-action?operation=propose', { provider: source.id, fingerprint: certificate.fingerprint, certificateArn: certificate.externalId,
+            action: 'renew', reason: reason.value.trim(), csr: null });
+          await render();
+        });
+        return;
+      }
       const choices = [...(access.role || (access.allowReissue && !certificate.historical && certificate.providerStatus === 'issued') ?
         [['renew', access.allowReissue ? 'Reissue on the current order' : 'Issue a replacement from a CSR']] : []),
         ...(access.allowRevoke && certificate.providerStatus === 'issued' ? [['revoke', 'Revoke this leaf']] : [])];
@@ -814,19 +850,24 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const block = section(parent, 'Issuer action requests');
       for (const record of records) {
         const proposal = record.proposal;
+        const acm = proposal.providerKind === 'aws-acm';
         const query = 'issuer-action?id=' + proposal.id;
         const item = node(block, 'details', '', 'trust-draft');
         const statusLabel = { pending: 'Awaiting approval', approved: 'Approved', dispatching: 'Request sent to issuer',
-          uncertain: 'Issuer result unconfirmed', 'provider-pending': record.providerRequest?.status === 'approved' ?
-            'Awaiting issuer evidence' : 'CertCentral request pending', 'provider-rejected': 'Rejected by CertCentral',
+          uncertain: 'Issuer result unconfirmed', 'provider-pending': acm ? 'ACM renewal pending' : record.providerRequest?.status === 'approved' ?
+            'Awaiting issuer evidence' : 'CertCentral request pending', 'provider-rejected': acm ? 'ACM renewal unsuccessful' : 'Rejected by CertCentral',
           'provider-applied': 'Issuer confirmed', cancelled: 'Withdrawn' };
-        node(item, 'summary', [proposal.action === 'renew' ? 'Replacement' : 'Revocation',
+        node(item, 'summary', [acm ? 'ACM renewal' : proposal.action === 'renew' ? 'Replacement' : 'Revocation',
           proposal.provider, proposal.fingerprint.slice(0, 12) + '…', statusLabel[record.status] ?? words(record.status)].join(' · '));
         node(item, 'p', proposal.reason);
         node(item, 'p', 'Requested by ' + proposal.operator + (record.approval ? ' · Approved by ' + record.approval.actor : ''), 'meta');
         node(item, 'code', proposal.fingerprint, 'trust-fingerprint');
-        if (proposal.replacement) node(item, 'p', 'Approved names · ' + proposal.replacement.dns.join(', ') + ' · ' +
-          (proposal.orderValidThrough ? 'Order expires ' + proposal.orderValidThrough : proposal.ttlHours + ' hours'), 'meta');
+        if (proposal.replacement) node(item, 'p', 'Approved names · ' + proposal.replacement.dns.join(', ') + (acm ? '' : ' · ' +
+          (proposal.orderValidThrough ? 'Order expires ' + proposal.orderValidThrough : proposal.ttlHours + ' hours')), 'meta');
+        if (acm) {
+          node(item, 'code', proposal.certificateArn, 'trust-fingerprint');
+          if (proposal.certificateType === 'AMAZON_ISSUED') node(item, 'p', 'AWS charges a fee for this public ACM renewal.', 'meta');
+        }
         if (proposal.orderId) node(item, 'p', 'CertCentral order ' + proposal.orderId + ' · Certificate ' + proposal.certificateId, 'meta');
         if (record.providerRequest) node(item, 'p', 'CertCentral request ' + record.providerRequest.id + ' · ' + record.providerRequest.status, 'meta');
         if (!proposal.impact.length) node(item, 'p', 'No affected client paths are known.', 'meta');
@@ -852,7 +893,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         }
         if (target.issuerActions === 'operator' && proposal.operator === target.principal) {
           if (record.status === 'approved') perform(node(item, 'form', '', 'trust-form'),
-            proposal.providerKind === 'digicert' ? 'Submit to CertCentral' : 'Execute approved ' + proposal.action, async () => {
+            acm ? 'Submit approved renewal to ACM' : proposal.providerKind === 'digicert' ? 'Submit to CertCentral' : 'Execute approved ' + proposal.action, async () => {
             await api(query + '&operation=execute', {});
             await render();
           });
@@ -862,8 +903,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           });
           if (['uncertain', 'dispatching', 'provider-pending'].includes(record.status)) {
             const form = node(item, 'form', '', 'trust-form');
-            const serial = proposal.action === 'renew' && proposal.providerKind !== 'digicert' ? field(form, 'Replacement serial from Vault') : null;
-            perform(form, proposal.providerKind === 'digicert' ? 'Check CertCentral status' : 'Reconcile issuer result', async () => {
+            const serial = !acm && proposal.action === 'renew' && proposal.providerKind !== 'digicert' ? field(form, 'Replacement serial from Vault') : null;
+            perform(form, acm ? 'Check ACM renewal status' : proposal.providerKind === 'digicert' ? 'Check CertCentral status' : 'Reconcile issuer result', async () => {
               await api(query + '&operation=reconcile', { serial: serial?.value.trim() ?? null });
               await render();
             });
