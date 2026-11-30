@@ -654,6 +654,14 @@ Use the same `X-Trustspan-Operation` reference as the probe and, when enrolled, 
 
 Use opaque digests and the normalized reason codes. The signed contract is for an adapter running alongside the actual verifier. A saved retired credential digest requires a separate negative control presenting that credential under the same operation reference. A verified rejection for revocation, expiry, or retirement completes that control. A signature error leaves it unverified. Live recovery requires fresh proof of the current action, the retired-credential check when enrolled, and the business outcome when enrolled. Qualification against a live identity provider remains pending.
 
+### Verify federated OAuth access tokens
+
+For a Node.js resource server, import `createFederatedAccessVerifier` from `src/trust-federated-access.mjs`. Enroll a **Federated session** decision for the workflow path. Give the adapter a separate signing key and a binding for the exact target digest, workflow, revision, path, policy, lane, source, action, and observer location when used. Pin the HTTPS issuer and same-origin JWKS URL, the exact audience, and RS256 or ES256. Set the required OAuth scopes, maximum lifetime, and optional retired signing-key digest. The verifier accepts RFC 9068 access tokens with the `at+jwt` type. [OAuth JWT access-token validation](https://www.rfc-editor.org/rfc/rfc9068.html#section-4)
+
+Pass the bearer header and the workflow operation reference to the returned verifier. Use the authorization result for the protected request and send its signed evidence through the existing verifier endpoint. The export includes the verified key's RFC 7638 SHA-256 digest and opaque issuer and audience references. Tokens, subjects, and scope values stay in the resource server. A resolver failure or unavailable signing key remains unverified. For a negative retirement control, retain the public key in the pinned key set long enough to prove that the gateway rejects it under the current policy. Run the check with the same operation reference and the retirement purpose.
+
+Replay the local gateway with `node test/trust-federated-access.mjs`. The fixture issues real access tokens, returns a failed checkout for the retired key, and completes the replacement checkout before the signed negative control closes the incident.
+
 ## Rehearse, promote, recover, and verify
 
 Open the incident in **Trust Health** to see checks, affected paths, support ownership and notification delivery. An enrolled operator can acknowledge the open incident and add mitigation notes. A note records what the operator did. Fresh successful live checks close the incident automatically. Download the signed incident to review detection, response and recovery offline. An export flags older events where a check snapshot was unavailable.
