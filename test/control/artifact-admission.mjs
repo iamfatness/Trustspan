@@ -52,7 +52,7 @@ const candidateGit = 'b'.repeat(40);
 const deniedGit = 'c'.repeat(40);
 const baselineRevision = hash('baseline config');
 const candidateRevision = hash('candidate config');
-const source = 'd'.repeat(40);
+const source = process.env.GITHUB_SHA ?? 'd'.repeat(40);
 const policy = hash('checkout-policy');
 const targetId = manifest.targetId;
 const filename = join(root, 'state.sqlite');
@@ -295,7 +295,12 @@ try {
   assert.ok(!JSON.stringify(bom).includes(verified.deployedArtifact.sha256));
   if (process.env.TRUSTSPAN_ARTIFACT_CBOM) writeFileSync(process.env.TRUSTSPAN_ARTIFACT_CBOM, JSON.stringify(bom, null, 2) + '\n');
   if (process.env.TRUSTSPAN_ARTIFACT_EVIDENCE) {
-    writeFileSync(process.env.TRUSTSPAN_ARTIFACT_EVIDENCE, JSON.stringify({ scope: 'Local HTTPS and file-backed deployment fixture',
+    writeFileSync(process.env.TRUSTSPAN_ARTIFACT_EVIDENCE, JSON.stringify({ schemaVersion: 1, scenario: 'artifact-recovery', sourceRevision: source,
+      environment: 'Local HTTPS and file-backed deployment fixture',
+      manifest: { workflow: workflow.id, version: workflow.version, path: binding.path, target: targetId,
+        faults: ['Retired publisher', 'Installed bytes differ from the approved artifact', 'Consumers retain the old artifact after deployment'],
+        expected: 'Block the retired signer, roll back mismatched bytes and verify the approved replacement after consumer reload.',
+        verifier: 'node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit]' },
       verification: config, blocked: blockedExport, rollback: recoveryExport, replacement: releaseExport, heldRollout, rollout: rolloutExport }, null, 2) + '\n');
   }
   console.log('Verified retired signer denial, deployment rollback, replacement, stale consumer hold, manual reload, and offline release and rollout evidence.');
