@@ -7,7 +7,7 @@ import { reconcileArgo } from './release-argo.mjs';
 import { loadConfig } from './release-config.mjs';
 import { identityVerifier } from './release-identity.mjs';
 import { summary } from './release-journal.mjs';
-import { assertIncidentDispatch, hash, releaseId, requireShape } from './release-state.mjs';
+import { hash, releaseId, requireShape } from './release-state.mjs';
 import { ReleaseStore } from './release-store.mjs';
 
 const permissions = {
@@ -109,7 +109,8 @@ async function handle(req, res) {
       sourceCommit: state.proposal.sourceCommit, baselineGit: state.proposal.baselineGit, candidateGit: state.proposal.candidateGit,
       expectedRevision: state.proposal.expectedRevision, baselineRevision: state.baselineRevision,
       ...(state.profile === rsaRetirementProfile && { baselineVerdict: state.baselineVerdict,
-        recoveryGit: state.proposal.recoveryGit, recoveryRevision: state.proposal.recoveryRevision }),
+        recoveryGit: state.proposal.recoveryGit, recoveryRevision: state.proposal.recoveryRevision,
+        ...(state.proposal.policyEpoch && { policyEpoch: state.proposal.policyEpoch }) }),
     } });
     if (action === 'export') return json(res, 200, store.export(id));
     if (action === 'verification') return json(res, 200, history.scope.verification);
@@ -139,7 +140,7 @@ async function reconcile() {
     for (const state of store.pending()) {
       const scope = targets.get(state.target);
       try {
-        const receipt = await reconcileArgo(scope.argo, state.intent, () => assertIncidentDispatch(state, scope, Date.now()));
+        const receipt = await reconcileArgo(scope.argo, state.intent, () => store.assertDispatch(state));
         if (receipt) store.append({ id: state.releaseId, target: state.target, actor: 'deployment-worker',
           action: 'receipt', data: receipt, idempotency: hash({ receipt: state.intent.operationId }) });
       } catch (err) {

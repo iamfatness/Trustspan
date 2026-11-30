@@ -29,6 +29,7 @@ export function approvalRequest(state, at) {
 const isIncident = scope => scope.selected.profile === rsaRetirementProfile;
 
 export function proposalDigest(data, scope) {
+  if (scope.policyEpoch) assert.equal(data.policyEpoch, scope.policyEpoch, 'Proposal policy epoch differs from current policy');
   return hash({ contents: data, deploymentBinding: scope.deploymentBinding, mode: scope.mode });
 }
 
@@ -76,7 +77,9 @@ function proposal(event, scope, now) {
   const data = event.data;
   const incident = isIncident(scope);
   requireShape(data, ['baseline', 'candidate', 'baselineGit', 'candidateGit', 'sourceCommit', 'expectedRevision',
-    ...(incident ? ['recovery', 'recoveryGit', 'recoveryRevision'] : [])]);
+    ...(incident ? ['recovery', 'recoveryGit', 'recoveryRevision'] : []),
+    ...(scope.policyEpoch ? ['policyEpoch'] : [])]);
+  const signedProposal = proposalDigest(data, scope);
   for (const commit of [data.baselineGit, data.candidateGit, data.sourceCommit]) assert.match(commit, gitCommit, 'Invalid Git revision');
   assert.match(data.expectedRevision, sha256, 'Invalid expected revision');
   if (!incident) approvalFor(data.baseline, scope.selected, scope.trust, now);
@@ -108,7 +111,7 @@ function proposal(event, scope, now) {
   const finding = candidate.checks.find(item => item.verdict === 'fail') ?? candidate.checks.find(item => item.verdict === 'unknown');
   return { releaseId: event.releaseId, target: scope.selected.targetId, targetSha256: scope.selected.targetSha256,
     profile: scope.selected.profile, environment: scope.selected.environment, mode: scope.mode, proposal: data,
-    proposalSha256: proposalDigest(data, scope), proposedAt: now, operator: event.actor, baselineRevision: baseline.observedRevision,
+    proposalSha256: signedProposal, proposedAt: now, operator: event.actor, baselineRevision: baseline.observedRevision,
     ...(incident && { baselineVerdict: baseline.verdict }),
     observations, status: candidate.verdict === 'pass' ? 'awaiting-approval' : 'blocked',
     finding: finding?.id ?? null, verdict: candidate.verdict };
@@ -176,7 +179,8 @@ export function reduceRelease(state, event, scope) {
     if (!rollback) validateApproval(state, state.approval, scope, now);
     let observations = state.observations;
     if (strictRecovery) {
-      approvalSigner(state, state.approval, scope, now);
+      if (scope.policyEpoch) assert.equal(state.proposal.policyEpoch, scope.policyEpoch, 'Approved proposal policy epoch is no longer active');
+  approvalSigner(state, state.approval, scope, now);
       assert.equal(state.appliedGit, state.proposal.candidateGit, 'The current Git revision must be verified before recovery');
       const recovery = recoveryPreview(event.data.recovery, state.proposal, scope, now);
       assert.ok(parseTime(recovery.recordedAt) >= (state.lastLiveAt ? parseTime(state.lastLiveAt) : state.receiptAt), 'Recovery preview predates the live regression');

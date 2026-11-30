@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
 import { createPublicKey } from 'node:crypto';
-import { openSignedEnvelope } from './operator-evidence.mjs';
+import { openSignedEnvelope, rsaRetirementProfile } from './operator-evidence.mjs';
 import { hash, releaseScope, requireShape, reduceRelease, sha256 } from './release-state.mjs';
 
 export function verificationScope(config) {
-  requireShape(config, ['manifest', 'trust', 'mode', 'coordinatorKey', 'deploymentBinding']);
+  const versioned = Object.hasOwn(config, 'policyEpoch');
+  requireShape(config, ['manifest', 'trust', 'mode', 'coordinatorKey', 'deploymentBinding', ...(versioned ? ['policyEpoch'] : [])]);
   const scope = releaseScope(config.manifest, config.trust, config.mode);
+  const policyEpoch = versioned ? config.policyEpoch : 0;
+  if (versioned) {
+    assert.equal(scope.selected.profile, rsaRetirementProfile, 'Policy epochs require a strict RSA retirement target');
+    assert.ok(Number.isSafeInteger(policyEpoch) && policyEpoch > 0, 'Expected a positive integer policy epoch');
+  }
   if (scope.mode === 'deploy') assert.match(config.deploymentBinding, sha256, 'Expected the pinned deployment identity');
   else assert.equal(config.deploymentBinding, null);
   assert.match(config.coordinatorKey, /^-----BEGIN PUBLIC KEY-----\r?\n/, 'Expected the trusted coordinator public key');
@@ -14,7 +20,7 @@ export function verificationScope(config) {
   for (const key of [...scope.trust.approvalKeys, ...scope.trust.evidenceKeys]) {
     assert.ok(!key.equals(coordinator), 'The coordinator requires a separate signing key');
   }
-  return { ...scope, coordinator, deploymentBinding: config.deploymentBinding, verification: config };
+  return { ...scope, coordinator, policyEpoch, deploymentBinding: config.deploymentBinding, verification: config };
 }
 
 export function replay(events, scope) {

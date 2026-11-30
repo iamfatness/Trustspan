@@ -42,3 +42,9 @@ node src/release-cli.mjs verify --config rehearsal/stage-east-trust.json --bundl
 ```
 
 [Signed RSA cutover workflow](https://github.com/iamfatness/Trustspan/actions/workflows/rsa-cutover.yml)
+
+## Policy epochs for enrolled RSA retirement targets
+
+Set a positive integer `policyEpoch` in the strict target's verification enrollment. Include that epoch in every new proposal. The exact proposal digest signed by the approver binds the epoch together with the target, source and staged revisions. Increment the epoch when the effective policy or enrollment changes. The coordinator records the highest enrolled epoch in its database and rejects a lower epoch or a changed enrollment at the same epoch.
+
+When a new epoch is loaded, an undeployed proposal from an earlier epoch can be closed and replaced with new evidence and a fresh approval. An already started operation requires operator reconciliation before a new release. The coordinator keeps its earlier signed history available for review. Retain the deployed enrollment and its current epoch outside the backup database so a restored backup can be checked against current policy.

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { nonce, rsaRetirementProfile, seal } from './operator-evidence.mjs';
-import { finished, hash, reduceRelease, sha256 } from './release-state.mjs';
+import { assertIncidentDispatch, finished, hash, reduceRelease, sha256 } from './release-state.mjs';
 import { checkpoint, replay, summary, verificationScope } from './release-journal.mjs';
 import { restoreGuard, restoreSchema } from './restore-guard.mjs';
 
@@ -18,6 +18,51 @@ export class ReleaseStore {
       'CREATE TABLE IF NOT EXISTS observations (target TEXT NOT NULL, challenge TEXT NOT NULL, PRIMARY KEY (target, challenge));'
     );
     this.db.exec(restoreSchema);
+    this.db.exec('CREATE TABLE IF NOT EXISTS policy_epochs (target TEXT PRIMARY KEY, epoch INTEGER NOT NULL, verification_hash TEXT NOT NULL)');
+    try {
+      this.#registerPolicyEpochs();
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
+  }
+
+  #registerPolicyEpochs() {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const select = this.db.prepare('SELECT epoch, verification_hash FROM policy_epochs WHERE target=?');
+      const write = this.db.prepare('INSERT INTO policy_epochs (target,epoch,verification_hash) VALUES (?,?,?)' +
+        ' ON CONFLICT(target) DO UPDATE SET epoch=excluded.epoch, verification_hash=excluded.verification_hash');
+      for (const [id, scope] of this.targets) {
+        const next = scope.policyEpoch ?? 0;
+        const saved = select.get(id);
+        const fingerprint = hash(scope.verification);
+        if (saved) {
+          assert.ok(next >= saved.epoch, 'Enrolled policy epoch went backwards for ' + id);
+          if (next === saved.epoch) {
+            assert.equal(fingerprint, saved.verification_hash, 'Policy or enrollment changed without a new epoch for ' + id);
+          }
+        }
+        if (next > (saved?.epoch ?? 0)) write.run(id, next, fingerprint);
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  #currentPolicy(target, scope) {
+    const saved = this.db.prepare('SELECT epoch, verification_hash FROM policy_epochs WHERE target=?').get(target);
+    return saved ? saved.epoch === scope.policyEpoch && saved.verification_hash === hash(scope.verification) : !scope.policyEpoch;
+  }
+
+  assertDispatch(state, now = Date.now()) {
+    const guard = this.restoration();
+    assert.ok(!guard || guard.reconciled_at, 'Restored coordinator is in reconcile-only mode');
+    const scope = this.targets.get(state.target);
+    assert.ok(scope && this.#currentPolicy(state.target, scope), 'Target policy epoch was superseded');
+    assertIncidentDispatch(state, scope, now);
   }
 
   restoration() {
@@ -47,7 +92,7 @@ export class ReleaseStore {
     return this.db.prepare("SELECT id FROM releases WHERE status='deploying' ORDER BY rowid").all()
       .map(({ id }) => this.read(id)).filter(item => {
         const current = this.targets.get(item.state.target);
-        return current && hash(current.verification) === hash(item.scope.verification);
+        return current && this.#currentPolicy(item.state.target, current) && hash(current.verification) === hash(item.scope.verification);
       }).map(item => item.state);
   }
 
@@ -67,21 +112,27 @@ export class ReleaseStore {
         this.db.exec('COMMIT');
         return result;
       }
+      assert.ok(this.#currentPolicy(target, scope), 'Target policy epoch was superseded');
       const creating = action === 'propose';
       assert.equal(creating, id === null, 'Proposal/release ID mismatch');
       const releaseIdentifier = id ?? nonce();
       const before = creating ? null : this.read(id);
+      let eventScope = scope;
       if (!creating) {
         assert.ok(before, 'Unknown release');
         assert.equal(before.state.target, target, 'Wrong release target');
-        assert.equal(hash(scope.verification), hash(before.scope.verification), 'Active target enrollment changed');
+        if (hash(scope.verification) !== hash(before.scope.verification)) {
+          assert.equal(action, 'expire', 'Active target enrollment changed');
+          assert.ok(scope.coordinator.equals(before.scope.coordinator), 'Original journal signer is required to close an old release');
+          eventScope = before.scope;
+        }
       }
       const at = new Date(now).toISOString();
       assert.ok(!before || at >= before.timeline.at(-1).at, 'Clock moved behind the last event');
-      const event = { schemaVersion: 1, kind: 'release-event', releaseId: releaseIdentifier, targetSha256: scope.selected.targetSha256,
+      const event = { schemaVersion: 1, kind: 'release-event', releaseId: releaseIdentifier, targetSha256: eventScope.selected.targetSha256,
         sequence: (before?.documents.length ?? 0) + 1, previous: before?.head ?? null, action, actor, at, data };
-      const after = reduceRelease(before?.state ?? null, event, scope);
-      const strict = scope.selected.profile === rsaRetirementProfile;
+      const after = reduceRelease(before?.state ?? null, event, eventScope);
+      const strict = eventScope.selected.profile === rsaRetirementProfile;
       const challenges = strict ? after.observations.slice(before?.state?.observations.length ?? 0)
         : creating || action === 'observe' ? [after.observations.at(-1)] : [];
       for (const challenge of challenges) {
