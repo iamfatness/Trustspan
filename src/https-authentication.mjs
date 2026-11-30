@@ -25,7 +25,9 @@ export function serverAuthentication(peer, anchors) {
       const { fingerprint256, publicKey } = cert;
       if (seen.has(fingerprint256) || (child && (!child.checkIssued(cert) || !child.verify(publicKey)))) break;
       if (!publicKey.asymmetricKeyType) break;
-      const anchor = anchors.has(fingerprint256) && cert.checkIssued(cert) && cert.verify(publicKey);
+      // A directly pinned self-signed leaf may have only digitalSignature key usage.
+      const selfIssued = child ? cert.checkIssued(cert) : cert.issuer === cert.subject;
+      const anchor = anchors.has(fingerprint256) && selfIssued && cert.verify(publicKey);
       seen.add(fingerprint256);
       chain.push({
         role: child ? anchor ? 'anchor' : 'issuer' : 'leaf',

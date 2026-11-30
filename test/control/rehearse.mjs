@@ -246,7 +246,11 @@ async function rsaGateway(target) {
     assert.equal(payload(observation).checks.find(check => check.id === 'upstream-rsa-retirement').reason, 'rsa-key-observed');
     return observation;
   };
-  const preview = (variant, phase) => gatewayObserve(target, 'preview-' + variant, variant, phase);
+  const preview = async (variant, phase) => {
+    const observation = await gatewayObserve(target, 'preview-' + variant, variant, phase);
+    if (variant !== 'affected') expectPassingObservation(observation, target + ' ' + variant + ' preview');
+    return observation;
+  };
   const candidate = async (variant, recovery = 'recovery') => ({
     baseline: await baseline(), sourceCommit, baselineGit: git('baseline'), candidateGit: git(variant),
     expectedRevision: revisionFor(target, variant), candidate: await preview(variant, 'promotion'),
