@@ -8,7 +8,7 @@ import { freshness, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { requireShape, sha256 } from './release-state.mjs';
 import { certificate, fingerprint } from './trust-issuer-actions.mjs';
-import { iisBindingId, iisDeploymentApproval } from './trust-iis-deployment.mjs';
+import { directoryLocalMatches, iisBindingId, iisDeploymentApproval, windowsBindings } from './trust-iis-deployment.mjs';
 import { signWindowsStores, windowsHostname } from './trust-windows-store.mjs';
 
 function powershell(script, args, input) {
@@ -22,6 +22,7 @@ function powershell(script, args, input) {
 }
 
 function collectLocal(binding) {
+  if (binding.listener === 'ldaps') return powershell('./trust-windows-store.ps1', ['-ProbeAdDs']);
   if (binding.listener === 'winrm') return powershell('./trust-windows-store.ps1', ['-ProbeWinRm']);
   return powershell('./trust-windows-store.ps1', ['-InspectIis', '-ProbeIis', '-IisSite', binding.site, '-IisHostname', binding.hostname]);
 }
@@ -85,17 +86,19 @@ export async function runIisDeployment(operation, config, id, { fetcher = fetch,
     writeFileSync(join(config.stateDirectory, id + '.dispatch.json'), JSON.stringify(grant) + '\n', { flag: 'wx' });
     const preflight = await observe();
     const observed = preflight ? openSignedEnvelope(preflight, 'windows-stores', scope.trust.evidenceKeys).payload.inventory : null;
-    const winrm = proposal.binding.listener === 'winrm';
-    const row = (winrm ? observed?.winrm : observed?.iis)?.bindings.find(binding =>
-      iisBindingId(winrm ? { ...binding, listener: 'winrm' } : binding) === proposal.bindingId);
+    const directory = proposal.binding.listener === 'ldaps';
+    const row = observed && windowsBindings(observed).find(binding => iisBindingId(binding) === proposal.bindingId);
+    const ports = directory ? [...new Set(proposal.impact.map(check => check.endpoint.port))].sort((a, b) => a - b) : null;
     execution = 'held';
     evidence = preflight;
-    if (row?.configured?.sha256 === proposal.before && (winrm ? row.mode === 'ip' && row.enabled : row.mode === 'sni') &&
-        row.store === proposal.binding.store &&
-        (proposal.action === 'rollback' || row.local?.sha256 === proposal.before)) {
+    const directoryMatches = !directory || observed?.ldaps?.bindings.every(binding =>
+      !binding.local || (ports.includes(binding.port) && [proposal.before, proposal.after].includes(binding.local.sha256)));
+    if (row?.configured?.sha256 === proposal.before && row.store === proposal.binding.store && directoryMatches &&
+        (proposal.action === 'rollback' || (directory ? directoryLocalMatches(observed.ldaps.bindings, proposal.impact, proposal.before) :
+          row.local?.sha256 === proposal.before))) {
       try {
         const result = await apply({ hostname: config.hostname, action: proposal.action, binding: proposal.binding,
-          before: proposal.before, after: proposal.after, certificate: leaf.raw.toString('base64') });
+          before: proposal.before, after: proposal.after, certificate: leaf.raw.toString('base64'), ...(directory && { ports }) });
         assert.ok(['returned', 'held', 'uncertain'].includes(result.execution));
         execution = result.execution;
       } catch {

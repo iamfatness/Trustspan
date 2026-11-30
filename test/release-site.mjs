@@ -138,6 +138,18 @@ const directoryHealth = name => openSignedEnvelope(ldapsWorkflow[name], 'workflo
 assert.equal(directoryHealth('trustBroken').incident.open, true);
 assert.deepEqual(directoryHealth('operationFailed').incident, directoryHealth('trustBroken').incident);
 assert.deepEqual(directoryHealth('recovered').incident, { id: directoryHealth('trustBroken').incident.id, open: false });
+assert.match(html, /href="\/evidence\/windows-adds-deployment\.json"/);
+const adDsDeploymentResponse = get('/evidence/windows-adds-deployment.json');
+assert.equal(adDsDeploymentResponse.status, 200);
+const adDsDeployment = await adDsDeploymentResponse.json();
+const adDsScope = verificationScope(adDsDeployment.verification);
+assert.equal(verifyTrustExport(adDsDeployment.partialStore, 'iis-deployment-report', adDsScope).provider, 'uncertain');
+for (const [name, local, client] of [['staleCatalog', 'unverified', 'unverified'], ['deployment', 'verified', 'verified'],
+  ['incompleteRollback', 'verified', 'unverified'], ['rollback', 'verified', 'verified']]) {
+  const verified = verifyTrustExport(adDsDeployment[name], 'iis-deployment-report', adDsScope);
+  assert.equal(verified.local, local);
+  assert.equal(verified.client, client);
+}
 assert.match(html, /Compare Cloudflare, Route 53, and Azure DNS records with signed resolver checks/);
 assert.match(html, /href="\/evidence\/route53-checkout\.json"/);
 assert.match(html, /href="\/evidence\/azure-dns-checkout\.json"/);

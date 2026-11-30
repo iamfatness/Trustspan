@@ -2591,11 +2591,14 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     for (const record of view.deployments) {
       const { proposal } = record;
       const { host, binding } = proposal;
-      const listener = binding.listener === 'winrm' ? 'WinRM' : 'IIS';
+      const listener = ({ ldaps: 'AD DS', winrm: 'WinRM' })[binding.listener] ?? 'IIS';
       const panel = node(history, 'details', '', 'trust-draft');
-      node(panel, 'summary', [binding.hostname, proposal.action === 'deploy' ? 'Deployment' : 'Rollback', statuses[record.status].replace('IIS', listener)].join(' · '));
+      const directoryStatus = binding.listener === 'ldaps' && ({ configured: 'NTDS store confirmed', drifted: 'NTDS store changed after confirmation' })[record.status];
+      node(panel, 'summary', [binding.hostname, proposal.action === 'deploy' ? 'Deployment' : 'Rollback',
+        directoryStatus || statuses[record.status].replace('IIS', listener)].join(' · '));
       node(panel, 'p', proposal.reason);
-      node(panel, 'p', [host.hostname, binding.site, 'Port ' + binding.port].join(' · '), 'meta');
+      const ports = binding.listener === 'ldaps' ? [...new Set(proposal.impact.map(item => item.endpoint.port))].sort((a, b) => a - b) : [binding.port];
+      node(panel, 'p', [host.hostname, binding.site, (ports.length === 1 ? 'Port ' : 'Ports ') + ports.join(', ')].join(' · '), 'meta');
       node(panel, 'p', 'Before · ' + proposal.before, 'meta trust-fingerprint');
       node(panel, 'p', 'After · ' + proposal.after, 'meta trust-fingerprint');
       node(panel, 'p', 'Requested by ' + proposal.operator + (record.approval ? ' · Approved by ' + record.approval.actor : ''), 'meta');
@@ -2605,7 +2608,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       if (record.readback) {
         const state = record.readback;
         node(panel, 'p', ['Machine store · ' + (state.installed ? 'Approved leaf installed' : 'Approved leaf unverified'),
-          listener + ' binding · ' + (state.configured ? 'Approved leaf configured' : 'Approved leaf unverified'),
+          (binding.listener === 'ldaps' ? 'NTDS Personal store' : listener + ' binding') +
+          ' · ' + (state.configured ? 'Approved leaf configured' : 'Approved leaf unverified'),
           'Local TLS · ' + (state.local === 'verified' ? 'Approved leaf served' : 'Approved leaf unverified')].join(' · '), 'meta');
         if (state.servedFingerprint && state.local !== 'verified') node(panel, 'p', 'Observed local TLS fingerprint · ' +
           state.servedFingerprint, 'meta trust-fingerprint');
@@ -2679,12 +2683,12 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     const create = section(parent, 'Deploy an issued AD CS replacement');
     const hosts = view.hosts.filter(host => ['current', 'partial'].includes(host.coverage) && host.bindings.length);
     if (!hosts.length || !view.renewals.length) {
-      node(create, 'p', 'Collect signed Windows HTTPS listener evidence and complete an approved AD CS renewal to start a deployment.', 'meta');
+      node(create, 'p', 'Collect signed Windows listener evidence and complete an approved AD CS renewal to start a deployment.', 'meta');
       return;
     }
     const form = node(create, 'form', '', 'trust-settings-form');
     const selectedHost = field(form, 'Windows deployment host', { choices: [['', 'Choose a host'], ...hosts.map(row => [row.id, row.host])] });
-    const selectedBinding = field(form, 'Windows HTTPS listener', { choices: [['', 'Choose a listener']] });
+    const selectedBinding = field(form, 'Windows TLS listener', { choices: [['', 'Choose a listener']] });
     const selectedRenewal = field(form, 'Issued AD CS replacement', { choices: [['', 'Choose a replacement']] });
     const reason = field(form, 'Windows deployment reason', { type: 'textarea' });
     let listeners = [];
@@ -2695,7 +2699,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     }
     function refreshRenewals() {
       const binding = listeners.find(row => row.id === selectedBinding.value);
-      request.textContent = binding?.listener === 'winrm' ? 'Request WinRM deployment approval' : 'Request IIS deployment approval';
+      request.textContent = 'Request ' + (({ ldaps: 'AD DS', winrm: 'WinRM' })[binding?.listener] ?? 'IIS') + ' deployment approval';
       const renewals = binding && binding.configured === binding.local ? view.renewals.filter(row =>
         row.before === binding.configured && row.dns.includes(binding.hostname)) : [];
       replaceChoices(selectedRenewal, 'Choose a replacement', renewals.map(row => [row.id, row.name + ' · ' + row.after.slice(0, 12)]));

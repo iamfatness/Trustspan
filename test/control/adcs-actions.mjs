@@ -94,7 +94,7 @@ function enrollmentResponse(url, input) {
   }
 }
 
-async function serveLeaf(name, version, endpoint = null) {
+async function serveLeaf(name, version, endpoint = null, binding = { workflow, path: path.id, policy, vantage: location }) {
   const server = createServer({ key: read(name + '.key'), cert: read(name + '.pem') });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -107,12 +107,12 @@ async function serveLeaf(name, version, endpoint = null) {
     const { resolverSha256, policySha256 } = dnsPolicy(namePolicy, host);
     await delay(5);
     const observation = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: scope.selected.targetSha256,
-      workflow, version, path: path.id, policy, vantage: location, lane: 'live', observedAt: at(), identitySha256: presented,
+      ...binding, version, lane: 'live', observedAt: at(), identitySha256: presented,
       trust: 'accepted', operation: 'passed', detail: 'Local TLS exposed the exact leaf', ...(endpoint && { endpoint }),
       dns: { zone: 'ad.example', name: host, type: 'A', resolver: 'system', resolverSha256, policySha256,
         status: 'resolved', authenticated: false, addresses: ['127.0.0.1'], detail: 'Fixture loopback address' },
     }, observer.privateKey);
-    trust.observe(target, workflow, observation, Date.now());
+    trust.observe(target, binding.workflow, observation, Date.now());
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
@@ -438,7 +438,105 @@ try {
     source: 'Simulated AD CS and WinRM writes with signed runner claims and loopback TLS at a fixture-mapped workflow endpoint',
     verification, wrongEndpoint: wrongEndpoint.evidence, deployment: winrmProof.evidence, rollback: winrmRollbackProof.evidence,
   }, null, 2) + '\n');
-  console.log('Verified approved IIS and WinRM installation, binding, exact client endpoint proof, and independently approved rollback.');
+
+  topology.enrollWindowsBatch(target, 'operator', topology.map(target).revision,
+    [{ host, service: to.id, signer: evidenceKeyId(intruder.publicKey), maxAgeSeconds: 900 }]);
+  const dc = topology.map(target).windowsStores.find(row => row.host === host);
+  const endpoints = [[636, 'directory'], [3269, 'catalog']].map(([port, id]) => {
+    const endpoint = { hostname: host, port, operation: 'ldaps-root-dse' };
+    const from = { id: 'entry:' + id, name: 'Directory client' };
+    const edge = { id: hash({ from: from.id, to: to.id }), from, to, sources: ['manual'] };
+    return { id, endpoint, edge, policy: hash(id + ' client policy') };
+  });
+  const previousDiscovery = trust.snapshot(target).workflows;
+  trust.discover(target, { workflows: [...previousDiscovery, ...endpoints.map(({ id, edge }) =>
+    ({ id, name: 'AD DS ' + id, entry: to, edges: [edge] }))], unmatched: [] });
+  const enrollEndpoint = item => {
+    item.version = trust.confirm(target, item.id, operator.id, {
+      snapshot: hash(trust.snapshot(target)), requiredPaths: [item.edge.id], successCriterion: 'Read the enrolled directory root DSE',
+      maxAgeSeconds: 120, vantages: { [item.edge.id]: [{ id: location, signer: evidenceKeyId(observer.publicKey), endpoint: item.endpoint }] },
+    }).version;
+    trust.monitor(target, item.id, operator.id, { version: item.version, policy: item.policy });
+  };
+  enrollEndpoint(endpoints[0]);
+  const adDsBinding = { site: 'AD DS NTDS', ip: '*', port: 636, hostname: host, mode: 'ip', store: 'NTDS-My', listener: 'ldaps' };
+  const raw = leaf => leaf.raw.toString('base64');
+  let ntds = [oldLeaf];
+  let directoryLeaf = oldLeaf;
+  let catalogLeaf = oldLeaf;
+  const rawAdDs = () => ({ host, stores: [
+    { name: 'My', state: 'current', certificates: [oldLeaf, newLeaf].map(raw) }, { name: 'Root', state: 'current', certificates: [] },
+    { name: 'NTDS-My', state: 'current', certificates: ntds.map(raw) },
+  ], ldaps: { state: 'current', bindings: [[636, 'AD DS LDAPS', directoryLeaf], [3269, 'AD DS Global Catalog', catalogLeaf]]
+    .map(([port, site, leaf]) => ({ site, ip: '*', port, hostname: host, mode: 'ip', store: null, configured: null,
+      local: raw(leaf), probeAddress: '127.0.0.1' })) } });
+  const publishAdDs = () => topology.publishWindowsStores(target, signWindowsStores({ targetSha256: scope.selected.targetSha256,
+    enrollment: dc.id, revision: dc.revision }, rawAdDs(), intruder.privateKey));
+  publishAdDs();
+  const adDsRequest = { host: dc.id, binding: iisBindingId(adDsBinding), issuance: renewal.id, rollbackOf: null, reason: 'Deploy the AD DS replacement certificate' };
+  assert.throws(() => deployments.propose(target, operator, adDsRequest), /Enroll every observed AD DS TLS port/);
+  enrollEndpoint(endpoints[1]);
+  const adDsDeploy = deployments.propose(target, operator, adDsRequest).proposal;
+  assert.deepEqual(adDsDeploy.impact.map(item => item.endpoint.port).sort((a, b) => a - b), [636, 3269]);
+  assert.throws(() => deployments.control(target, adDsDeploy.id, operator, 'queue'), /Independently approve/);
+  approveDeployment(adDsDeploy);
+  deployments.control(target, adDsDeploy.id, operator, 'queue');
+  const dcRunner = { ...runnerConfig, hostname: host, signingKeyFile: write('domain-controller.pem', intruder.privateKey) };
+  const runAdDs = (operation, proposal, apply = () => assert.fail('Inspection must be read-only')) => runIisDeployment(operation, dcRunner, proposal.id, {
+    collect: rawAdDs, apply, fetcher(url, input) {
+      const action = url.searchParams.get('operation');
+      const document = JSON.parse(input.body);
+      return Response.json(action === 'result' ? deployments.observe(target, document) : deployments.grant(target, action, document));
+    },
+  });
+  await runAdDs('apply', adDsDeploy, intent => {
+    assert.deepEqual(intent.ports, [636, 3269]);
+    assert.deepEqual(intent.binding, adDsBinding);
+    assert.equal(intent.certificate, raw(newLeaf));
+    ntds = [oldLeaf, newLeaf];
+    return { execution: 'uncertain' };
+  });
+  const partialStore = deployments.report(target, adDsDeploy.id);
+  assert.equal(iisVerify(partialStore).provider, 'uncertain');
+  assert.equal(iisVerify(partialStore).client, 'unverified');
+  await assert.rejects(runAdDs('apply', adDsDeploy, () => assert.fail('An uncertain store change cannot dispatch twice')), /only be claimed once/);
+  ntds = [newLeaf];
+  directoryLeaf = newLeaf;
+  await runAdDs('inspect', adDsDeploy);
+  const client = (item, leaf) => serveLeaf(leaf, item.version, item.endpoint,
+    { workflow: item.id, path: item.edge.id, policy: item.policy, vantage: location });
+  for (const item of endpoints) await client(item, 'renewed');
+  const staleCatalog = deployments.report(target, adDsDeploy.id);
+  assert.equal(iisVerify(staleCatalog).local, 'unverified');
+  assert.equal(iisVerify(staleCatalog).client, 'unverified', 'Client checks cannot override stale local AD DS evidence');
+  catalogLeaf = newLeaf;
+  await runAdDs('inspect', adDsDeploy);
+  const adDsProof = deployments.report(target, adDsDeploy.id);
+  assert.equal(iisVerify(adDsProof).client, 'verified');
+  publishAdDs();
+  const adDsRollback = deployments.propose(target, operator, { ...adDsRequest, rollbackOf: adDsDeploy.id,
+    reason: 'Restore the retained AD DS certificate' }).proposal;
+  approveDeployment(adDsRollback);
+  deployments.control(target, adDsRollback.id, operator, 'queue');
+  await runAdDs('apply', adDsRollback, intent => {
+    assert.equal(intent.action, 'rollback');
+    assert.equal(intent.certificate, raw(oldLeaf));
+    ntds = [oldLeaf];
+    directoryLeaf = catalogLeaf = oldLeaf;
+    return { execution: 'returned' };
+  });
+  await client(endpoints[0], 'initial');
+  const incompleteRollback = deployments.report(target, adDsRollback.id);
+  assert.equal(iisVerify(incompleteRollback).client, 'unverified', 'A fresh LDAPS result cannot prove a Global Catalog rollback');
+  await client(endpoints[1], 'initial');
+  const adDsRollbackProof = deployments.report(target, adDsRollback.id);
+  assert.equal(iisVerify(adDsRollbackProof).client, 'verified');
+  if (process.env.TRUSTSPAN_ADDS_DEPLOYMENT_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ADDS_DEPLOYMENT_EVIDENCE, JSON.stringify({
+    source: 'Simulated AD CS and NTDS writes with signed runner claims and real TLS on fixture-mapped endpoints',
+    verification, partialStore: partialStore.evidence, staleCatalog: staleCatalog.evidence, deployment: adDsProof.evidence,
+    incompleteRollback: incompleteRollback.evidence, rollback: adDsRollbackProof.evidence,
+  }, null, 2) + '\n');
+  console.log('Verified approved IIS, WinRM, and AD DS installation, exact client endpoint proof, and independently approved rollback.');
   await assert.rejects(actions.propose(target, operator, intent), /already issued a certificate for the proposed key/);
   const heldIntent = { ...intent, csr: read('wrong-template.csr') };
   const held = (await actions.propose(target, operator, heldIntent)).proposal;
