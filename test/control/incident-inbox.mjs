@@ -49,6 +49,28 @@ try {
   assert.ok(read({ state: 'recovered', owner: 'payments' }).incidents.every(row => row.priority === 'recovered'));
   assert.throws(() => read({ target: 'restricted' }), /accessible target/);
   assert.throws(() => read({ offset: -1 }), /Invalid incident inbox filters/);
+  const queuedAt = Date.parse('2026-11-30T14:32:00Z');
+  const queuedId = hash('triage-notification');
+  db.prepare('INSERT INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)')
+    .run(queuedId, hash('external'), queuedAt, JSON.stringify({ workflow: 'checkout-prod', name: 'Checkout',
+      kind: 'trust-incident-opened', recipients: [support.id], findings: [] }));
+  const failed = () => db.prepare('SELECT reason FROM trust_notification_failures WHERE id=?').get(queuedId)?.reason;
+  await trust.deliver('external', {}, fetch, queuedAt);
+  assert.equal(failed(), 'unrouted');
+  const calls = [];
+  const receiver = async (url, options) => {
+    calls.push(options.headers['idempotency-key']);
+    return new Response(null, { status: calls.length === 1 ? 503 : 204 });
+  };
+  const routes = { webhook: { url: 'https://notifications.example/fixture' } };
+  await trust.deliver('external', routes, receiver, queuedAt + 30_000);
+  assert.equal(failed(), 'retrying');
+  await trust.deliver('external', routes, receiver, queuedAt + 90_000);
+  await trust.deliver('external', routes, receiver, queuedAt + 180_000);
+  assert.equal(failed(), undefined);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0], calls[1]);
+  assert.ok(db.prepare('SELECT sent_at FROM trust_notifications WHERE id=?').get(queuedId).sent_at);
   console.log('Incident inbox verified target access, filtering, and bounded pages across 20,000 synthetic workflows in ' +
     Math.round(performance.now() - started) + ' ms (in-process SQLite query checks).');
 } finally {

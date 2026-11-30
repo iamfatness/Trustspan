@@ -515,7 +515,7 @@ function trustAction(form, title, run, refresh = true) {
   });
 }
 
-function paintIncident(parent, target, workflow, expanded = false) {
+function paintIncident(parent, target, workflow, expanded = false, onReport) {
   const incident = workflow.incident;
   const details = put(parent, 'details', '', 'trust-draft');
   put(details, 'summary', expanded ? 'Response and history' : incident.open ?
@@ -534,11 +534,13 @@ function paintIncident(parent, target, workflow, expanded = false) {
       report = await request(base + query, credential, undefined, workflowRoute);
     } catch (error) {
       message.textContent = error.message + ' Reopen the incident to retry.';
+      onReport?.(null);
       delete details.dataset.loaded;
       return;
     }
     if (!details.isConnected || credential !== token) return;
     message.remove();
+    onReport?.(report);
     const timeline = put(content, 'ol', '', 'trust-paths');
     const changes = report.events.map((event, index) => ({ ...event, label: !event.open ? 'Workflow recovered' : index ? 'Incident updated' : 'Monitoring incident opened' }));
     const actions = report.actions.map(action => ({ ...action,
@@ -552,7 +554,7 @@ function paintIncident(parent, target, workflow, expanded = false) {
         finding.vantage, finding.supportGroup.name, finding.detail ?? healthLabels[finding.status]].filter(Boolean).join(' · '), 'meta');
     }
     const delivery = report.deliveries.at(-1);
-    if (delivery) put(content, 'p', delivery.deliveredAt ? 'Latest notification delivered ' + new Date(delivery.deliveredAt).toLocaleString() :
+    if (delivery && !expanded) put(content, 'p', delivery.deliveredAt ? 'Latest notification delivered ' + new Date(delivery.deliveredAt).toLocaleString() :
       'Latest notification pending · ' + delivery.attempts + ' attempts', 'meta');
     if (role === 'operator') {
       const response = put(content, 'div', '', 'incident-response');
@@ -608,30 +610,81 @@ function paintInboxDetail(incident) {
   put(pane, 'p', incident.target + ' · ' + incidentKind(incident), 'incident-context');
   const facts = put(pane, 'dl', '', 'incident-facts');
   put(facts, 'dt', 'Business operation');
-  put(facts, 'dd', incident.successCriterion || 'No business outcome recorded');
+  const outcome = put(facts, 'dd', incident.successCriterion || 'No business outcome recorded');
   const groups = [...new Set(incident.findings.map(item => item.supportGroup?.name).filter(Boolean))];
   put(facts, 'dt', 'Who to call');
   put(facts, 'dd', (groups.length ? groups : incident.recipients).join(', ') || 'Ownership needs review');
-  put(facts, 'dt', 'Next step');
-  put(facts, 'dd', { failure: 'Review the failing checks with the support group before choosing a fix.',
-    coverage: 'Restore the missing client observation and confirm that it is current.',
-    recovered: 'Review the fresh passing checks and the actions that restored the workflow.' }[incident.priority]);
-  if (incident.open) {
-    put(facts, 'dt', 'Recovery requires');
-    put(facts, 'dd', 'Fresh passing checks from the affected locations and a passing workflow result.');
-  }
+  put(facts, 'dt', 'Notification');
+  const notification = put(facts, 'dd', 'Loading notification status…');
+  put(facts, 'dt', 'Next safe action');
+  const next = put(facts, 'dd', 'Loading response guidance…');
+  put(facts, 'dt', 'Recovery requires');
+  const recovery = put(facts, 'dd', 'Loading recovery checks…');
+  const requirements = put(pane, 'section', '');
+  requirements.hidden = true;
+  const findings = put(pane, 'section', '');
+  findings.hidden = !incident.findings.length;
   if (incident.findings.length) {
-    put(pane, 'h3', 'Affected checks');
-    const list = put(pane, 'ul', '', 'trust-paths');
+    put(findings, 'h3', 'Affected checks');
+    const list = put(findings, 'ul', '', 'trust-paths');
     for (const finding of incident.findings) {
       const row = put(list, 'li', '', 'trust-path');
       put(row, 'strong', finding.from + ' → ' + finding.to);
       put(row, 'p', [finding.vantage, finding.supportGroup?.name, finding.detail ?? healthLabels[finding.status]].filter(Boolean).join(' · '), 'meta');
     }
-    if (incident.findingCount > incident.findings.length) put(pane, 'p',
+    if (incident.findingCount > incident.findings.length) put(findings, 'p',
       'See response and history for all ' + incident.findingCount + ' affected checks.', 'meta');
   }
-  paintIncident(pane, incident.target, { id: incident.workflow, incident }, true);
+  paintIncident(pane, incident.target, { id: incident.workflow, incident }, true, report => {
+    const response = report?.response;
+    if (!response) {
+      notification.textContent = 'Notification status unavailable';
+      next.textContent = 'Reopen response and history to load the current incident.';
+      recovery.textContent = 'Recovery checks unavailable';
+      requirements.hidden = true;
+      findings.hidden = !incident.findings.length;
+      return;
+    }
+    const event = report.events.at(-1);
+    outcome.textContent = response.successCriterion || incident.successCriterion || 'No business outcome recorded';
+    const delivery = response.notification;
+    notification.textContent = {
+      'not-recorded': 'No delivery recorded',
+      delivered: delivery.deliveredAt && 'Delivered ' + new Date(delivery.deliveredAt).toLocaleString(),
+      queued: 'Waiting for delivery',
+      retrying: 'Delivery failed · retry pending · ' + delivery.attempts + ' attempts',
+      unrouted: 'No notification route for this team',
+    }[delivery.status];
+    const waiting = response.requirements.filter(item => item.status !== 'verified');
+    next.textContent = !event.open ? 'Review the passing checks and the actions that restored the operation.' :
+      delivery.status === 'unrouted' ? 'Contact the support group directly and ask an integration admin to check its notification route.' :
+      waiting.some(item => item.status === 'policy-violation') ? 'Keep the affected change on hold and review the policy violation with the support group.' :
+      waiting.some(item => item.status === 'broken') ? 'Review the failing location with the support group before choosing a change or rollback.' :
+      waiting.length ? 'Request a fresh signed check from each unverified location.' :
+      'Check the remaining required paths and refresh the incident to confirm recovery.';
+    recovery.textContent = response.requirements.length
+      ? (response.requirements.length - waiting.length) + ' of ' + response.requirements.length + ' affected checks verified. Every required workflow path must pass.'
+      : 'No affected location checks were recorded.';
+    requirements.replaceChildren();
+    requirements.hidden = !response.requirements.length;
+    findings.hidden = !requirements.hidden || !incident.findings.length;
+    if (requirements.hidden) return;
+    put(requirements, 'h3', 'Recovery checklist');
+    const checks = put(requirements, 'ul', '', 'trust-paths');
+    for (const check of response.requirements) {
+      const item = put(checks, 'li', '', 'trust-path');
+      put(item, 'strong', [check.from, check.to].filter(Boolean).join(' → '));
+      const label = { ...healthLabels, verified: 'Verified after the break', missing: 'Location or path missing',
+        'needs-new-observation': 'Waiting for evidence after the break' }[check.status];
+      put(item, 'p', [check.vantage, label, check.supportGroup].filter(Boolean).join(' · '), 'meta');
+      if (check.detail && check.status !== 'verified') put(item, 'p', check.detail);
+      const expected = ['Pass the enrolled client check',
+        check.outcome && 'confirm the ' + check.outcome + ' business assertion',
+        check.verifyDecision && 'verify the authorized operation',
+        check.rejectRetired && 'prove the retired credential is rejected'].filter(Boolean);
+      put(item, 'p', expected.join(' · '), 'meta');
+    }
+  });
   title.focus();
 }
 
