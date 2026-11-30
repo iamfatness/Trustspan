@@ -335,8 +335,8 @@ try {
   }
   await settingsView.selectOption('issuers');
   await page.getByText('Add issuer connection', { exact: true }).waitFor();
-  await page.getByLabel('Connection ID').fill('vault-fixture');
-  await page.getByLabel('Connection name').fill('Vault test connection');
+  await page.getByLabel('Connection ID', { exact: true }).fill('vault-fixture');
+  await page.getByLabel('Connection name', { exact: true }).fill('Vault test connection');
   await page.getByLabel('Issuer URL').fill('https://127.0.0.1:1');
   await page.getByLabel(/PKI mount, DigiCert division ID/).fill('test-pki');
   await page.getByLabel('Provider credential', { exact: true }).fill('fixture-vault-secret');
@@ -478,6 +478,74 @@ try {
   await page.getByRole('button', { name: 'Record as expected issuance' }).click();
   await page.getByText('Expected issuance · *.example.com · Observed on a workflow', { exact: true }).waitFor();
   await page.unroute(issuersPath);
+  const acmeBase = 'https://acme.example.com';
+  const acmeOriginal = acmeBase + '/certs/original';
+  const acmeSuccessor = acmeBase + '/certs/successor';
+  const acmeAccessApi = '/api/v1/trust-settings/' + selected.targetId + '/issuer-write-access';
+  const acmeActionApi = '/api/v1/trust-settings/' + selected.targetId + '/issuer-action';
+  let acmeSource;
+  let acmeAction;
+  await page.route(issuersPath, async route => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON();
+      assert.equal(body.token, 'fixture-account-key');
+      assert.deepEqual(body.provider.acme, { directory: acmeBase + '/directory', account: acmeBase + '/acct/42',
+        keySha256: hash('ACME account key'), certificateUrls: [acmeOriginal, acmeSuccessor] });
+      acmeSource = { id: body.id, revision: hash(body.provider), ...body.provider, coverage: 'current',
+        inventory: { certificates: [['prior', acmeOriginal], ['replacement', acmeSuccessor]].map(([label, url]) => ({
+          subject: label + ' ACME leaf', externalId: url, providerStatus: 'published', fingerprint: hash(url),
+          expiresAt: new Date(Date.now() + 86400000).toISOString(), findings: [], paths: [],
+        })) } };
+    }
+    await route.fulfill({ json: { ...initialIssuers, storageReady: true, issuers: acmeSource ? [acmeSource] : [],
+      actions: acmeAction ? [acmeAction] : [] } });
+  });
+  await page.route('**' + acmeAccessApi, async route => {
+    assert.deepEqual(route.request().postDataJSON(), { provider: 'checkout-acme', providerRevision: acmeSource.revision,
+      revision: null, token: '', configuration: { issuerCertificate: 'Fixture issuer PEM' } });
+    acmeSource.actionAccess = { active: true, revision: hash('ACME revocation access') };
+    await route.fulfill({ json: { configured: true } });
+  });
+  await page.route('**' + acmeActionApi + '?*', async route => {
+    assert.equal(new URL(route.request().url()).searchParams.get('operation'), 'propose');
+    const body = route.request().postDataJSON();
+    assert.deepEqual(body, { provider: 'checkout-acme', fingerprint: hash(acmeOriginal), certificateId: acmeOriginal,
+      replacementUrl: acmeSuccessor, replacementFingerprint: hash(acmeSuccessor), action: 'revoke', reason: 'Retire the old ACME checkout leaf',
+      revocationReason: 'KEY_COMPROMISE', crlUrl: 'https://crl.example.com/checkout.crl' });
+    acmeAction = { status: 'pending', proposal: { ...body, id: hash(body), operator: 'operator-console',
+      providerKind: 'acme', impact: [], replacement: null, serial: '1234' } };
+    await route.fulfill({ json: acmeAction });
+  });
+  await settingsView.selectOption('topology');
+  await settingsView.selectOption('issuers');
+  await page.getByText('Add ACME issuer connection', { exact: true }).click();
+  await page.getByLabel('ACME connection ID').fill('checkout-acme');
+  await page.getByLabel('ACME connection name').fill('Checkout ACME');
+  await page.getByLabel('ACME directory URL').fill(acmeBase + '/directory');
+  await page.getByLabel('ACME account URL').fill(acmeBase + '/acct/42');
+  await page.getByLabel('ACME account public key SHA-256').fill(hash('ACME account key'));
+  await page.getByLabel('ACME account key PEM file').setInputFiles({
+    name: 'account.pem', mimeType: 'application/x-pem-file', buffer: Buffer.from('fixture-account-key'),
+  });
+  await page.getByLabel('Enrolled ACME certificate URLs').fill([acmeOriginal, acmeSuccessor].join('\n'));
+  await page.getByRole('button', { name: 'Save ACME connection' }).click();
+  await page.getByText('Enable ACME revocation', { exact: true }).click();
+  await page.getByLabel('ACME issuing CA certificate (PEM)').fill('Fixture issuer PEM');
+  await page.getByRole('button', { name: 'Save ACME revocation access' }).click();
+  const acmePrior = page.getByText('prior ACME leaf · published', { exact: true });
+  await acmePrior.click();
+  const acmePriorDetails = acmePrior.locator('..');
+  await acmePriorDetails.getByText('Request ACME revocation', { exact: true }).click();
+  await acmePriorDetails.getByLabel('Replacement ACME certificate').selectOption(acmeSuccessor);
+  await acmePriorDetails.getByLabel('ACME issuer CRL URL').fill('https://crl.example.com/checkout.crl');
+  await acmePriorDetails.getByLabel('ACME revocation reason').selectOption('KEY_COMPROMISE');
+  await acmePriorDetails.getByLabel('ACME change note').fill('Retire the old ACME checkout leaf');
+  await acmePriorDetails.getByRole('button', { name: 'Request ACME revocation approval' }).click();
+  await page.getByText(/^ACME revocation · checkout-acme · .* · Awaiting approval$/).click();
+  await page.getByText('Replacement URL · ' + acmeSuccessor, { exact: true }).waitFor();
+  await page.unroute(issuersPath);
+  await page.unroute('**' + acmeAccessApi);
+  await page.unroute('**' + acmeActionApi + '?*');
   const acmRole = 'arn:aws:iam::123456789012:role/acm-browser-inventory';
   const acmWriteRole = 'arn:aws:iam::123456789012:role/acm-browser-renewal';
   const acmArn = 'arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012';

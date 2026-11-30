@@ -745,7 +745,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
 
   function renderIssuers(parent, view, target) {
     const labels = { 'vault-pki': 'HashiCorp Vault PKI', digicert: 'DigiCert CertCentral', adcs: 'Active Directory Certificate Services',
-      'aws-acm': 'AWS Certificate Manager', 'azure-key-vault': 'Azure Key Vault', 'certificate-transparency': 'Certificate transparency' };
+      'aws-acm': 'AWS Certificate Manager', 'azure-key-vault': 'Azure Key Vault', 'certificate-transparency': 'Certificate transparency',
+      acme: 'ACME issuer' };
     const findings = { 'compromise-reported': 'Compromise reported by issuer', revoked: 'Revoked by issuer', expired: 'Expired',
       'renewal-window': 'Renewal window', 'client-rejected': 'Client rejected trust',
       'renewed-order-prior-certificate-observed': 'Renewed order · prior certificate still observed',
@@ -806,6 +807,24 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       }, { pending: 'Reading evidence…', success: '' });
     }
     function actionAccess(parent, source) {
+      if (source.kind === 'acme') {
+        if (!target.integrations || !view.storageReady) return;
+        const saved = source.actionAccess;
+        const details = node(parent, 'details', '', 'trust-draft');
+        node(details, 'summary', saved?.active ? 'Edit ACME revocation access' : 'Enable ACME revocation');
+        const form = node(details, 'form', '', 'trust-form');
+        const issuer = field(form, 'ACME issuing CA certificate (PEM)', { type: 'textarea', value: saved?.issuerCertificate });
+        const binding = { provider: source.id, providerRevision: source.revision, revision: saved?.revision ?? null, token: '' };
+        perform(form, 'Save ACME revocation access', async () => {
+          await api('issuer-write-access', { ...binding, configuration: { issuerCertificate: issuer.value.trim() } });
+          await render();
+        });
+        if (saved) perform(node(details, 'form', '', 'trust-form'), 'Remove ACME revocation access', async () => {
+          await api('issuer-write-access', { ...binding, configuration: null });
+          await render();
+        });
+        return;
+      }
       if (source.kind === 'azure-key-vault') {
         if (!target.integrations || !view.storageReady) return;
         const saved = source.actionAccess;
@@ -904,7 +923,33 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     function propose(parent, source, certificate) {
       const access = source.actionAccess;
       if (target.issuerActions !== 'operator' || !access?.active || !['current', 'partial'].includes(source.coverage) ||
-        !['issued', 'revoked'].includes(certificate.providerStatus)) return;
+        !['issued', 'revoked', 'published'].includes(certificate.providerStatus)) return;
+      if (source.kind === 'acme') {
+        if (certificate.providerStatus !== 'published' || certificate.historical) return;
+        const successors = source.inventory.certificates.filter(row => row.externalId !== certificate.externalId &&
+          row.fingerprint && row.providerStatus === 'published' && !row.historical && Date.parse(row.expiresAt) > Date.now());
+        if (!successors.length) return;
+        const details = node(parent, 'details', '', 'trust-draft');
+        node(details, 'summary', 'Request ACME revocation');
+        const form = node(details, 'form', '', 'trust-form');
+        const successor = field(form, 'Replacement ACME certificate', { choices: [['', 'Choose a replacement'], ...successors.map(row =>
+          [row.externalId, [row.subject, row.externalId].join(' · ')])] });
+        const crl = field(form, 'ACME issuer CRL URL', { type: 'url' });
+        const reason = field(form, 'ACME revocation reason', { choices: [['SUPERSEDED', 'Superseded'], ['KEY_COMPROMISE', 'Key compromise'],
+          ['CESSATION_OF_OPERATION', 'Cessation of operation']] });
+        const note = field(form, 'ACME change note', { type: 'textarea' });
+        note.minLength = 10;
+        note.maxLength = 1200;
+        perform(form, 'Request ACME revocation approval', async () => {
+          const selected = successors.find(row => row.externalId === successor.value);
+          if (!selected) throw new Error('Choose a replacement certificate.');
+          await api('issuer-action?operation=propose', { provider: source.id, fingerprint: certificate.fingerprint,
+            certificateId: certificate.externalId, replacementUrl: selected.externalId, replacementFingerprint: selected.fingerprint,
+            action: 'revoke', reason: note.value.trim(), revocationReason: reason.value, crlUrl: crl.value.trim() });
+          await render();
+        });
+        return;
+      }
       if (source.kind === 'azure-key-vault') {
         if (certificate.azureUnverified || certificate.providerStatus !== 'issued' || !certificate.azureVersion) return;
         if (!certificate.historical) {
@@ -1014,6 +1059,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const acm = proposal.providerKind === 'aws-acm';
         const pca = proposal.providerKind === 'aws-pca';
         const publicAcm = proposal.providerKind === 'aws-acm-public';
+        const acme = proposal.providerKind === 'acme';
         const azure = proposal.providerKind === 'azure-key-vault';
         const azureRenewal = azure && proposal.action === 'renew';
         const azureExternal = azureRenewal && /^unknown$/i.test(proposal.azureRenewal.issuer);
@@ -1025,12 +1071,12 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           uncertain: 'Issuer result unconfirmed', 'provider-pending': azureSigning ? record.mergeApproval ? 'Certificate merge approved' :
             record.mergeProposal ? 'Awaiting certificate approval' : 'Awaiting signed certificate' : azureRenewal ? 'Awaiting Key Vault issuance' :
             azure ? 'Awaiting Key Vault read-back' : pca ? 'Awaiting signed Private CA CRL' :
-            publicAcm ? 'Awaiting ACM status and signed issuer CRL' : acm ? 'ACM renewal pending' :
+            publicAcm ? 'Awaiting ACM status and signed issuer CRL' : acme ? 'Awaiting signed issuer CRL' : acm ? 'ACM renewal pending' :
             record.providerRequest?.status === 'approved' ? 'Awaiting issuer evidence' : 'CertCentral request pending',
           'provider-rejected': azure ? 'Key Vault declined the change' : pca ? 'Private CA revocation unsuccessful' :
-            publicAcm ? 'Public ACM revocation unsuccessful' : acm ? 'ACM renewal unsuccessful' : 'Rejected by CertCentral',
+            publicAcm ? 'Public ACM revocation unsuccessful' : acme ? 'ACME revocation unsuccessful' : acm ? 'ACM renewal unsuccessful' : 'Rejected by CertCentral',
           'provider-applied': azureRenewal ? 'Key Vault certificate issued' : azure ? 'Key Vault version disabled' : 'Issuer confirmed', cancelled: 'Withdrawn' };
-        node(item, 'summary', [azure ? azureLabel : pca ? 'AWS Private CA revocation' : publicAcm ? 'Public ACM revocation' :
+        node(item, 'summary', [azure ? azureLabel : pca ? 'AWS Private CA revocation' : publicAcm ? 'Public ACM revocation' : acme ? 'ACME revocation' :
           acm ? 'ACM renewal' : proposal.action === 'renew' ? 'Replacement' : 'Revocation',
           proposal.provider, proposal.fingerprint.slice(0, 12) + '…', statusLabel[record.status] ?? words(record.status)].join(' · '));
         node(item, 'p', proposal.reason);
@@ -1049,6 +1095,11 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         if (publicAcm) {
           node(item, 'p', 'ARN to revoke · ' + proposal.certificateArn, 'meta trust-fingerprint');
           node(item, 'p', 'Replacement ARN · ' + proposal.replacementArn, 'meta trust-fingerprint');
+          node(item, 'p', 'Approved serial · ' + proposal.serial + ' · ' + words(proposal.revocationReason), 'meta');
+        }
+        if (acme) {
+          node(item, 'p', 'Certificate URL · ' + proposal.certificateId, 'meta trust-fingerprint');
+          node(item, 'p', 'Replacement URL · ' + proposal.replacementUrl, 'meta trust-fingerprint');
           node(item, 'p', 'Approved serial · ' + proposal.serial + ' · ' + words(proposal.revocationReason), 'meta');
         }
         if (azure) {
@@ -1115,7 +1166,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           }
           if (record.status === 'approved') perform(node(item, 'form', '', 'trust-form'),
             azureRenewal ? 'Submit approved renewal to Key Vault' : azure ? 'Disable approved Key Vault version' : pca ? 'Submit approved revocation to Private CA' :
-              publicAcm ? 'Submit approved revocation to ACM' : acm ? 'Submit approved renewal to ACM' : proposal.providerKind === 'digicert' ?
+              publicAcm ? 'Submit approved revocation to ACM' : acme ? 'Submit approved ACME revocation' :
+              acm ? 'Submit approved renewal to ACM' : proposal.providerKind === 'digicert' ?
               'Submit to CertCentral' : 'Execute approved ' + proposal.action, async () => {
             await api(query + '&operation=execute', {});
             await render();
@@ -1128,7 +1180,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             const form = node(item, 'form', '', 'trust-form');
             const serial = proposal.providerKind === 'vault-pki' && proposal.action === 'renew' ? field(form, 'Replacement serial from Vault') : null;
             perform(form, azureRenewal ? 'Check Key Vault issuance status' : azure ? 'Check Key Vault version status' : pca ? 'Check Private CA CRL' :
-              publicAcm ? 'Check ACM revocation evidence' : acm ? 'Check ACM renewal status' : proposal.providerKind === 'digicert' ?
+              publicAcm ? 'Check ACM revocation evidence' : acme ? 'Check ACME issuer CRL' : acm ? 'Check ACM renewal status' : proposal.providerKind === 'digicert' ?
               'Check CertCentral status' : 'Reconcile issuer result', async () => {
               await api(query + '&operation=reconcile', { serial: serial?.value.trim() ?? null });
               await render();
@@ -1181,6 +1233,31 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           downloadTrustRecord('issuer-action-' + proposal.id.slice(0, 12), report.evidence);
         }, { pending: 'Reading evidence…', success: '' });
       }
+    }
+    function acmeEditor(container, current) {
+      const form = node(container, 'form', '', 'trust-settings-form');
+      const id = field(form, 'ACME connection ID', { value: current?.id ?? '' });
+      id.pattern = '[a-z][a-z0-9-]{0,62}';
+      id.readOnly = Boolean(current);
+      const label = field(form, 'ACME connection name', { value: current?.label ?? '' });
+      const directory = field(form, 'ACME directory URL', { type: 'url', value: current?.acme.directory ?? '' });
+      const account = field(form, 'ACME account URL', { type: 'url', value: current?.acme.account ?? '' });
+      const fingerprint = field(form, 'ACME account public key SHA-256', { value: current?.acme.keySha256 ?? '' });
+      const key = field(form, 'ACME account key PEM file', { type: 'file', optional: Boolean(current) });
+      key.accept = '.pem,.key';
+      const certificates = field(form, 'Enrolled ACME certificate URLs', { type: 'textarea', value: current?.acme.certificateUrls.join('\n') ?? '',
+        hint: 'Enter one exact certificate URL per line.' });
+      const interval = field(form, 'ACME refresh interval in minutes', { type: 'number', value: current?.intervalMinutes ?? 15 });
+      interval.min = '5';
+      interval.max = '1440';
+      perform(form, 'Save ACME connection', async () => {
+        if (key.files[0]?.size > 16384) throw new Error('The ACME account key must be a PEM file under 16 KiB.');
+        await api('issuers', { id: id.value.trim(), revision: current?.revision ?? null, token: key.files[0] ? await key.files[0].text() : '',
+          provider: { kind: 'acme', label: label.value.trim(), origin: '', scope: '', namespace: '', intervalMinutes: interval.valueAsNumber,
+            renewalDays: 30, acme: { directory: directory.value.trim(), account: account.value.trim(), keySha256: fingerprint.value.trim().toLowerCase(),
+              certificateUrls: certificates.value.split(/\s+/).filter(Boolean) } } });
+        await render();
+      });
     }
     function acmEditor(container, current) {
       const form = node(container, 'form', '', 'trust-settings-form');
@@ -1249,7 +1326,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       id.pattern = '[a-z][a-z0-9-]{0,62}';
       id.readOnly = Boolean(current);
       const label = field(form, 'Connection name', { value: current?.label ?? '' });
-      const choices = Object.entries(labels).filter(([id]) => id !== 'aws-acm' && (view.storageReady || id === 'adcs' || id === current?.kind));
+      const choices = Object.entries(labels).filter(([id]) => !['aws-acm', 'acme', 'certificate-transparency'].includes(id) &&
+        (view.storageReady || id === 'adcs' || id === current?.kind));
       const kind = field(form, 'Issuer provider', { choices, value: current?.kind ?? choices[0][0] });
       const origin = field(form, 'Issuer URL', { type: 'url', value: current?.origin ?? '', optional: true });
       const scope = field(form, 'PKI mount, DigiCert division ID, or machine\\CA name', { value: current?.scope ?? '' });
@@ -1331,6 +1409,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const settings = node(block, 'details', '', 'trust-draft');
         node(settings, 'summary', 'Edit issuer connection');
         if (source.ct) ctEditor(settings, source);
+        else if (source.acme) acmeEditor(settings, source);
         else editor(settings, source);
         const disconnect = node(settings, 'details', '', 'trust-draft');
         node(disconnect, 'summary', 'Remove this issuer connection');
@@ -1390,6 +1469,11 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       node(add, 'summary', 'Add issuer connection');
       add.open = view.issuers.length === 0;
       editor(add);
+      if (view.storageReady) {
+        const addAcme = node(parent, 'details', '', 'trust-draft');
+        node(addAcme, 'summary', 'Add ACME issuer connection');
+        acmeEditor(addAcme);
+      }
       if (view.ctDomains?.length) {
         const ct = node(parent, 'details', '', 'trust-draft');
         node(ct, 'summary', 'Watch certificate transparency');

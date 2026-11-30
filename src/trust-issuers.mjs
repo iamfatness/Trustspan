@@ -6,11 +6,12 @@ import { freshness, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { azureBearer, azureGuid } from './trust-azure-auth.mjs';
 import { ctFinding, ctOrigin, ctPolicy, isPublicCtHostname, readCertificateTransparency } from './trust-certificate-transparency.mjs';
 import { pathChecks } from './trust-vantages.mjs';
+import { acmeAccountKey, acmeInventoryPolicy, readEnrolledAcmeLeaf } from './trust-acme.mjs';
 
 const certSerial = /^[a-f0-9]{2}(?:[:-][a-f0-9]{2}){1,63}$/i;
 export const digiId = /^[1-9][0-9]{0,14}$/;
 const maxRecords = 500;
-const knownProviders = ['vault-pki', 'digicert', 'adcs', 'aws-acm', 'azure-key-vault', 'certificate-transparency'];
+const knownProviders = ['vault-pki', 'digicert', 'adcs', 'aws-acm', 'azure-key-vault', 'certificate-transparency', 'acme'];
 const day = 86400000;
 const azureApiVersion = '2025-07-01';
 const azureVaultOrigin = /^https:\/\/[a-z][a-z0-9-]{1,22}[a-z0-9]\.vault\.azure\.net$/;
@@ -435,8 +436,9 @@ export class IssuerLifecycle {
       const isAcm = input.provider.kind === 'aws-acm';
       const isAzure = input.provider.kind === 'azure-key-vault';
       const isCt = input.provider.kind === 'certificate-transparency';
+      const isAcme = input.provider.kind === 'acme';
       requireShape(input.provider, ['kind', 'label', 'origin', 'scope', 'namespace', 'intervalMinutes', 'renewalDays',
-        ...(isAcm ? ['aws'] : []), ...(isAzure ? ['azure'] : []), ...(isCt ? ['ct'] : [])]);
+        ...(isAcm ? ['aws'] : []), ...(isAzure ? ['azure'] : []), ...(isCt ? ['ct'] : []), ...(isAcme ? ['acme'] : [])]);
       const { kind, label, scope, namespace, intervalMinutes, renewalDays } = input.provider;
       assert.ok(knownProviders.includes(kind), 'Choose a supported provider');
       assert.ok(typeof label === 'string' && label.trim() && label.length <= 160, 'Enter a provider label');
@@ -447,12 +449,25 @@ export class IssuerLifecycle {
       let aws;
       let azure;
       let ct;
+      let acme;
       if (isAcm) {
         assert.ok(this.acm && !input.provider.origin && !input.token && !namespace && !scope, 'ACM uses a scoped AWS role and Region');
         aws = this.acm.validate(target, input.provider.aws);
       } else if (kind === 'adcs') {
         assert.match(scope, caConfigName, 'Enter the AD CS machine\\CA name');
         assert.ok(!input.provider.origin && !input.token && !namespace, 'AD CS uses a signed collector and its Windows identity');
+      } else if (isAcme) {
+        assert.ok(!input.provider.origin && !scope && !namespace, 'ACME uses the enrolled issuer and account URLs');
+        acme = acmeInventoryPolicy(input.provider.acme, this.setup.allowed);
+        assert.ok(typeof input.token === 'string' && input.token.length <= 16384, 'Enter the ACME account key in PEM format');
+        const retained = prior?.config.acme;
+        assert.ok(input.token || retained && retained.account === acme.account && retained.keySha256 === acme.keySha256 &&
+          retained.directory === acme.directory, 'Enter the key for the enrolled ACME account');
+        if (input.token) {
+          acmeAccountKey(acme, input.token);
+          secret = this.setup.secretBox(target, { token: input.token });
+        } else secret = prior.secret;
+        origin = new URL(acme.directory).origin;
       } else if (isCt) {
         assert.ok(!input.provider.origin && !scope && !namespace, 'Certificate transparency uses the fixed CT Search endpoint');
         ct = ctPolicy(input.provider.ct);
@@ -498,7 +513,7 @@ export class IssuerLifecycle {
         secret = input.token ? this.setup.secretBox(target, { token: input.token }) : prior.secret;
       }
       const config = { kind, label: label.trim(), origin, scope, namespace: namespace || '', intervalMinutes, renewalDays, ...(aws && { aws }),
-        ...(azure && { azure }), ...(ct && { ct }) };
+        ...(azure && { azure }), ...(ct && { ct }), ...(acme && { acme }) };
       const revision = hash({ config, secret, prior: prior?.revision ?? null });
       this.db.prepare('INSERT INTO trust_issuers VALUES (?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET' +
         ' revision=excluded.revision,config=excluded.config,secret=excluded.secret')
@@ -556,7 +571,8 @@ export class IssuerLifecycle {
         const { cursor, ...inventory } = current ?? {};
         return { ...source, coverage, coverageLinked: paths.length > 0, paths, inventory: current ? { ...inventory, issuances } : null };
       }
-      const inventoryKey = certificate => ['aws-acm', 'azure-key-vault'].includes(source.kind) ? certificate.externalId + ':' + certificate.fingerprint : certificate.fingerprint;
+      const inventoryKey = certificate => ['aws-acm', 'azure-key-vault', 'acme'].includes(source.kind) ?
+        certificate.externalId + ':' + certificate.fingerprint : certificate.fingerprint;
       const inventory = new Map((current?.certificates ?? []).map(certificate => [inventoryKey(certificate), certificate]));
       for (const record of this.managedHistory?.(target, source.id, source.revision) ?? []) {
         const key = inventoryKey(record);
@@ -686,6 +702,14 @@ export class IssuerLifecycle {
         if (provider.config.ct) {
           assert.ok(this.ctBindings(target).some(row => row.domain === provider.config.ct.domain), 'The CT hostname is outside enrolled workflows');
           result = await readCertificateTransparency(provider.config.ct, this.setup.open(target, provider.secret).token, fetcher, prior.inventory);
+        } else if (provider.config.acme) {
+          const { acme } = provider.config;
+          const token = this.setup.open(target, provider.secret).token;
+          const { certificates, skipped } = await inBatches(acme.certificateUrls, async url =>
+            certificateMetadata(await readEnrolledAcmeLeaf(acme, token, url, this.setup.allowed, fetcher), {
+              externalId: url, providerStatus: 'published',
+            }));
+          result = { certificates, skipped, complete: skipped === 0 };
         } else if (provider.config.kind === 'aws-acm') {
           result = acmInventory(await this.acm.read(target, provider.config.aws), previous);
         } else result = await readIssuer(provider.config, this.setup.open(target, provider.secret).token, fetcher, previous);

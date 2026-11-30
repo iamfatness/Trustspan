@@ -91,6 +91,10 @@ async function sendAcme(config, accountKey, allowed, fetcher, certificateUrl, co
       await result.body?.cancel();
       return { status: 'accepted' };
     }
+    if (resource && [404, 410].includes(result.status)) {
+      await result.body?.cancel();
+      throw Object.assign(new Error('Enrolled ACME certificate is unavailable'), { status: result.status });
+    }
     const problem = JSON.parse(await readAcmeBody(result));
     const type = typeof problem?.type === 'string' && problem.type.startsWith(problemPrefix) ? problem.type.slice(problemPrefix.length) : '';
     if (result.status >= 400 && result.status < 500) {
