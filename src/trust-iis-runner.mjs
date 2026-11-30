@@ -12,16 +12,17 @@ import { iisBindingId, iisDeploymentApproval } from './trust-iis-deployment.mjs'
 import { signWindowsStores, windowsHostname } from './trust-windows-store.mjs';
 
 function powershell(script, args, input) {
-  assert.equal(process.platform, 'win32', 'Run the IIS action on the enrolled Windows host');
+  assert.equal(process.platform, 'win32', 'Run the certificate action on the enrolled Windows host');
   const file = fileURLToPath(new URL(script, import.meta.url));
   const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', file, ...args], {
     input, timeout: 100_000, encoding: 'utf8', maxBuffer: 12 * 1024 * 1024, windowsHide: true,
   });
-  assert.ok(!result.error && result.status === 0, 'Windows IIS operation did not return a result');
+  assert.ok(!result.error && result.status === 0, 'Windows certificate operation did not return a result');
   return JSON.parse(result.stdout.replace(/^\uFEFF/, ''));
 }
 
 function collectLocal(binding) {
+  if (binding.listener === 'winrm') return powershell('./trust-windows-store.ps1', ['-ProbeWinRm']);
   return powershell('./trust-windows-store.ps1', ['-InspectIis', '-ProbeIis', '-IisSite', binding.site, '-IisHostname', binding.hostname]);
 }
 
@@ -84,10 +85,13 @@ export async function runIisDeployment(operation, config, id, { fetcher = fetch,
     writeFileSync(join(config.stateDirectory, id + '.dispatch.json'), JSON.stringify(grant) + '\n', { flag: 'wx' });
     const preflight = await observe();
     const observed = preflight ? openSignedEnvelope(preflight, 'windows-stores', scope.trust.evidenceKeys).payload.inventory : null;
-    const row = observed?.iis?.bindings.find(binding => iisBindingId(binding) === proposal.bindingId);
+    const winrm = proposal.binding.listener === 'winrm';
+    const row = (winrm ? observed?.winrm : observed?.iis)?.bindings.find(binding =>
+      iisBindingId(winrm ? { ...binding, listener: 'winrm' } : binding) === proposal.bindingId);
     execution = 'held';
     evidence = preflight;
-    if (row?.configured?.sha256 === proposal.before && row.mode === 'sni' && row.store === proposal.binding.store &&
+    if (row?.configured?.sha256 === proposal.before && (winrm ? row.mode === 'ip' && row.enabled : row.mode === 'sni') &&
+        row.store === proposal.binding.store &&
         (proposal.action === 'rollback' || row.local?.sha256 === proposal.before)) {
       try {
         const result = await apply({ hostname: config.hostname, action: proposal.action, binding: proposal.binding,

@@ -178,7 +178,16 @@ export class TrustOperations {
     requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'version', 'path', 'policy', 'lane', 'observedAt',
       'identitySha256', 'trust', 'operation', 'detail', ...(Object.hasOwn(payload, 'retirement') ? ['retirement'] : []),
       ...(Object.hasOwn(payload, 'dns') ? ['dns'] : []), ...(Object.hasOwn(payload, 'transport') ? ['transport'] : []),
-      ...(Object.hasOwn(payload, 'vantage') ? ['vantage'] : []), ...(Object.hasOwn(payload, 'operationSha256') ? ['operationSha256'] : [])]);
+      ...(Object.hasOwn(payload, 'vantage') ? ['vantage'] : []), ...(Object.hasOwn(payload, 'operationSha256') ? ['operationSha256'] : []),
+      ...(Object.hasOwn(payload, 'endpoint') ? ['endpoint'] : [])]);
+    if (Object.hasOwn(payload, 'endpoint')) {
+      const { endpoint } = payload;
+      requireShape(endpoint, ['hostname', 'port', ...(Object.hasOwn(endpoint, 'operation') ? ['operation'] : [])]);
+      if (Object.hasOwn(endpoint, 'operation')) assert.equal(endpoint.operation, 'wsman-identify', 'Unknown signed HTTPS operation');
+      assert.ok(typeof endpoint.hostname === 'string' && endpoint.hostname.length <= 253 &&
+        (isIP(endpoint.hostname) || /^[a-z0-9][a-z0-9.-]*$/i.test(endpoint.hostname)) &&
+        Number.isInteger(endpoint.port) && endpoint.port >= 1 && endpoint.port <= 65535, 'Invalid signed HTTPS endpoint');
+    }
     if (Object.hasOwn(payload, 'vantage')) assert.match(payload.vantage, identifier);
     if (Object.hasOwn(payload, 'operationSha256')) assert.match(payload.operationSha256, sha256);
     if (Object.hasOwn(payload, 'transport')) {
@@ -448,6 +457,7 @@ export class TrustOperations {
           observedAt: latest?.observedAt ?? null, identitySha256: latest?.identitySha256 ?? null, trust: latest?.trust ?? null,
           detail: verifierDetail ?? outcomeDetail ?? latest?.detail ?? null, dns: latest?.dns ?? null, retirement: latest?.retirement ?? null,
           ...(latest?.operationSha256 && { operationSha256: latest.operationSha256 }),
+          ...(latest?.endpoint && { endpoint: latest.endpoint }),
           ...(outcome && { outcome, detailSource: outcomeDetail ? 'application' : 'probe' }),
           ...(decisions && { decisions, ...(verifierDetail && { detailSource: 'verifier' }) }),
           transport: latest?.transport ?? null, evidence: latest?.document ?? null };

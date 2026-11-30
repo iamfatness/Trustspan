@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { connect, createServer } from 'node:tls';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -93,7 +94,7 @@ function enrollmentResponse(url, input) {
   }
 }
 
-async function serveLeaf(name, version) {
+async function serveLeaf(name, version, endpoint = null) {
   const server = createServer({ key: read(name + '.key'), cert: read(name + '.pem') });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -107,7 +108,7 @@ async function serveLeaf(name, version) {
     await delay(5);
     const observation = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: scope.selected.targetSha256,
       workflow, version, path: path.id, policy, vantage: location, lane: 'live', observedAt: at(), identitySha256: presented,
-      trust: 'accepted', operation: 'passed', detail: 'Local TLS exposed the exact leaf',
+      trust: 'accepted', operation: 'passed', detail: 'Local TLS exposed the exact leaf', ...(endpoint && { endpoint }),
       dns: { zone: 'ad.example', name: host, type: 'A', resolver: 'system', resolverSha256, policySha256,
         status: 'resolved', authenticated: false, addresses: ['127.0.0.1'], detail: 'Fixture loopback address' },
     }, observer.privateKey);
@@ -216,6 +217,7 @@ try {
     [{ host: hostname, service: to.id, signer: evidenceKeyId(runner.publicKey), maxAgeSeconds: 900 }]);
   const [enrolled] = topology.map(target).windowsStores;
   const binding = { site: 'Checkout', ip: '*', port: 443, hostname: host, mode: 'sni', store: 'My' };
+  const winrmBinding = { site: 'WinRM HTTPS', ip: '*', port: 5986, hostname: host, mode: 'ip', store: 'My', listener: 'winrm' };
   const oldLeaf = new X509Certificate(read('initial.pem'));
   const newLeaf = new X509Certificate(read('renewed.pem'));
   let configured = oldLeaf;
@@ -225,10 +227,15 @@ try {
   let dropReceipt = false;
   const oldDigest = fingerprint(oldLeaf);
   const nextDigest = fingerprint(newLeaf);
+  let winrm = false;
+  let winrmEnabled = true;
   const rawHost = () => ({ host: hostname, stores: [
     { name: 'My', state: 'current', certificates: installed.map(leaf => leaf.raw.toString('base64')) },
     { name: 'Root', state: 'current', certificates: [] },
-  ], iis: { state: 'current', bindings: [{ ...binding, configured: configured.raw.toString('base64'), local: serving.raw.toString('base64') }] } });
+  ], ...(winrm ? { winrm: { state: 'current', bindings: [{ site: winrmBinding.site, ip: winrmBinding.ip, port: winrmBinding.port,
+    hostname: host, mode: 'ip', store: 'My', configured: configured.raw.toString('base64'), enabled: winrmEnabled,
+    local: winrmEnabled ? serving.raw.toString('base64') : null, probeAddress: winrmEnabled ? '127.0.0.1' : null }] } } :
+    { iis: { state: 'current', bindings: [{ ...binding, configured: configured.raw.toString('base64'), local: serving.raw.toString('base64') }] } }) });
   const publishHost = () => topology.publishWindowsStores(target, signWindowsStores({ targetSha256: scope.selected.targetSha256,
     enrollment: enrolled.id, revision: enrolled.revision }, rawHost(), runner.privateKey));
   publishHost();
@@ -324,7 +331,114 @@ try {
     verification, installedWithoutBinding: installationProof.evidence, bindingWithoutRecovery: lagging.evidence,
     deployment: deploymentProof.evidence, rollback: rollbackProof.evidence,
   }, null, 2) + '\n');
-  console.log('Verified approved IIS installation and binding, lost-response read-back, client cutover, and independently approved rollback.');
+  winrm = true;
+  winrmEnabled = false;
+  publishHost();
+  const winrmRequest = { ...deployRequest, binding: iisBindingId(winrmBinding), reason: 'Replace the WinRM HTTPS certificate' };
+  assert.throws(() => deployments.propose(target, operator, winrmRequest), /enabled named WinRM/);
+  winrmEnabled = true;
+  await delay(5);
+  publishHost();
+  assert.ok(deployments.view(target).hosts[0].bindings.some(row => row.id === winrmRequest.binding && row.listener === 'winrm'));
+  const winrmDeploy = deployments.propose(target, operator, winrmRequest).proposal;
+  assert.equal(winrmDeploy.binding.listener, 'winrm');
+  assert.throws(() => deployments.control(target, winrmDeploy.id, operator, 'queue'), /Independently approve/);
+  approveDeployment(winrmDeploy);
+  deployments.control(target, winrmDeploy.id, operator, 'queue');
+  const checkWriter = (intent, drift = false) => {
+    if (process.env.TRUSTSPAN_TEST_WINDOWS_TLS_HELPER !== '1') return;
+    const script = fileURLToPath(new URL('../../src/trust-iis-deployment.ps1', import.meta.url));
+    const fixture = write('winrm-write.ps1', `
+      param($ScriptPath, $Trace, $Drift, $IntentPath)
+      $ErrorActionPreference = 'Stop'
+      $fixture = Get-Content -LiteralPath $IntentPath -Raw | ConvertFrom-Json
+      function Get-WSManInstance {
+        param($ResourceURI, [switch]$Enumerate)
+        if ($ResourceURI -ne 'winrm/config/listener' -or -not $Enumerate) { throw 'Wrong listener scope' }
+        [pscustomobject]@{ Address = '*'; Transport = 'HTTPS'; Port = '5986'; Enabled = 'true'; Hostname = $fixture.binding.hostname;
+          CertificateThumbprint = $(if ($Drift -eq 'true') { 'c' * 40 } else { 'a' * 40 }) }
+      }
+      function Get-ChildItem {
+        param($LiteralPath)
+        if ($LiteralPath -ne 'Cert:\\LocalMachine\\My') { throw 'Wrong certificate store' }
+        foreach ($leaf in @(@{ Hash = $fixture.before; Thumbprint = 'a' * 40 }, @{ Hash = $fixture.after; Thumbprint = 'b' * 40 })) {
+          $storeEntry = [pscustomobject]@{ Hash = $leaf.Hash; Thumbprint = $leaf.Thumbprint; HasPrivateKey = $true }
+          Add-Member -InputObject $storeEntry -MemberType ScriptMethod -Name GetCertHashString -Value { return $this.Hash }
+          $storeEntry
+        }
+      }
+      function Set-WSManInstance {
+        param($ResourceURI, $SelectorSet, $ValueSet)
+        if ($ResourceURI -ne 'winrm/config/listener' -or $SelectorSet.Count -ne 2 -or $SelectorSet.Address -ne '*' -or
+            $SelectorSet.Transport -ne 'HTTPS' -or $ValueSet.Count -ne 1 -or $ValueSet.CertificateThumbprint -ne ('b' * 40)) {
+          throw 'Unexpected WinRM write'
+        }
+        Add-Content -LiteralPath $Trace -Value 'thumbprint'
+      }
+      & $ScriptPath
+      [IO.File]::WriteAllText($Trace + '.diagnostic', ($Error | Out-String))
+    `);
+    const actualHost = execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command',
+      "$p=[Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties(); $n=$p.HostName.TrimEnd('.'); " +
+      "$d=$p.DomainName.Trim('.'); if ($d -and -not $n.Contains('.')) { $n += '.'+$d }; $n.ToLowerInvariant()"
+    ], { encoding: 'utf8', windowsHide: true }).trim();
+    const body = JSON.stringify({ ...intent, hostname: actualHost });
+    const intentFile = write('winrm-write-intent.json', body);
+    const trace = write('winrm-writer-trace.txt', '');
+    const output = execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', fixture, '-ScriptPath', script, '-Trace', trace,
+      '-Drift', String(drift), '-IntentPath', intentFile], { input: body, encoding: 'utf8', windowsHide: true });
+    assert.equal(JSON.parse(output).execution, drift ? 'held' : 'returned', read('winrm-writer-trace.txt.diagnostic'));
+    assert.equal(read('winrm-writer-trace.txt').trim(), drift ? '' : 'thumbprint');
+  };
+  const writerIntent = { hostname, action: 'deploy', binding: winrmBinding, before: oldDigest, after: nextDigest,
+    certificate: newLeaf.raw.toString('base64') };
+  checkWriter(writerIntent, true);
+  checkWriter(writerIntent);
+  const winrmInstalled = await runIis('apply', winrmDeploy.id, intent => {
+    assert.deepEqual(intent.binding, winrmBinding);
+    assert.equal(intent.certificate, newLeaf.raw.toString('base64'));
+    configured = newLeaf;
+    return { execution: 'returned' };
+  });
+  assert.equal(winrmInstalled.status, 'configured');
+  assert.equal(winrmInstalled.readback.servedFingerprint, oldDigest);
+  serving = newLeaf;
+  await runIis('inspect', winrmDeploy.id, () => assert.fail('Inspection must be read-only'));
+  const exactEndpoint = { hostname: host, port: 5986, operation: 'wsman-identify' };
+  await serveLeaf('renewed', version, { ...exactEndpoint, port: 443 });
+  const wrongEndpoint = deployments.report(target, winrmDeploy.id);
+  assert.equal(iisVerify(wrongEndpoint).client, 'unverified', 'Another HTTPS port cannot verify WinRM');
+  const forged = openSignedEnvelope(wrongEndpoint.evidence, 'iis-deployment-report', [scope.coordinator]).payload;
+  forged.observations[0].paths[0].locations[0].endpoint.port = 5986;
+  assert.throws(() => iisVerify({ evidence: seal(forged, coordinator.privateKey) }), /HTTPS endpoint differs from the signed probe/);
+  await serveLeaf('renewed', version, exactEndpoint);
+  const winrmProof = deployments.report(target, winrmDeploy.id);
+  assert.equal(iisVerify(winrmProof).client, 'verified');
+  publishHost();
+  const winrmRollback = deployments.propose(target, operator, { ...winrmRequest, rollbackOf: winrmDeploy.id,
+    reason: 'Restore the previous WinRM HTTPS certificate' }).proposal;
+  approveDeployment(winrmRollback);
+  deployments.control(target, winrmRollback.id, operator, 'queue');
+  await runIis('apply', winrmRollback.id, intent => {
+    assert.equal(intent.action, 'rollback');
+    assert.deepEqual(intent.binding, winrmBinding);
+    checkWriter(intent);
+    configured = serving = oldLeaf;
+    return { execution: 'returned' };
+  });
+  await serveLeaf('initial', version, exactEndpoint);
+  const winrmRollbackProof = deployments.report(target, winrmRollback.id);
+  assert.equal(iisVerify(winrmRollbackProof).client, 'verified');
+  assert.equal(installed.length, 2);
+  winrmEnabled = false;
+  await delay(5);
+  assert.equal((await runIis('inspect', winrmRollback.id)).status, 'drifted');
+  assert.equal(iisVerify(deployments.report(target, winrmRollback.id)).client, 'unverified');
+  if (process.env.TRUSTSPAN_WINRM_DEPLOYMENT_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_WINRM_DEPLOYMENT_EVIDENCE, JSON.stringify({
+    source: 'Simulated AD CS and WinRM writes with signed runner claims and loopback TLS at a fixture-mapped workflow endpoint',
+    verification, wrongEndpoint: wrongEndpoint.evidence, deployment: winrmProof.evidence, rollback: winrmRollbackProof.evidence,
+  }, null, 2) + '\n');
+  console.log('Verified approved IIS and WinRM installation, binding, exact client endpoint proof, and independently approved rollback.');
   await assert.rejects(actions.propose(target, operator, intent), /already issued a certificate for the proposed key/);
   const heldIntent = { ...intent, csr: read('wrong-template.csr') };
   const held = (await actions.propose(target, operator, heldIntent)).proposal;

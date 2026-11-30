@@ -62,7 +62,30 @@ try {
   const mTLS = { ...config, url: internal.url, caFile: internal.cert, expectedIdentity: internal.identity, retiredChallenge: null };
   assert.equal((await run(mTLS)).trust, 'rejected');
   assert.equal((await run({ ...mTLS, clientCertFile: approved.cert, clientKeyFile: approved.key })).operation, 'passed');
-  console.log('Real loopback TLS and mTLS verified accepted and rejected identity, failing workload, and retired identity negative control.');
+  let reply = '<S:Envelope xmlns:S="http://www.w3.org/2003/05/soap-envelope"><S:Header/><S:Body>' +
+    '<IdentifyResponse xmlns="http://schemas.dmtf.org/wbem/wsman/identity/1/wsmanidentity.xsd">' +
+    '<ProtocolVersion>http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd</ProtocolVersion><ProductVendor>Microsoft Corporation</ProductVendor>' +
+    '</IdentifyResponse></S:Body></S:Envelope>';
+  const management = await serve('wsman', (request, response) => {
+    assert.equal(request.method, 'POST');
+    assert.equal(request.url, '/wsman');
+    assert.match(request.headers['content-type'], /application\/soap\+xml/i);
+    const body = [];
+    request.on('data', chunk => body.push(chunk));
+    request.on('end', () => {
+      assert.match(Buffer.concat(body).toString(), /<s:Body><i:Identify\/><\/s:Body>/);
+      response.end(reply);
+    });
+  });
+  const managementUrl = new URL('/wsman', management.url);
+  const managementConfig = { ...config, url: managementUrl.href, caFile: management.cert, expectedIdentity: management.identity,
+    retiredChallenge: null, operation: 'wsman-identify' };
+  const identified = await run(managementConfig);
+  assert.equal(identified.operation, 'passed');
+  assert.deepEqual(identified.endpoint, { hostname: 'localhost', port: Number(managementUrl.port), operation: 'wsman-identify' });
+  reply = '<html>IdentifyResponse</html>';
+  assert.equal((await run(managementConfig)).operation, 'failed');
+  console.log('Real loopback TLS and mTLS verified service identity, WS-Management Identify, workflow failure, and retirement controls.');
 } finally {
   await Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))));
   rmSync(directory, { recursive: true, force: true });

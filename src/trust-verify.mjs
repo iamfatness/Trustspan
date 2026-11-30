@@ -128,6 +128,7 @@ function verifyPaths(paths, scope, expected) {
     if (payload.dns?.effectiveCaa) validateEffectiveCaa(payload.dns.effectiveCaa, payload.dns.name);
     if (payload.dns?.zoneAudit) validateZoneAudit(payload.dns.zoneAudit, payload.dns.zone, payload.observedAt);
     assert.equal(hash(payload.transport ?? null), hash(item.transport ?? null), 'TLS metadata differs from the signed probe');
+    assert.equal(hash(payload.endpoint ?? null), hash(item.endpoint ?? null), 'HTTPS endpoint differs from the signed probe');
     assert.equal(hash(payload.retirement ?? null), hash(item.retirement), 'Retirement result differs from the signed probe');
     assert.ok(payload.observedAt >= expected.since && Date.parse(payload.observedAt) <= Date.parse(expected.at) + 5000,
       'Probe was outside the evidence window');

@@ -2335,16 +2335,17 @@ export function mountTrustSettings(request, downloadTrustRecord) {
   }
 
   function renderIisDeployments(parent, view, target) {
-    const history = section(parent, 'IIS certificate changes');
+    const history = section(parent, 'Windows certificate changes');
     const statuses = { pending: 'Awaiting approval', approved: 'Approved', queued: 'Ready for Windows runner',
       dispatching: 'Claimed by Windows runner', uncertain: 'IIS result unconfirmed', held: 'Held before write',
       configured: 'IIS binding confirmed', drifted: 'IIS binding changed after confirmation', cancelled: 'Withdrawn' };
-    if (!view.deployments.length) node(history, 'p', 'No IIS certificate changes recorded.', 'meta');
+    if (!view.deployments.length) node(history, 'p', 'No Windows certificate changes recorded.', 'meta');
     for (const record of view.deployments) {
       const { proposal } = record;
       const { host, binding } = proposal;
+      const listener = binding.listener === 'winrm' ? 'WinRM' : 'IIS';
       const panel = node(history, 'details', '', 'trust-draft');
-      node(panel, 'summary', [binding.hostname, proposal.action === 'deploy' ? 'Deployment' : 'Rollback', statuses[record.status]].join(' · '));
+      node(panel, 'summary', [binding.hostname, proposal.action === 'deploy' ? 'Deployment' : 'Rollback', statuses[record.status].replace('IIS', listener)].join(' · '));
       node(panel, 'p', proposal.reason);
       node(panel, 'p', [host.hostname, binding.site, 'Port ' + binding.port].join(' · '), 'meta');
       node(panel, 'p', 'Before · ' + proposal.before, 'meta trust-fingerprint');
@@ -2356,7 +2357,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       if (record.readback) {
         const state = record.readback;
         node(panel, 'p', ['Machine store · ' + (state.installed ? 'Approved leaf installed' : 'Approved leaf unverified'),
-          'IIS binding · ' + (state.configured ? 'Approved leaf configured' : 'Approved leaf unverified'),
+          listener + ' binding · ' + (state.configured ? 'Approved leaf configured' : 'Approved leaf unverified'),
           'Local TLS · ' + (state.local === 'verified' ? 'Approved leaf served' : 'Approved leaf unverified')].join(' · '), 'meta');
         if (state.servedFingerprint && state.local !== 'verified') node(panel, 'p', 'Observed local TLS fingerprint · ' +
           state.servedFingerprint, 'meta trust-fingerprint');
@@ -2378,13 +2379,13 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       }
       const pending = ['pending', 'approved'].includes(record.status);
       if (pending && target.issuerActions === 'approver') {
-        const download = node(panel, 'button', 'Download IIS approval request', 'plain');
+        const download = node(panel, 'button', 'Download ' + listener + ' approval request', 'plain');
         download.type = 'button';
         download.addEventListener('click', () => downloadTrustRecord('iis-approval-' + proposal.id.slice(0, 12), proposal));
         const form = node(panel, 'form', '', 'trust-form');
-        const signed = field(form, 'Signed IIS approval', { type: 'file' });
+        const signed = field(form, 'Signed ' + listener + ' approval', { type: 'file' });
         signed.accept = '.json,application/json';
-        perform(form, 'Submit IIS approval', async () => {
+        perform(form, 'Submit ' + listener + ' approval', async () => {
           if (signed.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
           await api(query + '&operation=approve', JSON.parse(await signed.files[0].text()));
           await render();
@@ -2396,12 +2397,12 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             await api(query + '&operation=' + operation, {});
             await render();
           });
-          if (record.status === 'approved') control('queue', 'Queue approved IIS change');
-          if (pending || record.status === 'queued') control('cancel', 'Withdraw IIS request');
+          if (record.status === 'approved') control('queue', 'Queue approved ' + listener + ' change');
+          if (pending || record.status === 'queued') control('cancel', 'Withdraw ' + listener + ' request');
         }
         if (['queued', 'dispatching', 'uncertain', 'configured'].includes(record.status)) {
           const runner = node(panel, 'details', '', 'trust-draft');
-          node(runner, 'summary', 'Windows IIS runner configuration');
+          node(runner, 'summary', 'Windows ' + listener + ' runner configuration');
           const operation = record.status === 'queued' ? 'apply' : 'inspect';
           node(runner, 'p', 'Run on ' + host.hostname + ' with the pinned host signing key.', 'meta');
           node(runner, 'pre', JSON.stringify({ coordinatorOrigin: window.location.origin, tokenEnv: 'TRUSTSPAN_COLLECTOR_TOKEN',
@@ -2411,9 +2412,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         }
         if (record.status === 'configured' && proposal.action === 'deploy') {
           const rollback = node(panel, 'details', '', 'trust-draft');
-          node(rollback, 'summary', 'Request IIS rollback');
+          node(rollback, 'summary', 'Request ' + listener + ' rollback');
           const form = node(rollback, 'form', '', 'trust-settings-form');
-          const reason = field(form, 'IIS rollback reason', { type: 'textarea' });
+          const reason = field(form, listener + ' rollback reason', { type: 'textarea' });
           perform(form, 'Request rollback approval', async () => {
             await api('iis-deployment?operation=propose', { host: host.id, binding: proposal.bindingId, issuance: proposal.issuanceId,
               rollbackOf: proposal.id, reason: reason.value });
@@ -2421,7 +2422,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           });
         }
       }
-      perform(node(panel, 'form', '', 'trust-form'), 'Download signed IIS deployment report', async () => {
+      perform(node(panel, 'form', '', 'trust-form'), 'Download signed ' + listener + ' deployment report', async () => {
         const { evidence } = await api(query);
         downloadTrustRecord('iis-deployment-' + proposal.id.slice(0, 12), evidence);
       }, { pending: 'Reading evidence…', success: '' });
@@ -2430,14 +2431,14 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     const create = section(parent, 'Deploy an issued AD CS replacement');
     const hosts = view.hosts.filter(host => ['current', 'partial'].includes(host.coverage) && host.bindings.length);
     if (!hosts.length || !view.renewals.length) {
-      node(create, 'p', 'Collect signed IIS listener evidence and complete an approved AD CS renewal to start a deployment.', 'meta');
+      node(create, 'p', 'Collect signed Windows HTTPS listener evidence and complete an approved AD CS renewal to start a deployment.', 'meta');
       return;
     }
     const form = node(create, 'form', '', 'trust-settings-form');
     const selectedHost = field(form, 'Windows deployment host', { choices: [['', 'Choose a host'], ...hosts.map(row => [row.id, row.host])] });
-    const selectedBinding = field(form, 'IIS HTTPS listener', { choices: [['', 'Choose a listener']] });
+    const selectedBinding = field(form, 'Windows HTTPS listener', { choices: [['', 'Choose a listener']] });
     const selectedRenewal = field(form, 'Issued AD CS replacement', { choices: [['', 'Choose a replacement']] });
-    const reason = field(form, 'IIS deployment reason', { type: 'textarea' });
+    const reason = field(form, 'Windows deployment reason', { type: 'textarea' });
     let listeners = [];
     function replaceChoices(select, placeholder, rows) {
       select.replaceChildren();
@@ -2446,6 +2447,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     }
     function refreshRenewals() {
       const binding = listeners.find(row => row.id === selectedBinding.value);
+      request.textContent = binding?.listener === 'winrm' ? 'Request WinRM deployment approval' : 'Request IIS deployment approval';
       const renewals = binding && binding.configured === binding.local ? view.renewals.filter(row =>
         row.before === binding.configured && row.dns.includes(binding.hostname)) : [];
       replaceChoices(selectedRenewal, 'Choose a replacement', renewals.map(row => [row.id, row.name + ' · ' + row.after.slice(0, 12)]));
@@ -2456,7 +2458,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       refreshRenewals();
     });
     selectedBinding.addEventListener('change', refreshRenewals);
-    perform(form, 'Request IIS deployment approval', async () => {
+    const request = perform(form, 'Request deployment approval', async () => {
       await api('iis-deployment?operation=propose', { host: selectedHost.value, binding: selectedBinding.value,
         issuance: selectedRenewal.value, rollbackOf: null, reason: reason.value });
       await render();
@@ -2473,7 +2475,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     const previous = menu.dataset.view || 'topology';
     const options = [['topology', 'Service and certificate map'], ['graph', 'Directed trust graph'], ['impact', 'Workflow impact'],
       ['issuers', 'Issuer lifecycle'], ['managed-keys', 'Managed keys'], ['dns-providers', 'DNS providers'], ['windows-fleet', 'Windows fleet'],
-      ['iis-deployments', 'IIS deployment'],
+      ['iis-deployments', 'Windows certificate deployment'],
       ['cbom', 'Cryptographic inventory'], ['transitions', 'Cryptographic transitions']];
     if (selected.integrations) options.push(['integrations', 'Integrations']);
     if (selected.access) options.push(['access', 'Access controls']);

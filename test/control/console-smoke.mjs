@@ -610,10 +610,12 @@ try {
     });
   }
   const iisId = hash('checkout IIS binding');
+  const winrmId = hash('checkout WinRM binding');
   const renewalId = hash('issued AD CS renewal');
   const newIisLeaf = hash('new IIS binding certificate');
   const iisHost = { id: windowsEnrollment.id, host: fleetHost, coverage: 'current',
-    bindings: [{ id: iisId, site: 'Checkout', hostname: fleetHost, port: 443, configured: oldWindowsLeaf, local: oldWindowsLeaf }] };
+    bindings: [{ id: iisId, site: 'Checkout', hostname: fleetHost, port: 443, configured: oldWindowsLeaf, local: oldWindowsLeaf },
+      { id: winrmId, listener: 'winrm', site: 'WinRM HTTPS', hostname: fleetHost, port: 5986, configured: oldWindowsLeaf, local: oldWindowsLeaf }] };
   let iisRequest = null;
   await page.route('**' + iisViewAPI, route => route.fulfill({ json: { hosts: [iisHost],
     renewals: [{ id: renewalId, name: fleetHost, dns: [fleetHost], before: oldWindowsLeaf, after: newIisLeaf }],
@@ -623,12 +625,13 @@ try {
     const operation = new URL(route.request().url()).searchParams.get('operation');
     if (operation === 'propose') {
       const input = route.request().postDataJSON();
-      assert.equal(input.binding, iisId);
+      assert.ok([iisId, winrmId].includes(input.binding));
+      const binding = iisHost.bindings.find(row => row.id === input.binding);
       assert.equal(input.issuance, renewalId);
       assert.equal(input.host, windowsEnrollment.id);
       assert.equal(input.rollbackOf, null);
-      iisRequest = { status: 'pending', proposal: { id: hash('console IIS request'), action: 'deploy', binding: iisHost.bindings[0],
-        host: { id: windowsEnrollment.id, hostname: fleetHost }, before: oldWindowsLeaf, after: newIisLeaf, bindingId: iisId,
+      iisRequest = { status: 'pending', proposal: { id: hash('console Windows request ' + input.binding), action: 'deploy', binding,
+        host: { id: windowsEnrollment.id, hostname: fleetHost }, before: oldWindowsLeaf, after: newIisLeaf, bindingId: input.binding,
         issuanceId: renewalId, operator: 'operator-console', reason: input.reason, impact: [{ workflow: 'checkout', owner: 'payments' }] } };
     } else if (operation === 'approve') {
       iisRequest.status = 'approved';
@@ -638,9 +641,9 @@ try {
   });
   await settingsView.selectOption('iis-deployments');
   await page.getByLabel('Windows deployment host').selectOption(windowsEnrollment.id);
-  await page.getByLabel('IIS HTTPS listener').selectOption(iisId);
+  await page.getByLabel('Windows HTTPS listener').selectOption(iisId);
   await page.getByLabel('Issued AD CS replacement').selectOption(renewalId);
-  await page.getByLabel('IIS deployment reason').fill('Install the approved checkout certificate');
+  await page.getByLabel('Windows deployment reason').fill('Install the approved checkout certificate');
   await page.getByRole('button', { name: 'Request IIS deployment approval' }).click();
   const iisPending = page.getByText(fleetHost + ' · Deployment · Awaiting approval', { exact: true });
   await iisPending.waitFor();
@@ -673,6 +676,13 @@ try {
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-iis-deployment-' + width + '.png'),
     });
   }
+  await page.getByLabel('Windows deployment host').selectOption(windowsEnrollment.id);
+  await page.getByLabel('Windows HTTPS listener').selectOption(winrmId);
+  await page.getByLabel('Issued AD CS replacement').selectOption(renewalId);
+  await page.getByLabel('Windows deployment reason').fill('Replace the approved WinRM certificate');
+  await page.getByRole('button', { name: 'Request WinRM deployment approval' }).click();
+  await page.getByText(fleetHost + ' · Deployment · Awaiting approval', { exact: true }).click();
+  await page.getByText(fleetHost + ' · WinRM HTTPS · Port 5986', { exact: true }).waitFor();
   await page.unroute('**' + iisViewAPI);
   await page.unroute('**' + iisAPI + '?*');
   await settingsView.selectOption('impact');
