@@ -53,7 +53,7 @@ jobs:
           helm package deploy/chart --version "$RELEASE_VERSION" --app-version "$RELEASE_VERSION" --destination dist
           git archive "$GITHUB_SHA" LICENSE THIRD_PARTY_NOTICES.md README.md console docs fixtures policies schemas src package.json package-lock.json \
             test/control/trust-connected.mjs test/control/artifact-admission.mjs test/control/issuer-actions.mjs test/control/adcs-actions.mjs test/control/windows-fleet.mjs \
-            test/control/managed-keys.mjs test/control/aws-kms.mjs test/control/dns-providers.mjs test/trust-dns.mjs \
+            test/control/managed-keys.mjs test/control/aws-kms.mjs test/control/dns-providers.mjs test/control/route53.mjs test/trust-dns.mjs \
             | tar -xf - -C "$RUNNER_TEMP/cli"
           (
             cd "$RUNNER_TEMP/cli"
@@ -130,6 +130,7 @@ jobs:
             node test/control/managed-keys.mjs
             node test/control/aws-kms.mjs
             node test/control/dns-providers.mjs
+            node test/control/route53.mjs
             node test/trust-dns.mjs
           )
           node test/control/verify-matrix.mjs "$RUNNER_TEMP/evidence" "$GITHUB_SHA"

@@ -74,6 +74,14 @@ spec:
             - name: TRUSTSPAN_AWS_KMS_WRITE_ROLES
               value: {{ .Values.trustIntegrations.awsKmsWriteRoles | toJson | quote }}
             {{- end }}
+            {{- if .Values.trustIntegrations.route53ReadRoles }}
+            - name: TRUSTSPAN_ROUTE53_READ_ROLES
+              value: {{ .Values.trustIntegrations.route53ReadRoles | toJson | quote }}
+            {{- end }}
+            {{- if .Values.trustIntegrations.route53WriteRoles }}
+            - name: TRUSTSPAN_ROUTE53_WRITE_ROLES
+              value: {{ .Values.trustIntegrations.route53WriteRoles | toJson | quote }}
+            {{- end }}
             {{- if .Values.issuerCAConfigMap }}
             - name: NODE_EXTRA_CA_CERTS
               value: /etc/trustspan/issuer/ca.pem

@@ -23,6 +23,7 @@ import { ManagedKeys } from './trust-managed-keys.mjs';
 import { AwsKmsInventory } from './trust-aws-kms.mjs';
 import { DnsProviders } from './trust-dns-providers.mjs';
 import { DnsActions } from './trust-dns-actions.mjs';
+import { Route53Dns } from './trust-route53.mjs';
 import { AdcsActions } from './trust-adcs-actions.mjs';
 import { WindowsFleet } from './trust-windows-fleet.mjs';
 import { IisDeployments } from './trust-iis-deployment.mjs';
@@ -116,7 +117,8 @@ const iisDeployments = new IisDeployments(trust, topology, windowsFleet, adcsAct
 const managedKeys = new ManagedKeys(trust, setup, writable, fetch, new AwsKmsInventory(process.env.TRUSTSPAN_AWS_KMS_ROLES,
   undefined, process.env.TRUSTSPAN_AWS_KMS_WRITE_ROLES));
 const keyActions = new ManagedKeyActions(trust, setup, managedKeys, writable);
-const dnsProviders = new DnsProviders(trust, setup, topology, writable);
+const dnsProviders = new DnsProviders(trust, setup, topology, writable, fetch,
+  new Route53Dns(process.env.TRUSTSPAN_ROUTE53_READ_ROLES, process.env.TRUSTSPAN_ROUTE53_WRITE_ROLES));
 const dnsActions = new DnsActions(trust, setup, dnsProviders, writable);
 const port = Number(process.env.TRUSTSPAN_PORT ?? 8788);
 assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid listener port');
@@ -227,7 +229,7 @@ async function handle(req, res) {
     if (req.method === 'GET') return json(res, 200, { workflows: trust.list(transitionsTarget).map(({ id, name, policy }) => ({ id, name, policy })) });
     return json(res, 200, transitionReport(trust, transitionsTarget, await body(req)));
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-enroll|windows-fleet-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-write-access|dns-action)$/.exec(path);
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-enroll|windows-fleet-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-provider-association|dns-write-access|dns-action)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
@@ -247,7 +249,9 @@ async function handle(req, res) {
       if (action === 'iis-deployment') return json(res, 200, iisDeployments.report(target, url.searchParams.get('id')));
       if (action === 'dns-providers') {
         const view = dnsProviders.view(target, Date.now(), url.searchParams.get('zone'));
-        return json(res, 200, view.sources ? { ...view, actionAccess: dnsActions.access(target, view.sources), actions: dnsActions.list(target) } : view);
+        const editable = setup.can(principal, target, 'integrations');
+        if (!editable && view.sources) view.route53Roles = [];
+        return json(res, 200, view.sources ? { ...view, actionAccess: dnsActions.access(target, view.sources, editable), actions: dnsActions.list(target) } : view);
       }
       if (action === 'dns-action') return json(res, 200, dnsActions.report(target, url.searchParams.get('id')));
       if (action === 'managed-keys') {
@@ -285,6 +289,7 @@ async function handle(req, res) {
     if (req.method === 'POST') {
       if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
       if (action === 'topology' && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
+      if (action === 'dns-provider-association' && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
       if (action === 'adcs-observation') allow(principal, target, 'operator');
       if (action === 'windows-fleet' && !setup.can(principal, target, 'integrations')) problem(403, 'Integration management access is required');
       if (action === 'windows-fleet-enroll' && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
@@ -336,7 +341,11 @@ async function handle(req, res) {
       }
       if (action === 'dns-write-access') {
         dnsActions.configure(target, principal.id, input);
-        return json(res, 200, { actionAccess: dnsActions.access(target, dnsProviders.view(target).sources) });
+        return json(res, 200, { actionAccess: dnsActions.access(target, dnsProviders.view(target).sources, true) });
+      }
+      if (action === 'dns-provider-association') {
+        dnsProviders.bind(target, principal.id, input);
+        return json(res, 200, { saved: true });
       }
       if (action === 'dns-action') {
         const operation = url.searchParams.get('operation');
@@ -363,7 +372,8 @@ async function handle(req, res) {
           return json(res, 200, await dnsProviders.discover(target, input));
         } catch (error) {
           if (error.code === 'ERR_ASSERTION') throw error;
-          problem(502, 'Could not discover Cloudflare DNS zones. Check the account and the read token.');
+          problem(502, input.kind === 'route53' ? 'Could not discover Route 53 zones. Check the inventory role and ListHostedZones access.' :
+            'Could not discover Cloudflare DNS zones. Check the account and the read token.');
         }
       }
       if (action === 'dns-provider-refresh') {

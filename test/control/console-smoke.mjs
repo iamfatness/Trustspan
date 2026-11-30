@@ -104,6 +104,7 @@ try {
   const dnsRefreshAPI = keyAPI.replace(/managed-keys$/, 'dns-provider-refresh');
   const dnsWriteAPI = keyAPI.replace(/managed-keys$/, 'dns-write-access');
   const dnsActionAPI = keyAPI.replace(/managed-keys$/, 'dns-action');
+  const dnsAssociationAPI = keyAPI.replace(/managed-keys$/, 'dns-provider-association');
   const adcsActionAPI = keyAPI.replace(/managed-keys$/, 'adcs-action');
   const adcsAccessAPI = keyAPI.replace(/managed-keys$/, 'adcs-action-access');
   const adcsRunnerAPI = keyAPI.replace(/managed-keys$/, 'adcs-runner');
@@ -125,6 +126,7 @@ try {
   assert.equal((await keyRequest('approver', dnsWriteAPI, {})).status, 403);
   assert.equal((await keyRequest('approver', dnsActionAPI + '?operation=propose', {})).status, 403);
   assert.equal((await keyRequest('operator', dnsActionAPI + '?operation=approve', {})).status, 403);
+  assert.equal((await keyRequest('approver', dnsAssociationAPI, {})).status, 403);
   assert.equal((await keyRequest('approver', adcsAccessAPI, {})).status, 403);
   assert.equal((await keyRequest('collector', adcsActionAPI + '?operation=propose', {})).status, 403);
   assert.equal((await keyRequest('operator', adcsRunnerAPI + '?operation=submit', {})).status, 403);
@@ -1211,6 +1213,126 @@ try {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await dnsObserved.locator('..').screenshot({
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-dns-change-' + width + '.png'),
+    });
+  }
+  await page.unroute('**' + dnsAPI);
+  await page.unroute('**' + dnsDiscoveryAPI);
+  await page.unroute('**' + dnsWriteAPI);
+  await page.unroute('**' + dnsAPI + '?zone=*');
+  await page.unroute('**' + dnsActionAPI + '?*');
+  const routeReadRole = 'arn:aws:iam::123456789012:role/route53-read';
+  const routeWriteRole = 'arn:aws:iam::123456789012:role/route53-write';
+  const routePublic = { id: 'ZBROWSERPUB', name: 'corp.example', visibility: 'public' };
+  const routePrivate = { id: 'ZBROWSERPRIV', name: 'corp.example', visibility: 'private' };
+  const routeHost = 'checkout.corp.example';
+  const routePolicy = { workflow: 'checkout', name: 'Checkout', path: edges[0].id, hostname: routeHost, zone: routePublic.name, association: null };
+  const routeRecord = { id: 'a'.repeat(32), name: routeHost, type: 'A', content: '192.0.2.10', ttl: 1, routing: 'simple', proxied: false };
+  let routeSource = null;
+  let routeAccess = { active: false, roles: [routeWriteRole], revision: null };
+  let routeChange = null;
+  await page.route('**' + dnsDiscoveryAPI, async route => {
+    assert.deepEqual(route.request().postDataJSON(), { kind: 'route53', id: 'route53-dns', revision: null, readRole: routeReadRole });
+    await route.fulfill({ json: { zones: [routePublic, routePrivate], partial: false } });
+  });
+  await page.route('**' + dnsAPI, async route => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON();
+      assert.deepEqual(body, { id: 'route53-dns', revision: null, token: '', configuration: { kind: 'route53',
+        label: 'Checkout Route 53', readRole: routeReadRole, intervalMinutes: 5, zones: [routePublic, routePrivate] } });
+      routeSource = { id: body.id, revision: hash('route53-source'), ...body.configuration };
+    }
+    const sources = routeSource ? [{ ...routeSource, zones: routeSource.zones.map(zone => ({ ...zone,
+      coverage: 'current', observation: { status: 'active', recordsCount: 1, nameservers: [], dnssec: { status: zone.visibility === 'public' ? 'active' : 'not-applicable' },
+        observedAt: new Date().toISOString() }, paths: routePolicy.association?.zone === zone.id ? [{ name: 'Checkout', hostname: routeHost,
+        owner: { name: 'Payments support' }, resolver, relations: { address: 'different', nameservers: 'match', caa: 'match', delegation: 'match' } }] : [],
+    })) }] : [];
+    await route.fulfill({ json: { storageReady: false, route53Roles: [routeReadRole], sources, policies: [routePolicy],
+      actionAccess: { [routePublic.id]: routeAccess }, actions: routeChange ? [routeChange] : [] } });
+  });
+  await page.route('**' + dnsAssociationAPI, async route => {
+    const body = route.request().postDataJSON();
+    assert.deepEqual(body, { workflow: 'checkout', path: edges[0].id, association: { source: 'route53-dns', zone: routePublic.id } });
+    routePolicy.association = body.association;
+    await route.fulfill({ json: { saved: true } });
+  });
+  await page.route('**' + dnsWriteAPI, async route => {
+    assert.deepEqual(route.request().postDataJSON(), { source: 'route53-dns', zone: routePublic.id, revision: null, roleArn: routeWriteRole });
+    routeAccess = { active: true, roles: [routeWriteRole], roleArn: routeWriteRole, revision: hash('approved writer') };
+    await route.fulfill({ json: { actionAccess: { [routePublic.id]: routeAccess } } });
+  });
+  await page.route('**' + dnsAPI + '?zone=*', async route => {
+    assert.equal(new URL(route.request().url()).searchParams.get('zone'), routePublic.id);
+    await route.fulfill({ json: { records: [routeRecord] } });
+  });
+  await page.route('**' + dnsActionAPI + '?*', async route => {
+    const operation = new URL(route.request().url()).searchParams.get('operation');
+    if (operation === 'propose') {
+      const body = route.request().postDataJSON();
+      assert.deepEqual(body, { source: 'route53-dns', zone: routePublic.id, record: routeRecord.id, value: '192.0.2.11' });
+      routeChange = { status: 'pending', proposal: { id: hash('route53 browser change'), operator: 'operator-console', provider: 'route53',
+        name: routeHost, type: 'A', before: [routeRecord], after: [{ ...routeRecord, content: body.value }],
+        impact: [{ workflow: 'checkout', owner: 'payments' }],
+      } };
+    } else if (operation === 'approve') routeChange.status = 'approved';
+    else if (operation === 'execute') {
+      routeChange.status = 'provider-observed';
+      routeChange.result = { at: new Date().toISOString() };
+      routeChange.providerReceipt = { id: '/change/CBROWSER', status: 'PENDING' };
+    }
+    await route.fulfill({ json: { ...routeChange, client: 'unverified' } });
+  });
+  await settingsView.selectOption('topology');
+  await settingsView.selectOption('dns-providers');
+  await page.getByText('Add Route 53 DNS connection', { exact: true }).click();
+  await page.getByLabel('DNS connection ID').fill('route53-dns');
+  await page.getByLabel('DNS connection name').fill('Checkout Route 53');
+  await page.getByLabel('Route 53 inventory role').selectOption(routeReadRole);
+  await page.getByText('Find Route 53 zones', { exact: true }).click();
+  await page.getByRole('button', { name: 'Discover DNS zones' }).click();
+  await page.getByRole('button', { name: 'Add selected DNS zone' }).click();
+  await page.getByLabel('Discovered DNS zone').selectOption(routePrivate.id);
+  await page.getByRole('button', { name: 'Add selected DNS zone' }).click();
+  await page.getByRole('button', { name: 'Save DNS provider connection' }).click();
+  await page.getByText('corp.example · private · current · active', { exact: true }).waitFor();
+  await page.getByText('Checkout · ' + routeHost, { exact: true }).click();
+  await page.getByLabel('Provider zone for ' + routeHost).selectOption('route53-dns|' + routePublic.id);
+  await page.getByRole('button', { name: 'Save workflow DNS zone' }).click();
+  const routePanel = page.getByText('corp.example · public · current · active', { exact: true });
+  await routePanel.click();
+  const publicDetails = routePanel.locator('..');
+  await publicDetails.getByText('DNS write access · Disabled', { exact: true }).click();
+  await publicDetails.getByLabel('Route 53 action role').selectOption(routeWriteRole);
+  await publicDetails.getByRole('button', { name: 'Save DNS write access' }).click();
+  await routePanel.click();
+  await publicDetails.getByText('Provider records · 1', { exact: true }).click();
+  await publicDetails.getByText(routeHost + ' · A · 192.0.2.10 · 1 s', { exact: true }).waitFor();
+  await publicDetails.getByText('Request value replacement', { exact: true }).click();
+  await page.getByLabel('Replacement A value', { exact: true }).fill('192.0.2.11');
+  await publicDetails.getByRole('button', { name: 'Request DNS change' }).click();
+  const routePending = page.getByText(routeHost + ' · A · Awaiting approval', { exact: true });
+  await routePending.waitFor();
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Download DNS approval request', includeHidden: true }).waitFor({ state: 'attached' });
+  await routePending.click();
+  await page.getByLabel('Signed DNS approval').setInputFiles({ name: 'route53-approval.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+  await page.getByRole('button', { name: 'Submit DNS approval' }).click();
+  const routeApproved = page.getByText(routeHost + ' · A · Approved', { exact: true });
+  await routeApproved.waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Execute approved DNS change', includeHidden: true }).waitFor({ state: 'attached' });
+  await routeApproved.click();
+  await page.getByRole('button', { name: 'Execute approved DNS change' }).click();
+  const routeObserved = page.getByText(routeHost + ' · A · Observed in Route 53', { exact: true });
+  await routeObserved.click();
+  await routeObserved.locator('..').getByText('Route 53 submission receipt · PENDING · /change/CBROWSER', { exact: true }).waitFor();
+  await routeObserved.locator('..').getByText('Awaiting fresh signed client evidence', { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await routeObserved.locator('..').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-route53-change-' + width + '.png'),
     });
   }
   const westTarget = 'west-fixture';

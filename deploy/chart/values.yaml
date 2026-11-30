@@ -11,6 +11,8 @@ trustIntegrations:
   allowedOrigins: ""
   awsKmsRoles: {}
   awsKmsWriteRoles: {}
+  route53ReadRoles: {}
+  route53WriteRoles: {}
 serviceAccountAnnotations: {}
 storage:
   existingClaim: ""
