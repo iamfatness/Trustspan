@@ -74,6 +74,20 @@ node src/trust-verify.mjs trust-impact impact.json verification.json
 
 Open **Cryptographic inventory** for an enrolled target. A current TLS probe reports the observed protocol, cipher suite, key establishment group when exposed by the runtime, server public-key algorithm and RSA modulus size or curve, and certificate-signature OID. Scope coverage is shown over required paths. Certificate inventory records retain their collection sources. The CycloneDX 1.6 JSON export uses opaque workflow path references and records the extent of live coverage. [CycloneDX 1.6 reference](https://cyclonedx.org/docs/1.6/json/)
 
+The inventory also shows separately signed verifier decisions, including denials, stale evidence, and retired-credential checks. Accepted operational credentials are listed as path dependencies. Artifact releases show candidate and recovery admission decisions alongside independently observed installed bytes. A current matching installed digest is linked to its enrolled workflow revision and path. The portable BOM uses opaque references for credential and artifact identifiers.
+
+### Measure cryptographic transitions
+
+Open **Cryptographic transitions** and choose a workflow, cryptographic purpose, and lookback of up to seven days. Live monitoring uses the current workflow revision and monitored policy. A rehearsal uses the supplied policy SHA-256. Enter TLS group names, certificate signature OIDs, server public-key algorithms with their parameters (such as `rsa:2048`), or verifier credential SHA-256 digests. Assign each value to legacy, successor, or hybrid.
+
+The report counts signed probe attempts by required path and observer location. It shows selection and result separately, including unmatched selections, missing observations, denials, and inconclusive results. In a credential report, a terminal operational decision must match the probe operation before it can contribute a selection or result. The separate retirement control remains in incident and rollout evidence. Latest probe freshness is shown for each location. When the 1,500-attempt export limit applies, the report shows how many attempts it included and how many were available. Use these counts to review monitored path coverage. Production transaction volume requires its own telemetry.
+
+The signed export preserves the workflow revision, observation window, and the digest of each included observation. The verifier checks the coordinator signature and recomputes the counts from the manifest.
+
+~~~powershell
+node src/trust-verify.mjs trust-transition transition.json verification.json
+~~~
+
 ### File-based installation
 
 Run the existing coordinator with an optional integration file:

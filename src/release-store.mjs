@@ -118,6 +118,29 @@ export class ReleaseStore {
     return this.db.prepare('SELECT id FROM releases ORDER BY rowid DESC').all().map(({ id }) => summary(this.read(id).state));
   }
 
+  artifactInventory(target, now = Date.now()) {
+    const current = this.targets.get(target);
+    assert.ok(current, 'Target configuration is unavailable');
+    const limit = 100;
+    const rows = this.db.prepare("SELECT id FROM releases WHERE target=? AND json_type(verification,'$.artifactPolicy')='object'" +
+      ' ORDER BY rowid DESC LIMIT ?').all(target, limit + 1);
+    const releases = rows.slice(0, limit).map(({ id }) => this.read(id));
+    const latestDeployment = releases.find(({ state }) => state.intent)?.state.releaseId;
+    return { truncated: rows.length > limit, releases: releases.map(({ state, scope }) => {
+      const { artifact, deployedArtifact, releaseId } = state;
+      let deployment = null;
+      if (state.intent) {
+        const latest = releaseId === latestDeployment && scope.deploymentBinding === current.deploymentBinding &&
+          scope.artifactPolicy?.digest === current.artifactPolicy?.digest;
+        const status = !latest ? 'historical' : !deployedArtifact ? 'unverified' : deployedArtifact.status === 'mismatch' ? 'mismatch' :
+          Date.parse(deployedArtifact.observedAt) + scope.trust.maxObservationAgeSeconds * 1000 <= now ? 'stale' : 'observed';
+        const expected = state.intent.direction === 'rollback' ? artifact.recovery : artifact.candidate;
+        deployment = { ...deployedArtifact, status, expected: expected.sha256, signer: expected.signer };
+      }
+      return { id: releaseId, workflow: artifact.workflow, candidate: artifact.candidate, recovery: artifact.recovery, deployment };
+    }) };
+  }
+
   pending() {
     const guard = this.restoration();
     if (guard && !guard.reconciled_at) return [];

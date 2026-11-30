@@ -6,7 +6,7 @@ const property = (name, value) => ({ name: 'trustspan:' + name, value: String(va
 const asset = (name, reference, cryptoProperties, properties = []) =>
   ({ type: 'cryptographic-asset', name, 'bom-ref': reference, cryptoProperties, ...(properties.length && { properties }) });
 
-export function inventoryCbom(trust, topology, target, now = Date.now()) {
+export function inventoryCbom(trust, topology, target, now = Date.now(), artifactInventory = { releases: [], truncated: false }) {
   const scope = trust.scope(target).selected.targetSha256;
   const inventory = topology.map(target);
   const workflows = trust.view(target, now).workflows;
@@ -15,6 +15,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now()) {
   const dependencies = new Map();
   const services = [];
   const rows = [];
+  const consumers = new Map();
 
   function addCertificate(item) {
     const reference = ref('certificate', item.sha256);
@@ -36,14 +37,37 @@ export function inventoryCbom(trust, topology, target, now = Date.now()) {
     return reference;
   }
 
+  function addUses(reference, values) {
+    const uses = dependencies.get(reference) ?? new Set();
+    for (const value of values.filter(Boolean)) uses.add(value);
+    dependencies.set(reference, uses);
+  }
+
   for (const item of inventory.certificates) addCertificate(item);
   for (const workflow of workflows) {
     const checks = workflow.health.paths.flatMap(item => pathChecks(item).map(check => ({ ...check, path: item.path })));
     for (const check of checks) {
-      const transport = check.status === 'unverified' ? null : check.transport;
+      const transport = Date.parse(check.expiresAt) > now ? check.transport : null;
+      const verifiers = (check.decisions ?? []).map(({ decision, purpose, status, observedAt }) => ({ purpose, status, observedAt,
+        ...(decision && { profile: decision.profile, credential: decision.credentialSha256, artifact: decision.artifactSha256 ?? null }) }));
       const row = { workflow: workflow.name, from: check.path.from.name, to: check.path.to.name,
-        status: check.status, observedAt: check.observedAt, transport, ...(check.vantage && { vantage: check.vantage }) };
+        status: check.status, observedAt: check.observedAt, transport, verifiers, ...(check.vantage && { vantage: check.vantage }) };
       rows.push(row);
+      const pathRef = ref('path', { workflow: workflow.id, path: check.path.id, ...(check.vantage && { vantage: check.vantage }) });
+      const workflowPath = ref('workflow-path', { id: workflow.id, version: workflow.version, path: check.path.id });
+      if (!consumers.has(workflowPath)) consumers.set(workflowPath, []);
+      consumers.get(workflowPath).push(pathRef);
+      const app = { name: 'Workflow path ' + pathRef.slice(-12), 'bom-ref': pathRef, properties: [] };
+      services.push(app);
+      for (const item of verifiers) {
+        app.properties.push(property('verifier-coverage', item.purpose + ':' + item.status));
+        if (!item.credential) continue;
+        const credential = ref('credential', item.credential);
+        if (!components.has(credential)) components.set(credential, asset('Verifier credential ' + credential.slice(-12), credential,
+          { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'credential' } }));
+        app.properties.push(property('verifier-evidence', [item.profile, item.purpose, item.status, credential].join(':')));
+        if (item.purpose === 'operation' && item.status === 'accepted') addUses(pathRef, [credential]);
+      }
       if (!transport || !check.identitySha256) continue;
       const certificateRef = ref('certificate', check.identitySha256);
       const certificate = components.get(certificateRef) ?? addCertificate({ sha256: check.identitySha256 });
@@ -54,20 +78,50 @@ export function inventoryCbom(trust, topology, target, now = Date.now()) {
       components.set(cipher, asset(transport.cipher ?? transport.protocol, cipher, { assetType: 'protocol',
         protocolProperties: { type: 'tls', version: transport.protocol.slice(4) } }));
       if (signature) certificate.cryptoProperties.certificateProperties.signatureAlgorithmRef = signature;
-      const uses = [certificateRef, cipher, signature, auth, exchange].filter(Boolean);
-      const pathRef = ref('path', { workflow: workflow.id, path: check.path.id, ...(check.vantage && { vantage: check.vantage }) });
-      const at = check.observedAt;
-      services.push({ name: 'Workflow path ' + pathRef.slice(-12), 'bom-ref': pathRef,
-        properties: [property('source', 'signed-live-client-check'), property('observed-at', at)] });
-      dependencies.set(pathRef, uses);
+      app.properties.push(property('source', 'signed-live-client-check'), property('observed-at', check.observedAt));
+      addUses(pathRef, [certificateRef, cipher, signature, auth, exchange]);
     }
   }
+  const artifactReleases = artifactInventory.releases;
+  function addFile(sha256) {
+    const reference = ref('artifact', sha256);
+    if (!components.has(reference)) components.set(reference, { type: 'file', name: 'Build artifact ' + reference.slice(-12),
+      'bom-ref': reference, properties: [] });
+    return components.get(reference);
+  }
+  for (const { workflow, candidate, recovery, deployment } of artifactReleases) {
+    for (const [role, admission] of [['candidate', candidate], ['recovery', recovery]]) {
+      const file = addFile(admission.sha256);
+      file.properties.push(property('artifact-admission', [role, admission.reason, admission.observedAt].join(':')));
+      if (!admission.signer) continue;
+      const signer = ref('artifact-signer', admission.signer);
+      if (!components.has(signer)) components.set(signer, asset('Artifact signer ' + signer.slice(-12), signer,
+        { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key' } },
+        [property('use', 'artifact-signature'), property('source', 'signed-release-journal')]));
+      if (['accepted', 'retired-signer'].includes(admission.reason)) {
+        const algorithm = addAlgorithm('artifact-signature', 'Ed25519', {});
+        addUses(file['bom-ref'], [signer, algorithm]);
+      }
+    }
+    if (!deployment?.sha256) continue;
+    const file = addFile(deployment.sha256);
+    file.properties.push(property('deployment-evidence', deployment.status + ':' + deployment.observedAt));
+    const workflowPath = ref('workflow-path', { id: workflow.id, version: workflow.version, path: workflow.path });
+    if (deployment.status === 'observed') for (const consumer of consumers.get(workflowPath) ?? []) addUses(consumer, [file['bom-ref']]);
+  }
   const covered = rows.filter(item => item.transport).length;
-  const coverage = { covered, required: rows.length, inventoryCertificates: inventory.certificates.length };
-  return { coverage, rows, bom: { $schema: 'https://cyclonedx.org/schema/bom-1.6.schema.json', bomFormat: 'CycloneDX',
+  const verifierChecks = rows.flatMap(row => row.verifiers);
+  const coverage = { covered, required: rows.length, inventoryCertificates: inventory.certificates.length,
+    verifierRequired: verifierChecks.length,
+    verifierObserved: verifierChecks.filter(item => ['accepted', 'denied', 'rejected', 'policy-violation'].includes(item.status)).length,
+    releaseRecords: artifactReleases.length, releaseHistoryTruncated: artifactInventory.truncated };
+  return { coverage, rows, artifactReleases, bom: { $schema: 'https://cyclonedx.org/schema/bom-1.6.schema.json', bomFormat: 'CycloneDX',
     specVersion: '1.6', serialNumber: 'urn:uuid:' + randomUUID(), version: 1,
-    metadata: { timestamp: new Date(now).toISOString(), properties: [property('profile', 'tls-x509'), property('target', scope),
+    metadata: { timestamp: new Date(now).toISOString(), properties: [property('profile', 'tls-x509'), property('profile', 'signed-verifier'),
+      property('profile', 'signed-artifact-release'), property('target', scope),
       property('runtime-covered-paths', covered), property('required-paths', rows.length),
-      property('unobserved-paths', rows.length - covered)] },
-    components: [...components.values()], services, dependencies: [...dependencies].map(([ref, dependsOn]) => ({ ref, dependsOn })) } };
+      property('unobserved-paths', rows.length - covered), property('required-verifier-decisions', coverage.verifierRequired),
+      property('observed-verifier-decisions', coverage.verifierObserved), property('artifact-release-records', coverage.releaseRecords),
+      property('artifact-release-history-truncated', coverage.releaseHistoryTruncated)] },
+    components: [...components.values()], services, dependencies: [...dependencies].map(([ref, values]) => ({ ref, dependsOn: [...values] })) } };
 }

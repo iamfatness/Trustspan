@@ -71,26 +71,128 @@ export function mountTrustSettings(request, downloadTrustRecord) {
   let nextRoute = 0;
   const api = (action, data) => request('/' + select.value + '/' + action, undefined, data, '/trust-settings');
 
-  function renderCbom(parent, { coverage, rows, bom }) {
+  function renderCbom(parent, { coverage, rows, artifactReleases, bom }) {
     const block = section(parent, 'Cryptographic inventory');
     node(block, 'p', `${coverage.covered} of ${coverage.required} required paths have current TLS metadata · ${coverage.inventoryCertificates} inventoried certificates`, 'meta');
     const paths = node(block, 'ul', '', 'trust-paths');
-    for (const { workflow, from, to, vantage, transport } of rows) {
+    if (coverage.verifierRequired) node(block, 'p',
+      `${coverage.verifierObserved} of ${coverage.verifierRequired} required verifier decisions have current signed evidence`, 'meta');
+    for (const { workflow, from, to, vantage, transport, verifiers } of rows) {
       const path = node(paths, 'li', '', 'trust-path');
       node(path, 'strong', [workflow, from + ' → ' + to, vantage].filter(Boolean).join(' · '));
       if (!transport) {
         node(path, 'p', 'Current cryptographic use is unverified.', 'meta');
-        continue;
+      } else {
+        node(path, 'p', [transport.protocol, transport.cipher, transport.keyExchange ? 'Key establishment · ' + transport.keyExchange :
+          'Key establishment unverified'].filter(Boolean).join(' · '), 'meta');
+        node(path, 'p', [transport.publicKeyAlgorithm ? 'Server public key · ' + transport.publicKeyAlgorithm : 'Server public key algorithm unverified',
+          transport.rsaBits ? transport.rsaBits + ' bits' : transport.curve, transport.signatureOid ? 'Certificate signature OID · ' + transport.signatureOid :
+            'Certificate signature algorithm unverified'].filter(Boolean).join(' · '), 'meta');
       }
-      node(path, 'p', [transport.protocol, transport.cipher, transport.keyExchange ? 'Key establishment · ' + transport.keyExchange :
-        'Key establishment unverified'].filter(Boolean).join(' · '), 'meta');
-      node(path, 'p', [transport.publicKeyAlgorithm ? 'Server public key · ' + transport.publicKeyAlgorithm : 'Server public key algorithm unverified',
-        transport.rsaBits ? transport.rsaBits + ' bits' : transport.curve, transport.signatureOid ? 'Certificate signature OID · ' + transport.signatureOid :
-          'Certificate signature algorithm unverified'].filter(Boolean).join(' · '), 'meta');
+      for (const item of verifiers) {
+        node(path, 'p', [item.profile ?? 'Verifier', item.purpose, item.status].join(' · ').replaceAll('-', ' '), 'meta');
+        if (item.credential) node(path, 'code', item.credential, 'trust-fingerprint');
+      }
+    }
+    if (artifactReleases.length) {
+      const details = node(block, 'details', '', 'trust-draft');
+      node(details, 'summary', 'Signed artifact releases · ' + coverage.releaseRecords);
+      if (coverage.releaseHistoryTruncated) node(details, 'p', 'Showing the most recent 100 artifact release records.', 'meta');
+      const releases = node(details, 'ul', '', 'trust-paths');
+      for (const release of artifactReleases) {
+        const row = node(releases, 'li', '', 'trust-path');
+        node(row, 'strong', 'Release ' + release.id);
+        for (const [name, record] of [['Candidate', release.candidate], ['Recovery', release.recovery]]) {
+          node(row, 'p', [name, record.reason.replaceAll('-', ' '), record.sha256.slice(0, 12) + '…'].join(' · '), 'meta');
+        }
+        node(row, 'p', 'Installed byte evidence · ' + (release.deployment?.status ?? 'no deployment intent'), 'meta');
+      }
     }
     const download = node(block, 'button', 'Download CycloneDX CBOM', 'plain');
     download.type = 'button';
     download.addEventListener('click', () => downloadTrustRecord('trustspan-cbom', bom));
+  }
+
+  function renderTransitions(parent, { workflows }, current) {
+    const block = section(parent, 'Cryptographic transitions');
+    if (!workflows.length) {
+      node(block, 'p', 'Enroll a workflow to measure cryptographic change.');
+      return;
+    }
+    const form = node(block, 'form', '', 'trust-form');
+    const workflow = field(form, 'Workflow', { choices: workflows.map(item => [item.id, item.name]), value: workflows[0].id });
+    const purposes = [['tls-key-establishment', 'TLS key establishment'], ['tls-certificate-signature', 'TLS certificate signature'],
+      ['tls-server-public-key', 'TLS server public key'], ['delegated-credential', 'Delegated credential'],
+      ['webhook-credential', 'Signed webhook credential'], ['federation-credential', 'Federation credential'],
+      ['artifact-verifier-credential', 'Artifact verifier credential']];
+    const purpose = field(form, 'Cryptographic purpose', { choices: purposes, value: purposes[0][0] });
+    const lane = field(form, 'Probe lane', { choices: [['live', 'Live monitoring'], ['rehearsal', 'Rehearsal']], value: 'live' });
+    const policy = field(form, 'Rehearsal policy SHA-256', { optional: true });
+    const updateLane = () => {
+      const rehearsal = lane.value === 'rehearsal';
+      policy.closest('label').style.display = rehearsal ? '' : 'none';
+      policy.required = rehearsal;
+    };
+    lane.addEventListener('change', updateLane);
+    updateLane();
+    const hours = field(form, 'Lookback in hours', { type: 'number', value: '24' });
+    hours.min = '1';
+    hours.max = '168';
+    const selectionFields = ['Legacy', 'Successor', 'Hybrid'].map(label => [label.toLowerCase(), field(form, label + ' selections', { optional: true })]);
+    const hint = node(form, 'p', '', 'meta');
+    const updateHint = () => {
+      hint.textContent = purpose.value.endsWith('-credential') ? 'Enter comma-separated credential SHA-256 digests.' :
+        purpose.value === 'tls-server-public-key' ? 'Enter comma-separated algorithm and key sizes or curves, such as rsa:2048.' :
+          purpose.value === 'tls-certificate-signature' ? 'Enter comma-separated certificate signature OIDs.' :
+            'Enter comma-separated TLS group names, such as X25519.';
+    };
+    purpose.addEventListener('change', updateHint);
+    updateHint();
+    const run = node(form, 'button', 'Measure transition');
+    run.type = 'submit';
+    const message = node(form, 'p', '', 'meta');
+    message.setAttribute('role', 'status');
+    const output = node(block, 'div');
+    form.addEventListener('input', () => output.replaceChildren());
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const controls = [...form.elements];
+      const request = { workflow: workflow.value, purpose: purpose.value, lane: lane.value,
+        policy: lane.value === 'rehearsal' ? policy.value.trim() : null, from: new Date(Date.now() - hours.valueAsNumber * 3600000).toISOString(),
+        to: null, selections: Object.fromEntries(selectionFields.map(([key, input]) => [key, split(input.value)])) };
+      controls.forEach(input => { input.disabled = true; });
+      output.replaceChildren();
+      message.textContent = 'Measuring transition…';
+      try {
+        const report = await api('transitions', request);
+        if (generation !== current) return;
+        const title = node(output, 'h3', 'Signed probe attempts · ' + report.lane);
+        title.tabIndex = -1;
+        title.focus();
+        const selections = counts => ['legacy', 'successor', 'hybrid', 'other', 'unknown'].map(key => counts[key] + ' ' + key).join(' · ');
+        const results = counts => ['succeeded', 'failed', 'inconclusive'].map(key => counts[key] + ' ' + key).join(' · ');
+        node(output, 'p', report.totals.attempts + (report.totals.attempts === 1 ? ' attempt · ' : ' attempts · ') + selections(report.totals), 'meta');
+        node(output, 'p', results(report.totals), 'meta');
+        const list = node(output, 'ul', '', 'trust-paths');
+        for (const cohort of report.cohorts) {
+          const item = node(list, 'li', '', 'trust-path');
+          node(item, 'strong', [cohort.from + ' → ' + cohort.to, cohort.vantage].filter(Boolean).join(' · '));
+          const captured = cohort.coverage === 'truncated' ? `${cohort.counts.attempts} of ${cohort.available} attempts included` :
+            cohort.available + (cohort.available === 1 ? ' attempt' : ' attempts');
+          const freshness = cohort.freshness === 'no-observations' ? 'No observations' : 'Latest probe ' + cohort.freshness;
+          node(item, 'p', freshness + ' · ' + captured, 'meta');
+          node(item, 'p', selections(cohort.counts) + ' · ' + results(cohort.counts), 'meta');
+        }
+        const download = node(output, 'button', 'Download signed transition report', 'plain');
+        download.type = 'button';
+        download.addEventListener('click', () => downloadTrustRecord('trust-transition-' + report.workflow.id, report.evidence));
+        message.textContent = '';
+      } catch (error) {
+        if (generation === current) message.textContent = error.message;
+      } finally {
+        controls.forEach(input => { input.disabled = false; });
+      }
+    });
   }
 
   function renderImpact(parent, { subjects }, current) {
@@ -636,7 +738,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     if (!selected) return;
     const previous = menu.dataset.view || 'topology';
     const options = [['topology', 'Service and certificate map'], ['impact', 'Workflow impact'],
-      ['issuers', 'Issuer lifecycle'], ['cbom', 'Cryptographic inventory']];
+      ['issuers', 'Issuer lifecycle'], ['cbom', 'Cryptographic inventory'], ['transitions', 'Cryptographic transitions']];
     if (selected.integrations) options.push(['integrations', 'Integrations']);
     if (selected.access) options.push(['access', 'Access controls']);
     for (const [id, label] of options) node(menu, 'option', label).value = id;
@@ -651,6 +753,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       else if (menu.value === 'issuers') renderIssuers(root, data, selected);
       else if (menu.value === 'impact') renderImpact(root, data, current);
       else if (menu.value === 'cbom') renderCbom(root, data);
+      else if (menu.value === 'transitions') renderTransitions(root, data, current);
       else renderTopology(root, data, selected);
       status.textContent = '';
     } catch (error) {

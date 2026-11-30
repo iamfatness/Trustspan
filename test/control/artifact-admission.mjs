@@ -12,6 +12,7 @@ import { digestArtifact, observeAdmission, observeDeployedArtifact, signArtifact
 import { verificationScope, verifyReleaseExport } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { ReleaseStore } from '../../src/release-store.mjs';
+import { inventoryCbom } from '../../src/trust-cbom.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { TrustRollouts } from '../../src/trust-rollouts.mjs';
@@ -211,6 +212,17 @@ try {
   assert.equal(verified.status, 'verified');
   assert.equal(verified.deployedArtifact.sha256, await digestArtifact(candidateFile));
   assert.equal(verifyTrustExport(rolloutExport, 'trust-rollout', scope, new Map([[targetId, scope]])).status, 'verified');
+  const inventory = database.artifactInventory(targetId);
+  assert.ok(inventory.releases.some(record => record.candidate.reason === 'retired-signer' && record.deployment === null));
+  assert.ok(inventory.releases.some(record => record.deployment?.status === 'historical'));
+  assert.equal(inventory.releases.find(record => record.deployment?.status === 'observed')?.id, replacement);
+  const { bom } = inventoryCbom(trust, { map: () => ({ certificates: [] }) }, targetId, Date.now(), inventory);
+  const files = bom.components.filter(item => item.type === 'file');
+  assert.equal(files.length, 3);
+  const installedRef = files.find(item => item.properties.some(property => property.value.startsWith('observed:')))['bom-ref'];
+  assert.ok(bom.dependencies.some(item => item.ref === bom.services[0]['bom-ref'] && item.dependsOn.includes(installedRef)));
+  assert.ok(!JSON.stringify(bom).includes(verified.deployedArtifact.sha256));
+  if (process.env.TRUSTSPAN_ARTIFACT_CBOM) writeFileSync(process.env.TRUSTSPAN_ARTIFACT_CBOM, JSON.stringify(bom, null, 2) + '\n');
   if (process.env.TRUSTSPAN_ARTIFACT_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_ARTIFACT_EVIDENCE, JSON.stringify({ scope: 'Local HTTPS and file-backed deployment fixture',
       verification: config, blocked: blockedExport, rollback: recoveryExport, replacement: releaseExport, rollout: rolloutExport }, null, 2) + '\n');

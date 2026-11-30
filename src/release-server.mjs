@@ -19,6 +19,7 @@ import { TrustTopology } from './trust-topology.mjs';
 import { IssuerLifecycle } from './trust-issuers.mjs';
 import { impactReport, impactSubjects } from './trust-impact.mjs';
 import { inventoryCbom } from './trust-cbom.mjs';
+import { transitionReport } from './trust-transitions.mjs';
 
 const permissions = {
   propose: 'operator', approve: 'approver', promote: 'operator', observe: 'operator', complete: 'operator',
@@ -140,6 +141,12 @@ async function handle(req, res) {
     if (req.method === 'GET') return json(res, 200, { subjects: impactSubjects(topology.map(impactTarget), trust.view(impactTarget).workflows) });
     return json(res, 200, impactReport(trust, topology, impactTarget, await body(req)));
   }
+  const transitionsTarget = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/transitions$/.exec(path)?.[1];
+  if (transitionsTarget && (req.method === 'GET' || req.method === 'POST')) {
+    allow(principal, transitionsTarget);
+    if (req.method === 'GET') return json(res, 200, { workflows: trust.list(transitionsTarget).map(({ id, name, policy }) => ({ id, name, policy })) });
+    return json(res, 200, transitionReport(trust, transitionsTarget, await body(req)));
+  }
   const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|adcs-observation|windows-observation|cbom)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
@@ -152,7 +159,10 @@ async function handle(req, res) {
       if (action === 'integrations') return json(res, 200, { ...setup.view(target), discovery: discovery.status(target) });
       if (action === 'access') return json(res, 200, { principals: setup.access(target, principals) });
       if (action === 'topology') return json(res, 200, topology.map(target));
-      if (action === 'cbom') return json(res, 200, inventoryCbom(trust, topology, target));
+      if (action === 'cbom') {
+        const now = Date.now();
+        return json(res, 200, inventoryCbom(trust, topology, target, now, store.artifactInventory(target, now)));
+      }
       if (action === 'issuers') return json(res, 200, { storageReady: Boolean(setup.key), targetSha256: setup.scope(target),
         issuers: issuerLifecycle.state(target) });
     }

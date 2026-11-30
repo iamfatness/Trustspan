@@ -277,7 +277,20 @@ try {
   const cbomDownload = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download CycloneDX CBOM' }).click();
   assert.equal((await cbomDownload).suggestedFilename(), 'trustspan-cbom.json');
+  await settingsView.selectOption('transitions');
+  await page.getByLabel('Cryptographic purpose').selectOption('tls-server-public-key');
+  await page.getByLabel('Successor selections').fill('rsa:2048');
+  await page.getByRole('button', { name: 'Measure transition' }).click();
+  await page.getByRole('heading', { name: 'Signed probe attempts · live' }).waitFor();
+  await page.getByText(/1 attempt · 0 legacy · 1 successor/).waitFor();
+  const transitionDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed transition report' }).click();
+  assert.equal((await transitionDownload).suggestedFilename(), 'trust-transition-checkout.json');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-transitions-mobile.png'), fullPage: true });
+    await settingsView.selectOption('cbom');
+    await page.getByRole('heading', { name: 'Cryptographic inventory' }).waitFor();
     await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-cbom-mobile.png'), fullPage: true });
     await page.setViewportSize({ width: 1440, height: 980 });
     await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-cbom-desktop.png'), fullPage: true });
@@ -360,7 +373,7 @@ try {
       await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-observer-locations-' + width + '.png'), fullPage: true });
     }
   }
-  console.log('Chrome verified artifact admission review and approval, trust enrollment, impact, CBOM, incident response, and mobile layout.');
+  console.log('Chrome verified artifact admission review and approval, trust enrollment, impact, CBOM, cryptographic transitions, incident response, and mobile layout.');
 } finally {
   await browser?.close();
   server.kill();

@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { discoverWorkflows, fetchDiscovery } from '../src/trust-discovery.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { TrustRollouts } from '../src/trust-rollouts.mjs';
+import { transitionReport } from '../src/trust-transitions.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
 import { digest, openSignedEnvelope, seal } from '../src/operator-evidence.mjs';
 import { hash } from '../src/release-state.mjs';
@@ -77,7 +78,7 @@ assert.deepEqual(expanded.cmdb.map(record => record.name), ['payments', 'settlem
 const observer = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const coordinator = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const target = 'stage-east';
-const scope = { selected: { targetSha256: hash(target) }, coordinator: coordinator.publicKey,
+const scope = { selected: { targetSha256: hash(target), environment: 'stage' }, coordinator: coordinator.publicKey,
   privateKey: coordinator.privateKey, trust: { evidenceKeys: [observer.publicKey] } };
 const db = new DatabaseSync(':memory:');
 db.exec('PRAGMA foreign_keys=ON');
@@ -189,11 +190,13 @@ assert.throws(() => located.confirm(target, 'checkout', 'operator', { ...input, 
   [locations[0], { ...locations[1], signer: locations[0].signer }] } }, now), /different observer keys/);
 const enrolled = located.confirm(target, 'checkout', 'operator', { ...input, vantages: required }, now);
 located.monitor(target, 'checkout', 'operator', { version: enrolled.version, policy }, now);
-function report(path, offset, { vantage, key = observer.privateKey, lane = 'live', failed = false, received = offset, retirement } = {}) {
+function report(path, offset, { vantage, key = observer.privateKey, lane = 'live', failed = false, received = offset, retirement, group } = {}) {
   return located.observe(target, 'checkout', seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: scope.selected.targetSha256,
     workflow: 'checkout', version: enrolled.version, path, policy, lane, observedAt: time(offset),
     identitySha256: hash('replacement'), trust: 'accepted', operation: failed ? 'failed' : 'passed', detail: 'Fixture business outcome',
-    ...(vantage && { vantage }), ...(retirement && { retirement }) }, key), now + received);
+    ...(vantage && { vantage }), ...(retirement && { retirement }), ...(group && { transport: { protocol: 'TLSv1.3',
+      cipher: 'TLS_AES_256_GCM_SHA384', keyExchange: group, publicKeyAlgorithm: 'rsa', rsaBits: 2048, curve: null,
+      signatureOid: '1.2.840.113549.1.1.11' } }) }, key), now + received);
 }
 const eastCheck = { vantage: 'east-client' };
 const westCheck = { vantage: 'west-client', key: westObserver.privateKey };
@@ -230,11 +233,24 @@ const firstRecovery = healthAt(15).incident;
 assert.equal(firstRecovery.open, false);
 assert.equal(verifyTrustExport(located.exportIncident(target, 'checkout', firstRecovery.id, now + 15), 'trust-incident',
   locationScope, new Map(), now + 15).recoveryVerified, true);
-for (const path of requiredPaths) report(path, 59990, path === payment.id ? eastCheck : {});
+for (const path of requiredPaths) report(path, 59990, path === payment.id ? { ...eastCheck, group: 'X25519MLKEM768' } : {});
 located.tick(target, now + 60014);
 const stale = healthAt(60014).health.paths.find(item => item.path.id === payment.id).locations[1];
 assert.equal(stale.status, 'unverified');
 assert.equal(stale.expiresAt, time(60014));
+const transitionInput = { workflow: 'checkout', purpose: 'tls-key-establishment', lane: 'live', policy: null, from: time(-100),
+  to: null, selections: { legacy: ['X25519'], successor: ['MLKEM768'], hybrid: ['X25519MLKEM768'] } };
+const transition = transitionReport(located, target, transitionInput, now + 60014);
+assert.equal(transition.lowerBound, time(0));
+assert.equal(transition.totals.hybrid, 1);
+assert.equal(transition.totals.unknown, transition.totals.attempts - 1);
+assert.equal(transition.cohorts.find(item => item.vantage === 'west-client').freshness, 'stale');
+assert.equal(transition.cohorts.find(item => item.vantage === 'east-client').freshness, 'current');
+assert.equal(verifyTrustExport(transition.evidence, 'trust-transition', locationScope, new Map(), now + 60014).stale, 1);
+assert.equal(transitionReport(located, target, { ...transitionInput, lane: 'rehearsal', policy }, now + 60014).totals.attempts,
+  transition.cohorts.length, 'Rehearsals have their own signed probe population');
+assert.throws(() => transitionReport(located, target, { ...transitionInput,
+  selections: { legacy: ['X25519'], successor: ['x25519'], hybrid: [] } }, now + 60014), /only one category/);
 report(payment.id, 40000, { ...westCheck, received: 60015 });
 assert.ok(healthAt(60015).incident.open, 'Evidence preceding the unverified period cannot prove recovery');
 report(payment.id, 60016, westCheck);

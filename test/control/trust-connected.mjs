@@ -604,6 +604,26 @@ try {
   const retiredImpact = await impact('credential', retiredGrantDigest);
   assert.deepEqual(retiredImpact.workflows[0].matches[0].basis, ['retirement-control', 'retirement-policy']);
   assert.equal(verifyTrustExport(retiredImpact.evidence, 'trust-impact', verifying).observed, 0);
+  const expandedCbom = await (await setup('cbom', 'operator')).json();
+  assert.equal(expandedCbom.coverage.verifierRequired, 2);
+  assert.equal(expandedCbom.coverage.verifierObserved, 2);
+  const credentials = expandedCbom.bom.components.filter(item => item.cryptoProperties?.relatedCryptoMaterialProperties?.type === 'credential');
+  assert.equal(credentials.length, 2);
+  const observedCredentials = new Set(expandedCbom.bom.dependencies.flatMap(item => item.dependsOn).filter(ref => ref.includes(':credential:')));
+  assert.equal(observedCredentials.size, 1, 'A retirement control is evidence without an active credential dependency');
+  assert.ok(!JSON.stringify(expandedCbom.bom).includes(retiredGrantDigest));
+  if (process.env.TRUSTSPAN_VERIFIER_CBOM) writeFileSync(process.env.TRUSTSPAN_VERIFIER_CBOM, JSON.stringify(expandedCbom.bom, null, 2) + '\n');
+  const transitionResponse = await setup('transitions', 'operator', { workflow: workflow.id, purpose: 'delegated-credential',
+    lane: 'live', policy: null, from: new Date(Date.now() - 60_000).toISOString(), to: null,
+    selections: { legacy: [retiredGrantDigest], successor: [restoredAction.events[0].credentialSha256], hybrid: [] } });
+  assert.equal(transitionResponse.status, 200);
+  const transition = await transitionResponse.json();
+  assert.deepEqual(transition.totals, { attempts: 2, legacy: 1, successor: 1, hybrid: 0, other: 0, unknown: 0,
+    succeeded: 1, failed: 1, inconclusive: 0 });
+  assert.deepEqual(verifyTrustExport(transition.evidence, 'trust-transition', verifying).totals, transition.totals);
+  const modifiedTransition = openSignedEnvelope(transition.evidence, 'trust-transition', [verifying.coordinator]).payload;
+  modifiedTransition.totals.successor++;
+  assert.throws(() => verifyTrustExport(seal(modifiedTransition, coordinator.privateKey), 'trust-transition', verifying), /totals differ/);
 
   assert.deepEqual(fixtureErrors, []);
   if (process.env.TRUSTSPAN_CONNECTED_EVIDENCE) {
@@ -613,9 +633,9 @@ try {
         liveTlsFailure: true, incidentDelivered: true, recoveryDelivered: true, candidateRehearsalVerifiedOffline: true,
         signedDirectoryCaCompromiseDelivered: true, dnsFailureClassifiedAndRecoveryDelivered: true,
         transitiveImpactWithCoverageGaps: true, windowsStoreInventoryJoinedAsPotentialImpact: true, independentApplicationRecovery: true,
-        delegatedAuthorizationAndRetirement: true },
+        delegatedAuthorizationAndRetirement: true, delegatedCredentialTransition: true },
       verification, rehearsal: evidence, impact: observed.evidence, incident: incidentBundle, applicationIncident: recoveredOutcomeIncident,
-      delegationIncident, credentialImpact: grantImpact.evidence,
+      delegationIncident, credentialImpact: grantImpact.evidence, transition: transition.evidence,
     }, null, 2) + '\n');
   }
   console.log('Connected checkout verified discovery, inventory, DNS and TLS failures, application and delegated action recovery, notifications, signed reports, and CBOM.');

@@ -110,6 +110,18 @@ export class TrustDecisions {
     assert.equal(result.changes, 1, 'This operation already has a terminal decision for this purpose');
   }
 
+  operationInWindow(check, rule, keys, from, to) {
+    if (!check.operationSha256) return null;
+    const row = this.db.prepare('SELECT document FROM trust_verifier_events WHERE scope=? AND workflow=? AND version=? AND path=?' +
+      " AND stream=? AND operation=? AND purpose='operation' AND result<>'unverified' AND observed_at>=? AND observed_at<=? AND received_at<=?")
+      .get(...operationBinding(check), from, to, to);
+    if (!row) return null;
+    const evidence = JSON.parse(row.document);
+    const { payload, signer } = openSignedEnvelope(evidence, 'workflow-verifier', keys);
+    matchDecisionRule(payload, signer, rule);
+    return { payload, evidence };
+  }
+
   assess(check, rule, keys, now, since, maxAgeSeconds) {
     const expires = value => Number.isFinite(Date.parse(value)) ? date(Date.parse(value) + maxAgeSeconds * 1000) : null;
     const binding = check?.operationSha256 ? operationBinding(check) : null;
