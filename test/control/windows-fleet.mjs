@@ -18,19 +18,20 @@ import { TrustTopology } from '../../src/trust-topology.mjs';
 import { signWindowsFleet, WindowsFleet } from '../../src/trust-windows-fleet.mjs';
 import { signWindowsStores } from '../../src/trust-windows-store.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { runTrustProbe } from '../../src/trust-probe.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'trustspan-windows-fleet-'));
 const write = (name, body) => { const path = join(dir, name); writeFileSync(path, body); return path; };
 const read = name => readFileSync(join(dir, name), 'utf8');
 const keys = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   publicKeyEncoding: { type: 'spki', format: 'pem' } });
-const [coordinator, reviewer, directory, hostAKey, hostBKey, observer] = Array.from({ length: 6 }, keys);
+const [coordinator, reviewer, directory, hostAKey, hostBKey, observer, secondObserver] = Array.from({ length: 7 }, keys);
 const manifest = { schemaVersion: 1, targetId: 'fleet-stage', environment: 'stage', topology: 'operator-runner',
   profile: 'gateway-tls', policySha256: hash('Fleet fixture') };
 const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey, trust: {
   schemaVersion: 1, environment: manifest.environment, targetSha256: scopeTarget(manifest).targetSha256,
   maxObservationAgeSeconds: 120, maxApprovalAgeSeconds: 120, approvalKeys: [reviewer.publicKey],
-  evidenceKeys: [directory, hostAKey, hostBKey, observer].map(key => key.publicKey),
+  evidenceKeys: [directory, hostAKey, hostBKey, observer, secondObserver].map(key => key.publicKey),
 } };
 const scope = { ...verificationScope(verification), privateKey: coordinator.privateKey };
 const target = manifest.targetId;
@@ -281,6 +282,84 @@ try {
     source: 'Signed AD DS and NTDS store fixture with real loopback TLS on fixture-mapped ports',
     verification, oldLeafStillServed: adDsBefore.evidence, afterLocalCutover: adDsAfter.evidence, replacement: adDsReplacement.evidence,
   }, null, 2) + '\n');
+
+  const field = (tag, bytes) => Buffer.concat([Buffer.from([tag, bytes.length]), Buffer.from(bytes)]);
+  const sequence = (tag, ...fields) => field(tag, Buffer.concat(fields));
+  const str = value => field(0x04, value);
+  const message = operation => sequence(0x30, field(0x02, [1]), operation);
+  const attribute = (name, value) => sequence(0x30, str(name), sequence(0x31, str(value)));
+  const done = message(sequence(0x65, field(0x0a, [0]), str(''), str('')));
+  let directoryName = hostA;
+  const directoryServer = createServer({ cert: read('successor.pem'), key: read('successor.key') }, socket => {
+    let request = Buffer.alloc(0);
+    socket.on('data', chunk => {
+      request = Buffer.concat([request, chunk]);
+      if (request.length < 2 || request.length < request[1] + 2) return;
+      const entry = message(sequence(0x64, str(''), sequence(0x30,
+        attribute('dnsHostName', directoryName), attribute('defaultNamingContext', 'DC=corp,DC=example'))));
+      assert.equal(request[5], 0x63, 'Expected an LDAP search');
+      assert.ok(request.includes(Buffer.from('dnsHostName')) && request.includes(Buffer.from('defaultNamingContext')));
+      socket.write(entry.subarray(0, 3));
+      socket.end(Buffer.concat([entry.subarray(3), done]));
+    });
+  }).listen(0, '127.0.0.1');
+  try {
+    await once(directoryServer, 'listening');
+    const endpoint = { hostname: hostA, port: directoryServer.address().port, operation: 'ldaps-root-dse' };
+    const entry = { id: 'entry:directory', name: 'Client network' };
+    const directoryPath = { id: hash({ from: entry.id, to: to.id }), from: entry, to, sources: ['manual'] };
+    trust.discover(target, { workflows: [{ id: 'directory', name: 'Directory metadata', entry: to, edges: [directoryPath] }], unmatched: [] });
+    const locations = [['east', observer], ['west', secondObserver]];
+    const workflow = trust.confirm(target, 'directory', 'operator', {
+      snapshot: hash(trust.snapshot(target)), requiredPaths: [directoryPath.id], successCriterion: 'Read the enrolled AD DS root DSE',
+      maxAgeSeconds: 60, vantages: { [directoryPath.id]: locations.map(([id, key]) => ({ id, signer: evidenceKeyId(key.publicKey), endpoint })) },
+    });
+    const policy = hash('Directory TLS policy');
+    trust.monitor(target, workflow.id, 'operator', { version: workflow.version, policy });
+    const config = { ...endpoint, url: 'ldaps://' + hostA + ':' + endpoint.port, lane: 'live', policy,
+      targetSha256: scope.selected.targetSha256, version: workflow.version, workflow: workflow.id, path: directoryPath.id,
+      expectedIdentity: successor.sha256, disallowedIdentities: [old.sha256], caFile: join(dir, 'successor.pem'),
+      dns: { name: hostA, zone: domain, recordType: 'A', requireDnssec: false, expectedAddresses: ['127.0.0.1'] } };
+    const observerKeys = new Map(locations.map(([id, key]) => [id, write(id + '-ldaps.pem', key.privateKey)]));
+    const observe = async (id, extra = {}) => trust.observe(target, workflow.id, await runTrustProbe({
+      ...config, signingKeyFile: observerKeys.get(id), vantage: id, ...extra,
+    }, { networkLookup: async () => [{ address: '127.0.0.1' }] }));
+    const report = () => trust.healthReport(target, workflow.id);
+    const verify = document => verifyTrustExport(document, 'workflow-health', scope);
+    assert.equal((await observe('east')).operation, 'passed');
+    const missing = report();
+    assert.equal(verify(missing).status, 'unverified');
+    const rejected = await observe('west', { caFile: join(dir, 'old.pem') });
+    assert.equal(rejected.trust, 'rejected');
+    assert.equal((await observe('west', { caFile: join(dir, 'old.pem') })).trust, 'rejected');
+    const trustBroken = report();
+    assert.equal(verify(trustBroken).status, 'broken');
+    const incident = document => openSignedEnvelope(document, 'workflow-health', [scope.coordinator]).payload.incident;
+    assert.equal(incident(trustBroken).open, true);
+    const wrongEndpoint = seal({ ...rejected, endpoint: { ...endpoint, port: endpoint.port === 636 ? 3269 : 636 } }, secondObserver.privateKey);
+    assert.throws(() => trust.observe(target, workflow.id, wrongEndpoint), /enrolled LDAPS endpoint/);
+    directoryName = hostB;
+    const wrongDirectory = await observe('west');
+    assert.equal(wrongDirectory.trust, 'accepted');
+    assert.equal(wrongDirectory.operation, 'failed');
+    const operationFailed = report();
+    assert.equal(verify(operationFailed).status, 'broken');
+    assert.deepEqual(incident(operationFailed), incident(trustBroken));
+    directoryName = hostA;
+    assert.equal((await observe('west')).operation, 'passed');
+    const recovered = report();
+    assert.equal(verify(recovered).status, 'healthy');
+    assert.deepEqual(incident(recovered), { id: incident(trustBroken).id, open: false });
+    const timeline = trust.incident(target, workflow.id, incident(recovered).id);
+    assert.equal(timeline.events[0].findings[0].supportGroup.id, owner.id);
+    assert.deepEqual(timeline.deliveries.map(item => item.kind).sort(), ['trust-incident-opened', 'trust-incident-recovered']);
+    if (process.env.TRUSTSPAN_LDAPS_WORKFLOW_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_LDAPS_WORKFLOW_EVIDENCE, JSON.stringify({
+      source: 'Disposable LDAP response fixture using actual TLS, two signed client locations and a pinned endpoint',
+      verification, missing, trustBroken, operationFailed, recovered,
+    }, null, 2) + '\n');
+  } finally {
+    await new Promise(resolve => directoryServer.close(resolve));
+  }
   console.log('Verified pinned Windows fleet evidence for IIS, WinRM and AD DS, local TLS, and stale coverage.');
 } finally {
   db.close();

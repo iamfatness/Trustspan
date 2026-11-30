@@ -1017,6 +1017,21 @@ try {
   const signer = key => digest(createPublicKey(key).export({ type: 'spki', format: 'der' }));
   await page.getByLabel('Location and signing key digest, one pair per line').filter({ visible: true }).fill(
     'east-client=' + signer(observer.publicKey) + '\nwest-client=' + signer(partnerObserver.publicKey));
+  const ldapsEndpoint = page.getByLabel('LDAPS endpoint for Checkout gateway', { exact: true });
+  await ldapsEndpoint.fill('ldaps://dc.corp.example:3269');
+  const savedLdaps = page.waitForResponse(response => response.url().endsWith('/checkout/confirm') && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Confirm required paths' }).click();
+  const savedLdapsResponse = await savedLdaps;
+  assert.equal(savedLdapsResponse.status(), 200);
+  assert.deepEqual((await savedLdapsResponse.json()).vantages[edges[0].id][0].endpoint,
+    { hostname: 'dc.corp.example', port: 3269, operation: 'ldaps-root-dse' });
+  await page.getByText(/west-client · Unverified · Awaiting first check/).waitFor();
+  if (!(await ldapsEndpoint.isVisible())) {
+    await page.locator('summary').getByText('Checkout', { exact: true }).click();
+  }
+  if (!(await ldapsEndpoint.isVisible())) await page.getByText('Observer locations for Checkout gateway', { exact: true }).click();
+  assert.equal(await ldapsEndpoint.inputValue(), 'ldaps://dc.corp.example:3269');
+  await ldapsEndpoint.fill('');
   await page.getByText('Application outcome for Checkout gateway', { exact: true }).click();
   await page.getByLabel('Outcome assertion ID').filter({ visible: true }).fill('payment-acknowledged');
   await page.getByLabel('Outcome source ID').filter({ visible: true }).fill('payment-service');

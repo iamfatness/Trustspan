@@ -25,6 +25,7 @@ const files = {
   '/evidence/windows-winrm-checkout.json': ['evidence/windows-winrm-checkout.json', 'application/json; charset=utf-8'],
   '/evidence/windows-winrm-deployment.json': ['evidence/windows-winrm-deployment.json', 'application/json; charset=utf-8'],
   '/evidence/windows-ldaps-checkout.json': ['evidence/windows-ldaps-checkout.json', 'application/json; charset=utf-8'],
+  '/evidence/windows-ldaps-workflow.json': ['evidence/windows-ldaps-workflow.json', 'application/json; charset=utf-8'],
   '/evidence/route53-checkout.json': ['evidence/route53-checkout.json', 'application/json; charset=utf-8'],
   '/evidence/azure-dns-checkout.json': ['evidence/azure-dns-checkout.json', 'application/json; charset=utf-8'],
   '/evidence/azure-dnssec-retirement.json': ['evidence/azure-dnssec-retirement.json', 'application/json; charset=utf-8'],

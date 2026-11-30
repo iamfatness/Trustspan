@@ -116,6 +116,7 @@ function verifyPaths(paths, scope, expected) {
     assert.equal(payload.vantage, location?.id);
     if (location) {
       assert.equal(signer, location.signer, 'Probe signer differs from the location enrollment');
+      if (location.endpoint) assert.deepEqual(payload.endpoint, location.endpoint, 'Probe endpoint differs from the LDAPS enrollment');
       assert.equal(item.expiresAt, new Date(Date.parse(payload.observedAt) + expected.maxAgeSeconds * 1000).toISOString(),
         'Probe freshness deadline differs from the workflow policy');
     }
@@ -130,7 +131,8 @@ function verifyPaths(paths, scope, expected) {
     if (payload.dns?.effectiveCaa) validateEffectiveCaa(payload.dns.effectiveCaa, payload.dns.name);
     if (payload.dns?.zoneAudit) validateZoneAudit(payload.dns.zoneAudit, payload.dns.zone, payload.observedAt);
     assert.equal(hash(payload.transport ?? null), hash(item.transport ?? null), 'TLS metadata differs from the signed probe');
-    assert.equal(hash(payload.endpoint ?? null), hash(item.endpoint ?? null), 'HTTPS endpoint differs from the signed probe');
+    assert.equal(hash(payload.endpoint ?? null), hash(item.endpoint ?? null),
+      location?.endpoint ? 'LDAPS endpoint differs from the signed probe' : 'HTTPS endpoint differs from the signed probe');
     assert.equal(hash(payload.retirement ?? null), hash(item.retirement), 'Retirement result differs from the signed probe');
     assert.ok(payload.observedAt >= expected.since && Date.parse(payload.observedAt) <= Date.parse(expected.at) + 5000,
       'Probe was outside the evidence window');

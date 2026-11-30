@@ -126,6 +126,18 @@ const adDsListeners = document => openSignedEnvelope(document, 'windows-fleet-re
   .flatMap(row => row.listeners).filter(row => row.listener === 'ldaps').map(row => [row.port, row.local, row.state]);
 assert.deepEqual(adDsListeners(ldaps.oldLeafStillServed), [[636, 'match', 'observed'], [3269, 'unverified', 'unverified']]);
 assert.deepEqual(adDsListeners(ldaps.replacement), [[636, 'match', 'observed'], [3269, 'match', 'observed']]);
+assert.match(html, /href="\/evidence\/windows-ldaps-workflow\.json"/);
+const ldapsWorkflowResponse = get('/evidence/windows-ldaps-workflow.json');
+assert.equal(ldapsWorkflowResponse.status, 200);
+const ldapsWorkflow = await ldapsWorkflowResponse.json();
+const directoryScope = verificationScope(ldapsWorkflow.verification);
+for (const [name, state] of [['missing', 'unverified'], ['trustBroken', 'broken'], ['operationFailed', 'broken'], ['recovered', 'healthy']]) {
+  assert.equal(verifyTrustExport(ldapsWorkflow[name], 'workflow-health', directoryScope).status, state);
+}
+const directoryHealth = name => openSignedEnvelope(ldapsWorkflow[name], 'workflow-health', [directoryScope.coordinator]).payload;
+assert.equal(directoryHealth('trustBroken').incident.open, true);
+assert.deepEqual(directoryHealth('operationFailed').incident, directoryHealth('trustBroken').incident);
+assert.deepEqual(directoryHealth('recovered').incident, { id: directoryHealth('trustBroken').incident.id, open: false });
 assert.match(html, /Compare Cloudflare, Route 53, and Azure DNS records with signed resolver checks/);
 assert.match(html, /href="\/evidence\/route53-checkout\.json"/);
 assert.match(html, /href="\/evidence\/azure-dns-checkout\.json"/);
