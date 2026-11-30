@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 
 const { default: site } = await import(pathToFileURL(process.argv[2]).href);
-const get = path => site.fetch(new Request('https://trustspan.iamfatness.us' + path));
+const get = path => site.fetch(new Request('https://trustspan.app' + path));
 const evidence = get('/evidence/');
 assert.equal(evidence.status, 200);
 const html = await evidence.text();
@@ -73,3 +73,16 @@ assert.match(readinessHTML, /<h1 id="headline">RSA Readiness Kit<\/h1>/);
 assert.match(readinessHTML, /\/releases\/download\/v0\.6\.1\/trustspan-rsa-readiness-v0\.6\.1\.zip/);
 assert.match(readinessHTML, /\/blob\/v0\.6\.1\/docs\/rsa-readiness\.md/);
 console.log('The RSA Readiness Kit, download, and quickstart are linked.');
+
+assert.match(home, /rel="canonical" href="https:\/\/trustspan\.app\/"/);
+assert.match(html, /rel="canonical" href="https:\/\/trustspan\.app\/evidence\/"/);
+assert.match(readinessHTML, /rel="canonical" href="https:\/\/trustspan\.app\/rsa-readiness\/"/);
+for (const [method, path] of [['GET', '/'], ['HEAD', '/evidence/?case=rollback'], ['GET', '/rsa-readiness/?from=release']]) {
+  const response = site.fetch(new Request('https://trustspan.iamfatness.us' + path, { method }));
+  assert.equal(response.status, 308);
+  assert.equal(response.headers.get('Location'), 'https://trustspan.app' + path);
+}
+const nested = site.fetch(new Request('https://trustspan.iamfatness.us//elsewhere.example/path'));
+assert.equal(nested.headers.get('Location'), 'https://trustspan.app//elsewhere.example/path');
+assert.equal(site.fetch(new Request('https://trustspan.iamfatness.us/', { method: 'POST' })).status, 405);
+console.log('Canonical URLs and legacy redirects preserve the approved hostname and path.');
