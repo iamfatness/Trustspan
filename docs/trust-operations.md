@@ -82,6 +82,16 @@ The console records the provider's observed state separately from external verif
 node src/trust-verify.mjs managed-key-action-report key-action.json verification.json
 ~~~
 
+### Discover and monitor AWS KMS keys
+
+Give the coordinator AWS workload credentials that can assume the inventory role for each enrolled target. Set `TRUSTSPAN_AWS_KMS_ROLES` to a JSON object that maps target IDs to lists of `roleArn` entries. A role entry can include an `externalId` required by the role's trust policy. Helm accepts the same map in `trustIntegrations.awsKmsRoles` and can add workload identity annotations through `serviceAccountAnnotations`. The console uses the deployment's role enrollment, so operators do not enter access keys. [AWS SDK credential providers](https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/migrate-credential-providers.html) · [AWS STS AssumeRole](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html)
+
+Give the inventory role `kms:DescribeKey` for the monitored customer-managed keys and `kms:GetPublicKey` for their asymmetric signing public keys. Grant `kms:ListAliases` through IAM with resource `*` if you want discovery. Include predecessor key ARNs in the read policy when you monitor an alias through a change. Trustspan reads the public key by ARN after resolving the alias, so an alias-only IAM condition can restrict that read. [AWS alias permissions](https://docs.aws.amazon.com/kms/latest/developerguide/alias-access.html) · [AWS DescribeKey](https://docs.aws.amazon.com/kms/latest/APIReference/API_DescribeKey.html) · [AWS GetPublicKey](https://docs.aws.amazon.com/kms/latest/APIReference/API_GetPublicKey.html)
+
+In **Trust setup → Managed keys**, open **Add AWS KMS key**. Select the role and Region, then use **Discover aliases** with a customer alias prefix or enter an exact key ARN. The preview scans up to 500 alias records in the enrolled account and Region and marks partial coverage. An alias connection tracks the resolved ARN and reads the state of up to eight previously observed keys each refresh. You can link a verifier path manually when your signed evidence is unavailable.
+
+Trustspan routes an alias change, provider state change or lost coverage to the workflow owners it can identify. Verify client behavior independently after the provider change. Disabling a key in KMS controls operations at KMS. A client that already trusts the public key can still verify a signature outside KMS. The CycloneDX export records provider coverage and opaque key references. Replay with `node test/control/aws-kms.mjs`. Set `TRUSTSPAN_AWS_KMS_EVIDENCE` to retain the fixture snapshots and signed checkout incident. KMS enrollment currently monitors provider changes. Approved KMS writes and live AWS tenant qualification remain open. [AWS asymmetric keys and public key use](https://docs.aws.amazon.com/kms/latest/developerguide/asymmetric-key-specs.html)
+
 ### Run the Windows certificate collector
 
 On a domain-connected Windows runner with PowerShell 7 and access to the CA query interface, use the runner’s approved Windows identity. Discover enterprise CAs and their published template names. [Microsoft enterprise CA directory configuration](https://learn.microsoft.com/en-us/troubleshoot/windows-server/certificates-and-public-key-infrastructure-pki/no-certificate-templates-be-found)

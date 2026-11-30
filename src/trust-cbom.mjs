@@ -48,14 +48,18 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
   for (const source of managedKeys) {
     const observation = source.observation;
     if (!observation) continue;
+    const aws = source.kind === 'aws-kms';
     for (const version of observation.versions) {
       if (!version.fingerprint) continue;
       const reference = ref('managed-key', { source: source.id, version: version.version, fingerprint: version.fingerprint });
-      const algorithmRef = addAlgorithm('managed-signing-key', observation.algorithm, {});
+      const algorithmRef = addAlgorithm('managed-signing-key', version.algorithm ?? observation.algorithm, {});
       components.set(reference, asset('Managed public key ' + reference.slice(-12), reference,
         { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key', algorithmRef } }, [
-          property('source', 'vault-transit:' + source.coverage), property('key-version', version.version),
-          property('vault-verification-floor', observation.minVerify), property('observed-at', observation.observedAt),
+          property('source', (aws ? 'aws-kms:' : 'vault-transit:') + source.coverage),
+          ...(aws ? [property('kms-state-coverage', version.stateCoverage),
+            ...(version.stateCoverage === 'current' && ['current', 'partial'].includes(source.coverage) ? [property('kms-state', version.providerState)] : [])] :
+            [property('key-version', version.version), property('vault-verification-floor', observation.minVerify)]),
+          property('observed-at', observation.observedAt),
           property('key-version-retained', Boolean(version.retained)),
         ]));
       if (['current', 'partial'].includes(source.coverage)) {

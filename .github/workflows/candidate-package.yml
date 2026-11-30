@@ -51,7 +51,9 @@ jobs:
           docker build --platform linux/amd64 -f deploy/coordinator.Dockerfile -t "$image" .
           docker save "$image" | gzip -n > "dist/trustspan-coordinator-$RELEASE_VERSION-linux-amd64.tar.gz"
           helm package deploy/chart --version "$RELEASE_VERSION" --app-version "$RELEASE_VERSION" --destination dist
-          git archive "$GITHUB_SHA" LICENSE THIRD_PARTY_NOTICES.md README.md console docs fixtures policies schemas src package.json package-lock.json test/control/trust-connected.mjs test/control/artifact-admission.mjs test/trust-dns.mjs \
+          git archive "$GITHUB_SHA" LICENSE THIRD_PARTY_NOTICES.md README.md console docs fixtures policies schemas src package.json package-lock.json \
+            test/control/trust-connected.mjs test/control/artifact-admission.mjs test/control/issuer-actions.mjs \
+            test/control/managed-keys.mjs test/control/aws-kms.mjs test/trust-dns.mjs \
             | tar -xf - -C "$RUNNER_TEMP/cli"
           (
             cd "$RUNNER_TEMP/cli"
@@ -120,6 +122,12 @@ jobs:
           jq -e '.spdxVersion | startswith("SPDX-")' dist/trustspan-cli.spdx.json
           npm ci --ignore-scripts --prefix "$RUNNER_TEMP/cli"
           node --check "$RUNNER_TEMP/cli/src/release-cli.mjs"
+          (
+            cd "$RUNNER_TEMP/cli"
+            node test/control/issuer-actions.mjs
+            node test/control/managed-keys.mjs
+            node test/control/aws-kms.mjs
+          )
           node test/control/verify-matrix.mjs "$RUNNER_TEMP/evidence" "$GITHUB_SHA"
           node test/control/verify-rsa-matrix.mjs "$RUNNER_TEMP/rsa-evidence" "$GITHUB_SHA"
           go install sigs.k8s.io/kind@v0.33.0

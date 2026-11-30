@@ -124,6 +124,7 @@ export class ManagedKeyActions {
     assert.match(id, identifier);
     const source = this.keys.sources(target).find(item => item.id === id);
     assert.ok(source, 'Unknown managed key connection');
+    assert.notEqual(source.config.kind, 'aws-kms', 'Signing-key change requests require Vault Transit');
     return source;
   }
 
@@ -133,7 +134,7 @@ export class ManagedKeyActions {
   }
 
   access(target) {
-    return Object.fromEntries(this.keys.sources(target).flatMap(source => {
+    return Object.fromEntries(this.keys.sources(target).filter(source => source.config.kind !== 'aws-kms').flatMap(source => {
       const access = this.#access(target, source.id);
       if (!access) return [];
       return [[source.id, { revision: access.revision, active: source.revision === access.sourceRevision,

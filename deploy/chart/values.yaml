@@ -9,6 +9,8 @@ trustIntegrations:
   credentialsSecret: ""
   consoleSettingsSecret: ""
   allowedOrigins: ""
+  awsKmsRoles: {}
+serviceAccountAnnotations: {}
 storage:
   existingClaim: ""
   size: 2Gi

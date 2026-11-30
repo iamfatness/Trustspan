@@ -20,6 +20,7 @@ import { TrustGraph } from './trust-graph.mjs';
 import { IssuerLifecycle } from './trust-issuers.mjs';
 import { IssuerActions } from './trust-issuer-actions.mjs';
 import { ManagedKeys } from './trust-managed-keys.mjs';
+import { AwsKmsInventory } from './trust-aws-kms.mjs';
 import { ManagedKeyActions } from './trust-managed-key-actions.mjs';
 import { impactReport, impactSubjects } from './trust-impact.mjs';
 import { inventoryCbom } from './trust-cbom.mjs';
@@ -104,7 +105,7 @@ const discovery = discoveryWorker(trust, () => targets.keys(), target => setup.e
 const issuerLifecycle = new IssuerLifecycle(trust, setup, target => topology.map(target), writable);
 topology.issuerInventory = target => issuerLifecycle.snapshots(target);
 const issuerActions = new IssuerActions(trust, issuerLifecycle, setup, topology, writable);
-const managedKeys = new ManagedKeys(trust, setup, writable);
+const managedKeys = new ManagedKeys(trust, setup, writable, fetch, new AwsKmsInventory(process.env.TRUSTSPAN_AWS_KMS_ROLES));
 const keyActions = new ManagedKeyActions(trust, setup, managedKeys, writable);
 const port = Number(process.env.TRUSTSPAN_PORT ?? 8788);
 assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid listener port');
@@ -179,7 +180,7 @@ async function handle(req, res) {
     if (req.method === 'GET') return json(res, 200, { workflows: trust.list(transitionsTarget).map(({ id, name, policy }) => ({ id, name, policy })) });
     return json(res, 200, transitionReport(trust, transitionsTarget, await body(req)));
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|windows-observation|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action)$/.exec(path);
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|windows-observation|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
@@ -191,7 +192,11 @@ async function handle(req, res) {
       if (action === 'integrations') return json(res, 200, { ...setup.view(target), discovery: discovery.status(target) });
       if (action === 'access') return json(res, 200, { principals: setup.access(target, principals) });
       if (action === 'topology') return json(res, 200, topology.map(target));
-      if (action === 'managed-keys') return json(res, 200, { ...managedKeys.view(target), actionAccess: keyActions.access(target), actions: keyActions.list(target) });
+      if (action === 'managed-keys') {
+        const view = managedKeys.view(target);
+        if (!setup.can(principal, target, 'integrations')) view.awsRoles = [];
+        return json(res, 200, { ...view, actionAccess: keyActions.access(target), actions: keyActions.list(target) });
+      }
       if (action === 'managed-key-action') return json(res, 200, keyActions.report(target, url.searchParams.get('id')));
       if (action === 'cbom') {
         const now = Date.now();
@@ -216,11 +221,19 @@ async function handle(req, res) {
       if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
       if (action === 'topology' && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
       if (['adcs-observation', 'windows-observation'].includes(action)) allow(principal, target, 'operator');
-      if (['issuers', 'refresh-issuer', 'issuer-write-access', 'managed-keys', 'refresh-key', 'managed-key-access'].includes(action) &&
+      if (['issuers', 'refresh-issuer', 'issuer-write-access', 'managed-keys', 'refresh-key', 'managed-key-access', 'managed-key-discovery'].includes(action) &&
         !setup.can(principal, target, 'integrations')) {
         problem(403, 'Integration management access is required');
       }
       const input = await body(req);
+      if (action === 'managed-key-discovery') {
+        try {
+          return json(res, 200, await managedKeys.discover(target, input));
+        } catch (error) {
+          if (error.code === 'ERR_ASSERTION') throw error;
+          problem(502, 'Could not discover AWS KMS aliases. Check the enrolled role, ListAliases access, and Region.');
+        }
+      }
       if (action === 'managed-key-access') {
         keyActions.configure(target, principal.id, input);
         return json(res, 200, { actionAccess: keyActions.access(target) });

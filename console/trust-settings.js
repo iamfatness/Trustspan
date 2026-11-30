@@ -1083,7 +1083,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
   }
 
   function renderManagedKeys(parent, view, target) {
-    const editable = target.integrations && view.storageReady;
+    const editable = Boolean(target.integrations);
+    const vaultEditable = editable && view.storageReady;
+    const cloudEditable = editable && view.awsRoles?.length;
     function actionEditor(container, source, access) {
       const details = node(container, 'details', '', 'trust-draft');
       node(details, 'summary', access?.active ? 'Edit key action access' : 'Enroll key action access');
@@ -1187,21 +1189,18 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       }
     }
 
-    function editor(container, source) {
-      const form = node(container, 'form', '', 'trust-settings-form');
+    function commonFields(form, source) {
       const id = field(form, 'Connection ID', { value: source?.id ?? '' });
       id.pattern = '[a-z][a-z0-9-]{0,62}';
       id.readOnly = Boolean(source);
       const label = field(form, 'Connection name', { value: source?.label });
-      const origin = field(form, 'Vault HTTPS origin', { type: 'url', value: source?.origin });
-      const namespace = field(form, 'Vault namespace', { value: source?.namespace, optional: true });
-      const scope = field(form, 'Transit mount', { value: source?.scope ?? 'transit' });
-      const name = field(form, 'Transit key name', { value: source?.name });
+      return { id, label };
+    }
+
+    function scheduleAndBindings(form, source) {
       const interval = field(form, 'Refresh interval in minutes', { type: 'number', value: source?.intervalMinutes ?? 5 });
       interval.min = '1';
       interval.max = '1440';
-      const token = field(form, 'Vault Transit inventory token', { type: 'password', optional: Boolean(source),
-        hint: 'Grant read access to this named key’s metadata. Leave blank when keeping the current token and key.' });
       const choices = node(form, 'details', '', 'trust-draft');
       node(choices, 'summary', 'Link verifier paths manually');
       const bindingKey = item => item.workflow + '/' + item.path;
@@ -1214,11 +1213,70 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       if (!paths.length) node(choices, 'p', 'Enroll a signed webhook, federation, or artifact verifier on a required workflow path.');
       const orphaned = (source?.bindings ?? []).filter(binding => !paths.some(path => bindingKey(path.binding) === bindingKey(binding)));
       if (orphaned.length) node(choices, 'p', 'Saving removes links to verifier paths that are no longer enrolled.', 'meta');
+      return () => ({ intervalMinutes: interval.valueAsNumber, bindings: paths.filter(item => item.control.checked).map(item => item.binding) });
+    }
+
+    function vaultEditor(container, source) {
+      const form = node(container, 'form', '', 'trust-settings-form');
+      const { id, label } = commonFields(form, source);
+      const origin = field(form, 'Vault HTTPS origin', { type: 'url', value: source?.origin });
+      const namespace = field(form, 'Vault namespace', { value: source?.namespace, optional: true });
+      const scope = field(form, 'Transit mount', { value: source?.scope ?? 'transit' });
+      const name = field(form, 'Transit key name', { value: source?.name });
+      const token = field(form, 'Vault Transit inventory token', { type: 'password', optional: Boolean(source),
+        hint: 'Grant read access to this named key’s metadata. Leave blank when keeping the current token and key.' });
+      const settings = scheduleAndBindings(form, source);
       perform(form, 'Save managed key connection', async () => {
         await api('managed-keys', { id: id.value.trim(), revision: source?.revision ?? null, token: token.value,
           configuration: { label: label.value.trim(), origin: origin.value.trim(), namespace: namespace.value.trim(),
-            scope: scope.value.trim(), name: name.value.trim(), intervalMinutes: interval.valueAsNumber,
-            bindings: paths.filter(item => item.control.checked).map(item => item.binding) } });
+            scope: scope.value.trim(), name: name.value.trim(), ...settings() } });
+        await render();
+      });
+    }
+
+    function kmsEditor(container, source) {
+      const form = node(container, 'form', '', 'trust-settings-form');
+      const { id, label } = commonFields(form, source);
+      const role = field(form, 'AWS inventory role', { choices: view.awsRoles.map(arn => [arn, arn]),
+        value: view.awsRoles.includes(source?.roleArn) ? source.roleArn : view.awsRoles[0] });
+      const region = field(form, 'AWS Region', { value: source?.region });
+      const ref = field(form, 'KMS alias or key ARN', { value: source?.reference });
+      const find = node(form, 'details', '', 'trust-draft');
+      node(find, 'summary', 'Discover aliases');
+      const aliasPrefix = field(find, 'Alias prefix', { value: 'alias/' });
+      const lookup = node(find, 'button', 'Find KMS aliases', 'plain');
+      lookup.type = 'button';
+      const status = node(find, 'p', '', 'meta');
+      status.setAttribute('role', 'status');
+      const selection = node(find, 'div');
+      const clearDiscovery = () => { selection.replaceChildren(); status.textContent = ''; };
+      role.addEventListener('change', clearDiscovery);
+      region.addEventListener('input', clearDiscovery);
+      aliasPrefix.addEventListener('input', clearDiscovery);
+      lookup.addEventListener('click', async () => {
+        const input = { roleArn: role.value, region: region.value.trim(), prefix: aliasPrefix.value.trim() };
+        lookup.disabled = true;
+        clearDiscovery();
+        status.textContent = 'Reading aliases…';
+        try {
+          const found = await api('managed-key-discovery', input);
+          if (role.value !== input.roleArn || region.value.trim() !== input.region || aliasPrefix.value.trim() !== input.prefix) return;
+          status.textContent = (found.aliases.length ? found.aliases.length + (found.aliases.length === 1 ? ' alias found' : ' aliases found') :
+            'No matching customer aliases') + (found.partial ? ' · Partial coverage' : '');
+          if (!found.aliases.length) return;
+          const discovered = field(selection, 'Discovered alias', { value: found.aliases[0].name,
+            choices: found.aliases.map(item => [item.name, item.name + ' · …' + item.keyArn.slice(-12)]) });
+          const choose = node(selection, 'button', 'Use selected alias', 'plain');
+          choose.type = 'button';
+          choose.addEventListener('click', () => { ref.value = discovered.value; ref.focus(); });
+        } catch (error) { status.textContent = error.message; }
+        finally { lookup.disabled = false; }
+      });
+      const settings = scheduleAndBindings(form, source);
+      perform(form, 'Save KMS key connection', async () => {
+        await api('managed-keys', { id: id.value.trim(), revision: source?.revision ?? null, token: '',
+          configuration: { kind: 'aws-kms', label: label.value.trim(), roleArn: role.value, region: region.value.trim(),
+            reference: ref.value.trim(), ...settings() } });
         await render();
       });
     }
@@ -1226,20 +1284,29 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     for (const source of view.sources) {
       const block = section(parent, source.label);
       const access = view.actionAccess?.[source.id];
-      node(block, 'p', ['Vault Transit', source.coverage, source.observation && 'Observed ' + new Date(source.observation.observedAt).toLocaleString()]
+      const aws = source.kind === 'aws-kms';
+      node(block, 'p', [aws ? 'AWS KMS' : 'Vault Transit', source.coverage, source.observation && 'Observed ' + new Date(source.observation.observedAt).toLocaleString()]
         .filter(Boolean).join(' · '), 'meta');
       if (source.error) node(block, 'p', source.error, 'meta');
       if (source.observation) {
         const snapshot = source.observation;
-        node(block, 'p', snapshot.algorithm + ' · Latest version ' + snapshot.latest);
-        const floor = snapshot.supportsSigning ? 'Vault verification floor' : 'Vault decryption floor';
-        node(block, 'p', floor + ' · version ' + snapshot.minVerify, 'meta');
+        node(block, 'p', snapshot.algorithm + ' · ' + (aws ?
+          (source.coverage === 'stale' ? 'Last observed state ' : '') + snapshot.keyState : 'Latest version ' + snapshot.latest));
+        if (aws) {
+          node(block, 'p', source.reference + ' · ' + source.region, 'meta trust-fingerprint');
+          if (snapshot.usage) node(block, 'p', { SIGN_VERIFY: 'Signing and verification', ENCRYPT_DECRYPT: 'Encryption and decryption',
+            GENERATE_VERIFY_MAC: 'MAC generation and verification', KEY_AGREEMENT: 'Key agreement', ENCAPSULATE_DECAPSULATE: 'Key encapsulation' }[snapshot.usage] ??
+            snapshot.usage, 'meta');
+        }
+        else node(block, 'p', (snapshot.supportsSigning ? 'Vault verification floor' : 'Vault decryption floor') + ' · version ' + snapshot.minVerify, 'meta');
         if (snapshot.exportable) node(block, 'p', 'Vault reports that key export is enabled.', 'meta');
         const versions = node(block, 'details', '', 'trust-draft');
-        node(versions, 'summary', 'Observed key versions');
-        for (const { version, fingerprint, retained } of snapshot.versions) {
-          node(versions, 'p', 'Version ' + version + (retained ? ' · Previously observed' : '') +
-            (version < snapshot.minVerify ? ' · Below Vault verification or decryption floor' : ''), 'meta');
+        node(versions, 'summary', aws ? 'Observed key identities' : 'Observed key versions');
+        for (const { version, fingerprint, retained, providerState, stateCoverage } of snapshot.versions) {
+          const key = aws ? 'KMS key …' + version.slice(-12) + ' · ' +
+            (stateCoverage === 'current' && ['current', 'partial'].includes(source.coverage) ? providerState : 'Provider state unverified') : 'Version ' + version;
+          node(versions, 'p', key + (retained ? ' · Previously observed public key' : '') +
+            (!aws && version < snapshot.minVerify ? ' · Below Vault verification or decryption floor' : ''), 'meta');
           if (fingerprint) node(versions, 'code', fingerprint, 'trust-fingerprint');
         }
       }
@@ -1248,21 +1315,26 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         for (const item of source.matches) {
           const path = node(paths, 'li', '', 'trust-path');
           node(path, 'strong', item.name + ' · ' + item.from + ' → ' + item.to);
+          const match = item.versions ? 'Public key matches multiple provider keys' :
+            aws ? 'KMS key …' + item.version?.slice(-12) : 'version ' + item.version;
           node(path, 'div', [item.owner?.name ?? 'Owner unresolved', item.vantage,
-            item.basis === 'signed-verifier' ? 'Signed verifier · version ' + item.version + ' · ' + words(item.client) :
+            item.basis === 'signed-verifier' ? 'Signed verifier · ' + match + ' · ' + words(item.client) :
               'Manually linked · client evidence unverified'].filter(Boolean).join(' · '), 'meta');
         }
       } else node(block, 'p', 'No signed verifier matches or manual workflow links.', 'meta');
-      requestAction(block, source, access);
-      if (editable) {
+      if (!aws) requestAction(block, source, access);
+      if (aws ? editable : vaultEditable) {
         perform(node(block, 'form', '', 'trust-form'), 'Refresh key inventory', async () => {
           await api('refresh-key', { id: source.id });
           await render();
         });
-        const edit = node(block, 'details', '', 'trust-draft');
-        node(edit, 'summary', 'Edit managed key connection');
-        editor(edit, source);
-        actionEditor(block, source, access);
+        if (!aws || cloudEditable) {
+          const edit = node(block, 'details', '', 'trust-draft');
+          node(edit, 'summary', aws ? 'Edit KMS key connection' : 'Edit managed key connection');
+          if (aws) kmsEditor(edit, source);
+          else vaultEditor(edit, source);
+        }
+        if (!aws) actionEditor(block, source, access);
         const disconnect = node(block, 'details', '', 'trust-draft');
         node(disconnect, 'summary', 'Remove this connection');
         perform(node(disconnect, 'form', '', 'trust-form'), 'Remove managed key connection', async () => {
@@ -1271,11 +1343,17 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         });
       }
     }
-    if (editable) {
+    if (vaultEditable) {
       const add = node(parent, 'details', '', 'trust-draft');
       node(add, 'summary', 'Add Vault Transit key');
       add.open = !view.sources.length;
-      editor(add);
+      vaultEditor(add);
+    }
+    if (cloudEditable) {
+      const add = node(parent, 'details', '', 'trust-draft');
+      node(add, 'summary', 'Add AWS KMS key');
+      add.open = !view.sources.length && !vaultEditable;
+      kmsEditor(add, null);
     }
     actionReviews();
   }

@@ -55,9 +55,11 @@ const config = put('config.json', { schemaVersion: 1, principals: Object.entries
 const verify = put('verification.json', verification);
 const approveKey = put('approve.pem', reviewer.privateKey);
 const port = 35621;
+const awsRole = 'arn:aws:iam::123456789012:role/TrustspanInventory';
 const server = spawn(process.execPath, ['src/release-server.mjs', config, join(dir, 'test.sqlite')],
   { env: { ...process.env, TRUSTSPAN_PORT: String(port), TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: randomBytes(32).toString('hex'),
-    TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS: 'https://127.0.0.1:1' },
+    TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS: 'https://127.0.0.1:1',
+    TRUSTSPAN_AWS_KMS_ROLES: JSON.stringify({ [selected.targetId]: [{ roleArn: awsRole }] }) },
     windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] });
 const base = 'http://127.0.0.1:' + port;
 const until = async fn => {
@@ -103,6 +105,12 @@ try {
   assert.doesNotMatch(JSON.stringify(initialInventory), /fixture-key-token/);
   const keyAccessAPI = keyAPI.replace(/managed-keys$/, 'managed-key-access');
   const keyActionAPI = keyAPI.replace(/managed-keys$/, 'managed-key-action');
+  const keyDiscoverAPI = keyAPI.replace(/managed-keys$/, 'managed-key-discovery');
+  const forbiddenQuery = { roleArn: 'arn:aws:iam::000000000000:role/Other', region: 'us-east-1', prefix: 'alias/' };
+  assert.equal((await keyRequest('operator', keyDiscoverAPI, forbiddenQuery)).status, 403);
+  assert.equal((await keyRequest('admin', keyDiscoverAPI, forbiddenQuery)).status, 409);
+  assert.deepEqual(await (await keyRequest('approver', keyAPI)).json().then(item => item.awsRoles), []);
+  assert.deepEqual(await (await keyRequest('admin', keyAPI)).json().then(item => item.awsRoles), [awsRole]);
   const keyWriteAccess = { source: initialKey.id, sourceRevision: initialInventory.sources[0].revision,
     revision: null, token: 'fixture-action-token', configuration: { rotate: true, retire: true } };
   assert.equal((await keyRequest('operator', keyAccessAPI, keyWriteAccess)).status, 403);
@@ -636,16 +644,33 @@ try {
   const keyProposal = { id: hash('key rotation request'), source: keyItems[0].id, operator: 'operator-console', action: 'rotate',
     reason: 'Rotate payment webhook signing key', before: { latest: 2, previous: { fingerprint: keyIdentity, version: 2 } },
     impact: [{ workflow: 'checkout', owner: 'Payments support' }] };
+  const keyArn = 'arn:aws:kms:us-east-1:123456789012:key/6671408a-378a-4614-a63a-08acf86cb903';
+  const cloudAlias = 'alias/payments/checkout';
+  await page.route('**' + keyDiscoverAPI, async route => {
+    assert.deepEqual(route.request().postDataJSON(), { roleArn: awsRole, region: 'us-east-1', prefix: 'alias/payments/' });
+    await route.fulfill({ json: { aliases: [{ name: cloudAlias, keyArn }], scanned: 1, partial: true } });
+  });
   await page.route('**' + keyAPI, async route => {
     if (route.request().method() === 'POST') {
       const input = route.request().postDataJSON();
       assert.equal(input.token, '');
-      assert.equal(input.revision, keyItems[0].revision);
-      assert.deepEqual(input.configuration.bindings, [{ workflow: 'checkout', path: keyPath }]);
-      keyItems[0] = { ...keyItems[0], bindings: input.configuration.bindings,
-        matches: [{ ...keyItems[0].matches[0], basis: 'declared' }] };
+      if (input.configuration.kind === 'aws-kms') {
+        assert.deepEqual(input, { id: 'cloud-checkout', revision: null, token: '',
+          configuration: { kind: 'aws-kms', roleArn: awsRole, region: 'us-east-1', reference: cloudAlias,
+            label: 'Checkout KMS', intervalMinutes: 5, bindings: [] } });
+        keyItems.push({ ...input.configuration, id: input.id, revision: hash(input), coverage: 'current',
+          observation: { observedAt: new Date().toISOString(), algorithm: 'ECC_NIST_EDWARDS25519', keyState: 'Disabled',
+            versions: [{ version: keyArn, fingerprint: keyIdentity, retained: true, providerState: 'Disabled', stateCoverage: 'current' }] },
+          matches: [{ name: 'Checkout', from: 'Webhook', to: 'Gateway', owner: { name: 'Payments support' },
+            basis: 'signed-verifier', version: keyArn, client: 'accepted' }] });
+      } else {
+        assert.equal(input.revision, keyItems[0].revision);
+        assert.deepEqual(input.configuration.bindings, [{ workflow: 'checkout', path: keyPath }]);
+        keyItems[0] = { ...keyItems[0], bindings: input.configuration.bindings,
+          matches: [{ ...keyItems[0].matches[0], basis: 'declared' }] };
+      }
     }
-    await route.fulfill({ json: { storageReady: true, sources: keyItems, actions: keyRecord ? [keyRecord] : [],
+    await route.fulfill({ json: { storageReady: true, awsRoles: [awsRole], sources: keyItems, actions: keyRecord ? [keyRecord] : [],
       actionAccess: { [keyItems[0].id]: { revision: hash('key access'), active: true, rotate: true, retire: true } },
       paths: [{ workflow: 'checkout', path: keyPath, name: 'Checkout', from: 'Webhook', to: 'Gateway' }] } });
   });
@@ -712,6 +737,30 @@ try {
       await keyClientPending.scrollIntoViewIfNeeded();
       await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-managed-key-actions-' + width + '.png') });
     }
+  }
+  await page.getByText('Add AWS KMS key', { exact: true }).click();
+  const addKms = page.locator('details').filter({ has: page.getByText('Add AWS KMS key', { exact: true }) });
+  await addKms.getByLabel('Connection ID').fill('cloud-checkout');
+  await addKms.getByLabel('Connection name').fill('Checkout KMS');
+  await addKms.getByLabel('AWS Region').fill('us-east-1');
+  await addKms.getByText('Discover aliases', { exact: true }).click();
+  await addKms.getByLabel('Alias prefix').fill('alias/payments/');
+  await addKms.getByRole('button', { name: 'Find KMS aliases' }).click();
+  await addKms.getByText('1 alias found · Partial coverage', { exact: true }).waitFor();
+  await addKms.getByRole('button', { name: 'Use selected alias' }).click();
+  assert.equal(await addKms.getByLabel('KMS alias or key ARN').inputValue(), cloudAlias);
+  await addKms.getByRole('button', { name: 'Save KMS key connection' }).click();
+  const cloudBlock = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Checkout KMS', exact: true }) })
+    .filter({ has: page.getByText('ECC_NIST_EDWARDS25519 · Disabled') }).last();
+  await cloudBlock.getByText(/Signed verifier · KMS key.*accepted/).waitFor();
+  await cloudBlock.getByText('Observed key identities', { exact: true }).click();
+  await cloudBlock.getByText(/Disabled · Previously observed public key/).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await cloudBlock.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-aws-kms-' + width + '.png'),
+    });
   }
   const westTarget = 'west-fixture';
   const westVersion = hash('west workflow');

@@ -70,12 +70,25 @@ function preserveVersions(current, prior) {
     partial: current.partial || versions.size > maxVersions };
 }
 
+function preserveCloudIdentities(current, prior) {
+  const versions = new Map(current.versions.map(item => [item.version, item]));
+  for (const item of prior?.versions ?? []) {
+    const fresh = versions.get(item.version);
+    if (fresh?.fingerprint && item.fingerprint) assert.equal(item.fingerprint, fresh.fingerprint, 'KMS returned new public material for a pinned key ARN');
+    if (!fresh) versions.set(item.version, { ...item, retained: true, stateCoverage: 'unverified' });
+    else if (!fresh.fingerprint && item.fingerprint) versions.set(item.version,
+      { ...fresh, fingerprint: item.fingerprint, jwkThumbprint: item.jwkThumbprint, retained: true });
+  }
+  return { ...current, versions: [...versions.values()].slice(0, maxVersions), partial: current.partial || versions.size > maxVersions };
+}
+
 export class ManagedKeys {
-  constructor(trust, setup, writable, fetcher = fetch) {
+  constructor(trust, setup, writable, fetcher = fetch, kms = null) {
     this.trust = trust;
     this.setup = setup;
     this.writable = writable;
     this.fetcher = fetcher;
+    this.kms = kms;
     this.db = trust.db;
     this.running = new Map();
     this.nextTickAt = 0;
@@ -90,8 +103,14 @@ export class ManagedKeys {
       .map(row => ({ ...row, config: JSON.parse(row.config) }));
   }
 
-  readSource(target, source) {
+  readSource(target, source, prior) {
+    if (source.config.kind === 'aws-kms') return this.kms.read(target, source.config, prior);
     return readVaultKey(source.config, this.setup.open(target, source.secret).token, this.fetcher);
+  }
+
+  discover(target, input) {
+    assert.ok(this.kms, 'AWS KMS discovery is not configured');
+    return this.kms.discover(target, input);
   }
 
   configure(target, actor, input) {
@@ -108,15 +127,12 @@ export class ManagedKeys {
         this.db.prepare('DELETE FROM trust_key_connections WHERE scope=? AND id=?').run(scope, input.id);
       } else {
         assert.ok(prior || sources.length < 64, 'A target can enroll up to 64 named keys');
-        requireShape(input.configuration, ['label', 'origin', 'namespace', 'scope', 'name', 'intervalMinutes', 'bindings']);
-        const { label, origin, namespace, scope: path, name, intervalMinutes, bindings } = input.configuration;
-        const url = new URL(origin);
-        assert.ok(url.protocol === 'https:' && url.href === url.origin + '/' && this.setup.allowed.has(url.origin),
-          'Use an allowlisted HTTPS Vault origin');
+        const aws = input.configuration.kind === 'aws-kms';
+        requireShape(input.configuration, ['label', 'intervalMinutes', 'bindings',
+          ...(aws ? ['kind', 'roleArn', 'region', 'reference'] : ['origin', 'namespace', 'scope', 'name'])]);
+        assert.ok(!prior || (prior.config.kind === 'aws-kms') === aws, 'Create a new connection when changing provider');
+        const { label, intervalMinutes, bindings } = input.configuration;
         assert.ok(typeof label === 'string' && label.trim() && label.length <= 100 && !/[\r\n\0]/.test(label), 'Enter a connection name');
-        assert.ok(typeof namespace === 'string' && (namespace === '' || mount.test(namespace)), 'Enter a Vault namespace or leave it blank');
-        assert.match(path, mount, 'Enter the exact Transit mount');
-        assert.match(name, component, 'Enter the exact Transit key name');
         assert.ok(within(intervalMinutes, 1, 1440), 'Enter a refresh interval of 1–1440 minutes');
         assert.ok(Array.isArray(bindings) && bindings.length <= 32, 'Select up to 32 verifier paths');
         const available = new Set(this.#paths(this.trust.list(target)).map(item => hash({ workflow: item.workflow, path: item.path })));
@@ -127,14 +143,28 @@ export class ManagedKeys {
           assert.ok(available.has(hash(binding)), 'Manual key link is outside the target verifier paths');
         }
         assert.equal(new Set(bindings.map(hash)).size, bindings.length, 'Select each verifier path once');
-        const sameKey = source => source.config.origin === url.origin && source.config.namespace === namespace &&
-          source.config.scope === path && source.config.name === name;
-        assert.ok(!sources.some(source => source.id !== input.id && sameKey(source)), 'This Transit key is already enrolled on the target');
+        let location;
+        if (aws) {
+          assert.ok(this.kms, 'AWS KMS is not configured');
+          location = { kind: 'aws-kms', ...this.kms.validate(target, input.configuration) };
+          assert.equal(input.token, '', 'AWS KMS uses the deployed role enrollment');
+        } else {
+          const { origin, namespace, scope: path, name } = input.configuration;
+          const url = new URL(origin);
+          assert.ok(url.protocol === 'https:' && url.href === url.origin + '/' && this.setup.allowed.has(url.origin),
+            'Use an allowlisted HTTPS Vault origin');
+          assert.ok(typeof namespace === 'string' && (namespace === '' || mount.test(namespace)), 'Enter a Vault namespace or leave it blank');
+          assert.match(path, mount, 'Enter the exact Transit mount');
+          assert.match(name, component, 'Enter the exact Transit key name');
+          location = { origin: url.origin, namespace, scope: path, name };
+        }
+        const sameKey = source => Object.entries(location).every(([field, value]) => source.config[field] === value);
+        assert.ok(!sources.some(source => source.id !== input.id && sameKey(source)), 'This ' + (aws ? 'KMS reference' : 'Transit key') + ' is already enrolled on the target');
         const same = prior && sameKey(prior);
-        assert.ok(typeof input.token === 'string' && input.token.length <= 4096 && !/[\s\0]/.test(input.token) && (input.token || same),
-          'Enter the scoped Vault Transit read credential');
-        const config = { label: label.trim(), origin: url.origin, namespace, scope: path, name, intervalMinutes, bindings };
-        const secret = input.token ? this.setup.secretBox(target, { token: input.token }) : prior.secret;
+        if (!aws) assert.ok(typeof input.token === 'string' && input.token.length <= 4096 && !/[\s\0]/.test(input.token) &&
+          (input.token || same), 'Enter the scoped Vault Transit read credential');
+        const config = { label: label.trim(), ...location, intervalMinutes, bindings };
+        const secret = aws ? '' : input.token ? this.setup.secretBox(target, { token: input.token }) : prior.secret;
         const revision = hash({ config, secret, prior: prior?.revision ?? null });
         this.db.prepare('INSERT INTO trust_key_connections VALUES (?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET' +
           ' revision=excluded.revision,config=excluded.config,secret=excluded.secret').run(scope, input.id, revision, JSON.stringify(config), secret);
@@ -159,20 +189,27 @@ export class ManagedKeys {
   }
 
   #matches(source, observation, workflows) {
-    const identities = new Map(observation?.versions.flatMap(item => [item.fingerprint, item.jwkThumbprint].filter(Boolean)
-      .map(id => [id, item.version])) ?? []);
+    const identities = new Map();
+    for (const item of observation?.versions ?? []) {
+      for (const id of [item.fingerprint, item.jwkThumbprint].filter(Boolean)) {
+        if (!identities.has(id)) identities.set(id, new Set());
+        identities.get(id).add(item.version);
+      }
+    }
     const bindings = new Set(source.config.bindings.map(hash));
     return workflows.flatMap(workflow => workflow.health.paths.flatMap(path => {
       if (!operationProfiles.includes(workflow.decisions?.[path.path.id]?.profile)) return [];
       const declared = bindings.has(hash({ workflow: workflow.id, path: path.path.id }));
       return pathChecks(path).flatMap(check => {
         const receipt = check.decisions?.find(item => item.purpose === 'operation' && ['accepted', 'denied', 'policy-violation'].includes(item.status));
-        const version = identities.get(receipt?.decision?.credentialSha256) ?? null;
-        if (!version && !declared) return [];
+        const versions = [...(identities.get(receipt?.decision?.credentialSha256) ?? [])];
+        const observed = versions.length > 0;
+        if (!observed && !declared) return [];
         return [{ workflow: workflow.id, workflowVersion: workflow.version, name: workflow.name, path: path.path.id, vantage: check.vantage ?? null,
           from: path.path.from.name, to: path.path.to.name, owner: path.owner ?? path.path.to.ci?.support ?? null,
-          basis: version ? 'signed-verifier' : 'declared', version, client: version ? receipt.status : 'unverified',
-          observedAt: version ? receipt.decision.observedAt : null }];
+          basis: observed ? 'signed-verifier' : 'declared', version: versions.length === 1 ? versions[0] : null,
+          ...(versions.length > 1 && { versions }), client: observed ? receipt.status : 'unverified',
+          observedAt: observed ? receipt.decision.observedAt : null }];
       });
     }));
   }
@@ -195,13 +232,13 @@ export class ManagedKeys {
 
   view(target, now = Date.now()) {
     const workflows = this.trust.view(target, now).workflows;
-    return { storageReady: Boolean(this.setup.key), paths: this.#paths(this.trust.list(target)),
+    return { storageReady: Boolean(this.setup.key), awsRoles: this.kms?.roles(target) ?? [], paths: this.#paths(this.trust.list(target)),
       sources: this.sources(target).map(source => {
         const inventory = this.#inventory(target, source);
         const current = inventory.observation;
         const coverage = !current ? 'unverified' : inventory.error ||
           Date.parse(current.observedAt) + source.config.intervalMinutes * 120_000 <= now ? 'stale' : current.partial ? 'partial' : 'current';
-        return { id: source.id, revision: source.revision, ...source.config, ...inventory, coverage,
+        return { id: source.id, revision: source.revision, kind: 'vault-pki', ...source.config, ...inventory, coverage,
           matches: this.#matches(source, current, workflows) };
       }) };
   }
@@ -217,11 +254,16 @@ export class ManagedKeys {
     const run = (async () => {
       let current;
       let error;
+      const aws = source.config.kind === 'aws-kms';
       try {
-        const collected = await this.readSource(target, source);
-        current = { ...preserveVersions(collected, previous.observation), observedAt: date(Date.now()) };
+        const collected = await this.readSource(target, source, previous.observation);
+        const snapshot = aws ? preserveCloudIdentities(collected, previous.observation) : preserveVersions(collected, previous.observation);
+        current = { ...snapshot, observedAt: date(Date.now()) };
       } catch (cause) {
-        error = cause.status ? 'Vault returned HTTP ' + cause.status + '.' : 'Could not read the enrolled Transit key.';
+        if (aws) error = cause.name === 'NotFoundException' ? 'The enrolled KMS reference could not be resolved.' :
+          ['AccessDeniedException', 'UnrecognizedClientException', 'ExpiredTokenException'].includes(cause.name) ? 'AWS KMS denied access to the enrolled reference.' :
+            'Could not verify the enrolled KMS reference.';
+        else error = cause.status ? 'Vault returned HTTP ' + cause.status + '.' : 'Could not read the enrolled Transit key.';
       }
       return this.trust.transaction(() => {
         if (!this.writable() || !this.sources(target).some(item => item.id === id && item.revision === source.revision)) return;
@@ -238,14 +280,30 @@ export class ManagedKeys {
 
   #notify(target, source, current, previous, at) {
     const before = previous.observation;
+    const aws = source.config.kind === 'aws-kms';
+    const provider = aws ? 'AWS KMS' : 'Vault';
     const signals = new Map();
-    if (!current && !previous.error) signals.set('coverage-lost', 'Vault key coverage lost');
-    if (current && previous.error && previous.checkedAt) signals.set('coverage-restored', 'Vault key coverage restored');
-    if (before && current && current.minVerify !== before.minVerify) {
+    if (!current && !previous.error) signals.set('coverage-lost', provider + ' key coverage lost');
+    if (current && previous.error && previous.checkedAt) signals.set('coverage-restored', provider + ' key coverage restored');
+    if (aws && current && current.keyArn !== before?.keyArn && before) {
+      signals.set('alias-target-changed', 'KMS alias target changed from …' + before.keyArn.slice(-12) + ' to …' + current.keyArn.slice(-12));
+    }
+    if (aws && current && current.keyState !== before?.keyState && (before || current.keyState !== 'Enabled')) {
+      signals.set('provider-state-changed', 'KMS key state is ' + current.keyState);
+    }
+    if (aws && current && before) {
+      const priorStates = new Map(before.versions.map(item => [item.version, item.providerState]));
+      const changed = current.versions.filter(item => item.version !== current.keyArn && item.stateCoverage === 'current' &&
+        priorStates.has(item.version) && priorStates.get(item.version) !== item.providerState);
+      if (changed.length) signals.set('prior-key-state-changed', changed.map(item => 'Prior KMS key …' + item.version.slice(-12) + ' is ' + item.providerState).join(', '));
+      if (current.partial && !before.partial) signals.set('history-coverage-lost', 'Some prior KMS key states are unverified');
+      if (!current.partial && before.partial) signals.set('history-coverage-restored', 'Prior KMS key state coverage restored');
+    }
+    if (!aws && before && current && current.minVerify !== before.minVerify) {
       const kind = current.supportsSigning ? 'verification' : 'decryption';
       signals.set(kind + '-floor-changed', 'Vault ' + kind + ' floor changed from ' + before.minVerify + ' to ' + current.minVerify);
     }
-    if (before && current && current.latest !== before.latest) {
+    if (!aws && before && current && current.latest !== before.latest) {
       signals.set('version-changed', 'Vault latest version changed from ' + before.latest + ' to ' + current.latest);
     }
     if (!signals.size) return;
@@ -270,14 +328,17 @@ export class ManagedKeys {
   tick(targets, now = Date.now()) {
     if (!this.writable() || now < this.nextTickAt || this.running.size >= 8) return;
     this.nextTickAt = now + 5000;
+    const due = [];
+    const checkedAt = this.db.prepare('SELECT checked_at FROM trust_key_inventory WHERE scope=? AND id=? AND revision=?');
     for (const target of targets) {
+      const scope = this.setup.scope(target);
       for (const source of this.sources(target)) {
-        if (this.running.size >= 8) return;
-        const checked = Date.parse(this.#inventory(target, source).checkedAt);
-        if (!Number.isFinite(checked) || checked + source.config.intervalMinutes * 60_000 <= now) {
-          void this.refresh(target, source.id).catch(() => {});
-        }
+        if (this.running.has(scope + ':' + source.id)) continue;
+        const checked = checkedAt.get(scope, source.id, source.revision)?.checked_at ?? 0;
+        if (!checked || checked + source.config.intervalMinutes * 60_000 <= now) due.push({ target, id: source.id, checked });
       }
     }
+    due.sort((a, b) => a.checked - b.checked);
+    for (const { target, id } of due.slice(0, 8 - this.running.size)) void this.refresh(target, id).catch(() => {});
   }
 }
