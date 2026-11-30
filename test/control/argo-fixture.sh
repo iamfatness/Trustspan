@@ -1,12 +1,42 @@
 #!/usr/bin/env bash
 
+argo_fixture_configure_redis() {
+  # A headless service keeps the fixture cache on the pod network when the
+  # ephemeral kind runner intermittently drops Redis ClusterIP connections.
+  "${kube[@]}" -n argocd apply -f - <<'YAML'
+apiVersion: v1
+kind: Service
+metadata:
+  name: trustspan-redis
+spec:
+  clusterIP: None
+  selector: {app.kubernetes.io/name: argocd-redis}
+  ports: [{name: redis, port: 6379, targetPort: 6379}]
+YAML
+  "${kube[@]}" -n argocd patch configmap argocd-cmd-params-cm --type=merge \
+    -p '{"data":{"redis.server":"trustspan-redis.argocd.svc:6379"}}'
+  "${kube[@]}" -n argocd rollout restart deployment/argocd-repo-server deployment/argocd-server statefulset/argocd-application-controller
+  for resource in deployment/argocd-redis deployment/argocd-repo-server deployment/argocd-server statefulset/argocd-application-controller; do
+    "${kube[@]}" -n argocd rollout status "$resource" --timeout=180s
+  done
+  for resource in deployment/argocd-repo-server statefulset/argocd-application-controller; do
+    "${kube[@]}" -n argocd exec "$resource" -- bash -ec '
+      for attempt in {1..15}; do
+        if timeout 3 bash -c "true >/dev/tcp/trustspan-redis.argocd.svc/6379"; then exit 0; fi
+        sleep 1
+      done
+      echo "The Argo CD fixture cannot connect to Redis" >&2
+      exit 1
+    '
+  done
+}
+
 argo_fixture_install() {
   local work="$1"
   "${kube[@]}" create namespace argocd
   curl --fail --silent --show-error --location --retry 3 https://raw.githubusercontent.com/argoproj/argo-cd/v3.5.8/manifests/install.yaml -o "$work/argocd.yaml"
   "${kube[@]}" apply --server-side --force-conflicts -n argocd -f "$work/argocd.yaml"
-  "${kube[@]}" -n argocd rollout status deployment/argocd-repo-server --timeout=180s
-  "${kube[@]}" -n argocd rollout status statefulset/argocd-application-controller --timeout=180s
+  argo_fixture_configure_redis
 }
 
 argo_fixture_publish_git() {
