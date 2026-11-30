@@ -302,6 +302,23 @@ assert.equal(remaining.length, 1);
 assert.equal(remaining[0].confidence, 'potential');
 assert.equal(remaining[0].owner.id, 'partner-support');
 assert.equal(remaining[0].consumerAssociations[0].use, 'source-unenrolled');
+const caBundlePath = '/evidence/ca-bundle-impact.json';
+assert.ok(html.includes('href="' + caBundlePath + '"'));
+const caBundleResponse = get(caBundlePath);
+assert.equal(caBundleResponse.status, 200);
+const caBundle = await caBundleResponse.json();
+const caScope = verificationScope(caBundle.verification);
+const caAt = document => openSignedEnvelope(document, 'trust-impact', [caScope.coordinator]).payload;
+for (const [field, observed] of [['before', 1], ['after', undefined], ['replacement', 1]]) {
+  const check = verifyTrustExport(caBundle[field], 'trust-impact', caScope);
+  assert.equal(check.subject.kind, 'certificate');
+  assert.equal(check.consumerObserved, observed);
+  assert.ok(caAt(caBundle[field]).workflows[0].matches.every(match =>
+    match.basis.includes('ca-bundle-membership') && match.consumerAssociations.some(link => link.bundles?.length > 0)));
+}
+assert.equal(caAt(caBundle.after).workflows[0].matches[0].owner.id, 'partner-support');
+assert.equal(caAt(caBundle.after).workflows[0].matches[0].confidence, 'potential');
+assert.notEqual(caAt(caBundle.replacement).subject.id, caAt(caBundle.after).subject.id);
 const ctPath = '/evidence/certificate-transparency.json';
 assert.ok(html.includes('href="' + ctPath + '"'));
 const ctResponse = get(ctPath);

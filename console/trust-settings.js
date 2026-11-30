@@ -84,7 +84,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       ' SSH host checks verified · ' + coverage.sshUserVerified + ' user certificates accepted', 'meta');
     if (coverage.verifierRequired) node(block, 'p',
       `${coverage.verifierObserved} of ${coverage.verifierRequired} required verifier decisions have current signed evidence`, 'meta');
-    for (const { workflow, from, to, vantage, transport, verifiers, ssh, peerEvidence = [] } of rows) {
+    for (const { workflow, from, to, vantage, transport, verifiers, ssh, peerEvidence = [], bundles = [] } of rows) {
       const path = node(paths, 'li', '', 'trust-path');
       node(path, 'strong', [workflow, from + ' → ' + to, vantage].filter(Boolean).join(' · '));
       if (ssh) {
@@ -111,6 +111,15 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           node(details, 'p', 'Observed ' + new Date(peer.observedAt).toLocaleString(), 'meta');
         }
         if (source.truncated) node(details, 'p', 'Showing the 20 most recently observed certificate and issuer pairs.', 'meta');
+      }
+      for (const bundle of bundles) {
+        const details = node(path, 'details', '', 'trust-draft');
+        node(details, 'summary', ['CA trust bundle', bundle.consumer, bundle.current ? 'Current runtime evidence' : 'Runtime use unverified'].join(' · '));
+        node(details, 'p', 'Bundle SHA-256', 'meta');
+        node(details, 'code', bundle.digest, 'trust-fingerprint');
+        node(details, 'p', 'Sources · ' + bundle.sources.map(words).join(', '), 'meta');
+        node(details, 'p', 'Member CA certificates', 'meta');
+        for (const member of bundle.members) node(details, 'code', member, 'trust-fingerprint');
       }
       for (const item of verifiers) {
         node(path, 'p', [item.profile ?? 'Verifier', item.purpose, item.status].join(' · ').replaceAll('-', ' '), 'meta');
@@ -292,9 +301,14 @@ export function mountTrustSettings(request, downloadTrustRecord) {
               node(path, 'p', [link.id, words(link.store), link.refresh === 'unknown' ? 'Refresh unknown' : words(link.refresh) + ' refresh',
                 link.declared ? 'Declared digest' : null].filter(Boolean).join(' · '), 'meta');
               node(path, 'p', ['Load · ' + stageStatus(link.load), 'Use · ' + stageStatus(link.use)].join(' · '), 'meta');
+              if (link.bundles?.length) {
+                node(path, 'p', 'CA found in bundle SHA-256', 'meta');
+                for (const digest of link.bundles) node(path, 'code', digest, 'trust-fingerprint');
+              }
               for (const stage of link.matching) {
                 const detail = ['stale', 'expired'].includes(stage.status) ? words(stage.status) : null;
-                node(path, 'p', ['Selected digest ' + words(stage.stage), detail, new Date(stage.at).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+                const subject = link.bundles?.length ? 'Containing bundle ' : 'Selected digest ';
+                node(path, 'p', [subject + words(stage.stage), detail, new Date(stage.at).toLocaleString()].filter(Boolean).join(' · '), 'meta');
               }
             }
           }

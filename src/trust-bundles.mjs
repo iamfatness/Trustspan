@@ -1,0 +1,49 @@
+import assert from 'node:assert/strict';
+import { createHash, X509Certificate } from 'node:crypto';
+import { requireShape, sha256 } from './release-state.mjs';
+
+const maxMembers = 32;
+export const bundleStores = ['static-bundle', 'dynamic-source'];
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+
+export function inspectTrustBundle(pem) {
+  assert.ok(typeof pem === 'string' && Buffer.byteLength(pem) <= 32 * 1024 && /^[ -~\r\n\t]+$/.test(pem),
+    'Upload an ASCII CA certificate bundle of at most 32 KiB');
+  const certificates = [...pem.matchAll(/-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----/g)];
+  assert.ok(certificates.length && certificates.length <= maxMembers, 'Use between 1 and 32 PEM CA certificates');
+  let end = 0;
+  const members = new Set();
+  for (const block of certificates) {
+    assert.equal(pem.slice(end, block.index).trim(), '', 'The bundle must contain only CA certificates');
+    const certificate = new X509Certificate(block[0]);
+    assert.ok(certificate.ca, 'The bundle contains an end-entity certificate');
+    members.add(digest(certificate.raw));
+    end = block.index + block[0].length;
+  }
+  assert.equal(pem.slice(end).trim(), '', 'The bundle must contain only CA certificates');
+  return { digest: digest(pem), members: [...members].sort() };
+}
+
+export function validateBundleMembers(members) {
+  assert.ok(Array.isArray(members) && members.length >= 1 && members.length <= maxMembers, 'Invalid certificate bundle membership');
+  for (const [index, member] of members.entries()) {
+    assert.match(member, sha256);
+    if (index) assert.ok(members[index - 1] < member, 'Certificate bundle members must be unique and sorted');
+  }
+}
+
+export function prepareConsumerBundles(rules, prior) {
+  assert.ok(Array.isArray(rules) && rules.length <= 50, 'Enroll up to fifty consumers per workflow');
+  return rules.map(rule => {
+    assert.ok(rule && typeof rule === 'object' && !Array.isArray(rule), 'Use a consumer enrollment object');
+    const { bundlePem, declaredBundle, ...rest } = rule;
+    if (bundlePem === undefined && declaredBundle === undefined) return rest;
+    assert.ok(bundleStores.includes(rest.store), 'Select a trust bundle store for CA membership');
+    assert.ok(bundlePem === undefined || declaredBundle === undefined, 'Supply one trust bundle per consumer declaration');
+    if (bundlePem !== undefined) return { ...rest, declaredBundle: inspectTrustBundle(bundlePem) };
+    requireShape(declaredBundle, ['digest', 'members']);
+    const previous = prior.find(item => item.id === rest.id && item.path === rest.path && item.vantage === rest.vantage);
+    assert.deepEqual(declaredBundle, previous?.declaredBundle, 'Upload the exact PEM bytes to register a new trust bundle');
+    return { ...rest, declaredBundle: previous.declaredBundle };
+  });
+}

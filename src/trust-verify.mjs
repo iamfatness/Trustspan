@@ -363,9 +363,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
           assert.ok(Array.isArray(links) && links.length <= 50);
           if (consumer) {
             const associations = consumer.consumers.filter(({ rule }) => rule.path === match.path.id &&
-              rule.vantage === (match.vantage ?? null) &&
-              payload.subject.kind === (rule.store === 'certificate-pin' ? 'certificate' : 'consumer-digest'))
-              .map(row => consumerAssociation(row, payload.subject.id, consumer)).filter(Boolean);
+              rule.vantage === (match.vantage ?? null))
+              .map(row => consumerAssociation(row, payload.subject.id, consumer, payload.subject.kind)).filter(Boolean);
             assert.deepEqual(links, associations, 'Consumer associations disagree with stage receipts');
           } else {
             assert.ok(links.every(link => link.declared && !link.observed && !link.matching.length &&

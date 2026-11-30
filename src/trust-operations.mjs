@@ -7,6 +7,7 @@ import { checkStream, pathChecks, summaryState, validateVantages } from './trust
 import { matchOutcomeRule, TrustOutcomes, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { matchDecisionRule, summarizeDecisions, TrustDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { matchConsumer, TrustConsumers, validateConsumerEvidence, validateConsumerRules } from './trust-consumers.mjs';
+import { prepareConsumerBundles } from './trust-bundles.mjs';
 import { runtimeAlerts, TrustTelemetry, validateTelemetry, validateTelemetryRules } from './trust-telemetry.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 
@@ -149,7 +150,7 @@ export class TrustOperations {
         assert.ok(!locations[0].endpoint || (!outcomes[path] && !decisions[path]),
           'Use a separate workflow path for correlated application or verifier checks');
       }
-      const consumers = validateConsumerRules(Object.hasOwn(input, 'consumers') ? input.consumers :
+      const consumers = validateConsumerRules(Object.hasOwn(input, 'consumers') ? prepareConsumerBundles(input.consumers, prior?.consumers ?? []) :
         (prior?.consumers ?? []).filter(rule => paths.some(path => path.id === rule.path)),
         paths, this.scope(target).trust.evidenceKeys, vantages, [...Object.values(outcomes), ...Object.values(decisions)].map(rule => rule.signer));
       if (consumers.length) record.consumers = consumers;

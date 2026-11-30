@@ -11,11 +11,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { evidenceKeyId, openSignedEnvelope, seal, target as enrolledTarget } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
-import { collectRuntimeConsumer, processConsumerResponder } from '../../src/trust-consumer-collector.mjs';
+import { collectRuntimeConsumer, processConsumerResponder, runtimeConsumerEvents } from '../../src/trust-consumer-collector.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { currentImpactSubjects, impactReport } from '../../src/trust-impact.mjs';
+import { inspectTrustBundle } from '../../src/trust-bundles.mjs';
+import { inventoryCbom } from '../../src/trust-cbom.mjs';
 
 const pemDirectory = mkdtempSync(join(tmpdir(), 'trustspan-process-'));
 const socketPath = join(pemDirectory, 'state.sock');
@@ -93,17 +95,32 @@ try {
   certificate('old-client', 'old-root', 'extendedKeyUsage=clientAuth');
   certificate('new-client', 'new-root', 'extendedKeyUsage=clientAuth');
   const bundle = join(pemDirectory, 'checkout-trust.pem');
-  writeFileSync(bundle, pem('old-root'));
-  const oldDigest = digest(readFileSync(bundle));
+  const oldBundle = Buffer.concat([pem('old-root'), pem('server-root')]);
+  const newBundle = Buffer.concat([pem('new-root'), pem('server-root')]);
+  const oldDigest = digest(oldBundle);
+  const oldCa = inspectTrustBundle(pem('old-root').toString('ascii')).members[0];
+  const newCa = inspectTrustBundle(pem('new-root').toString('ascii')).members[0];
+  assert.throws(() => inspectTrustBundle(pem('old-client').toString('ascii')), /end-entity/);
+  assert.throws(() => inspectTrustBundle(oldBundle.toString('ascii') + pem('new-client-key').toString('ascii')), /only CA certificates/);
+  writeFileSync(bundle, oldBundle);
   const partnerRule = { id: 'external-settlement', path: partnerPath, vantage: null, store: 'static-bundle', refresh: 'manual',
-    declaredDigest: oldDigest, issuer: null, distribution: null, runtime: null };
-  workflow = trust.confirm(target, binding.workflow, 'fixture-operator', { snapshot: hash(graph),
+    declaredDigest: oldDigest, bundlePem: oldBundle.toString('ascii'), issuer: null, distribution: null, runtime: null };
+  const confirmation = { snapshot: hash(graph),
     requiredPaths: [binding.path, partnerPath], successCriterion: 'Checkout accepted', maxAgeSeconds: 120, consumers: [rule, partnerRule],
-    vantages: { [binding.path]: [{ id: binding.vantage, signer: evidenceKeyId(observer.publicKey) }] } }, Date.parse(start));
+    vantages: { [binding.path]: [{ id: binding.vantage, signer: evidenceKeyId(observer.publicKey) }] } };
+  workflow = trust.confirm(target, binding.workflow, 'fixture-operator', confirmation, Date.parse(start));
+  const registered = workflow.consumers.find(item => item.id === partnerRule.id);
+  assert.equal(registered.declaredBundle.digest, oldDigest);
+  assert.doesNotMatch(JSON.stringify(workflow), /BEGIN CERTIFICATE/);
+  const { bundlePem, ...partnerInput } = partnerRule;
+  assert.throws(() => trust.confirm(target, binding.workflow, 'fixture-operator', { ...confirmation,
+    consumers: [rule, { ...partnerInput, declaredBundle: { digest: oldDigest, members: [newCa] } }] }, Date.parse(start)),
+  /Upload the exact PEM bytes/);
   binding.version = workflow.version;
   trust.monitor(target, binding.workflow, 'fixture-operator', { version: workflow.version, policy: binding.policy }, Date.parse(start));
   const identity = { key: pem('checkout-key'), cert: pem('checkout') };
   const seen = new WeakMap();
+  const bundleState = bytes => ({ digest: digest(bytes), stateAt: stamp(), bundlePem: bytes.toString('ascii') });
   const service = httpsServer({ ...identity, ca: readFileSync(bundle), requestCert: true, rejectUnauthorized: true },
     (incoming, response) => {
       if (incoming.method !== 'GET' || incoming.url !== '/checkout') {
@@ -111,10 +128,12 @@ try {
         return;
       }
       const effective = seen.get(incoming.socket);
-      response.end('checkout accepted', () => { exercised = { digest: effective, stateAt: stamp() }; });
+      response.end('checkout accepted', () => { exercised = { ...effective, stateAt: stamp() }; });
     });
-  loaded = { digest: digest(readFileSync(bundle)), stateAt: stamp() };
-  service.on('secureConnection', socket => seen.set(socket, loaded.digest));
+  loaded = bundleState(readFileSync(bundle));
+  assert.throws(() => runtimeConsumerEvents(binding, { loaded: { ...loaded, bundlePem: newBundle.toString('ascii') }, exercised }),
+    /does not match the effective digest/);
+  service.on('secureConnection', socket => seen.set(socket, loaded));
   service.listen(0, '127.0.0.1');
   servers.push(service);
   await once(service, 'listening');
@@ -136,10 +155,10 @@ try {
   });
 
   assert.equal(await checkout('old-client'), 'checkout accepted');
-  const newDigest = digest(pem('new-root'));
+  const newDigest = digest(newBundle);
   for (const [stage, key] of [['issued', issuer], ['distributed', distribution]]) {
     const observedAt = stamp();
-    if (stage === 'distributed') writeFileSync(bundle, pem('new-root'));
+    if (stage === 'distributed') writeFileSync(bundle, newBundle);
     record({ ...binding, stage, digest: newDigest, stateAt: observedAt, observedAt, validUntil: null }, key);
   }
   assert.equal(digest(readFileSync(bundle)), newDigest);
@@ -163,6 +182,19 @@ try {
   assert.equal(partnerImpact.consumerAssociations[0].use, 'source-unenrolled');
   assert.ok(beforeImpact.gaps.some(gap => gap.path.id === partnerPath && gap.reason.includes('incomplete load or use')));
   assert.equal(verifyTrustExport(beforeImpact.evidence, 'trust-impact', scope).consumerObserved, 1);
+  const caSubject = { kind: 'certificate', id: oldCa };
+  const beforeCa = impactReport(trust, topology, target, caSubject);
+  assert.equal(verifyTrustExport(beforeCa.evidence, 'trust-impact', scope).consumerObserved, 1);
+  const caMatches = beforeCa.workflows[0].matches;
+  assert.ok(caMatches.every(match => match.consumerAssociations[0].bundles.includes(oldDigest)));
+  assert.ok(caMatches.find(match => match.path.id === partnerPath).consumerAssociations[0].declared);
+  const inventory = inventoryCbom(trust, topology, target);
+  const caComponent = inventory.bom.components.find(item => item.hashes?.[0]?.content === oldCa);
+  const bundleComponent = inventory.bom.components.find(item => item.hashes?.[0]?.content === oldDigest);
+  const bundleReference = bundleComponent['bom-ref'];
+  assert.ok(inventory.bom.dependencies.some(link => link.ref === bundleReference && link.dependsOn.includes(caComponent['bom-ref'])));
+  assert.equal(inventory.bom.dependencies.filter(link => link.dependsOn.includes(bundleReference)).length, 1);
+  assert.equal(inventory.rows.filter(row => row.bundles?.some(item => item.digest === oldDigest && item.current)).length, 1);
   const tampered = openSignedEnvelope(beforeImpact.evidence, 'trust-impact', [coordinator.publicKey]).payload;
   tampered.workflows[0].matches.find(match => match.path.id === partnerPath).consumerAssociations[0].observed = true;
   assert.throws(() => verifyTrustExport(seal(tampered, coordinator.privateKey), 'trust-impact', scope), /disagree with stage receipts/);
@@ -171,7 +203,7 @@ try {
   const next = readFileSync(bundle);
   service.setSecureContext({ ...identity, ca: next });
   service.setTicketKeys(randomBytes(48));
-  loaded = { digest: digest(next), stateAt: stamp() };
+  loaded = bundleState(next);
   await collect();
   assert.equal(assess(newDigest).status, 'exercised-different-digest');
   const awaitingUse = report(0);
@@ -183,6 +215,11 @@ try {
   const afterImpact = impactReport(trust, topology, target, subject);
   assert.deepEqual(afterImpact.workflows[0].matches.map(match => match.path.id), [partnerPath]);
   assert.equal(verifyTrustExport(afterImpact.evidence, 'trust-impact', scope).consumerObserved, undefined);
+  const afterCa = impactReport(trust, topology, target, caSubject);
+  assert.deepEqual(afterCa.workflows[0].matches.map(match => match.path.id), [partnerPath]);
+  assert.equal(verifyTrustExport(afterCa.evidence, 'trust-impact', scope).consumerObserved, undefined);
+  const replacementCa = impactReport(trust, topology, target, { kind: 'certificate', id: newCa });
+  assert.equal(verifyTrustExport(replacementCa.evidence, 'trust-impact', scope).consumerObserved, 1);
   const missing = await collectRuntimeConsumer(binding, join(pemDirectory, 'missing.sock'));
   assert.ok(missing.every(event => event.digest === null && event.stateAt === null));
   assert.throws(() => trust.observeConsumerRuntime(target, binding.workflow, missing.map(event => signed(event, issuer))), /enrolled/);
@@ -196,6 +233,10 @@ try {
   if (process.env.TRUSTSPAN_CONSUMER_IMPACT_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_CONSUMER_IMPACT_EVIDENCE, JSON.stringify({
     scope: 'Live loopback checkout verifier and a declared settlement partner without a runtime source',
     verification, before: beforeImpact.evidence, after: afterImpact.evidence,
+  }, null, 2) + '\n');
+  if (process.env.TRUSTSPAN_BUNDLE_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_BUNDLE_EVIDENCE, JSON.stringify({
+    scope: 'Loopback checkout verifier with two CA certificates per bundle, plus a declared external settlement partner',
+    verification, before: beforeCa.evidence, after: afterCa.evidence, replacement: replacementCa.evidence,
   }, null, 2) + '\n');
   console.log('Verified file delivery, manual TLS process reload, independent use, and unknown state when the collector is unavailable.');
 } finally {

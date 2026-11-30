@@ -14,9 +14,13 @@ export function impactSubjects(map, confirmed, runtime = new Map()) {
     [...new Set((item.issuers ?? []).map(issuer => issuer.label))].join(', ') || item.sha256]));
   for (const workflow of confirmed) {
     for (const { rule, stages } of workflow.consumerState ?? []) {
-      for (const digest of [rule.declaredDigest, ...Object.values(stages).map(item => item.event?.digest)].filter(Boolean)) {
+      for (const digest of [rule.declaredDigest, rule.declaredBundle?.digest, ...Object.values(stages).map(item => item.event?.digest)].filter(Boolean)) {
         const subjects = rule.store === 'certificate-pin' ? certificates : consumerDigests;
         if (!subjects.has(digest)) subjects.set(digest, rule.id);
+      }
+      for (const member of [...(rule.declaredBundle?.members ?? []),
+        ...Object.values(stages).flatMap(item => item.event?.bundleMembers ?? [])]) {
+        if (!certificates.has(member)) certificates.set(member, 'Trust bundle CA');
       }
     }
     for (const { peers } of runtime.get(workflow.id) ?? []) {
@@ -116,10 +120,9 @@ export function assessImpact(map, confirmed, input, now = Date.now(), runtime = 
         const vantage = check?.vantage ? { vantage: check.vantage } : {};
         const runtimeAssociations = (runtime.get(id) ?? []).filter(item =>
           item.rule.path === edge.id && item.rule.vantage === (check?.vantage ?? null));
-        const consumerAssociations = (workflow?.consumerState ?? []).filter(({ rule }) =>
-          rule.path === edge.id && rule.vantage === (check?.vantage ?? null) &&
-          input.kind === (rule.store === 'certificate-pin' ? 'certificate' : 'consumer-digest'))
-          .map(item => consumerAssociation(item, input.id, consumerContext)).filter(Boolean);
+        const consumerAssociations = ['certificate', 'consumer-digest'].includes(input.kind) ? (workflow?.consumerState ?? [])
+          .filter(({ rule }) => rule.path === edge.id && rule.vantage === (check?.vantage ?? null))
+          .map(item => consumerAssociation(item, input.id, consumerContext, input.kind)).filter(Boolean) : [];
         const pathLink = links.get(hash({ workflow: id, path: edge.id, vantage: check?.vantage ?? null }));
         const verifierRule = workflow?.decisions?.[edge.id];
         const credentialChecks = input.kind === 'credential' ? (check?.decisions ?? []).filter(item => item.decision?.credentialSha256 === input.id) : [];
@@ -134,6 +137,7 @@ export function assessImpact(map, confirmed, input, now = Date.now(), runtime = 
         ] : input.kind === 'dns' ? (dns.has(key) ? ['dns-policy'] : []) : input.kind === 'service' && edge.to.id === input.id ? [...edge.sources] : [];
         for (const link of consumerAssociations) {
           if (link.declared) basis.push('declared-consumer');
+          if (link.bundles?.length) basis.push('ca-bundle-membership');
           for (const item of link.matching) basis.push('consumer-' + item.stage);
         }
         const associations = [...new Set(basis)];
