@@ -22,6 +22,7 @@ import { IssuerActions } from './trust-issuer-actions.mjs';
 import { ManagedKeys } from './trust-managed-keys.mjs';
 import { AwsKmsInventory } from './trust-aws-kms.mjs';
 import { DnsProviders } from './trust-dns-providers.mjs';
+import { DnsActions } from './trust-dns-actions.mjs';
 import { ManagedKeyActions } from './trust-managed-key-actions.mjs';
 import { impactReport, impactSubjects } from './trust-impact.mjs';
 import { inventoryCbom } from './trust-cbom.mjs';
@@ -110,6 +111,7 @@ const managedKeys = new ManagedKeys(trust, setup, writable, fetch, new AwsKmsInv
   undefined, process.env.TRUSTSPAN_AWS_KMS_WRITE_ROLES));
 const keyActions = new ManagedKeyActions(trust, setup, managedKeys, writable);
 const dnsProviders = new DnsProviders(trust, setup, topology, writable);
+const dnsActions = new DnsActions(trust, setup, dnsProviders, writable);
 const port = Number(process.env.TRUSTSPAN_PORT ?? 8788);
 assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid listener port');
 
@@ -137,6 +139,7 @@ async function handle(req, res) {
     targets: principal.targets.map(target => ({ id: target, integrations: setup.can(principal, target, 'integrations'),
       topology: setup.can(principal, target, 'topology'), access: principal.role === 'admin',
       issuerActions: ['operator', 'approver'].includes(principal.role) ? principal.role : null,
+      dnsActions: ['operator', 'approver'].includes(principal.role) ? principal.role : null,
       keyActions: ['operator', 'approver'].includes(principal.role) ? principal.role : null, principal: principal.id })) });
   if (path === '/api/v1/releases' && req.method === 'GET') {
     return json(res, 200, { releases: store.list().filter(item => principal.targets.includes(item.target)) });
@@ -183,7 +186,7 @@ async function handle(req, res) {
     if (req.method === 'GET') return json(res, 200, { workflows: trust.list(transitionsTarget).map(({ id, name, policy }) => ({ id, name, policy })) });
     return json(res, 200, transitionReport(trust, transitionsTarget, await body(req)));
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|windows-observation|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh)$/.exec(path);
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|windows-observation|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-write-access|dns-action)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
@@ -195,7 +198,11 @@ async function handle(req, res) {
       if (action === 'integrations') return json(res, 200, { ...setup.view(target), discovery: discovery.status(target) });
       if (action === 'access') return json(res, 200, { principals: setup.access(target, principals) });
       if (action === 'topology') return json(res, 200, topology.map(target));
-      if (action === 'dns-providers') return json(res, 200, dnsProviders.view(target, Date.now(), url.searchParams.get('zone')));
+      if (action === 'dns-providers') {
+        const view = dnsProviders.view(target, Date.now(), url.searchParams.get('zone'));
+        return json(res, 200, view.sources ? { ...view, actionAccess: dnsActions.access(target, view.sources), actions: dnsActions.list(target) } : view);
+      }
+      if (action === 'dns-action') return json(res, 200, dnsActions.report(target, url.searchParams.get('id')));
       if (action === 'managed-keys') {
         const view = managedKeys.view(target);
         if (!setup.can(principal, target, 'integrations')) view.awsRoles = [];
@@ -230,10 +237,29 @@ async function handle(req, res) {
         !setup.can(principal, target, 'integrations')) {
         problem(403, 'Integration management access is required');
       }
-      if (['dns-providers', 'dns-provider-discovery', 'dns-provider-refresh'].includes(action) && !setup.can(principal, target, 'integrations')) {
+      if (['dns-providers', 'dns-provider-discovery', 'dns-provider-refresh', 'dns-write-access'].includes(action) && !setup.can(principal, target, 'integrations')) {
         problem(403, 'Integration management access is required');
       }
       const input = await body(req);
+      if (action === 'dns-write-access') {
+        dnsActions.configure(target, principal.id, input);
+        return json(res, 200, { actionAccess: dnsActions.access(target, dnsProviders.view(target).sources) });
+      }
+      if (action === 'dns-action') {
+        const operation = url.searchParams.get('operation');
+        const id = url.searchParams.get('id');
+        if (operation === 'approve') {
+          allow(principal, target, 'approver');
+          return json(res, 200, dnsActions.approve(target, id, principal, input));
+        }
+        allow(principal, target, 'operator');
+        if (operation === 'propose') return json(res, 201, await dnsActions.propose(target, principal, input));
+        requireShape(input, []);
+        if (operation === 'execute') return json(res, 200, await dnsActions.execute(target, id, principal));
+        if (operation === 'reconcile') return json(res, 200, await dnsActions.reconcile(target, id, principal));
+        if (operation === 'cancel') return json(res, 200, dnsActions.cancel(target, id, principal));
+        problem(404, 'Unknown DNS action');
+      }
       if (action === 'dns-providers') {
         dnsProviders.configure(target, principal.id, input);
         if (input.configuration) void dnsProviders.refresh(target, input.id).catch(() => {});

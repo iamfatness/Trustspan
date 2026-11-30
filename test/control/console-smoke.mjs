@@ -100,6 +100,8 @@ try {
   const dnsAPI = keyAPI.replace(/managed-keys$/, 'dns-providers');
   const dnsDiscoveryAPI = keyAPI.replace(/managed-keys$/, 'dns-provider-discovery');
   const dnsRefreshAPI = keyAPI.replace(/managed-keys$/, 'dns-provider-refresh');
+  const dnsWriteAPI = keyAPI.replace(/managed-keys$/, 'dns-write-access');
+  const dnsActionAPI = keyAPI.replace(/managed-keys$/, 'dns-action');
   const dnsAccount = 'a'.repeat(32);
   const dnsZone = { id: 'b'.repeat(32), name: 'corp.example' };
   const invalidDns = { id: 'cloudflare-edge', revision: null, accountId: dnsAccount, token: '' };
@@ -108,6 +110,9 @@ try {
   assert.equal((await keyRequest('admin', dnsDiscoveryAPI, invalidDns)).status, 409);
   assert.equal((await keyRequest('approver', dnsAPI)).status, 200);
   assert.equal((await keyRequest('approver', dnsAPI + '?zone=' + dnsZone.id)).status, 409);
+  assert.equal((await keyRequest('approver', dnsWriteAPI, {})).status, 403);
+  assert.equal((await keyRequest('approver', dnsActionAPI + '?operation=propose', {})).status, 403);
+  assert.equal((await keyRequest('operator', dnsActionAPI + '?operation=approve', {})).status, 403);
   const initialKey = { id: 'payments-test', revision: null, token: 'fixture-key-token', configuration: { label: 'Endpoint RBAC test',
     origin: 'https://127.0.0.1:1', namespace: '', scope: 'transit', name: 'payments', intervalMinutes: 5, bindings: [] } };
   assert.equal((await keyRequest('approver', keyAPI, initialKey)).status, 403);
@@ -855,16 +860,46 @@ try {
     });
   }
   let dnsSource = null;
+  let dnsWriteAccess = {};
+  let dnsChange = null;
   const manualZone = { id: 'c'.repeat(32), name: 'returns.example' };
   const discoveryRequest = { id: 'cloudflare-edge', revision: null, accountId: dnsAccount, token: 'fixture-dns-token' };
   const resolver = { status: 'resolved', effectiveCaa: { status: 'current', steps: [{ owner: 'corp.example', records: ['0 issue ca.example'] }] } };
+  const caaRecord = { id: 'e'.repeat(32), name: 'corp.example', type: 'CAA', ttl: 60, proxied: false, content: '0 issue old.example' };
+  const requestId = hash('dns change request');
+  await page.route('**' + dnsWriteAPI, async route => {
+    assert.deepEqual(route.request().postDataJSON(), { source: discoveryRequest.id, zone: dnsZone.id, revision: null, token: 'fixture-dns-write-token' });
+    dnsWriteAccess = { [dnsZone.id]: { active: true, revision: hash('dns write access') } };
+    await route.fulfill({ json: { actionAccess: dnsWriteAccess } });
+  });
+  await page.route('**' + dnsActionAPI + '?*', async route => {
+    const query = new URL(route.request().url()).searchParams;
+    const operation = query.get('operation');
+    if (operation === 'propose') {
+      const input = route.request().postDataJSON();
+      assert.deepEqual(input, { source: discoveryRequest.id, zone: dnsZone.id, record: caaRecord.id, value: '0 issue ca.example' });
+      dnsChange = { status: 'pending', proposal: { id: requestId, operator: 'operator-console', name: caaRecord.name, type: caaRecord.type,
+        before: [caaRecord], after: [{ ...caaRecord, content: input.value }],
+        impact: [{ workflow: 'checkout', owner: 'payments', vantage: 'external' }] } };
+    } else {
+      assert.equal(query.get('id'), requestId);
+      if (operation === 'approve') dnsChange.status = 'approved';
+      else if (operation === 'execute') dnsChange.status = 'uncertain';
+      else if (operation === 'reconcile') {
+        dnsChange.status = 'provider-observed';
+        dnsChange.acknowledged = false;
+        dnsChange.result = { at: new Date().toISOString() };
+      }
+    }
+    await route.fulfill({ json: { ...dnsChange, client: 'unverified' } });
+  });
   await page.route('**' + dnsDiscoveryAPI, async route => {
     assert.deepEqual(route.request().postDataJSON(), discoveryRequest);
     await route.fulfill({ json: { zones: [{ ...dnsZone, status: 'active' }], partial: false } });
   });
   await page.route('**' + dnsAPI + '?zone=*', async route => {
     assert.equal(new URL(route.request().url()).searchParams.get('zone'), dnsZone.id);
-    await route.fulfill({ json: { records: [{ id: 'd'.repeat(32), name: 'checkout.corp.example', type: 'A', ttl: 1, proxied: true, content: null }] } });
+    await route.fulfill({ json: { records: [{ id: 'd'.repeat(32), name: 'checkout.corp.example', type: 'A', ttl: 1, proxied: true, content: null }, caaRecord] } });
   });
   await page.route('**' + dnsRefreshAPI, async route => {
     assert.deepEqual(route.request().postDataJSON(), { id: 'cloudflare-edge' });
@@ -876,13 +911,14 @@ try {
       assert.deepEqual(data, { id: discoveryRequest.id, revision: null, token: discoveryRequest.token,
         configuration: { label: 'Checkout DNS', accountId: dnsAccount, intervalMinutes: 5, zones: [dnsZone, manualZone] } });
       dnsSource = { id: data.id, revision: hash('dns connection'), ...data.configuration, zones: [
-        { ...dnsZone, coverage: 'current', observation: { status: 'active', recordsCount: 1, observedAt: new Date().toISOString(),
+        { ...dnsZone, coverage: 'current', observation: { status: 'active', recordsCount: 2, observedAt: new Date().toISOString(),
           nameservers: ['ns1.corp.example'], dnssec: { status: 'active' } }, paths: [{ name: 'Checkout', hostname: 'checkout.corp.example',
           owner: { name: 'Payments support' }, resolver, relations: { address: 'proxied', nameservers: 'match', caa: 'different', delegation: 'match' } }] },
         { ...manualZone, coverage: 'unverified', observation: null, paths: [] },
       ] };
     }
-    await route.fulfill({ json: { storageReady: true, sources: dnsSource ? [dnsSource] : [] } });
+    await route.fulfill({ json: { storageReady: true, sources: dnsSource ? [dnsSource] : [],
+      actionAccess: dnsWriteAccess, actions: dnsChange ? [dnsChange] : [] } });
   });
   await settingsView.selectOption('dns-providers');
   await page.getByLabel('DNS connection ID').fill(discoveryRequest.id);
@@ -900,7 +936,7 @@ try {
   await page.getByText('2 zones selected', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Save DNS provider connection' }).click();
   await page.getByText('corp.example · current · active', { exact: true }).click();
-  await page.getByText('Provider records · 1', { exact: true }).click();
+  await page.getByText('Provider records · 2', { exact: true }).click();
   await page.getByText('checkout.corp.example · A · Proxied · Auto TTL', { exact: true }).waitFor();
   const dnsRelation = page.getByText(/Addresses proxied · Nameservers match · Apex CAA different/);
   await dnsRelation.waitFor();
@@ -915,6 +951,44 @@ try {
   }
   await page.getByRole('button', { name: 'Refresh DNS inventory' }).click();
   await page.getByRole('heading', { name: 'Checkout DNS' }).waitFor();
+  await page.getByText('corp.example · current · active', { exact: true }).click();
+  await page.getByText('DNS write access · Disabled', { exact: true }).first().click();
+  await page.getByLabel('Cloudflare DNS write token').filter({ visible: true }).fill('fixture-dns-write-token');
+  await page.getByRole('button', { name: 'Save DNS write access' }).click();
+  await page.getByText('DNS write access · Enabled', { exact: true }).waitFor({ state: 'attached' });
+  await page.getByText('corp.example · current · active', { exact: true }).click();
+  await page.getByText('Provider records · 2', { exact: true }).click();
+  await page.getByText('Request value replacement', { exact: true }).click();
+  await page.getByLabel('Replacement CAA value').fill('0 issue ca.example');
+  await page.getByRole('button', { name: 'Request DNS change' }).click();
+  const dnsPending = page.getByText('corp.example · CAA · Awaiting approval', { exact: true });
+  await dnsPending.waitFor();
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Download DNS approval request', includeHidden: true }).waitFor({ state: 'attached' });
+  await dnsPending.click();
+  await page.getByLabel('Signed DNS approval').setInputFiles({ name: 'dns-approval.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+  await page.getByRole('button', { name: 'Submit DNS approval' }).click();
+  const dnsApproved = page.getByText('corp.example · CAA · Approved', { exact: true });
+  await dnsApproved.waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Execute approved DNS change', includeHidden: true }).waitFor({ state: 'attached' });
+  await dnsApproved.click();
+  await page.getByRole('button', { name: 'Execute approved DNS change' }).click();
+  await page.getByText('corp.example · CAA · Cloudflare result unconfirmed', { exact: true }).click();
+  await page.getByRole('button', { name: 'Check Cloudflare result' }).click();
+  const dnsObserved = page.getByText('corp.example · CAA · Observed in Cloudflare', { exact: true });
+  await dnsObserved.click();
+  await page.getByText('Cloudflare’s write response was unavailable.', { exact: true }).waitFor();
+  await page.getByText('Awaiting fresh signed client evidence', { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await dnsObserved.locator('..').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-dns-change-' + width + '.png'),
+    });
+  }
   const westTarget = 'west-fixture';
   const westVersion = hash('west workflow');
   const eastRelease = 'a'.repeat(32);

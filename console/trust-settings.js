@@ -1518,7 +1518,86 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       });
     }
 
-    function recordList(container, zone) {
+    function changeRequests(container) {
+      const records = view.actions ?? [];
+      if (!records.length) return;
+      const group = section(container, 'DNS change requests');
+      const statuses = { pending: 'Awaiting approval', approved: 'Approved', dispatching: 'Sending to Cloudflare',
+        uncertain: 'Cloudflare result unconfirmed', 'provider-observed': 'Observed in Cloudflare',
+        'provider-rejected': 'Cloudflare denied access', cancelled: 'Withdrawn' };
+      for (const record of records) {
+        const { proposal, status } = record;
+        const query = 'dns-action?id=' + encodeURIComponent(proposal.id);
+        const detail = node(group, 'details', '', 'trust-draft');
+        node(detail, 'summary', [proposal.name, proposal.type, statuses[status]].join(' · '));
+        for (const [label, rows] of [['Before', proposal.before], ['After', proposal.after]]) {
+          node(detail, 'p', label + ' · ' + rows.map(row => row.content).join(' | '), 'meta');
+        }
+        const impact = node(detail, 'ul', '', 'trust-paths');
+        for (const path of proposal.impact) node(impact, 'li', [path.workflow, path.owner, path.vantage].filter(Boolean).join(' · '), 'trust-path');
+        const pending = ['pending', 'approved'].includes(status);
+        if (pending && target.dnsActions === 'approver') {
+          const download = node(detail, 'button', 'Download DNS approval request', 'plain');
+          download.type = 'button';
+          download.addEventListener('click', () => downloadTrustRecord('dns-approval-' + proposal.id.slice(0, 12), proposal));
+          const form = node(detail, 'form', '', 'trust-form');
+          const signed = field(form, 'Signed DNS approval', { type: 'file' });
+          signed.accept = '.json,application/json';
+          perform(form, 'Submit DNS approval', async () => {
+            if (signed.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
+            await api(query + '&operation=approve', JSON.parse(await signed.files[0].text()));
+            await render();
+          });
+        }
+        if (target.dnsActions === 'operator' && proposal.operator === target.principal) {
+          const action = (operation, label) => perform(node(detail, 'form', '', 'trust-form'), label, async () => {
+            await api(query + '&operation=' + operation, {});
+            await render();
+          });
+          if (status === 'approved') action('execute', 'Execute approved DNS change');
+          if (pending) action('cancel', 'Withdraw DNS request');
+          if (['dispatching', 'uncertain'].includes(status)) action('reconcile', 'Check Cloudflare result');
+        }
+        if (record.result) {
+          node(detail, 'p', 'Provider read-back · ' + new Date(record.result.at).toLocaleString(), 'meta');
+          if (record.acknowledged === false) node(detail, 'p', 'Cloudflare’s write response was unavailable.', 'meta');
+          const proof = node(detail, 'p', '', 'meta');
+          proof.setAttribute('role', 'status');
+          detail.addEventListener('toggle', async () => {
+            if (!detail.open) return;
+            proof.textContent = 'Checking signed client evidence…';
+            try {
+              const report = await api(query);
+              proof.textContent = report.client === 'verified' ? 'Affected client paths verified' : 'Awaiting fresh signed client evidence';
+            } catch (error) {
+              proof.textContent = error.message;
+            }
+          });
+        }
+        perform(node(detail, 'form', '', 'trust-form'), 'Download signed DNS change report', async () => {
+          const { evidence } = await api(query);
+          downloadTrustRecord('dns-change-' + proposal.id.slice(0, 12), evidence);
+        }, { pending: 'Reading evidence…', success: '' });
+      }
+    }
+
+    function writeAccess(container, source, zone) {
+      if (!editable) return;
+      const access = view.actionAccess?.[zone.id];
+      const details = node(container, 'details', '', 'trust-draft');
+      node(details, 'summary', 'DNS write access · ' + (access?.active ? 'Enabled' : 'Disabled'));
+      const form = node(details, 'form', '', 'trust-settings-form');
+      const token = field(form, 'Cloudflare DNS write token', { type: 'password',
+        hint: 'Use a separate DNS Write token restricted to this zone.' });
+      const configure = async token => {
+        await api('dns-write-access', { source: source.id, zone: zone.id, revision: access?.revision ?? null, token });
+        await render();
+      };
+      perform(form, 'Save DNS write access', () => configure(token.value.trim()));
+      if (access?.revision) perform(node(details, 'form', '', 'trust-form'), 'Remove DNS write access', () => configure(null));
+    }
+
+    function recordList(container, zone, source) {
       const log = node(container, 'details', '', 'trust-draft');
       node(log, 'summary', 'Provider records · ' + zone.observation.recordsCount);
       const contents = node(log, 'div');
@@ -1535,7 +1614,20 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           for (const record of records) {
             const value = record.proxied ? 'Proxied' : record.type === 'DS' ?
               [record.content.keyTag, record.content.algorithm, record.content.digestType, record.content.digest].join(' ') : record.content;
-            node(list, 'li', [record.name, record.type, value, record.ttl === 1 ? 'Auto TTL' : record.ttl + ' s'].join(' · '), 'meta trust-fingerprint');
+            const row = node(list, 'li', '', 'trust-path');
+            node(row, 'span', [record.name, record.type, value, record.ttl === 1 ? 'Auto TTL' : record.ttl + ' s'].join(' · '), 'meta trust-fingerprint');
+            if (target.dnsActions === 'operator' && view.actionAccess?.[zone.id]?.active && !record.proxied &&
+                ['A', 'AAAA', 'CAA'].includes(record.type) && !record.name.startsWith('*.') && !record.name.includes('_')) {
+              const edit = node(row, 'details', '', 'trust-draft');
+              node(edit, 'summary', 'Request value replacement');
+              const form = node(edit, 'form', '', 'trust-settings-form');
+              const replacement = field(form, 'Replacement ' + record.type + ' value', { value: record.content });
+              perform(form, 'Request DNS change', async () => {
+                await api('dns-action?operation=propose', { source: source.id, zone: zone.id, record: record.id,
+                  value: record.type === 'CAA' ? replacement.value : replacement.value.trim() });
+                await render();
+              });
+            }
           }
         } catch (error) {
           status.textContent = error.message;
@@ -1556,8 +1648,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           node(detail, 'p', 'Provider observed ' + new Date(provider.observedAt).toLocaleString() +
             ' · DNSSEC ' + (provider.dnssec?.status ?? 'unverified'), 'meta');
           if (provider.nameservers.length) node(detail, 'p', 'Provider nameservers · ' + provider.nameservers.join(', '), 'meta');
-          recordList(detail, zone);
+          recordList(detail, zone, source);
         }
+        writeAccess(detail, source, zone);
         if (!zone.paths.length) node(detail, 'p', 'No monitored workflow DNS policy links this zone.', 'meta');
         for (const path of zone.paths) {
           const story = node(detail, 'div', '', 'trust-path');
@@ -1592,6 +1685,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         });
       }
     }
+    changeRequests(parent);
     if (!view.sources.length) node(parent, 'p', 'No DNS providers are enrolled for this target.');
     if (editable) {
       const detail = node(parent, 'details', '', 'trust-draft');

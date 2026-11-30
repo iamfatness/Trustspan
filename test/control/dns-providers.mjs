@@ -3,12 +3,13 @@ import { generateKeyPairSync } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
-import { seal, target as enrollment } from '../../src/operator-evidence.mjs';
+import { evidenceKeyId, seal, target as enrollment } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { discoverCloudflareZones } from '../../src/trust-cloudflare-dns.mjs';
 import { dnsPolicy } from '../../src/trust-dns.mjs';
 import { DnsProviders } from '../../src/trust-dns-providers.mjs';
+import { DnsActions, dnsChangeApproval } from '../../src/trust-dns-actions.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { TrustSetup } from '../../src/trust-setup.mjs';
 import { TrustTopology } from '../../src/trust-topology.mjs';
@@ -32,6 +33,7 @@ const returns = { id: 'c'.repeat(32), name: 'returns.example' };
 const accountId = 'a'.repeat(32);
 const apiOrigin = 'https://api.cloudflare.com';
 const token = 'fixture-cloudflare-read-token';
+const writeToken = 'fixture-cloudflare-zone-write-token';
 const host = 'checkout.' + checkout.name;
 const nameserver = 'ns1.shop.example';
 const ds = { keyTag: 42, algorithm: 13, digestType: 2, digest: 'da'.repeat(32) };
@@ -44,12 +46,26 @@ let partialHistory = false;
 let firstPage = true;
 let proxyCheckout = false;
 const queries = [];
+const writes = [];
+let replyLost = false;
+let applyChange = true;
 const cloud = (result, result_info) => Response.json({ success: true, result, result_info });
 const circle = input => ({ ...input, account: { id: accountId }, status: 'active', name_servers: [nameserver],
   owner: { email: 'private-fixture-contact@example.invalid' } });
 const record = (id, name, type, data) => ({ id: hash(id).slice(0, 32), name, type, ttl: 300, ...data });
 const fetcher = async (url, init) => {
   assert.equal(url.origin, apiOrigin);
+  if (init.method === 'PATCH') {
+    assert.equal(init.headers.authorization, 'Bearer ' + writeToken);
+    assert.equal(init.redirect, 'error');
+    assert.equal(url.pathname, '/client/v4/zones/' + checkout.id + '/dns_records/' + hash('caa' + checkout.id).slice(0, 32));
+    const { data } = JSON.parse(init.body);
+    assert.deepEqual(data, { flags: 0, tag: 'issue', value: validCaa });
+    writes.push(data);
+    if (applyChange) issuer = data.value;
+    if (replyLost) throw new TypeError('Mock response lost after dispatch');
+    return cloud({});
+  }
   assert.equal(init.headers.authorization, 'Bearer ' + token);
   assert.equal(init.redirect, 'error');
   assert.equal(init.method ?? 'GET', 'GET');
@@ -213,7 +229,60 @@ try {
   assert.doesNotMatch(JSON.stringify(providers.view(target, Date.now(), checkout.id)), /10\.20\.30\.40/);
   enroll();
   assert.equal(zone().paths[0].resolver, null, 'Policy edits invalidate pre-edit comparison evidence');
+  proxyCheckout = false;
+  issuer = 'unapproved.example';
+  const actions = new DnsActions(trust, setup, providers, () => true, fetcher);
+  const operator = { id: 'change-operator', role: 'operator' };
+  const approver = { id: 'change-approver', role: 'approver', approvalKeyId: evidenceKeyId(reviewer.publicKey) };
+  const zoneAccess = { source: provider.id, zone: checkout.id, revision: null };
+  assert.throws(() => actions.configure(target, 'admin', { ...zoneAccess, token }), /separate Cloudflare token/);
+  actions.configure(target, 'admin', { ...zoneAccess, token: writeToken });
+  assert.equal(actions.access(target, providers.view(target).sources)[checkout.id].active, true);
+  assert.equal(actions.access(target, providers.view(target).sources)[returns.id].active, false);
+  const request = { source: provider.id, zone: checkout.id, record: hash('caa' + checkout.id).slice(0, 32),
+    value: '0 issue ' + validCaa };
+  const { proposal } = await actions.propose(target, operator, request);
+  assert.equal(proposal.impact[0].owner, owner.id);
+  assert.equal(proposal.impact[0].path, path.id);
+  assert.equal(proposal.impact[0].enrollment.config.name, host, 'Apex CAA affects the monitored descendant');
+  assert.doesNotMatch(JSON.stringify(proposal), new RegExp(writeToken));
+  await assert.rejects(actions.propose(target, operator, request), /active request/);
+  await assert.rejects(actions.execute(target, proposal.id, operator), /Independent approval/);
+  const signed = seal(dnsChangeApproval(proposal, date(Date.now())), reviewer.privateKey);
+  assert.throws(() => actions.approve(target, proposal.id, { ...approver, id: operator.id }, signed), /independent DNS approver/);
+  assert.throws(() => actions.approve(target, proposal.id, approver, signed, Date.now() + 121_000), /expired|stale|freshness/i);
+  actions.approve(target, proposal.id, approver, signed);
+  await assert.rejects(actions.execute(target, proposal.id, { ...operator, id: 'other-operator' }), /requesting DNS operator/);
+  issuer = 'unreviewed-change.example';
+  await assert.rejects(actions.execute(target, proposal.id, operator), /Cloudflare record set changed/);
+  assert.equal(writes.length, 0);
+  issuer = 'unapproved.example';
+  replyLost = true;
+  applyChange = false;
+  const uncertain = await actions.execute(target, proposal.id, operator);
+  assert.equal(uncertain.status, 'uncertain');
+  assert.equal((await actions.execute(target, proposal.id, operator)).status, 'uncertain');
+  assert.equal((await actions.reconcile(target, proposal.id, operator)).status, 'uncertain');
+  assert.equal(writes.length, 1, 'An ambiguous write is never automatically retried');
+  issuer = validCaa;
+  const result = await actions.reconcile(target, proposal.id, operator);
+  assert.equal(result.status, 'provider-observed');
+  assert.equal(result.acknowledged, false);
+  const pending = actions.report(target, proposal.id);
+  assert.equal(verifyTrustExport(pending.evidence, 'dns-change-report', scope).client, 'unverified');
+  await check('wrong-client-result.example');
+  assert.equal(actions.report(target, proposal.id).client, 'unverified');
+  await check(validCaa);
+  const verified = actions.report(target, proposal.id);
+  assert.equal(verifyTrustExport(verified.evidence, 'dns-change-report', scope).client, 'verified');
+  if (process.env.TRUSTSPAN_DNS_CHANGE_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_DNS_CHANGE_EVIDENCE, JSON.stringify({
+    source: 'Cloudflare response and lost acknowledgement fixtures with signed resolver observations',
+    verification, beforeClientProof: pending.evidence, afterClientProof: verified.evidence,
+  }, null, 2) + '\n');
+  enroll();
+  assert.equal(actions.report(target, proposal.id).client, 'unverified', 'DNS policy re-enrollment invalidates the approved observation scope');
   console.log('Verified cross-zone Cloudflare discovery, provider versus signed resolver evidence, CAA incident recovery, and owner-routed alerts.');
+  console.log('Verified independent DNS approval, approved scope drift, single dispatch, and signed client recovery after provider read-back.');
 } finally {
   db.close();
 }

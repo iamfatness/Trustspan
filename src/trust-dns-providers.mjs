@@ -141,6 +141,26 @@ export class DnsProviders {
     return { checkedAt: row?.checked_at || null, error: row?.error ?? null, observation: row?.document ? JSON.parse(row.document) : null };
   }
 
+  connection(target, sourceId, zoneId) {
+    const source = this.#sources(target).find(item => item.id === sourceId);
+    const zone = source?.config.zones.find(item => item.id === zoneId);
+    assert.ok(zone, 'Choose an enrolled DNS provider zone');
+    return { source, zone };
+  }
+
+  readZone(target, source, zone) {
+    const { token } = this.setup.open(target, source.secret);
+    return readCloudflareZone(source.config.accountId, zone, token, this.fetcher);
+  }
+
+  affectedPaths(target, zone, name, type, now) {
+    return (this.#links(target, now).get(zone) ?? []).filter(({ enrollment }) => {
+      const rule = enrollment.config;
+      return type === 'CAA' ? rule.name === name || rule.name.endsWith('.' + name) :
+        rule.name === name && rule.recordType === type;
+    });
+  }
+
   #links(target, now) {
     const policies = new Map(this.topology.corrections(target).filter(item => item.kind === 'dns').map(item => [item.id, item.value]));
     const byZone = new Map();

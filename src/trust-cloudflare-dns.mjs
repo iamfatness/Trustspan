@@ -20,10 +20,11 @@ export function providerName(value, wildcard = false, service = wildcard) {
   return name;
 }
 
-async function request(path, token, fetcher, signal) {
+async function request(path, token, fetcher, signal, patch) {
   const timeout = AbortSignal.timeout(12_000);
   const response = await fetcher(new URL(origin + path), { redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    headers: { authorization: 'Bearer ' + token, accept: 'application/json' } });
+    headers: { authorization: 'Bearer ' + token, accept: 'application/json', ...(patch && { 'content-type': 'application/json' }) },
+    ...(patch && { method: 'PATCH', body: JSON.stringify(patch) }) });
   if (!response.ok) {
     const error = new Error('Cloudflare returned HTTP ' + response.status);
     error.status = response.status;
@@ -37,8 +38,32 @@ async function request(path, token, fetcher, signal) {
     parts.push(chunk);
   }
   const document = JSON.parse(Buffer.concat(parts).toString('utf8'));
-  assert.equal(document.success, true, 'Cloudflare could not read the enrolled DNS scope');
+  assert.equal(document.success, true, 'Cloudflare did not accept the DNS request');
   return document;
+}
+
+export function normalizeCloudflareDnsValue(type, content) {
+  assert.ok(typeof content === 'string');
+  if (type === 'CAA') {
+    const parts = /^(0|[1-9][0-9]{0,2}) ([a-zA-Z0-9]{1,15}) ([\x20-\x7e]{0,200})$/.exec(content);
+    assert.ok(parts && Number(parts[1]) <= 255, 'Use a CAA value in flags tag value format');
+    return parts[1] + ' ' + parts[2].toLowerCase() + ' ' + parts[3];
+  }
+  const family = type === 'A' ? 4 : type === 'AAAA' ? 6 : 0;
+  assert.ok(family && !content.includes('%') && isIP(content) === family, 'Use an address of the record family');
+  return new SocketAddress({ address: content, family: family === 4 ? 'ipv4' : 'ipv6' }).address;
+}
+
+export async function replaceCloudflareDnsValue(zoneId, recordId, type, value, token, fetcher = fetch) {
+  assert.match(zoneId, cloudflareId);
+  assert.match(recordId, cloudflareId);
+  const content = normalizeCloudflareDnsValue(type, value);
+  let patch = { content };
+  if (type === 'CAA') {
+    const [, flags, tag, value] = /^(\d+) (\w+) (.*)$/.exec(content);
+    patch = { data: { flags: Number(flags), tag, value } };
+  }
+  await request('/zones/' + zoneId + '/dns_records/' + recordId, token, fetcher, null, patch);
 }
 
 function zone(values, accountId) {

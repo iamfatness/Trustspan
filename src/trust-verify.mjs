@@ -14,6 +14,7 @@ import { verifyRuntimeReport } from './trust-telemetry.mjs';
 import { verifyGraphImpact, verifyTargetGraphImpact } from './trust-graph.mjs';
 import { issuerClientState, verifyIssuerApproval } from './trust-issuer-actions.mjs';
 import { keyPreparationSince, managedKeyClient, readyToRetire, retiresKey, verifyManagedKeyAction } from './trust-managed-key-actions.mjs';
+import { dnsChangeClient, verifyDnsChangeRecord } from './trust-dns-actions.mjs';
 import { validateEffectiveCaa } from './trust-dns.mjs';
 
 function verifyDecisions(item, probe, rule, scope, expected) {
@@ -151,7 +152,7 @@ function verifyPaths(paths, scope, expected) {
 
 export function verifyTrustExport(document, kind, scope, waveScopes = new Map(), now = Date.now()) {
   assert.ok(['workflow-rehearsal', 'trust-rollout', 'trust-impact', 'trust-incident', 'trust-transition', 'trust-runtime-report',
-    'trust-graph-impact', 'trust-target-graph-impact', 'issuer-action-report', 'managed-key-action-report'].includes(kind),
+    'trust-graph-impact', 'trust-target-graph-impact', 'issuer-action-report', 'managed-key-action-report', 'dns-change-report'].includes(kind),
     'Unknown trust export kind');
   const { payload } = openSignedEnvelope(document, kind, [scope.coordinator]);
   assert.ok(Number.isFinite(Date.parse(payload.at)) && Date.parse(payload.at) <= now + 5000, 'Export time is invalid');
@@ -159,6 +160,20 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   if (kind === 'trust-runtime-report') return verifyRuntimeReport(payload, scope);
   if (kind === 'trust-graph-impact') return verifyGraphImpact(payload, scope);
   if (kind === 'trust-target-graph-impact') return verifyTargetGraphImpact(payload, scope);
+  if (kind === 'dns-change-report') {
+    verifyDnsChangeRecord(payload, scope);
+    const seen = new Set();
+    for (const proof of payload.observations) {
+      assert.ok(payload.result && proof.at === payload.at && proof.since >= payload.result.at && proof.lane === 'live' &&
+        !seen.has(proof.workflow) && payload.proposal.impact.some(row =>
+          row.workflow === proof.workflow && row.version === proof.version && row.policy === proof.policy),
+      'DNS change evidence is outside the approved workflow or observation period');
+      seen.add(proof.workflow);
+      verifyPaths(proof.paths, scope, proof);
+    }
+    assert.equal(payload.client, dnsChangeClient(payload, payload.observations), 'DNS client result differs from signed workflow evidence');
+    return { kind, provider: payload.status, client: payload.client, at: payload.at };
+  }
   if (kind === 'managed-key-action-report') {
     verifyManagedKeyAction(payload, scope);
     function verifyKeyPaths(proofs, since, at) {
