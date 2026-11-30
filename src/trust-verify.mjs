@@ -122,6 +122,7 @@ function verifyPaths(paths, scope, expected) {
     assert.equal(payload.policy, expected.policy);
     assert.equal(payload.lane, expected.lane);
     assert.equal(payload.observedAt, item.observedAt);
+    if (Object.hasOwn(item, 'trust')) assert.equal(payload.trust, item.trust, 'Trust status differs from the signed probe');
     if (Object.hasOwn(item, 'identitySha256')) {
       assert.equal(payload.identitySha256 ?? null, item.identitySha256 ?? null, 'Certificate identity differs from the signed probe');
     }
@@ -160,7 +161,7 @@ function verifyPaths(paths, scope, expected) {
 }
 
 export function verifyTrustExport(document, kind, scope, waveScopes = new Map(), now = Date.now()) {
-  assert.ok(['workflow-rehearsal', 'trust-rollout', 'trust-impact', 'trust-incident', 'trust-transition', 'trust-runtime-report',
+  assert.ok(['workflow-rehearsal', 'workflow-health', 'trust-rollout', 'trust-impact', 'trust-incident', 'trust-transition', 'trust-runtime-report',
     'trust-graph-impact', 'trust-target-graph-impact', 'issuer-action-report', 'managed-key-action-report', 'dns-change-report',
     'adcs-action-report', 'windows-fleet-report', 'windows-dns-report', 'iis-deployment-report'].includes(kind),
     'Unknown trust export kind');
@@ -369,6 +370,21 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     verifyPaths(payload.paths, scope, { ...payload, lane: 'rehearsal' });
     if (payload.state === 'healthy') assert.ok(payload.paths.every(item => item.status === 'healthy'), 'A required rehearsal path did not pass');
     return { kind, workflow: payload.workflow, status: payload.state, at: payload.at };
+  }
+  if (kind === 'workflow-health') {
+    assert.equal(payload.schemaVersion, 1);
+    assert.equal(payload.targetSha256, scope.selected.targetSha256);
+    assert.match(payload.version, /^[a-f0-9]{64}$/);
+    assert.match(payload.policy, /^[a-f0-9]{64}$/);
+    assert.ok(Number.isFinite(Date.parse(payload.since)) && payload.since <= payload.at &&
+      Number.isSafeInteger(payload.maxAgeSeconds) && payload.maxAgeSeconds >= 60 && payload.maxAgeSeconds <= 86400);
+    verifyPaths(payload.paths, scope, { ...payload, lane: 'live' });
+    assert.equal(payload.state, summaryState(payload.paths), 'Workflow health disagrees with the required paths');
+    if (payload.incident !== null) {
+      assert.match(payload.incident.id, /^[a-f0-9]{64}$/);
+      assert.equal(typeof payload.incident.open, 'boolean');
+    }
+    return { kind, workflow: payload.workflow, status: payload.state, incident: payload.incident, at: payload.at };
   }
   assert.equal(payload.scope, scope.selected.targetSha256);
   if (payload.emergency) {

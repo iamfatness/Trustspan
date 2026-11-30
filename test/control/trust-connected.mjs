@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash, createPublicKey, generateKeyPairSync, randomBytes, X509Certificate } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
@@ -24,6 +24,7 @@ const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: '
   publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const coordinator = key();
 const observer = key();
+const internalObserver = key();
 const application = key();
 const verifier = key();
 const grantIssuer = key();
@@ -35,7 +36,7 @@ const manifest = { schemaVersion: 1, targetId: 'checkout-stage', environment: 's
 const selected = target(manifest);
 const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey,
   trust: { schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256,
-    evidenceKeys: [observer.publicKey, application.publicKey, verifier.publicKey], approvalKeys: [approver.publicKey],
+    evidenceKeys: [observer.publicKey, internalObserver.publicKey, application.publicKey, verifier.publicKey], approvalKeys: [approver.publicKey],
     maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60 } };
 const files = (name, value) => {
   const path = join(dir, name);
@@ -62,6 +63,13 @@ const body = async request => {
 const workflowResponse = 'Checkout authorized and settlement queued';
 const expectedBodySha256 = createHash('sha256').update(workflowResponse).digest('hex');
 const applicationOperations = new Set();
+const partnerWorkflowId = 'partner-orders';
+const partnerAttempts = new Map();
+const partnerGrant = { schemaVersion: 1, kind: 'fixture-partner-grant', action: 'submit-order',
+  issuerSha256: evidenceKeyId(grantIssuer.publicKey), audienceSha256: hash('order-intake') };
+const partnerCredential = id => seal({ ...partnerGrant, credentialSha256: hash(id) }, grantIssuer.privateKey);
+let partnerRevoked = false;
+let acknowledgeOrders = true;
 const delegatedAttempts = new Map();
 const checkoutGrant = { schemaVersion: 1, kind: 'fixture-grant', action: 'settle-order', actorSha256: hash('checkout-agent'),
   principalSha256: hash('checkout-customer'), issuerSha256: evidenceKeyId(grantIssuer.publicKey), audienceSha256: hash('settlement-audience') };
@@ -108,6 +116,27 @@ try {
         if (req.headers['x-trustspan-operation']) applicationOperations.add(req.headers['x-trustspan-operation']);
         return res.end(workflowResponse);
       }
+      if (url.pathname === '/partner-orders/gateway') return res.end(workflowResponse);
+      if (url.pathname === '/partner-orders/internal') {
+        const attempt = partnerAttempts.get(req.headers['x-trustspan-operation']);
+        if (attempt?.decision?.result === 'accepted' && acknowledgeOrders) attempt.acknowledged = true;
+        return res.end(workflowResponse);
+      }
+      if (['/partner-orders', '/partner-orders/control'].includes(url.pathname)) {
+        const attempt = partnerAttempts.get(req.headers['x-trustspan-operation']);
+        assert.ok(attempt, 'Partner order correlation reference was not carried over HTTPS');
+        const { payload } = openSignedEnvelope(attempt.credential, 'fixture-partner-grant', [createPublicKey(grantIssuer.publicKey)]);
+        assert.equal(payload.action, partnerGrant.action);
+        assert.equal(payload.audienceSha256, partnerGrant.audienceSha256);
+        assert.equal(payload.issuerSha256, partnerGrant.issuerSha256);
+        const control = url.pathname.endsWith('/control');
+        assert.equal(control, payload.credentialSha256 === hash('control-partner'));
+        const denied = partnerRevoked && payload.credentialSha256 === hash('original-partner');
+        attempt.decision = { credentialSha256: payload.credentialSha256, issuerSha256: payload.issuerSha256, audienceSha256: payload.audienceSha256,
+          result: denied ? 'denied' : 'accepted', reason: denied ? 'revoked' : 'authorized' };
+        attempt.acknowledged = !denied && (control || acknowledgeOrders);
+        return res.end(workflowResponse);
+      }
       if (url.pathname === '/checkout-delegated') {
         const operation = req.headers['x-trustspan-operation'];
         const attempt = delegatedAttempts.get(operation);
@@ -150,6 +179,13 @@ try {
           traces: [{ trace: 'request-1', span: 'checkout-span', entity: 'SERVICE-checkout', route: '/checkout', at },
             { trace: 'request-1', span: 'payments-span', parent: 'checkout-span', entity: 'SERVICE-payments', at }],
         };
+        tables.topology.push({ from: 'SERVICE-partner-gateway', to: 'SERVICE-partner', fromName: 'Order intake', toName: 'Trading partner' },
+          { from: 'SERVICE-partner-gateway', to: 'SERVICE-control-partner', fromName: 'Order intake', toName: 'Control partner' },
+          { from: 'SERVICE-partner', to: 'SERVICE-order-intake', fromName: 'Trading partner', toName: 'Internal order acknowledgment' });
+        tables.traces.push({ trace: 'partner-order', span: 'order-gateway', entity: 'SERVICE-partner-gateway', route: '/partner-orders', at },
+          { trace: 'partner-order', span: 'trading-partner', parent: 'order-gateway', entity: 'SERVICE-partner', at },
+          { trace: 'partner-order', span: 'order-ack', parent: 'trading-partner', entity: 'SERVICE-order-intake', at },
+          { trace: 'partner-order', span: 'control-partner', parent: 'order-gateway', entity: 'SERVICE-control-partner', at });
         assert.ok(Object.hasOwn(tables, query));
         return send({ state: 'SUCCEEDED', result: { records: tables[query] } });
       }
@@ -158,7 +194,9 @@ try {
         const records = url.pathname.endsWith('/cmdb_rel_ci') ?
           [{ parent: reference('payments'), child: reference('settlement'), type: reference('depends') }] :
           [ci('checkout', 'SERVICE-checkout', 'checkout operations'),
-            ci('payments', 'SERVICE-payments', paymentsSupport), ci('settlement', '', 'settlement operations')];
+            ci('payments', 'SERVICE-payments', paymentsSupport), ci('settlement', '', 'settlement operations'),
+            ci('order-gateway', 'SERVICE-partner-gateway', 'order operations'), ci('trading-partner', 'SERVICE-partner', 'partner on-call'),
+            ci('control-partner', 'SERVICE-control-partner', 'control on-call'), ci('order-intake', 'SERVICE-order-intake', 'order operations')];
         return send({ result: records });
       }
       if (url.pathname === '/incident') {
@@ -293,14 +331,16 @@ try {
   }
   assert.equal((await setup('integrations', 'operator')).status, 403);
   assert.equal((await setup('access', 'admin', { principal: 'operator', integrations: true, topology: true })).status, 200);
-  const activation = await setup('integrations', 'operator', { revision: null, config: {
+  const directConfig = {
     entry: { id: 'checkout', name: 'Directly configured checkout', entity: '', route: '/checkout' },
     dynatrace: { origin, authMode: 'bearer', resource: '', topologyQuery: '', traceQuery: '', syntheticQuery: '' },
     serviceNow: { origin, authMode: 'bearer', ciIds: ['checkout', 'payments', 'settlement'].map(ciId),
       relationshipDepth: 0, relationshipTypeIds: [], fields: { owner: 'owned_by', support: 'support_group',
         change: 'change_control', criticality: 'business_criticality' } },
     refreshSeconds: 300, notifications: [{ id: 'operations', type: 'teams', group: ciId(paymentsSupport) }],
-  }, credentials: { dynatraceToken: 'dt-access', serviceNowToken: 'sn-access', 'route:operations': origin + '/teams?sig=fixture' } });
+  };
+  const activation = await setup('integrations', 'operator', { revision: null, config: directConfig,
+    credentials: { dynatraceToken: 'dt-access', serviceNowToken: 'sn-access', 'route:operations': origin + '/teams?sig=fixture' } });
   const response = await activation.text();
   assert.equal(activation.status, 200, response);
   assert.doesNotMatch(response, /dt-access|sn-access|sig=fixture/);
@@ -632,6 +672,152 @@ try {
   const modifiedTransition = openSignedEnvelope(transition.evidence, 'trust-transition', [verifying.coordinator]).payload;
   modifiedTransition.totals.successor++;
   assert.throws(() => verifyTrustExport(seal(modifiedTransition, coordinator.privateKey), 'trust-transition', verifying), /totals differ/);
+
+  const integrationState = await (await setup('integrations', 'operator')).json();
+  const partnerOwner = ciId('partner on-call');
+  const partnerConfig = await setup('integrations', 'operator', { revision: integrationState.revision, config: {
+    ...directConfig, entry: { id: partnerWorkflowId, name: 'Partner order acknowledgment', entity: '', route: '/partner-orders' },
+    serviceNow: { ...directConfig.serviceNow, ciIds: ['order-gateway', 'trading-partner', 'control-partner', 'order-intake'].map(ciId) },
+    notifications: [{ id: 'partner-on-call', type: 'teams', group: partnerOwner }],
+  }, credentials: { 'route:partner-on-call': origin + '/teams?sig=fixture-partner' } });
+  assert.equal(partnerConfig.status, 200, await partnerConfig.text());
+  const partnerDiscovery = await until('partner dependency discovery', async () => {
+    const state = await api('');
+    const draft = state.snapshot.workflows.find(item => item.id === partnerWorkflowId);
+    return !state.discovery.refreshing && draft ? { snapshotHash: state.snapshotHash, draft } : null;
+  });
+  const edge = id => partnerDiscovery.draft.edges.find(row => row.to.id === id);
+  const gatewayPath = edge('SERVICE-partner-gateway');
+  const partnerPath = edge('SERVICE-partner');
+  const controlPath = edge('SERVICE-control-partner');
+  const internalPath = edge('SERVICE-order-intake');
+  assert.ok(gatewayPath.sources.includes('configured-entry') && partnerPath.sources.includes('trace') &&
+    controlPath.sources.includes('trace') && internalPath.sources.includes('trace'));
+  assert.equal(internalPath.from.id, partnerPath.to.id);
+  assert.equal(partnerPath.to.ci.support.id, partnerOwner);
+  const partnerDecision = { profile: 'signed-webhook', action: partnerGrant.action, source: 'partner-request-verifier',
+    signer: evidenceKeyId(verifier.publicKey), issuerSha256: partnerGrant.issuerSha256, audienceSha256: partnerGrant.audienceSha256,
+    retiredCredentialSha256: null };
+  const partnerOutcome = { assertion: 'order-acknowledged', source: 'internal-order-intake', provenance: 'application',
+    signer: evidenceKeyId(application.publicKey) };
+  const internalVantage = 'internal-order-observer';
+  const partnerWorkflow = await api('/' + partnerWorkflowId + '/confirm', { snapshot: partnerDiscovery.snapshotHash,
+    requiredPaths: [gatewayPath.id, partnerPath.id, controlPath.id, internalPath.id],
+    successCriterion: 'Partner order acknowledged by internal order intake',
+    maxAgeSeconds: 60, vantages: { [internalPath.id]: [{ id: internalVantage, signer: evidenceKeyId(internalObserver.publicKey) }] },
+    decisions: { [partnerPath.id]: partnerDecision, [controlPath.id]: partnerDecision },
+    outcomes: { [partnerPath.id]: partnerOutcome, [controlPath.id]: partnerOutcome } });
+  const partnerPolicy = hash('partner-order-policy');
+  const partnerApi = (action, input) => api('/' + partnerWorkflowId + '/' + action, input);
+  await partnerApi('monitor', { version: partnerWorkflow.version, policy: partnerPolicy });
+  const internalKey = files('internal-observer.pem', internalObserver.privateKey);
+  const partnerProbe = (path, endpoint, extra = {}) => runTrustProbe({ workflow: partnerWorkflowId, version: partnerWorkflow.version,
+    targetSha256: selected.targetSha256, path: path.id, policy: partnerPolicy, lane: 'live', url: endpoint,
+    expectedStatus: 200, expectedBodySha256, disallowedIdentities: [], caFile: trusted.cert, signingKeyFile, ...extra });
+  const probeInternal = () => partnerProbe(internalPath, origin + '/partner-orders/internal', { vantage: internalVantage, signingKeyFile: internalKey });
+  const probeGateway = () => partnerProbe(gatewayPath, origin + '/partner-orders/gateway');
+  const verifyHealth = report => verifyTrustExport(report, 'workflow-health', verifying);
+  const openHealth = report => openSignedEnvelope(report, 'workflow-health', [verifying.coordinator]).payload;
+  const currentCheck = (report, path) => openHealth(report).paths.find(item => item.path.id === path.id);
+  async function submitOrder(path, credentialId) {
+    const control = path === controlPath;
+    const operationSha256 = randomBytes(32).toString('hex');
+    const attempt = { credential: partnerCredential(credentialId) };
+    partnerAttempts.set(operationSha256, attempt);
+    const observed = await partnerApi('check', await partnerProbe(path, origin + '/partner-orders' + (control ? '/control' : ''), { operationSha256 }));
+    assert.equal(observed.trust, 'accepted');
+    assert.equal(observed.operation, 'passed');
+    const shared = { targetSha256: selected.targetSha256, workflow: partnerWorkflowId, version: partnerWorkflow.version,
+      path: path.id, policy: partnerPolicy, lane: 'live', operationSha256 };
+    assert.ok(attempt.decision, 'The HTTPS order never reached the enrolled verifier');
+    await partnerApi('verifier', signDecision({ ...shared, ...attempt.decision, profile: partnerDecision.profile,
+      source: partnerDecision.source, action: partnerDecision.action, purpose: 'operation',
+      eventSha256: hash({ operationSha256, kind: 'decision' }), observedAt: new Date().toISOString() }, verifier.privateKey));
+    return async () => {
+      if (!attempt.acknowledged) await partnerProbe(internalPath, origin + '/partner-orders/internal', {
+        vantage: internalVantage, signingKeyFile: internalKey, operationSha256,
+      });
+      assert.ok(attempt.acknowledged, 'The fixture order has no business acknowledgment');
+      await partnerApi('outcome', signWorkflowOutcome({ ...shared, assertion: partnerOutcome.assertion, source: partnerOutcome.source,
+        provenance: partnerOutcome.provenance, eventSha256: hash({ operationSha256, kind: 'acknowledgment' }),
+        observedAt: new Date().toISOString(), result: 'passed' }, application.privateKey));
+    };
+  }
+  const lastInternalCheck = await partnerApi('check', await probeInternal());
+  await partnerApi('check', await probeGateway());
+  await (await submitOrder(controlPath, 'control-partner'))();
+  await (await submitOrder(partnerPath, 'original-partner'))();
+  assert.equal(verifyHealth(await partnerApi('health-export')).status, 'healthy');
+  const beforePartnerOutage = teamsReceipts.length;
+  partnerRevoked = true;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await delay(5);
+    const failed = await partnerApi('check', await partnerProbe(partnerPath, badOrigin + '/partner-orders', { correlateOutcome: true }));
+    assert.equal(failed.trust, 'rejected');
+  }
+  const transportFailed = await partnerApi('health-export');
+  const incidentIdForPartner = verifyHealth(transportFailed).incident.id;
+  assert.equal(verifyHealth(transportFailed).status, 'broken');
+  assert.equal(currentCheck(transportFailed, controlPath).status, 'healthy');
+  await submitOrder(partnerPath, 'original-partner');
+  const deniedPartner = await partnerApi('health-export');
+  assert.equal(currentCheck(deniedPartner, partnerPath).decisions[0].status, 'denied');
+  assert.equal(currentCheck(deniedPartner, partnerPath).outcome.status, 'missing');
+  assert.equal(currentCheck(deniedPartner, controlPath).status, 'healthy');
+  const partnerCard = async kind => until('partner Teams ' + kind, () => teamsReceipts.slice(beforePartnerOutage).find(card =>
+    card.attachments[0].content.body.some(block => block.text?.includes(kind)) &&
+    card.attachments[0].content.body.some(block => block.text?.includes('Partner order acknowledgment'))));
+  await partnerCard('trust-incident-opened');
+  await partnerApi('incident', { incident: incidentIdForPartner, request: randomUUID(), type: 'acknowledged', note: '' });
+  await partnerApi('incident', { incident: incidentIdForPartner, request: randomUUID(), type: 'mitigation',
+    note: 'Restored TLS and replaced the revoked partner credential. Confirm the order acknowledgment.' });
+  await delay(5);
+  acknowledgeOrders = false;
+  const acknowledge = await submitOrder(partnerPath, 'replacement-partner');
+  const waitingForOrder = await partnerApi('health-export');
+  assert.deepEqual(verifyHealth(waitingForOrder).incident, { id: incidentIdForPartner, open: true });
+  assert.equal(verifyHealth(waitingForOrder).status, 'unverified');
+  assert.equal(currentCheck(waitingForOrder, partnerPath).decisions[0].status, 'accepted');
+  assert.equal(currentCheck(waitingForOrder, partnerPath).outcome.status, 'missing');
+  acknowledgeOrders = true;
+  await acknowledge();
+  await partnerCard('trust-incident-recovered');
+  const partnerRecovery = await until('partner incident delivery receipt', async () => {
+    const report = await partnerApi('incident-export?id=' + incidentIdForPartner);
+    const { payload } = openSignedEnvelope(report, 'trust-incident', [verifying.coordinator]);
+    return payload.deliveries.some(delivery => delivery.kind === 'trust-incident-recovered' && delivery.deliveredAt) ? report : null;
+  });
+  assert.equal(verifyTrustExport(partnerRecovery, 'trust-incident', verifying).recoveryVerified, true);
+  const recoveredPartner = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]).payload;
+  assert.deepEqual(recoveredPartner.events[0].recipients, [partnerOwner]);
+  assert.deepEqual(recoveredPartner.actions.map(action => action.type), ['acknowledged', 'mitigation']);
+  assert.ok(recoveredPartner.deliveries.some(delivery => delivery.kind === 'trust-incident-opened' && delivery.deliveredAt));
+  assert.ok(recoveredPartner.deliveries.some(delivery => delivery.kind === 'trust-incident-recovered' && delivery.deliveredAt));
+  const internalExpiry = Date.parse(lastInternalCheck.observedAt) + 60_010;
+  await delay(Math.max(0, internalExpiry - 15_000 - Date.now()));
+  await partnerApi('check', await probeGateway());
+  await (await submitOrder(controlPath, 'control-partner'))();
+  await (await submitOrder(partnerPath, 'replacement-partner'))();
+  await delay(Math.max(0, internalExpiry - Date.now()));
+  const missingObserver = await partnerApi('health-export');
+  assert.equal(verifyHealth(missingObserver).status, 'unverified');
+  assert.equal(currentCheck(missingObserver, internalPath).locations[0].status, 'unverified');
+  assert.equal(currentCheck(missingObserver, partnerPath).status, 'healthy');
+  assert.equal(currentCheck(missingObserver, controlPath).status, 'healthy');
+  await partnerApi('check', await probeInternal());
+  assert.equal(verifyHealth(await partnerApi('health-export')).status, 'healthy');
+
+  if (process.env.TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE) {
+    writeFileSync(process.env.TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE, JSON.stringify({
+      schemaVersion: 1, scenario: 'unexpected-partner-trust-break', environment: 'Local HTTPS coordinator and connector fixtures',
+      ...(process.env.GITHUB_SHA && { sourceRevision: process.env.GITHUB_SHA }),
+      verification, manifest: { workflow: partnerWorkflowId, version: partnerWorkflow.version, policy: partnerPolicy,
+        paths: { gateway: gatewayPath.id, partner: partnerPath.id, control: controlPath.id, internal: internalPath.id },
+        internalVantage, supportGroup: partnerOwner,
+        outcome: partnerOutcome.assertion, verify: 'node src/trust-verify.mjs <kind> <report.json> <verification.json>' },
+      transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
+    }, null, 2) + '\n');
+  }
 
   assert.deepEqual(fixtureErrors, []);
   if (process.env.TRUSTSPAN_CONNECTED_EVIDENCE) {

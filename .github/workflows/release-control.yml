@@ -29,7 +29,17 @@ jobs:
       - run: node test/trust-dns.mjs
       - run: node test/trust-setup.mjs
       - run: node test/trust-issuers.mjs
-      - run: node test/control/trust-connected.mjs
+      - name: Reproduce and verify the partner order outage
+        env:
+          TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE: ${{ runner.temp }}/partner-order-outage.json
+        run: |
+          node test/control/trust-connected.mjs
+          node test/control/verify-partner-outage.mjs "$TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE" "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-partner-outage
+          path: ${{ runner.temp }}/partner-order-outage.json
+          if-no-files-found: error
       - run: node test/control/artifact-admission.mjs
       - run: node test/control/issuer-actions.mjs
       - run: node test/control/adcs-actions.mjs

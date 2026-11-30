@@ -625,6 +625,19 @@ export class TrustOperations {
     })) };
   }
 
+  healthReport(target, id, now = Date.now()) {
+    const workflow = this.workflow(target, id);
+    assert.ok(workflow.policy && workflow.monitoringSince, 'Enable live monitoring before exporting workflow health');
+    const scope = this.scope(target);
+    const incident = parsed(this.db.prepare('SELECT document FROM trust_incidents WHERE scope=? AND workflow=?')
+      .get(scope.selected.targetSha256, id));
+    return seal({ schemaVersion: 1, kind: 'workflow-health', targetSha256: scope.selected.targetSha256,
+      workflow: id, version: workflow.version, policy: workflow.policy, since: workflow.monitoringSince, at: date(now),
+      maxAgeSeconds: workflow.maxAgeSeconds, successCriterion: workflow.successCriterion,
+      incident: incident ? { id: incident.id, open: incident.open } : null,
+      ...this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince) }, scope.privateKey);
+  }
+
   rehearse(target, id, policy, since, now = Date.now()) {
     assert.match(policy, sha256);
     assert.ok(Number.isFinite(Date.parse(since)) && since === date(Date.parse(since)) &&

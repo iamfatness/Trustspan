@@ -16,3 +16,11 @@ test "$(cat SOURCE_COMMIT)" = "$expected_commit"
 Load the verified image and mirror it to the operator-approved registry. Use the registry digest in the Helm values. See [coordinator installation](coordinator-install.md) for OIDC, TLS, durable storage and Argo CD configuration. Extract the CLI archive and use Node.js 24 with `npm ci --ignore-scripts` to install the locked runtime dependencies before running a command.
 
 The coordinator uses one writer and a Recreate rollout. Plan for a brief interruption during pod replacement and follow the [backup and restore guide](coordinator-backup.md) before upgrading.
+
+## Verify the partner outage in a candidate package
+
+Candidate builds include `partner-order-outage.json` in `trustspan-release-evidence.zip`. The package job repeats the scenario using the extracted CLI and verifies both reports against the candidate's source commit. The report captures the order path, its healthy control, the support group's incident delivery, the correlated acknowledgment and the later observer gap. The run uses a disposable coordinator and local HTTPS connector fixtures.
+
+```sh
+node test/control/verify-partner-outage.mjs /path/to/partner-order-outage.json "$(cat /path/to/SOURCE_COMMIT)"
+```

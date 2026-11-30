@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
+import { verificationScope } from '../../src/release-journal.mjs';
+import { verifyTrustExport } from '../../src/trust-verify.mjs';
+
+export function verifyPartnerOutage(report, source) {
+  assert.equal(report.schemaVersion, 1);
+  assert.equal(report.scenario, 'unexpected-partner-trust-break');
+  if (source !== undefined) {
+    assert.match(source, /^[a-f0-9]{40}$/);
+    assert.equal(report.sourceRevision, source);
+  }
+  const scope = verificationScope(report.verification);
+  const { manifest } = report;
+  const requiredPaths = Object.values(manifest.paths).sort();
+  assert.equal(new Set(requiredPaths).size, 4);
+  const snapshots = [report.transportFailed, report.deniedPartner, report.waitingForOrder, report.missingObserver];
+  const [failed, denied, waiting, gap] = snapshots.map(document => {
+    verifyTrustExport(document, 'workflow-health', scope);
+    const { payload } = openSignedEnvelope(document, 'workflow-health', [scope.coordinator]);
+    assert.equal(payload.workflow, manifest.workflow);
+    assert.equal(payload.version, manifest.version);
+    assert.equal(payload.policy, manifest.policy);
+    assert.deepEqual(payload.paths.map(item => item.path.id).sort(), requiredPaths);
+    return payload;
+  });
+  const path = (snapshot, role) => snapshot.paths.find(item => item.path.id === manifest.paths[role]);
+  const incidentSummary = verifyTrustExport(report.partnerRecovery, 'trust-incident', scope);
+  const { payload: recovered } = openSignedEnvelope(report.partnerRecovery, 'trust-incident', [scope.coordinator]);
+  assert.equal(recovered.workflow, manifest.workflow);
+  assert.ok(failed.at <= denied.at && denied.at <= waiting.at && waiting.at <= recovered.events.at(-1).at && recovered.at <= gap.at);
+  for (const snapshot of [failed, denied, waiting]) {
+    assert.deepEqual(snapshot.incident, { id: recovered.id, open: true });
+    assert.equal(path(snapshot, 'control').status, 'healthy');
+  }
+  assert.equal(failed.state, 'broken');
+  assert.equal(path(failed, 'partner').trust, 'rejected');
+  assert.equal(denied.state, 'broken');
+  assert.equal(path(denied, 'partner').decisions[0].decision.reason, 'revoked');
+  assert.equal(path(denied, 'partner').decisions[0].status, 'denied');
+  assert.equal(path(denied, 'partner').outcome.status, 'missing');
+  assert.equal(waiting.state, 'unverified');
+  const transportRestored = path(waiting, 'partner');
+  assert.equal(transportRestored.trust, 'accepted');
+  assert.equal(transportRestored.decisions[0].status, 'accepted');
+  assert.equal(transportRestored.outcome.status, 'missing');
+  assert.equal(incidentSummary.recoveryVerified, true);
+  assert.equal(incidentSummary.missingEvidenceEvents, 0);
+  assert.deepEqual(recovered.events[0].recipients, [manifest.supportGroup]);
+  assert.deepEqual(recovered.actions.map(action => action.type), ['acknowledged', 'mitigation']);
+  assert.ok(recovered.actions.every(action => action.at >= recovered.events[0].at && action.at <= recovered.events.at(-1).at));
+  assert.ok(['trust-incident-opened', 'trust-incident-recovered'].every(kind =>
+    recovered.deliveries.some(item => item.kind === kind && item.attempts >= 1 && item.deliveredAt && item.deliveredAt <= recovered.at)));
+  const completed = recovered.checks.at(-1);
+  assert.equal(completed.version, manifest.version);
+  assert.equal(completed.policy, manifest.policy);
+  assert.deepEqual(completed.paths.map(item => item.path.id).sort(), requiredPaths);
+  const restored = path(completed, 'partner');
+  assert.equal(restored.operationSha256, transportRestored.operationSha256);
+  assert.equal(restored.outcome.assertion, manifest.outcome);
+  assert.equal(restored.outcome.status, 'passed');
+  assert.equal(path(completed, 'control').status, 'healthy');
+  assert.equal(gap.state, 'unverified');
+  assert.equal(path(gap, 'partner').status, 'healthy');
+  assert.equal(path(gap, 'control').status, 'healthy');
+  const [observer] = path(gap, 'internal').locations;
+  assert.equal(observer.vantage, manifest.internalVantage);
+  assert.equal(observer.status, 'unverified');
+  assert.ok(observer.evidence && Date.parse(observer.observedAt) + gap.maxAgeSeconds * 1000 <= Date.parse(gap.at),
+    'The missed internal observation did not expire');
+  return { workflow: manifest.workflow, recoveryVerified: true, observerGapVerified: true };
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const [report, source, ...extra] = process.argv.slice(2);
+  assert.ok(report && !extra.length, 'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit]');
+  console.log(JSON.stringify(verifyPartnerOutage(JSON.parse(readFileSync(report, 'utf8')), source)));
+}
