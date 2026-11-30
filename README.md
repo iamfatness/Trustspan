@@ -4,6 +4,10 @@
 
 Trustspan is an open standards project for post-quantum interoperability across websites, data transport, and financial messaging. **Trustspan Interop Lab** is its first deliverable. The lab is a CLI and CI suite that produces observable evidence of post-quantum transport and application behavior. [Profile roadmap](docs/profiles.md)
 
+## RSA Readiness Kit
+
+Inventory RSA in sampled website and API certificate paths, then check its removal in staging CI. [Download v0.6.1](https://github.com/iamfatness/Trustspan/releases/tag/v0.6.1) · [Quickstart](docs/rsa-readiness.md) · [Response runbook](docs/rsa-response.md)
+
 ## v0.6 release control plane
 
 Connect cryptographic change approval, GitHub PR checks, Argo CD staging, live verification, and rollback to a durable signed release history. [Operator install](docs/release-v0.6.md) · [Partner kit](docs/partner-kit-v0.6.md) · [Public evidence](https://trustspan.iamfatness.us/evidence/#release-control)
@@ -26,7 +30,7 @@ See a healthy client connection, a stale upstream trust bundle, and recovery wit
 
 ## Assess websites and service APIs
 
-From your network or CI runner, check endpoints you operate for hybrid TLS support, classical compatibility, and HTTP readiness. Private services can use a custom trust root and client certificates. [HTTPS assessment guide](docs/https-assessment.md)
+From your network or CI runner, check endpoints you operate for hybrid TLS support, classical compatibility, and HTTP readiness. Private services can use a custom trust root and client certificates. The assessor can inventory RSA server authentication on each observed certificate path or enforce its removal in CI. [HTTPS assessment guide](docs/https-assessment.md) · [RSA incident runbook](docs/rsa-response.md)
 
 ## Website and data transport profiles
 

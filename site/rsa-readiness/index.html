@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RSA Readiness Kit | Trustspan</title>
+  <meta name="description" content="Find RSA dependencies in website and API certificate paths and rehearse a staged certificate change with Trustspan.">
+  <meta name="theme-color" content="#0a1220">
+  <meta property="og:title" content="RSA Readiness Kit | Trustspan">
+  <meta property="og:description" content="Find RSA dependencies in website and API certificate paths and verify their removal in staging.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://trustspan.iamfatness.us/rsa-readiness/">
+  <meta property="og:image" content="https://trustspan.iamfatness.us/bridge.webp">
+  <link rel="canonical" href="https://trustspan.iamfatness.us/rsa-readiness/">
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="wrap nav">
+      <a class="brand" href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" alt="" width="165" height="44"></a>
+      <nav aria-label="Main navigation">
+        <a href="/evidence/#release-control">Release evidence</a>
+      </nav>
+      <a class="repo" href="https://github.com/iamfatness/Trustspan">GitHub</a>
+    </div>
+  </header>
+  <main id="main">
+    <section class="hero" aria-labelledby="headline">
+      <div class="wrap hero-inner">
+        <p class="eyebrow">TRUSTSPAN v0.6.1</p>
+        <h1 id="headline">RSA Readiness Kit</h1>
+        <p class="lead">Find where your websites and APIs rely on RSA. Test replacement certificate paths in staging and verify your recovery revision before you need it.</p>
+        <div class="actions">
+          <a class="button primary" href="https://github.com/iamfatness/Trustspan/releases/download/v0.6.1/trustspan-rsa-readiness-v0.6.1.zip">Download the kit</a>
+          <a class="button secondary" href="https://github.com/iamfatness/Trustspan/releases/tag/v0.6.1">View the release</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section contribute" id="quickstart" aria-labelledby="quickstart-title">
+      <div class="wrap">
+        <h2 id="quickstart-title">Run from your network</h2>
+        <p class="section-intro">Use Node.js 24. The kit includes the CLI, an example configuration, and a runbook.</p>
+        <div class="participate">
+          <article>
+            <h3>Observe</h3>
+            <p>Edit <code>endpoints.json</code> with the websites, APIs, and directly reachable origins you operate. Run in report-only mode.</p>
+          </article>
+          <article>
+            <h3>Review</h3>
+            <p>See RSA and RSA-PSS keys by certificate role and size. Review missing evidence and the key exchange group separately.</p>
+          </article>
+          <article>
+            <h3>Rehearse</h3>
+            <p>Enable the strict staging policy. Check the candidate after deployment and verify a recovery revision against the same policy.</p>
+          </article>
+        </div>
+        <p class="report-link"><a href="https://github.com/iamfatness/Trustspan/blob/v0.6.1/docs/rsa-readiness.md">Open the quickstart</a> · <a href="https://github.com/iamfatness/Trustspan/blob/v0.6.1/docs/rsa-response.md">Read the response runbook</a></p>
+      </div>
+    </section>
+
+    <section class="section why" aria-labelledby="coverage-title">
+      <div class="wrap split">
+        <h2 id="coverage-title">What the kit covers</h2>
+        <p class="body-copy">The kit tests sampled TLS 1.3 server certificate paths and records evidence for CI. Evaluate client credentials, legacy protocols, signing systems, and RSA-encrypted or wrapped data through their own inventories.</p>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <div class="wrap foot">
+      <a class="brand" href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" alt="" width="165" height="44"></a>
+      <nav aria-label="Footer navigation">
+        <a href="/evidence/">Evidence</a>
+        <a href="https://github.com/iamfatness/Trustspan">Source code</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

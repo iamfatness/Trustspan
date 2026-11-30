@@ -63,3 +63,13 @@ assert.match(html, /\/blob\/v0\.6\.0\/docs\/partner-kit-v0\.6\.md/);
 assert.match(html, /\/download\/v0\.6\.0\/trustspan-v0\.6\.0-evidence\.zip/);
 assert.match(html, /Argo CD staging targets/);
 console.log('The v0.6 release, install guide, partner kit and offline evidence are linked.');
+
+assert.match(home, /href="\/rsa-readiness\/"/);
+const readiness = get('/rsa-readiness/');
+assert.equal(readiness.status, 200);
+assert.match(readiness.headers.get('Content-Type'), /^text\/html/);
+const readinessHTML = await readiness.text();
+assert.match(readinessHTML, /<h1 id="headline">RSA Readiness Kit<\/h1>/);
+assert.match(readinessHTML, /\/releases\/download\/v0\.6\.1\/trustspan-rsa-readiness-v0\.6\.1\.zip/);
+assert.match(readinessHTML, /\/blob\/v0\.6\.1\/docs\/rsa-readiness\.md/);
+console.log('The RSA Readiness Kit, download, and quickstart are linked.');
