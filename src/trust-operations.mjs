@@ -28,6 +28,7 @@ export class TrustOperations {
       'CREATE TABLE IF NOT EXISTS trust_checks (scope TEXT NOT NULL, workflow TEXT NOT NULL, version TEXT NOT NULL, path TEXT NOT NULL,' +
       ' policy TEXT NOT NULL, observed_at TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(scope,workflow,version,path,policy,observed_at));' +
       'CREATE TABLE IF NOT EXISTS trust_incidents (scope TEXT NOT NULL, workflow TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(scope,workflow));' +
+      "CREATE INDEX IF NOT EXISTS trust_incidents_queue ON trust_incidents(scope,json_extract(document,'$.open'),json_extract(document,'$.at') DESC);" +
       'CREATE TABLE IF NOT EXISTS trust_incident_events (scope TEXT NOT NULL,workflow TEXT NOT NULL,document TEXT NOT NULL);' +
       'CREATE TABLE IF NOT EXISTS trust_incident_checks (scope TEXT NOT NULL,event TEXT NOT NULL,document TEXT NOT NULL, PRIMARY KEY(scope,event));' +
       'CREATE TABLE IF NOT EXISTS trust_incident_actions (scope TEXT NOT NULL,incident TEXT NOT NULL,action TEXT NOT NULL,document TEXT NOT NULL,' +
@@ -544,6 +545,47 @@ export class TrustOperations {
       " WHERE scope=? AND json_extract(document,'$.id')=? ORDER BY rowid").all(scope, id)
       .map(({ id, attempts, sent_at, kind }) => ({ id, attempts, deliveredAt: sent_at, kind }));
     return { id, events, actions, deliveries };
+  }
+
+  incidentInbox(targets, { target, state, owner, search, offset }) {
+    assert.ok(['open', 'recovered'].includes(state), 'Choose open or recovered incidents');
+    assert.ok(!target || targets.includes(target), 'Choose an accessible target');
+    assert.ok(owner.length <= 120 && search.length <= 160 && Number.isSafeInteger(offset) && offset >= 0,
+      'Invalid incident inbox filters');
+    const pageSize = 25;
+    const scopes = JSON.stringify(Object.fromEntries((target ? [target] : targets).map(id => [id, this.scope(id).selected.targetSha256])));
+    const rows = this.db.prepare(`
+      WITH queued AS (
+        SELECT allowed.key AS target, i.scope, i.workflow, i.document, w.document AS definition,
+          json_extract(i.document,'$.at') AS updatedAt,
+          EXISTS(SELECT 1 FROM json_each(i.document,'$.findings') AS f
+            WHERE json_extract(f.value,'$.status') <> 'unverified') AS failed
+        FROM json_each(?) AS allowed
+        JOIN trust_incidents AS i ON i.scope=allowed.value AND json_extract(i.document,'$.open')=?
+        JOIN trust_workflows AS w ON w.scope=i.scope AND w.id=i.workflow
+        WHERE (?='' OR EXISTS(SELECT 1 FROM json_each(i.document,'$.findings') AS f
+          WHERE instr(lower(json_extract(f.value,'$.supportGroup.name')),lower(?))>0
+             OR lower(json_extract(f.value,'$.supportGroup.id'))=lower(?))
+          OR EXISTS(SELECT 1 FROM json_each(i.document,'$.recipients') AS r WHERE lower(r.value)=lower(?)))
+          AND (?='' OR instr(lower(i.workflow),lower(?))>0 OR instr(lower(json_extract(i.document,'$.name')),lower(?))>0)
+        ORDER BY failed DESC, updatedAt DESC, target, i.workflow
+        LIMIT ? OFFSET ?
+      )
+      SELECT queued.*,
+        EXISTS(SELECT 1 FROM trust_incident_actions a
+          WHERE a.scope=queued.scope
+          AND a.incident=json_extract(queued.document,'$.id') AND json_extract(a.document,'$.type')='acknowledged') AS acknowledged
+      FROM queued ORDER BY failed DESC, updatedAt DESC, target, workflow
+    `).all(scopes, state === 'open' ? 1 : 0, owner, owner, owner, owner, search, search, search, pageSize + 1, offset);
+    return { offset, next: rows.length > pageSize ? offset + pageSize : null,
+      incidents: rows.slice(0, pageSize).map(row => {
+        const { id, workflow: workflowId, name, open, at, findings, recipients } = parsed(row);
+        const workflow = JSON.parse(row.definition);
+        return { id, workflow: workflowId, name, open, at, target: row.target, successCriterion: workflow.successCriterion,
+          findingCount: findings.length, findings: findings.slice(0, 3), recipients: recipients.slice(0, 3),
+          priority: row.failed ? 'failure' : open ? 'coverage' : 'recovered',
+          acknowledged: Boolean(row.acknowledged) };
+      }) };
   }
 
   respond(target, workflow, actor, input, now = Date.now()) {

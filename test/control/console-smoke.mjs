@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -58,7 +60,11 @@ const config = put('config.json', { schemaVersion: 1, principals: Object.entries
 })), targets: [{ verification, coordinatorKeyPath: put('coordinator.pem', coordinator.privateKey), argo: null }] });
 const verify = put('verification.json', verification);
 const approveKey = put('approve.pem', reviewer.privateKey);
-const port = 35621;
+const portReservation = createServer();
+portReservation.listen(0, '127.0.0.1');
+await once(portReservation, 'listening');
+const port = portReservation.address().port;
+await new Promise((resolve, reject) => portReservation.close(error => error ? reject(error) : resolve()));
 const awsRole = 'arn:aws:iam::123456789012:role/TrustspanInventory';
 const awsWriter = 'arn:aws:iam::123456789012:role/TrustspanChanges';
 const server = spawn(process.execPath, ['src/release-server.mjs', config, join(dir, 'test.sqlite')],
@@ -240,7 +246,7 @@ try {
     await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-artifact-review-mobile.png'), fullPage: true });
   }
   await page.getByRole('button', { name: 'Certificate inventory' }).click();
-  await page.getByRole('heading', { name: 'Certificate inventory' }).waitFor();
+  await page.locator('#inventory-targets').getByText('platform-team', { exact: false }).first().waitFor();
   assert.match(await page.locator('#inventory-targets').innerText(), /platform-team/);
   assert.match(await page.locator('#inventory-targets').innerText(), /hybrid served leaf\s+different/);
   await page.getByRole('button', { name: 'Trust health' }).click();
@@ -962,9 +968,40 @@ try {
       identitySha256: null, trust: 'rejected', operation: 'unverified', detail: 'Fixture checkout rejected the server certificate' }, observer.privateKey);
     assert.equal((await send('operator', 'check', failed)).status, 200);
   }
+  const inbox = await browser.newPage({ viewport: { width: 390, height: 840 } });
+  const requested = [];
+  inbox.on('request', request => requested.push(new URL(request.url()).pathname));
+  await inbox.goto(new URL('/incidents', base).href);
+  await inbox.getByLabel('Role token').fill(roles.operator);
+  await inbox.getByRole('button', { name: 'Connect' }).click();
+  await inbox.getByRole('button', { name: /Checkout.*Trust failure/ }).waitFor();
+  assert.ok(!requested.some(path => ['/api/v1/trust-workflows', '/api/v1/inventory', '/api/v1/releases'].includes(path)),
+    'Opening the incident inbox must not fetch entire inventories or workflow and release lists');
+  await inbox.getByLabel('Support group').fill('not-a-known-group');
+  await inbox.getByRole('button', { name: 'Apply filters' }).click();
+  await inbox.getByText('No incidents match these filters.').waitFor();
+  await inbox.getByLabel('Support group').fill('Payments support');
+  await inbox.getByRole('button', { name: 'Apply filters' }).click();
+  await inbox.getByRole('button', { name: /Checkout.*Trust failure.*Payments support/ }).click();
+  await inbox.getByText('Who to call', { exact: true }).waitFor();
+  await inbox.getByText('Fixture checkout rejected the server certificate', { exact: false }).first().waitFor();
+  assert.ok(await inbox.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await inbox.getByRole('button', { name: 'Acknowledge incident' }).click();
+  await inbox.getByText('Acknowledged by operator-console', { exact: true }).waitFor();
+  await inbox.getByRole('button', { name: 'Back to incidents' }).click();
+  await inbox.getByRole('button', { name: /Checkout.*Trust failure/ }).focus();
+  await inbox.setViewportSize({ width: 1440, height: 980 });
+  await inbox.getByRole('button', { name: /Checkout.*Trust failure/ }).press('Enter');
+  await inbox.getByText('Who to call', { exact: true }).waitFor();
+  assert.ok(await inbox.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (process.env.TRUSTSPAN_INBOX_SCREENSHOT) await inbox.screenshot({ path: process.env.TRUSTSPAN_INBOX_SCREENSHOT });
+  const restrictedInbox = await fetch(new URL('/api/v1/trust-incidents?target=restricted', base), {
+    headers: { authorization: 'Bearer ' + roles.operator },
+  });
+  assert.equal(restrictedInbox.status, 403);
+  await inbox.close();
   await page.getByRole('button', { name: 'Trust health' }).click();
   await page.getByText('Open incident · 1 affected paths', { exact: true }).click();
-  await page.getByRole('button', { name: 'Acknowledge incident' }).click();
   await page.getByText('Acknowledged by operator-console', { exact: true }).waitFor();
   await page.getByLabel('Mitigation note').fill('Restored the approved checkout certificate and started client verification.');
   await page.getByRole('button', { name: 'Add mitigation note' }).click();

@@ -35,6 +35,7 @@ jobs:
           TRUSTSPAN_DELEGATED_ACTION_EVIDENCE: ${{ runner.temp }}/delegated-agent-action.json
         run: |
           node test/control/trust-connected.mjs
+          node test/control/incident-inbox.mjs
           node test/control/verify-partner-outage.mjs "$TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE" "$GITHUB_SHA"
           node test/control/verify-delegated-action.mjs "$TRUSTSPAN_DELEGATED_ACTION_EVIDENCE" "$GITHUB_SHA"
       - uses: actions/upload-artifact@v4

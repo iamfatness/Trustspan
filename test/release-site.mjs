@@ -62,6 +62,7 @@ assert.match(platform, /Discover dependencies and owners/);
 assert.match(platform, /Monitor trust and route incidents/);
 assert.match(platform, /Decide what to fix/);
 assert.match(platform, /Control changes and retirements/);
+assert.match(platform, /Triage incidents across targets/);
 assert.match(platform, /Prove recovery/);
 assert.match(platform, /href="\/evidence\/#trust-operations"/);
 assert.match(platform, /href="\/evidence\/#operator-controls"/);
