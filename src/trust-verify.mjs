@@ -13,6 +13,7 @@ import { compliantRotationLive, exceptionRequest, orderRequest, rotationExposure
 import { verifyRuntimeReport } from './trust-telemetry.mjs';
 import { verifyGraphImpact, verifyTargetGraphImpact } from './trust-graph.mjs';
 import { azureVersionClients, issuerClientState, verifyIssuerApproval } from './trust-issuer-actions.mjs';
+import { verifyCertificateTransparencyReport } from './trust-certificate-transparency.mjs';
 import { keyPreparationSince, managedKeyClient, readyToRetire, retiresKey, verifyManagedKeyAction } from './trust-managed-key-actions.mjs';
 import { dnsChangeClient, verifyDnsChangeRecord } from './trust-dns-actions.mjs';
 import { adcsClient, verifyAdcsAction } from './trust-adcs-actions.mjs';
@@ -171,10 +172,11 @@ function verifyPaths(paths, scope, expected) {
 export function verifyTrustExport(document, kind, scope, waveScopes = new Map(), now = Date.now()) {
   assert.ok(['workflow-rehearsal', 'workflow-health', 'trust-rollout', 'trust-impact', 'trust-incident', 'trust-transition', 'trust-runtime-report',
     'trust-graph-impact', 'trust-target-graph-impact', 'issuer-action-report', 'managed-key-action-report', 'dns-change-report',
-    'adcs-action-report', 'windows-fleet-report', 'windows-dns-report', 'iis-deployment-report'].includes(kind),
+    'adcs-action-report', 'windows-fleet-report', 'windows-dns-report', 'iis-deployment-report', 'certificate-transparency-report'].includes(kind),
     'Unknown trust export kind');
   const { payload } = openSignedEnvelope(document, kind, [scope.coordinator]);
   assert.ok(Number.isFinite(Date.parse(payload.at)) && Date.parse(payload.at) <= now + 5000, 'Export time is invalid');
+  if (kind === 'certificate-transparency-report') return verifyCertificateTransparencyReport(payload, scope);
   if (kind === 'trust-transition') return verifyTransition(payload, scope);
   if (kind === 'trust-runtime-report') return verifyRuntimeReport(payload, scope);
   if (kind === 'trust-graph-impact') return verifyGraphImpact(payload, scope);

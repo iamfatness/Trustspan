@@ -118,6 +118,14 @@ Select **Enable revocation for exported public ACM certificates** in the ACM act
 
 From the current public certificate, select **Request public ACM revocation** and choose the replacement on a separate ARN. Enter the allowlisted HTTPS CRL URL corresponding to the predecessor’s distribution point. Trustspan verifies the predecessor fingerprint, the replacement key and names, and fresh signed checkout evidence from every affected location. Independent approval authorizes the exact ARN and reason. Trustspan performs a single write and reconciles uncertain responses through ACM status and the signed issuer CRL. Recovery requires a fresh successful check with the exact replacement and rejection of the old leaf. Run `node test/control/aws-acm.mjs` with `TRUSTSPAN_PUBLIC_ACM_REVOCATION_EVIDENCE` set to save the simulated AWS and loopback client report.
 
+### Watch public certificate transparency
+
+Enroll the public hostname in the DNS policy of an owned, monitored workflow path. In **Issuer lifecycle**, select **Watch certificate transparency**, choose the hostname, and enter a CT Search API key. Add the expected public-key SHA-256 digests or approved CT TBSCertificate digests. The coordinator queries the exact hostname and matching wildcard names at the fixed CT Search endpoint. The scope excludes subdomain discovery. [CT Search API](https://sslmate.com/help/reference/ct_search_api_v1)
+
+An issuance outside the recorded policy sends an event to the current owners of the linked workflow paths. The console shows whether a fresh passing workflow check saw the exact certificate fingerprint. A log entry can precede deployment, and a precertificate can have a different fingerprint from the final certificate. Unexpected issuance is a policy finding. Client checks determine whether trust or the business operation failed.
+
+Use **Record as expected issuance** after reviewing the digest. This retains the scan cursor and the reviewed evidence. The source shows partial coverage while it reads pages and stale coverage during an outage, preserving the last observations. Download the signed snapshot to verify the recorded policy and findings offline. The coordinator attests to what the feed returned. Run `node test/control/certificate-transparency.mjs` to replay the fixture.
+
 ### Monitor Vault Transit keys
 
 In **Trust setup**, choose **Managed keys**. An integration manager enrolls a named key with an allowlisted Vault HTTPS origin, the Transit mount, and its optional namespace. Use a token with `read` access to the named key's metadata at `<mount>/keys/<key-name>`. Set the refresh interval or use **Refresh key inventory**. Trustspan reads versions, supported operations, and the provider's minimum verification or decryption version. [HashiCorp Vault Transit API](https://developer.hashicorp.com/vault/api-docs/secret/transit)
