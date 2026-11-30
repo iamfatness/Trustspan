@@ -800,7 +800,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         toggleRevocation();
         const binding = { provider: source.id, providerRevision: source.revision, revision: saved?.revision ?? null, token: '' };
         perform(form, 'Save ACM renewal access', async () => {
-          await api('issuer-write-access', { ...binding, configuration: { awsRole: role.value, issuerCertificate: issuer.value.trim(), publicAcm: publicAcm.checked,
+          await api('issuer-write-access', { ...binding, configuration: { awsRole: role.value, issuerCertificate: issuer.value.trim(),
+            ...(publicAcm.checked && { publicAcm: true }),
             ...(allowRevoke.checked && { privateCa: { authority: authority.value.trim(), crlUrl: crlUrl.value.trim() } }) } });
           await render();
         });

@@ -449,6 +449,7 @@ try {
   const acmRole = 'arn:aws:iam::123456789012:role/acm-browser-inventory';
   const acmWriteRole = 'arn:aws:iam::123456789012:role/acm-browser-renewal';
   const acmArn = 'arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012';
+  const publicSuccessorArn = acmArn.replace(/2$/, '3');
   const acmWriteAPI = '/api/v1/trust-settings/' + selected.targetId + '/issuer-write-access';
   const acmActionAPI = '/api/v1/trust-settings/' + selected.targetId + '/issuer-action';
   const acmDiscoveryAPI = '/api/v1/trust-settings/' + selected.targetId + '/acm-discovery';
@@ -458,6 +459,7 @@ try {
   let acmSource = null;
   let acmRenewal = null;
   let pcaRevocation = null;
+  let publicAcmRevocation = null;
   const privateCa = { authority: 'arn:aws:acm-pca:us-east-1:123456789012:certificate-authority/12345678-1234-1234-1234-000000000003',
     crlUrl: 'https://crl.acm.example/checkout.crl' };
   await page.route('**' + acmDiscoveryAPI, async route => {
@@ -474,20 +476,34 @@ try {
       acmSource = { ...payload.provider, id: payload.id, revision: hash('ACM browser issuer'), coverage: 'current', acmWriteRoles: [acmWriteRole], inventory: {
         resources: [{ arn: acmArn, domain: 'checkout.acm.example', state: 'ISSUED', coverage: 'current', renewalStatus: 'FAILED' }],
         certificates: [{ subject: 'checkout.acm.example prior leaf', providerStatus: 'issued', fingerprint: hash('ACM prior leaf'),
-          externalId: acmArn, acmRenewable: true, expiresAt: new Date().toISOString(), paths: [], findings: ['acm-replaced-leaf-observed'] }],
+          externalId: acmArn, acmRenewable: true, acmPublicRevocationCandidate: true, acmCertificateType: 'AMAZON_ISSUED',
+          expiresAt: new Date().toISOString(), paths: [], findings: ['acm-replaced-leaf-observed'] },
+        { subject: 'checkout.acm.example replacement', providerStatus: 'issued', fingerprint: hash('ACM public replacement'),
+          externalId: publicSuccessorArn, acmCertificateType: 'AMAZON_ISSUED', expiresAt: new Date().toISOString(), paths: [], findings: [] }],
       } };
     }
-    await route.fulfill({ json: { ...initialIssuers, acmRoles: [acmRole], issuers: acmSource ? [acmSource] : [], actions: [acmRenewal, pcaRevocation].filter(Boolean) } });
+    await route.fulfill({ json: { ...initialIssuers, acmRoles: [acmRole], issuers: acmSource ? [acmSource] : [],
+      actions: [acmRenewal, pcaRevocation, publicAcmRevocation].filter(Boolean) } });
   });
   await page.route('**' + acmWriteAPI, async route => {
     assert.deepEqual(route.request().postDataJSON(), { provider: 'checkout-acm', providerRevision: acmSource.revision, revision: null,
-      token: '', configuration: { awsRole: acmWriteRole, issuerCertificate: 'Fixture PEM', privateCa } });
-    acmSource.actionAccess = { active: true, revision: hash('ACM renewal access'), awsRole: acmWriteRole, privateCaEnabled: true, privateCa };
+      token: '', configuration: { awsRole: acmWriteRole, issuerCertificate: 'Fixture PEM', privateCa, publicAcm: true } });
+    acmSource.actionAccess = { active: true, revision: hash('ACM renewal access'), awsRole: acmWriteRole, privateCaEnabled: true, privateCa,
+      publicAcmEnabled: true };
     await route.fulfill({ json: { configured: true } });
   });
   await page.route('**' + acmActionAPI + '?*', async route => {
     assert.equal(new URL(route.request().url()).searchParams.get('operation'), 'propose');
     const body = route.request().postDataJSON();
+    if (body.action === 'revoke' && body.replacementArn) {
+      assert.deepEqual(body, { provider: 'checkout-acm', certificateArn: acmArn, fingerprint: hash('ACM prior leaf'),
+        replacementArn: publicSuccessorArn, replacementFingerprint: hash('ACM public replacement'), action: 'revoke',
+        reason: 'Revoke the exported checkout predecessor', csr: null, revocationReason: 'KEY_COMPROMISE', crlUrl: privateCa.crlUrl });
+      publicAcmRevocation = { status: 'pending', proposal: { ...body, id: hash('Public ACM browser revocation'), providerKind: 'aws-acm-public',
+        operator: 'operator-console', impact: [], replacement: null, serial: '1235' } };
+      await route.fulfill({ json: publicAcmRevocation });
+      return;
+    }
     if (body.action === 'revoke') {
       assert.deepEqual(body, { provider: 'checkout-acm', certificateArn: acmArn, fingerprint: hash('ACM prior leaf'),
         action: 'revoke', renewal: acmRenewal.proposal.id, reason: 'Retire checkout predecessor', csr: null, revocationReason: 'SUPERSEDED' });
@@ -521,6 +537,7 @@ try {
   await page.getByText('Enable ACM renewal actions', { exact: true }).click();
   await page.getByLabel('ACM renewal role').selectOption(acmWriteRole);
   await page.getByLabel('ACM issuing CA certificate (PEM)').fill('Fixture PEM');
+  await page.getByLabel('Enable revocation for exported public ACM certificates').check();
   await page.getByLabel('Enable exact-leaf AWS Private CA revocation').check();
   await page.getByLabel('AWS Private CA ARN').fill(privateCa.authority);
   await page.getByLabel('AWS Private CA CRL URL').fill(privateCa.crlUrl);
@@ -546,6 +563,15 @@ try {
   await page.getByLabel('Private CA change note').fill('Retire checkout predecessor');
   await page.getByRole('button', { name: 'Request Private CA revocation approval' }).click();
   await page.getByText(/^AWS Private CA revocation · checkout-acm · .* · Awaiting approval$/).waitFor();
+  await page.getByText('checkout.acm.example prior leaf · issued', { exact: true }).click();
+  await page.getByText('Request public ACM revocation', { exact: true }).click();
+  await page.getByLabel('Replacement ACM certificate', { exact: true }).selectOption(hash('ACM public replacement'));
+  await page.getByLabel('Public ACM issuer CRL URL').fill(privateCa.crlUrl);
+  await page.getByLabel('Public ACM revocation reason').selectOption('KEY_COMPROMISE');
+  await page.getByLabel('Public ACM change note').fill('Revoke the exported checkout predecessor');
+  await page.getByRole('button', { name: 'Request public ACM revocation approval' }).click();
+  await page.getByText(/^Public ACM revocation · checkout-acm · .* · Awaiting approval$/).click();
+  await page.getByText('Replacement ARN · ' + publicSuccessorArn, { exact: true }).waitFor();
   await page.unroute(issuersPath);
   await page.unroute('**' + acmDiscoveryAPI);
   await page.unroute('**' + acmWriteAPI);
