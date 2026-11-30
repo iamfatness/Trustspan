@@ -7,7 +7,8 @@ import { azureBearer, azureGuid } from './trust-azure-auth.mjs';
 import { ctFinding, ctOrigin, ctPolicy, isPublicCtHostname, readCertificateTransparency } from './trust-certificate-transparency.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { acmeAccountKey, acmeInventoryPolicy, readEnrolledAcmeLeaf } from './trust-acme.mjs';
-import { googleCaKey, googleCaOrigin, googleCaParent, googleCaPolicy, googleCaRecord, googleTokenRequest, googleTokenUrl } from './trust-google-ca.mjs';
+import { googleCaCertificateName, googleCaKey, googleCaOrigin, googleCaParent, googleCaPolicy, googleCaRecord,
+  googleTokenRequest, googleTokenUrl } from './trust-google-ca.mjs';
 
 const certSerial = /^[a-f0-9]{2}(?:[:-][a-f0-9]{2}){1,63}$/i;
 export const digiId = /^[1-9][0-9]{0,14}$/;
@@ -277,14 +278,18 @@ async function readAzureVault(provider, secret, fetcher, previous) {
       operations.every(operation => operation.status !== 'unverified') };
 }
 
-async function readGoogleCa(provider, secret, fetcher) {
-  const config = googleCaPolicy(provider.gcp);
+export async function googleCaToken(account, secret, fetcher) {
   const auth = await issuerResponse(await fetcher(new URL(googleTokenUrl), { method: 'POST', redirect: 'error',
     signal: AbortSignal.timeout(15000), headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-    body: googleTokenRequest(config.serviceAccount, secret) }));
+    body: googleTokenRequest(account, secret) }));
   assert.ok(auth?.token_type?.toLowerCase() === 'bearer' && typeof auth.access_token === 'string' &&
     auth.access_token.length <= 8192 && /^[A-Za-z0-9._~+/-]+=*$/.test(auth.access_token), 'Google OAuth did not return a usable bearer token');
-  const headers = { authorization: 'Bearer ' + auth.access_token, accept: 'application/json' };
+  return auth.access_token;
+}
+
+async function readGoogleCa(provider, secret, fetcher) {
+  const config = googleCaPolicy(provider.gcp);
+  const headers = { authorization: 'Bearer ' + await googleCaToken(config.serviceAccount, secret, fetcher), accept: 'application/json' };
   const parent = googleCaParent(config);
   const certificates = new Map();
   const visited = new Set();
@@ -314,6 +319,17 @@ async function readGoogleCa(provider, secret, fetcher) {
   }
   const complete = !unreachable && !pageToken && certificates.size <= maxRecords;
   return { certificates: [...certificates.values()].slice(0, maxRecords), total: certificates.size, complete };
+}
+
+export async function googleCaCertificate(config, token, name, fetcher, revocation) {
+  const parent = googleCaParent(config);
+  assert.ok(googleCaCertificateName(parent, name), 'Choose a certificate in the enrolled Google CA pool');
+  const result = await get(fetcher, googleCaOrigin, '/v1/' + name + (revocation ? ':revoke' : ''), {
+    accept: 'application/json', authorization: 'Bearer ' + token, ...(revocation && { 'content-type': 'application/json' }),
+  }, false, revocation);
+  const metadata = googleCaRecord(parent, result);
+  assert.equal(metadata.externalId, name, 'Google CA Service returned a different certificate resource');
+  return { ...metadata, leaf: new X509Certificate(result.pemCertificate) };
 }
 
 export async function readIssuer(provider, token, fetcher = fetch, previous = null) {

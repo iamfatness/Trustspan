@@ -53,13 +53,10 @@ export function googleCaParent(config) {
 }
 
 export function googleCaRecord(parent, certificate) {
-  const prefix = parent + '/certificates/';
-  const authority = parent + '/certificateAuthorities/';
-  assert.ok(typeof certificate?.name === 'string' && certificate.name.startsWith(prefix) && resourceId.test(certificate.name.slice(prefix.length)),
+  assert.ok(googleCaCertificateName(parent, certificate?.name),
     'Google CA Service returned a certificate outside the enrolled CA pool');
-  assert.ok(typeof certificate.issuerCertificateAuthority === 'string' &&
-    certificate.issuerCertificateAuthority.startsWith(authority) && resourceId.test(certificate.issuerCertificateAuthority.slice(authority.length)),
-  'Google CA Service returned an issuer outside the enrolled CA pool');
+  assert.ok(googleCaAuthorityName(parent, certificate.issuerCertificateAuthority),
+    'Google CA Service returned an issuer outside the enrolled CA pool');
   assert.ok(typeof certificate.pemCertificate === 'string' && certificate.pemCertificate.startsWith('-----BEGIN CERTIFICATE-----'),
     'Google CA Service did not return a public leaf');
   const revocation = certificate.revocationDetails;
@@ -68,7 +65,18 @@ export function googleCaRecord(parent, certificate) {
     Number.isFinite(Date.parse(revocation.revocationTime)), 'Google CA Service returned incomplete revocation details');
   return { externalId: certificate.name, issuerResource: certificate.issuerCertificateAuthority,
     providerStatus: revocation ? 'revoked' : 'issued', reason: revocation ? (revocationReasons[revocation.revocationState] ?? null) : null,
+    revocationCode: revocation?.revocationState ?? null,
     revokedAt: revocation ? new Date(revocation.revocationTime).toISOString() : null };
+}
+
+export function googleCaCertificateName(parent, name) {
+  const prefix = parent + '/certificates/';
+  return typeof name === 'string' && name.startsWith(prefix) && resourceId.test(name.slice(prefix.length));
+}
+
+export function googleCaAuthorityName(parent, name) {
+  const prefix = parent + '/certificateAuthorities/';
+  return typeof name === 'string' && name.startsWith(prefix) && resourceId.test(name.slice(prefix.length));
 }
 
 export function verifyGoogleCaReport(report, scope) {
@@ -87,8 +95,7 @@ export function verifyGoogleCaReport(report, scope) {
   assert.equal(report.coverage, coverage);
   assert.ok(report.certificates.length <= (report.observedAt ? 500 : 0));
   for (const item of report.certificates) {
-    const prefix = parent + '/certificates/';
-    assert.ok(item.resource.startsWith(prefix) && resourceId.test(item.resource.slice(prefix.length)));
+    assert.ok(googleCaCertificateName(parent, item.resource));
     assert.match(item.fingerprint, sha256);
     assert.ok(['issued', 'revoked'].includes(item.status));
     assert.ok(item.status === 'revoked' ? Number.isFinite(Date.parse(item.revokedAt)) && item.revokedAt <= report.at : item.revokedAt === null);

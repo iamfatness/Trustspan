@@ -558,7 +558,11 @@ try {
   await page.getByText('Replacement URL · ' + acmeSuccessor, { exact: true }).waitFor();
   await page.unroute(issuersPath);
   await page.unroute('**' + acmeAccessApi);
+  await page.unroute('**' + acmeActionApi + '?*');
   let googleSource;
+  let googleAction;
+  const googleWriter = 'payments-revoker@trustspan-fixture.iam.gserviceaccount.com';
+  const googleResource = 'projects/trustspan-fixture/locations/us-central1/caPools/payments-pki';
   const googlePool = { project: 'trustspan-fixture', location: 'us-central1', pool: 'payments-pki',
     serviceAccount: 'payments-auditor@trustspan-fixture.iam.gserviceaccount.com' };
   await page.route(issuersPath, async route => {
@@ -572,12 +576,35 @@ try {
       googleSource = { ...provider, id, revision: hash('Google issuer revision'), coverage: 'partial', inventory: {
         certificates: [{ subject: 'Checkout Google leaf', providerStatus: 'revoked', expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
           issuerResource: 'projects/trustspan-fixture/locations/us-central1/caPools/payments-pki/certificateAuthorities/payments-root',
-          revokedAt: new Date().toISOString(), fingerprint: hash('Google issuer leaf'), findings: ['compromise-reported'], paths: [] }],
+          revokedAt: new Date().toISOString(), fingerprint: hash('Google issuer leaf'), findings: ['compromise-reported'], paths: [] },
+        ...['old', 'next'].map(name => ({ subject: 'Google ' + name + ' leaf', providerStatus: 'issued',
+          expiresAt: new Date(Date.now() + 86_400_000).toISOString(), issuerResource: googleResource + '/certificateAuthorities/payments-root',
+          externalId: googleResource + '/certificates/' + name, fingerprint: hash('Google ' + name), findings: [], paths: [] }))],
       } };
       await route.fulfill({ json: { configured: true } });
       return;
     }
-    await route.fulfill({ json: { ...initialIssuers, storageReady: true, issuers: googleSource ? [googleSource] : [] } });
+    await route.fulfill({ json: { ...initialIssuers, storageReady: true, issuers: googleSource ? [googleSource] : [],
+      actions: googleAction ? [googleAction] : [] } });
+  });
+  await page.route('**' + acmeAccessApi, async route => {
+    const body = route.request().postDataJSON();
+    assert.deepEqual(body, { provider: 'checkout-google', providerRevision: googleSource.revision, revision: null,
+      token: 'fixture-writer-json', configuration: { serviceAccount: googleWriter, issuerCertificate: 'Fixture Google issuer PEM' } });
+    googleSource.actionAccess = { active: true, revision: hash('Google CA revocation access') };
+    await route.fulfill({ json: { configured: true } });
+  });
+  await page.route('**' + acmeActionApi + '?*', async route => {
+    assert.equal(new URL(route.request().url()).searchParams.get('operation'), 'propose');
+    const body = route.request().postDataJSON();
+    assert.deepEqual(body, { provider: 'checkout-google', fingerprint: hash('Google old'), certificateId: googleResource + '/certificates/old',
+      replacementId: googleResource + '/certificates/next', replacementFingerprint: hash('Google next'), action: 'revoke',
+      reason: 'Retire the old Google checkout leaf', revocationReason: 'SUPERSEDED', crlUrl: 'https://crl.example.com/checkout.crl' });
+    googleAction = { status: 'pending', proposal: { ...body, id: hash(body), operator: 'operator-console', providerKind: 'google-ca',
+      impact: ['east-client', 'west-client'].map(vantage => ({
+        workflow: 'checkout', vantage, owner: 'payments-support', monitored: true,
+      })), replacement: null, serial: '1234' } };
+    await route.fulfill({ json: googleAction });
   });
   await page.route('**/google-ca-report?source=checkout-google', route => route.fulfill({ json: { evidence: { fixture: 'signed-report' } } }));
   await settingsView.selectOption('topology');
@@ -594,9 +621,10 @@ try {
   });
   await page.getByRole('button', { name: 'Save Google CA connection' }).click();
   await page.getByText('Checkout Google leaf · revoked', { exact: true }).waitFor();
-  await page.getByText('Checkout Google leaf · revoked', { exact: true }).click();
-  await page.getByText('Issuing CA · payments-root', { exact: true }).waitFor();
-  await page.getByText(/^Provider reported revocation /).waitFor();
+  const googleRevoked = page.getByText('Checkout Google leaf · revoked', { exact: true });
+  await googleRevoked.click();
+  await googleRevoked.locator('..').getByText('Issuing CA · payments-root', { exact: true }).waitFor();
+  await googleRevoked.locator('..').getByText(/^Provider reported revocation /).waitFor();
   const googleExport = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download signed Google CA report' }).click();
   assert.equal((await googleExport).suggestedFilename(), 'google-ca-checkout-google.json');
@@ -609,8 +637,36 @@ try {
       });
     }
   }
+  await page.getByText('Enable Google CA revocation', { exact: true }).click();
+  await page.getByLabel('Google CA action service account').fill(googleWriter);
+  await page.getByLabel('Google CA action JSON key').setInputFiles({
+    name: 'writer.json', mimeType: 'application/json', buffer: Buffer.from('fixture-writer-json'),
+  });
+  await page.getByLabel('Google issuing CA certificate (PEM)').fill('Fixture Google issuer PEM');
+  await page.getByRole('button', { name: 'Save Google CA revocation access' }).click();
+  const googleOld = page.getByText('Google old leaf · issued', { exact: true });
+  await googleOld.click();
+  const googleOldDetails = googleOld.locator('..');
+  await googleOldDetails.getByText('Request Google CA revocation', { exact: true }).click();
+  await googleOldDetails.getByLabel('Replacement Google CA certificate').selectOption(googleResource + '/certificates/next');
+  await googleOldDetails.getByLabel('Google CA issuer CRL URL').fill('https://crl.example.com/checkout.crl');
+  await googleOldDetails.getByLabel('Google CA revocation reason').selectOption('SUPERSEDED');
+  await googleOldDetails.getByLabel('Google CA change note').fill('Retire the old Google checkout leaf');
+  await googleOldDetails.getByRole('button', { name: 'Request Google CA revocation approval' }).click();
+  const googleRetirement = page.getByText(/^Google CA revocation · checkout-google · .* · Awaiting approval$/);
+  await googleRetirement.click();
+  await page.getByText('Replacement resource · ' + googleResource + '/certificates/next', { exact: true }).waitFor();
+  await googleRetirement.locator('..').getByText('checkout · west-client · payments-support · Monitored path', { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await googleRetirement.locator('..').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-google-retirement-' + width + '.png'),
+    });
+  }
   await page.unroute(issuersPath);
   await page.unroute('**/google-ca-report?source=checkout-google');
+  await page.unroute('**' + acmeAccessApi);
   await page.unroute('**' + acmeActionApi + '?*');
   const acmRole = 'arn:aws:iam::123456789012:role/acm-browser-inventory';
   const acmWriteRole = 'arn:aws:iam::123456789012:role/acm-browser-renewal';

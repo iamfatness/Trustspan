@@ -16,15 +16,18 @@ import { TrustOperations } from '../../src/trust-operations.mjs';
 import { TrustSetup } from '../../src/trust-setup.mjs';
 import { TrustTopology } from '../../src/trust-topology.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { googleCaOrigin, googleCaParent, googleTokenUrl } from '../../src/trust-google-ca.mjs';
 
-const root = mkdtempSync(join(tmpdir(), 'trustspan-acme-retirement-'));
+const google = process.argv.includes('--google-ca');
+const providerName = google ? 'Google CA' : 'ACME';
+const root = mkdtempSync(join(tmpdir(), 'trustspan-leaf-retirement-'));
 const db = new DatabaseSync(':memory:');
 const target = 'acme-stage';
 const origin = 'https://acme.example.com';
 const crlUrl = 'https://crl.example.com/acme.crl';
 const hostname = 'checkout.example.com';
 const date = () => new Date().toISOString();
-const openssl = (...args) => execFileSync('openssl', args, { cwd: root, stdio: 'ignore' });
+const openssl = (...args) => execFileSync(process.env.TRUSTSPAN_OPENSSL ?? 'openssl', args, { cwd: root, stdio: 'ignore' });
 const read = name => readFileSync(join(root, name), 'utf8');
 const write = (name, text) => writeFileSync(join(root, name), text);
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
@@ -35,8 +38,19 @@ const accountPem = accountKey.privateKey.export({ type: 'pkcs8', format: 'pem' }
 const [oldUrl, nextUrl] = ['old', 'next'].map(name => origin + '/cert/' + name);
 const acme = { directory: origin + '/directory', account: origin + '/acct/42',
   keySha256: digest(accountKey.publicKey.export({ type: 'spki', format: 'der' })), certificateUrls: [oldUrl, nextUrl] };
+const gcp = { project: 'trustspan-fixture', location: 'us-central1', pool: 'checkout-ca',
+  serviceAccount: 'read-ca@trustspan-fixture.iam.gserviceaccount.com' };
+const writer = 'write-ca@trustspan-fixture.iam.gserviceaccount.com';
+const googleParent = googleCaParent(gcp);
+const [oldResource, newResource] = ['old', 'next'].map(name => googleParent + '/certificates/' + name);
+function googleIdentity(email, kid) {
+  const signing = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  return { email, signing, secret: JSON.stringify({ type: 'service_account', client_email: email, token_uri: googleTokenUrl,
+    private_key_id: kid.repeat(40), private_key: signing.privateKey.export({ type: 'pkcs8', format: 'pem' }) }) };
+}
+const identities = google ? [googleIdentity(gcp.serviceAccount, '1'), googleIdentity(writer, '2')] : [];
 const manifest = { schemaVersion: 1, targetId: target, environment: 'stage', topology: 'operator-runner',
-  profile: 'gateway-tls', policySha256: hash('ACME checkout fixture') };
+  profile: 'gateway-tls', policySha256: hash(providerName + ' checkout fixture') };
 const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey,
   trust: { schemaVersion: 1, environment: 'stage', targetSha256: enrollment(manifest).targetSha256,
     maxObservationAgeSeconds: 120, maxApprovalAgeSeconds: 120, evidenceKeys: [east.publicKey, west.publicKey],
@@ -85,10 +99,54 @@ try {
   let crl = read('before.crl');
   let nonce = 0;
   let revocations = 0;
+  let revokedAt;
+  let googleReadback = false;
+  let googleRequestId;
   const used = new Set();
   const fetcher = async (url, options) => {
     assert.equal(options.redirect, 'error');
     if (url.href === crlUrl) return new Response(crl);
+    if (google) {
+      if (url.href === googleTokenUrl) {
+        const [header, claims, signature] = options.body.get('assertion').split('.');
+        const { iss } = JSON.parse(Buffer.from(claims, 'base64url'));
+        const identity = identities.find(item => item.email === iss);
+        assert.ok(identity && verify('RSA-SHA256', Buffer.from(header + '.' + claims), identity.signing.publicKey, Buffer.from(signature, 'base64url')));
+        return Response.json({ token_type: 'Bearer', access_token: iss === writer ? 'writer-fixture' : 'inventory-fixture' });
+      }
+      assert.equal(url.origin, googleCaOrigin);
+      const resource = (name, pem, includeRevocation) => ({ name, pemCertificate: pem,
+        issuerCertificateAuthority: googleParent + '/certificateAuthorities/checkout-issuer',
+        ...(includeRevocation && { revocationDetails: { revocationState: 'KEY_COMPROMISE', revocationTime: revokedAt } }) });
+      const oldCertificate = resource(oldResource, oldResponse, googleReadback);
+      const successor = resource(newResource, next.pem, false);
+      switch (url.pathname) {
+        case '/v1/' + oldResource + ':revoke': {
+          assert.equal(options.headers.authorization, 'Bearer writer-fixture');
+          assert.equal(options.method, 'POST');
+          const body = JSON.parse(options.body);
+          assert.equal(body.reason, 'KEY_COMPROMISE');
+          assert.match(body.requestId, /^[a-f0-9-]{36}$/);
+          googleRequestId = body.requestId;
+          revocations++;
+          revokedAt = date();
+          throw new Error('Fixture lost the Google CA revocation receipt');
+        }
+        case '/v1/' + oldResource: {
+          assert.equal(options.headers.authorization, 'Bearer inventory-fixture');
+          return Response.json(oldCertificate);
+        }
+        case '/v1/' + newResource: {
+          assert.equal(options.headers.authorization, 'Bearer inventory-fixture');
+          return Response.json(successor);
+        }
+        default: {
+          assert.equal(options.headers.authorization, 'Bearer inventory-fixture');
+          assert.equal(url.pathname, '/v1/' + googleParent + '/certificates');
+          return Response.json({ certificates: [oldCertificate, successor] });
+        }
+      }
+    }
     assert.equal(url.origin, origin);
     if (url.pathname === '/directory') return Response.json({ newNonce: origin + '/nonce', revokeCert: origin + '/revoke' });
     if (url.pathname === '/nonce') return new Response(null, { status: 204, headers: { 'replay-nonce': 'fixture-' + ++nonce } });
@@ -137,9 +195,10 @@ try {
       ...(retired && { retirement: { identitySha256: retired.fingerprint, outcome: 'rejected', reason: 'certificate-revoked' } }) },
     observers[vantage].privateKey), Date.now());
   };
-  const source = 'checkout-acme';
-  issuers.configure(target, 'admin', { id: source, revision: null, token: accountPem, provider: {
-    kind: 'acme', label: 'Checkout ACME', origin: '', scope: '', namespace: '', intervalMinutes: 5, renewalDays: 30, acme,
+  const source = google ? 'checkout-google-ca' : 'checkout-acme';
+  issuers.configure(target, 'admin', { id: source, revision: null, token: google ? identities[0].secret : accountPem, provider: {
+    kind: google ? 'google-ca' : 'acme', label: 'Checkout ' + providerName, origin: '', scope: '', namespace: '', intervalMinutes: 5,
+    renewalDays: 30, ...(google ? { gcp } : { acme }),
   } });
   await issuers.refresh(target, source, fetcher);
   const state = () => issuers.state(target)[0];
@@ -147,15 +206,22 @@ try {
   assert.doesNotMatch(JSON.stringify(state()), /PRIVATE KEY/);
   const operator = { role: 'operator', id: 'operator' };
   const approver = { role: 'approver', id: 'reviewer', approvalKeyId: evidenceKeyId(reviewer.publicKey) };
-  const request = { provider: source, action: 'revoke', reason: 'Retire the exact ACME checkout predecessor', certificateId: oldUrl,
-    replacementUrl: nextUrl, fingerprint: old.fingerprint, replacementFingerprint: next.fingerprint, revocationReason: 'KEY_COMPROMISE', crlUrl };
+  const request = { provider: source, action: 'revoke', reason: 'Retire the exact ' + providerName + ' checkout predecessor',
+    certificateId: google ? oldResource : oldUrl, ...(google ? { replacementId: newResource } : { replacementUrl: nextUrl }),
+    fingerprint: old.fingerprint, replacementFingerprint: next.fingerprint, revocationReason: 'KEY_COMPROMISE', crlUrl };
   await assert.rejects(actions.propose(target, operator, request), /Enroll action access/);
-  actions.configure(target, 'admin', { provider: source, providerRevision: state().revision, revision: null, token: '',
-    configuration: { issuerCertificate: read('ca.pem') } });
+  if (google) assert.throws(() => actions.configure(target, 'admin', { provider: source, providerRevision: state().revision,
+    revision: null, token: identities[0].secret, configuration: { serviceAccount: gcp.serviceAccount, issuerCertificate: read('ca.pem') } }),
+  /separate Google CA action service account/);
+  if (google) assert.throws(() => actions.configure(target, 'admin', { provider: source, providerRevision: state().revision,
+    revision: null, token: JSON.stringify({ ...JSON.parse(identities[1].secret), private_key: JSON.parse(identities[0].secret).private_key }),
+    configuration: { serviceAccount: writer, issuerCertificate: read('ca.pem') } }), /separate Google CA action and inventory keys/);
+  actions.configure(target, 'admin', { provider: source, providerRevision: state().revision, revision: null, token: google ? identities[1].secret : '',
+    configuration: { issuerCertificate: read('ca.pem'), ...(google && { serviceAccount: writer }) } });
   await observe('east', old);
   await observe('west', old);
   await observe('east', next);
-  await assert.rejects(actions.propose(target, operator, request), /Verify the exact ACME replacement/);
+  await assert.rejects(actions.propose(target, operator, request), /Verify the exact (ACME|Google CA) replacement/);
   await observe('west', next);
   const { proposal } = await actions.propose(target, operator, request);
   await assert.rejects(actions.execute(target, proposal.id, operator), /Independent approval/);
@@ -164,15 +230,23 @@ try {
   await assert.rejects(actions.execute(target, proposal.id, operator), /predecessor leaf changed/);
   oldResponse = old.pem;
   await observe('west', old);
-  await assert.rejects(actions.execute(target, proposal.id, operator), /Verify the exact ACME replacement/);
+  await assert.rejects(actions.execute(target, proposal.id, operator), /Verify the exact (ACME|Google CA) replacement/);
   assert.equal(revocations, 0);
   await observe('west', next);
   assert.equal((await actions.execute(target, proposal.id, operator)).status, 'uncertain');
+  if (google) googleReadback = true;
   assert.equal((await actions.reconcile(target, proposal.id, operator, null)).status, 'uncertain');
+  if (google) googleReadback = false;
   openssl('ca', '-batch', '-config', 'fixture.cnf', '-revoke', 'old.pem', '-crl_reason', 'keyCompromise');
   openssl('ca', '-batch', '-config', 'fixture.cnf', '-gencrl', '-out', 'after.crl');
   crl = read('after.crl');
-  assert.equal((await actions.reconcile(target, proposal.id, operator, null)).status, 'provider-applied');
+  if (google) {
+    assert.equal((await actions.reconcile(target, proposal.id, operator, null)).status, 'uncertain');
+    googleReadback = true;
+  }
+  const confirmed = await actions.reconcile(target, proposal.id, operator, null);
+  assert.equal(confirmed.status, 'provider-applied');
+  if (google) assert.equal(confirmed.requestId, googleRequestId);
   const report = () => actions.report(target, proposal.id).evidence;
   const check = evidence => verifyTrustExport(evidence, 'issuer-action-report', scope);
   const pendingClient = report();
@@ -187,10 +261,11 @@ try {
   assert.equal(state().inventory.certificates.find(row => row.fingerprint === old.fingerprint).providerStatus, 'revoked');
   assert.equal((await actions.execute(target, proposal.id, operator)).status, 'provider-applied');
   assert.equal(revocations, 1);
-  if (process.env.TRUSTSPAN_ACME_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ACME_EVIDENCE, JSON.stringify({
-    source: 'ACME protocol transport fixture with signed issuer CRL and loopback HTTPS client checks', verification, pendingClient, report: verified,
+  const filename = google ? process.env.TRUSTSPAN_GOOGLE_RETIREMENT_EVIDENCE : process.env.TRUSTSPAN_ACME_EVIDENCE;
+  if (filename) writeFileSync(filename, JSON.stringify({
+    source: providerName + ' transport fixture with signed issuer CRL and loopback HTTPS client checks', verification, pendingClient, report: verified,
   }, null, 2) + '\n');
-  console.log('Verified enrolled ACME inventory, two-location retirement gates, lost write reconciliation, and real TLS recovery.');
+  console.log('Verified ' + providerName + ' inventory, two-location retirement gates, lost write reconciliation, and real TLS recovery.');
 } finally {
   db.close();
   rmSync(root, { recursive: true, force: true });
