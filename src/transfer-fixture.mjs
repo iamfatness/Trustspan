@@ -11,7 +11,8 @@ export const contentDigest = data => 'sha-256=:' + createHash('sha256').update(d
 export function createCredentials(workspace, id, usage, options = {}) {
   const cert = join(workspace, id + '.crt');
   const key = join(workspace, id + '.key');
-  const common = ['-newkey', 'rsa:2048', '-noenc', '-subj', '/CN=' + id, '-keyout', key];
+  const algorithm = options.keyType === 'ec' ? ['ec', '-pkeyopt', 'ec_paramgen_curve:P-256'] : ['rsa:2048'];
+  const common = ['-newkey', ...algorithm, '-noenc', '-subj', '/CN=' + id, '-keyout', key];
   const openssl = (...args) => execFileSync(process.env.TRUSTSPAN_OPENSSL ?? 'openssl', args, {
     stdio: 'ignore', timeout: 10000, cwd: workspace,
   });
