@@ -8,7 +8,7 @@ import { pathChecks, summaryState, validateVantages, verifiedRetirement } from '
 import { matchOutcomeRule, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { evaluateDecision, matchDecisionRule, summarizeDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { verifyTransition } from './trust-transitions.mjs';
-import { verifyConsumerProof } from './trust-consumers.mjs';
+import { verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
 import { compliantRotationLive, exceptionRequest, orderRequest, rotationExposures, verifyRotationAuthorization } from './trust-emergency.mjs';
 import { verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
 import { verifyGraphImpact, verifyTargetGraphImpact } from './trust-graph.mjs';
@@ -171,7 +171,7 @@ function verifyPaths(paths, scope, expected) {
 
 export function verifyTrustExport(document, kind, scope, waveScopes = new Map(), now = Date.now()) {
   assert.ok(['workflow-rehearsal', 'workflow-health', 'trust-rollout', 'trust-impact', 'trust-incident', 'trust-transition', 'trust-runtime-report',
-    'trust-graph-impact', 'trust-target-graph-impact', 'issuer-action-report', 'managed-key-action-report', 'dns-change-report',
+    'trust-consumer-report', 'trust-graph-impact', 'trust-target-graph-impact', 'issuer-action-report', 'managed-key-action-report', 'dns-change-report',
     'adcs-action-report', 'windows-fleet-report', 'windows-dns-report', 'iis-deployment-report', 'certificate-transparency-report'].includes(kind),
     'Unknown trust export kind');
   const { payload } = openSignedEnvelope(document, kind, [scope.coordinator]);
@@ -179,6 +179,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   if (kind === 'certificate-transparency-report') return verifyCertificateTransparencyReport(payload, scope);
   if (kind === 'trust-transition') return verifyTransition(payload, scope);
   if (kind === 'trust-runtime-report') return verifyRuntimeReport(payload, scope);
+  if (kind === 'trust-consumer-report') return verifyConsumerReport(payload, scope);
   if (kind === 'trust-graph-impact') return verifyGraphImpact(payload, scope);
   if (kind === 'trust-target-graph-impact') return verifyTargetGraphImpact(payload, scope);
   if (kind === 'windows-fleet-report') return verifyWindowsFleetReport(payload, scope);

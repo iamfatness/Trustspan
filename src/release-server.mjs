@@ -151,7 +151,8 @@ async function handle(req, res) {
   const iisRunnerRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/iis-runner$/.exec(path);
   const windowsDnsRunnerRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/windows-dns-runner$/.exec(path);
   const fleetReceipt = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(windows-observation|windows-fleet-observation|windows-dns-observation)$/.exec(path);
-  if (principal.role === 'collector' && !(req.method === 'POST' && (adcsRunnerRoute || iisRunnerRoute || windowsDnsRunnerRoute || fleetReceipt || ['telemetry', 'graph-source'].includes(workflowRoute?.[3])))) {
+  if (principal.role === 'collector' && !(req.method === 'POST' && (adcsRunnerRoute || iisRunnerRoute || windowsDnsRunnerRoute || fleetReceipt ||
+    ['telemetry', 'graph-source', 'consumer-runtime'].includes(workflowRoute?.[3])))) {
     problem(403, 'Collector access is limited to signed source submissions');
   }
   if (windowsDnsRunnerRoute && req.method === 'POST') {
@@ -601,6 +602,7 @@ async function handle(req, res) {
     if (req.method === 'GET' && action === 'incident-export') return json(res, 200, trust.exportIncident(target, id, url.searchParams.get('id')));
     if (req.method === 'GET' && action === 'health-export') return json(res, 200, trust.healthReport(target, id));
     if (req.method === 'GET' && action === 'runtime-report') return json(res, 200, trust.runtimeReport(target, id));
+    if (req.method === 'GET' && action === 'consumer-report') return json(res, 200, trust.consumerReport(target, id));
     if (req.method === 'POST') {
       if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
       if (topologyAction && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
@@ -622,6 +624,7 @@ async function handle(req, res) {
       if (action === 'outcome') return json(res, 200, trust.observeOutcome(target, id, input));
       if (action === 'verifier') return json(res, 200, trust.observeDecision(target, id, input));
       if (action === 'consumer') return json(res, 200, trust.observeConsumer(target, id, input));
+      if (action === 'consumer-runtime') return json(res, 200, trust.observeConsumerRuntime(target, id, input));
       if (action === 'telemetry') return json(res, 200, trust.observeTelemetry(target, id, input));
       if (action === 'graph-source') return json(res, 200, graph.observe(target, id, input));
       if (action === 'incident') return json(res, 200, trust.respond(target, id, principal.id, input));

@@ -100,6 +100,11 @@
             <dd>A disposable Envoy listener accepts the enrolled checkout client and rejects connections with a missing or untrusted certificate. Trustspan uses the listener's verified client and issuer fingerprints to identify the checkout path and its support group, with signed evidence available to export.</dd>
             <dd class="report-actions"><a href="/evidence/envoy-mtls-impact.json">Signed mTLS impact report</a></dd>
           </div>
+          <div id="process-trust">
+            <dt>Trust bundle delivery, reload, and actual use</dt>
+            <dd>A Linux checkout fixture receives a replacement trust bundle while the live process continues to accept the old client. The signed report distinguishes delivery, manual reload, and the first successful checkout with the replacement. The old client is rejected after reload.</dd>
+            <dd class="report-actions"><a href="/evidence/process-consumer.json">Signed process trust report</a></dd>
+          </div>
           <div>
             <dt>Windows certificate monitoring and deployment</dt>
             <dd>Verify the certificate a listener serves, approve an exact WinRM change, and verify both deployment and rollback on the required endpoint.</dd>

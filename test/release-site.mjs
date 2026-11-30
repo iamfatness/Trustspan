@@ -273,6 +273,19 @@ for (const [document, role] of [[mesh.leafImpact, 'client'], [mesh.issuerImpact,
   assert.ok(batch.events.some(item => item.reason === 'handshake-rejected' && !item.tlsPeer));
 }
 const ctPath = '/evidence/certificate-transparency.json';
+const processPath = '/evidence/process-consumer.json';
+assert.ok(html.includes('href="' + processPath + '"'));
+const processResponse = get(processPath);
+assert.equal(processResponse.status, 200);
+const processEvidence = await processResponse.json();
+const processScope = verificationScope(processEvidence.verification);
+for (const [step, status] of [['awaitingLoad', 'loaded-different-digest'], ['awaitingUse', 'exercised-different-digest'], ['ready', 'ready']]) {
+  const document = processEvidence[step];
+  const checked = verifyTrustExport(document, 'trust-consumer-report', processScope);
+  assert.equal(checked.ready, step === 'ready' ? 1 : 0);
+  const { payload } = openSignedEnvelope(document, 'trust-consumer-report', [processScope.coordinator]);
+  assert.equal(payload.consumers[0].status, status);
+}
 assert.ok(html.includes('href="' + ctPath + '"'));
 const ctResponse = get(ctPath);
 assert.equal(ctResponse.status, 200);

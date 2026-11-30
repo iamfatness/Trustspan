@@ -489,6 +489,14 @@ node src/trust-consumers.mjs consumer-observation.json
 # POST envelope to /api/v1/trust-workflows/{target}/{workflow}/consumer
 ~~~
 
+On Linux, the process collector can read load and use state directly from an application or verifier. Use `processConsumerResponder(binding, readState)` on a Unix-domain socket in a private directory. Restrict access to the workload user and its collector group. Supply the same enrolled binding to the responder and collector, including the current workflow version and policy. Return `loaded` and `exercised` as `{ digest, stateAt }` records or null. Publish load state after the application installs the effective in-memory configuration, and use state after an operation succeeds with that configuration. The operation should preserve the digest it actually used even if it finishes after a refresh.
+
+The collector config contains `binding`, `signingKeyFile`, and absolute `socketPath`. The binding uses the same fields as a signed consumer observation through `consumer`. Optionally add `coordinator` with its `origin`, `target`, and `tokenEnv` and give it a target-scoped collector token. The collector submits both signed stages together to `/api/v1/trust-workflows/{target}/{workflow}/consumer-runtime`. When the socket is unavailable it records unknown load and use state. Each request is read-only and uses a fresh challenge to reject cached responses.
+
+~~~sh
+node src/trust-consumer-collector.mjs process-consumer.json
+~~~
+
 For a retirement rollout with enrolled consumers, set a replacement digest for each consumer. The first wave checks rehearsal evidence. Later waves and completion use live evidence under the rollout policy. To advance, the same digest must be observed at all four stages in order, with fresh observations and fresh use after the applicable wave cutoff. The retired identity must also fail the required client checks for the rollout to record retirement. The signed rollout includes stage evidence and can be verified offline.
 
 ### Monitor runtime telemetry
