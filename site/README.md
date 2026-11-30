@@ -10,4 +10,4 @@ Build the self-contained Cloudflare Worker with Node 24:
 node site/build-worker.mjs trustspan-site.mjs
 ```
 
-The production custom domain is `trustspan.iamfatness.us` and the Worker service is `trustspan-site`.
+The Worker service is `trustspan-site` and the production custom domain is `trustspan.app`. The `trustspan.iamfatness.us` custom domain redirects old links to the same path and query on the production site.

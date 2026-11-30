@@ -1,6 +1,6 @@
 # Trustspan
 
-[Project website](https://trustspan.iamfatness.us/) · [Brand guide](docs/brand.md)
+[Project website](https://trustspan.app/) · [Brand guide](docs/brand.md)
 
 Trustspan is an open standards project for post-quantum interoperability across websites, data transport, and financial messaging. **Trustspan Interop Lab** is its first deliverable. The lab is a CLI and CI suite that produces observable evidence of post-quantum transport and application behavior. [Profile roadmap](docs/profiles.md)
 
@@ -10,23 +10,23 @@ Inventory RSA in sampled website and API certificate paths, then check its remov
 
 ## v0.6 release control plane
 
-Connect cryptographic change approval, GitHub PR checks, Argo CD staging, live verification, and rollback to a durable signed release history. [Operator install](docs/release-v0.6.md) · [Partner kit](docs/partner-kit-v0.6.md) · [Public evidence](https://trustspan.iamfatness.us/evidence/#release-control)
+Connect cryptographic change approval, GitHub PR checks, Argo CD staging, live verification, and rollback to a durable signed release history. [Operator install](docs/release-v0.6.md) · [Partner kit](docs/partner-kit-v0.6.md) · [Public evidence](https://trustspan.app/evidence/#release-control)
 
 ## v0.5 operator-owned staging
 
-Rehearse an Envoy trust-chain cutover in Docker or Kubernetes. Approve a baseline, block a stale candidate, verify the corrected deployment, and verify rollback. The same signed evidence contract covers authenticated upload rotation and synthetic ISO 20022 signing. [Install guide](docs/release-v0.5.md) · [Public evidence](https://trustspan.iamfatness.us/evidence/#operator-staging)
+Rehearse an Envoy trust-chain cutover in Docker or Kubernetes. Approve a baseline, block a stale candidate, verify the corrected deployment, and verify rollback. The same signed evidence contract covers authenticated upload rotation and synthetic ISO 20022 signing. [Install guide](docs/release-v0.5.md) · [Public evidence](https://trustspan.app/evidence/#operator-staging)
 
 ## v0.4 staging release gate
 
-The same release workflow compares an Envoy trust-chain cutover, an authenticated upload retry, and a synthetic ISO 20022 signing-key cutover against approved baselines. [Quickstart](docs/release-v0.4.md) · [Public evidence](https://trustspan.iamfatness.us/evidence/#staging-release)
+The same release workflow compares an Envoy trust-chain cutover, an authenticated upload retry, and a synthetic ISO 20022 signing-key cutover against approved baselines. [Quickstart](docs/release-v0.4.md) · [Public evidence](https://trustspan.app/evidence/#staging-release)
 
 ## v0.3 trust-chain cutover preview
 
-See a healthy client connection, a stale upstream trust bundle, and recovery with the expected workload result. [Run the check](docs/release-v0.3.md) · [Verified evidence](https://trustspan.iamfatness.us/evidence/#cutover)
+See a healthy client connection, a stale upstream trust bundle, and recovery with the expected workload result. [Run the check](docs/release-v0.3.md) · [Verified evidence](https://trustspan.app/evidence/#cutover)
 
 ## v0.2 release check
 
-[Reproduce the release check](docs/release-v0.2.md) · [Passing and regression evidence](https://trustspan.iamfatness.us/evidence/)
+[Reproduce the release check](docs/release-v0.2.md) · [Passing and regression evidence](https://trustspan.app/evidence/)
 
 ## Assess websites and service APIs
 
