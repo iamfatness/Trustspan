@@ -962,6 +962,11 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
       put(zone, 'p', 'Nameservers · ' + (audit.nameservers.join(', ') || audit.queries.NS), 'meta');
       put(zone, 'p', 'CAA · ' + (audit.caa.join(' | ') || '0 records') + ' · ' + audit.queries.CAA, 'meta');
       put(zone, 'p', 'DNSSEC delegation · ' + audit.delegation.length + ' DS records · ' + audit.queries.DS, 'meta');
+      if (audit.dnskey) {
+        const signers = audit.dnskey.signers;
+        if (!signers.length) put(zone, 'p', 'DNSKEY signing proof unverified', 'meta');
+        else for (const { keyTag, digest } of signers) put(zone, 'p', 'Verified DNSKEY signer · Key tag ' + keyTag + ' · DS digest ' + digest, 'meta');
+      }
     }
     if (!locations) paintEffectiveCaa(item, dns?.effectiveCaa);
     if (workflow.policy) {

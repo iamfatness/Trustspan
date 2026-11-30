@@ -609,12 +609,14 @@ try {
   await page.getByLabel('Workflow hostname', { exact: true }).fill('checkout.corp.example');
   await page.getByLabel('DNS zone', { exact: true }).fill('corp.example');
   await page.getByLabel('Trusted DNS-over-HTTPS URL').fill('https://resolver.corp.example/dns-query');
+  await page.getByLabel('Require DNSSEC validation from the trusted resolver').check();
   await page.getByText('Zone records and policy', { exact: true }).click();
   await page.getByLabel('Check zone records using the trusted resolver').check();
   await page.getByLabel('Expected nameservers').fill('ns1.corp.example');
   await page.getByLabel('Compare CAA records to an exact set').check();
   await page.getByLabel('Expected CAA records').fill('0 issue ca.example');
   await page.getByLabel('Require authenticated DNSSEC delegation').check();
+  await page.getByLabel('Verify DNSKEY signatures against published DS records').check();
   await page.getByLabel('Check effective CAA for the workflow hostname').check();
   await page.getByLabel('Compare effective CAA to an exact set').check();
   await page.getByLabel('Expected effective CAA records').fill('0 issue ca.example');
@@ -622,6 +624,7 @@ try {
   await page.getByRole('heading', { name: 'Workflow DNS policies' }).waitFor();
   await page.getByText('checkout.corp.example · A · checkout', { exact: true }).click();
   await page.getByText(/"expectedCaa": \[/).waitFor();
+  await page.getByText(/"proveDnskey": true/).waitFor();
   await page.getByText(/"effectiveCaa": \{/).waitFor();
   await page.getByText('Enroll Windows certificate stores', { exact: true }).click();
   await page.getByLabel('Windows DNS hostname').fill('checkout.corp.example');

@@ -1151,17 +1151,22 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const caa = field(zoneOptions, 'Expected CAA records', { type: 'textarea', optional: true,
         hint: 'Enter one record per line as flags, tag, and value. A blank set expects zero CAA records at the zone apex.' });
       const requireDs = field(zoneOptions, 'Require authenticated DNSSEC delegation', { type: 'checkbox' });
+      const proveDnskey = field(zoneOptions, 'Verify DNSKEY signatures against published DS records', { type: 'checkbox',
+        hint: 'Requires resolver DNSSEC validation and authenticated delegation. Supports ECDSA P-256 and P-384.' });
       const collectEffective = field(zoneOptions, 'Check effective CAA for the workflow hostname', { type: 'checkbox' });
       const compareEffective = field(zoneOptions, 'Compare effective CAA to an exact set', { type: 'checkbox' });
       const effectiveCaa = field(zoneOptions, 'Expected effective CAA records', { type: 'textarea', optional: true,
         hint: 'Enter flags, tag, and value on each line. An empty set expects no effective CAA records.' });
       const updateZoneInputs = () => {
         nameservers.disabled = compareCaa.disabled = requireDs.disabled = !collectZone.checked;
+        proveDnskey.disabled = !collectZone.checked || !dnssec.checked || !requireDs.checked;
         caa.disabled = !collectZone.checked || !compareCaa.checked;
         compareEffective.disabled = !collectEffective.checked;
         effectiveCaa.disabled = !collectEffective.checked || !compareEffective.checked;
       };
       collectZone.addEventListener('change', updateZoneInputs);
+      dnssec.addEventListener('change', updateZoneInputs);
+      requireDs.addEventListener('change', updateZoneInputs);
       compareCaa.addEventListener('change', updateZoneInputs);
       collectEffective.addEventListener('change', updateZoneInputs);
       compareEffective.addEventListener('change', updateZoneInputs);
@@ -1178,6 +1183,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         compareCaa.checked = Array.isArray(saved?.zoneChecks?.expectedCaa);
         caa.value = saved?.zoneChecks?.expectedCaa?.join('\n') ?? '';
         requireDs.checked = Boolean(saved?.zoneChecks?.requireDs);
+        proveDnskey.checked = Boolean(saved?.zoneChecks?.proveDnskey);
         collectEffective.checked = Boolean(saved?.effectiveCaa);
         compareEffective.checked = Array.isArray(saved?.effectiveCaa?.expected);
         effectiveCaa.value = saved?.effectiveCaa?.expected?.join('\n') ?? '';
@@ -1197,7 +1203,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         requireDnssec: dnssec.checked, expectedAddresses: split(expected.value),
         ...(collectZone.checked && { zoneChecks: { expectedNameservers: split(nameservers.value),
           expectedCaa: compareCaa.checked ? caa.value.split(/\r?\n/).map(line => line.trimStart()).filter(line => line.trim()) : null,
-          requireDs: requireDs.checked } }),
+          requireDs: requireDs.checked, ...(!proveDnskey.disabled && proveDnskey.checked && { proveDnskey: true }) } }),
         ...(collectEffective.checked && { effectiveCaa: { expected: compareEffective.checked ?
           effectiveCaa.value.split(/\r?\n/).map(line => line.trimStart()).filter(line => line.trim()) : null } }),
       } }));
@@ -1872,6 +1878,11 @@ export function mountTrustSettings(request, downloadTrustRecord) {
               const audit = path.resolver.effectiveCaa;
               const selected = audit.steps.at(-1);
               node(story, 'p', ['Effective CAA', words(audit.status), selected.owner, selected.records.join(' | ')].filter(Boolean).join(' · '), 'meta');
+            }
+            if (path.resolver.zoneAudit?.dnskey) {
+              const signers = path.resolver.zoneAudit.dnskey.signers;
+              if (!signers.length) node(story, 'p', 'DNSKEY signing proof unverified', 'meta');
+              else for (const { keyTag, digest } of signers) node(story, 'p', 'Verified DNSKEY signer · Key tag ' + keyTag + ' · DS digest ' + digest, 'meta');
             }
           }
         }
