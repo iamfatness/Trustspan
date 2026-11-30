@@ -320,6 +320,20 @@ assert.equal(caAt(caBundle.after).workflows[0].matches[0].owner.id, 'partner-sup
 assert.equal(caAt(caBundle.after).workflows[0].matches[0].confidence, 'potential');
 assert.notEqual(caAt(caBundle.replacement).subject.id, caAt(caBundle.after).subject.id);
 const ctPath = '/evidence/certificate-transparency.json';
+const googleCaPath = '/evidence/google-ca-checkout.json';
+assert.ok(html.includes('href="' + googleCaPath + '"'));
+const googleCaResponse = get(googleCaPath);
+assert.equal(googleCaResponse.status, 200);
+const googleCaReport = await googleCaResponse.json();
+const googleScope = verificationScope(googleCaReport.verification);
+for (const [step, coverage] of [['baseline', 'current'], ['compromised', 'partial'], ['unavailable', 'stale']]) {
+  assert.equal(verifyTrustExport(googleCaReport[step], 'google-ca-report', googleScope).coverage, coverage);
+}
+const googleExposure = openSignedEnvelope(googleCaReport.compromised, 'google-ca-report', [googleScope.coordinator]).payload;
+const googleLinked = googleExposure.certificates.filter(certificate => certificate.paths.length);
+assert.equal(googleLinked.length, 1);
+assert.equal(googleLinked[0].reason, 'key-compromise');
+assert.equal(googleLinked[0].paths[0].owner, 'payments-support');
 assert.ok(html.includes('href="' + ctPath + '"'));
 const ctResponse = get(ctPath);
 assert.equal(ctResponse.status, 200);

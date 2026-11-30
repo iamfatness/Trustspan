@@ -7,11 +7,12 @@ import { azureBearer, azureGuid } from './trust-azure-auth.mjs';
 import { ctFinding, ctOrigin, ctPolicy, isPublicCtHostname, readCertificateTransparency } from './trust-certificate-transparency.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { acmeAccountKey, acmeInventoryPolicy, readEnrolledAcmeLeaf } from './trust-acme.mjs';
+import { googleCaKey, googleCaOrigin, googleCaParent, googleCaPolicy, googleCaRecord, googleTokenRequest, googleTokenUrl } from './trust-google-ca.mjs';
 
 const certSerial = /^[a-f0-9]{2}(?:[:-][a-f0-9]{2}){1,63}$/i;
 export const digiId = /^[1-9][0-9]{0,14}$/;
 const maxRecords = 500;
-const knownProviders = ['vault-pki', 'digicert', 'adcs', 'aws-acm', 'azure-key-vault', 'certificate-transparency', 'acme'];
+const knownProviders = ['vault-pki', 'digicert', 'adcs', 'aws-acm', 'azure-key-vault', 'certificate-transparency', 'acme', 'google-ca'];
 const day = 86400000;
 const azureApiVersion = '2025-07-01';
 const azureVaultOrigin = /^https:\/\/[a-z][a-z0-9-]{1,22}[a-z0-9]\.vault\.azure\.net$/;
@@ -276,7 +277,47 @@ async function readAzureVault(provider, secret, fetcher, previous) {
       operations.every(operation => operation.status !== 'unverified') };
 }
 
+async function readGoogleCa(provider, secret, fetcher) {
+  const config = googleCaPolicy(provider.gcp);
+  const auth = await issuerResponse(await fetcher(new URL(googleTokenUrl), { method: 'POST', redirect: 'error',
+    signal: AbortSignal.timeout(15000), headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+    body: googleTokenRequest(config.serviceAccount, secret) }));
+  assert.ok(auth?.token_type?.toLowerCase() === 'bearer' && typeof auth.access_token === 'string' &&
+    auth.access_token.length <= 8192 && /^[A-Za-z0-9._~+/-]+=*$/.test(auth.access_token), 'Google OAuth did not return a usable bearer token');
+  const headers = { authorization: 'Bearer ' + auth.access_token, accept: 'application/json' };
+  const parent = googleCaParent(config);
+  const certificates = new Map();
+  const visited = new Set();
+  let pageToken = '';
+  let unreachable = false;
+  for (let page = 0; page < 12; page++) {
+    const params = new URLSearchParams({ pageSize: '50' });
+    if (pageToken) params.set('pageToken', pageToken);
+    const data = await get(fetcher, googleCaOrigin, '/v1/' + parent + '/certificates?' + params, headers);
+    const items = data.certificates ?? [];
+    assert.ok(Array.isArray(items) && items.length <= 50 && Array.isArray(data.unreachable ?? []), 'Google CA Service returned an invalid page');
+    unreachable ||= Boolean(data.unreachable?.length);
+    for (const item of items) {
+      const metadata = certificateMetadata(item.pemCertificate, googleCaRecord(parent, item));
+      const existing = certificates.get(metadata.externalId);
+      if (existing) {
+        assert.equal(existing.fingerprint, metadata.fingerprint, 'Google CA Service reused a certificate resource name');
+        if (existing.providerStatus === 'revoked') continue;
+      }
+      certificates.set(metadata.externalId, metadata);
+    }
+    pageToken = data.nextPageToken ?? '';
+    assert.ok(typeof pageToken === 'string' && pageToken.length <= 2048 && !/[\r\n\0]/.test(pageToken) && !visited.has(pageToken),
+      'Google CA Service returned invalid pagination');
+    if (!pageToken || certificates.size >= maxRecords) break;
+    visited.add(pageToken);
+  }
+  const complete = !unreachable && !pageToken && certificates.size <= maxRecords;
+  return { certificates: [...certificates.values()].slice(0, maxRecords), total: certificates.size, complete };
+}
+
 export async function readIssuer(provider, token, fetcher = fetch, previous = null) {
+  if (provider.kind === 'google-ca') return readGoogleCa(provider, token, fetcher);
   if (provider.kind === 'azure-key-vault') return readAzureVault(provider, token, fetcher, previous);
   if (provider.kind === 'vault-pki') {
     const headers = { 'x-vault-token': token, accept: 'application/json',
@@ -437,8 +478,10 @@ export class IssuerLifecycle {
       const isAzure = input.provider.kind === 'azure-key-vault';
       const isCt = input.provider.kind === 'certificate-transparency';
       const isAcme = input.provider.kind === 'acme';
+      const isGoogle = input.provider.kind === 'google-ca';
       requireShape(input.provider, ['kind', 'label', 'origin', 'scope', 'namespace', 'intervalMinutes', 'renewalDays',
-        ...(isAcm ? ['aws'] : []), ...(isAzure ? ['azure'] : []), ...(isCt ? ['ct'] : []), ...(isAcme ? ['acme'] : [])]);
+        ...(isAcm ? ['aws'] : []), ...(isAzure ? ['azure'] : []), ...(isCt ? ['ct'] : []), ...(isAcme ? ['acme'] : []),
+        ...(isGoogle ? ['gcp'] : [])]);
       const { kind, label, scope, namespace, intervalMinutes, renewalDays } = input.provider;
       assert.ok(knownProviders.includes(kind), 'Choose a supported provider');
       assert.ok(typeof label === 'string' && label.trim() && label.length <= 160, 'Enter a provider label');
@@ -450,12 +493,24 @@ export class IssuerLifecycle {
       let azure;
       let ct;
       let acme;
+      let gcp;
       if (isAcm) {
         assert.ok(this.acm && !input.provider.origin && !input.token && !namespace && !scope, 'ACM uses a scoped AWS role and Region');
         aws = this.acm.validate(target, input.provider.aws);
       } else if (kind === 'adcs') {
         assert.match(scope, caConfigName, 'Enter the AD CS machine\\CA name');
         assert.ok(!input.provider.origin && !input.token && !namespace, 'AD CS uses a signed collector and its Windows identity');
+      } else if (isGoogle) {
+        assert.ok(!input.provider.origin && !scope && !namespace, 'Google CA Service uses the enrolled project, location, and CA pool');
+        gcp = googleCaPolicy(input.provider.gcp);
+        assert.equal(typeof input.token, 'string', 'Enter a Google service account key');
+        assert.ok(input.token || (prior?.config.kind === kind && hash(prior.config.gcp) === hash(gcp)),
+          'Upload the service account key for the selected Google CA pool');
+        if (input.token) {
+          googleCaKey(gcp.serviceAccount, input.token);
+          secret = this.setup.secretBox(target, { token: input.token });
+        } else secret = prior.secret;
+        origin = googleCaOrigin;
       } else if (isAcme) {
         assert.ok(!input.provider.origin && !scope && !namespace, 'ACME uses the enrolled issuer and account URLs');
         acme = acmeInventoryPolicy(input.provider.acme, this.setup.allowed);
@@ -513,7 +568,7 @@ export class IssuerLifecycle {
         secret = input.token ? this.setup.secretBox(target, { token: input.token }) : prior.secret;
       }
       const config = { kind, label: label.trim(), origin, scope, namespace: namespace || '', intervalMinutes, renewalDays, ...(aws && { aws }),
-        ...(azure && { azure }), ...(ct && { ct }), ...(acme && { acme }) };
+        ...(azure && { azure }), ...(ct && { ct }), ...(acme && { acme }), ...(gcp && { gcp }) };
       const revision = hash({ config, secret, prior: prior?.revision ?? null });
       this.db.prepare('INSERT INTO trust_issuers VALUES (?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET' +
         ' revision=excluded.revision,config=excluded.config,secret=excluded.secret')
@@ -571,7 +626,7 @@ export class IssuerLifecycle {
         const { cursor, ...inventory } = current ?? {};
         return { ...source, coverage, coverageLinked: paths.length > 0, paths, inventory: current ? { ...inventory, issuances } : null };
       }
-      const inventoryKey = certificate => ['aws-acm', 'azure-key-vault', 'acme'].includes(source.kind) ?
+      const inventoryKey = certificate => ['aws-acm', 'azure-key-vault', 'acme', 'google-ca'].includes(source.kind) ?
         certificate.externalId + ':' + certificate.fingerprint : certificate.fingerprint;
       const inventory = new Map((current?.certificates ?? []).map(certificate => [inventoryKey(certificate), certificate]));
       for (const record of this.managedHistory?.(target, source.id, source.revision) ?? []) {
@@ -621,6 +676,23 @@ export class IssuerLifecycle {
       source: id, revision: source.revision, policy: source.ct, at: new Date(now).toISOString(),
       observedAt: source.inventory?.observedAt ?? null, complete: source.inventory?.complete ?? false, error: Boolean(source.error),
       intervalMinutes: source.intervalMinutes, coverage: source.coverage, paths, issuances: source.inventory?.issuances ?? [] };
+    return { evidence: seal(payload, this.trust.scope(target).privateKey) };
+  }
+
+  googleCaReport(target, id, now = Date.now()) {
+    const source = this.state(target, now).find(item => item.id === id && item.kind === 'google-ca');
+    assert.ok(source, 'Choose an enrolled Google CA Service pool');
+    const { project, location, pool } = source.gcp;
+    const certificates = (source.inventory?.certificates ?? []).map(item => ({
+      resource: item.externalId, fingerprint: item.fingerprint, status: item.providerStatus, reason: item.reason, revokedAt: item.revokedAt,
+      paths: item.paths.filter(path => path.owner?.id).map(path => ({
+        workflow: path.workflow, owner: path.owner.id, path: path.path, vantage: path.vantage ?? null,
+      })),
+    }));
+    const payload = { schemaVersion: 1, kind: 'google-ca-report', targetSha256: this.scope(target), source: id, revision: source.revision,
+      pool: { project, location, pool }, at: new Date(now).toISOString(), observedAt: source.inventory?.observedAt ?? null,
+      intervalMinutes: source.intervalMinutes, complete: source.inventory?.complete ?? false,
+      error: Boolean(source.error), coverage: source.coverage, certificates };
     return { evidence: seal(payload, this.trust.scope(target).privateKey) };
   }
 
