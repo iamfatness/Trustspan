@@ -143,13 +143,19 @@ const adDsDeploymentResponse = get('/evidence/windows-adds-deployment.json');
 assert.equal(adDsDeploymentResponse.status, 200);
 const adDsDeployment = await adDsDeploymentResponse.json();
 const adDsScope = verificationScope(adDsDeployment.verification);
-assert.equal(verifyTrustExport(adDsDeployment.partialStore, 'iis-deployment-report', adDsScope).provider, 'uncertain');
+const adDsChange = name => openSignedEnvelope(adDsDeployment[name], 'iis-deployment-report', [adDsScope.coordinator]).payload;
+assert.equal(adDsChange('partialStore').status, 'uncertain');
 for (const [name, local, client] of [['staleCatalog', 'unverified', 'unverified'], ['deployment', 'verified', 'verified'],
   ['incompleteRollback', 'verified', 'unverified'], ['rollback', 'verified', 'verified']]) {
-  const verified = verifyTrustExport(adDsDeployment[name], 'iis-deployment-report', adDsScope);
-  assert.equal(verified.local, local);
-  assert.equal(verified.client, client);
+  const signed = adDsChange(name);
+  assert.equal(signed.proposal.binding.listener, 'ldaps');
+  assert.equal(signed.result.local, local);
+  assert.equal(signed.client, client);
+  const receipt = openSignedEnvelope(signed.receipt, 'iis-deployment-receipt', adDsScope.trust.evidenceKeys);
+  assert.equal(receipt.signer, signed.proposal.host.signer);
+  assert.equal(receipt.payload.actionId, signed.proposal.id);
 }
+assert.equal(adDsChange('rollback').proposal.rollbackOf, adDsChange('deployment').proposal.id);
 assert.match(html, /Compare Cloudflare, Route 53, and Azure DNS records with signed resolver checks/);
 assert.match(html, /href="\/evidence\/route53-checkout\.json"/);
 assert.match(html, /href="\/evidence\/azure-dns-checkout\.json"/);
