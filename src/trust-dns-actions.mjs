@@ -135,6 +135,11 @@ function checkCacheWindow(proposal, checkpoint, proofs) {
   assert.ok(minTime <= checkpoint.readyAt, 'The DNSKEY TTL increased. Start a new retirement waiting period');
 }
 
+function retirementContext(proposal) {
+  const { before, after, impact, delegation, generation, accessRevision, provider, etag } = proposal;
+  return hash({ before, after, impact, delegation, generation, accessRevision, ...(provider === 'azure-dns' && { etag }) });
+}
+
 function retirementSet(publication, before, predecessors, active) {
   const previous = keys('DS', publication.before.map(row => row.content));
   const live = keys('DS', before.map(row => row.content));
@@ -424,6 +429,12 @@ export class DnsActions {
     assert.ok(source.revision === original.sourceRevision, 'The parent DNS enrollment changed after publication');
     const snapshot = await this.providers.readZone(target, source, zone);
     const before = recordSet(snapshot, original.name, 'DS', original.provider === 'route53', true);
+    let azure;
+    if (original.provider === 'azure-dns') {
+      azure = await this.#azureInventory(target, source, zone, original.name, 'DS');
+      assert.ok(azure.etag, 'The Azure DNSSEC record set is no longer present');
+      assert.deepEqual(azure.rows, before, 'Azure DNSSEC record set changed while reading inventory');
+    }
     const delegation = await this.#child(target, snapshot, original.name, original.delegation);
     assert.deepEqual(delegation.nameservers, original.delegation.nameservers, 'The child delegation changed after publication');
     const after = retirementSet(original, before, predecessors, delegation.keys);
@@ -439,9 +450,11 @@ export class DnsActions {
       const proposal = { targetSha256: original.targetSha256, operator: principal.id, at, source: source.id,
         sourceRevision: source.revision, accessRevision: access.revision, account: original.account, zone: zone.id,
         zoneName: zone.name, operation: 'record-set', delegation, name: original.name, type: 'DS', before, after, impact,
-        provider: original.provider, generation: this.#generation(), ...(original.provider === 'route53' && { visibility: zone.visibility }) };
+        provider: original.provider, generation: this.#generation(),
+        ...((original.provider === 'route53' || azure) && { visibility: zone.visibility }),
+        ...(azure && { etag: azure.etag }) };
       this.#actionAvailable(proposal);
-      const context = hash({ before, after, impact, delegation, generation: proposal.generation, accessRevision: access.revision });
+      const context = retirementContext(proposal);
       if (prepare) {
         const initial = this.#observations(target, impact, publication.result.at, now);
         const proofs = dnssecRetirementChecks(proposal, initial, publication.result.at, at, before);
@@ -667,9 +680,7 @@ export function verifyDnsChangeRecord(record, scope) {
         for (const field of ['source', 'zone', 'nameservers']) assert.deepEqual(child[field], prior.delegation[field]);
         assert.deepEqual(proposal.after, retirementSet(prior, proposal.before, checkpoint.predecessors, child.keys));
         assert.equal(checkpoint.operator, proposal.operator);
-        const context = hash({ before: proposal.before, after: proposal.after, impact: proposal.impact, delegation: child,
-          generation: proposal.generation, accessRevision: proposal.accessRevision });
-        assert.equal(checkpoint.context, context);
+        assert.equal(checkpoint.context, retirementContext(proposal));
         assert.ok(proposal.impact.length && proposal.impact.every(row => row.enrollment.config.zoneChecks?.proveDnskey));
         assert.ok(checkpoint.at > publication.result.at && proposal.at >= checkpoint.readyAt);
         const proofs = dnssecRetirementChecks(proposal, checkpoint.initial, publication.result.at, checkpoint.at, proposal.before);

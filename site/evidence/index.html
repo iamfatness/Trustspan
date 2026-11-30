@@ -74,8 +74,8 @@
           </div>
           <div>
             <dt>DNS changes and DNSSEC retirement</dt>
-            <dd>Verify the client sees the intended record set. Check the successor signature before removing the old delegation record and verify resolution afterward.</dd>
-            <dd class="report-actions"><a href="/evidence/route53-checkout.json">Route 53 report</a><a href="/evidence/dnssec-retirement.json">DNSSEC report</a></dd>
+            <dd>Verify the client sees the intended record set. Check the successor signature before removing the old delegation record and verify resolution afterward. The Azure fixture blocks retirement if either of two client locations can authenticate only the predecessor and restarts the cache wait if the parent record changes.</dd>
+            <dd class="report-actions"><a href="/evidence/route53-checkout.json">Route 53 report</a><a href="/evidence/dnssec-retirement.json">Cloudflare DNSSEC report</a><a href="/evidence/azure-dnssec-retirement.json">Azure DNSSEC report</a></dd>
           </div>
           <div>
             <dt>Azure DNS monitoring, owner alerts, and approved changes</dt>
@@ -94,7 +94,7 @@
         <h2 id="operator-controls-title">What you can connect and control</h2>
         <p>Connect Dynatrace, the ServiceNow CMDB, Slack, and Microsoft Teams in the console. Target admins grant integration management and topology editing separately. Operators review discovery, correct service and certificate links, and keep those corrections across refreshes.</p>
         <p>Monitor certificates in Vault PKI, DigiCert CertCentral, AWS Certificate Manager, and Azure Key Vault. Approve supported renewals and exact-leaf revocations. Discover AD CS certificates, request issuance or renewal, and deploy or roll back an approved IIS SNI or WinRM HTTPS listener certificate. Use the operator guide to check which actions your integration supports.</p>
-        <p>Compare Cloudflare, Route 53, and Azure DNS records with signed resolver checks. For a same-algorithm ECDSA DNSSEC rollover on Cloudflare or Route 53, verify successor signatures before approving removal of predecessor delegation records. Azure DNS supports independently approved changes to public and private address sets and public CAA records.</p>
+        <p>Compare Cloudflare, Route 53, and Azure DNS records with signed resolver checks. For a same-algorithm ECDSA DNSSEC rollover on Cloudflare, Route 53, or Azure DNS, verify successor signatures before approving removal of predecessor delegation records. Azure DNS also supports independently approved changes to public and private address sets and public CAA records.</p>
         <p>Discover AD-integrated Windows DNS zones with a signed collector, or enroll a specific Windows DNS scope. Compare the selected scope with signed resolver checks and notify workflow owners when relevant records change.</p>
         <div class="report-actions">
           <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/trust-operations.md">Read the operator guide</a>

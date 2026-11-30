@@ -41,6 +41,7 @@ jobs:
       - run: node test/control/dns-providers.mjs
       - run: node test/control/route53.mjs
       - run: node test/control/azure-dns.mjs
+      - run: node test/control/azure-dnssec.mjs
       - run: node test/control/windows-dns.mjs
       - run: node test/control/emergency-rotation.mjs
       - run: node test/release-backup.mjs

@@ -2133,14 +2133,17 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           name: name.value.trim(), type: type.value, values, ttl: values.length ? ttl.valueAsNumber : null, child: null });
         await render();
       });
-      const children = azure || zone.visibility === 'private' ? [] : view.sources.flatMap(entry => entry.zones.filter(child =>
+      const children = zone.visibility === 'private' ? [] : view.sources.flatMap(entry => entry.zones.filter(child =>
         child.visibility !== 'private' && child.name.endsWith('.' + zone.name) && child.observation?.dnssec?.status === 'active' &&
-        child.coverage !== 'stale').map(child => [entry.id + '|' + child.id, [child.name, entry.label].join(' · ')]));
+        child.coverage !== 'stale').map(child => ({ entry, child })));
       if (!children.length) return;
       const dsPanel = node(parent, 'details', '', 'trust-draft');
       node(dsPanel, 'summary', 'Publish child DNSSEC records');
       const dsForm = node(dsPanel, 'form', '', 'trust-settings-form');
-      const child = field(dsForm, 'Signed child zone', { choices: [['', 'Choose a child zone'], ...children] });
+      const child = field(dsForm, 'Signed child zone', { choices: [['', 'Choose a child zone'], ...children.map(({ entry, child }) => {
+        const ambiguous = children.some(other => other.child !== child && other.child.name === child.name && other.entry.label === entry.label);
+        return [entry.id + '|' + child.id, [child.name, entry.id !== source.id && entry.label, ambiguous && child.id].filter(Boolean).join(' · ')];
+      })] });
       const dsTtl = field(dsForm, 'DNSSEC DS TTL in seconds', { type: 'number', value: 300,
         hint: 'If the parent has existing DS records, use their current TTL.' });
       dsTtl.min = ttl.min;
