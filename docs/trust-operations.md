@@ -22,6 +22,8 @@ Open **Incidents** in the console or go straight to `/incidents` on your coordin
 
 The incident shows the enrolled business operation, who to call, affected client checks, notification delivery, and the next safe action. A queued or retrying notification remains visible. When a delivery attempt finds no matching route, the console directs the operator to contact the team and have an integration administrator check the route. The recovery checklist lists each affected path and location, including enrolled business assertions and retired credential rejection. A check is verified only when the same location provides qualifying evidence collected after the break. Every required workflow path must pass before the incident can close. Operators acknowledge the incident and record mitigation in the same view. Readers can download the signed incident report.
 
+Open incidents on the same target are grouped when independently signed verifier observations show the same credential and issuer rejected for the same revocation, expiry, or retirement reason. A shared credential fingerprint without matching verifier evidence appears as a suspected relationship. A related alert does not change another incident's response history or recovery checks.
+
 ### Connect a certificate issuer
 
 In **Trust setup**, choose **Issuer lifecycle**. Integration managers can add multiple connections with separate credentials, scopes, refresh intervals, and renewal warnings. Readers on the target can review records and workflow impact. Credentials use the same encrypted storage as other console integrations.

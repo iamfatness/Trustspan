@@ -1338,6 +1338,41 @@ try {
     headers: { authorization: 'Bearer ' + roles.operator },
   });
   assert.equal(restrictedInbox.status, 403);
+  const relatedId = 'd'.repeat(64);
+  const relatedCause = { cause: 'e'.repeat(64), reason: 'revoked' };
+  await inbox.route('**/api/v1/trust-incidents?*', async route => {
+    const response = await route.fetch();
+    const result = await response.json();
+    const checkout = result.incidents[0];
+    await route.fulfill({ response, json: { ...result, incidents: [
+      { ...checkout, sharedCause: relatedCause },
+      { ...checkout, id: relatedId, workflow: 'invoice', name: 'Invoice approval', sharedCause: relatedCause },
+      { ...checkout, id: 'f'.repeat(64), workflow: 'refund', name: 'Refund approval' },
+    ] } });
+  });
+  await inbox.route('**/incident?id=*', async route => {
+    const response = await route.fetch();
+    const report = await response.json();
+    await route.fulfill({ response, json: { ...report, response: { ...report.response, relationships: { matches: [
+      { incident: relatedId, workflow: 'invoice', name: 'Invoice approval', confidence: 'confirmed', reason: 'revoked' },
+      { incident: 'f'.repeat(64), workflow: 'refund', name: 'Refund approval', confidence: 'suspected' },
+    ], more: false } } } });
+  });
+  await inbox.getByRole('button', { name: 'Refresh', exact: true }).click();
+  const group = inbox.locator('.incident-confirmed-group').filter({ hasText: 'Confirmed shared cause' });
+  await group.getByRole('button', { name: /Invoice approval/ }).waitFor();
+  assert.equal(await group.getByRole('button', { name: /Invoice approval/ }).count(), 1);
+  assert.equal(await group.getByRole('button', { name: /Refund approval/ }).count(), 0);
+  await group.getByRole('button', { name: /Checkout.*Trust failure/ }).click();
+  await inbox.getByRole('heading', { name: 'Suspected relationship' }).waitFor();
+  await inbox.getByText('Shared credential observed · cause unverified', { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await inbox.setViewportSize({ width, height: 980 });
+    assert.ok(await inbox.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await inbox.locator('#incident-detail').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-incident-relationships-' + width + '.png'),
+    });
+  }
   await inbox.close();
   await openView(page, 'Trust health');
   await page.getByText('Open incident · 1 affected paths', { exact: true }).click();

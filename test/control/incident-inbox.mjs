@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { hash } from '../../src/release-state.mjs';
+import { incidentSignals } from '../../src/trust-incident-relationships.mjs';
 
 const db = new DatabaseSync(':memory:');
 const targetIds = ['external', 'windows', 'kubernetes', 'restricted'];
@@ -49,6 +50,39 @@ try {
   assert.ok(read({ state: 'recovered', owner: 'payments' }).incidents.every(row => row.priority === 'recovered'));
   assert.throws(() => read({ target: 'restricted' }), /accessible target/);
   assert.throws(() => read({ offset: -1 }), /Invalid incident inbox filters/);
+  const burst = ['checkout-prod', 'invoice-prod', 'returns-prod', 'login-prod'];
+  const sharedAsset = hash('signed credential');
+  const sharedIssuer = hash('authorization provider');
+  const register = (target, workflowId, reason, issuer = sharedIssuer) => {
+    const incidentId = hash({ target, workflowId });
+    const checked = { status: 'broken', decisions: [{ status: 'denied', decision: {
+      purpose: 'operation', issuerSha256: issuer, credentialSha256: sharedAsset, reason, profile: 'delegated-action',
+    } }] };
+    trust.relationships.record(hash(target), { id: incidentId, workflow: workflowId }, incidentSignals([checked]));
+    return incidentId;
+  };
+  for (const id of burst.slice(1)) putIncident('external', id, 'failed', '2026-11-30T15:00:00.000Z');
+  const original = register('external', burst[0], 'revoked');
+  register('external', burst[1], 'revoked');
+  register('external', burst[2], 'scope-denied');
+  register('external', burst[3], 'revoked', hash('different issuer'));
+  register('restricted', 'checkout-restricted', 'revoked');
+  const pool = trust.relationships.related(hash('external'), original);
+  assert.deepEqual(pool.matches.map(match => [match.workflow, match.confidence]), [
+    ['invoice-prod', 'confirmed'], ['login-prod', 'suspected'], ['returns-prod', 'suspected'],
+  ]);
+  assert.equal(pool.matches[0].reason, 'revoked');
+  const grouped = read({ target: 'external', search: '-prod' }).incidents.filter(item => item.sharedCause);
+  assert.deepEqual(grouped.map(item => item.workflow).sort(), ['checkout-prod', 'invoice-prod']);
+  assert.ok(grouped.every(item => item.sharedCause.cause === pool.matches[0].cause));
+  assert.deepEqual(incidentSignals([{ status: 'unverified', identitySha256: sharedAsset }]), []);
+  assert.deepEqual(incidentSignals([{ status: 'broken', decisions: [{ status: 'rejected', decision: {
+    purpose: 'retirement', issuerSha256: sharedIssuer, credentialSha256: sharedAsset, reason: 'revoked', profile: 'delegated-action',
+  } }] }]), []);
+  db.prepare("UPDATE trust_incidents SET document=json_set(document,'$.open',json('false')) WHERE scope=? AND workflow=?")
+    .run(hash('external'), 'invoice-prod');
+  assert.ok(trust.relationships.related(hash('external'), original).matches.every(match => match.confidence === 'suspected'));
+
   const queuedAt = Date.parse('2026-11-30T14:32:00Z');
   const queuedId = hash('triage-notification');
   db.prepare('INSERT INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)')

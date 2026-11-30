@@ -10,6 +10,7 @@ import { matchConsumer, TrustConsumers, validateConsumerEvidence, validateConsum
 import { prepareConsumerBundles } from './trust-bundles.mjs';
 import { runtimeAlerts, TrustTelemetry, validateTelemetry, validateTelemetryRules } from './trust-telemetry.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
+import { incidentSignals, TrustIncidentRelationships } from './trust-incident-relationships.mjs';
 
 const date = time => new Date(time).toISOString();
 const parsed = row => row ? JSON.parse(row.document) : null;
@@ -27,6 +28,7 @@ export class TrustOperations {
     this.decisions = new TrustDecisions(db);
     this.consumers = new TrustConsumers(db);
     this.telemetry = new TrustTelemetry(db);
+    this.relationships = new TrustIncidentRelationships(db);
     this.db.exec(
       'CREATE TABLE IF NOT EXISTS trust_discovery (scope TEXT PRIMARY KEY, document TEXT NOT NULL);' +
       'CREATE TABLE IF NOT EXISTS trust_ci_bindings (scope TEXT NOT NULL, entity TEXT NOT NULL, ci TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL,' +
@@ -566,6 +568,7 @@ export class TrustOperations {
       recipients: findings.length ? [...new Set(findings.map(item => item.owner.id))].sort() : prior.recipients };
     const findingSummary = item => [item.path, item.vantage ?? null, item.status, item.supportGroup.id];
     const sameFindings = prior?.open === incident.open && hash(prior.findings.map(findingSummary)) === hash(incident.findings.map(findingSummary));
+    if (incident.open) this.relationships.record(scope, incident, incidentSignals(findings));
     if (sameFindings && hash(previousScope) === hash(incident.affected)) return;
     if (prior?.open && incident.open) incident.recipients = [...new Set([...prior.recipients, ...incident.recipients])].sort();
     this.db.prepare('INSERT INTO trust_incidents VALUES (?,?,?) ON CONFLICT(scope,workflow) DO UPDATE SET document=excluded.document')
@@ -627,6 +630,7 @@ export class TrustOperations {
     return { ...report, response: {
       successCriterion: stored?.successCriterion ?? workflow.successCriterion,
       currentWorkflowState: health?.state ?? 'unverified', requirements,
+      relationships: latest.open ? this.relationships.related(scope, incidentId) : { matches: [], more: false },
       notification: { status: !sent ? 'not-recorded' : sent.deliveredAt ? 'delivered' :
         failure?.reason ?? (sent.attempts ? 'retrying' : 'queued'),
       attempts: sent?.attempts ?? 0, deliveredAt: sent?.deliveredAt ?? null },
@@ -667,7 +671,11 @@ export class TrustOperations {
       incidents: rows.slice(0, pageSize).map(row => {
         const { id, workflow: workflowId, name, open, at, findings, recipients } = parsed(row);
         const workflow = JSON.parse(row.definition);
+        const relationships = open ? this.relationships.related(row.scope, id) : { matches: [], more: false };
+        const causes = [...new Map(relationships.matches.filter(match => match.confidence === 'confirmed')
+          .map(match => [match.cause, { cause: match.cause, reason: match.reason }])).values()];
         return { id, workflow: workflowId, name, open, at, target: row.target, successCriterion: workflow.successCriterion,
+          ...(causes.length === 1 && { sharedCause: causes[0] }),
           findingCount: findings.length, findings: findings.slice(0, 3), recipients: recipients.slice(0, 3),
           priority: row.failed ? 'failure' : open ? 'coverage' : 'recovered',
           acknowledged: Boolean(row.acknowledged) };

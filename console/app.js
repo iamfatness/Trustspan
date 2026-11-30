@@ -592,6 +592,12 @@ function incidentKind(incident) {
   return { failure: 'Trust failure', coverage: 'Coverage gap', recovered: 'Verified recovery' }[incident.priority];
 }
 
+const sharedCauseLabels = {
+  revoked: 'Revoked credential',
+  expired: 'Expired credential',
+  'retired-credential': 'Retired credential',
+};
+
 function paintInboxDetail(incident) {
   const pane = byId('incident-detail');
   pane.replaceChildren();
@@ -622,6 +628,8 @@ function paintInboxDetail(incident) {
   const recovery = put(facts, 'dd', 'Loading recovery checks…');
   const requirements = put(pane, 'section', '');
   requirements.hidden = true;
+  const related = put(pane, 'section', '');
+  related.hidden = true;
   const findings = put(pane, 'section', '');
   findings.hidden = !incident.findings.length;
   if (incident.findings.length) {
@@ -642,6 +650,7 @@ function paintInboxDetail(incident) {
       next.textContent = 'Reopen response and history to load the current incident.';
       recovery.textContent = 'Recovery checks unavailable';
       requirements.hidden = true;
+      related.hidden = true;
       findings.hidden = !incident.findings.length;
       return;
     }
@@ -652,9 +661,33 @@ function paintInboxDetail(incident) {
       'not-recorded': 'No delivery recorded',
       delivered: delivery.deliveredAt && 'Delivered ' + new Date(delivery.deliveredAt).toLocaleString(),
       queued: 'Waiting for delivery',
-      retrying: 'Delivery failed · retry pending · ' + delivery.attempts + ' attempts',
+      retrying: 'Delivery failed · retry pending · ' + delivery.attempts + (delivery.attempts === 1 ? ' attempt' : ' attempts'),
       unrouted: 'No notification route for this team',
     }[delivery.status];
+    related.replaceChildren();
+    const relationships = response.relationships;
+    related.hidden = !relationships?.matches.length;
+    if (!related.hidden) {
+      put(related, 'h3', 'Related open incidents');
+      for (const confidence of ['confirmed', 'suspected']) {
+        const matches = relationships.matches.filter(match => match.confidence === confidence);
+        if (!matches.length) continue;
+        put(related, 'h4', confidence === 'confirmed' ? 'Confirmed shared cause' : 'Suspected relationship');
+        const list = put(related, 'ul', '', 'trust-paths');
+        for (const match of matches) {
+          const row = put(list, 'li', '', 'trust-path');
+          const visible = byId('incident-list').querySelector('[data-incident-id="' + match.incident + '"]');
+          if (visible) {
+            const choose = put(row, 'button', match.name, 'plain');
+            choose.type = 'button';
+            choose.addEventListener('click', () => visible.click());
+          } else put(row, 'strong', match.name);
+          put(row, 'p', confidence === 'confirmed' ? sharedCauseLabels[match.reason] :
+            'Shared credential observed · cause unverified', 'meta');
+        }
+      }
+      if (relationships.more) put(related, 'p', 'More related incidents are open. Use the inbox filters to narrow the list.', 'meta');
+    }
     const waiting = response.requirements.filter(item => item.status !== 'verified');
     next.textContent = !event.open ? 'Review the passing checks and the actions that restored the operation.' :
       delivery.status === 'unrouted' ? 'Contact the support group directly and ask an integration admin to check its notification route.' :
@@ -712,11 +745,23 @@ async function refreshIncidents(offset = 0) {
     else if (result.offset === 0 && result.next === null) notice.textContent = result.incidents.length +
       (result.incidents.length === 1 ? ' incident' : ' incidents');
     else notice.textContent = 'Showing ' + (result.offset + 1) + '–' + (result.offset + result.incidents.length);
+    const confirmedGroups = new Map();
     for (const incident of result.incidents) {
-      const row = put(list, 'li', '', '');
+      let section = list;
+      if (incident.sharedCause) {
+        const key = incident.target + '/' + incident.sharedCause.cause;
+        if (!confirmedGroups.has(key)) {
+          const group = put(list, 'li', '', 'incident-confirmed-group');
+          put(group, 'h2', 'Confirmed shared cause · ' + sharedCauseLabels[incident.sharedCause.reason]);
+          confirmedGroups.set(key, put(group, 'ul', '', 'incident-list'));
+        }
+        section = confirmedGroups.get(key);
+      }
+      const row = put(section, 'li', '', '');
       const choose = put(row, 'button', '', 'incident-choice');
       choose.type = 'button';
       choose.dataset.priority = incident.priority;
+      choose.dataset.incidentId = incident.id;
       choose.setAttribute('aria-pressed', 'false');
       put(choose, 'strong', incident.name);
       put(choose, 'span', incident.target + ' · ' + incidentKind(incident), 'incident-kind');
