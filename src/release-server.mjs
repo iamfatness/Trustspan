@@ -261,7 +261,7 @@ async function handle(req, res) {
     if (req.method === 'GET') return json(res, 200, { workflows: trust.list(transitionsTarget).map(({ id, name, policy }) => ({ id, name, policy })) });
     return json(res, 200, transitionReport(trust, transitionsTarget, await body(req)));
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|certificate-transparency-report|google-ca-report|acm-discovery|issuer-action|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-enroll|windows-fleet-report|windows-dns-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-provider-association|dns-write-access|dns-action)$/.exec(path);
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|certificate-transparency-report|google-ca-report|acm-discovery|issuer-action|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-search|windows-fleet-enroll|windows-fleet-report|windows-dns-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-provider-association|dns-write-access|dns-action)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
@@ -274,7 +274,11 @@ async function handle(req, res) {
       if (action === 'access') return json(res, 200, { principals: setup.access(target, principals) });
       if (action === 'topology') return json(res, 200, topology.map(target));
       if (action === 'windows-fleet') return json(res, 200, windowsFleet.view(target, setup.can(principal, target, 'topology') ||
-        setup.can(principal, target, 'integrations')));
+        setup.can(principal, target, 'integrations'), Date.now(), !url.searchParams.has('summary')));
+      if (action === 'windows-fleet-search') return json(res, 200, windowsFleet.searchHosts(target, {
+        search: url.searchParams.get('search') ?? '', source: url.searchParams.get('source') ?? '',
+        offset: Number(url.searchParams.get('offset') ?? 0),
+      }));
       if (action === 'windows-fleet-report') return json(res, 200, windowsFleet.report(target, url.searchParams.get('fingerprint'), Date.now(),
         Number(url.searchParams.get('offset') ?? 0)));
       if (action === 'iis-deployments') return json(res, 200, iisDeployments.view(target));

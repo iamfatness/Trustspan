@@ -360,6 +360,40 @@ try {
   } finally {
     await new Promise(resolve => directoryServer.close(resolve));
   }
+  const estateStarted = performance.now();
+  const signingKey = evidenceKeyId(directory.publicKey);
+  for (const [type, count] of [['server', 5000], ['desktop', 15000]]) {
+    for (let offset = 0; offset < count; offset += 500) {
+      const id = type + '-' + (offset / 500);
+      const base = 'ou=' + id + ',dc=corp,dc=example';
+      fleet.configure(target, 'admin', { id, revision: null,
+        configuration: { domain, searchBase: base, signer: signingKey, maxAgeSeconds: 300 } });
+      const enrolled = fleet.view(target, false, Date.now(), false).sources.find(item => item.id === id);
+      const hosts = Array.from({ length: 500 }, (_, index) =>
+        type + '-' + String(offset + index + 1).padStart(5, '0') + '.' + domain);
+      fleet.publish(target, signWindowsFleet({ targetSha256: scope.selected.targetSha256, source: id,
+        revision: enrolled.revision, domain, searchBase: base }, { domain, searchBase: base, state: 'current', hosts }, directory.privateKey));
+    }
+  }
+  const indexed = fleet.view(target, false, Date.now(), false);
+  assert.equal(indexed.sources.filter(item => /^(server|desktop)-/.test(item.id)).reduce((count, item) => count + item.hostCount, 0), 20_000);
+  assert.ok(indexed.sources.every(item => !Object.hasOwn(item, 'hosts')), 'The setup response does not contain the fleet host lists');
+  const find = (search, source = '', offset = 0, now = Date.now()) => fleet.searchHosts(target, { search, source, offset }, now);
+  const page = find('desktop-');
+  assert.equal(page.results.length, 25);
+  assert.equal(page.next, 25);
+  assert.equal(find('desktop-', '', page.next).results[0].host, 'desktop-00026.' + domain);
+  assert.equal(find('desktop-15000').results[0].source, 'desktop-29');
+  assert.equal(find('server-05000').results[0].source, 'server-9');
+  assert.deepEqual(find('desktop-', 'server-9').results, []);
+  assert.equal(find('server-05000', '', 0, Date.now() + 301_000).results[0].state, 'stale');
+  const last = indexed.sources.find(item => item.id === 'server-9');
+  db.prepare('DELETE FROM trust_windows_directory_indexed WHERE scope=? AND id=?').run(scope.selected.targetSha256, last.id);
+  assert.equal(find('server-05000', 'server-9').results[0].state, 'current', 'An existing signed observation can be indexed on first use');
+  fleet.configure(target, 'admin', { id: last.id, revision: last.revision, configuration: null });
+  assert.deepEqual(find('server-05000').results, []);
+  console.log('Indexed and paginated 5,000 signed server names and 15,000 signed desktop names in ' +
+    Math.round(performance.now() - estateStarted) + ' ms in the Windows directory fixture.');
   console.log('Verified pinned Windows fleet evidence for IIS, WinRM and AD DS, local TLS, and stale coverage.');
 } finally {
   db.close();

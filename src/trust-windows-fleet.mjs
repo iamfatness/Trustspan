@@ -9,6 +9,8 @@ const toDate = now => new Date(now).toISOString();
 const domainName = /^(?=.{1,253}$)[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
 const publishedStates = ['current', 'partial', 'unverified'];
 const reportPageSize = 50;
+const hostPageSize = 25;
+const directoryScopeLimit = 48;
 const supportedBase = /^(?=.{1,600}$)(?:(?:ou|cn)=[a-z0-9 _.-]{1,80},)*(?:dc=[a-z0-9-]{1,63},)+dc=[a-z0-9-]{1,63}$/i;
 const metadata = key => ({ host: key.host, service: key.service, maxAgeSeconds: key.maxAgeSeconds, signer: key.signer ?? null });
 
@@ -86,7 +88,12 @@ export class WindowsFleet {
     this.db.exec('CREATE TABLE IF NOT EXISTS trust_windows_fleet (scope TEXT NOT NULL,id TEXT NOT NULL,document TEXT NOT NULL,' +
       'PRIMARY KEY(scope,id));' +
       'CREATE TABLE IF NOT EXISTS trust_windows_fleet_observations (scope TEXT NOT NULL,id TEXT NOT NULL,revision TEXT NOT NULL,' +
-      'observed_at TEXT NOT NULL,evidence TEXT NOT NULL,PRIMARY KEY(scope,id));');
+      'observed_at TEXT NOT NULL,evidence TEXT NOT NULL,PRIMARY KEY(scope,id));' +
+      'CREATE TABLE IF NOT EXISTS trust_windows_directory_indexed (scope TEXT NOT NULL, id TEXT NOT NULL, revision TEXT NOT NULL,' +
+      ' observed_at TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY(scope,id));' +
+      'CREATE TABLE IF NOT EXISTS trust_windows_directory_hosts (scope TEXT NOT NULL, source TEXT NOT NULL, host TEXT NOT NULL,' +
+      ' PRIMARY KEY(scope,source,host));' +
+      'CREATE INDEX IF NOT EXISTS trust_windows_directory_by_host ON trust_windows_directory_hosts(scope,host,source);');
   }
 
   #sources(target) {
@@ -110,9 +117,11 @@ export class WindowsFleet {
         assert.ok(prior, 'Choose an enrolled Windows directory scope');
         this.db.prepare('DELETE FROM trust_windows_fleet WHERE scope=? AND id=?').run(scope, input.id);
         this.db.prepare('DELETE FROM trust_windows_fleet_observations WHERE scope=? AND id=?').run(scope, input.id);
+        this.db.prepare('DELETE FROM trust_windows_directory_indexed WHERE scope=? AND id=?').run(scope, input.id);
+        this.db.prepare('DELETE FROM trust_windows_directory_hosts WHERE scope=? AND source=?').run(scope, input.id);
       } else {
         requireShape(input.configuration, ['domain', 'searchBase', 'signer', 'maxAgeSeconds']);
-        assert.ok(prior || sources.length < 10, 'Enroll up to ten Windows directory scopes');
+        assert.ok(prior || sources.length < directoryScopeLimit, 'Enroll up to ' + directoryScopeLimit + ' Windows directory scopes');
         const { domain, signer, maxAgeSeconds } = input.configuration;
         const searchBase = scopeName(domain, input.configuration.searchBase);
         assert.ok(!sources.some(row => row.id !== input.id && row.domain === domain && row.searchBase === searchBase), 'This directory search base is already enrolled');
@@ -137,6 +146,58 @@ export class WindowsFleet {
     return { state, observedAt: row.observed_at, hosts: inventory.hosts };
   }
 
+  #indexDirectory(scope, id, revision, observedAt, inventory) {
+    this.db.prepare('DELETE FROM trust_windows_directory_hosts WHERE scope=? AND source=?').run(scope, id);
+    const insert = this.db.prepare('INSERT INTO trust_windows_directory_hosts VALUES (?,?,?)');
+    for (const host of inventory.hosts) insert.run(scope, id, host);
+    this.db.prepare('INSERT INTO trust_windows_directory_indexed VALUES (?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET ' +
+      ' revision=excluded.revision, observed_at=excluded.observed_at, state=excluded.state')
+      .run(scope, id, revision, observedAt, inventory.state);
+  }
+
+  searchHosts(target, { search, source, offset }, now = Date.now()) {
+    assert.ok(typeof search === 'string' && search.length <= 253 && /^[a-z0-9.-]*$/.test(search),
+      'Enter all or part of a Windows hostname');
+    assert.ok(!source || identifier.test(source), 'Choose a Windows directory scope');
+    assert.ok(Number.isSafeInteger(offset) && offset >= 0 && offset % hostPageSize === 0, 'Choose a valid Windows host page');
+    const scope = this.topology.scope(target);
+    const sources = new Map(this.#sources(target).map(row => [row.id, row]));
+    assert.ok(!source || sources.has(source), 'Choose an enrolled Windows directory scope');
+    const unindexed = this.db.prepare(`
+      SELECT o.id,o.revision,o.observed_at,o.evidence FROM trust_windows_fleet_observations o
+      JOIN trust_windows_fleet s USING(scope,id)
+      LEFT JOIN trust_windows_directory_indexed i ON i.scope=o.scope AND i.id=o.id AND i.revision=o.revision AND i.observed_at=o.observed_at
+      WHERE o.scope=? AND (?='' OR o.id=?) AND o.revision=json_extract(s.document,'$.revision') AND i.id IS NULL
+    `).all(scope, source, source);
+    if (unindexed.length) this.trust.transaction(() => {
+      for (const row of unindexed) {
+        const { payload, signer } = openSignedEnvelope(JSON.parse(row.evidence), 'windows-fleet-directory', this.trust.scope(target).trust.evidenceKeys);
+        const enrollment = sources.get(row.id);
+        assert.equal(signer, enrollment.signer);
+        assert.equal(payload.targetSha256, scope);
+        assert.equal(payload.source, row.id);
+        assert.equal(payload.revision, row.revision);
+        assert.equal(payload.observedAt, row.observed_at);
+        const inventory = validateFleetInventory(payload.inventory);
+        assert.equal(inventory.domain, enrollment.domain);
+        assert.equal(inventory.searchBase, enrollment.searchBase);
+        this.#indexDirectory(scope, row.id, row.revision, row.observed_at, inventory);
+      }
+    });
+    const conditions = `FROM trust_windows_directory_hosts h
+      JOIN trust_windows_directory_indexed i ON i.scope=h.scope AND i.id=h.source
+      JOIN trust_windows_fleet s ON s.scope=h.scope AND s.id=h.source AND json_extract(s.document,'$.revision')=i.revision
+      WHERE h.scope=? AND (?='' OR h.source=?) AND instr(h.host,?)>0`;
+    const filters = [scope, source, source, search];
+    const rows = this.db.prepare('SELECT h.host,h.source,i.observed_at,i.state ' + conditions +
+      ' ORDER BY h.host,h.source LIMIT ? OFFSET ?').all(...filters, hostPageSize + 1, offset);
+    const linked = this.#directoryLinks(this.topology.map(target));
+    return { offset, next: rows.length > hostPageSize ? offset + hostPageSize : null,
+      results: rows.slice(0, hostPageSize).map(row => ({ ...linked(row.host), source: row.source,
+        domain: sources.get(row.source).domain, observedAt: row.observed_at,
+        state: Date.parse(row.observed_at) + sources.get(row.source).maxAgeSeconds * 1000 < now ? 'stale' : row.state })) };
+  }
+
   publish(target, document, now = Date.now()) {
     const scope = this.topology.scope(target);
     const { payload, signer } = openSignedEnvelope(document, 'windows-fleet-directory', this.trust.scope(target).trust.evidenceKeys);
@@ -157,13 +218,13 @@ export class WindowsFleet {
         this.db.prepare('INSERT INTO trust_windows_fleet_observations VALUES (?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET ' +
           'revision=excluded.revision,observed_at=excluded.observed_at,evidence=excluded.evidence')
           .run(scope, source.id, source.revision, payload.observedAt, JSON.stringify(document));
+        this.#indexDirectory(scope, source.id, source.revision, payload.observedAt, inventory);
       }
       return { source: source.id, observedAt: payload.observedAt, hosts: inventory.hosts.length };
     });
   }
 
-  view(target, canEdit, now = Date.now()) {
-    const topology = this.topology.map(target);
+  #directoryLinks(topology) {
     const serviceByName = new Map();
     const offer = (name, id, basis) => {
       if (!serviceByName.has(name)) serviceByName.set(name, new Map());
@@ -178,6 +239,14 @@ export class WindowsFleet {
     }
     const enrolled = new Map();
     for (const row of topology.windowsStores) enrolled.set(row.host, [...(enrolled.get(row.host) ?? []), row.id]);
+    return host => ({ host, enrolled: enrolled.get(host) ?? [],
+      candidates: [...(serviceByName.get(host) ?? [])].map(([service, basis]) => ({ service, basis })) });
+  }
+
+  view(target, canEdit, now = Date.now(), includeHosts = true) {
+    const topology = this.topology.map(target);
+    const linked = includeHosts ? this.#directoryLinks(topology) : null;
+    const services = topology.services.filter(item => !item.id.startsWith('entry:'));
     return { targetSha256: topology.targetSha256, revision: topology.revision,
       ...(canEdit && { keys: this.keys(target) }), services: services.map(row => ({ id: row.id, name: row.name, owner: row.ci?.support ?? null })),
       enrolled: topology.windowsStores.map(row => ({ id: row.id, revision: row.revision, ...metadata(row), observedAt: row.observedAt,
@@ -185,8 +254,7 @@ export class WindowsFleet {
           count: row[kind].bindings.length }])) })), sources: this.#sources(target).map(source => {
         const observation = this.#observation(target, source, now);
         return { ...source, state: observation.state, observedAt: observation.observedAt,
-          hosts: observation.hosts.map(host => ({ host, enrolled: enrolled.get(host) ?? [],
-            candidates: [...(serviceByName.get(host) ?? [])].map(([service, basis]) => ({ service, basis })) })) };
+          ...(includeHosts ? { hosts: observation.hosts.map(linked) } : { hostCount: observation.hosts.length }) };
       }) };
   }
 
