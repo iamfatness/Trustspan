@@ -74,7 +74,7 @@
           </div>
           <div>
             <dt>DNS changes and DNSSEC retirement</dt>
-            <dd>Verify the client sees the intended record set. Check the successor signature before removing the old delegation record and verify resolution afterward. The Azure fixture blocks retirement while either of two client locations still sees the predecessor and restarts the cache wait if the parent record changes.</dd>
+            <dd>Verify the client sees the intended record set. Check the successor signature before removing the old delegation record and verify resolution afterward. The Azure fixture blocks retirement if either of two client locations can authenticate only the predecessor and restarts the cache wait if the parent record changes.</dd>
             <dd class="report-actions"><a href="/evidence/route53-checkout.json">Route 53 report</a><a href="/evidence/dnssec-retirement.json">Cloudflare DNSSEC report</a><a href="/evidence/azure-dnssec-retirement.json">Azure DNSSEC report</a></dd>
           </div>
           <div>
