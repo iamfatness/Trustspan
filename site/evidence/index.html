@@ -47,12 +47,14 @@
 
       <section id="trust-operations" aria-labelledby="trust-operations-title">
         <h2 id="trust-operations-title">Trust Operations rehearsal</h2>
+        <p>These rehearsals cover Trust Operations in the current source. The versioned 1.0 package and its verification guide are available below.</p>
         <p>A local checkout rehearsal connected the coordinator to HTTPS fixtures for Dynatrace, the ServiceNow CMDB, and a webhook receiver. It discovered a traced payment path and a declared settlement dependency, then picked up a change in the payment service’s support group.</p>
         <p>Two TLS checks failed against a certificate outside the client’s trust bundle. The test receiver received an incident for the new support group. After the client completed the workflow again, the same incident received a recovery notification. A separate candidate rehearsal produced signed evidence that verified offline.</p>
         <p>This result covers the reproducible local scenario. Live Dynatrace and ServiceNow tenants and customer notification destinations still need validation. See the published release histories below for the staging rollout and rollback evidence.</p>
         <div class="report-actions">
           <a href="/evidence/trust-operations-checkout.json">Download the signed checkout rehearsal record</a>
           <a href="#release-control">Review verified staging rollout and rollback</a>
+          <a href="https://github.com/iamfatness/Trustspan/tree/main">View current Trust Operations source</a>
         </div>
         <p>In the Windows fleet rehearsal, both IIS configurations point to the replacement certificate. One enrolled listener still presents the old certificate. A later report shows that both local listeners have switched while the old certificate remains installed. The rehearsal uses directory and IIS configuration fixtures and real loopback TLS.</p>
         <p><a href="/evidence/windows-fleet-checkout.json">Download the signed Windows fleet comparison</a></p>

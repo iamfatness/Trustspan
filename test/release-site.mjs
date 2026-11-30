@@ -32,6 +32,7 @@ assert.match(home, /verify successor signatures and independently approve retire
 assert.match(home, /compare AWS Certificate Manager renewals with the certificates clients actually see/);
 assert.match(home, /href="\/evidence\/#trust-operations"/);
 assert.match(html, /id="trust-operations"/);
+assert.match(html, /href="https:\/\/github\.com\/iamfatness\/Trustspan\/tree\/main">View current Trust Operations source/);
 assert.match(html, /Live Dynatrace and ServiceNow tenants and customer notification destinations still need validation/);
 assert.match(html, /href="\/evidence\/trust-operations-checkout\.json"/);
 const report = get('/evidence/trust-operations-checkout.json');
