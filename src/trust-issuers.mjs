@@ -115,7 +115,9 @@ function azureVaultLeaf(provider, payload, name, version = null) {
   const leaf = new X509Certificate(Buffer.from(payload.cer, 'base64'));
   if (payload.x5t !== undefined) assert.equal(Buffer.from(payload.x5t, 'base64url').toString('hex'),
     leaf.fingerprint.replaceAll(':', '').toLowerCase(), 'Key Vault certificate thumbprint differs from the public leaf');
-  return { leaf, version: identity.version, enabled: payload.attributes.enabled };
+  const requestTag = payload.tags?.['trustspan-request'];
+  return { leaf, version: identity.version, enabled: payload.attributes.enabled,
+    tags: payload.tags ?? {}, ...(/^[a-f0-9]{64}$/.test(requestTag) && { requestTag }) };
 }
 
 export async function azureVaultCertificate(provider, token, fetcher, name, version = null) {
@@ -143,6 +145,18 @@ export async function disableAzureVaultCertificate(provider, token, fetcher, nam
   return result;
 }
 
+function azureOperationResult(provider, name, payload) {
+  assert.equal(azureCertificateId(payload?.id, provider.origin, 'pending').name, name,
+    'Key Vault returned a different certificate operation name');
+  const status = typeof payload.status === 'string' ? payload.status.toLowerCase() : '';
+  if (!['inprogress', 'completed', 'failed', 'canceled'].includes(status)) return { name, status: 'unverified' };
+  const requestId = typeof payload.request_id === 'string' && /^[a-z0-9-]{1,96}$/i.test(payload.request_id) ? payload.request_id : null;
+  const target = payload.target ? azureCertificateId(payload.target, provider.origin, 'version') : null;
+  if (target) assert.equal(target.name, name, 'Key Vault returned a different issuance target');
+  return { name, status: status === 'inprogress' ? 'in-progress' : status, requestId,
+    ...(target && { targetVersion: target.version }) };
+}
+
 async function azureOperation(provider, fetcher, headers, name) {
   let payload;
   try {
@@ -150,12 +164,40 @@ async function azureOperation(provider, fetcher, headers, name) {
   } catch (error) {
     return error.status === 404 ? null : { name, status: 'unverified' };
   }
-  assert.equal(azureCertificateId(payload?.id, provider.origin, 'pending').name, name,
-    'Key Vault returned a different certificate operation name');
-  const status = typeof payload.status === 'string' ? payload.status.toLowerCase() : '';
-  if (!['inprogress', 'completed', 'failed', 'canceled'].includes(status)) return { name, status: 'unverified' };
-  const requestId = typeof payload.request_id === 'string' && /^[a-z0-9-]{1,96}$/i.test(payload.request_id) ? payload.request_id : null;
-  return { name, status: status === 'inprogress' ? 'in-progress' : status, requestId };
+  return azureOperationResult(provider, name, payload);
+}
+
+function azureRenewalHeaders(provider, token, name) {
+  assert.ok(provider.kind === 'azure-key-vault' && azureVaultOrigin.test(provider.origin));
+  assert.match(name, azureCertificateName);
+  assert.ok(!provider.azure.certificates.length || provider.azure.certificates.includes(name),
+    'Choose a certificate in the enrolled Key Vault scope');
+  return { authorization: 'Bearer ' + token, accept: 'application/json', 'content-type': 'application/json' };
+}
+
+export function azureVaultOperation(provider, token, fetcher, name) {
+  return azureOperation(provider, fetcher, azureRenewalHeaders(provider, token, name), name);
+}
+
+export async function azureVaultPolicy(provider, token, fetcher, name) {
+  const path = '/certificates/' + name + '/policy';
+  const { id, attributes, ...policy } = await get(fetcher, provider.origin, path + '?api-version=' + azureApiVersion,
+    azureRenewalHeaders(provider, token, name));
+  const url = new URL(id);
+  assert.ok(url.origin === provider.origin && url.pathname.toLowerCase() === path && !url.username && !url.password && !url.search && !url.hash,
+    'Key Vault returned a policy outside the approved certificate');
+  assert.ok(typeof policy.issuer?.name === 'string' && /^[a-z0-9-]{1,127}$/i.test(policy.issuer.name) &&
+    !/^(self|unknown)$/i.test(policy.issuer.name), 'Configure an integrated Key Vault certificate issuer before requesting renewal');
+  assert.notEqual(attributes?.enabled, false, 'The Key Vault issuance policy is disabled');
+  return { ...policy, ...(attributes?.enabled === true && { attributes: { enabled: true } }) };
+}
+
+export async function renewAzureVaultCertificate(provider, token, fetcher, name, policy, tags, requestTag) {
+  assert.match(requestTag, /^[a-f0-9]{64}$/);
+  const path = '/certificates/' + name + '/create?api-version=' + azureApiVersion;
+  const payload = await get(fetcher, provider.origin, path, azureRenewalHeaders(provider, token, name), false,
+    { policy, tags: { ...tags, 'trustspan-request': requestTag } }, 'POST');
+  return azureOperationResult(provider, name, payload);
 }
 
 async function readAzureVault(provider, secret, fetcher, previous) {
