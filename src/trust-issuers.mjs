@@ -1,0 +1,285 @@
+import assert from 'node:assert/strict';
+import { X509Certificate } from 'node:crypto';
+import { hash, identifier, requireShape } from './release-state.mjs';
+
+const certSerial = /^[a-f0-9]{2}(?:[:-][a-f0-9]{2}){1,63}$/i;
+const maxRecords = 500;
+const knownProviders = ['vault-pki', 'digicert'];
+const day = 86400000;
+
+async function get(fetcher, origin, path, headers, pem = false) {
+  const response = await fetcher(new URL(path, origin), { headers, redirect: 'error', signal: AbortSignal.timeout(15000) });
+  if (!response.ok) {
+    const error = new Error('Provider returned HTTP ' + response.status);
+    error.status = response.status;
+    throw error;
+  }
+  let size = 0;
+  const parts = [];
+  for await (const part of response.body) {
+    size += part.length;
+    assert.ok(size <= 2 * 1024 * 1024, 'Provider response is too large');
+    parts.push(part);
+  }
+  const text = Buffer.concat(parts).toString('utf8');
+  return pem ? text : JSON.parse(text);
+}
+
+function metadata(encoded, fields) {
+  const cert = new X509Certificate(encoded);
+  return {
+    fingerprint: cert.fingerprint256.replaceAll(':', '').toLowerCase(),
+    serial: cert.serialNumber.toLowerCase(),
+    subject: cert.subject.replaceAll('\n', ', ').slice(0, 360),
+    issuer: cert.issuer.replaceAll('\n', ', ').slice(0, 360),
+    names: cert.subjectAltName?.slice(0, 1200) ?? '',
+    validFrom: cert.validFromDate.toISOString(), expiresAt: cert.validToDate.toISOString(),
+    ...fields,
+  };
+}
+
+async function inBatches(values, read) {
+  const result = [];
+  for (let start = 0; start < values.length; start += 8) {
+    result.push(...await Promise.allSettled(values.slice(start, start + 8).map(read)));
+  }
+  const unavailable = result.filter(item => item.status === 'rejected');
+  const fatal = unavailable.find(item => ![404, 410].includes(item.reason?.status));
+  if (fatal) throw fatal.reason;
+  return { certificates: result.filter(item => item.status === 'fulfilled').map(item => item.value),
+    skipped: unavailable.length };
+}
+
+export async function readIssuer(provider, token, fetcher = fetch) {
+  if (provider.kind === 'vault-pki') {
+    const headers = { 'x-vault-token': token, accept: 'application/json',
+      ...(provider.namespace && { 'x-vault-namespace': provider.namespace }) };
+    const base = '/v1/' + provider.scope;
+    const result = await get(fetcher, provider.origin, base + '/certs?list=true', headers);
+    assert.ok(Array.isArray(result.data?.keys), 'Vault PKI returned no certificate list');
+    const all = [...new Set(result.data.keys)];
+    assert.ok(all.every(serial => typeof serial === 'string' && certSerial.test(serial)), 'Vault PKI returned an invalid serial');
+    const inventory = await inBatches(all.slice(0, maxRecords), async serial => {
+      const { data } = await get(fetcher, provider.origin, base + '/cert/' + encodeURIComponent(serial), headers);
+      assert.ok(data?.certificate, 'Vault PKI did not return a certificate');
+      const revoked = Number(data.revocation_time) > 0;
+      const reason = revoked && [1, 2].includes(Number(data.revocation_reason)) ?
+        (Number(data.revocation_reason) === 1 ? 'key-compromise' : 'ca-compromise') : null;
+      const revokedAt = revoked ? new Date(Number(data.revocation_time) * 1000).toISOString() : null;
+      return metadata(data.certificate, { externalId: serial, providerStatus: revoked ? 'revoked' : 'issued', reason, revokedAt });
+    });
+    return { ...inventory, total: all.length, complete: all.length <= maxRecords && !inventory.skipped };
+  }
+
+  assert.equal(provider.kind, 'digicert', 'Unsupported issuer provider');
+  const headers = { 'x-dc-devkey': token, accept: 'application/json' };
+  let total = null;
+  const orders = new Map();
+  const limit = 100;
+  for (let offset = 0; offset < maxRecords; offset += limit) {
+    const params = new URLSearchParams({ limit: String(limit), offset: String(offset), 'filters[container_id]': provider.scope });
+    const result = await get(fetcher, provider.origin, '/services/v2/order/certificate?' + params, headers);
+    assert.ok(Array.isArray(result.orders), 'DigiCert returned no orders');
+    if (Number.isSafeInteger(result.page?.total)) total = result.page.total;
+    for (const order of result.orders) {
+      assert.equal(String(order.container?.id), provider.scope, 'DigiCert returned an order outside the selected division');
+      const id = String(order.certificate?.id ?? '');
+      if (/^[1-9][0-9]{0,14}$/.test(id) && ['issued', 'revoked', 'expired'].includes(order.status)) {
+        const previous = orders.get(id);
+        if (!previous || order.status === 'revoked') orders.set(id, order);
+      }
+    }
+    if (result.orders.length < limit || (total !== null && offset + limit >= total)) break;
+    if (offset + limit >= maxRecords && total === null) total = maxRecords + 1;
+  }
+  const inventory = await inBatches([...orders], async ([id, order]) => {
+    const cert = await get(fetcher, provider.origin, '/services/v2/certificate/' + id + '/download/format/pem_nointermediate',
+      { ...headers, accept: 'application/x-pem-file' }, true);
+    return metadata(cert, { externalId: id, providerStatus: order.status, reason: null, revokedAt: null,
+      orderId: /^[1-9][0-9]{0,14}$/.test(String(order.id)) ? String(order.id) : null,
+      renewed: order.is_renewed === true });
+  });
+  return { ...inventory, total: total ?? orders.size, complete: (total ?? orders.size) <= maxRecords && !inventory.skipped };
+}
+
+export class IssuerLifecycle {
+  constructor(trust, setup, readTopology, writable) {
+    this.trust = trust;
+    this.setup = setup;
+    this.db = trust.db;
+    this.readTopology = readTopology;
+    this.writable = writable;
+    this.running = new Map();
+    this.nextTickAt = 0;
+    this.db.exec('CREATE TABLE IF NOT EXISTS trust_issuers (scope TEXT NOT NULL,id TEXT NOT NULL,revision TEXT NOT NULL,' +
+      ' config TEXT NOT NULL, secret TEXT NOT NULL, PRIMARY KEY(scope,id));' +
+      'CREATE TABLE IF NOT EXISTS trust_issuer_snapshots (scope TEXT NOT NULL,id TEXT NOT NULL,revision TEXT NOT NULL,' +
+      ' checked_at INTEGER NOT NULL, error TEXT, document TEXT, PRIMARY KEY(scope,id));');
+  }
+
+  scope(target) {
+    return this.setup.scope(target);
+  }
+
+  providers(target) {
+    return this.db.prepare('SELECT id,revision,config,secret FROM trust_issuers WHERE scope=? ORDER BY id').all(this.scope(target))
+      .map(row => ({ ...row, config: JSON.parse(row.config) }));
+  }
+
+  snapshots(target) {
+    return this.providers(target).map(({ id, revision, config }) => {
+      const row = this.db.prepare('SELECT checked_at,error,document FROM trust_issuer_snapshots WHERE scope=? AND id=? AND revision=?')
+        .get(this.scope(target), id, revision);
+      return { id, revision, ...config, refreshing: this.running.has(this.scope(target) + ':' + id),
+        checkedAt: row ? new Date(row.checked_at).toISOString() : null,
+        error: row?.error ?? null, inventory: row?.document ? JSON.parse(row.document) : null };
+    });
+  }
+
+  configure(target, actor, input) {
+    requireShape(input, ['id', 'revision', 'provider', 'token']);
+    assert.match(input.id, identifier);
+    return this.trust.transaction(() => {
+      const prior = this.providers(target).find(row => row.id === input.id);
+      assert.equal(input.revision, prior?.revision ?? null, 'Provider settings changed. Reload and try again.');
+      if (input.provider === null) {
+        assert.ok(prior, 'Unknown issuer connection');
+        this.db.prepare('DELETE FROM trust_issuers WHERE scope=? AND id=?').run(this.scope(target), input.id);
+        this.db.prepare('DELETE FROM trust_issuer_snapshots WHERE scope=? AND id=?').run(this.scope(target), input.id);
+        this.setup.audit(target, actor, 'remove-issuer', input.id);
+        return;
+      }
+      requireShape(input.provider, ['kind', 'label', 'origin', 'scope', 'namespace', 'intervalMinutes', 'renewalDays']);
+      const { kind, label, scope, namespace, intervalMinutes, renewalDays } = input.provider;
+      assert.ok(knownProviders.includes(kind), 'Choose a supported provider');
+      assert.ok(typeof label === 'string' && label.trim() && label.length <= 160, 'Enter a provider label');
+      assert.ok(Number.isSafeInteger(intervalMinutes) && intervalMinutes >= 5 && intervalMinutes <= 1440, 'Use a refresh interval of 5–1440 minutes');
+      assert.ok(Number.isSafeInteger(renewalDays) && renewalDays >= 1 && renewalDays <= 90, 'Use a renewal warning of 1–90 days');
+      let url;
+      try {
+        url = new URL(input.provider.origin);
+      } catch {
+        assert.fail('Enter an HTTPS issuer origin');
+      }
+      assert.ok(url.protocol === 'https:' && url.href === url.origin + '/' &&
+        (this.setup.allowed.has(url.origin) ||
+          (kind === 'digicert' && url.origin === 'https://www.digicert.com')),
+      'Enter an allowed HTTPS issuer origin');
+      assert.ok(typeof scope === 'string' && (kind === 'vault-pki' ?
+        /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+){0,6}$/.test(scope) && scope.length <= 160 :
+        /^[1-9][0-9]{0,14}$/.test(scope)), 'Enter the PKI mount or DigiCert division ID');
+      assert.ok(typeof namespace === 'string' && namespace.length <= 160 && (!namespace || (kind === 'vault-pki' &&
+        /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\/?$/.test(namespace))), 'Enter a valid Vault namespace');
+      assert.ok(typeof input.token === 'string' && input.token.length <= 4096 && !/[\s\0]/.test(input.token), 'Enter a valid provider credential');
+      const changedConnection = prior && (prior.config.kind !== kind || prior.config.origin !== url.origin ||
+        prior.config.scope !== scope || prior.config.namespace !== namespace);
+      assert.ok(input.token || (prior && !changedConnection), 'Enter the provider credential');
+      const secret = input.token ? this.setup.secretBox(target, { token: input.token }) : prior.secret;
+      const config = { kind, label: label.trim(), origin: url.origin, scope, namespace, intervalMinutes, renewalDays };
+      const revision = hash({ config, secret, prior: prior?.revision ?? null });
+      this.db.prepare('INSERT INTO trust_issuers VALUES (?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET' +
+        ' revision=excluded.revision,config=excluded.config,secret=excluded.secret')
+        .run(this.scope(target), input.id, revision, JSON.stringify(config), secret);
+      this.setup.audit(target, actor, 'save-issuer', input.id);
+    });
+  }
+
+  state(target, now = Date.now()) {
+    const topology = this.readTopology(target);
+    const observed = new Map(topology.certificates.map(item => [item.sha256, item]));
+    return this.snapshots(target).map(source => {
+      const current = source.inventory;
+      const coverage = !current ? 'unverified' : source.error || now - Date.parse(current.observedAt) > source.intervalMinutes * 120000 ?
+        'stale' : current.complete ? 'current' : 'partial';
+      const certificates = (current?.certificates ?? []).map(certificate => {
+        const paths = observed.get(certificate.fingerprint)?.paths ?? [];
+        const linked = observed.get(certificate.fingerprint)?.services.filter(service => !service.suppressed) ?? [];
+        const remaining = Math.ceil((Date.parse(certificate.expiresAt) - now) / day);
+        const findings = [];
+        if (certificate.reason) findings.push('compromise-reported');
+        if (certificate.providerStatus === 'revoked') findings.push('revoked');
+        else if (remaining <= 0) findings.push('expired');
+        else if (remaining <= source.renewalDays) findings.push('renewal-window');
+        if (paths.some(item => item.status === 'broken' && item.trust === 'rejected')) findings.push('client-rejected');
+        if (certificate.renewed && paths.some(item => item.source === 'observed' && item.status === 'healthy')) {
+          findings.push('renewed-order-prior-certificate-observed');
+        }
+        return { ...certificate, remaining, findings, paths, services: linked };
+      });
+      return { ...source, coverage, inventory: current ? { ...current, certificates } : null };
+    });
+  }
+
+  notify(target, id, at) {
+    const source = this.state(target, at).find(candidate => candidate.id === id);
+    if (!source?.inventory || !['current', 'partial'].includes(source.coverage)) return;
+    const insert = this.db.prepare('INSERT OR IGNORE INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)');
+    const scope = this.scope(target);
+    for (const certificate of source.inventory.certificates) {
+      const signal = ['compromise-reported', 'revoked', 'expired', 'renewal-window'].find(value => certificate.findings.includes(value));
+      if (!signal) continue;
+      const byWorkflow = new Map();
+      for (const path of certificate.paths) {
+        if (!path.owner?.id || path.source === 'last-observed-before-rejection' || path.status === 'unverified') continue;
+        if (!byWorkflow.has(path.workflow)) byWorkflow.set(path.workflow, []);
+        byWorkflow.get(path.workflow).push(path);
+      }
+      for (const [workflow, paths] of byWorkflow) {
+        const recipients = [...new Set(paths.map(path => path.owner.id))].sort();
+        const eventId = hash({ scope, provider: id, fingerprint: certificate.fingerprint, workflow, signal, recipients });
+        const message = { id: eventId, kind: 'issuer-certificate-' + signal, target, name: workflow, workflow,
+          at: new Date(at).toISOString(), fingerprint: certificate.fingerprint, issuerSource: source.label, recipients,
+          findings: paths.map(path => ({ from: path.connection.from, to: path.connection.to, status: signal,
+            detail: source.label + ' · ' + certificate.fingerprint.slice(0, 12) + '…', supportGroup: path.owner })) };
+        insert.run(eventId, scope, at, JSON.stringify(message));
+      }
+    }
+  }
+
+  async refresh(target, id, fetcher = fetch) {
+    const key = this.scope(target) + ':' + id;
+    if (this.running.has(key)) return this.running.get(key);
+    const provider = this.providers(target).find(row => row.id === id);
+    assert.ok(provider, 'Unknown issuer connection');
+    assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+    const run = (async () => {
+      let result;
+      let error;
+      try {
+        result = await readIssuer(provider.config, this.setup.open(target, provider.secret).token, fetcher);
+      } catch (cause) {
+        error = cause.status ? 'Issuer returned HTTP ' + cause.status + '.' : 'Could not read the issuer inventory. Check its access and scope.';
+      }
+      if (!this.writable() || !this.providers(target).some(row => row.id === id && row.revision === provider.revision)) return;
+      const at = Date.now();
+      this.db.prepare('INSERT INTO trust_issuer_snapshots VALUES (?,?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET' +
+        ' revision=excluded.revision,checked_at=excluded.checked_at,error=excluded.error,document=' +
+        ' CASE WHEN trust_issuer_snapshots.revision=excluded.revision THEN COALESCE(excluded.document,trust_issuer_snapshots.document)' +
+        ' ELSE excluded.document END')
+        .run(this.scope(target), id, provider.revision, at, error ?? null, result ? JSON.stringify({ ...result, observedAt: new Date(at).toISOString() }) : null);
+      if (result) this.notify(target, id, at);
+    })();
+    this.running.set(key, run);
+    try {
+      return await run;
+    } finally {
+      this.running.delete(key);
+    }
+  }
+
+  tick(targets, now = Date.now()) {
+    if (!this.writable() || now < this.nextTickAt) return;
+    this.nextTickAt = now + 5000;
+    for (const target of targets) {
+      const scope = this.scope(target);
+      for (const provider of this.providers(target)) {
+        if (this.running.has(scope + ':' + provider.id)) continue;
+        const checked = this.db.prepare('SELECT checked_at FROM trust_issuer_snapshots WHERE scope=? AND id=? AND revision=?')
+          .get(scope, provider.id, provider.revision);
+        if (!checked || now - checked.checked_at >= provider.config.intervalMinutes * 60000) {
+          void this.refresh(target, provider.id).catch(() => {});
+        }
+      }
+    }
+  }
+}

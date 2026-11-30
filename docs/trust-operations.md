@@ -14,6 +14,17 @@ Open **Trust setup**, choose the target, and select **Integrations**. Enter the 
 
 Open **Service and certificate map** to review workflow dependencies, service ownership, signed client observations, and certificate inventory. You can add missing services and workflows, add or hide dependencies in discovery review, link a ServiceNow CI, and attach a certificate by fingerprint. Manual corrections survive refreshes, and the console can reset each correction individually. A manual certificate link is an operator declaration. Fresh signed observations still determine workflow health and rollout decisions.
 
+### Connect a certificate issuer
+
+In **Trust setup**, choose **Issuer lifecycle**. Integration managers can add multiple connections with separate credentials, scopes, refresh intervals, and renewal warnings. Readers on the target can review records and workflow impact. Credentials use the same encrypted storage as other console integrations.
+
+- **HashiCorp Vault PKI.** Allowlist the HTTPS Vault origin, then enter the exact PKI mount and optional namespace. Use an existing read-only token authorized to list certificates on that mount and read certificate records. The list covers stored certificates on that mount. [Vault PKI API](https://developer.hashicorp.com/vault/api-docs/secret/pki#list-certificates)
+- **DigiCert CertCentral.** Use the CertCentral origin, an API key scoped to the intended division, and its division ID. Trustspan reads the division’s certificate orders and downloads only the leaf certificate for fingerprint verification. [CertCentral order inventory](https://dev.digicert.com/certcentral-apis/services-api/orders/list-orders.html) · [Certificate download](https://dev.digicert.com/certcentral-apis/services-api/certificates/download-certificate-by-format.html)
+
+Trustspan joins issuer records to signed client and inventory observations using the certificate SHA-256 fingerprint. It shows expiration, revocation, reported compromise, and client rejection separately. A last-seen fingerprint can help investigate a rejected connection if that connection could not report its peer. It remains labeled as historical evidence. A DigiCert renewed order can still be serving its prior certificate and remains visible as such. A Vault revocation reason for key or CA compromise is an issuer report.
+
+For a certificate with a current monitored path, issuer findings generate owner-routed notifications through the target’s existing destinations. Incomplete or stale provider inventory is visible. The first pass reads up to 500 records per provider, and issuance, renewal, and revocation actions stay with the upstream provider. Validate the selected scope in a live tenant when it is available.
+
 ### File-based installation
 
 Run the existing coordinator with an optional integration file:

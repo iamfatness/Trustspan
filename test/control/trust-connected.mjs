@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
@@ -55,6 +55,7 @@ const expectedBodySha256 = createHash('sha256').update(workflowResponse).digest(
 let paymentsSupport = 'payments operations';
 const receipts = [];
 const teamsReceipts = [];
+let revokedIssuerCertificate = false;
 const fixtureErrors = [];
 let fixture;
 let outsider;
@@ -80,6 +81,8 @@ async function until(description, fn) {
 
 try {
   const trusted = fixtureCert('trusted');
+  const issuerCertificate = readFileSync(trusted.cert, 'utf8');
+  const issuerSerial = new X509Certificate(issuerCertificate).serialNumber.match(/../g).join(':').toLowerCase();
   const outsidePolicy = fixtureCert('outside-policy');
   fixture = createServer({ cert: readFileSync(trusted.cert), key: trusted.key }, async (req, res) => {
     try {
@@ -131,6 +134,17 @@ try {
       if (url.pathname === '/teams') {
         teamsReceipts.push(JSON.parse(await body(req)));
         return res.writeHead(202).end();
+      }
+      if (url.pathname.startsWith('/v1/test-pki/')) {
+        assert.equal(req.headers['x-vault-token'], 'fixture-vault');
+        assert.equal(req.method, 'GET');
+        if (url.pathname.endsWith('/certs')) {
+          assert.equal(url.searchParams.get('list'), 'true');
+          return send({ data: { keys: [issuerSerial] } });
+        }
+        assert.ok(url.pathname.endsWith('/cert/' + encodeURIComponent(issuerSerial)));
+        return send({ data: { certificate: issuerCertificate, revocation_time: revokedIssuerCertificate ? Math.floor(Date.now() / 1000) : 0,
+          revocation_reason: revokedIssuerCertificate ? 1 : 0 } });
       }
       res.writeHead(404).end();
     } catch (error) {
@@ -270,6 +284,25 @@ try {
   }
   const adaptiveCard = await until('Teams fixture delivery', () => teamsReceipts[0]);
   assert.equal(adaptiveCard.attachments[0].contentType, 'application/vnd.microsoft.card.adaptive');
+  await postProbe(payments.id);
+  const issuerSetup = await setup('issuers', 'admin', { id: 'checkout-vault', revision: null, token: 'fixture-vault', provider: {
+    kind: 'vault-pki', label: 'Checkout Vault', origin, scope: 'test-pki', namespace: '', intervalMinutes: 5, renewalDays: 30,
+  } });
+  const issuerResponse = await issuerSetup.text();
+  assert.equal(issuerSetup.status, 200, issuerResponse);
+  assert.doesNotMatch(issuerResponse, /fixture-vault/);
+  await until('provider inventory matched to checkout', async () => {
+    const result = await (await setup('issuers', 'operator')).json();
+    return result.issuers[0].inventory?.certificates[0].paths.some(path => path.workflow === 'checkout');
+  });
+  revokedIssuerCertificate = true;
+  assert.equal((await setup('refresh-issuer', 'admin', { id: 'checkout-vault' })).status, 202);
+  await until('issuer report included certificate compromise', async () => {
+    const result = await (await setup('issuers', 'operator')).json();
+    return result.issuers[0].inventory?.certificates[0].findings.includes('compromise-reported');
+  });
+  await until('Teams receiver got issuer alert', () => teamsReceipts.some(card =>
+    card.attachments[0].content.body[0].text.includes('issuer-certificate-compromise-reported')));
   assert.deepEqual(fixtureErrors, []);
   if (process.env.TRUSTSPAN_CONNECTED_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_CONNECTED_EVIDENCE, JSON.stringify({

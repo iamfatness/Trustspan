@@ -205,7 +205,7 @@ export class TrustOperations {
       const owner = edgeOwner ?? discovery?.entry.ci?.support ?? workflow.entry.ci.support;
       return { path, owner, ownerSource: edgeOwner ? 'path' : 'workflow-fallback', status,
         confirmedFailure: status === 'policy-violation' || (status === 'broken' && state(previous) === 'broken'),
-        observedAt: latest?.observedAt ?? null, identitySha256: latest?.identitySha256 ?? null,
+        observedAt: latest?.observedAt ?? null, identitySha256: latest?.identitySha256 ?? null, trust: latest?.trust ?? null,
         detail: latest?.detail ?? null, retirement: latest?.retirement ?? null, evidence: latest?.document ?? null };
     });
     const state = ['policy-violation', 'broken', 'unverified', 'healthy'].find(value => paths.some(path => path.status === value));

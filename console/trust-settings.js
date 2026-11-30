@@ -226,6 +226,96 @@ export function mountTrustSettings(request) {
     }
   }
 
+  function renderIssuers(parent, view, target) {
+    const labels = { 'vault-pki': 'HashiCorp Vault PKI', digicert: 'DigiCert CertCentral' };
+    const findings = { 'compromise-reported': 'Compromise reported by issuer', revoked: 'Revoked by issuer', expired: 'Expired',
+      'renewal-window': 'Renewal window', 'client-rejected': 'Client rejected trust',
+      'renewed-order-prior-certificate-observed': 'Renewed order · prior certificate still observed' };
+    function editor(container, current) {
+      const form = node(container, 'form', '', 'trust-settings-form');
+      const id = field(form, 'Connection ID', { value: current?.id ?? '' });
+      id.pattern = '[a-z][a-z0-9-]{0,62}';
+      id.readOnly = Boolean(current);
+      const label = field(form, 'Connection name', { value: current?.label ?? '' });
+      const kind = field(form, 'Issuer provider', { choices: Object.entries(labels), value: current?.kind ?? 'vault-pki' });
+      const origin = field(form, 'Issuer URL', { type: 'url', value: current?.origin ?? '' });
+      const scope = field(form, 'PKI mount or DigiCert division ID', { value: current?.scope ?? '' });
+      const namespace = field(form, 'Vault namespace', { value: current?.namespace ?? '', optional: true });
+      const token = field(form, 'Provider credential', { type: 'password', optional: Boolean(current),
+        hint: current ? 'Leave blank to keep the stored credential.' : 'Use a read-only token or API key.' });
+      const interval = field(form, 'Refresh interval in minutes', { type: 'number', value: current?.intervalMinutes ?? 15 });
+      interval.min = '5';
+      interval.max = '1440';
+      const renewal = field(form, 'Renewal warning in days', { type: 'number', value: current?.renewalDays ?? 30 });
+      renewal.min = '1';
+      renewal.max = '90';
+      const showKind = () => { namespace.parentElement.hidden = kind.value !== 'vault-pki'; };
+      kind.addEventListener('change', showKind);
+      showKind();
+      perform(form, 'Save issuer connection', async () => {
+        await api('issuers', { id: id.value.trim(), revision: current?.revision ?? null, token: token.value,
+          provider: { kind: kind.value, label: label.value, origin: origin.value, scope: scope.value.trim(),
+            namespace: kind.value === 'vault-pki' ? namespace.value.trim() : '', intervalMinutes: Number(interval.value),
+            renewalDays: Number(renewal.value) } });
+        await render();
+      });
+    }
+    node(parent, 'p', 'Compare issuer records with certificate evidence from your monitored client paths.');
+    for (const source of view.issuers) {
+      const block = section(parent, source.label);
+      node(block, 'p', [labels[source.kind], source.refreshing ? 'Refreshing inventory' : source.coverage,
+        source.checkedAt ? new Date(source.checkedAt).toLocaleString() : 'Waiting for first sync'].join(' · '), 'meta');
+      if (source.error) node(block, 'p', source.error, 'meta');
+      if (target.integrations) {
+        const refresh = node(block, 'button', 'Refresh issuer', 'plain');
+        refresh.type = 'button';
+        refresh.addEventListener('click', async () => {
+          refresh.disabled = true;
+          const message = node(block, 'p', '', 'meta');
+          message.setAttribute('role', 'status');
+          try {
+            await api('refresh-issuer', { id: source.id });
+            message.textContent = 'Refresh requested.';
+          } catch (error) {
+            message.textContent = error.message;
+          } finally {
+            refresh.disabled = false;
+          }
+        });
+        const settings = node(block, 'details', '', 'trust-draft');
+        node(settings, 'summary', 'Edit issuer connection');
+        editor(settings, source);
+        const disconnect = node(settings, 'details', '', 'trust-draft');
+        node(disconnect, 'summary', 'Remove this issuer connection');
+        perform(node(disconnect, 'form', '', 'trust-form'), 'Confirm removal', async () => {
+          await api('issuers', { id: source.id, revision: source.revision, token: '', provider: null });
+          await render();
+        });
+      }
+      if (!source.inventory) continue;
+      const entries = [...source.inventory.certificates].sort((a, b) => b.findings.length - a.findings.length || a.remaining - b.remaining);
+      node(block, 'p', entries.length + ' certificates in the latest scan. ' + (source.inventory.skipped ?
+        source.inventory.skipped + ' certificates could not be read.' : ''), 'meta');
+      for (const certificate of entries) {
+        const item = node(block, 'details', '', 'trust-draft');
+        node(item, 'summary', (certificate.subject || certificate.serial) + ' · ' + certificate.providerStatus);
+        node(item, 'p', 'Expires ' + new Date(certificate.expiresAt).toLocaleDateString(), 'meta');
+        node(item, 'code', certificate.fingerprint, 'trust-fingerprint');
+        for (const finding of certificate.findings) node(item, 'p', findings[finding], 'meta');
+        for (const path of certificate.paths) node(item, 'p', path.workflow + ' · ' + path.connection.from + ' → ' + path.connection.to +
+          ' · ' + (path.source === 'last-observed-before-rejection' ? 'Last seen before rejection' : path.source) +
+          (path.owner?.name ? ' · ' + path.owner.name : ''), 'meta');
+        if (!certificate.paths.length) node(item, 'p', 'No matching client-path evidence yet.', 'meta');
+      }
+    }
+    if (target.integrations && view.storageReady) {
+      const add = node(parent, 'details', '', 'trust-draft');
+      node(add, 'summary', 'Add issuer connection');
+      add.open = view.issuers.length === 0;
+      editor(add);
+    } else if (!view.issuers.length) node(parent, 'p', 'An integration manager can add issuer connections after credential storage is configured.');
+  }
+
   function renderTopology(parent, map, selected) {
     const labels = new Map(map.services.map(item => [item.id, item.name]));
     const workflowBlock = section(parent, 'Workflow dependencies');
@@ -255,6 +345,7 @@ export function mountTrustSettings(request) {
       node(details, 'summary', cert.sha256.slice(0, 12) + '… · ' + (cert.keyType || 'Certificate') +
         ' · ' + (cert.services.some(link => !link.suppressed) ? 'Linked' : 'Unlinked'));
       node(details, 'code', cert.sha256, 'trust-fingerprint');
+      for (const issuer of cert.issuers ?? []) node(details, 'p', issuer.label + ' · ' + issuer.status, 'meta');
       for (const link of cert.sources) node(details, 'p', link.kind + (link.coverage ? ' · ' + link.coverage : ''), 'meta');
       for (const link of cert.services) node(details, 'p', (labels.get(link.id) ?? link.id) + ' · ' + link.source +
         (link.suppressed ? ' · Hidden by operator' : ''), 'meta');
@@ -335,7 +426,7 @@ export function mountTrustSettings(request) {
     menu.replaceChildren();
     if (!selected) return;
     const previous = menu.dataset.view || 'topology';
-    const options = [['topology', 'Service and certificate map']];
+    const options = [['topology', 'Service and certificate map'], ['issuers', 'Issuer lifecycle']];
     if (selected.integrations) options.push(['integrations', 'Integrations']);
     if (selected.access) options.push(['access', 'Access controls']);
     for (const [id, label] of options) node(menu, 'option', label).value = id;
@@ -347,6 +438,7 @@ export function mountTrustSettings(request) {
       if (current !== generation) return;
       if (menu.value === 'integrations') renderIntegrations(root, data);
       else if (menu.value === 'access') renderAccess(root, data);
+      else if (menu.value === 'issuers') renderIssuers(root, data, selected);
       else renderTopology(root, data, selected);
       status.textContent = '';
     } catch (error) {

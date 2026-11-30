@@ -16,6 +16,7 @@ import { TrustOperations } from './trust-operations.mjs';
 import { TrustRollouts } from './trust-rollouts.mjs';
 import { TrustSetup } from './trust-setup.mjs';
 import { TrustTopology } from './trust-topology.mjs';
+import { IssuerLifecycle } from './trust-issuers.mjs';
 
 const permissions = {
   propose: 'operator', approve: 'approver', promote: 'operator', observe: 'operator', complete: 'operator',
@@ -90,6 +91,8 @@ function writable() {
   return !guard || Boolean(guard.reconciled_at);
 }
 const discovery = discoveryWorker(trust, () => targets.keys(), target => setup.effective(target), writable);
+const issuerLifecycle = new IssuerLifecycle(trust, setup, target => topology.map(target), writable);
+topology.issuerInventory = target => issuerLifecycle.snapshots(target);
 const port = Number(process.env.TRUSTSPAN_PORT ?? 8788);
 assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid listener port');
 
@@ -128,7 +131,7 @@ async function handle(req, res) {
     return json(res, 200, { targets: principal.targets.map(target => ({ target,
       discovery: discovery.status(target), ...trust.view(target) })) });
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover)$/.exec(path);
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
@@ -140,10 +143,14 @@ async function handle(req, res) {
       if (action === 'integrations') return json(res, 200, { ...setup.view(target), discovery: discovery.status(target) });
       if (action === 'access') return json(res, 200, { principals: setup.access(target, principals) });
       if (action === 'topology') return json(res, 200, topology.map(target));
+      if (action === 'issuers') return json(res, 200, { storageReady: Boolean(setup.key), issuers: issuerLifecycle.state(target) });
     }
     if (req.method === 'POST') {
       if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
       if (action === 'topology' && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
+      if (['issuers', 'refresh-issuer'].includes(action) && !setup.can(principal, target, 'integrations')) {
+        problem(403, 'Integration management access is required');
+      }
       const input = await body(req);
       if (action === 'integrations') {
         const configuration = setup.save(target, principal.id, input);
@@ -152,6 +159,17 @@ async function handle(req, res) {
       }
       if (action === 'access') return json(res, 200, { principals: setup.grant(target, principal.id, input, principals) });
       if (action === 'topology') return json(res, 200, topology.edit(target, principal.id, input));
+      if (action === 'issuers') {
+        issuerLifecycle.configure(target, principal.id, input);
+        if (input.provider) void issuerLifecycle.refresh(target, input.id).catch(() => {});
+        return json(res, 200, { issuers: issuerLifecycle.state(target) });
+      }
+      if (action === 'refresh-issuer') {
+        requireShape(input, ['id']);
+        if (!issuerLifecycle.providers(target).some(item => item.id === input.id)) problem(404, 'Unknown issuer connection');
+        void issuerLifecycle.refresh(target, input.id).catch(() => {});
+        return json(res, 202, { refreshing: true });
+      }
       if (action === 'discover') {
         requireShape(input, []);
         if (!setup.effective(target)) problem(409, 'Configure the discovery connections first');
@@ -318,6 +336,7 @@ server.listen(port, host, () => process.stdout.write('Trustspan release coordina
 const interval = setInterval(() => {
   reconcile().catch(() => process.stderr.write('Release reconciliation deferred\n'));
   discovery.tick().catch(() => process.stderr.write('Trust monitoring reconciliation deferred\n'));
+  issuerLifecycle.tick(targets.keys());
 }, 1000);
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {

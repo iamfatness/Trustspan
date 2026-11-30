@@ -190,6 +190,21 @@ try {
     await page.setViewportSize({ width: 1440, height: 980 });
     await page.screenshot({ path: process.env.TRUSTSPAN_TRUST_SETUP_SCREENSHOT, fullPage: true });
   }
+  await settingsView.selectOption('issuers');
+  await page.getByText('Add issuer connection', { exact: true }).waitFor();
+  await page.getByLabel('Connection ID').fill('vault-fixture');
+  await page.getByLabel('Connection name').fill('Vault test connection');
+  await page.getByLabel('Issuer URL').fill('https://127.0.0.1:1');
+  await page.getByLabel('PKI mount or DigiCert division ID').fill('test-pki');
+  await page.getByLabel('Provider credential', { exact: true }).fill('fixture-vault-secret');
+  const providerSaved = page.waitForResponse(response => response.url().endsWith('/issuers') && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Save issuer connection' }).click();
+  const providerResponse = await providerSaved;
+  assert.ok(providerResponse.ok(), await providerResponse.text());
+  assert.doesNotMatch(await providerResponse.text(), /fixture-vault-secret/);
+  await page.getByRole('heading', { name: 'Vault test connection' }).waitFor();
+  await page.setViewportSize({ width: 390, height: 840 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   console.log('Chrome verified role login, signed approval, decision history, and mobile layout. The PR check verified the exact source revision.');
 } finally {
   await browser?.close();

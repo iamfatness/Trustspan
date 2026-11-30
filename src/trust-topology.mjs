@@ -92,7 +92,7 @@ export class TrustTopology {
   map(target) {
     const snapshot = this.trust.snapshot(target);
     const current = this.trust.list(target).flatMap(workflow => this.trust.evaluate(target, workflow, workflow.policy,
-      Date.now(), workflow.monitoringSince).paths.map(item => ({ workflow: workflow.id, ...item })));
+      Date.now(), workflow.monitoringSince).paths.map(item => ({ workflow: workflow.id, policy: workflow.policy, ...item })));
     const inventory = this.readInventory(target);
     const certificates = new Map();
     function add(certificate, source, observedAt, coverage = null) {
@@ -117,14 +117,27 @@ export class TrustTopology {
         }
       }
     }
-    for (const { path, workflow, observedAt, identitySha256, status } of current) {
-      if (!identitySha256) continue;
-      const served = add({ sha256: identitySha256 }, 'signed-client-check', observedAt, status);
-      const link = { workflow, path: path.id, source: 'observed', observedAt, status };
+    for (const issuer of this.issuerInventory?.(target) ?? []) {
+      const stale = issuer.error || Date.now() - Date.parse(issuer.inventory?.observedAt) > issuer.intervalMinutes * 120000;
+      for (const record of issuer.inventory?.certificates ?? []) {
+        const certificate = add({ sha256: record.fingerprint, expiresAt: record.expiresAt }, 'issuer-inventory', issuer.inventory.observedAt,
+          stale ? 'stale' : issuer.inventory.complete ? 'current' : 'partial');
+        (certificate.issuers ??= []).push({ id: issuer.id, label: issuer.label, status: record.providerStatus, reason: record.reason });
+      }
+    }
+    for (const { path, workflow, policy, observedAt, identitySha256, status, trust, owner } of current) {
+      const prior = !identitySha256 && trust === 'rejected' && status === 'broken' ?
+        this.trust.history(target, workflow, policy, path.id).checks.find(item => item.identitySha256 && item.trust === 'accepted') : null;
+      const fingerprint = identitySha256 ?? prior?.identitySha256;
+      if (!fingerprint) continue;
+      const source = prior ? 'last-observed-before-rejection' : 'observed';
+      const connection = { from: path.from.name, to: path.to.name };
+      const served = add({ sha256: fingerprint }, 'signed-client-check', prior?.observedAt ?? observedAt, status);
+      const link = { workflow, path: path.id, source, observedAt, status, trust, owner, connection };
       served.paths.push(link);
-      served.services.push({ id: path.to.id, source: 'observed' });
-      for (const fingerprint of chains.get(identitySha256) ?? []) {
-        const certificate = certificates.get(fingerprint);
+      served.services.push({ id: path.to.id, source });
+      for (const issuer of chains.get(fingerprint) ?? []) {
+        const certificate = certificates.get(issuer);
         certificate.paths.push({ ...link, source: 'matching-signed-inventory' });
         certificate.services.push({ id: path.to.id, source: 'matching-signed-inventory' });
       }
