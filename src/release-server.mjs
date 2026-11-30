@@ -39,6 +39,7 @@ const permissions = {
 };
 const consoleFiles = {
   '/': ['../console/index.html', 'text/html; charset=utf-8'],
+  '/incidents': ['../console/index.html', 'text/html; charset=utf-8'],
   '/console.css': ['../console/style.css', 'text/css; charset=utf-8'],
   '/console.js': ['../console/app.js', 'text/javascript; charset=utf-8'],
   '/trust-settings.js': ['../console/trust-settings.js', 'text/javascript; charset=utf-8'],
@@ -216,6 +217,15 @@ async function handle(req, res) {
   if (path === '/api/v1/trust-workflows' && req.method === 'GET') {
     return json(res, 200, { targets: principal.targets.map(target => ({ target,
       discovery: discovery.status(target), ...trust.view(target) })) });
+  }
+  if (path === '/api/v1/trust-incidents' && req.method === 'GET') {
+    const target = url.searchParams.get('target') ?? '';
+    if (target) allow(principal, target);
+    const offset = url.searchParams.get('offset') ?? '0';
+    if (!/^\d{1,8}$/.test(offset)) problem(400, 'Invalid incident page');
+    return json(res, 200, trust.incidentInbox(principal.targets, { target, offset: Number(offset),
+      state: url.searchParams.get('state') ?? 'open', owner: (url.searchParams.get('owner') ?? '').trim(),
+      search: (url.searchParams.get('search') ?? '').trim() }));
   }
   const impactTarget = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/impact$/.exec(path)?.[1];
   if (impactTarget && (req.method === 'GET' || req.method === 'POST')) {

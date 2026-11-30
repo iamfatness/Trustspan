@@ -7,10 +7,13 @@ let generation = 0;
 let releases = [];
 let role = '';
 let approval = null;
-let view = 'releases';
+let view = location.pathname === '/incidents' ? 'incidents' : 'releases';
 let retirementGeneration = 0;
 let retirementAnchor = null;
 let targetAccess = new Map();
+let incidentGeneration = 0;
+let incidentOffset = 0;
+let incidentNext = null;
 
 async function request(path, credential = token, body, route = '/releases') {
   const headers = { authorization: 'Bearer ' + credential };
@@ -100,6 +103,7 @@ function paintInventory(targets) {
 function showView(next) {
   if (next !== 'retirement') retirementGeneration++;
   if (next !== 'trust-health') trustGeneration++;
+  if (next !== 'incidents') incidentGeneration++;
   view = next;
   byId('release-view').hidden = next !== 'releases';
   byId('inventory').hidden = next !== 'inventory';
@@ -109,9 +113,11 @@ function showView(next) {
   byId('show-retirement').setAttribute('aria-pressed', String(next === 'retirement'));
   byId('show-trust-health').setAttribute('aria-pressed', String(next === 'trust-health'));
   byId('show-trust-settings').setAttribute('aria-pressed', String(next === 'trust-settings'));
+  byId('show-incidents').setAttribute('aria-pressed', String(next === 'incidents'));
+  byId('incidents').hidden = next !== 'incidents';
   byId('trust-health').hidden = next !== 'trust-health';
   byId('trust-settings').hidden = next !== 'trust-settings';
-  byId('notice').hidden = ['retirement', 'trust-health', 'trust-settings'].includes(next);
+  byId('notice').hidden = ['retirement', 'trust-health', 'trust-settings', 'incidents'].includes(next);
 }
 
 const retirementLabel = { blocked: 'Uses this CA', 'needs-evidence': 'Needs evidence',
@@ -260,6 +266,12 @@ async function refresh(credential) {
     trustGeneration++;
     byId('trust-health').hidden = true;
     byId('trust-health-targets').replaceChildren();
+    incidentGeneration++;
+    incidentOffset = 0;
+    byId('incidents').hidden = true;
+    byId('incident-filters').reset();
+    byId('incident-list').replaceChildren();
+    byId('incident-detail').replaceChildren();
     byId('trust-rollout-list').replaceChildren();
     byId('trust-rollouts').hidden = true;
     byId('notice').hidden = false;
@@ -268,6 +280,7 @@ async function refresh(credential) {
     byId('details').hidden = true;
     byId('workspace').hidden = true;
     byId('inventory').hidden = true;
+    byId('inventory-targets').replaceChildren();
     byId('retirement').hidden = true;
     byId('retirement-results').hidden = true;
     byId('retirement-fingerprint-details').hidden = true;
@@ -278,26 +291,47 @@ async function refresh(credential) {
     byId('refresh').disabled = true;
     selected = '';
     token = '';
+    releases = [];
   }
-  const [data, session, inventory] = await Promise.all([
-    request('', credential), request('', credential, undefined, '/session'), request('', credential, undefined, '/inventory'),
-  ]);
+  const selectedView = view;
+  const session = await request('', credential, undefined, '/session');
   if (version !== generation) return;
   token = credential;
   role = session.role;
   targetAccess = new Map((session.targets ?? []).map(target => [target.id, target]));
   trustSettings.update(session.targets ?? []);
+  const targetFilter = byId('incident-filters').elements.namedItem('target');
+  const currentTarget = targetFilter.value;
+  targetFilter.replaceChildren(new Option('All accessible targets', ''), ...[...targetAccess.keys()].map(id => new Option(id, id)));
+  if (targetAccess.has(currentTarget)) targetFilter.value = currentTarget;
+  byId('console-views').hidden = false;
+  showView(selectedView);
+  await loadConsoleView(selectedView);
+}
+
+async function loadConsoleView(next) {
+  if (next === 'incidents') return refreshIncidents(incidentOffset);
+  if (next === 'retirement') return refreshRetirement();
+  if (next === 'trust-health') return refreshTrustHealth();
+  if (next === 'trust-settings') return trustSettings.render();
+  const credential = token;
+  const version = generation;
+  if (next === 'inventory') {
+    byId('notice').textContent = 'Loading certificate inventory…';
+    const inventory = await request('', credential, undefined, '/inventory');
+    if (version === generation && view === next) {
+      byId('notice').textContent = '';
+      paintInventory(inventory.targets);
+    }
+    return;
+  }
+  const data = await request('', credential);
+  if (version !== generation || view !== next) return;
   releases = data.releases;
   byId('refresh').disabled = false;
   byId('workspace').hidden = !releases.length;
   byId('notice').textContent = releases.length ? '' : 'No releases are available for this role.';
   paintList();
-  paintInventory(inventory.targets);
-  byId('console-views').hidden = false;
-  showView(view);
-  if (view === 'retirement') await refreshRetirement();
-  if (view === 'trust-health') await refreshTrustHealth();
-  if (view === 'trust-settings') await trustSettings.render();
   if (releases.length) await show(releases.find(record => record.releaseId === selected)?.releaseId ?? releases[0].releaseId);
 }
 
@@ -311,8 +345,10 @@ byId('token').addEventListener('keydown', event => {
   if (event.key === 'Enter') byId('connect').click();
 });
 byId('refresh').addEventListener('click', () => refresh(token).catch(displayError));
-byId('show-releases').addEventListener('click', () => showView('releases'));
-byId('show-inventory').addEventListener('click', () => showView('inventory'));
+for (const name of ['releases', 'inventory', 'incidents']) byId('show-' + name).addEventListener('click', () => {
+  showView(name);
+  loadConsoleView(name).catch(displayError);
+});
 byId('refresh-inventory').addEventListener('click', () => refresh(token).catch(displayError));
 byId('show-retirement').addEventListener('click', () => {
   showView('retirement');
@@ -443,10 +479,11 @@ function trustAction(form, title, run, refresh = true) {
   });
 }
 
-function paintIncident(parent, target, workflow) {
+function paintIncident(parent, target, workflow, expanded = false) {
   const incident = workflow.incident;
   const details = put(parent, 'details', '', 'trust-draft');
-  put(details, 'summary', incident.open ? 'Open incident · ' + incident.findings.length + ' affected paths' : 'Recovered incident');
+  put(details, 'summary', expanded ? 'Response and history' : incident.open ?
+    'Open incident · ' + incident.findings.length + ' affected paths' : 'Recovered incident');
   const content = put(details, 'div', '');
   const base = '/' + target + '/' + workflow.id + '/incident';
   const query = '?id=' + incident.id;
@@ -482,14 +519,16 @@ function paintIncident(parent, target, workflow) {
     if (delivery) put(content, 'p', delivery.deliveredAt ? 'Latest notification delivered ' + new Date(delivery.deliveredAt).toLocaleString() :
       'Latest notification pending · ' + delivery.attempts + ' attempts', 'meta');
     if (role === 'operator') {
+      const response = put(content, 'div', '', 'incident-response');
+      if (expanded) content.insertBefore(response, timeline);
       const respond = (type, note) => request(base, credential, { incident: incident.id, request: crypto.randomUUID(), type, note }, workflowRoute);
       if (report.events.at(-1).open && !report.actions.some(item => item.type === 'acknowledged')) {
-        trustAction(put(content, 'form', '', 'trust-form'), 'Acknowledge incident', async () => {
+        trustAction(put(response, 'form', '', 'trust-form'), 'Acknowledge incident', async () => {
           await respond('acknowledged', '');
           await load();
         }, false);
       }
-      const mitigation = put(content, 'form', '', 'trust-form');
+      const mitigation = put(response, 'form', '', 'trust-form');
       const note = put(put(mitigation, 'label', 'Mitigation note', 'trust-field'), 'textarea', '');
       note.maxLength = 1600;
       note.required = true;
@@ -500,7 +539,7 @@ function paintIncident(parent, target, workflow) {
     }
     trustAction(put(content, 'form', '', 'trust-form'), 'Download signed incident', async () => {
       const evidence = await request(base + '-export' + query, credential, undefined, workflowRoute);
-      if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-incident', evidence);
+      if (credential === token && view === (expanded ? 'incidents' : 'trust-health')) downloadTrustRecord(workflow.id + '-incident', evidence);
     }, false);
   }
   details.addEventListener('toggle', () => {
@@ -508,7 +547,117 @@ function paintIncident(parent, target, workflow) {
     details.dataset.loaded = 'true';
     void load();
   });
+  details.open = expanded;
 }
+
+function incidentKind(incident) {
+  return { failure: 'Trust failure', coverage: 'Coverage gap', recovered: 'Verified recovery' }[incident.priority];
+}
+
+function paintInboxDetail(incident) {
+  const pane = byId('incident-detail');
+  pane.replaceChildren();
+  pane.hidden = false;
+  const back = put(pane, 'button', 'Back to incidents', 'plain');
+  back.type = 'button';
+  back.addEventListener('click', () => {
+    pane.hidden = true;
+    const chosen = byId('incident-list').querySelector('[aria-pressed="true"]');
+    chosen?.setAttribute('aria-pressed', 'false');
+    chosen?.focus();
+  });
+  put(pane, 'p', incident.target + ' · ' + incidentKind(incident), 'section-label');
+  const title = put(pane, 'h2', incident.name);
+  title.id = 'incident-detail-title';
+  title.tabIndex = -1;
+  const facts = put(pane, 'dl', '', 'incident-facts');
+  put(facts, 'dt', 'Business operation');
+  put(facts, 'dd', incident.successCriterion || 'No business outcome recorded');
+  const groups = [...new Set(incident.findings.map(item => item.supportGroup?.name).filter(Boolean))];
+  put(facts, 'dt', 'Who to call');
+  put(facts, 'dd', (groups.length ? groups : incident.recipients).join(', ') || 'Ownership needs review');
+  put(facts, 'dt', 'Next step');
+  put(facts, 'dd', { failure: 'Review the failing checks with the support group before choosing a fix.',
+    coverage: 'Restore the missing client observation and confirm that it is current.',
+    recovered: 'Review the fresh passing checks and the actions that restored the workflow.' }[incident.priority]);
+  if (incident.open) {
+    put(facts, 'dt', 'Recovery requires');
+    put(facts, 'dd', 'Fresh passing checks from the affected locations and a passing workflow result.');
+  }
+  if (incident.findings.length) {
+    put(pane, 'h3', 'Affected checks');
+    const list = put(pane, 'ul', '', 'trust-paths');
+    for (const finding of incident.findings) {
+      const row = put(list, 'li', '', 'trust-path');
+      put(row, 'strong', finding.from + ' → ' + finding.to);
+      put(row, 'p', [finding.vantage, finding.supportGroup?.name, finding.detail ?? healthLabels[finding.status]].filter(Boolean).join(' · '), 'meta');
+    }
+    if (incident.findingCount > incident.findings.length) put(pane, 'p',
+      'See response and history for all ' + incident.findingCount + ' affected checks.', 'meta');
+  }
+  paintIncident(pane, incident.target, { id: incident.workflow, incident }, true);
+  title.focus();
+}
+
+async function refreshIncidents(offset = 0) {
+  const version = ++incidentGeneration;
+  const notice = byId('incident-notice');
+  const refresh = byId('refresh-incidents');
+  const list = byId('incident-list');
+  const detail = byId('incident-detail');
+  const pages = byId('incident-pages');
+  const params = new URLSearchParams(new FormData(byId('incident-filters')));
+  params.set('offset', String(offset));
+  refresh.disabled = true;
+  pages.hidden = true;
+  detail.hidden = true;
+  detail.replaceChildren();
+  list.replaceChildren();
+  notice.textContent = 'Loading incidents…';
+  try {
+    const result = await request('?' + params, token, undefined, '/trust-incidents');
+    if (version !== incidentGeneration) return;
+    incidentOffset = result.offset;
+    incidentNext = result.next;
+    if (!result.incidents.length) notice.textContent = 'No incidents match these filters.';
+    else if (result.offset === 0 && result.next === null) notice.textContent = result.incidents.length +
+      (result.incidents.length === 1 ? ' incident' : ' incidents');
+    else notice.textContent = 'Showing ' + (result.offset + 1) + '–' + (result.offset + result.incidents.length);
+    for (const incident of result.incidents) {
+      const row = put(list, 'li', '', '');
+      const choose = put(row, 'button', '', 'incident-choice');
+      choose.type = 'button';
+      choose.setAttribute('aria-pressed', 'false');
+      put(choose, 'strong', incident.name);
+      put(choose, 'span', incident.target + ' · ' + incidentKind(incident));
+      const group = incident.findings[0]?.supportGroup?.name ?? incident.recipients[0];
+      if (group) put(choose, 'span', group + (incident.acknowledged ? ' · Acknowledged' : ''));
+      put(choose, 'time', 'Updated ' + new Date(incident.at).toLocaleString()).dateTime = incident.at;
+      choose.addEventListener('click', () => {
+        list.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+        choose.setAttribute('aria-pressed', 'true');
+        paintInboxDetail(incident);
+      });
+    }
+    pages.hidden = result.offset === 0 && result.next === null;
+    byId('incident-previous').disabled = result.offset === 0;
+    byId('incident-next').disabled = result.next === null;
+  } catch (error) {
+    if (version === incidentGeneration) notice.textContent = error.message;
+  } finally {
+    if (version === incidentGeneration) refresh.disabled = false;
+  }
+}
+
+byId('incident-filters').addEventListener('submit', event => {
+  event.preventDefault();
+  void refreshIncidents();
+});
+byId('refresh-incidents').addEventListener('click', () => void refreshIncidents(incidentOffset));
+byId('incident-previous').addEventListener('click', () => void refreshIncidents(Math.max(0, incidentOffset - 25)));
+byId('incident-next').addEventListener('click', () => {
+  if (incidentNext !== null) void refreshIncidents(incidentNext);
+});
 
 function trustSelect(parent, title, choices, value) {
   const input = put(put(parent, 'label', title, 'trust-field'), 'select', '');
