@@ -11,6 +11,9 @@ import { summary } from './release-journal.mjs';
 import { getInventory, inventorySchema, saveInventory } from './release-inventory.mjs';
 import { hash, releaseId, requireShape } from './release-state.mjs';
 import { ReleaseStore } from './release-store.mjs';
+import { discoveryWorker, loadTrustIntegrations } from './trust-integrations.mjs';
+import { TrustOperations } from './trust-operations.mjs';
+import { TrustRollouts } from './trust-rollouts.mjs';
 
 const permissions = {
   propose: 'operator', approve: 'approver', promote: 'operator', observe: 'operator', complete: 'operator',
@@ -71,6 +74,15 @@ assert.equal(Boolean(certFile), Boolean(keyFile), 'Supply both TLS credential fi
 assert.ok(host === '127.0.0.1' || (oidc && certFile), 'Container ingress requires an OIDC configuration and TLS');
 const store = new ReleaseStore(dbPath, targets);
 store.db.exec(inventorySchema);
+const trust = new TrustOperations(store.db, targets);
+const rollouts = new TrustRollouts(store, trust);
+store.checkWorkflowPromotion = (state, now, record) => rollouts.assertPromotion(state, now, record);
+const integrations = loadTrustIntegrations(process.env.TRUSTSPAN_INTEGRATIONS_CONFIG, targets);
+function writable() {
+  const guard = store.restoration();
+  return !guard || Boolean(guard.reconciled_at);
+}
+const discovery = discoveryWorker(trust, integrations, writable);
 const port = Number(process.env.TRUSTSPAN_PORT ?? 8788);
 assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid listener port');
 
@@ -102,6 +114,64 @@ async function handle(req, res) {
     if (fingerprints.length > 1) problem(400, 'Choose one CA fingerprint');
     const inventory = principal.targets.map(target => getInventory(store.db, targets.get(target)));
     return json(res, 200, caRetirementPreview(inventory, fingerprints[0]));
+  }
+  if (path === '/api/v1/trust-workflows' && req.method === 'GET') {
+    return json(res, 200, { targets: principal.targets.map(target => ({ target,
+      discovery: discovery.status(target), ...trust.view(target) })) });
+  }
+  if (path === '/api/v1/trust-rollouts' && req.method === 'GET') {
+    return json(res, 200, { rollouts: rollouts.list(principal) });
+  }
+  const rolloutExport = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/export$/.exec(path)?.[1];
+  if (rolloutExport && req.method === 'GET') return json(res, 200, rollouts.export(rolloutExport, principal));
+  const rolloutReplacement = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/replace-wave$/.exec(path)?.[1];
+  if (rolloutReplacement && req.method === 'POST') {
+    if (principal.role !== 'operator') problem(403, 'Operator access is required');
+    if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+    return json(res, 200, rollouts.replaceWave(rolloutReplacement, principal, await body(req)));
+  }
+  const rolloutCompletion = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/complete$/.exec(path)?.[1];
+  if (rolloutCompletion && req.method === 'POST') {
+    if (principal.role !== 'operator') problem(403, 'Operator access is required');
+    if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+    requireShape(await body(req), []);
+    return json(res, 200, rollouts.complete(rolloutCompletion, principal));
+  }
+  const workflowRoute = /^\/api\/v1\/trust-workflows\/([a-z][a-z0-9-]{0,62})(?:\/([a-z][a-z0-9-]{0,62})(?:\/([a-z-]+))?)?$/.exec(path);
+  if (workflowRoute) {
+    const [, target, id, action] = workflowRoute;
+    allow(principal, target, req.method === 'POST' ? 'operator' : undefined);
+    if (req.method === 'GET' && !id) {
+      return json(res, 200, { target, discovery: discovery.status(target), ...trust.view(target) });
+    }
+    if (req.method === 'GET' && action === 'history') {
+      const workflow = trust.workflow(target, id);
+      return json(res, 200, trust.history(target, id, workflow.policy, url.searchParams.get('path')));
+    }
+    if (req.method === 'POST') {
+      if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+      if (id === 'discover' && !action) {
+        if (!integrations.has(target)) problem(409, 'Configure Dynatrace and ServiceNow for this target');
+        void discovery.refresh(target).catch(() => {});
+        return json(res, 202, discovery.status(target));
+      }
+      const input = await body(req);
+      if (id === 'bind-ci' && !action) {
+        if (!integrations.has(target)) problem(409, 'Configure Dynatrace and ServiceNow for this target');
+        const binding = trust.bind(target, principal.id, input);
+        void discovery.refresh(target).catch(() => {});
+        return json(res, 200, binding);
+      }
+      if (action === 'confirm') return json(res, 200, trust.confirm(target, id, principal.id, input));
+      if (action === 'monitor') return json(res, 200, trust.monitor(target, id, principal.id, input));
+      if (action === 'check') return json(res, 200, trust.observe(target, id, input));
+      if (action === 'rollout') return json(res, 200, rollouts.create(target, id, principal, input));
+      if (action === 'rehearse') {
+        requireShape(input, ['policy', 'since']);
+        return json(res, 200, trust.rehearse(target, id, input.policy, input.since));
+      }
+    }
+    problem(404, 'Unknown trust operations endpoint');
   }
   const inventoryTarget = /^\/api\/v1\/inventory\/([a-z][a-z0-9-]{0,62})$/.exec(path)?.[1];
   if (inventoryTarget && req.method === 'POST') {
@@ -203,6 +273,7 @@ server.on('request', async (req, res) => {
 server.listen(port, host, () => process.stdout.write('Trustspan release coordinator listening on port ' + port + '\n'));
 const interval = setInterval(() => {
   reconcile().catch(() => process.stderr.write('Release reconciliation deferred\n'));
+  if (integrations.size) discovery.tick().catch(() => process.stderr.write('Trust monitoring reconciliation deferred\n'));
 }, 1000);
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {

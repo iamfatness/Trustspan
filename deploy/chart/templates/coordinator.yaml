@@ -47,6 +47,10 @@ spec:
               value: /etc/trustspan/tls/tls.crt
             - name: TRUSTSPAN_TLS_KEY
               value: /etc/trustspan/tls/tls.key
+            {{- if .Values.trustIntegrations.enabled }}
+            - name: TRUSTSPAN_INTEGRATIONS_CONFIG
+              value: /etc/trustspan/config/trust-integrations.json
+            {{- end }}
             {{- if .Values.issuerCAConfigMap }}
             - name: NODE_EXTRA_CA_CERTS
               value: /etc/trustspan/issuer/ca.pem
@@ -55,6 +59,11 @@ spec:
             - name: KUBECONFIG
               value: /etc/trustspan/kubernetes/config
             {{- end }}
+          {{- if .Values.trustIntegrations.enabled }}
+          envFrom:
+            - secretRef:
+                name: {{ required "Set the trust integrations credentials Secret." .Values.trustIntegrations.credentialsSecret | quote }}
+          {{- end }}
           ports:
             - name: https
               containerPort: 8788

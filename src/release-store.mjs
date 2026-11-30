@@ -66,6 +66,7 @@ export class ReleaseStore {
     assert.ok(scope && this.#currentPolicy(state.target, scope), 'Target policy epoch was superseded');
     assertPolicyAllowsDispatch(this.db, scope, now);
     assertIncidentDispatch(state, scope, now);
+    if (state.intent.direction === 'promotion') this.checkWorkflowPromotion?.(state, now);
   }
 
   policyHolds(target) {
@@ -155,6 +156,7 @@ export class ReleaseStore {
       assert.ok(!before || at >= before.timeline.at(-1).at, 'Clock moved behind the last event');
       const event = { schemaVersion: 1, kind: 'release-event', releaseId: releaseIdentifier, targetSha256: eventScope.selected.targetSha256,
         sequence: (before?.documents.length ?? 0) + 1, previous: before?.head ?? null, action, actor, at, data };
+      if (action === 'promote') this.checkWorkflowPromotion?.(before.state, now, true);
       const after = reduceRelease(before?.state ?? null, event, eventScope);
       const strict = eventScope.selected.profile === rsaRetirementProfile;
       const challenges = strict ? after.observations.slice(before?.state?.observations.length ?? 0)

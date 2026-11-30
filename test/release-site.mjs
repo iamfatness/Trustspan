@@ -20,7 +20,9 @@ assert.equal(delta.current.observed.commits, 1);
 console.log('Public baseline and regression are linked and refer to the same comparison.');
 
 const home = await get('/').text();
-assert.match(home, /Decide if it’s ready to ship\. <em>Verify rollback\./);
+assert.match(home, /Know when trust breaks\. <em>Prove it.s restored\./);
+assert.match(home, /Dynatrace.*ServiceNow/);
+assert.match(home, /Illustrative scenario/);
 assert.match(home, /href="\/evidence\/#cutover"/);
 assert.match(html, /id="cutover"/);
 assert.match(html, /tabindex="0".*Trust-chain cutover baseline/);

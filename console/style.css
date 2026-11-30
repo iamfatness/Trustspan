@@ -107,3 +107,22 @@ dd { margin: 0; overflow-wrap: anywhere; }
   .retirement-controls form { grid-template-columns: minmax(0, 1fr); }
   .retirement-controls form button { justify-self: start; }
 }
+
+.trust-target { padding-block: 1.2rem; border-bottom: 1px solid var(--line); }
+.trust-target > h3 { margin: 1.15rem 0 .5rem; }
+.trust-workflow { margin: .8rem 0; overflow-wrap: anywhere; }
+.trust-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .4rem 1rem; }
+.trust-status { font-weight: 650; }
+.trust-status[data-health="broken"], .trust-status[data-health="policy-violation"] { color: #9b2828; }
+.trust-status[data-health="healthy"] { color: #126548; }
+.trust-form { display: grid; gap: .65rem; justify-items: start; margin: .75rem 0; }
+.trust-form + .trust-form { border-top: 1px solid var(--line); padding-top: .75rem; }
+.trust-field { display: grid; gap: .25rem; width: min(100%, 33rem); }
+.trust-field input { width: 100%; }
+.trust-paths { list-style: none; padding: 0; }
+.trust-path { width: 100%; padding-block: .5rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.trust-path p, .trust-form p, .trust-criterion { margin: .25rem 0; }
+.trust-path input { margin-right: .45rem; }
+.trust-draft { padding-block: .6rem; }
+.trust-draft summary { cursor: pointer; }
+#trust-rollouts { margin-top: 1.5rem; }

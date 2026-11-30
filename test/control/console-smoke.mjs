@@ -6,8 +6,11 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 import { inventoryStatement } from '../../src/release-inventory.mjs';
 import { digest, measurement, nonce, seal, target } from '../../src/operator-evidence.mjs';
+import { TrustOperations } from '../../src/trust-operations.mjs';
+import { hash } from '../../src/release-state.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'trustspan-console-'));
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
@@ -44,6 +47,32 @@ const until = async fn => {
 let browser;
 try {
   await until(async () => (await fetch(base + '/health').catch(() => null))?.ok);
+  const db = new DatabaseSync(join(dir, 'test.sqlite'));
+  const trustPreview = new TrustOperations(db, new Map([[selected.targetId, { selected }]]));
+  const owner = { id: 'owner', name: 'Checkout owner' };
+  const support = { id: 'support', name: 'Payments support' };
+  const entry = { id: 'checkout-service', name: 'Checkout gateway', ci: { id: 'checkout-ci', owner, support } };
+  const edges = [{ id: hash('checkout-path'), from: { id: 'entry:checkout', name: 'Customer browser' }, to: entry,
+    sources: ['configured-entry'], lastSeen: null }];
+  const discovery = trustPreview.discover(selected.targetId, { workflows: [{ id: 'checkout', name: 'Checkout', entry, edges }],
+    unmatched: [{ id: 'partner', name: 'Settlement partner', reason: 'unmatched-ci' }] });
+  db.close();
+  const workflowAPI = base + '/api/v1/trust-workflows/' + selected.targetId + '/checkout';
+  const send = (role, path, value) => fetch(workflowAPI + '/' + path, { method: 'POST', headers: {
+    authorization: 'Bearer ' + roles[role], 'content-type': 'application/json',
+  }, body: JSON.stringify(value) });
+  const confirm = { snapshot: hash(discovery), requiredPaths: [edges[0].id], successCriterion: 'Payment is authorized', maxAgeSeconds: 180 };
+  assert.equal((await send('approver', 'confirm', confirm)).status, 403);
+  const confirmed = await send('operator', 'confirm', confirm);
+  assert.equal(confirmed.status, 200);
+  const { version } = await confirmed.json();
+  const policy = hash('checkout-live');
+  assert.equal((await send('operator', 'monitor', { version, policy })).status, 200);
+  const checkAt = new Date().toISOString();
+  const workflowCheck = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: selected.targetSha256,
+    workflow: 'checkout', version, path: edges[0].id, policy, lane: 'live', observedAt: checkAt,
+    identitySha256: hash('fixture-cert'), trust: 'accepted', operation: 'passed', detail: 'Fixture payment passed' }, observer.privateKey);
+  assert.equal((await send('operator', 'check', workflowCheck)).status, 200);
   const source = '2'.repeat(40);
   const revision = '3'.repeat(64);
   const observation = phase => {
@@ -89,6 +118,14 @@ try {
   await page.getByRole('heading', { name: 'Certificate inventory' }).waitFor();
   assert.match(await page.locator('#inventory-targets').innerText(), /platform-team/);
   assert.match(await page.locator('#inventory-targets').innerText(), /hybrid served leaf\s+different/);
+  await page.getByRole('button', { name: 'Trust health' }).click();
+  await page.locator('.trust-workflow').getByText('Customer browser → Checkout gateway', { exact: true }).waitFor();
+  assert.match(await page.locator('#trust-health-targets').innerText(), /Healthy[\s\S]*Payments support/);
+  assert.equal(await page.getByRole('button', { name: 'Confirm required paths' }).count(), 0);
+  await page.setViewportSize({ width: 390, height: 840 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.setViewportSize({ width: 1440, height: 980 });
+  if (process.env.TRUSTSPAN_TRUST_HEALTH_SCREENSHOT) await page.screenshot({ path: process.env.TRUSTSPAN_TRUST_HEALTH_SCREENSHOT });
   await page.getByRole('button', { name: 'Releases' }).click();
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download request' }).click();

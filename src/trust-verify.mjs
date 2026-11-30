@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { openSignedEnvelope } from './operator-evidence.mjs';
+import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
+import { hash } from './release-state.mjs';
+
+function verifyPaths(paths, scope, expected) {
+  assert.ok(paths.length && new Set(paths.map(item => item.path.id)).size === paths.length,
+    'Export must contain distinct required paths');
+  for (const item of paths) {
+    assert.equal(item.path.id, hash({ from: item.path.from.id, to: item.path.to.id }), 'Required path identifier changed');
+    if (!item.evidence) {
+      assert.equal(item.status, 'unverified');
+      continue;
+    }
+    const { payload } = openSignedEnvelope(item.evidence, 'workflow-check', scope.trust.evidenceKeys);
+    assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Probe targeted another environment');
+    assert.equal(payload.workflow, expected.workflow);
+    assert.equal(payload.version, expected.version);
+    assert.equal(payload.path, item.path.id);
+    assert.equal(payload.policy, expected.policy);
+    assert.equal(payload.lane, expected.lane);
+    assert.equal(payload.observedAt, item.observedAt);
+    assert.equal(hash(payload.retirement ?? null), hash(item.retirement), 'Retirement result differs from the signed probe');
+    assert.ok(payload.observedAt >= expected.since && Date.parse(payload.observedAt) <= Date.parse(expected.at) + 5000,
+      'Probe was outside the evidence window');
+    if (item.status === 'healthy') {
+      assert.ok(Date.parse(expected.at) - Date.parse(payload.observedAt) <= expected.maxAgeSeconds * 1000,
+        'Passing evidence had expired');
+      assert.equal(payload.trust, 'accepted');
+      assert.equal(payload.operation, 'passed');
+      assert.notEqual(payload.retirement?.outcome, 'accepted');
+    }
+  }
+}
+
+export function verifyTrustExport(document, kind, scope, waveScopes = new Map(), now = Date.now()) {
+  assert.ok(['workflow-rehearsal', 'trust-rollout'].includes(kind), 'Unknown trust export kind');
+  const { payload } = openSignedEnvelope(document, kind, [scope.coordinator]);
+  assert.ok(Number.isFinite(Date.parse(payload.at)) && Date.parse(payload.at) <= now + 5000, 'Export time is invalid');
+  if (kind === 'workflow-rehearsal') {
+    assert.equal(payload.targetSha256, scope.selected.targetSha256);
+    verifyPaths(payload.paths, scope, { ...payload, lane: 'rehearsal' });
+    if (payload.state === 'healthy') assert.ok(payload.paths.every(item => item.status === 'healthy'), 'A required rehearsal path did not pass');
+    return { kind, workflow: payload.workflow, status: payload.state, at: payload.at };
+  }
+  assert.equal(payload.scope, scope.selected.targetSha256);
+  assert.equal(payload.waves.length, payload.releaseExports.length);
+  assert.equal(payload.waves.length, payload.promotionDecisions.length);
+  function verifyWave(wave, document, release) {
+    const promoted = release.timeline.find(event => event.action === 'promote');
+    if (!document) {
+      assert.ok(!promoted, 'Signed workflow evidence for a promoted wave is missing');
+      return;
+    }
+    const { payload: decision } = openSignedEnvelope(document, 'trust-wave-decision', [scope.coordinator]);
+    assert.equal(decision.rollout, payload.id);
+    assert.equal(decision.release, wave.id);
+    assert.equal(decision.workflow, payload.workflowId);
+    assert.equal(decision.version, payload.version);
+    assert.equal(decision.policy, payload.policy);
+    assert.equal(decision.targetSha256, payload.scope);
+    assert.equal(decision.position, wave.position);
+    assert.equal(decision.lane, wave.position === 0 ? 'rehearsal' : 'live');
+    assert.equal(decision.proposalSha256, wave.proposalSha256);
+    assert.equal(decision.at, promoted?.at);
+    verifyPaths(decision.paths, scope, decision);
+    assert.ok(decision.paths.every(path => path.status === 'healthy'), 'A required wave check did not pass');
+  }
+  const released = payload.waves.map((wave, index) => {
+    const enrolled = waveScopes.get(wave.target);
+    assert.ok(enrolled, 'Supply trusted verification for ' + wave.target);
+    const release = verifyReleaseExport(payload.releaseExports[index], enrolled, now);
+    assert.equal(release.releaseId, wave.id);
+    assert.equal(release.proposalSha256, wave.proposalSha256);
+    assert.equal(release.status, wave.status);
+    verifyWave({ ...wave, position: index }, payload.promotionDecisions[index], release);
+    return release;
+  });
+  const recoveries = payload.recoveries ?? [];
+  assert.equal(recoveries.length, payload.recoveryExports.length);
+  assert.equal(recoveries.length, payload.recoveryDecisions.length);
+  for (const [index, wave] of recoveries.entries()) {
+    const enrolled = waveScopes.get(wave.target);
+    assert.ok(enrolled, 'Supply trusted verification for ' + wave.target);
+    const recovered = verifyReleaseExport(payload.recoveryExports[index], enrolled, now);
+    assert.equal(recovered.releaseId, wave.id);
+    assert.equal(recovered.proposalSha256, wave.proposalSha256);
+    assert.equal(recovered.status, wave.status);
+    assert.ok(['rolled-back', 'expired'].includes(recovered.status));
+    assert.equal(recovered.timeline.at(-1).at, wave.recoveredAt);
+    verifyWave(wave, payload.recoveryDecisions[index], recovered);
+  }
+  if (payload.evidence) {
+    verifyPaths(payload.evidence.paths, scope, { ...payload, workflow: payload.workflowId, lane: 'live',
+      since: released.at(-1).timeline.at(-1).at });
+  }
+  if (payload.status === 'verified') {
+    assert.ok(released.every(release => release.status === 'verified') &&
+      payload.evidence?.paths.every(path => path.status === 'healthy'), 'A required rollout check did not pass');
+    if (payload.retiredIdentity) assert.ok(payload.evidence.paths.every(path =>
+      path.retirement?.identitySha256 === payload.retiredIdentity && path.retirement.outcome === 'rejected'),
+    'Retirement was not verified on each required path');
+  }
+  return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at };
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try {
+    const [kind, bundle, verification, ...waves] = process.argv.slice(2);
+    assert.ok(kind && bundle && verification, 'Usage: node src/trust-verify.mjs kind bundle.json verification.json [wave-verification.json ...]');
+    const read = file => JSON.parse(readFileSync(file, 'utf8'));
+    const scope = verificationScope(read(verification));
+    const waveScopes = new Map([[scope.selected.targetId, scope]]);
+    for (const file of waves) {
+      const enrolled = verificationScope(read(file));
+      waveScopes.set(enrolled.selected.targetId, enrolled);
+    }
+    process.stdout.write(JSON.stringify(verifyTrustExport(read(bundle), kind, scope, waveScopes)) + '\n');
+  } catch (error) {
+    process.stderr.write(error.message.split('\n')[0] + '\n');
+    process.exitCode = 2;
+  }
+}

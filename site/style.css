@@ -387,3 +387,20 @@ footer { background: #09121f; }
 .evidence > div, .cutover-faq > div { padding: .75rem 0; border-top: 1px solid var(--line); }
 .evidence dt, .cutover-faq dt { font-weight: 700; }
 .evidence dd, .cutover-faq dd { margin: .3rem 0 0; color: var(--muted); }
+
+.trust-stakes .split { align-items: start; }
+.trust-stakes .body-copy p + p { margin-top: 1rem; }
+.trust-capabilities { list-style: none; margin: 2rem 0 0; padding: 0; border-top: 1px solid var(--line); }
+.trust-capabilities li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 1rem 2.5rem;
+  padding: 1.35rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.trust-capabilities p { max-width: 65ch; color: var(--muted); margin: 0; }
+.incident-example { scroll-margin-top: 1.5rem; }
+.incident-example .decision-rows summary span:first-child { min-width: 0; }
+@media (max-width: 42rem) {
+  .trust-capabilities li { grid-template-columns: 1fr; gap: .4rem; }
+}

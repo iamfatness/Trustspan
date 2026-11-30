@@ -4,6 +4,9 @@ configSecret: ""
 tlsSecret: ""
 issuerCAConfigMap: ""
 kubeconfigSecret: ""
+trustIntegrations:
+  enabled: false
+  credentialsSecret: ""
 storage:
   existingClaim: ""
   size: 2Gi

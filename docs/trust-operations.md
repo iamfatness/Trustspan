@@ -1,0 +1,139 @@
+# Trustspan Trust Operations
+
+Trustspan helps a platform security team understand what a business workflow trusts, detect when it breaks, and prove service has recovered. A workflow has a business outcome, an owner in the ServiceNow CMDB, and a set of required client-to-service paths. The same workflow drives live monitoring, rehearsal, and rollout decisions.
+
+## Pilot setup
+
+Run the existing coordinator with an optional integration file:
+
+~~~powershell
+$env:TRUSTSPAN_INTEGRATIONS_CONFIG = 'C:\trustspan\trust-integrations.json'
+node src/release-server.mjs C:\trustspan\config.json C:\trustspan\release.sqlite
+~~~
+
+For the Helm chart, include the integration file as trust-integrations.json in the existing coordinator configuration Secret. Set trustIntegrations.enabled to true and trustIntegrations.credentialsSecret to the name of the Secret containing connector credentials. Restart the deployment to pick up configuration changes. Keep connectors scoped to a single business service and environment per enrolled target. Use a read-only ServiceNow identity and a Dynatrace identity restricted to the corresponding business service telemetry.
+
+This example uses OAuth client credentials for Grail and ServiceNow. Each connector can also use tokenEnv in place of oauth for a deployment-supplied bearer token.
+
+~~~json
+{
+  "schemaVersion": 1,
+  "targets": {
+    "stage-east": {
+      "refreshSeconds": 300,
+      "serviceNow": {
+        "origin": "https://your-instance.service-now.com",
+        "oauth": {
+          "clientIdEnv": "TRUSTSPAN_SN_CLIENT_ID",
+          "clientSecretEnv": "TRUSTSPAN_SN_CLIENT_SECRET"
+        },
+        "ciIds": ["11111111111111111111111111111111", "22222222222222222222222222222222"],
+        "fields": {
+          "owner": "owned_by",
+          "support": "support_group",
+          "change": "change_control",
+          "criticality": "business_criticality"
+        }
+      },
+      "dynatrace": {
+        "origin": "https://your-environment.apps.dynatrace.com",
+        "oauth": {
+          "clientIdEnv": "TRUSTSPAN_DT_CLIENT_ID",
+          "clientSecretEnv": "TRUSTSPAN_DT_CLIENT_SECRET",
+          "resource": "urn:dtaccount:your-account-uuid"
+        },
+        "topologyQuery": "smartscapeEdges \"*\" | filter type == \"calls\" and source_type == \"SERVICE\" and target_type == \"SERVICE\" | fields from = toString(source_id), to = toString(target_id)",
+        "traceQuery": "fetch spans, from: -30m | fields trace = toString(trace.id), span = toString(span.id), parent = toString(span.parent_id), entity = toString(dt.smartscape.service), name = dt.service.name, route = http.route, at = toString(start_time) | limit 10000"
+      },
+      "bindings": {
+        "SERVICE-0011223344556677": "11111111111111111111111111111111"
+      },
+      "entries": [
+        {
+          "id": "checkout",
+          "name": "Checkout",
+          "entity": "SERVICE-0011223344556677",
+          "route": "/checkout"
+        }
+      ],
+      "notifications": {
+        "webhook": { "url": "https://incident-router.example/events", "tokenEnv": "TRUSTSPAN_WEBHOOK_TOKEN" },
+        "slackByGroup": { "33333333333333333333333333333333": "TRUSTSPAN_PAYMENTS_SLACK_WEBHOOK" },
+        "slackDefaultEnv": "TRUSTSPAN_FALLBACK_SLACK_WEBHOOK"
+      }
+    }
+  }
+}
+~~~
+
+Replace every example ID. Confirm the queries in your tenant and scope their records before installing the configuration. Keep intermediary trace spans in the projection so chains through proxies and client spans remain reconstructable. Use normalized route templates that do not contain request values. Explicitly bind a Dynatrace service ID to the intended CI sys_id when the ServiceNow Service Graph Connector already provides a mapping. Trustspan also resolves exact, unique matches against CMDB correlation_id. Review ambiguous and unmatched records in the console. Ensure required business, application, and partner or batch CIs are included. Confirm the configured field and table names in ServiceNow for your CSDM implementation.
+
+To discover CMDB dependencies from seed CIs, set relationshipDepth and provide the approved dependency type sys_ids in relationshipTypeIds. Trustspan follows parent-to-child relationships within that scope, including dependencies with no Dynatrace traffic. Choose a table that covers those CIs. For example, use cmdb_ci when the scope includes more than service subclasses. Confirm the relationship direction in your CMDB.
+
+A configured application-service entry can propose routes automatically by setting discoverRoutes to true and omitting route. An optional syntheticQuery can project enabled Dynatrace monitors as id, entity, name, route, and enabled to seed named workflows for enrolled entities. Keep trace-observed calls, topology candidates, and CMDB relationships distinct during owner review. Discovered paths without verified evidence stay visible alongside observed paths.
+
+ServiceNow ownership uses the service instance's owned-by, support group, and change group fields. The destination support group receives incidents, with the workflow's support group as the fallback for unresolved links. The generic webhook includes ServiceNow group IDs and preserves an idempotency key across retries. Slack routing maps the support group sys_id to an incoming webhook stored in an environment variable. Trustspan keeps incident state locally and sends open, update, and recovery events.
+
+## Verify the workflow from the client side
+
+1. Open **Trust health** and review discovered paths. Confirm the required paths, describe the successful business outcome, and set a maximum age for evidence.
+2. Enroll the observer's public key in the release target's existing evidence trust configuration. Run the observer from the client network with the same trust bundle and client identity where applicable. Store its private key on the observer.
+3. Give each check a workflow ID and version, path ID, target digest, policy digest, and lane. Use live for the actual deployed client and rehearsal for the isolated candidate. Trustspan keeps the two sets of evidence separate.
+4. Configure the approved HTTPS operation, expected HTTP status, and optional SHA-256 digest of the exact expected body. Use a dedicated safe synthetic endpoint for a workflow that requires a business transaction. The probe uses GET and verifies server authorization and optional mTLS. An adapter can submit the same signed workflow-check statement for other clients or operations.
+5. For CA retirement, configure a distinct negative-control endpoint that presents the retired identity and specify its fingerprint. The probe performs a handshake without sending an HTTP request to that endpoint. A timeout or an unexpected certificate is Unverified.
+6. Save the live policy digest in the console. Schedule probes from each relevant network. Two consecutive fresh observations of a broken path open an incident. A policy violation alerts immediately. An overdue check becomes Unverified. A fresh successful observation on all required paths closes an open incident.
+
+Run a probe once or continuously:
+
+~~~powershell
+node src/trust-probe.mjs C:\trustspan\checkout-gateway.json
+node src/trust-probe.mjs C:\trustspan\checkout-gateway.json --interval 30
+~~~
+
+A probe config has these fields:
+
+~~~json
+{
+  "targetSha256": "<enrolled target digest>",
+  "workflow": "checkout",
+  "version": "<confirmed workflow version>",
+  "path": "<required path ID>",
+  "policy": "<reviewed trust policy digest>",
+  "lane": "live",
+  "url": "https://checkout.stage.example/workflow-check",
+  "expectedStatus": 200,
+  "expectedBodySha256": "<optional digest of the expected response bytes>",
+  "expectedIdentity": "<optional certificate fingerprint>",
+  "disallowedIdentities": [],
+  "caFile": "/etc/trustspan/client-ca.pem",
+  "signingKeyFile": "/etc/trustspan/observer.pem",
+  "coordinator": {
+    "origin": "https://coordinator.stage.example",
+    "target": "stage-east",
+    "tokenEnv": "TRUSTSPAN_COORDINATOR_TOKEN"
+  }
+}
+~~~
+
+Omit optional fields when unused. Add clientCertFile and clientKeyFile together for mTLS. Add retiredChallenge with url and identitySha256 for the negative control. Use the approved policy artifact's SHA-256 as policy. The probe credential must be an operator scoped to its enrolled target. Keep review credentials separate. Refresh short-lived coordinator and ServiceNow credentials through the deployment's approved credential mechanism.
+
+## Rehearse, promote, recover, and verify
+
+- Exercise the required paths in an isolated rehearsal under the proposed policy. Download the rehearsal evidence in the console. A passing rehearsal requires a fresh positive result for every required path.
+- Prepare and independently approve one exact release revision per rollout wave using the current release process. Create the rollout in Trust health and enter the approved release IDs in order. During dispatch, the coordinator rechecks the same gate. New discovery paths require review before advancing.
+- The first wave requires candidate rehearsal evidence. Each later wave requires fresh candidate-policy live checks after the previous wave finished. If a different live policy is being monitored, its required paths must remain healthy. Collect observations using the deployed paths suitable for each wave.
+- When a rollout stops, use the existing recovery flow for the affected release. If the wave rolled back or was expired before deployment, approve a replacement for the same target. Replace the wave in Trustspan and run new checks. The old release and its signed recovery remain in the rollout evidence.
+- After the final wave, collect fresh live checks. If the rollout specifies a retired identity, each required client path needs a passing replacement and a negative control rejecting that identity. Complete the rollout to record the signed final evidence. Use the existing independently approved policy hold process during an emergency.
+
+Verify a downloaded record with previously trusted verification files. A rollout requires verification for each enrolled wave target.
+
+~~~powershell
+node src/trust-verify.mjs workflow-rehearsal rehearsal.json east-verification.json
+node src/trust-verify.mjs trust-rollout rollout.json east-verification.json west-verification.json
+~~~
+
+## Major release acceptance
+
+Connect a real Dynatrace and ServiceNow pilot. Demonstrate discovery of both a traced checkout path and a declared batch or partner path with no recent trace evidence. Resolve ownership, confirm business success criteria, and exercise ingress and internal identity from separate networks. Break trust on one required path, deliver the incident to the responsible group, hold the next wave, verify recovery, then resume. Prove the retired identity is rejected and verify the final signed evidence offline. Rehearse an emergency hold through the same operational flow.
+
+Use the same scenario as the public launch story. Explain that AI agents, automated integrations, and partners increasingly act on customers’ behalf. Show the customer-visible failure, who responded, and how the team verified recovery. Keep the illustrative homepage scenario distinct from published, reproducible evidence. Ship the public site alongside the verified major release.
