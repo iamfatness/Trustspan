@@ -39,4 +39,45 @@ for (const target of ids) {
 }
 assert.equal(clusters.size, ids.length, 'The targets share a Kubernetes control plane');
 assert.equal(trust.size, ids.length, 'The targets share a signing identity');
-console.log('Three distinct clean-runner rehearsals per independent cluster passed offline verification.');
+
+const eastScope = verificationScope(readJson(join(folder, 'stage-east', '1', 'stage-east-trust.json')));
+const overlaps = join(folder, 'stage-east', 'trust-overlap');
+const challenges = new Set();
+const revisions = new Set();
+const roots = new Map();
+for (const [phase, authentication, cohort] of [
+  ['initial', 'rsa-observed', 'old'],
+  ['overlap-old', 'rsa-observed', 'old'],
+  ['overlap-new', 'no-rsa-observed', 'new'],
+  ['retired-origin', null, null],
+  ['retired-trust', 'no-rsa-observed', 'new'],
+]) {
+  const evidence = readJson(join(overlaps, phase + '.json'));
+  assert.equal(evidence.schemaVersion, 1);
+  assert.equal(evidence.targetSha256, eastScope.selected.targetSha256);
+  assert.match(evidence.challenge, /^[a-f0-9]{32}$/);
+  assert.match(evidence.revision, /^[a-f0-9]{64}$/);
+  challenges.add(evidence.challenge);
+  revisions.add(evidence.revision);
+  const checks = new Map(evidence.checks.map(check => [check.id, check]));
+  assert.equal(checks.get('client-tls')?.verdict, 'pass');
+  if (authentication === null) {
+    assert.equal(checks.get('upstream-tls')?.verdict, 'fail');
+    assert.equal(checks.get('upstream-tls')?.reason, 'untrusted-chain');
+    assert.equal(checks.get('workload')?.verdict, 'fail');
+  } else {
+    assert.equal(checks.get('upstream-tls')?.verdict, 'pass');
+    assert.equal(checks.get('workload')?.verdict, 'pass');
+    const observed = evidence.authentication.upstream;
+    assert.equal(observed.status, authentication);
+    assert.equal(observed.complete, true);
+    const anchor = observed.chain.find(entry => entry.role === 'anchor')?.sha256;
+    assert.match(anchor, /^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/);
+    if (roots.has(cohort)) assert.equal(anchor, roots.get(cohort));
+    else roots.set(cohort, anchor);
+  }
+}
+assert.equal(challenges.size, 5, 'Each phase requires a fresh observation');
+assert.equal(revisions.size, 5, 'Each phase requires a distinct live route or trust bundle');
+assert.notEqual(roots.get('old'), roots.get('new'), 'Trust retirement requires a distinct replacement anchor');
+console.log('Three clean-runner rehearsals per independent cluster and the live trust overlap observations passed offline verification.');

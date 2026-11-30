@@ -26,9 +26,9 @@ const address = '/objects/' + id;
 const credentials = role => ({ cert: readFileSync(file(role + '.crt')), key: readFileSync(file(role + '.key')),
   ca: readFileSync(file('ca.crt')) });
 
-async function request(role, method = 'GET', url = address, { interrupt, attemptId = nonce() } = {}) {
+async function request(role, method = 'GET', url = address, { interrupt, attemptId = nonce(), payload = uploadFixture } = {}) {
   return observedConnection(28446, port => new Promise((resolve, reject) => {
-    const headers = method === 'PUT' ? { 'content-length': uploadFixture.length, 'content-digest': contentDigest(uploadFixture),
+    const headers = method === 'PUT' ? { 'content-length': payload.length, 'content-digest': contentDigest(payload),
       'x-trustspan-attempt': attemptId } : {};
     const req = https.request({ hostname: '127.0.0.1', port, servername: 'localhost', path: url, method, headers,
       ...credentials(role), agent: false, minVersion: 'TLSv1.3', ecdhCurve: GROUP,
@@ -48,8 +48,10 @@ async function request(role, method = 'GET', url = address, { interrupt, attempt
     });
     if (interrupt) {
       req.write(uploadFixture.subarray(0, 512 * 1024), () => { timer = setTimeout(() => req.destroy(), 250); });
-    } else req.end(method === 'PUT' ? uploadFixture : undefined);
-  })).then(row => row.verdictCode);
+    } else req.end(method === 'PUT' ? payload : undefined);
+  })).then(row => row.verdictCode).catch(error => {
+    throw new Error(command + ': ' + method + ' using credential ' + role + ' failed', { cause: error });
+  });
 }
 
 if (['ready-a', 'ready-b'].includes(command)) {
@@ -70,7 +72,9 @@ if (['ready-a', 'ready-b'].includes(command)) {
   assert.ok(observation.bytes > 0 && observation.bytes < uploadFixture.length);
   console.log('The deployed receiver observed a partial interruption and returned no committed object.');
 } else if (command === 'rotated') {
-  assert.equal((await request('a', 'PUT')).status, 403);
+  // The receiver rejects credentials before reading a body. An empty PUT lets
+  // the client verify the authorization response without racing a large write.
+  assert.equal((await request('a', 'PUT', address, { payload: Buffer.alloc(0) })).status, 403);
   assert.equal((await request('b', 'PUT')).status, 201);
   assert.equal((await request('b', 'PUT')).status, 200);
   const readback = await request('b');

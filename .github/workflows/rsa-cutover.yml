@@ -3,6 +3,7 @@ on:
   pull_request:
     paths: ['.github/workflows/rsa-cutover.yml', 'src/release-*.mjs', 'src/operator-*.mjs', 'src/https-authentication.mjs', 'src/tls-observation.mjs', 'test/release-rsa-retirement.mjs', 'test/control/**', 'policies/operator-rsa-retirement.v1.json', 'staging/https-gate/**']
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -34,6 +35,9 @@ jobs:
           export PATH="$(go env GOPATH)/bin:$PATH"
           bash test/control/bootstrap.sh "$RUNNER_TEMP/trustspan-rsa" rsa
           bash test/control/clean-runner.sh build "$RUNNER_TEMP/trustspan-rsa"
+      - name: Exercise live trust overlap and retirement
+        if: matrix.target == 'stage-east'
+        run: bash test/control/trust-overlap.sh "$RUNNER_TEMP/trustspan-rsa" "rehearsal/$STAGING_TARGET/trust-overlap"
       - name: Rehearse RSA retirement three times from clean runners
         run: |
           state="$RUNNER_TEMP/trustspan-rsa"

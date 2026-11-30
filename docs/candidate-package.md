@@ -1,6 +1,6 @@
 # Trustspan 1.0 candidate package
 
-The candidate workflow builds the Linux amd64 coordinator image, versioned Helm chart, CLI archive and SPDX inventory of locked CLI dependencies. The evidence archive contains the signed control-plane rehearsals from the same source commit. A second runner checks the files and installs the packaged image and chart on a clean Kubernetes cluster.
+The candidate workflow builds the Linux amd64 coordinator image, versioned Helm chart, CLI archive and SPDX inventory of locked CLI dependencies. The evidence archives contain the signed control-plane rehearsals, signed RSA cutover and rollback histories, and live trust overlap observations from the same source commit. A second runner verifies both signed histories offline and installs the packaged image and chart on a clean Kubernetes cluster.
 
 Download the `trustspan-candidate-package` artifact from a successful run on the repository's main branch. Set `expected_commit` to the full source commit recorded in the run. Use a current GitHub CLI to verify the manifest signature and then verify every package against it.
 

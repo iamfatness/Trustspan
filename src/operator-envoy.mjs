@@ -117,10 +117,16 @@ if (access && response.status === 502 && delta('fail_verify_error') === 1 &&
     access.group === GROUP && ['TLSv1.3', 'TLS 1.3'].includes(access.version)) {
   try {
     const peer = new X509Certificate(decodeURIComponent(access.certificate.replaceAll('+', ' ')));
-    const root = new X509Certificate(after.roots);
-    if (peer.checkHost(originName) === originName && peer.checkIssued(root) && peer.verify(root.publicKey)) {
+    const configured = after.roots.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [];
+    const issuers = new Map();
+    for (const pem of configured) {
+      const root = new X509Certificate(pem);
+      if (peer.checkIssued(root) && peer.verify(root.publicKey)) issuers.set(root.fingerprint256, root);
+    }
+    if (peer.checkHost(originName) === originName && issuers.size > 0) {
       upstream = check('upstream-tls', 'pass', 'verified');
-      if (args['rsa-retirement'] && authenticationAnchors(after.roots).size === 1) {
+      if (args['rsa-retirement'] && issuers.size === 1) {
+        const [root] = issuers.values();
         upstreamAuthentication = serverAuthentication({ raw: peer.raw, issuerCertificate: { raw: root.raw } },
           authenticationAnchors(after.roots));
       }
