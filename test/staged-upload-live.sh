@@ -6,7 +6,16 @@ state="$(realpath -m "$1")"
 mkdir -p "$state"
 node test/staged-upload-client.mjs credentials "$state"
 name=trustspan-upload
-kind create cluster --name "$name" --wait 120s
+kind create cluster --name "$name" --wait 120s --config - <<'YAML'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30446
+        hostPort: 28446
+        listenAddress: "127.0.0.1"
+YAML
 context="kind-$name"
 namespace=upload-staging
 kubectl --context "$context" create namespace "$namespace"
@@ -26,6 +35,16 @@ spec:
   resources:
     requests:
       storage: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: upload
+spec:
+  type: NodePort
+  selector: {app: upload}
+  ports:
+    - {port: 8443, targetPort: 8443, nodePort: 30446}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -71,46 +90,22 @@ spec:
         - {name: data, persistentVolumeClaim: {claimName: upload}}
 YAML
 
-forward=
-stop_forward() {
-  if [[ -n "$forward" ]]; then
-    kill "$forward" 2>/dev/null || true
-    wait "$forward" 2>/dev/null || true
-    forward=
-  fi
-}
-trap stop_forward EXIT
-
 probe() {
   "${kube[@]}" rollout status deployment/upload --timeout=120s
-  local pod role
-  role=a
+  local role=a
   [[ "$1" != rotated ]] || role=b
-  pod="$("${kube[@]}" get pods -l app=upload -o json | jq -er '
-    [.items[] | select(.metadata.deletionTimestamp == null and any(.status.conditions[]; .type == "Ready" and .status == "True"))]
-    | select(length == 1) | .[0].metadata.name')"
-  "${kube[@]}" port-forward --address 127.0.0.1 "pod/$pod" 28446:8443 > "$state/port-forward.log" 2>&1 &
-  forward=$!
   for _ in {1..30}; do
-    if grep -q 'Forwarding from 127.0.0.1:28446' "$state/port-forward.log"; then
-      if node test/staged-upload-client.mjs "ready-$role" "$state" > "$state/readiness.log" 2>&1; then
-        if ! node test/staged-upload-client.mjs "$1" "$state"; then
-          cat "$state/port-forward.log" >&2
-          "${kube[@]}" logs "$pod" --tail=30 >&2
-          return 1
-        fi
-        stop_forward
-        return
-      fi
+    if node test/staged-upload-client.mjs "ready-$role" "$state" > "$state/readiness.log" 2>&1; then
+      node test/staged-upload-client.mjs "$1" "$state"
+      return
     fi
-    kill -0 "$forward"
     sleep 1
   done
-  cat "$state/port-forward.log" >&2
-  cat "$state/readiness.log" >&2 || true
-  "${kube[@]}" logs "$pod" --tail=30 >&2
+  cat "$state/readiness.log" >&2
+  "${kube[@]}" logs deployment/upload --tail=30 >&2
   return 1
 }
+
 policy() {
   "${kube[@]}" create configmap receiver-policy --from-file="policy.json=$state/$1.json" --dry-run=client -o yaml | "${kube[@]}" apply -f -
   "${kube[@]}" rollout restart deployment/upload
