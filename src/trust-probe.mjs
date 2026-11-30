@@ -9,6 +9,7 @@ import { seal } from './operator-evidence.mjs';
 import { hash, identifier, sha256 } from './release-state.mjs';
 import { checkWorkflowDns, observedLookup } from './trust-dns.mjs';
 import { ldapsEndpoint, ldapsOperation, rootDseRequest, rootDseResponse } from './trust-ldaps.mjs';
+import { probeSsh, sshEndpoint, sshOperation } from './trust-ssh.mjs';
 
 const authErrors = new Set(['CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'CERT_REVOKED', 'DEPTH_ZERO_SELF_SIGNED_CERT',
   'ERR_TLS_CERT_ALTNAME_INVALID', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_GET_ISSUER_CERT',
@@ -209,6 +210,15 @@ export async function runTrustProbe(config, dependencies) {
   assert.ok(!config.correlateOutcome || !config.operationSha256, 'Use a generated or a supplied operation reference');
   const operationSha256 = config.correlateOutcome ? randomBytes(32).toString('hex') : config.operationSha256;
   assert.ok(['live', 'rehearsal'].includes(config.lane), 'Choose the check lane');
+  if (config.operation === sshOperation) {
+    assert.ok(operationSha256 === undefined && !config.dns && !config.retiredChallenge,
+      'Use SSH authentication on its own workflow path with the enrolled endpoint and host key');
+    const endpoint = sshEndpoint(config.url, config.hostKeySha256, config.userCaSha256);
+    const result = await probeSsh(config, endpoint, dependencies?.sshConnection);
+    return seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: config.targetSha256, workflow: config.workflow,
+      version: config.version, path: config.path, policy: config.policy, lane: config.lane, observedAt: new Date().toISOString(),
+      ...result, endpoint, ...(config.vantage && { vantage: config.vantage }) }, readFileSync(config.signingKeyFile));
+  }
   const directory = config.operation === ldapsOperation;
   if (directory) {
     assert.ok(config.expectedStatus === undefined && config.expectedBodySha256 === undefined && operationSha256 === undefined,

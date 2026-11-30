@@ -104,6 +104,11 @@
             <dd>Approve a change to an existing static address or its TTL in an enrolled scope. The Windows fixture reads back the change after losing the write response, then verifies checkout from a separate resolver observer. Live domain qualification remains open.</dd>
             <dd class="report-actions"><a href="/evidence/windows-dns-checkout.json">Windows DNS report</a><a href="/evidence/windows-dns-change.json">Windows DNS change report</a></dd>
           </div>
+          <div id="ssh-access">
+            <dt>SSH host keys and user certificates</dt>
+            <dd>Pin the host key and issuing CA on an enrolled SSH path. See whether the client verified the host and whether the server accepted the user certificate. The CycloneDX export distinguishes configured pins from trust observed in use.</dd>
+            <dd class="report-actions"><a href="/evidence/ssh-workflow.json">Signed workflow and inventory fixture</a><a href="https://github.com/iamfatness/Trustspan/actions/workflows/release-control.yml">View the OpenSSH staging check</a></dd>
+          </div>
           <div>
             <dt>DNS changes and DNSSEC retirement</dt>
             <dd>Verify the client sees the intended record set. Check the successor signature before removing the old delegation record and verify resolution afterward. The Azure fixture blocks retirement if either of two client locations can authenticate only the predecessor and restarts the cache wait if the parent record changes.</dd>

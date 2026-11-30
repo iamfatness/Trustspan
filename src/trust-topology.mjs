@@ -132,10 +132,11 @@ export class TrustTopology {
         (certificate.issuers ??= []).push({ id: issuer.id, label: issuer.label, status: record.providerStatus, reason: record.reason });
       }
     }
-    for (const { path, workflow, policy, vantage, observedAt, identitySha256, status, trust, owner } of current) {
+    for (const { path, workflow, policy, vantage, observedAt, identitySha256, status, trust, owner, ssh } of current) {
+      if (ssh) continue;
       const prior = !identitySha256 && trust === 'rejected' && status === 'broken' ?
         this.trust.history(target, workflow, policy, path.id).checks.find(item =>
-          item.vantage === vantage && item.identitySha256 && item.trust === 'accepted') : null;
+          item.vantage === vantage && !item.ssh && item.identitySha256 && item.trust === 'accepted') : null;
       const fingerprint = identitySha256 ?? prior?.identitySha256;
       if (!fingerprint) continue;
       const source = prior ? 'last-observed-before-rejection' : 'observed';

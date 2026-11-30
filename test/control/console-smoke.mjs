@@ -1043,6 +1043,27 @@ try {
   if (!(await ldapsEndpoint.isVisible())) await page.getByText('Observer locations for Checkout gateway', { exact: true }).click();
   assert.equal(await ldapsEndpoint.inputValue(), 'ldaps://dc.corp.example:3269');
   await ldapsEndpoint.fill('');
+  const sshEndpoint = page.getByLabel('SSH endpoint for Checkout gateway', { exact: true });
+  const sshHost = page.getByLabel('SSH host key fingerprint', { exact: true }).filter({ visible: true });
+  const sshCa = page.getByLabel('SSH user CA fingerprint', { exact: true }).filter({ visible: true });
+  const sshHostFingerprint = hash('console SSH host key');
+  const sshCaFingerprint = hash('console SSH user CA');
+  await sshEndpoint.fill('ssh://gateway.corp.example');
+  await sshHost.fill('SHA256:' + Buffer.from(sshHostFingerprint, 'hex').toString('base64').replace(/=+$/, ''));
+  await sshCa.fill(sshCaFingerprint);
+  const savedSsh = page.waitForResponse(response => response.url().endsWith('/checkout/confirm') && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Confirm required paths' }).click();
+  const savedSshResponse = await savedSsh;
+  assert.equal(savedSshResponse.status(), 200);
+  assert.deepEqual((await savedSshResponse.json()).vantages[edges[0].id][0].endpoint,
+    { hostname: 'gateway.corp.example', port: 22, operation: 'ssh-user-certificate',
+      hostKeySha256: sshHostFingerprint, userCaSha256: sshCaFingerprint });
+  await page.getByText(/west-client · Unverified · Awaiting first check/).waitFor();
+  if (!(await sshEndpoint.isVisible())) await page.locator('summary').getByText('Checkout', { exact: true }).click();
+  if (!(await sshEndpoint.isVisible())) await page.getByText('Observer locations for Checkout gateway', { exact: true }).click();
+  await sshEndpoint.fill('');
+  await sshHost.fill('');
+  await sshCa.fill('');
   await page.getByText('Application outcome for Checkout gateway', { exact: true }).click();
   await page.getByLabel('Outcome assertion ID').filter({ visible: true }).fill('payment-acknowledged');
   await page.getByLabel('Outcome source ID').filter({ visible: true }).fill('payment-service');

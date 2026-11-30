@@ -7,6 +7,31 @@ on:
 permissions:
   contents: read
 jobs:
+  ssh:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Verify SSH trust with a disposable loopback server
+        env:
+          TRUSTSPAN_TEST_SSHD: '1'
+          TRUSTSPAN_SSH_EVIDENCE: ${{ runner.temp }}/ssh-workflow.json
+        run: |
+          if [[ ! -x /usr/sbin/sshd ]]; then
+            sudo apt-get update
+            sudo apt-get install --yes openssh-server
+          fi
+          node test/control/ssh-trust.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-ssh-workflow
+          path: ${{ runner.temp }}/ssh-workflow.json
+          if-no-files-found: error
   control:
     runs-on: ubuntu-26.04
     timeout-minutes: 5

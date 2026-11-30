@@ -8,6 +8,7 @@ import { matchOutcomeRule, TrustOutcomes, validateOutcome, validateOutcomeRequir
 import { matchDecisionRule, summarizeDecisions, TrustDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { matchConsumer, TrustConsumers, validateConsumerEvidence, validateConsumerRules } from './trust-consumers.mjs';
 import { runtimeAlerts, TrustTelemetry, validateTelemetry, validateTelemetryRules } from './trust-telemetry.mjs';
+import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 
 const date = time => new Date(time).toISOString();
 const parsed = row => row ? JSON.parse(row.document) : null;
@@ -183,15 +184,21 @@ export class TrustOperations {
       'identitySha256', 'trust', 'operation', 'detail', ...(Object.hasOwn(payload, 'retirement') ? ['retirement'] : []),
       ...(Object.hasOwn(payload, 'dns') ? ['dns'] : []), ...(Object.hasOwn(payload, 'transport') ? ['transport'] : []),
       ...(Object.hasOwn(payload, 'vantage') ? ['vantage'] : []), ...(Object.hasOwn(payload, 'operationSha256') ? ['operationSha256'] : []),
-      ...(Object.hasOwn(payload, 'endpoint') ? ['endpoint'] : [])]);
+      ...(Object.hasOwn(payload, 'endpoint') ? ['endpoint'] : []), ...(Object.hasOwn(payload, 'ssh') ? ['ssh'] : [])]);
+    const ssh = payload.endpoint?.operation === sshOperation;
     if (Object.hasOwn(payload, 'endpoint')) {
       const { endpoint } = payload;
-      requireShape(endpoint, ['hostname', 'port', ...(Object.hasOwn(endpoint, 'operation') ? ['operation'] : [])]);
-      if (Object.hasOwn(endpoint, 'operation')) assert.ok(['wsman-identify', 'ldaps-root-dse'].includes(endpoint.operation), 'Unknown signed probe operation');
+      requireShape(endpoint, ['hostname', 'port', ...(Object.hasOwn(endpoint, 'operation') ? ['operation'] : []),
+        ...(ssh ? ['hostKeySha256', 'userCaSha256'] : [])]);
+      if (Object.hasOwn(endpoint, 'operation')) assert.ok(['wsman-identify', 'ldaps-root-dse', sshOperation].includes(endpoint.operation), 'Unknown signed probe operation');
       assert.ok(typeof endpoint.hostname === 'string' && endpoint.hostname.length <= 253 &&
         (isIP(endpoint.hostname) || /^[a-z0-9][a-z0-9.-]*$/i.test(endpoint.hostname)) &&
         Number.isInteger(endpoint.port) && endpoint.port >= 1 && endpoint.port <= 65535, 'Invalid signed probe endpoint');
     }
+    if (ssh) {
+      assert.ok(!payload.transport && !payload.dns && !payload.retirement && !payload.operationSha256, 'Unexpected evidence in an SSH check');
+      validateSshObservation(payload);
+    } else assert.ok(!Object.hasOwn(payload, 'ssh'), 'SSH evidence requires an SSH endpoint');
     if (Object.hasOwn(payload, 'vantage')) assert.match(payload.vantage, identifier);
     if (Object.hasOwn(payload, 'operationSha256')) assert.match(payload.operationSha256, sha256);
     if (Object.hasOwn(payload, 'transport')) {
@@ -259,10 +266,12 @@ export class TrustOperations {
       assert.equal(payload.version, workflow.version, 'Workflow changed since this check was issued');
       assert.ok(workflow.paths.some(path => path.id === payload.path), 'Observation is outside required paths');
       const required = workflow.vantages?.[payload.path];
+      if (ssh) assert.ok(required?.[0]?.endpoint?.operation === sshOperation, 'Enroll the SSH endpoint and fingerprints before submitting SSH checks');
       if (required) {
         const observer = required.find(item => item.id === payload.vantage && item.signer === signer);
         assert.ok(observer, 'The check must be signed by the enrolled observer for this path and location');
-        if (observer.endpoint) assert.deepEqual(payload.endpoint, observer.endpoint, 'The check must use the enrolled LDAPS endpoint');
+        if (observer.endpoint) assert.deepEqual(payload.endpoint, observer.endpoint, ssh ? 'The check must use the enrolled SSH endpoint' :
+          observer.endpoint.operation === sshOperation ? 'The check must use the enrolled SSH endpoint' : 'The check must use the enrolled LDAPS endpoint');
       } else assert.ok(!Object.hasOwn(payload, 'vantage'), 'This path has no enrolled observer locations');
       const sources = Object.values(workflow.outcomes ?? {});
       assert.ok(!sources.some(rule => rule.signer === signer), 'An application outcome key cannot sign workflow probes');
@@ -463,7 +472,7 @@ export class TrustOperations {
           observedAt: latest?.observedAt ?? null, identitySha256: latest?.identitySha256 ?? null, trust: latest?.trust ?? null,
           detail: verifierDetail ?? outcomeDetail ?? latest?.detail ?? null, dns: latest?.dns ?? null, retirement: latest?.retirement ?? null,
           ...(latest?.operationSha256 && { operationSha256: latest.operationSha256 }),
-          ...(latest?.endpoint && { endpoint: latest.endpoint }),
+          ...(latest?.endpoint && { endpoint: latest.endpoint }), ...(latest?.ssh && { ssh: latest.ssh }),
           ...(outcome && { outcome, detailSource: outcomeDetail ? 'application' : 'probe' }),
           ...(decisions && { decisions, ...(verifierDetail && { detailSource: 'verifier' }) }),
           transport: latest?.transport ?? null, evidence: latest?.document ?? null };

@@ -219,7 +219,7 @@ export class TrustGraph {
           [paths.get(path.id).from.ci?.support ?? null, owner], check.evidence);
         if (!current || check.trust !== 'accepted') gaps.push({ node: node(destination, owner), source: 'workflow-probe',
           vantage: check.vantage ?? null, reason: 'No current accepted client observation' });
-        if (check.identitySha256) attach({ from: destination, to: added('certificate', check.identitySha256, 'TLS certificate'), relation: 'authenticates-with' },
+        if (check.identitySha256 && !check.ssh) attach({ from: destination, to: added('certificate', check.identitySha256, 'TLS certificate'), relation: 'authenticates-with' },
           origin, [owner], check.evidence);
         for (const algorithm of probeAlgorithms(check.transport)) {
           attach({ from: destination, to: algorithm, relation: 'uses-algorithm' }, origin, [owner], check.evidence);
@@ -492,7 +492,7 @@ export function verifyGraphImpact(payload, scope) {
         if (edge.relation === 'calls') assert.ok(from.kind === 'service' && from.ref === source.fromRef && to.kind === 'service' && to.ref === source.toRef);
         else {
           assert.ok(from.kind === 'service' && from.ref === source.toRef);
-          if (edge.relation === 'authenticates-with') assert.ok(to.kind === 'certificate' && event.identitySha256 === to.ref);
+          if (edge.relation === 'authenticates-with') assert.ok(!event.ssh && to.kind === 'certificate' && event.identitySha256 === to.ref);
           else {
             assert.equal(edge.relation, 'uses-algorithm');
             assert.ok(to.kind === 'algorithm' && probeAlgorithms(event.transport).some(item => item.ref === to.ref));

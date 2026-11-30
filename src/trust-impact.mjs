@@ -115,7 +115,7 @@ export function assessImpact(map, confirmed, input, now = Date.now()) {
         const currentPresentation = presented && ['accepted', 'denied', 'policy-violation'].includes(presented.status) &&
           Date.parse(check.expiresAt) > now;
         const evidence = (check?.status !== 'unverified' || currentPresentation) ? check?.evidence : null;
-        const direct = evidence && (input.kind === 'certificate' ? check.identitySha256 === input.id && check.trust === 'accepted' :
+        const direct = evidence && (input.kind === 'certificate' ? !check.ssh && check.identitySha256 === input.id && check.trust === 'accepted' :
           input.kind === 'credential' ? currentPresentation : input.kind === 'dns' ? check.dns?.name === input.id : edge.sources.includes('trace'));
         matches.push({ path: edgeRecord(edge), chain, basis, ...vantage, confidence: direct && chain.fromEntry ? 'observed' : 'potential',
           status: check?.status ?? 'unmonitored', owner: observation?.owner ?? edge.to.ci?.support ?? null,

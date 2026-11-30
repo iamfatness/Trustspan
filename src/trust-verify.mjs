@@ -20,6 +20,7 @@ import { verifyWindowsFleetReport } from './trust-windows-fleet.mjs';
 import { verifyWindowsDnsReport } from './trust-windows-dns.mjs';
 import { iisDeploymentClient, verifyIisDeployment } from './trust-iis-deployment.mjs';
 import { validateEffectiveCaa, validateZoneAudit } from './trust-dns.mjs';
+import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 
 function verifyDecisions(item, probe, rule, scope, expected) {
   if (!rule) {
@@ -116,7 +117,7 @@ function verifyPaths(paths, scope, expected) {
     assert.equal(payload.vantage, location?.id);
     if (location) {
       assert.equal(signer, location.signer, 'Probe signer differs from the location enrollment');
-      if (location.endpoint) assert.deepEqual(payload.endpoint, location.endpoint, 'Probe endpoint differs from the LDAPS enrollment');
+      if (location.endpoint) assert.deepEqual(payload.endpoint, location.endpoint, 'Probe endpoint differs from the enrollment');
       assert.equal(item.expiresAt, new Date(Date.parse(payload.observedAt) + expected.maxAgeSeconds * 1000).toISOString(),
         'Probe freshness deadline differs from the workflow policy');
     }
@@ -132,7 +133,12 @@ function verifyPaths(paths, scope, expected) {
     if (payload.dns?.zoneAudit) validateZoneAudit(payload.dns.zoneAudit, payload.dns.zone, payload.observedAt);
     assert.equal(hash(payload.transport ?? null), hash(item.transport ?? null), 'TLS metadata differs from the signed probe');
     assert.equal(hash(payload.endpoint ?? null), hash(item.endpoint ?? null),
-      location?.endpoint ? 'LDAPS endpoint differs from the signed probe' : 'HTTPS endpoint differs from the signed probe');
+      location?.endpoint ? 'Enrolled endpoint differs from the signed probe' : 'HTTPS endpoint differs from the signed probe');
+    assert.equal(hash(payload.ssh ?? null), hash(item.ssh ?? null), 'SSH evidence differs from the signed probe');
+    if (payload.endpoint?.operation === sshOperation) {
+      assert.equal(location?.endpoint?.operation, sshOperation, 'SSH evidence requires an enrolled endpoint');
+      validateSshObservation(payload);
+    }
     assert.equal(hash(payload.retirement ?? null), hash(item.retirement), 'Retirement result differs from the signed probe');
     assert.ok(payload.observedAt >= expected.since && Date.parse(payload.observedAt) <= Date.parse(expected.at) + 5000,
       'Probe was outside the evidence window');
