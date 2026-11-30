@@ -306,10 +306,11 @@ export class IssuerLifecycle {
       const current = source.inventory;
       const coverage = !current ? 'unverified' : source.error || now - Date.parse(current.observedAt) > source.intervalMinutes * 120000 ?
         'stale' : current.complete ? 'current' : 'partial';
-      const inventory = new Map((current?.certificates ?? []).map(certificate => [source.kind === 'aws-acm' ?
-        certificate.externalId + ':' + certificate.fingerprint : certificate.fingerprint, certificate]));
+      const inventoryKey = certificate => source.kind === 'aws-acm' ? certificate.externalId + ':' + certificate.fingerprint : certificate.fingerprint;
+      const inventory = new Map((current?.certificates ?? []).map(certificate => [inventoryKey(certificate), certificate]));
       for (const record of this.managedHistory?.(target, source.id, source.revision) ?? []) {
-        if (record.providerStatus === 'revoked' || !inventory.has(record.fingerprint)) inventory.set(record.fingerprint, record);
+        const key = inventoryKey(record);
+        if (record.providerStatus === 'revoked' || !inventory.has(key)) inventory.set(key, record);
       }
       const certificates = [...inventory.values()].map(certificate => {
         const paths = observed.get(certificate.fingerprint)?.paths ?? [];
@@ -336,20 +337,25 @@ export class IssuerLifecycle {
     });
   }
 
-  notify(target, id, at) {
+  notify(target, id, at, retirement = null) {
     const source = this.state(target, at).find(candidate => candidate.id === id);
     if (!source?.inventory || !['current', 'partial'].includes(source.coverage)) return;
     const insert = this.db.prepare('INSERT OR IGNORE INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)');
     const scope = this.scope(target);
+    const replacementPaths = retirement ? this.readTopology(target).certificates.find(item => item.sha256 === retirement.replacementFingerprint)?.paths ?? [] : [];
     for (const certificate of source.inventory.certificates) {
       const signal = ['compromise-reported', 'revoked', 'expired', 'acm-renewal-failed', 'acm-replaced-leaf-observed', 'renewal-window']
         .find(value => certificate.findings.includes(value));
       if (!signal) continue;
       const byWorkflow = new Map();
-      for (const path of certificate.paths) {
+      const pathsForNotification = retirement?.fingerprint === certificate.fingerprint ?
+        replacementPaths.filter(path => retirement.impact.some(row => row.workflow === path.workflow && row.path === path.path &&
+          row.vantage === (path.vantage ?? null))) : [];
+      for (const path of [...certificate.paths, ...pathsForNotification]) {
         if (!path.owner?.id || path.source === 'last-observed-before-rejection' || path.status === 'unverified') continue;
         if (!byWorkflow.has(path.workflow)) byWorkflow.set(path.workflow, []);
-        byWorkflow.get(path.workflow).push(path);
+        const paths = byWorkflow.get(path.workflow);
+        if (!paths.some(row => row.path === path.path && row.vantage === path.vantage)) paths.push(path);
       }
       for (const [workflow, paths] of byWorkflow) {
         const recipients = [...new Set(paths.map(path => path.owner.id))].sort();

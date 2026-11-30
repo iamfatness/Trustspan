@@ -18,6 +18,7 @@ const files = {
   '/evidence/route53-checkout.json': ['evidence/route53-checkout.json', 'application/json; charset=utf-8'],
   '/evidence/dnssec-retirement.json': ['evidence/dnssec-retirement.json', 'application/json; charset=utf-8'],
   '/evidence/acm-renewal.json': ['evidence/acm-renewal.json', 'application/json; charset=utf-8'],
+  '/evidence/aws-private-ca-revocation.json': ['evidence/aws-private-ca-revocation.json', 'application/json; charset=utf-8'],
   '/evidence/data-retry-v1.json': ['evidence/data-retry-v1.json', 'application/json; charset=utf-8'],
   '/evidence/v0.2-baseline.json': ['evidence/v0.2-baseline.json', 'application/json; charset=utf-8'],
   '/evidence/v0.2-regression.json': ['evidence/v0.2-regression.json', 'application/json; charset=utf-8'],

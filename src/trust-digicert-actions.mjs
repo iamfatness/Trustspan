@@ -14,10 +14,10 @@ const id = value => {
   return normalized;
 };
 
-export function validateCrlUrl(value, allowed) {
+export function validateCrlUrl(value, allowed, defaultOrigins = ['https://crl3.digicert.com', 'https://crl4.digicert.com']) {
   const url = new URL(value);
   assert.ok(url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash &&
-    (allowed.has(url.origin) || ['https://crl3.digicert.com', 'https://crl4.digicert.com'].includes(url.origin)),
+    (allowed.has(url.origin) || defaultOrigins.includes(url.origin)),
   'Use an allowed HTTPS CRL URL without credentials or redirects');
   assert.match(url.pathname, /^\/[A-Za-z0-9_./-]+\.crl$/i, 'Enter the issuer CRL path');
   return url.href;
@@ -91,7 +91,7 @@ export async function readDigiRequest(provider, token, order, record, fetcher) {
   return { id: requestId, status: request.status, type, at: date(timestamp), orderId: proposal.orderId };
 }
 
-export async function fetchDigiCrl(url, fetcher) {
+export async function fetchIssuerCrl(url, fetcher) {
   const response = await fetcher(new URL(url), { headers: { accept: 'application/pkix-crl' }, redirect: 'error', signal: AbortSignal.timeout(12000) });
   assert.ok(response.ok, 'Could not read the configured issuer CRL');
   let length = 0;
@@ -104,12 +104,33 @@ export async function fetchDigiCrl(url, fetcher) {
   return Buffer.concat(chunks);
 }
 
-export function digiCrlEvidence(encoded, issuer, original, now) {
+export { fetchIssuerCrl as fetchDigiCrl, issuerCrlEvidence as digiCrlEvidence };
+
+function certificateCrlPoint(original, url, AsnParser, X509Certificate, CRLDistributionPoints) {
+  const extension = new X509Certificate(original.raw).getExtension('2.5.29.31');
+  assert.ok(extension, 'The predecessor certificate has no CRL distribution point');
+  const points = AsnParser.parse(extension.value, CRLDistributionPoints);
+  const configuredUrl = new URL(url);
+  assert.equal(configuredUrl.protocol, 'https:');
+  for (const point of points) {
+    if (point.cRLIssuer || point.reasons !== undefined) continue;
+    for (const name of point.distributionPoint?.fullName ?? []) {
+      const uri = name.uniformResourceIdentifier;
+      if (!uri || !URL.canParse(uri)) continue;
+      const presented = new URL(uri);
+      if (presented.protocol === 'http:' && !presented.port) presented.protocol = 'https:';
+      if (!presented.username && !presented.password && presented.href === configuredUrl.href) return uri;
+    }
+  }
+  assert.fail('The allowed HTTPS CRL does not match the predecessor certificate distribution point');
+}
+
+export function issuerCrlEvidence(encoded, issuer, original, now, crlUrl) {
   assert.ok(encoded.length > 0 && encoded.length <= maximumCrlBytes, 'Invalid issuer CRL size');
   require('reflect-metadata');
   const { X509Crl, X509Certificate, X509CrlReason } = require('@peculiar/x509');
   const { AsnParser } = require('@peculiar/asn1-schema');
-  const { CertificateList, IssuingDistributionPoint } = require('@peculiar/asn1-x509');
+  const { CertificateList, IssuingDistributionPoint, CRLDistributionPoints } = require('@peculiar/asn1-x509');
   const crl = new X509Crl(encoded);
   const parsed = AsnParser.parse(crl.rawData, CertificateList);
   assert.ok(parsed.tbsCertListRaw && parsed.signatureAlgorithm.isEqual(parsed.tbsCertList.signature), 'Inconsistent CRL signature algorithm');
@@ -117,7 +138,13 @@ export function digiCrlEvidence(encoded, issuer, original, now) {
   assert.ok(crl.thisUpdate.getTime() <= now + 5000 && crl.nextUpdate?.getTime() > now, 'The issuer CRL is outside its validity window');
   assert.equal(crl.getExtension('2.5.29.27'), null, 'Supply a complete issuer CRL');
   const distribution = crl.getExtension('2.5.29.28');
-  if (distribution) assert.ok(!AsnParser.parse(distribution.value, IssuingDistributionPoint).indirectCRL, 'Indirect CRLs require separate issuer binding');
+  const boundPoint = crlUrl ? certificateCrlPoint(original, crlUrl, AsnParser, X509Certificate, CRLDistributionPoints) : null;
+  if (distribution) {
+    const idp = AsnParser.parse(distribution.value, IssuingDistributionPoint);
+    assert.ok(!idp.indirectCRL, 'Indirect CRLs require separate issuer binding');
+    if (boundPoint) assert.ok(!idp.onlyContainsCACerts && !idp.onlyContainsAttributeCerts && idp.onlySomeReasons === undefined &&
+      idp.distributionPoint?.fullName?.some(name => name.uniformResourceIdentifier === boundPoint), 'The CRL partition differs from the certificate distribution point');
+  }
   const algorithm = crl.signatureAlgorithm;
   const name = algorithm.name.toUpperCase();
   const hashName = (typeof algorithm.hash === 'string' ? algorithm.hash : algorithm.hash?.name)?.toLowerCase().replace('-', '');
@@ -133,5 +160,7 @@ export function digiCrlEvidence(encoded, issuer, original, now) {
   assert.ok(entry.revocationDate.getTime() <= now + 5000, 'CRL revocation time is in the future');
   const revocationReason = entry.reason === X509CrlReason.keyCompromise ? 'key-compromise' :
     entry.reason === X509CrlReason.cACompromise ? 'ca-compromise' : null;
-  return { crlPem: crl.toString('pem'), crlSha256: digest(Buffer.from(crl.rawData)), revokedAt: entry.revocationDate.toISOString(), revocationReason };
+  return { crlPem: crl.toString('pem'), crlSha256: digest(Buffer.from(crl.rawData)), revokedAt: entry.revocationDate.toISOString(), revocationReason,
+    ...(crlUrl && { revocationCode: entry.reason === X509CrlReason.keyCompromise ? 'KEY_COMPROMISE' :
+      entry.reason === X509CrlReason.superseded ? 'SUPERSEDED' : entry.reason === X509CrlReason.cessationOfOperation ? 'CESSATION_OF_OPERATION' : null }) };
 }

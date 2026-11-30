@@ -72,6 +72,17 @@ assert.equal(acmResult.status, 'provider-applied');
 assert.equal(acmResult.client, 'verified');
 assert.equal(new X509Certificate(acmResult.providerResult.certificate).fingerprint256.replaceAll(':', '').toLowerCase(),
   acmResult.providerResult.fingerprint);
+assert.match(html, /href="\/evidence\/aws-private-ca-revocation\.json"/);
+const pcaResponse = get('/evidence/aws-private-ca-revocation.json');
+assert.equal(pcaResponse.status, 200);
+const pca = await pcaResponse.json();
+const pcaScope = verificationScope(pca.verification);
+const { payload: pcaResult } = openSignedEnvelope(pca.report, 'issuer-action-report', [pcaScope.coordinator]);
+assert.equal(pcaResult.proposal.targetSha256, pcaScope.selected.targetSha256);
+assert.equal(pcaResult.proposal.providerKind, 'aws-pca');
+assert.equal(pcaResult.status, 'provider-applied');
+assert.equal(pcaResult.client, 'verified');
+assert.equal(new X509Certificate(pcaResult.providerResult.originalCertificate).serialNumber, pcaResult.proposal.serial);
 const route53Response = get('/evidence/route53-checkout.json');
 assert.equal(route53Response.status, 200);
 const route53 = await route53Response.json();

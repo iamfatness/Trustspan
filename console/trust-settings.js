@@ -754,9 +754,22 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const role = field(form, 'ACM renewal role', { choices: [['', 'Choose a scoped action role'],
           ...(source.acmWriteRoles ?? []).map(arn => [arn, arn])], value: saved?.awsRole ?? '' });
         const issuer = field(form, 'ACM issuing CA certificate (PEM)', { type: 'textarea', value: saved?.issuerCertificate });
+        const allowRevoke = field(form, 'Enable exact-leaf AWS Private CA revocation', { type: 'checkbox', value: saved?.privateCaEnabled });
+        const authority = field(form, 'AWS Private CA ARN', { value: saved?.privateCa?.authority });
+        const crlUrl = field(form, 'AWS Private CA CRL URL', { type: 'url', value: saved?.privateCa?.crlUrl,
+          hint: 'Enter the allowed HTTPS URL for the predecessor’s certificate revocation list.' });
+        const toggleRevocation = () => {
+          for (const input of [authority, crlUrl]) {
+            input.closest('label').hidden = !allowRevoke.checked;
+            input.required = allowRevoke.checked;
+          }
+        };
+        allowRevoke.addEventListener('change', toggleRevocation);
+        toggleRevocation();
         const binding = { provider: source.id, providerRevision: source.revision, revision: saved?.revision ?? null, token: '' };
         perform(form, 'Save ACM renewal access', async () => {
-          await api('issuer-write-access', { ...binding, configuration: { awsRole: role.value, issuerCertificate: issuer.value.trim() } });
+          await api('issuer-write-access', { ...binding, configuration: { awsRole: role.value, issuerCertificate: issuer.value.trim(),
+            ...(allowRevoke.checked && { privateCa: { authority: authority.value.trim(), crlUrl: crlUrl.value.trim() } }) } });
           await render();
         });
         if (saved) perform(node(details, 'form', '', 'trust-form'), 'Remove ACM renewal access', async () => {
@@ -851,13 +864,15 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       for (const record of records) {
         const proposal = record.proposal;
         const acm = proposal.providerKind === 'aws-acm';
+        const pca = proposal.providerKind === 'aws-pca';
         const query = 'issuer-action?id=' + proposal.id;
         const item = node(block, 'details', '', 'trust-draft');
         const statusLabel = { pending: 'Awaiting approval', approved: 'Approved', dispatching: 'Request sent to issuer',
-          uncertain: 'Issuer result unconfirmed', 'provider-pending': acm ? 'ACM renewal pending' : record.providerRequest?.status === 'approved' ?
-            'Awaiting issuer evidence' : 'CertCentral request pending', 'provider-rejected': acm ? 'ACM renewal unsuccessful' : 'Rejected by CertCentral',
+          uncertain: 'Issuer result unconfirmed', 'provider-pending': pca ? 'Awaiting signed Private CA CRL' : acm ? 'ACM renewal pending' :
+            record.providerRequest?.status === 'approved' ? 'Awaiting issuer evidence' : 'CertCentral request pending',
+          'provider-rejected': pca ? 'Private CA revocation unsuccessful' : acm ? 'ACM renewal unsuccessful' : 'Rejected by CertCentral',
           'provider-applied': 'Issuer confirmed', cancelled: 'Withdrawn' };
-        node(item, 'summary', [acm ? 'ACM renewal' : proposal.action === 'renew' ? 'Replacement' : 'Revocation',
+        node(item, 'summary', [pca ? 'AWS Private CA revocation' : acm ? 'ACM renewal' : proposal.action === 'renew' ? 'Replacement' : 'Revocation',
           proposal.provider, proposal.fingerprint.slice(0, 12) + '…', statusLabel[record.status] ?? words(record.status)].join(' · '));
         node(item, 'p', proposal.reason);
         node(item, 'p', 'Requested by ' + proposal.operator + (record.approval ? ' · Approved by ' + record.approval.actor : ''), 'meta');
@@ -867,6 +882,10 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         if (acm) {
           node(item, 'code', proposal.certificateArn, 'trust-fingerprint');
           if (proposal.certificateType === 'AMAZON_ISSUED') node(item, 'p', 'AWS charges a fee for this public ACM renewal.', 'meta');
+        }
+        if (pca) {
+          node(item, 'code', proposal.privateCa.authority, 'trust-fingerprint');
+          node(item, 'p', 'Approved serial · ' + proposal.serial + ' · ' + words(proposal.revocationReason), 'meta');
         }
         if (proposal.orderId) node(item, 'p', 'CertCentral order ' + proposal.orderId + ' · Certificate ' + proposal.certificateId, 'meta');
         if (record.providerRequest) node(item, 'p', 'CertCentral request ' + record.providerRequest.id + ' · ' + record.providerRequest.status, 'meta');
@@ -893,7 +912,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         }
         if (target.issuerActions === 'operator' && proposal.operator === target.principal) {
           if (record.status === 'approved') perform(node(item, 'form', '', 'trust-form'),
-            acm ? 'Submit approved renewal to ACM' : proposal.providerKind === 'digicert' ? 'Submit to CertCentral' : 'Execute approved ' + proposal.action, async () => {
+            pca ? 'Submit approved revocation to Private CA' : acm ? 'Submit approved renewal to ACM' : proposal.providerKind === 'digicert' ?
+              'Submit to CertCentral' : 'Execute approved ' + proposal.action, async () => {
             await api(query + '&operation=execute', {});
             await render();
           });
@@ -904,7 +924,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           if (['uncertain', 'dispatching', 'provider-pending'].includes(record.status)) {
             const form = node(item, 'form', '', 'trust-form');
             const serial = !acm && proposal.action === 'renew' && proposal.providerKind !== 'digicert' ? field(form, 'Replacement serial from Vault') : null;
-            perform(form, acm ? 'Check ACM renewal status' : proposal.providerKind === 'digicert' ? 'Check CertCentral status' : 'Reconcile issuer result', async () => {
+            perform(form, pca ? 'Check Private CA CRL' : acm ? 'Check ACM renewal status' : proposal.providerKind === 'digicert' ?
+              'Check CertCentral status' : 'Reconcile issuer result', async () => {
               await api(query + '&operation=reconcile', { serial: serial?.value.trim() ?? null });
               await render();
             });
@@ -930,6 +951,24 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             const cert = node(item, 'details', '', 'trust-draft');
             node(cert, 'summary', 'Issued certificate (PEM)');
             node(cert, 'pre', record.providerResult.certificate, 'trust-collector-config');
+          }
+          if (acm && proposal.certificateType === 'PRIVATE' && target.issuerActions === 'operator' &&
+            view.issuers.some(source => source.id === proposal.provider && source.actionAccess?.active && source.actionAccess.privateCaEnabled)) {
+            const revoke = node(item, 'details', '', 'trust-draft');
+            node(revoke, 'summary', 'Request Private CA predecessor revocation');
+            const form = node(revoke, 'form', '', 'trust-form');
+            node(form, 'p', 'Every affected location must verify the replacement before the predecessor can be revoked.', 'meta');
+            const reason = field(form, 'Private CA revocation reason', { choices: [['SUPERSEDED', 'Superseded'], ['KEY_COMPROMISE', 'Key compromise'],
+              ['CESSATION_OF_OPERATION', 'Cessation of operation']] });
+            const note = field(form, 'Private CA change note', { type: 'textarea' });
+            note.minLength = 10;
+            note.maxLength = 1200;
+            perform(form, 'Request Private CA revocation approval', async () => {
+              await api('issuer-action?operation=propose', { provider: proposal.provider, fingerprint: proposal.fingerprint,
+                certificateArn: proposal.certificateArn, renewal: proposal.id, action: 'revoke', reason: note.value.trim(), csr: null,
+                revocationReason: reason.value });
+              await render();
+            });
           }
         }
         const exportForm = node(item, 'form', '', 'trust-form');

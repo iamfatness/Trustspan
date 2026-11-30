@@ -6,7 +6,7 @@ import { digest, freshness, openSignedEnvelope, seal } from './operator-evidence
 import { assessImpact } from './trust-impact.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { acmRenewable, certificateMetadata, digiCertRequest, digiId, vaultRequest } from './trust-issuers.mjs';
-import { digiCrlEvidence, eligibleDigiOrder, fetchDigiCrl, readDigiOrder, readDigiRequest, sendDigiAction, validateCrlUrl } from './trust-digicert-actions.mjs';
+import { digiCrlEvidence, eligibleDigiOrder, fetchDigiCrl, issuerCrlEvidence, readDigiOrder, readDigiRequest, sendDigiAction, validateCrlUrl } from './trust-digicert-actions.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { restoreSchema } from './restore-guard.mjs';
 
@@ -21,6 +21,7 @@ const rawSerial = serial => serial.replaceAll(/[:-]/g, '').toLowerCase().replace
 const pem = (text, label) => typeof text === 'string' && text.length <= 16384 &&
   new RegExp('^-----BEGIN ' + label + '-----\\r?\\n(?:[A-Za-z0-9+/=]+\\r?\\n)+-----END ' + label + '-----(?:\\r?\\n)?$').test(text);
 const reads = ['pending', 'approved', 'dispatching', 'uncertain', 'provider-pending', 'provider-applied'];
+const privateCaReasons = ['KEY_COMPROMISE', 'SUPERSEDED', 'CESSATION_OF_OPERATION'];
 const require = createRequire(import.meta.url);
 
 function x509() {
@@ -192,14 +193,20 @@ export class IssuerActions {
       if (input.configuration === null) {
         this.db.prepare('DELETE FROM trust_issuer_writes WHERE scope=? AND provider=?').run(scope, provider.id);
       } else if (provider.config.kind === 'aws-acm') {
-        requireShape(input.configuration, ['awsRole', 'issuerCertificate']);
-        const { awsRole, issuerCertificate } = input.configuration;
+        requireShape(input.configuration, ['awsRole', 'issuerCertificate', ...(Object.hasOwn(input.configuration, 'privateCa') ? ['privateCa'] : [])]);
+        const { awsRole, issuerCertificate, privateCa } = input.configuration;
         assert.equal(input.token, '', 'ACM action access uses the registered AWS role');
         assert.ok(this.issuers.acm.actionRoles(target, provider.config.aws).includes(awsRole), 'Choose a separate approved ACM renewal role');
         const issuer = certificate(issuerCertificate);
         assert.ok(issuer.ca, 'Pin the ACM issuing CA certificate');
+        let revocation;
+        if (privateCa) {
+          requireShape(privateCa, ['authority', 'crlUrl']);
+          this.issuers.acm.validatePrivateCa(target, provider.config.aws, awsRole, privateCa.authority);
+          revocation = { authority: privateCa.authority, crlUrl: validateCrlUrl(privateCa.crlUrl, this.setup.allowed, []) };
+        }
         this.#saveAccess(scope, provider, { providerRevision: provider.revision, awsRole, issuerCertificate: issuer.toString(),
-          issuerFingerprint: fingerprint(issuer) }, '', existing);
+          issuerFingerprint: fingerprint(issuer), ...(revocation && { privateCa: revocation }) }, '', existing);
       } else {
         const digi = provider.config.kind === 'digicert';
         requireShape(input.configuration, ['role', 'ttlHours', 'issuerCertificate', 'allowRevoke', ...(digi ? ['allowReissue', 'crlUrl'] : [])]);
@@ -266,14 +273,15 @@ export class IssuerActions {
 
   #managedHistory(target, provider, revision) {
     const rows = this.db.prepare("SELECT document FROM trust_issuer_actions WHERE scope=? AND provider=? AND status='provider-applied'" +
-      " AND json_extract(document,'$.proposal.providerKind')='digicert' AND json_extract(document,'$.proposal.providerRevision')=?" +
+      " AND json_extract(document,'$.proposal.providerKind') IN ('digicert','aws-pca') AND json_extract(document,'$.proposal.providerRevision')=?" +
       ' ORDER BY rowid DESC LIMIT 500').all(this.setup.scope(target), provider, revision);
     const leaves = new Map();
     for (const row of rows) {
       const { proposal, providerResult } = JSON.parse(row.document);
       if (leaves.has(proposal.fingerprint)) continue;
       leaves.set(proposal.fingerprint, certificateMetadata(providerResult.originalCertificate, {
-        externalId: proposal.certificateId, orderId: proposal.orderId, historical: true, renewed: proposal.action === 'renew',
+        externalId: proposal.certificateArn ?? proposal.certificateId, ...(proposal.orderId && { orderId: proposal.orderId }),
+        historical: true, renewed: proposal.action === 'renew',
         providerStatus: proposal.action === 'revoke' ? 'revoked' : 'issued', revokedAt: providerResult.revokedAt,
         reason: providerResult.revocationReason ?? null,
       }));
@@ -303,6 +311,75 @@ export class IssuerActions {
     return this.db.prepare('SELECT hold_id FROM restore_guard WHERE singleton=1').get()?.hold_id ?? null;
   }
 
+  #insertAction(target, body, csr) {
+    const proposal = { ...body, id: hash(body) };
+    const current = this.db.prepare('SELECT id FROM trust_issuer_actions WHERE scope=? AND provider=? AND fingerprint=? AND action=?' +
+      ' AND status IN (' + reads.map(() => '?').join(',') + ') ORDER BY rowid DESC LIMIT 1')
+      .get(body.targetSha256, body.provider, body.fingerprint, body.action, ...reads);
+    if (current) {
+      const row = this.read(target, current.id);
+      assert.deepEqual(row.proposal, { ...proposal, at: row.proposal.at, id: row.proposal.id }, 'An issuer request already covers this certificate and action');
+      return row;
+    }
+    const document = { proposal, status: 'pending' };
+    this.db.prepare('INSERT INTO trust_issuer_actions VALUES (?,?,?,?,?,?,?,?)')
+      .run(body.targetSha256, proposal.id, body.provider, body.fingerprint, body.action, document.status, JSON.stringify(document), csr);
+    return document;
+  }
+
+  #pcaRenewal(target, id, provider) {
+    const renewal = this.read(target, id);
+    assert.ok(renewal.status === 'provider-applied' && renewal.proposal.providerKind === 'aws-acm' && renewal.proposal.certificateType === 'PRIVATE' &&
+      renewal.proposal.provider === provider.id && renewal.proposal.providerRevision === provider.revision,
+    'Choose an observed private ACM renewal from the current issuer enrollment');
+    return renewal;
+  }
+
+  #replacementProof(target, renewal, now) {
+    const report = this.report(target, renewal.proposal.id, now);
+    assert.ok(report.client === 'verified' && renewal.proposal.impact.every(row =>
+      report.observations.find(proof => proof.workflow === row.workflow)?.paths.find(path => path.path.id === row.path)?.owner?.id === row.owner),
+    'Verify the replacement at every approved location and confirm current ownership before revoking the predecessor');
+    return report.evidence;
+  }
+
+  async #checkPca(target, provider, access, renewal) {
+    assert.ok(access.privateCa, 'Configure AWS Private CA revocation access');
+    const { certificateArn } = renewal.proposal;
+    const current = await this.issuers.acm.inspect(target, provider.config.aws, certificateArn);
+    const issuer = certificate(access.issuerCertificate);
+    const original = certificate(renewal.providerResult.originalCertificate);
+    expectedLeaf(original, issuer);
+    assert.ok(current.leaf && fingerprint(current.leaf) === renewal.providerResult.fingerprint && current.resource.state === 'ISSUED' &&
+      current.resource.type === 'PRIVATE' && current.resource.privateCaArn === access.privateCa.authority,
+    'ACM no longer reports the verified replacement under the enrolled Private CA');
+    expectedLeaf(current.leaf, issuer);
+    const crl = await fetchDigiCrl(access.privateCa.crlUrl, this.fetcher);
+    assert.equal(issuerCrlEvidence(crl, issuer, original, Date.now(), access.privateCa.crlUrl), null, 'The predecessor already appears in the issuer CRL');
+    return original;
+  }
+
+  async #proposePca(target, principal, input, provider, access) {
+    requireShape(input, ['provider', 'fingerprint', 'action', 'reason', 'csr', 'certificateArn', 'renewal', 'revocationReason']);
+    assert.ok(input.csr === null && privateCaReasons.includes(input.revocationReason), 'Choose a supported Private CA revocation reason');
+    const renewal = this.#pcaRenewal(target, input.renewal, provider);
+    assert.equal(input.fingerprint, renewal.proposal.fingerprint, 'Choose the approved predecessor leaf');
+    assert.equal(input.certificateArn, renewal.proposal.certificateArn, 'Choose the approved ACM certificate ARN');
+    const original = await this.#checkPca(target, provider, access, renewal);
+    return this.trust.transaction(() => {
+      const now = Date.now();
+      assert.equal(this.#connection(target, provider.id).access.revision, access.revision, 'Issuer action settings changed');
+      this.#replacementProof(target, renewal, now);
+      const body = { targetSha256: this.setup.scope(target), provider: provider.id, providerRevision: provider.revision, accessRevision: access.revision,
+        issuerFingerprint: access.issuerFingerprint, action: 'revoke', fingerprint: input.fingerprint, serial: original.serialNumber,
+        operator: principal.id, reason: input.reason.trim(), at: date(now), replacement: null, ttlHours: null, signingRole: null,
+        impact: renewal.proposal.impact, providerKind: 'aws-pca', certificateArn: input.certificateArn, renewal: input.renewal,
+        replacementFingerprint: renewal.providerResult.fingerprint, revocationReason: input.revocationReason,
+        privateCa: access.privateCa, awsRole: access.awsRole, generation: this.#generation() };
+      return this.#insertAction(target, body, null);
+    });
+  }
+
   async propose(target, principal, input, now = Date.now()) {
     assert.equal(principal.role, 'operator', 'Operator access is required');
     assert.ok(input && typeof input === 'object', 'Enter an issuer action request');
@@ -311,6 +388,7 @@ export class IssuerActions {
     assert.ok(typeof input.reason === 'string' && input.reason.trim().length >= 10 && input.reason.length <= 1200, 'Record the certificate change reason');
     const { provider, access } = this.#connection(target, input.provider);
     const acm = provider.config.kind === 'aws-acm';
+    if (acm && input.action === 'revoke') return this.#proposePca(target, principal, input, provider, access);
     requireShape(input, ['provider', 'fingerprint', 'action', 'reason', 'csr', ...(acm ? ['certificateArn'] : [])]);
     assert.ok(input.action === 'renew' && (access.role || access.allowReissue || acm) || input.action === 'revoke' && access.allowRevoke,
       'This issuer action is not enabled');
@@ -358,19 +436,7 @@ export class IssuerActions {
         serial: providerIntent ? old.leaf.serialNumber : record.externalId,
         operator: principal.id, reason: input.reason.trim(), at: date(now), replacement, ttlHours: replacement ? access.ttlHours ?? null : null,
         signingRole: replacement ? access.role ?? null : null, impact, ...providerIntent };
-      const proposal = { ...body, id: hash(body) };
-      const current = this.db.prepare('SELECT id FROM trust_issuer_actions WHERE scope=? AND provider=? AND fingerprint=? AND action=?' +
-        ' AND status IN (' + reads.map(() => '?').join(',') + ') ORDER BY rowid DESC LIMIT 1')
-        .get(targetSha256, provider.id, input.fingerprint, input.action, ...reads);
-      if (current) {
-        const row = this.read(target, current.id);
-        assert.deepEqual(row.proposal, { ...proposal, at: row.proposal.at, id: row.proposal.id }, 'An issuer request already covers this certificate and action');
-        return row;
-      }
-      const document = { proposal, status: 'pending' };
-      this.db.prepare('INSERT INTO trust_issuer_actions VALUES (?,?,?,?,?,?,?,?)')
-        .run(targetSha256, proposal.id, provider.id, input.fingerprint, proposal.action, document.status, JSON.stringify(document), input.csr);
-      return document;
+      return this.#insertAction(target, body, input.csr);
     });
   }
 
@@ -413,6 +479,7 @@ export class IssuerActions {
     if (['dispatching', 'uncertain', 'provider-pending', 'provider-rejected', 'provider-applied'].includes(record.status)) return this.read(target, id);
     assert.equal(record.status, 'approved', 'Independent approval is required');
     const { access, provider } = this.#checkedConnection(target, proposal);
+    if (proposal.providerKind === 'aws-pca') return this.#executePca(target, record, provider, access);
     const acm = proposal.providerKind === 'aws-acm';
     const previous = await this.#read(target, provider, proposal.certificateArn ?? proposal.certificateId ?? proposal.serial);
     assert.equal(fingerprint(previous.leaf), proposal.fingerprint, 'The target serial no longer matches the approved leaf');
@@ -446,9 +513,7 @@ export class IssuerActions {
       }
       if (acm) {
         assert.equal(proposal.generation, this.#generation(), 'Request new approval after coordinator restoration');
-        const busy = this.db.prepare("SELECT 1 FROM trust_issuer_actions WHERE id!=? AND status IN ('dispatching','uncertain','provider-pending') AND" +
-          " json_extract(document,'$.proposal.certificateArn')=?").get(id, proposal.certificateArn);
-        assert.ok(!busy, 'An ACM renewal on this certificate is awaiting provider confirmation');
+        this.#assertAcmAvailable(proposal);
       }
       this.#save({ ...current, status: 'dispatching', dispatchedAt: date(at),
         ...((proposal.providerKind === 'digicert' || acm) && { dispatchedCertificate: previous.leaf.toString() }) });
@@ -497,6 +562,10 @@ export class IssuerActions {
     if (['provider-applied', 'provider-rejected'].includes(record.status)) return record;
     assert.ok(['dispatching', 'uncertain', 'provider-pending'].includes(record.status), 'No issuer call is awaiting reconciliation');
     if (record.proposal.providerKind === 'digicert') return this.#reconcileDigi(target, id);
+    if (record.proposal.providerKind === 'aws-pca') {
+      assert.equal(serial, null, 'AWS Private CA revocation is reconciled against the approved serial');
+      return this.#reconcilePca(target, id);
+    }
     if (record.proposal.providerKind === 'aws-acm') {
       assert.equal(serial, null, 'ACM renewal is reconciled on the approved certificate ARN');
       return this.#reconcileAcm(target, id);
@@ -505,17 +574,84 @@ export class IssuerActions {
     return this.#reconcile(target, id, provider, record.proposal.action === 'revoke' ? record.proposal.serial : serial);
   }
 
+  async #executePca(target, record, provider, access) {
+    const { proposal } = record;
+    const renewal = this.#pcaRenewal(target, proposal.renewal, provider);
+    const original = await this.#checkPca(target, provider, access, renewal);
+    assert.equal(fingerprint(original), proposal.fingerprint);
+    assert.deepEqual(access.privateCa, proposal.privateCa);
+    assert.equal(access.awsRole, proposal.awsRole);
+    const claimed = this.trust.transaction(() => {
+      const current = this.read(target, proposal.id);
+      if (current.status !== 'approved') return false;
+      assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+      assert.equal(this.#generation(), proposal.generation, 'Request new approval after coordinator restoration');
+      this.#checkedConnection(target, proposal);
+      const now = Date.now();
+      validatedApproval(current.approval.document, proposal, this.trust.scope(target), now);
+      const replacementProof = this.#replacementProof(target, renewal, now);
+      this.#assertAcmAvailable(proposal);
+      this.#save({ ...current, status: 'dispatching', dispatchedAt: date(now), replacementProof,
+        dispatchedCertificate: original.toString() });
+      return true;
+    });
+    if (!claimed) return this.read(target, proposal.id);
+    return this.#submitAwsIssuer(target, proposal.id, () => this.issuers.acm.revoke(target, provider.config.aws,
+      access.awsRole, proposal.certificateArn, proposal.privateCa.authority, proposal.serial, proposal.revocationReason),
+    () => this.#reconcilePca(target, proposal.id), 'AWS Private CA revocation');
+  }
+
+  #assertAcmAvailable(proposal) {
+    const busy = this.db.prepare("SELECT 1 FROM trust_issuer_actions WHERE id!=? AND status IN ('dispatching','uncertain','provider-pending') AND" +
+      " json_extract(document,'$.proposal.certificateArn')=?").get(proposal.id, proposal.certificateArn);
+    assert.ok(!busy, 'Another ACM or Private CA action on this certificate is awaiting provider confirmation');
+  }
+
+  async #reconcilePca(target, id) {
+    const record = this.read(target, id);
+    if (['provider-applied', 'provider-rejected'].includes(record.status)) return record;
+    const { proposal } = record;
+    const { access } = this.#checkedConnection(target, proposal);
+    const original = certificate(record.dispatchedCertificate);
+    const issuer = certificate(access.issuerCertificate);
+    assert.equal(fingerprint(original), proposal.fingerprint);
+    assert.deepEqual(access.privateCa, proposal.privateCa);
+    expectedLeaf(original, issuer);
+    const encoded = await fetchDigiCrl(proposal.privateCa.crlUrl, this.fetcher);
+    const now = Date.now();
+    const proof = issuerCrlEvidence(encoded, issuer, original, now, proposal.privateCa.crlUrl);
+    if (!proof) return this.read(target, id);
+    assert.ok(proof.revocationCode === proposal.revocationReason && Date.parse(proof.revokedAt) >= Date.parse(record.dispatchedAt) - 1000,
+      'The signed Private CA CRL entry differs from the approved revocation');
+    const saved = this.trust.transaction(() => {
+      const current = this.read(target, id);
+      if (!['dispatching', 'uncertain', 'provider-pending'].includes(current.status)) return current;
+      assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+      this.#checkedConnection(target, proposal);
+      const { dispatchedCertificate, diagnostic, ...evidence } = current;
+      return this.#save({ ...evidence, status: 'provider-applied', providerResult: { at: date(now), serial: proposal.serial,
+        fingerprint: proposal.fingerprint, issuerCertificate: issuer.toString(), originalCertificate: original.toString(), ...proof } });
+    });
+    this.issuers.notify(target, proposal.provider, now, proposal);
+    return saved;
+  }
+
   async #submitAcm(target, id, provider, access) {
     const { proposal } = this.read(target, id);
+    return this.#submitAwsIssuer(target, id, () => this.issuers.acm.renew(target, provider.config.aws, access.awsRole, proposal.certificateArn),
+      () => this.#reconcileAcm(target, id), 'ACM renewal');
+  }
+
+  async #submitAwsIssuer(target, id, dispatch, reconcile, operation) {
     try {
-      await this.issuers.acm.renew(target, provider.config.aws, access.awsRole, proposal.certificateArn);
+      await dispatch();
     } catch (error) {
       const rejected = ['AccessDeniedException', 'InvalidArnException', 'ResourceNotFoundException', 'ValidationException'].includes(error.name);
       return this.trust.transaction(() => {
         const current = this.read(target, id);
         if (current.status !== 'dispatching') return current;
         return this.#save({ ...current, status: rejected ? 'provider-rejected' : 'uncertain', acknowledged: false,
-          diagnostic: rejected ? 'ACM declined the renewal.' : 'ACM did not confirm submission. Check the enrolled ARN without resubmitting.' });
+          diagnostic: rejected ? operation + ' was declined by the provider.' : operation + ' submission is unconfirmed. Check provider evidence before continuing.' });
       });
     }
     this.trust.transaction(() => {
@@ -523,7 +659,7 @@ export class IssuerActions {
       if (!['dispatching', 'uncertain'].includes(current.status)) return;
       this.#save({ ...current, status: 'provider-pending', acknowledged: true });
     });
-    return this.#reconcileAcm(target, id).catch(() => this.read(target, id));
+    return reconcile().catch(() => this.read(target, id));
   }
 
   async #reconcileAcm(target, id) {
@@ -632,8 +768,8 @@ export class IssuerActions {
     this.nextPollAt = now + 60_000;
     const configured = new Map([...targets].map(target => [this.setup.scope(target), target]));
     const query = this.db.prepare("SELECT id,scope,rowid AS sequence,json_extract(document,'$.proposal.providerKind') AS kind FROM trust_issuer_actions WHERE rowid>? AND" +
-      " ((status IN ('provider-pending','uncertain') AND json_extract(document,'$.proposal.providerKind') IN ('digicert','aws-acm')) OR" +
-      " (status='dispatching' AND json_extract(document,'$.proposal.providerKind')='aws-acm' AND json_extract(document,'$.dispatchedAt')<=?))" +
+      " ((status IN ('provider-pending','uncertain') AND json_extract(document,'$.proposal.providerKind') IN ('digicert','aws-acm','aws-pca')) OR" +
+      " (status='dispatching' AND json_extract(document,'$.proposal.providerKind') IN ('aws-acm','aws-pca') AND json_extract(document,'$.dispatchedAt')<=?))" +
       ' ORDER BY rowid LIMIT 16');
     const candidates = query.all(this.pollCursor, date(now - 60_000));
     if (!candidates.length) this.pollCursor = 0;
@@ -642,7 +778,9 @@ export class IssuerActions {
       this.pollCursor = sequence;
       if (this.polling.has(id) || !configured.has(scope)) continue;
       this.polling.add(id);
-      const result = kind === 'aws-acm' ? this.#reconcileAcm(configured.get(scope), id) : this.#reconcileDigi(configured.get(scope), id);
+      const target = configured.get(scope);
+      const result = kind === 'aws-pca' ? this.#reconcilePca(target, id) : kind === 'aws-acm' ?
+        this.#reconcileAcm(target, id) : this.#reconcileDigi(target, id);
       void result.catch(() => {}).finally(() => this.polling.delete(id));
     }
   }
@@ -694,7 +832,7 @@ export class IssuerActions {
     const scope = this.setup.scope(target);
     return this.db.prepare('SELECT document FROM trust_issuer_actions WHERE scope=? ORDER BY rowid DESC LIMIT 30').all(scope)
       .map(row => {
-        const { dispatchedCertificate, ...record } = JSON.parse(row.document);
+        const { dispatchedCertificate, replacementProof, ...record } = JSON.parse(row.document);
         if (record.providerResult?.crlPem) {
           const { crlPem, ...providerResult } = record.providerResult;
           return { ...record, providerResult };
@@ -738,8 +876,9 @@ export function issuerClientState(record, observations, unresolved) {
     if (check?.status !== 'healthy' || check.observedAt <= record.providerResult.at || !check.identitySha256 ||
       check.identitySha256 === record.proposal.fingerprint || (check.outcome && check.outcome.observedAt <= record.providerResult.at) ||
       check.decisions?.some(decision => decision.observedAt <= record.providerResult.at)) return false;
-    return record.proposal.action === 'renew' ? check.identitySha256 === record.providerResult.fingerprint :
-      check.retirement?.identitySha256 === record.proposal.fingerprint && check.retirement.outcome === 'rejected';
+    if (record.proposal.action === 'renew') return check.identitySha256 === record.providerResult.fingerprint;
+    const retired = check.retirement?.identitySha256 === record.proposal.fingerprint && check.retirement.outcome === 'rejected';
+    return retired && (record.proposal.providerKind !== 'aws-pca' || check.identitySha256 === record.proposal.replacementFingerprint);
   }) ? 'verified' : 'unverified';
 }
 
@@ -754,6 +893,23 @@ export function verifyIssuerApproval(record, scope) {
     assert.match(proposal.certificateArn, /^arn:(aws|aws-cn|aws-us-gov):acm:[a-z0-9-]+:[0-9]{12}:certificate\/[0-9a-f-]{36}$/);
     if (record.providerFailureAt) assert.ok(record.status === 'provider-rejected' && record.acknowledged === true && dispatchedAt &&
       record.providerFailureAt >= dispatchedAt && record.providerFailureAt <= record.at, 'ACM failure predates the submitted renewal');
+  }
+  if (proposal.providerKind === 'aws-pca') {
+    assert.ok(proposal.action === 'revoke' && proposal.replacement === null && proposal.impact.length && privateCaReasons.includes(proposal.revocationReason));
+    assert.match(proposal.privateCa.authority, /^arn:(aws|aws-cn|aws-us-gov):acm-pca:[a-z0-9-]+:[0-9]{12}:certificate-authority\/[0-9a-f-]{36}$/);
+    assert.match(proposal.replacementFingerprint, sha256);
+    assert.notEqual(proposal.replacementFingerprint, proposal.fingerprint);
+    if (dispatchedAt) {
+      const { payload: renewal } = openSignedEnvelope(record.replacementProof, 'issuer-action-report', [scope.coordinator]);
+      assert.ok(renewal.proposal.providerKind === 'aws-acm' && renewal.proposal.certificateType === 'PRIVATE' && renewal.proposal.id === proposal.renewal &&
+        renewal.at === dispatchedAt && renewal.status === 'provider-applied' && renewal.client === 'verified');
+      verifyIssuerApproval(renewal, scope);
+      assert.equal(renewal.proposal.certificateArn, proposal.certificateArn);
+      assert.equal(renewal.proposal.issuerFingerprint, proposal.issuerFingerprint);
+      assert.equal(renewal.proposal.fingerprint, proposal.fingerprint);
+      assert.equal(renewal.providerResult.fingerprint, proposal.replacementFingerprint);
+      assert.deepEqual(renewal.proposal.impact, proposal.impact);
+    }
   }
   if (dispatchedAt) {
     assert.ok(approval && approval.actor !== proposal.operator && approval.at <= dispatchedAt, 'Issuer dispatch lacks independent approval');
@@ -789,6 +945,12 @@ export function verifyIssuerApproval(record, scope) {
         const proof = digiCrlEvidence(Buffer.from(record.providerResult.crlPem), issuer, original, Date.parse(record.providerResult.at));
         assert.equal(proof?.crlSha256, record.providerResult.crlSha256);
         assert.equal(proof?.revokedAt, record.providerResult.revokedAt);
+        assert.equal(proof?.revocationReason, record.providerResult.revocationReason);
+      } else if (proposal.providerKind === 'aws-pca') {
+        const proof = issuerCrlEvidence(Buffer.from(record.providerResult.crlPem), issuer, original, Date.parse(record.providerResult.at), proposal.privateCa.crlUrl);
+        assert.equal(proof?.crlSha256, record.providerResult.crlSha256);
+        assert.equal(proof?.revokedAt, record.providerResult.revokedAt);
+        assert.equal(proof?.revocationCode, proposal.revocationReason);
         assert.equal(proof?.revocationReason, record.providerResult.revocationReason);
       }
     }
