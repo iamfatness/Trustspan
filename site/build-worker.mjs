@@ -48,6 +48,7 @@ const files = {
   '/evidence/acme-retirement.json': ['evidence/acme-retirement.json', 'application/json; charset=utf-8'],
   '/evidence/google-ca-checkout.json': ['evidence/google-ca-checkout.json', 'application/json; charset=utf-8'],
   '/evidence/google-ca-retirement.json': ['evidence/google-ca-retirement.json', 'application/json; charset=utf-8'],
+  '/evidence/google-ca-issuance.json': ['evidence/google-ca-issuance.json', 'application/json; charset=utf-8'],
   '/evidence/certificate-transparency.json': ['evidence/certificate-transparency.json', 'application/json; charset=utf-8'],
   '/evidence/data-retry-v1.json': ['evidence/data-retry-v1.json', 'application/json; charset=utf-8'],
   '/evidence/v0.2-baseline.json': ['evidence/v0.2-baseline.json', 'application/json; charset=utf-8'],

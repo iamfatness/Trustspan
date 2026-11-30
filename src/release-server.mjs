@@ -328,7 +328,7 @@ async function handle(req, res) {
           } };
           if (source.kind === 'google-ca') return !access ? source : { ...source, actionAccess: {
             revision: access.revision, active: access.providerRevision === source.revision,
-            issuerFingerprint: access.issuerFingerprint,
+            issuerFingerprint: access.issuerFingerprint, ...(access.allowIssue && { allowIssue: true }),
             ...(canEdit && { serviceAccount: access.serviceAccount, issuerCertificate: access.issuerCertificate }),
           } };
           if (!access || !['vault-pki', 'digicert'].includes(source.kind)) return source;

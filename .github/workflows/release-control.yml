@@ -91,6 +91,7 @@ jobs:
       - run: node test/control/acme-retirement.mjs
       - run: node test/control/google-ca.mjs
       - run: node test/control/acme-retirement.mjs --google-ca
+      - run: node test/control/acme-retirement.mjs --google-ca --issue
       - run: node test/control/azure-key-vault.mjs
       - run: node test/control/dns-providers.mjs
       - run: node test/control/route53.mjs

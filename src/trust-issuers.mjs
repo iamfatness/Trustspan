@@ -7,7 +7,7 @@ import { azureBearer, azureGuid } from './trust-azure-auth.mjs';
 import { ctFinding, ctOrigin, ctPolicy, isPublicCtHostname, readCertificateTransparency } from './trust-certificate-transparency.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { acmeAccountKey, acmeInventoryPolicy, readEnrolledAcmeLeaf } from './trust-acme.mjs';
-import { googleCaCertificateName, googleCaKey, googleCaOrigin, googleCaParent, googleCaPolicy, googleCaRecord,
+import { googleCaCertificateName, googleCaCreateRequest, googleCaKey, googleCaOrigin, googleCaParent, googleCaPolicy, googleCaRecord, googleCaTemplateName,
   googleTokenRequest, googleTokenUrl } from './trust-google-ca.mjs';
 
 const certSerial = /^[a-f0-9]{2}(?:[:-][a-f0-9]{2}){1,63}$/i;
@@ -329,7 +329,33 @@ export async function googleCaCertificate(config, token, name, fetcher, revocati
   }, false, revocation);
   const metadata = googleCaRecord(parent, result);
   assert.equal(metadata.externalId, name, 'Google CA Service returned a different certificate resource');
-  return { ...metadata, leaf: new X509Certificate(result.pemCertificate) };
+  return { ...metadata, leaf: new X509Certificate(result.pemCertificate), template: result.certificateTemplate || null,
+    createdAt: typeof result.createTime === 'string' && Number.isFinite(Date.parse(result.createTime)) ? new Date(result.createTime).toISOString() : null };
+}
+
+export async function requireGoogleEnterprise(config, token, fetcher) {
+  const name = googleCaParent(config);
+  const pool = await get(fetcher, googleCaOrigin, '/v1/' + name, { accept: 'application/json', authorization: 'Bearer ' + token });
+  assert.ok(pool?.name === name && pool.tier === 'ENTERPRISE', 'Use an enrolled Enterprise Google CA pool for replacement issuance');
+  assert.notEqual(pool.issuancePolicy?.allowedIssuanceModes?.allowCsrBasedIssuance, false, 'The Google CA pool does not allow CSR issuance');
+  return hash(pool.issuancePolicy ?? {});
+}
+
+export async function googleCaTemplateDigest(config, token, name, fetcher) {
+  if (name === null) return null;
+  assert.ok(googleCaTemplateName(config, name), 'Use a template in the enrolled project and location');
+  const result = await get(fetcher, googleCaOrigin, '/v1/' + name, { accept: 'application/json', authorization: 'Bearer ' + token });
+  assert.equal(result?.name, name, 'Google CA Service returned another certificate template');
+  return hash(result);
+}
+
+export async function createGoogleCaCertificate(config, token, proposal, csr, fetcher) {
+  const { path, body } = googleCaCreateRequest(config, proposal, csr);
+  const result = await get(fetcher, googleCaOrigin, path, {
+    accept: 'application/json', authorization: 'Bearer ' + token, 'content-type': 'application/json',
+  }, false, body);
+  const metadata = googleCaRecord(googleCaParent(config), result);
+  assert.equal(metadata.externalId, proposal.replacementId, 'Google CA Service returned another replacement resource');
 }
 
 export async function readIssuer(provider, token, fetcher = fetch, previous = null) {

@@ -590,13 +590,23 @@ try {
   await page.route('**' + acmeAccessApi, async route => {
     const body = route.request().postDataJSON();
     assert.deepEqual(body, { provider: 'checkout-google', providerRevision: googleSource.revision, revision: null,
-      token: 'fixture-writer-json', configuration: { serviceAccount: googleWriter, issuerCertificate: 'Fixture Google issuer PEM' } });
-    googleSource.actionAccess = { active: true, revision: hash('Google CA revocation access') };
+      token: 'fixture-writer-json', configuration: { serviceAccount: googleWriter, issuerCertificate: 'Fixture Google issuer PEM', allowIssue: true } });
+    googleSource.actionAccess = { active: true, allowIssue: true, revision: hash('Google CA revocation access') };
     await route.fulfill({ json: { configured: true } });
   });
   await page.route('**' + acmeActionApi + '?*', async route => {
     assert.equal(new URL(route.request().url()).searchParams.get('operation'), 'propose');
     const body = route.request().postDataJSON();
+    if (body.action === 'renew') {
+      assert.deepEqual(body, { provider: 'checkout-google', fingerprint: hash('Google old'),
+        certificateId: googleResource + '/certificates/old', action: 'renew', reason: 'Issue a new checkout leaf',
+        csr: 'fixture-checkout-CSR', ttlHours: 720 });
+      googleAction = { status: 'pending', proposal: { ...body, id: hash(body), operator: 'operator-console', providerKind: 'google-ca-issue',
+        replacementId: googleResource + '/certificates/issued-by-trustspan', replacement: { dns: ['checkout.example.com'] },
+        impact: [{ workflow: 'checkout', vantage: 'east-client', owner: 'payments-support', monitored: true }] } };
+      await route.fulfill({ json: googleAction });
+      return;
+    }
     assert.deepEqual(body, { provider: 'checkout-google', fingerprint: hash('Google old'), certificateId: googleResource + '/certificates/old',
       replacementId: googleResource + '/certificates/next', replacementFingerprint: hash('Google next'), action: 'revoke',
       reason: 'Retire the old Google checkout leaf', revocationReason: 'SUPERSEDED', crlUrl: 'https://crl.example.com/checkout.crl' });
@@ -643,8 +653,33 @@ try {
     name: 'writer.json', mimeType: 'application/json', buffer: Buffer.from('fixture-writer-json'),
   });
   await page.getByLabel('Google issuing CA certificate (PEM)').fill('Fixture Google issuer PEM');
+  await page.getByLabel('Allow Google CA replacement issuance').check();
   await page.getByRole('button', { name: 'Save Google CA revocation access' }).click();
   const googleOld = page.getByText('Google old leaf · issued', { exact: true });
+  await googleOld.click();
+  const googleIssueDetails = googleOld.locator('..');
+  await googleIssueDetails.getByText('Request Google CA replacement', { exact: true }).click();
+  await googleIssueDetails.getByLabel('Google CA replacement CSR (PEM)').setInputFiles({
+    name: 'checkout.csr', mimeType: 'application/pkcs10', buffer: Buffer.from('fixture-checkout-CSR'),
+  });
+  await googleIssueDetails.getByLabel('Google CA replacement reason').fill('Issue a new checkout leaf');
+  await googleIssueDetails.getByRole('button', { name: 'Request Google CA issuance approval' }).click();
+  const googleIssuance = page.getByText(/^Google CA replacement · checkout-google · .* · Awaiting approval$/);
+  await googleIssuance.click();
+  await page.getByText('Replacement resource · ' + googleResource + '/certificates/issued-by-trustspan', { exact: true }).waitFor();
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    await page.setViewportSize({ width: 390, height: 900 });
+    await googleIssuance.locator('..').screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-google-issuance-390.png') });
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+  googleAction = { ...googleAction, status: 'provider-applied', providerResult: { at: new Date().toISOString(), certificate: 'Fixture issued PEM' } };
+  await settingsView.selectOption('topology');
+  await settingsView.selectOption('issuers');
+  await page.getByText(/^Google CA replacement · checkout-google · .* · Issuer confirmed$/).click();
+  await page.getByText('Issued certificate (PEM)', { exact: true }).click();
+  const issuedPem = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download issued Google CA certificate' }).click();
+  assert.equal((await issuedPem).suggestedFilename(), 'issued-by-trustspan.pem');
   await googleOld.click();
   const googleOldDetails = googleOld.locator('..');
   await googleOldDetails.getByText('Request Google CA revocation', { exact: true }).click();
