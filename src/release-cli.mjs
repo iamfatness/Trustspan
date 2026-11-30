@@ -1,8 +1,8 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { approvalFor, readJson, seal, validateObservation } from './operator-evidence.mjs';
+import { approvalFor, readJson, rsaRetirementProfile, seal, validateObservation } from './operator-evidence.mjs';
 import { replay, verificationScope, verifyReleaseExport } from './release-journal.mjs';
-import { approvalRequest, gitCommit, releaseId, requireShape, sha256, validateApproval } from './release-state.mjs';
+import { approvalRequest, gitCommit, proposalDigest, releaseId, requireShape, sha256, validateApproval } from './release-state.mjs';
 import assert from 'node:assert/strict';
 
 const [command, ...args] = process.argv.slice(2);
@@ -25,14 +25,16 @@ try {
     if (!['approved', 'report-verified'].includes(result.status)) process.exitCode = result.verdict === 'fail' ? 1 : 2;
   } else if (command === 'sign-approval') {
     const request = readJson(options.request);
-    requireShape(request, ['releaseId', 'targetSha256', 'proposalSha256', 'baseline']);
+    const strict = scope.selected.profile === rsaRetirementProfile;
+    requireShape(request, ['releaseId', 'targetSha256', 'proposalSha256', strict ? 'proposal' : 'baseline']);
     assert.match(request.releaseId, releaseId);
     assert.match(request.proposalSha256, sha256);
     assert.equal(request.targetSha256, scope.selected.targetSha256, 'Approval request is for a different target');
     const now = Date.now();
     const key = readFileSync(options.key);
+    if (strict) assert.equal(proposalDigest(request.proposal, scope), request.proposalSha256, 'Approval contents differ from the proposal');
     result = {
-      baselineApproval: seal(approvalFor(request.baseline, scope.selected, scope.trust, now), key),
+      ...(!strict && { baselineApproval: seal(approvalFor(request.baseline, scope.selected, scope.trust, now), key) }),
       approval: seal(approvalRequest(request, new Date(now).toISOString()), key),
     };
   } else {

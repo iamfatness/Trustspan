@@ -52,6 +52,7 @@ before(() => {
   issue('rsa-root', 'rsa', null, true);
   issue('ec-issuer', 'ec', 'rsa-root', true);
   issue('ec-leaf', 'ec', 'ec-root');
+  issue('pinned-leaf', 'ec');
   issue('rsa-leaf', 'rsa', 'ec-root');
   issue('mixed-leaf', 'ec', 'ec-issuer');
   issue('pss-leaf', 'rsa-pss', 'ec-root');
@@ -89,6 +90,9 @@ test('classifies certificate paths from in-memory trusted TLS handshakes', async
   const clean = await handshake('ec-leaf', 'ec-root');
   assert.equal(clean.status, 'no-rsa-observed');
   assert.deepEqual(clean.chain.map(cert => cert.role), ['leaf', 'anchor']);
+  const pinned = await handshake('pinned-leaf', 'pinned-leaf');
+  assert.equal(pinned.status, 'no-rsa-observed');
+  assert.deepEqual(pinned.chain.map(cert => cert.role), ['leaf']);
   const rsa = await handshake('rsa-leaf', 'ec-root');
   assert.equal(rsa.status, 'rsa-observed');
   assert.deepEqual([rsa.chain[0].keyType, rsa.chain[0].rsaBits], ['rsa', 2048]);

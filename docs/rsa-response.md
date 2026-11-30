@@ -26,4 +26,19 @@ Record the authoritative advisory or independently validated result in the chang
 4. Trigger a staged regression. Use the prequalified recovery revision or isolate the target if no eligible recovery exists. Recheck the certificate path and workload after recovery. The v0.6 rollback action targets the previously approved baseline, so confirm that exact revision clears the incident policy before invoking it.
 5. Confirm retirement at the actual relying parties and track any historical data affected by RSA key wrapping or encryption. Save the time, affected scope, policy, approvals, observations, recovery outcome and independently verifiable release export.
 
-The HTTPS check currently produces a separate CI report. The next control-plane milestone is to bind these findings to signed promotion, deployment and rollback observations so the coordinator can enforce the same policy on the candidate and the recovery revision. The first full drill should cover both staging environments, with a scoped RSA failure, successful cutover, post-deployment regression, and recovery under the same policy.
+## Signed staging drill
+
+The development profile `gateway-rsa-retirement` requires fresh certificate evidence on both gateway paths using `policies/operator-rsa-retirement.v1.json`. It records the currently served revision as a baseline even if that baseline depends on RSA. Approvals bind the candidate and a separate recovery Git revision and configuration digest. A rollback request supplies a new signed `recovery-preview` observation for the approved recovery revision. Both the approval and that observation must still be fresh when Argo CD is about to dispatch.
+
+The observer's `--workload-git` value is supplied by the trusted runner after verifying the live Argo CD revision or the provenance of the staged preview. The Envoy reference observer expects a fixture with a directly issuing upstream root. Missing or incomplete certificate paths produce an unknown result and block enforcement.
+
+From a disposable Linux runner with the [v0.6 staging prerequisites](release-v0.6.md), run the controlled drill against two namespaced applications in a dedicated kind cluster.
+
+```sh
+state="$(mktemp -d)"
+bash test/control/bootstrap.sh "$state" rsa
+node test/control/rehearse.mjs "$state" rehearsal 1 rsa
+node src/release-cli.mjs verify --config rehearsal/stage-east-trust.json --bundle rehearsal/stage-east-rsa-recovered.json
+```
+
+[Signed RSA cutover workflow](https://github.com/iamfatness/Trustspan/actions/workflows/rsa-cutover.yml)

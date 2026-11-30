@@ -33,6 +33,7 @@
     "profile": {
       "enum": [
         "gateway-tls",
+        "gateway-rsa-retirement",
         "upload-rotation",
         "payment-signing"
       ]

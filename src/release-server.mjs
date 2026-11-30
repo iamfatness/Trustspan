@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { createPublicKey, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { digest, openSignedEnvelope, readJson } from './operator-evidence.mjs';
+import { digest, openSignedEnvelope, readJson, rsaRetirementProfile } from './operator-evidence.mjs';
 import { argoConfig, reconcileArgo } from './release-argo.mjs';
 import { verificationScope, summary } from './release-journal.mjs';
-import { hash, identifier, releaseId, requireShape, sha256 } from './release-state.mjs';
+import { assertIncidentDispatch, hash, identifier, releaseId, requireShape, sha256 } from './release-state.mjs';
 import { ReleaseStore } from './release-store.mjs';
 
 const permissions = {
@@ -139,13 +139,15 @@ async function handle(req, res) {
     if (!action) return json(res, 200, { ...summary(state), timeline: history.timeline, proposal: {
       sourceCommit: state.proposal.sourceCommit, baselineGit: state.proposal.baselineGit, candidateGit: state.proposal.candidateGit,
       expectedRevision: state.proposal.expectedRevision, baselineRevision: state.baselineRevision,
+      ...(state.profile === rsaRetirementProfile && { baselineVerdict: state.baselineVerdict,
+        recoveryGit: state.proposal.recoveryGit, recoveryRevision: state.proposal.recoveryRevision }),
     } });
     if (action === 'export') return json(res, 200, store.export(id));
     if (action === 'verification') return json(res, 200, history.scope.verification);
     if (action === 'approval-request') {
       allow(principal, state.target, 'approver');
       return json(res, 200, { releaseId: id, targetSha256: state.targetSha256, proposalSha256: state.proposalSha256,
-        baseline: state.proposal.baseline });
+        ...(state.profile === rsaRetirementProfile ? { proposal: state.proposal } : { baseline: state.proposal.baseline }) });
     }
   }
   if (req.method === 'POST' && Object.hasOwn(permissions, action)) {
@@ -168,7 +170,7 @@ async function reconcile() {
     for (const state of store.pending()) {
       const scope = targets.get(state.target);
       try {
-        const receipt = await reconcileArgo(scope.argo, state.intent);
+        const receipt = await reconcileArgo(scope.argo, state.intent, () => assertIncidentDispatch(state, scope, Date.now()));
         if (receipt) store.append({ id: state.releaseId, target: state.target, actor: 'deployment-worker',
           action: 'receipt', data: receipt, idempotency: hash({ receipt: state.intent.operationId }) });
       } catch (err) {

@@ -67,7 +67,9 @@ async function show(id) {
   summary.replaceChildren();
   for (const [name, value] of [['Status', label(review.status)], ['Decision', label(review.verdict)],
     ['Blocking check', label(review.finding)], ['Candidate revision', review.proposal.candidateGit],
-    ['Approved baseline', review.proposal.baselineGit], ['Proposal digest', review.proposalSha256]]) {
+    [review.proposal.recoveryGit ? 'Observed baseline' : 'Approved baseline', review.proposal.baselineGit],
+    ...(review.proposal.recoveryGit ? [['Baseline policy verdict', review.proposal.baselineVerdict],
+      ['Qualified recovery', review.proposal.recoveryGit]] : []), ['Proposal digest', review.proposalSha256]]) {
     put(summary, 'dt', name);
     put(summary, 'dd', value);
   }
@@ -154,7 +156,7 @@ byId('approval-file').addEventListener('change', async event => {
     if (file.size > 512 * 1024) throw new Error('The signed approval file is too large.');
     const data = JSON.parse(await file.text());
     if (id !== selected) return;
-    if (!data?.approval || !data?.baselineApproval) throw new Error('Choose a signed Trustspan approval.');
+    if (!data?.approval) throw new Error('Choose a signed Trustspan approval.');
     approval = data;
     byId('approve').disabled = false;
   } catch (error) {

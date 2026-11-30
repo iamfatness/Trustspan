@@ -2,16 +2,20 @@ import assert from 'node:assert/strict';
 import { createHash, createPrivateKey, createPublicKey, randomBytes, sign, verify } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
+export const rsaRetirementProfile = 'gateway-rsa-retirement';
+const rsaChecks = ['client-rsa-retirement', 'upstream-rsa-retirement'];
+const rsaKeyTypes = new Set(['rsa', 'rsa-pss']);
 const sha = /^[a-f0-9]{64}$/;
 const identifier = /^[a-z][a-z0-9-]{0,62}$/;
 const challenge = /^[a-f0-9]{32}$/;
 const profiles = Object.freeze({
   'gateway-tls': ['client-tls', 'upstream-tls', 'workload'],
+  [rsaRetirementProfile]: ['client-tls', 'upstream-tls', 'workload', ...rsaChecks],
   'upload-rotation': ['hybrid-transport', 'interrupted-cleanly', 'committed-once', 'retired-denied', 'digest-verified'],
   'payment-signing': ['hybrid-transport', 'overlap-accepted', 'replacement-accepted', 'retired-denied', 'revoked-denied', 'restart-replay-denied'],
 });
 const outcomes = new Set(['verified', 'untrusted-chain', 'identity-mismatch', 'tls-policy-mismatch',
-  'gateway-error', 'missing-observation', 'unexpected-result']);
+  'gateway-error', 'missing-observation', 'unexpected-result', 'rsa-key-observed']);
 const decisions = new Set(['pass', 'fail', 'unknown']);
 const topologies = new Set(['standalone-envoy', 'kubernetes-envoy', 'operator-runner']);
 
@@ -68,15 +72,51 @@ function totalVerdict(checks) {
   return 'pass';
 }
 
-export function measurement(raw, selected, requestId, revision, observedAt, sourceCommit, phase) {
+function observationPhase(phase, profile) {
+  return ['baseline', 'promotion', 'deployment', 'rollback'].includes(phase) ||
+    (profile === rsaRetirementProfile && phase === 'recovery-preview');
+}
+
+function authenticationPath(value) {
+  const empty = { complete: false, chain: [] };
+  if (!value || typeof value.complete !== 'boolean' || !Array.isArray(value.chain) || value.chain.length > 12) return empty;
+  const chain = [];
+  for (const [index, cert] of value.chain.entries()) {
+    const fingerprint = typeof cert?.sha256 === 'string' ? cert.sha256.replaceAll(':', '').toLowerCase() : '';
+    if (!sha.test(fingerprint) || !/^[a-z0-9-]{1,24}$/.test(cert.keyType) ||
+        (index === 0 ? cert.role !== 'leaf' : cert.role !== 'issuer' && cert.role !== 'anchor')) return empty;
+    if (cert.role === 'anchor' && index !== value.chain.length - 1) return empty;
+    const rsaBits = rsaKeyTypes.has(cert.keyType) && Number.isInteger(cert.rsaBits) && cert.rsaBits > 0 && cert.rsaBits <= 32768
+      ? cert.rsaBits : null;
+    chain.push({ role: cert.role, sha256: fingerprint, keyType: cert.keyType, rsaBits });
+  }
+  if (new Set(chain.map(cert => cert.sha256)).size !== chain.length) return empty;
+  const complete = value.complete && (chain.length === 1 || chain.at(-1)?.role === 'anchor');
+  return { complete, chain };
+}
+
+function rsaCheck(id, path) {
+  if (path.chain.some(cert => rsaKeyTypes.has(cert.keyType))) return { id, verdict: 'fail', reason: 'rsa-key-observed' };
+  return path.complete ? { id, verdict: 'pass', reason: 'verified' } : { id, verdict: 'unknown', reason: 'missing-observation' };
+}
+
+export function measurement(raw, selected, requestId, revision, observedAt, sourceCommit, phase, workloadGit) {
   assert.match(requestId, challenge, 'Invalid request challenge');
   assert.match(revision, sha, 'Invalid expected revision');
-  assert.ok(['baseline', 'promotion', 'deployment', 'rollback'].includes(phase), 'Invalid observation phase');
+  assert.ok(observationPhase(phase, selected.profile), 'Invalid observation phase');
   assert.match(sourceCommit, /^[0-9a-f]{40}$/, 'Invalid source commit');
   assert.equal(raw?.schemaVersion, 1, 'Invalid adapter output');
   assert.equal(raw.challenge, requestId, 'Adapter response does not match the run challenge');
   assert.equal(raw.targetSha256, selected.targetSha256, 'Adapter response does not match target');
+  const incident = selected.profile === rsaRetirementProfile;
+  const authentication = incident && {
+    client: authenticationPath(raw.authentication?.client),
+    upstream: authenticationPath(raw.authentication?.upstream),
+  };
+  if (incident) assert.match(workloadGit, /^[0-9a-f]{40}$/, 'Expected the observed workload Git revision');
   const checks = profiles[selected.profile].map(name => {
+    if (incident && name === rsaChecks[0]) return rsaCheck(name, authentication.client);
+    if (incident && name === rsaChecks[1]) return rsaCheck(name, authentication.upstream);
     const matches = Array.isArray(raw.checks) ? raw.checks.filter(row => row?.id === name) : [];
     const item = matches.length === 1 ? matches[0] : null;
     if (!item || !decisions.has(item.verdict)) return { id: name, verdict: 'unknown', reason: 'missing-observation' };
@@ -88,7 +128,7 @@ export function measurement(raw, selected, requestId, revision, observedAt, sour
   const verdict = totalVerdict(checks);
   return { schemaVersion: 1, kind: 'observation', environment: selected.environment, targetSha256: selected.targetSha256,
     policySha256: selected.policySha256, profile: selected.profile, sourceCommit, recordedAt: observedAt,
-    requestId, phase, expectedRevision: revision, observedRevision, verdict, checks };
+    requestId, phase, expectedRevision: revision, observedRevision, verdict, checks, ...(incident && { workloadGit, authentication }) };
 }
 
 const b64 = bytes => Buffer.from(bytes).toString('base64url');
@@ -157,13 +197,14 @@ function checkTarget(payload, selected) {
 export function validateObservation(document, selected, trust, now, maxAge = trust.maxObservationAgeSeconds) {
   const payload = open(document, 'observation', trust.evidenceKeys);
   shape(payload, ['schemaVersion', 'kind', 'environment', 'targetSha256', 'policySha256', 'profile', 'sourceCommit',
-    'recordedAt', 'requestId', 'phase', 'expectedRevision', 'observedRevision', 'verdict', 'checks'], 'Invalid observation fields');
+    'recordedAt', 'requestId', 'phase', 'expectedRevision', 'observedRevision', 'verdict', 'checks',
+    ...(selected.profile === rsaRetirementProfile ? ['workloadGit', 'authentication'] : [])], 'Invalid observation fields');
   checkTarget(payload, selected);
   freshness(payload.recordedAt, now, maxAge);
   assert.match(payload.requestId, challenge, 'Invalid observation ID');
   assert.equal(payload.profile, selected.profile, 'Wrong evidence profile');
   assert.match(payload.sourceCommit, /^[0-9a-f]{40}$/, 'Invalid source commit');
-  assert.ok(['baseline', 'promotion', 'deployment', 'rollback'].includes(payload.phase), 'Invalid observation phase');
+  assert.ok(observationPhase(payload.phase, selected.profile), 'Invalid observation phase');
   assert.ok(decisions.has(payload.verdict), 'Invalid observation verdict');
   assert.match(payload.expectedRevision, sha, 'Invalid expected configuration revision');
   assert.ok(payload.observedRevision === null || sha.test(payload.observedRevision), 'Invalid observed configuration revision');
@@ -176,6 +217,15 @@ export function validateObservation(document, selected, trust, now, maxAge = tru
   });
   assert.deepEqual(payload.checks.map(item => item.id), required, 'Missing or unexpected observation checks');
   assert.deepEqual(payload.checks[0], revisionCheck(payload.observedRevision, payload.expectedRevision), 'Inconsistent revision check');
+  if (selected.profile === rsaRetirementProfile) {
+    assert.match(payload.workloadGit, /^[0-9a-f]{40}$/, 'Invalid observed workload Git revision');
+    shape(payload.authentication, ['client', 'upstream'], 'Invalid authentication evidence');
+    for (const [index, path] of ['client', 'upstream'].entries()) {
+      const observed = payload.authentication[path];
+      assert.deepEqual(observed, authenticationPath(observed), 'Invalid certificate path evidence');
+      assert.deepEqual(payload.checks.at(index - 2), rsaCheck(rsaChecks[index], observed), 'Inconsistent RSA retirement verdict');
+    }
+  }
   assert.equal(payload.verdict, totalVerdict(payload.checks), 'Inconsistent observation verdict');
   return payload;
 }
