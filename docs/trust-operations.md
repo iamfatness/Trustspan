@@ -134,6 +134,8 @@ node src/trust-verify.mjs trust-rollout rollout.json east-verification.json west
 
 ## Major release acceptance
 
+See the [next major release plan](next-major-release-plan.md) for the release objective, execution sequence, and launch decision.
+
 Connect a real Dynatrace and ServiceNow pilot. Demonstrate discovery of both a traced checkout path and a declared batch or partner path with no recent trace evidence. Resolve ownership, confirm business success criteria, and exercise ingress and internal identity from separate networks. Break trust on one required path, deliver the incident to the responsible group, hold the next wave, verify recovery, then resume. Prove the retired identity is rejected and verify the final signed evidence offline. Rehearse an emergency hold through the same operational flow.
 
 Use the same scenario as the public launch story. Explain that AI agents, automated integrations, and partners increasingly act on customers’ behalf. Show the customer-visible failure, who responded, and how the team verified recovery. Keep the illustrative homepage scenario distinct from published, reproducible evidence. Ship the public site alongside the verified major release.
