@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { createPublicKey } from 'node:crypto';
 import { openSignedEnvelope, rsaRetirementProfile } from './operator-evidence.mjs';
 import { hash, releaseScope, requireShape, reduceRelease, sha256 } from './release-state.mjs';
+import { artifactPolicy } from './release-artifacts.mjs';
 
 export function verificationScope(config) {
   const versioned = Object.hasOwn(config, 'policyEpoch');
-  requireShape(config, ['manifest', 'trust', 'mode', 'coordinatorKey', 'deploymentBinding', ...(versioned ? ['policyEpoch'] : [])]);
+  requireShape(config, ['manifest', 'trust', 'mode', 'coordinatorKey', 'deploymentBinding', ...(versioned ? ['policyEpoch'] : []),
+    ...(Object.hasOwn(config, 'artifactPolicy') ? ['artifactPolicy'] : [])]);
   const scope = releaseScope(config.manifest, config.trust, config.mode);
   const policyEpoch = versioned ? config.policyEpoch : 0;
   if (versioned) {
@@ -20,7 +22,9 @@ export function verificationScope(config) {
   for (const key of [...scope.trust.approvalKeys, ...scope.trust.evidenceKeys]) {
     assert.ok(!key.equals(coordinator), 'The coordinator requires a separate signing key');
   }
-  return { ...scope, coordinator, policyEpoch, deploymentBinding: config.deploymentBinding, verification: config };
+  const artifacts = Object.hasOwn(config, 'artifactPolicy') ? artifactPolicy(config.artifactPolicy, { ...scope, coordinator }) : null;
+  return { ...scope, coordinator, policyEpoch, deploymentBinding: config.deploymentBinding, verification: config,
+    ...(artifacts && { artifactPolicy: artifacts }) };
 }
 
 export function replay(events, scope) {
@@ -63,5 +67,6 @@ export function verifyReleaseExport(bundle, scope, now = Date.now()) {
 
 export function summary(state) {
   const { releaseId, target, profile, environment, status, finding, verdict, proposalSha256 } = state;
-  return { releaseId, target, profile, environment, status, finding, verdict, proposalSha256 };
+  return { releaseId, target, profile, environment, status, finding, verdict, proposalSha256,
+    ...(state.artifact && { artifact: state.artifact, deployedArtifact: state.deployedArtifact ?? null }) };
 }

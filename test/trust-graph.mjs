@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { evidenceKeyId, openSignedEnvelope, seal, target as enrollment } from '../src/operator-evidence.mjs';
+import { verificationScope } from '../src/release-journal.mjs';
+import { hash } from '../src/release-state.mjs';
+import { TrustGraph, signGraphSnapshot } from '../src/trust-graph.mjs';
+import { TrustOperations } from '../src/trust-operations.mjs';
+import { TrustTopology } from '../src/trust-topology.mjs';
+import { verifyTrustExport } from '../src/trust-verify.mjs';
+
+const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { format: 'pem', type: 'pkcs8' },
+  publicKeyEncoding: { format: 'pem', type: 'spki' } });
+const [coordinator, observer, runtime, federation, inventory, approver] = Array.from({ length: 6 }, key);
+const target = 'east-graph';
+const manifest = { schemaVersion: 1, targetId: target, environment: 'isolated-east', topology: 'operator-runner',
+  profile: 'gateway-tls', policySha256: hash('graph fixture') };
+const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey, trust: {
+  schemaVersion: 1, environment: manifest.environment, targetSha256: enrollment(manifest).targetSha256, maxObservationAgeSeconds: 180,
+  maxApprovalAgeSeconds: 180, approvalKeys: [approver.publicKey],
+  evidenceKeys: [observer, runtime, federation, inventory].map(pair => pair.publicKey),
+} };
+const scope = { ...verificationScope(verification), privateKey: coordinator.privateKey };
+const db = new DatabaseSync(':memory:');
+const trust = new TrustOperations(db, new Map([[target, scope]]));
+const topology = new TrustTopology(trust, () => null);
+trust.topology = topology;
+const graph = new TrustGraph(trust, topology);
+trust.graph = graph;
+const start = Date.now() - 70_000;
+const at = offset => new Date(start + offset).toISOString();
+const owner = { id: 'ops', name: 'Checkout support' };
+const entry = { id: 'checkout-gateway', name: 'Checkout gateway', ci: { id: 'checkout', owner, support: owner } };
+const browser = { id: 'entry:checkout', name: 'Checkout client' };
+const path = { id: hash({ from: browser.id, to: entry.id }), from: browser, to: entry, sources: ['configured-entry'], lastSeen: null };
+const returns = { id: 'returns-service', name: 'Returns service', ci: { id: 'returns', owner, support: owner } };
+const returnsEntry = { id: 'entry:returns', name: 'Returns client' };
+const returnsPath = { id: hash({ from: returnsEntry.id, to: returns.id }), from: returnsEntry, to: returns, sources: ['configured-entry'], lastSeen: null };
+const discover = () => ({ workflows: [{ id: 'checkout', name: 'Checkout', entry, edges: [path] },
+  { id: 'returns', name: 'Returns', entry: returns, edges: [returnsPath] }], unmatched: [] });
+trust.discover(target, discover(), start);
+const workflow = trust.confirm(target, 'checkout', 'operator', { snapshot: hash(trust.snapshot(target)), requiredPaths: [path.id],
+  successCriterion: 'Authorize and settle a payment', maxAgeSeconds: 180 }, start);
+const policy = hash('graph candidate policy');
+trust.monitor(target, workflow.id, 'operator', { version: workflow.version, policy }, start);
+const load = () => graph.view(target, workflow.id, start + 10);
+const endpoint = (kind, ref, name) => ({ kind, ref, name });
+const edge = (from, to, relation) => ({ from, to, relation });
+const gateway = endpoint('service', entry.id, entry.name);
+const queue = endpoint('queue', 'settlement-jobs', 'Settlement queue');
+const worker = endpoint('workload', 'settlement-worker', 'Settlement worker');
+const identity = endpoint('service-account', 'payment-settlement', 'Settlement service account');
+const client = endpoint('partner', 'partner-settlement', 'Settlement partner');
+const issuer = endpoint('issuer', 'partner-federation', 'Partner federation issuer');
+const signingKey = endpoint('credential', hash('federation signing key'), 'Federation signing key');
+const replacement = endpoint('credential', hash('replacement signing key'), 'Replacement signing key');
+const artifact = endpoint('artifact', hash('settlement verifier artifact'), 'Settlement verifier artifact');
+const rules = [['mesh-east', 'runtime', runtime, 60], ['verifier-east', 'runtime', federation, 180], ['deploy-manifest', 'configuration', inventory, 180]]
+  .map(([id, kind, signer, maxAgeSeconds]) => ({ id, kind, signer: evidenceKeyId(signer.publicKey), maxAgeSeconds }));
+const declarations = [edge(queue, client, 'publishes-to'), edge(client, issuer, 'federates-with')];
+const second = trust.confirm(target, 'returns', 'operator', { snapshot: hash(trust.snapshot(target)), requiredPaths: [returnsPath.id],
+  successCriterion: 'Accept the return request', maxAgeSeconds: 180 }, start);
+graph.configure(target, second.id, 'operator', { version: second.version, revision: null, sources: [],
+  declared: [edge(endpoint('service', returns.id, returns.name), signingKey, 'trusts')] }, start);
+let configuration = graph.configure(target, workflow.id, 'operator', { version: workflow.version, revision: null, sources: rules, declared: declarations }, start);
+const observation = { schemaVersion: 1, kind: 'workflow-check', targetSha256: scope.selected.targetSha256, workflow: workflow.id,
+  version: workflow.version, path: path.id, policy, lane: 'live', observedAt: at(3), identitySha256: hash('old TLS'),
+  trust: 'accepted', operation: 'passed', detail: 'Checkout completed', transport: { protocol: 'TLSv1.3',
+    cipher: 'TLS_AES_256_GCM_SHA384', keyExchange: 'X25519', publicKeyAlgorithm: 'rsa', rsaBits: 2048, curve: null,
+    signatureOid: '1.2.840.113549.1.1.11' } };
+assert.throws(() => trust.observe(target, workflow.id, seal(observation, runtime.privateKey), start + 3), /A graph source cannot sign/);
+trust.observe(target, workflow.id, seal(observation, observer.privateKey), start + 3);
+const sourceEvent = (source, edges, offset, coverage = 'complete') => ({
+  targetSha256: scope.selected.targetSha256, workflow: workflow.id, version: workflow.version,
+  enrollment: configuration.sources.find(rule => rule.id === source).enrollment, source, coverage, observedAt: at(offset), edges,
+});
+const mesh = [edge(gateway, queue, 'publishes-to'), edge(queue, worker, 'calls'), edge(worker, identity, 'acts-as'),
+  edge(worker, queue, 'reads-from')];
+const federated = [edge(identity, issuer, 'federates-with'), edge(issuer, signingKey, 'trusts'), edge(issuer, replacement, 'alternative')];
+const send = (event, key, offset) => graph.observe(target, workflow.id, signGraphSnapshot(event, key.privateKey), start + offset);
+assert.throws(() => send(sourceEvent('mesh-east', mesh, 4), federation, 4), /enrolled source or signer/);
+assert.equal(send(sourceEvent('mesh-east', mesh, 4), runtime, 4).applied, true);
+assert.equal(send(sourceEvent('mesh-east', mesh, 4), runtime, 5).applied, false);
+assert.throws(() => send(sourceEvent('mesh-east', [], 4), runtime, 5), /Conflicting graph source/);
+send(sourceEvent('verifier-east', federated, 5), federation, 5);
+send(sourceEvent('deploy-manifest', [edge(worker, artifact, 'runs'), mesh[0]], 6), inventory, 6);
+const active = load();
+assert.equal(active.edges.find(edge => edge.relation === 'publishes-to' && edge.sources.length === 2).sources.length, 2);
+const entryNode = value => active.nodes.find(item => item.kind === value.kind && item.ref === value.ref);
+const search = { revision: active.revision, subject: entryNode(signingKey).id, direction: 'consumers', action: 'revoke' };
+const study = graph.report(target, workflow.id, search, start + 10);
+assert.deepEqual(study.matches.find(match => match.node.id === active.root).route.length, 6);
+assert.equal(study.rootAffected, true);
+assert.equal(study.matches.find(match => match.node.id === active.root).confidence, 'confirmed');
+assert.equal(study.matches.find(match => match.node.ref === client.ref).confidence, 'unknown');
+assert.equal(study.alternatives[0].alternative.ref, replacement.ref);
+assert.ok(study.gaps.some(item => item.reason === 'External dependencies are unverified'));
+assert.equal(verifyTrustExport(study.evidence, 'trust-graph-impact', scope, new Map(), start + 10).rootAffected, true);
+const targetStudy = graph.report(target, workflow.id, { ...search, scope: 'target' }, start + 10);
+assert.deepEqual(targetStudy.workflows.map(item => [item.workflow, item.matches.find(match => match.node.ref === 'entry:' + item.workflow).confidence]),
+  [['checkout', 'confirmed'], ['returns', 'potential']]);
+assert.equal(verifyTrustExport(targetStudy.evidence, 'trust-target-graph-impact', scope, new Map(), start + 10).affectedWorkflows, 2);
+const artifactStudy = graph.report(target, workflow.id, { ...search, subject: entryNode(artifact).id, action: 'rotate' }, start + 10);
+assert.equal(artifactStudy.matches.find(match => match.node.id === active.root).confidence, 'potential');
+const altered = openSignedEnvelope(study.evidence, 'trust-graph-impact', [scope.coordinator]).payload;
+delete altered.graph.documents[altered.graph.edges.find(item => item.sources.some(source => source.name === 'mesh-east')).sources[0].reference];
+assert.throws(() => verifyTrustExport(seal(altered, coordinator.privateKey), 'trust-graph-impact', scope, new Map(), start + 10),
+  /evidence document is missing/);
+assert.throws(() => graph.configure(target, workflow.id, 'operator', { version: workflow.version, revision: null, sources: [], declared: [] }, start + 11),
+  /changed; reload/);
+configuration = graph.configure(target, workflow.id, 'operator', { version: workflow.version, revision: configuration.revision,
+  sources: rules, declared: [...declarations, edge(worker, issuer, 'trusts')] }, start + 11);
+assert.ok(graph.view(target, workflow.id, start + 11).sources.every(source => source.status === 'current'));
+send(sourceEvent('deploy-manifest', [], 12), inventory, 12);
+assert.equal(graph.view(target, workflow.id, start + 13).nodes.some(node => node.ref === artifact.ref), false);
+assert.ok(graph.view(target, workflow.id, start + 13).edges.some(edge => edge.relation === 'publishes-to' &&
+  edge.sources.some(source => source.name === 'mesh-east' && source.status === 'observed')));
+assert.equal(send(sourceEvent('mesh-east', [], 2), runtime, 13).applied, false);
+send(sourceEvent('mesh-east', [], 14, 'partial'), runtime, 14);
+trust.discover(target, discover(), start + 15);
+const partial = graph.view(target, workflow.id, start + 16);
+assert.throws(() => graph.report(target, workflow.id, search, start + 16), /graph changed/);
+const after = graph.report(target, workflow.id, { ...search, revision: partial.revision }, start + 16);
+assert.equal(after.matches.find(match => match.node.id === partial.root).confidence, 'unknown');
+assert.equal(after.matches.find(match => match.node.ref === identity.ref).confidence, 'confirmed');
+assert.equal(verifyTrustExport(after.evidence, 'trust-graph-impact', scope, new Map(), start + 16).rootAffected, true);
+send(sourceEvent('mesh-east', mesh, 17), runtime, 17);
+assert.equal(graph.view(target, workflow.id, start + 60_018).sources.find(source => source.id === 'mesh-east').status, 'stale');
+if (process.env.TRUSTSPAN_GRAPH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_GRAPH_EVIDENCE, JSON.stringify({
+  scope: 'Synthetic checkout service, queue, workload identity, federation verifier and partner graph',
+  verification, study: study.evidence, acrossWorkflows: targetStudy.evidence, partialSource: after.evidence,
+}, null, 2) + '\n');
+db.close();
+console.log('Verified typed trust relationships, scoped authorities, cycle-safe transitive impact, alternative keys, unknown external paths and source refresh.');

@@ -1,0 +1,34 @@
+# Artifact admission and deployment evidence
+
+An artifact-enrolled release binds a publisher-signed build to an independently approved Git revision, a required workflow path, and the deployed bytes. Retired signers and mismatched builds are recorded as blocked release proposals. A successful deployment receipt establishes the Git revision. A separately signed file observation establishes the bytes present at the deployment.
+
+## Enroll a target
+
+Add `artifactPolicy` to the target's verification JSON. Set `allowedKeys` and `retiredKeys` to arrays of Ed25519 public PEMs. Retired keys remain enrolled so a signed rejection can be verified independently. Set `verifierKey` to the admission verifier's public PEM and `deploymentKey` to the deployment observer's public PEM. Use separate keys for these roles, artifact publishers, coordinator, approvers, and existing release observers. The deployment observer runs where it can read the mounted artifact used by the workflow. The deploy-mode configuration retains its existing `deploymentBinding`.
+
+The policy is scoped to the target. An active release retains the verification scope under which it began. Close an undeployed release and submit a new proposal when its artifact policy changes. The current enrollment is checked before dispatch and older signed exports remain independently verifiable using their original verification scope.
+
+## Sign, admit, and approve
+
+1. In the publisher's build, sign the artifact bytes and their Git revision.
+2. Run the admission command with the verifier key and the candidate bytes. In CI, use its exit status to stop deployment on a denial. Preserve the output for a blocked release record. The verifier checks the manifest signature, artifact digest, Git revision, and enrolled signer policy.
+3. Include `artifacts` in the release proposal with `workflow`, `candidate`, and `recovery`. `workflow` contains the confirmed `id`, `version`, and required `path`. `candidate` and `recovery` contain the signed admissions for the proposed Git revision and the selected recovery Git revision. The standard independent approval covers both admissions. A release with a denied admission is blocked and has no deployment intent.
+
+```text
+node src/release-cli.mjs sign-artifact --config verification.json --artifact build.bin --git <git-revision> --publisher ci-build --key publisher.pem --out build-manifest.json
+node src/release-cli.mjs admit-artifact --config verification.json --artifact build.bin --git <git-revision> --manifest build-manifest.json --key admission-verifier.pem --out build-admission.json
+```
+
+`admit-artifact` exits `0` on acceptance, `1` for a signed denial, and `2` on a command or verification error. It writes the signed result for either policy decision. Omit `--manifest` to record that a manifest is missing.
+
+## Verify deployment or rollback
+
+Once the deployment worker records an applied receipt, the deployment observer reads the actual installed artifact and signs its digest for the exact release and operation. Supply the intent's `releaseId`, `operationId`, and `git` plus the signed release observation's `requestId` in `operation.json`.
+
+```text
+node src/release-cli.mjs observe-artifact --config verification.json --artifact <installed-artifact> --request operation.json --key deployment-observer.pem --out deployed-artifact.json
+```
+
+Submit the signed result as `artifactDeployment` alongside the existing signed `observation` in the release's `observe` request. The coordinator checks signer, target, deployment binding, operation ID, Git revision, freshness, receipt time, and approved artifact digest. A mismatch records `deployed-artifact-mismatch` and requires rollback. For a rollback request, include a fresh `artifactAdmission` for the exact recovery artifact digest approved in the proposal. The recovery observer rechecks the installed bytes after rollback using its new operation ID.
+
+The included `node test/control/artifact-admission.mjs` fixture exercises a retired publisher, mismatched mounted bytes, a verified rollback, and an independently approved replacement observed from a localhost HTTPS workflow. Set `TRUSTSPAN_ARTIFACT_EVIDENCE` to save the signed release and workflow exports for offline verification. Production qualification requires the deployed-artifact observer to read from the actual deployment's trusted runtime or mounted path.

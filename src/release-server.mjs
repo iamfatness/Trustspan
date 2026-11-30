@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
-import { openSignedEnvelope, rsaRetirementProfile } from './operator-evidence.mjs';
+import { caRetirementPreview } from './ca-retirement.mjs';
+import { evidenceKeyId, openSignedEnvelope, rsaRetirementProfile } from './operator-evidence.mjs';
 import { reconcileArgo } from './release-argo.mjs';
 import { loadConfig } from './release-config.mjs';
 import { identityVerifier } from './release-identity.mjs';
@@ -10,6 +11,26 @@ import { summary } from './release-journal.mjs';
 import { getInventory, inventorySchema, saveInventory } from './release-inventory.mjs';
 import { hash, releaseId, requireShape } from './release-state.mjs';
 import { ReleaseStore } from './release-store.mjs';
+import { discoveryWorker, loadTrustIntegrations } from './trust-integrations.mjs';
+import { TrustOperations } from './trust-operations.mjs';
+import { TrustRollouts } from './trust-rollouts.mjs';
+import { TrustSetup } from './trust-setup.mjs';
+import { TrustTopology } from './trust-topology.mjs';
+import { TrustGraph } from './trust-graph.mjs';
+import { IssuerLifecycle } from './trust-issuers.mjs';
+import { IssuerActions } from './trust-issuer-actions.mjs';
+import { ManagedKeys } from './trust-managed-keys.mjs';
+import { AwsKmsInventory } from './trust-aws-kms.mjs';
+import { DnsProviders } from './trust-dns-providers.mjs';
+import { DnsActions } from './trust-dns-actions.mjs';
+import { Route53Dns } from './trust-route53.mjs';
+import { AdcsActions } from './trust-adcs-actions.mjs';
+import { WindowsFleet } from './trust-windows-fleet.mjs';
+import { IisDeployments } from './trust-iis-deployment.mjs';
+import { ManagedKeyActions } from './trust-managed-key-actions.mjs';
+import { impactReport, impactSubjects } from './trust-impact.mjs';
+import { inventoryCbom } from './trust-cbom.mjs';
+import { transitionReport } from './trust-transitions.mjs';
 
 const permissions = {
   propose: 'operator', approve: 'approver', promote: 'operator', observe: 'operator', complete: 'operator',
@@ -19,6 +40,7 @@ const consoleFiles = {
   '/': ['../console/index.html', 'text/html; charset=utf-8'],
   '/console.css': ['../console/style.css', 'text/css; charset=utf-8'],
   '/console.js': ['../console/app.js', 'text/javascript; charset=utf-8'],
+  '/trust-settings.js': ['../console/trust-settings.js', 'text/javascript; charset=utf-8'],
 };
 const headers = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
   'content-security-policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
@@ -70,11 +92,40 @@ assert.equal(Boolean(certFile), Boolean(keyFile), 'Supply both TLS credential fi
 assert.ok(host === '127.0.0.1' || (oidc && certFile), 'Container ingress requires an OIDC configuration and TLS');
 const store = new ReleaseStore(dbPath, targets);
 store.db.exec(inventorySchema);
+const trust = new TrustOperations(store.db, targets);
+const topology = new TrustTopology(trust, target => getInventory(store.db, targets.get(target)));
+trust.topology = topology;
+const graph = new TrustGraph(trust, topology, store);
+trust.graph = graph;
+const rollouts = new TrustRollouts(store, trust);
+store.checkWorkflowPromotion = (state, now, record) => rollouts.assertPromotion(state, now, record);
+store.checkArtifactWorkflow = (target, binding) => trust.assertArtifactWorkflow(target, binding);
+const integrations = loadTrustIntegrations(process.env.TRUSTSPAN_INTEGRATIONS_CONFIG, targets);
+const setup = new TrustSetup(store.db, targets, integrations, { storageKey: process.env.TRUSTSPAN_INTEGRATIONS_STORAGE_KEY,
+  allowedOrigins: process.env.TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS });
+function writable() {
+  const guard = store.restoration();
+  return !guard || Boolean(guard.reconciled_at);
+}
+const discovery = discoveryWorker(trust, () => targets.keys(), target => setup.effective(target), writable);
+const issuerLifecycle = new IssuerLifecycle(trust, setup, target => topology.map(target), writable);
+topology.issuerInventory = target => issuerLifecycle.snapshots(target);
+const issuerActions = new IssuerActions(trust, issuerLifecycle, setup, topology, writable);
+const adcsActions = new AdcsActions(trust, setup, issuerLifecycle, topology, writable);
+const windowsFleet = new WindowsFleet(trust, setup, topology);
+const iisDeployments = new IisDeployments(trust, topology, windowsFleet, adcsActions, writable);
+const managedKeys = new ManagedKeys(trust, setup, writable, fetch, new AwsKmsInventory(process.env.TRUSTSPAN_AWS_KMS_ROLES,
+  undefined, process.env.TRUSTSPAN_AWS_KMS_WRITE_ROLES));
+const keyActions = new ManagedKeyActions(trust, setup, managedKeys, writable);
+const dnsProviders = new DnsProviders(trust, setup, topology, writable, fetch,
+  new Route53Dns(process.env.TRUSTSPAN_ROUTE53_READ_ROLES, process.env.TRUSTSPAN_ROUTE53_WRITE_ROLES));
+const dnsActions = new DnsActions(trust, setup, dnsProviders, writable);
 const port = Number(process.env.TRUSTSPAN_PORT ?? 8788);
 assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid listener port');
 
 async function handle(req, res) {
-  const path = new URL(req.url, 'http://localhost').pathname;
+  const url = new URL(req.url, 'http://localhost');
+  const path = url.pathname;
   if (req.method === 'GET' && Object.hasOwn(consoleFiles, path)) {
     const [file, type] = consoleFiles[path];
     res.writeHead(200, { ...headers, 'content-type': type });
@@ -88,12 +139,419 @@ async function handle(req, res) {
   if (!path.startsWith('/api/v1/')) problem(404, 'Unknown endpoint');
   const principal = await authenticate(req.headers.authorization);
   if (!principal) problem(401, 'Supply an enrolled access token');
-  if (path === '/api/v1/session' && req.method === 'GET') return json(res, 200, { role: principal.role });
+  const workflowRoute = /^\/api\/v1\/trust-workflows\/([a-z][a-z0-9-]{0,62})(?:\/([a-z][a-z0-9-]{0,62})(?:\/([a-z-]+))?)?$/.exec(path);
+  const adcsRunnerRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/adcs-runner$/.exec(path);
+  const iisRunnerRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/iis-runner$/.exec(path);
+  const fleetReceipt = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(windows-observation|windows-fleet-observation)$/.exec(path);
+  if (principal.role === 'collector' && !(req.method === 'POST' && (adcsRunnerRoute || iisRunnerRoute || fleetReceipt || ['telemetry', 'graph-source'].includes(workflowRoute?.[3])))) {
+    problem(403, 'Collector access is limited to signed source submissions');
+  }
+  if (iisRunnerRoute && req.method === 'POST') {
+    const [, target] = iisRunnerRoute;
+    allow(principal, target, 'collector');
+    if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+    const operation = url.searchParams.get('operation');
+    const input = await body(req);
+    if (operation === 'result') return json(res, 200, iisDeployments.observe(target, input));
+    if (['apply', 'inspect'].includes(operation)) return json(res, 200, iisDeployments.grant(target, operation, input));
+    problem(404, 'Unknown IIS runner operation');
+  }
+  if (fleetReceipt && req.method === 'POST') {
+    const [, target, operation] = fleetReceipt;
+    if (principal.role === 'collector') allow(principal, target, 'collector');
+    else allow(principal, target, 'operator');
+    if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+    const input = await body(req);
+    return json(res, 200, operation === 'windows-fleet-observation' ? windowsFleet.publish(target, input) :
+      topology.publishWindowsStores(target, input, Date.now(), principal.role === 'collector'));
+  }
+  if (path === '/api/v1/session' && req.method === 'GET') return json(res, 200, { role: principal.role,
+    targets: principal.targets.map(target => ({ id: target, integrations: setup.can(principal, target, 'integrations'),
+      topology: setup.can(principal, target, 'topology'), access: principal.role === 'admin',
+      issuerActions: ['operator', 'approver'].includes(principal.role) ? principal.role : null,
+      dnsActions: ['operator', 'approver'].includes(principal.role) ? principal.role : null,
+      keyActions: ['operator', 'approver'].includes(principal.role) ? principal.role : null, principal: principal.id })) });
   if (path === '/api/v1/releases' && req.method === 'GET') {
     return json(res, 200, { releases: store.list().filter(item => principal.targets.includes(item.target)) });
   }
+  if (adcsRunnerRoute && req.method === 'POST') {
+    const [, target] = adcsRunnerRoute;
+    allow(principal, target, 'collector');
+    if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+    const operation = url.searchParams.get('operation');
+    const input = await body(req);
+    if (operation === 'result') {
+      const record = adcsActions.observe(target, input);
+      return json(res, 200, { status: record.status, requestId: record.requestId });
+    }
+    if (['submit', 'retrieve'].includes(operation)) return json(res, 200, adcsActions.grant(target, operation, input));
+    problem(404, 'Unknown AD CS runner operation');
+  }
   if (path === '/api/v1/inventory' && req.method === 'GET') {
     return json(res, 200, { targets: principal.targets.map(target => getInventory(store.db, targets.get(target))) });
+  }
+  if (path === '/api/v1/retirement-preview' && req.method === 'GET') {
+    const fingerprints = url.searchParams.getAll('anchor');
+    if (fingerprints.length > 1) problem(400, 'Choose one CA fingerprint');
+    const inventory = principal.targets.map(target => getInventory(store.db, targets.get(target)));
+    return json(res, 200, caRetirementPreview(inventory, fingerprints[0]));
+  }
+  if (path === '/api/v1/trust-workflows' && req.method === 'GET') {
+    return json(res, 200, { targets: principal.targets.map(target => ({ target,
+      discovery: discovery.status(target), ...trust.view(target) })) });
+  }
+  const impactTarget = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/impact$/.exec(path)?.[1];
+  if (impactTarget && (req.method === 'GET' || req.method === 'POST')) {
+    allow(principal, impactTarget);
+    if (req.method === 'GET') return json(res, 200, { subjects: impactSubjects(topology.map(impactTarget), trust.view(impactTarget).workflows) });
+    return json(res, 200, impactReport(trust, topology, impactTarget, await body(req)));
+  }
+  const graphRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(graph|graph-impact)$/.exec(path);
+  if (graphRoute) {
+    const [, target, action] = graphRoute;
+    allow(principal, target);
+    const id = url.searchParams.get('workflow');
+    if (req.method === 'GET' && action === 'graph') {
+      if (!id) return json(res, 200, { workflows: trust.list(target).map(({ id, name }) => ({ id, name })) });
+      return json(res, 200, graph.view(target, id));
+    }
+    if (req.method === 'POST' && action === 'graph-impact') return json(res, 200, graph.report(target, id, await body(req)));
+    if (req.method === 'POST' && action === 'graph') {
+      if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+      if (!setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
+      return json(res, 200, graph.configure(target, id, principal.id, await body(req)));
+    }
+    problem(404, 'Unknown trust graph endpoint');
+  }
+  const transitionsTarget = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/transitions$/.exec(path)?.[1];
+  if (transitionsTarget && (req.method === 'GET' || req.method === 'POST')) {
+    allow(principal, transitionsTarget);
+    if (req.method === 'GET') return json(res, 200, { workflows: trust.list(transitionsTarget).map(({ id, name, policy }) => ({ id, name, policy })) });
+    return json(res, 200, transitionReport(trust, transitionsTarget, await body(req)));
+  }
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-enroll|windows-fleet-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-provider-association|dns-write-access|dns-action)$/.exec(path);
+  if (settingsRoute) {
+    const [, target, action] = settingsRoute;
+    allow(principal, target);
+    if (action === 'access' && principal.role !== 'admin') problem(403, 'Target admin access is required');
+    if (['integrations', 'discover'].includes(action) && !setup.can(principal, target, 'integrations')) {
+      problem(403, 'Integration management access is required');
+    }
+    if (req.method === 'GET') {
+      if (action === 'integrations') return json(res, 200, { ...setup.view(target), discovery: discovery.status(target) });
+      if (action === 'access') return json(res, 200, { principals: setup.access(target, principals) });
+      if (action === 'topology') return json(res, 200, topology.map(target));
+      if (action === 'windows-fleet') return json(res, 200, windowsFleet.view(target, setup.can(principal, target, 'topology') ||
+        setup.can(principal, target, 'integrations')));
+      if (action === 'windows-fleet-report') return json(res, 200, windowsFleet.report(target, url.searchParams.get('fingerprint'), Date.now(),
+        Number(url.searchParams.get('offset') ?? 0)));
+      if (action === 'iis-deployments') return json(res, 200, iisDeployments.view(target));
+      if (action === 'iis-deployment') return json(res, 200, iisDeployments.report(target, url.searchParams.get('id')));
+      if (action === 'dns-providers') {
+        const view = dnsProviders.view(target, Date.now(), url.searchParams.get('zone'));
+        const editable = setup.can(principal, target, 'integrations');
+        if (!editable && view.sources) view.route53Roles = [];
+        return json(res, 200, view.sources ? { ...view, actionAccess: dnsActions.access(target, view.sources, editable), actions: dnsActions.list(target) } : view);
+      }
+      if (action === 'dns-action') return json(res, 200, dnsActions.report(target, url.searchParams.get('id')));
+      if (action === 'managed-keys') {
+        const view = managedKeys.view(target);
+        if (!setup.can(principal, target, 'integrations')) view.awsRoles = [];
+        return json(res, 200, { ...view, actionAccess: keyActions.access(target, setup.can(principal, target, 'integrations')),
+          actions: keyActions.list(target) });
+      }
+      if (action === 'managed-key-action') return json(res, 200, keyActions.report(target, url.searchParams.get('id')));
+      if (action === 'cbom') {
+        const now = Date.now();
+        return json(res, 200, inventoryCbom(trust, topology, target, now, store.artifactInventory(target, now), managedKeys.view(target, now).sources));
+      }
+      if (action === 'issuers') {
+        const canEdit = setup.can(principal, target, 'integrations');
+        const providers = issuerLifecycle.state(target).map(source => {
+          if (source.kind === 'adcs') {
+            const access = adcsActions.access(target, source.id);
+            return access ? { ...source, adcsAccess: { ...access, active: access.providerRevision === source.revision } } : source;
+          }
+          const access = issuerActions.access(target, source.id);
+          if (!access || !['vault-pki', 'digicert'].includes(source.kind)) return source;
+          const { revision, providerRevision, issuerFingerprint, role, ttlHours, allowRevoke, allowReissue, issuerCertificate, crlUrl } = access;
+          return { ...source, actionAccess: { revision, active: providerRevision === source.revision,
+            issuerFingerprint, role, ttlHours, allowRevoke, ...(source.kind === 'digicert' && { allowReissue }),
+            ...(canEdit && { issuerCertificate, crlUrl }) } };
+        });
+        return json(res, 200, { storageReady: Boolean(setup.key), targetSha256: setup.scope(target), issuers: providers,
+          actions: issuerActions.list(target), adcsActions: adcsActions.list(target),
+          ...(canEdit && { adcsRunnerKeys: trust.scope(target).trust.evidenceKeys.map(evidenceKeyId) }) });
+      }
+      if (action === 'issuer-action') return json(res, 200, issuerActions.report(target, url.searchParams.get('id')));
+      if (action === 'adcs-action') return json(res, 200, adcsActions.report(target, url.searchParams.get('id')));
+    }
+    if (req.method === 'POST') {
+      if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+      if (action === 'topology' && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
+      if (action === 'dns-provider-association' && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
+      if (action === 'adcs-observation') allow(principal, target, 'operator');
+      if (action === 'windows-fleet' && !setup.can(principal, target, 'integrations')) problem(403, 'Integration management access is required');
+      if (action === 'windows-fleet-enroll' && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
+      if (['issuers', 'refresh-issuer', 'issuer-write-access', 'adcs-action-access', 'managed-keys', 'refresh-key', 'managed-key-access', 'managed-key-discovery'].includes(action) &&
+        !setup.can(principal, target, 'integrations')) {
+        problem(403, 'Integration management access is required');
+      }
+      if (['dns-providers', 'dns-provider-discovery', 'dns-provider-refresh', 'dns-write-access'].includes(action) && !setup.can(principal, target, 'integrations')) {
+        problem(403, 'Integration management access is required');
+      }
+      const input = await body(req);
+      if (action === 'iis-deployment') {
+        const operation = url.searchParams.get('operation');
+        const id = url.searchParams.get('id');
+        if (operation === 'approve') {
+          allow(principal, target, 'approver');
+          return json(res, 200, iisDeployments.approve(target, id, principal, input));
+        }
+        allow(principal, target, 'operator');
+        if (operation === 'propose') return json(res, 201, iisDeployments.propose(target, principal, input));
+        requireShape(input, []);
+        if (['queue', 'cancel'].includes(operation)) return json(res, 200, iisDeployments.control(target, id, principal, operation));
+        problem(404, 'Unknown IIS deployment operation');
+      }
+      if (action === 'windows-fleet') {
+        windowsFleet.configure(target, principal.id, input);
+        return json(res, 200, windowsFleet.view(target, true));
+      }
+      if (action === 'windows-fleet-enroll') {
+        windowsFleet.enroll(target, principal.id, input);
+        return json(res, 200, windowsFleet.view(target, true));
+      }
+      if (action === 'adcs-action-access') {
+        adcsActions.configure(target, principal.id, input);
+        return json(res, 200, { access: adcsActions.access(target, input.provider) });
+      }
+      if (action === 'adcs-action') {
+        const operation = url.searchParams.get('operation');
+        const id = url.searchParams.get('id');
+        if (operation === 'approve') {
+          allow(principal, target, 'approver');
+          return json(res, 200, adcsActions.approve(target, id, principal, input));
+        }
+        allow(principal, target, 'operator');
+        if (operation === 'propose') return json(res, 201, await adcsActions.propose(target, principal, input));
+        requireShape(input, []);
+        if (['queue', 'cancel'].includes(operation)) return json(res, 200, adcsActions.control(target, id, principal, operation));
+        problem(404, 'Unknown AD CS action');
+      }
+      if (action === 'dns-write-access') {
+        dnsActions.configure(target, principal.id, input);
+        return json(res, 200, { actionAccess: dnsActions.access(target, dnsProviders.view(target).sources, true) });
+      }
+      if (action === 'dns-provider-association') {
+        dnsProviders.bind(target, principal.id, input);
+        return json(res, 200, { saved: true });
+      }
+      if (action === 'dns-action') {
+        const operation = url.searchParams.get('operation');
+        const id = url.searchParams.get('id');
+        if (operation === 'approve') {
+          allow(principal, target, 'approver');
+          return json(res, 200, dnsActions.approve(target, id, principal, input));
+        }
+        allow(principal, target, 'operator');
+        if (operation === 'propose') return json(res, 201, await dnsActions.propose(target, principal, input));
+        requireShape(input, []);
+        if (operation === 'execute') return json(res, 200, await dnsActions.execute(target, id, principal));
+        if (operation === 'reconcile') return json(res, 200, await dnsActions.reconcile(target, id, principal));
+        if (operation === 'cancel') return json(res, 200, dnsActions.cancel(target, id, principal));
+        problem(404, 'Unknown DNS action');
+      }
+      if (action === 'dns-providers') {
+        dnsProviders.configure(target, principal.id, input);
+        if (input.configuration) void dnsProviders.refresh(target, input.id).catch(() => {});
+        return json(res, 200, dnsProviders.view(target));
+      }
+      if (action === 'dns-provider-discovery') {
+        try {
+          return json(res, 200, await dnsProviders.discover(target, input));
+        } catch (error) {
+          if (error.code === 'ERR_ASSERTION') throw error;
+          problem(502, input.kind === 'route53' ? 'Could not discover Route 53 zones. Check the inventory role and ListHostedZones access.' :
+            'Could not discover Cloudflare DNS zones. Check the account and the read token.');
+        }
+      }
+      if (action === 'dns-provider-refresh') {
+        requireShape(input, ['id']);
+        void dnsProviders.refresh(target, input.id).catch(() => {});
+        return json(res, 202, { refreshing: true });
+      }
+      if (action === 'managed-key-discovery') {
+        try {
+          return json(res, 200, await managedKeys.discover(target, input));
+        } catch (error) {
+          if (error.code === 'ERR_ASSERTION') throw error;
+          problem(502, 'Could not discover AWS KMS aliases. Check the enrolled role, ListAliases access, and Region.');
+        }
+      }
+      if (action === 'managed-key-access') {
+        keyActions.configure(target, principal.id, input);
+        return json(res, 200, { actionAccess: keyActions.access(target, true) });
+      }
+      if (action === 'managed-key-action') {
+        const operation = url.searchParams.get('operation');
+        const id = url.searchParams.get('id');
+        if (operation === 'propose') {
+          allow(principal, target, 'operator');
+          return json(res, 201, await keyActions.propose(target, principal, input));
+        }
+        if (operation === 'approve') {
+          allow(principal, target, 'approver');
+          return json(res, 200, keyActions.approve(target, id, principal, input));
+        }
+        allow(principal, target, 'operator');
+        requireShape(input, []);
+        if (operation === 'execute') return json(res, 200, await keyActions.execute(target, id, principal));
+        if (operation === 'reconcile') return json(res, 200, await keyActions.reconcile(target, id, principal));
+        if (operation === 'cancel') return json(res, 200, keyActions.cancel(target, id, principal));
+        problem(404, 'Unknown managed key action');
+      }
+      if (action === 'managed-keys') {
+        managedKeys.configure(target, principal.id, input);
+        if (input.configuration) void managedKeys.refresh(target, input.id).catch(() => {});
+        return json(res, 200, managedKeys.view(target));
+      }
+      if (action === 'refresh-key') {
+        requireShape(input, ['id']);
+        await managedKeys.refresh(target, input.id);
+        return json(res, 200, managedKeys.view(target));
+      }
+      if (action === 'issuer-write-access') {
+        issuerActions.configure(target, principal.id, input);
+        return json(res, 200, { configured: input.configuration !== null });
+      }
+      if (action === 'issuer-action') {
+        const operation = url.searchParams.get('operation');
+        const id = url.searchParams.get('id');
+        if (operation === 'propose') {
+          allow(principal, target, 'operator');
+          return json(res, 201, await issuerActions.propose(target, principal, input));
+        }
+        if (operation === 'approve') {
+          allow(principal, target, 'approver');
+          return json(res, 200, issuerActions.approve(target, id, principal, input));
+        }
+        allow(principal, target, 'operator');
+        if (operation === 'cancel') {
+          requireShape(input, []);
+          return json(res, 200, issuerActions.cancel(target, id, principal));
+        }
+        if (operation === 'execute' || operation === 'reconcile') {
+          requireShape(input, operation === 'execute' ? [] : ['serial']);
+          const result = operation === 'execute' ? await issuerActions.execute(target, id, principal) :
+            await issuerActions.reconcile(target, id, principal, input.serial);
+          if (result.status === 'provider-applied') void issuerLifecycle.refresh(target, result.proposal.provider).catch(() => {});
+          return json(res, 200, result);
+        }
+        problem(404, 'Unknown issuer action');
+      }
+      if (action === 'integrations') {
+        const configuration = setup.save(target, principal.id, input);
+        discovery.reconfigure(target);
+        return json(res, 200, { ...configuration, discovery: discovery.status(target) });
+      }
+      if (action === 'access') return json(res, 200, { principals: setup.grant(target, principal.id, input, principals) });
+      if (action === 'topology') return json(res, 200, topology.edit(target, principal.id, input));
+      if (action === 'adcs-observation') return json(res, 200, issuerLifecycle.publishAdcs(target, input));
+      if (action === 'issuers') {
+        issuerLifecycle.configure(target, principal.id, input);
+        if (input.provider && input.provider.kind !== 'adcs') void issuerLifecycle.refresh(target, input.id).catch(() => {});
+        return json(res, 200, { issuers: issuerLifecycle.state(target) });
+      }
+      if (action === 'refresh-issuer') {
+        requireShape(input, ['id']);
+        const provider = issuerLifecycle.providers(target).find(item => item.id === input.id);
+        if (!provider) problem(404, 'Unknown issuer connection');
+        if (provider.config.kind === 'adcs') problem(409, 'Run the Windows AD CS collector to refresh this source');
+        void issuerLifecycle.refresh(target, input.id).catch(() => {});
+        return json(res, 202, { refreshing: true });
+      }
+      if (action === 'discover') {
+        requireShape(input, []);
+        if (!setup.effective(target)) problem(409, 'Configure the discovery connections first');
+        discovery.reconfigure(target);
+        return json(res, 202, discovery.status(target));
+      }
+    }
+    problem(404, 'Unknown trust settings endpoint');
+  }
+  if (path === '/api/v1/trust-rollouts' && req.method === 'GET') {
+    return json(res, 200, { rollouts: rollouts.list(principal) });
+  }
+  const rolloutExport = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/export$/.exec(path)?.[1];
+  if (rolloutExport && req.method === 'GET') return json(res, 200, rollouts.export(rolloutExport, principal));
+  const rolloutAuthorization = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/rotation-authorization$/.exec(path)?.[1];
+  if (rolloutAuthorization && req.method === 'GET') {
+    return json(res, 200, rollouts.rotationRequest(rolloutAuthorization, principal, url.searchParams.get('type')));
+  }
+  if (rolloutAuthorization && req.method === 'POST') {
+    if (principal.role !== 'approver') problem(403, 'Approver access is required');
+    if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+    return json(res, 200, rollouts.authorizeRotation(rolloutAuthorization, principal, await body(req)));
+  }
+  const rolloutReplacement = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/replace-wave$/.exec(path)?.[1];
+  if (rolloutReplacement && req.method === 'POST') {
+    if (principal.role !== 'operator') problem(403, 'Operator access is required');
+    if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+    return json(res, 200, rollouts.replaceWave(rolloutReplacement, principal, await body(req)));
+  }
+  const rolloutCompletion = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/complete$/.exec(path)?.[1];
+  if (rolloutCompletion && req.method === 'POST') {
+    if (principal.role !== 'operator') problem(403, 'Operator access is required');
+    if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+    requireShape(await body(req), []);
+    return json(res, 200, rollouts.complete(rolloutCompletion, principal));
+  }
+  if (workflowRoute) {
+    const [, target, id, action] = workflowRoute;
+    const topologyAction = (id === 'bind-ci' && !action) || action === 'confirm';
+    allow(principal, target, req.method === 'POST' && !topologyAction && principal.role !== 'collector' ? 'operator' : undefined);
+    if (req.method === 'GET' && !id) {
+      return json(res, 200, { target, discovery: discovery.status(target), ...trust.view(target) });
+    }
+    if (req.method === 'GET' && action === 'history') {
+      const workflow = trust.workflow(target, id);
+      return json(res, 200, trust.history(target, id, workflow.policy, url.searchParams.get('path')));
+    }
+    if (req.method === 'GET' && action === 'incident') return json(res, 200, trust.incident(target, id, url.searchParams.get('id')));
+    if (req.method === 'GET' && action === 'incident-export') return json(res, 200, trust.exportIncident(target, id, url.searchParams.get('id')));
+    if (req.method === 'GET' && action === 'runtime-report') return json(res, 200, trust.runtimeReport(target, id));
+    if (req.method === 'POST') {
+      if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+      if (topologyAction && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
+      if (id === 'discover' && !action) {
+        if (!setup.effective(target)) problem(409, 'Configure Dynatrace and ServiceNow for this target');
+        void discovery.refresh(target).catch(() => {});
+        return json(res, 202, discovery.status(target));
+      }
+      const input = await body(req);
+      if (id === 'bind-ci' && !action) {
+        if (!setup.effective(target)) problem(409, 'Configure Dynatrace and ServiceNow for this target');
+        const binding = trust.bind(target, principal.id, input);
+        discovery.reconfigure(target);
+        return json(res, 200, binding);
+      }
+      if (action === 'confirm') return json(res, 200, trust.confirm(target, id, principal.id, input));
+      if (action === 'monitor') return json(res, 200, trust.monitor(target, id, principal.id, input));
+      if (action === 'check') return json(res, 200, trust.observe(target, id, input));
+      if (action === 'outcome') return json(res, 200, trust.observeOutcome(target, id, input));
+      if (action === 'verifier') return json(res, 200, trust.observeDecision(target, id, input));
+      if (action === 'consumer') return json(res, 200, trust.observeConsumer(target, id, input));
+      if (action === 'telemetry') return json(res, 200, trust.observeTelemetry(target, id, input));
+      if (action === 'graph-source') return json(res, 200, graph.observe(target, id, input));
+      if (action === 'incident') return json(res, 200, trust.respond(target, id, principal.id, input));
+      if (action === 'rollout') return json(res, 200, rollouts.create(target, id, principal, input));
+      if (action === 'rehearse') {
+        requireShape(input, ['policy', 'since']);
+        return json(res, 200, trust.rehearse(target, id, input.policy, input.since));
+      }
+    }
+    problem(404, 'Unknown trust operations endpoint');
   }
   const inventoryTarget = /^\/api\/v1\/inventory\/([a-z][a-z0-9-]{0,62})$/.exec(path)?.[1];
   if (inventoryTarget && req.method === 'POST') {
@@ -142,7 +600,7 @@ async function handle(req, res) {
     if (action === 'approval-request') {
       allow(principal, state.target, 'approver');
       return json(res, 200, { releaseId: id, targetSha256: state.targetSha256, proposalSha256: state.proposalSha256,
-        ...(state.profile === rsaRetirementProfile ? { proposal: state.proposal } : { baseline: state.proposal.baseline }) });
+        ...(state.profile === rsaRetirementProfile || state.artifact ? { proposal: state.proposal } : { baseline: state.proposal.baseline }) });
     }
   }
   if (req.method === 'POST' && Object.hasOwn(permissions, action)) {
@@ -195,6 +653,12 @@ server.on('request', async (req, res) => {
 server.listen(port, host, () => process.stdout.write('Trustspan release coordinator listening on port ' + port + '\n'));
 const interval = setInterval(() => {
   reconcile().catch(() => process.stderr.write('Release reconciliation deferred\n'));
+  discovery.tick().catch(() => process.stderr.write('Trust monitoring reconciliation deferred\n'));
+  issuerLifecycle.tick(targets.keys());
+  issuerActions.tick(targets.keys());
+  managedKeys.tick(targets.keys());
+  keyActions.tick(targets.keys());
+  dnsProviders.tick(targets.keys());
 }, 1000);
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {

@@ -20,6 +20,9 @@
     <nav id="console-views" class="console-views" aria-label="Trustspan views" hidden>
       <button id="show-releases" type="button" class="plain" aria-pressed="true">Releases</button>
       <button id="show-inventory" type="button" class="plain" aria-pressed="false">Certificate inventory</button>
+      <button id="show-retirement" type="button" class="plain" aria-pressed="false">CA retirement</button>
+      <button id="show-trust-health" type="button" class="plain" aria-pressed="false">Trust health</button>
+      <button id="show-trust-settings" type="button" class="plain" aria-pressed="false">Trust setup</button>
     </nav>
     <p id="notice" class="notice" role="status">Enter a role token to view your staging releases.</p>
     <section id="release-view" aria-labelledby="list-title">
@@ -63,6 +66,59 @@
         <button id="refresh-inventory" type="button" class="plain">Refresh</button>
       </div>
       <div id="inventory-targets" class="inventory-targets"></div>
+    </section>
+    <section id="retirement" aria-labelledby="retirement-title" hidden>
+      <div class="title-row retirement-title">
+        <h1 id="retirement-title">CA retirement preview</h1>
+        <button id="refresh-retirement" class="plain" type="button">Refresh evidence</button>
+      </div>
+      <p class="retirement-intro">Check where a CA is still used in signed TLS observations. This preview reads evidence without changing any target.</p>
+      <div class="retirement-controls">
+        <div class="retirement-field">
+          <label for="retirement-anchor">CA fingerprint</label>
+          <select id="retirement-anchor" disabled></select>
+        </div>
+        <form id="retirement-custom" hidden>
+          <div class="retirement-field">
+            <label for="retirement-fingerprint">SHA-256 fingerprint</label>
+            <input id="retirement-fingerprint" type="text" maxlength="95" spellcheck="false" autocomplete="off" required>
+          </div>
+          <button type="submit">Check fingerprint</button>
+        </form>
+        <details id="retirement-fingerprint-details" hidden>
+          <summary>View full fingerprint</summary>
+          <code id="retirement-selected"></code>
+        </details>
+      </div>
+      <p id="retirement-notice" class="notice" role="status"></p>
+      <div id="retirement-results" hidden>
+        <div class="retirement-summary" role="status">
+          <h2 id="retirement-outcome"></h2>
+          <p id="retirement-counts"></p>
+        </div>
+        <div id="retirement-targets"></div>
+      </div>
+    </section>
+    <section id="trust-health" aria-labelledby="trust-health-title" hidden>
+      <div class="title-row">
+        <h1 id="trust-health-title">Trust health</h1>
+        <button id="refresh-trust-health" class="plain" type="button">Refresh</button>
+      </div>
+      <p id="trust-health-notice" class="notice" role="status"></p>
+      <div id="trust-health-targets"></div>
+      <section id="trust-rollouts" aria-labelledby="trust-rollouts-title" hidden>
+        <h2 id="trust-rollouts-title">Rollouts</h2>
+        <div id="trust-rollout-list"></div>
+      </section>
+    </section>
+    <section id="trust-settings" aria-labelledby="trust-settings-title" hidden>
+      <h1 id="trust-settings-title">Trust setup</h1>
+      <div class="trust-settings-bar">
+        <label class="trust-field" for="trust-settings-target">Target <select id="trust-settings-target"></select></label>
+        <label class="trust-field" for="trust-settings-view">View <select id="trust-settings-view"></select></label>
+      </div>
+      <p id="trust-settings-notice" class="notice" role="status"></p>
+      <div id="trust-settings-content"></div>
     </section>
   </main>
 </body>

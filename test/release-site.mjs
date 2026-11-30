@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
+import { verificationScope } from '../src/release-journal.mjs';
+import { verifyTrustExport } from '../src/trust-verify.mjs';
 
 const { default: site } = await import(pathToFileURL(process.argv[2]).href);
 const get = path => site.fetch(new Request('https://trustspan.app' + path));
@@ -20,7 +22,37 @@ assert.equal(delta.current.observed.commits, 1);
 console.log('Public baseline and regression are linked and refer to the same comparison.');
 
 const home = await get('/').text();
-assert.match(home, /Decide if it’s ready to ship\. <em>Verify rollback\./);
+assert.match(home, /Know when trust breaks\. <em>Prove it.s restored\./);
+assert.match(home, /Dynatrace.*ServiceNow/);
+assert.match(home, /Illustrative scenario/);
+assert.match(home, /shapes how clients see you/);
+assert.match(home, /Decide if a change is ready\. Verify rollback\./);
+assert.match(home, /an enrolled Windows listener still serves the old certificate/);
+assert.match(home, /href="\/evidence\/#trust-operations"/);
+assert.match(html, /id="trust-operations"/);
+assert.match(html, /Live Dynatrace and ServiceNow tenants and customer notification destinations still need validation/);
+assert.match(html, /href="\/evidence\/trust-operations-checkout\.json"/);
+const report = get('/evidence/trust-operations-checkout.json');
+assert.equal(report.status, 200);
+const checkout = await report.json();
+assert.equal(checkout.outcomes.incidentDelivered, true);
+assert.equal(checkout.outcomes.recoveryDelivered, true);
+assert.equal(verifyTrustExport(checkout.rehearsal, 'workflow-rehearsal', verificationScope(checkout.verification)).status, 'healthy');
+assert.match(html, /href="\/evidence\/windows-fleet-checkout\.json"/);
+const fleetResponse = get('/evidence/windows-fleet-checkout.json');
+assert.equal(fleetResponse.status, 200);
+const fleet = await fleetResponse.json();
+const fleetScope = verificationScope(fleet.verification);
+assert.equal(verifyTrustExport(fleet.oldLeafStillServed, 'windows-fleet-report', fleetScope).matchingLocalListeners, 1);
+assert.equal(verifyTrustExport(fleet.afterLocalCutover, 'windows-fleet-report', fleetScope).matchingLocalListeners, 0);
+assert.match(home, /what changed in Cloudflare or Route 53/);
+assert.match(html, /href="\/evidence\/route53-checkout\.json"/);
+const route53Response = get('/evidence/route53-checkout.json');
+assert.equal(route53Response.status, 200);
+const route53 = await route53Response.json();
+const route53Scope = verificationScope(route53.verification);
+assert.equal(verifyTrustExport(route53.beforeClientProof, 'dns-change-report', route53Scope).client, 'unverified');
+assert.equal(verifyTrustExport(route53.afterClientProof, 'dns-change-report', route53Scope).client, 'verified');
 assert.match(home, /href="\/evidence\/#cutover"/);
 assert.match(html, /id="cutover"/);
 assert.match(html, /tabindex="0".*Trust-chain cutover baseline/);
@@ -56,7 +88,7 @@ assert.match(html, /\/releases\/download\/v0\.5\.0\/trustspan-v0\.5\.0-evidence\
 assert.match(html, /verified rollback/);
 console.log('The v0.5 install guide and signed evidence are linked.');
 
-assert.match(home, /href="\/evidence\/#release-control"/);
+assert.match(html, /href="#release-control"/);
 assert.match(html, /id="release-control"/);
 assert.match(html, /\/blob\/v0\.6\.0\/docs\/release-v0\.6\.md/);
 assert.match(html, /\/blob\/v0\.6\.0\/docs\/partner-kit-v0\.6\.md/);

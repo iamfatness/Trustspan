@@ -1,0 +1,693 @@
+import assert from 'node:assert/strict';
+import { isIP } from 'node:net';
+import { matchesDnsPolicy, validateEffectiveCaa, validateZoneAudit } from './trust-dns.mjs';
+import { openSignedEnvelope, seal } from './operator-evidence.mjs';
+import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
+import { checkStream, pathChecks, summaryState, validateVantages } from './trust-vantages.mjs';
+import { matchOutcomeRule, TrustOutcomes, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
+import { matchDecisionRule, summarizeDecisions, TrustDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
+import { matchConsumer, TrustConsumers, validateConsumerEvidence, validateConsumerRules } from './trust-consumers.mjs';
+import { runtimeAlerts, TrustTelemetry, validateTelemetry, validateTelemetryRules } from './trust-telemetry.mjs';
+
+const date = time => new Date(time).toISOString();
+const parsed = row => row ? JSON.parse(row.document) : null;
+
+export class TrustOperations {
+  constructor(db, targets) {
+    this.db = db;
+    this.targets = targets;
+    this.outcomes = new TrustOutcomes(db);
+    this.decisions = new TrustDecisions(db);
+    this.consumers = new TrustConsumers(db);
+    this.telemetry = new TrustTelemetry(db);
+    this.db.exec(
+      'CREATE TABLE IF NOT EXISTS trust_discovery (scope TEXT PRIMARY KEY, document TEXT NOT NULL);' +
+      'CREATE TABLE IF NOT EXISTS trust_ci_bindings (scope TEXT NOT NULL, entity TEXT NOT NULL, ci TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL,' +
+      ' PRIMARY KEY (scope,entity));' +
+      'CREATE TABLE IF NOT EXISTS trust_workflows (scope TEXT NOT NULL, id TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(scope,id));' +
+      'CREATE TABLE IF NOT EXISTS trust_checks (scope TEXT NOT NULL, workflow TEXT NOT NULL, version TEXT NOT NULL, path TEXT NOT NULL,' +
+      ' policy TEXT NOT NULL, observed_at TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(scope,workflow,version,path,policy,observed_at));' +
+      'CREATE TABLE IF NOT EXISTS trust_incidents (scope TEXT NOT NULL, workflow TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(scope,workflow));' +
+      'CREATE TABLE IF NOT EXISTS trust_incident_events (scope TEXT NOT NULL,workflow TEXT NOT NULL,document TEXT NOT NULL);' +
+      'CREATE TABLE IF NOT EXISTS trust_incident_checks (scope TEXT NOT NULL,event TEXT NOT NULL,document TEXT NOT NULL, PRIMARY KEY(scope,event));' +
+      'CREATE TABLE IF NOT EXISTS trust_incident_actions (scope TEXT NOT NULL,incident TEXT NOT NULL,action TEXT NOT NULL,document TEXT NOT NULL,' +
+      ' PRIMARY KEY(scope,incident,action));' +
+      'CREATE TABLE IF NOT EXISTS trust_notifications (id TEXT PRIMARY KEY,scope TEXT NOT NULL,next_attempt INTEGER NOT NULL,' +
+      ' attempts INTEGER NOT NULL DEFAULT 0, sent_at TEXT,document TEXT NOT NULL);' +
+      'CREATE TABLE IF NOT EXISTS trust_notification_deliveries (id TEXT PRIMARY KEY,sent_at TEXT NOT NULL);'
+    );
+  }
+
+  scope(target) {
+    const scope = this.targets.get(target);
+    assert.ok(scope, 'Unknown workflow target');
+    return scope;
+  }
+
+  transaction(fn) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const response = fn();
+      this.db.exec('COMMIT');
+      return response;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  discover(target, graph, now = Date.now()) {
+    const revision = this.scope(target).selected.targetSha256;
+    const document = { ...graph, refreshedAt: date(now) };
+    this.db.prepare('INSERT INTO trust_discovery VALUES (?,?) ON CONFLICT(scope) DO UPDATE SET document=excluded.document')
+      .run(revision, JSON.stringify(document));
+    return document;
+  }
+
+  snapshot(target) {
+    const raw = parsed(this.db.prepare('SELECT document FROM trust_discovery WHERE scope=?')
+      .get(this.scope(target).selected.targetSha256));
+    return this.topology ? this.topology.snapshot(target, raw) : raw;
+  }
+
+  bindings(target) {
+    return Object.fromEntries(this.db.prepare('SELECT entity,ci FROM trust_ci_bindings WHERE scope=?')
+      .all(this.scope(target).selected.targetSha256).map(row => [row.entity, row.ci]));
+  }
+
+  bind(target, actor, input, now = Date.now()) {
+    requireShape(input, ['snapshot', 'entity', 'ci']);
+    assert.match(input.snapshot, sha256);
+    return this.transaction(() => {
+      const discovery = this.snapshot(target);
+      assert.equal(hash(discovery), input.snapshot, 'Discovery changed; reload before resolving ownership');
+      assert.ok(discovery?.unmatched.some(item => item.id === input.entity), 'Entity is outside the ownership review queue');
+      assert.ok(discovery.ciOptions.some(item => item.id === input.ci), 'CI is outside the enrolled business service');
+      this.db.prepare('INSERT INTO trust_ci_bindings VALUES (?,?,?,?,?) ON CONFLICT(scope,entity) DO UPDATE SET' +
+        ' ci=excluded.ci,actor=excluded.actor,at=excluded.at')
+        .run(this.scope(target).selected.targetSha256, input.entity, input.ci, actor, date(now));
+      return { entity: input.entity, ci: input.ci };
+    });
+  }
+
+  workflow(target, id) {
+    const record = parsed(this.db.prepare('SELECT document FROM trust_workflows WHERE scope=? AND id=?')
+      .get(this.scope(target).selected.targetSha256, id));
+    assert.ok(record, 'Unknown confirmed workflow');
+    return record;
+  }
+
+  assertArtifactWorkflow(target, binding) {
+    const workflow = this.workflow(target, binding.id);
+    assert.equal(workflow.version, binding.version, 'Artifact proposal belongs to another workflow revision');
+    assert.ok(workflow.paths.some(path => path.id === binding.path), 'Artifact is outside the required workflow paths');
+  }
+
+  confirm(target, id, actor, input, now = Date.now()) {
+    requireShape(input, ['snapshot', 'requiredPaths', 'successCriterion', 'maxAgeSeconds',
+      ...(Object.hasOwn(input, 'vantages') ? ['vantages'] : []), ...(Object.hasOwn(input, 'outcomes') ? ['outcomes'] : []),
+      ...(Object.hasOwn(input, 'decisions') ? ['decisions'] : []), ...(Object.hasOwn(input, 'consumers') ? ['consumers'] : []),
+      ...(Object.hasOwn(input, 'telemetry') ? ['telemetry'] : [])]);
+    assert.match(id, identifier);
+    assert.match(input.snapshot, sha256);
+    assert.ok(typeof input.successCriterion === 'string' && input.successCriterion.trim() && input.successCriterion.length <= 240,
+      'Describe when the business workflow has succeeded');
+    assert.ok(Number.isSafeInteger(input.maxAgeSeconds) && input.maxAgeSeconds >= 60 && input.maxAgeSeconds <= 86400,
+      'Choose a freshness window of 60–86400 seconds');
+    assert.ok(Array.isArray(input.requiredPaths) && input.requiredPaths.length && input.requiredPaths.length <= 100 &&
+      new Set(input.requiredPaths).size === input.requiredPaths.length, 'Select distinct required paths');
+    return this.transaction(() => {
+      const snapshot = this.snapshot(target);
+      assert.equal(hash(snapshot), input.snapshot, 'Discovery changed; reload before confirming');
+      const draft = snapshot?.workflows.find(item => item.id === id);
+      assert.ok(draft?.entry.ci?.owner && draft.entry.ci.support, 'Resolve the entry owner and support group before confirmation');
+      const paths = input.requiredPaths.map(path => {
+        const edge = draft.edges.find(item => item.id === path);
+        assert.ok(edge, 'Required path is outside this workflow');
+        return edge;
+      });
+      assert.ok(paths.some(path => path.from.id === 'entry:' + id), 'Include the workflow entry path');
+      const record = { id, name: draft.name, entry: draft.entry, paths, reviewedPaths: draft.edges.map(edge => edge.id),
+        maxAgeSeconds: input.maxAgeSeconds,
+        successCriterion: input.successCriterion.trim(), confirmedBy: actor, confirmedAt: date(now) };
+      const prior = parsed(this.db.prepare('SELECT document FROM trust_workflows WHERE scope=? AND id=?')
+        .get(this.scope(target).selected.targetSha256, id));
+      const vantages = Object.hasOwn(input, 'vantages') ? validateVantages(input.vantages, paths, this.scope(target).trust.evidenceKeys) :
+        Object.fromEntries(paths.filter(path => prior?.vantages?.[path.id]).map(path => [path.id, prior.vantages[path.id]]));
+      if (Object.keys(vantages).length) record.vantages = vantages;
+      const outcomes = validateOutcomeRequirements(Object.hasOwn(input, 'outcomes') ? input.outcomes :
+        Object.fromEntries(paths.filter(path => prior?.outcomes?.[path.id]).map(path => [path.id, prior.outcomes[path.id]])),
+      paths, this.scope(target).trust.evidenceKeys, vantages);
+      if (Object.keys(outcomes).length) record.outcomes = outcomes;
+      const decisions = validateDecisionRequirements(Object.hasOwn(input, 'decisions') ? input.decisions :
+        Object.fromEntries(paths.filter(path => prior?.decisions?.[path.id]).map(path => [path.id, prior.decisions[path.id]])),
+      paths, this.scope(target).trust.evidenceKeys, vantages, outcomes);
+      if (Object.keys(decisions).length) record.decisions = decisions;
+      const consumers = validateConsumerRules(Object.hasOwn(input, 'consumers') ? input.consumers :
+        (prior?.consumers ?? []).filter(rule => paths.some(path => path.id === rule.path)),
+        paths, this.scope(target).trust.evidenceKeys, vantages, [...Object.values(outcomes), ...Object.values(decisions)].map(rule => rule.signer));
+      if (consumers.length) record.consumers = consumers;
+      const reserved = new Set([...Object.values(vantages).flat().map(item => item.signer),
+        ...Object.values(outcomes).map(item => item.signer), ...Object.values(decisions).map(item => item.signer),
+        ...consumers.flatMap(item => [item.issuer, item.distribution, item.runtime])]);
+      const telemetry = validateTelemetryRules(Object.hasOwn(input, 'telemetry') ? input.telemetry :
+        (prior?.telemetry ?? []).filter(rule => paths.some(path => path.id === rule.path)), paths, this.scope(target).trust.evidenceKeys, vantages, reserved);
+      if (telemetry.length) record.telemetry = telemetry;
+      const versionOf = value => hash({ id, paths: value.paths.map(path => path.id).sort(),
+        successCriterion: value.successCriterion, maxAgeSeconds: value.maxAgeSeconds, ci: value.entry.ci.id,
+        ...(value.vantages && { vantages: value.vantages }), ...(value.outcomes && { outcomes: value.outcomes }),
+        ...(value.decisions && { decisions: value.decisions }), ...(value.consumers && { consumers: value.consumers }),
+        ...(value.telemetry && { telemetry: value.telemetry }) });
+      if (prior && versionOf(prior) === versionOf(record)) record.version = prior.version;
+      if (prior?.policy) {
+        record.policy = prior.policy;
+        record.monitoringSince = record.version ? prior.monitoringSince : date(now);
+        record.monitoringEnabledBy = prior.monitoringEnabledBy;
+      }
+      if (!record.version) record.version = hash({ definition: versionOf(record), confirmedAt: record.confirmedAt, prior: prior?.version ?? null });
+      this.db.prepare('INSERT INTO trust_workflows VALUES (?,?,?) ON CONFLICT(scope,id) DO UPDATE SET document=excluded.document')
+        .run(this.scope(target).selected.targetSha256, id, JSON.stringify(record));
+      this.updateIncident(target, record, now);
+      return record;
+    });
+  }
+
+  observe(target, id, document, now = Date.now()) {
+    const scope = this.scope(target);
+    const { payload, signer } = openSignedEnvelope(document, 'workflow-check', scope.trust.evidenceKeys);
+    requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'version', 'path', 'policy', 'lane', 'observedAt',
+      'identitySha256', 'trust', 'operation', 'detail', ...(Object.hasOwn(payload, 'retirement') ? ['retirement'] : []),
+      ...(Object.hasOwn(payload, 'dns') ? ['dns'] : []), ...(Object.hasOwn(payload, 'transport') ? ['transport'] : []),
+      ...(Object.hasOwn(payload, 'vantage') ? ['vantage'] : []), ...(Object.hasOwn(payload, 'operationSha256') ? ['operationSha256'] : [])]);
+    if (Object.hasOwn(payload, 'vantage')) assert.match(payload.vantage, identifier);
+    if (Object.hasOwn(payload, 'operationSha256')) assert.match(payload.operationSha256, sha256);
+    if (Object.hasOwn(payload, 'transport')) {
+      const transport = payload.transport;
+      requireShape(transport, ['protocol', 'cipher', 'keyExchange', 'publicKeyAlgorithm', 'rsaBits', 'curve', 'signatureOid']);
+      assert.ok(['TLSv1.2', 'TLSv1.3'].includes(transport.protocol) && ['accepted', 'disallowed'].includes(payload.trust),
+        'Transport metadata requires a completed TLS handshake');
+      for (const field of ['cipher', 'keyExchange', 'publicKeyAlgorithm', 'curve']) {
+        assert.ok(transport[field] === null || (typeof transport[field] === 'string' && /^[a-zA-Z0-9+_.-]{1,100}$/.test(transport[field])),
+          'Invalid TLS ' + field);
+      }
+      assert.ok(transport.rsaBits === null || (['rsa', 'rsa-pss'].includes(transport.publicKeyAlgorithm) &&
+        Number.isInteger(transport.rsaBits) && transport.rsaBits > 0 && transport.rsaBits <= 65536), 'Invalid RSA modulus size');
+      assert.ok(transport.signatureOid === null || (typeof transport.signatureOid === 'string' && /^\d+(?:\.\d+){1,30}$/.test(transport.signatureOid) &&
+        transport.signatureOid.length <= 100), 'Invalid certificate signature OID');
+    }
+    if (Object.hasOwn(payload, 'dns')) {
+      const dns = payload.dns;
+      requireShape(dns, ['zone', 'name', 'type', 'resolver', 'resolverSha256', 'policySha256', 'status', 'authenticated', 'addresses', 'detail',
+        ...(Object.hasOwn(dns, 'zoneAudit') ? ['zoneAudit'] : []), ...(Object.hasOwn(dns, 'effectiveCaa') ? ['effectiveCaa'] : [])]);
+      const dnsName = /^(?=.{1,253}$)[a-z0-9]+(?:[a-z0-9.-]*[a-z0-9])?$/;
+      assert.ok(dnsName.test(dns.zone) && dnsName.test(dns.name) && (dns.name === dns.zone || dns.name.endsWith('.' + dns.zone)),
+        'DNS evidence is outside the enrolled zone');
+      assert.ok(['A', 'AAAA'].includes(dns.type) && ['system', 'doh'].includes(dns.resolver) &&
+        ['resolved', 'missing', 'mismatch', 'unverified'].includes(dns.status) && typeof dns.authenticated === 'boolean', 'Invalid DNS check');
+      assert.ok(!dns.authenticated || dns.resolver === 'doh', 'System resolution does not assert DNSSEC validation');
+      assert.ok(dns.resolver === 'doh' ? sha256.test(dns.resolverSha256) : dns.resolverSha256 === null, 'DNS resolver reference is invalid');
+      assert.match(dns.policySha256, sha256, 'DNS policy reference is invalid');
+      assert.ok(Array.isArray(dns.addresses) && dns.addresses.length <= 40 && dns.addresses.every(address =>
+        typeof address === 'string' && isIP(address) === (dns.type === 'A' ? 4 : 6)), 'Invalid DNS address evidence');
+      assert.ok(dns.status !== 'resolved' || dns.addresses.length > 0, 'Resolving requires a usable address');
+      assert.ok(typeof dns.detail === 'string' && dns.detail.length <= 200, 'Invalid DNS check detail');
+      if (Object.hasOwn(dns, 'zoneAudit')) {
+        assert.equal(dns.resolver, 'doh', 'DNS zone evidence requires DoH');
+        validateZoneAudit(dns.zoneAudit);
+      }
+      if (Object.hasOwn(dns, 'effectiveCaa')) {
+        assert.equal(dns.resolver, 'doh', 'Effective CAA evidence requires DoH');
+        validateEffectiveCaa(dns.effectiveCaa, dns.name);
+      }
+      if (dns.status !== 'resolved') assert.ok(payload.trust === 'unknown' && payload.operation === 'unverified' && !payload.retirement,
+        'A failed DNS prerequisite cannot assert a TLS or application outcome');
+    }
+    if (payload.retirement) {
+      requireShape(payload.retirement, ['identitySha256', 'outcome', ...(Object.hasOwn(payload.retirement, 'reason') ? ['reason'] : [])]);
+      assert.match(payload.retirement.identitySha256, sha256);
+      assert.ok(['accepted', 'rejected', 'unverified'].includes(payload.retirement.outcome), 'Invalid retirement check');
+      if (Object.hasOwn(payload.retirement, 'reason')) assert.ok(payload.retirement.outcome === 'rejected' &&
+        payload.retirement.reason === 'certificate-revoked', 'Invalid retirement rejection reason');
+    } else assert.ok(!Object.hasOwn(payload, 'retirement'), 'Invalid retirement check');
+    assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Observation is for a different target');
+    assert.equal(payload.workflow, id);
+    assert.match(payload.policy, sha256, 'Pin the applied trust policy');
+    assert.ok(['live', 'rehearsal'].includes(payload.lane), 'Identify whether the check is live or a rehearsal');
+    assert.ok(['accepted', 'rejected', 'disallowed', 'unknown'].includes(payload.trust), 'Invalid trust result');
+    assert.ok(['passed', 'failed', 'unverified'].includes(payload.operation), 'Invalid workflow result');
+    if (['accepted', 'disallowed'].includes(payload.trust)) assert.match(payload.identitySha256, sha256);
+    else assert.ok(payload.identitySha256 === null || sha256.test(payload.identitySha256), 'Invalid observed identity');
+    assert.ok(typeof payload.detail === 'string' && payload.detail.length <= 300, 'Invalid diagnostic');
+    const observed = Date.parse(payload.observedAt);
+    assert.ok(Number.isFinite(observed) && payload.observedAt === date(observed) &&
+      observed <= now + 5000 && observed >= now - 86400000, 'Invalid observation time');
+    return this.transaction(() => {
+      const workflow = this.workflow(target, id);
+      assert.equal(payload.version, workflow.version, 'Workflow changed since this check was issued');
+      assert.ok(workflow.paths.some(path => path.id === payload.path), 'Observation is outside required paths');
+      const required = workflow.vantages?.[payload.path];
+      if (required) assert.ok(required.some(item => item.id === payload.vantage && item.signer === signer),
+        'The check must be signed by the enrolled observer for this path and location');
+      else assert.ok(!Object.hasOwn(payload, 'vantage'), 'This path has no enrolled observer locations');
+      const sources = Object.values(workflow.outcomes ?? {});
+      assert.ok(!sources.some(rule => rule.signer === signer), 'An application outcome key cannot sign workflow probes');
+      assert.ok(!Object.values(workflow.decisions ?? {}).some(rule => rule.signer === signer), 'A verifier key cannot sign workflow probes');
+      assert.ok(!(workflow.consumers ?? []).some(rule => [rule.issuer, rule.distribution, rule.runtime].includes(signer)),
+        'A consumer evidence key cannot sign workflow probes');
+      assert.ok(!(workflow.telemetry ?? []).some(rule => rule.signer === signer), 'A passive runtime source cannot sign workflow probes');
+      assert.ok(!this.graph?.settings(target, id).sources.some(rule => rule.signer === signer), 'A graph source cannot sign workflow probes');
+      if (workflow.outcomes?.[payload.path] || workflow.decisions?.[payload.path]) {
+        assert.match(payload.operationSha256, sha256, 'This path requires an operation reference');
+      }
+      if (payload.operationSha256) this.outcomes.bindCheck(payload);
+      const enrollment = this.topology?.dnsEnrollment(target, id, payload.path);
+      assert.ok(!enrollment || matchesDnsPolicy(enrollment, payload), 'The check must use the current DNS policy for this path');
+      const params = [payload.targetSha256, id, payload.version, payload.path, checkStream(payload.policy, payload.lane, payload.vantage), payload.observedAt];
+      const result = this.db.prepare('INSERT OR IGNORE INTO trust_checks VALUES (?,?,?,?,?,?,?)').run(...params, JSON.stringify(document));
+      if (!result.changes) {
+        const prior = this.db.prepare('SELECT document FROM trust_checks WHERE scope=? AND workflow=? AND version=? AND path=?' +
+          ' AND policy=? AND observed_at=?').get(...params);
+        assert.equal(hash(parsed(prior)), hash(document), 'Conflicting observation at the same time');
+      }
+      if (workflow.policy === payload.policy && payload.lane === 'live') this.updateIncident(target, workflow, now);
+      return payload;
+    });
+  }
+
+  observeOutcome(target, id, document, now = Date.now()) {
+    const scope = this.scope(target);
+    const { payload, signer } = openSignedEnvelope(document, 'workflow-outcome', scope.trust.evidenceKeys);
+    validateOutcome(payload);
+    assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Application outcome is for a different target');
+    assert.equal(payload.workflow, id);
+    const observed = Date.parse(payload.observedAt);
+    assert.ok(observed <= now + 5000 && observed >= now - 86400000, 'Application outcome is outside the receipt window');
+    return this.transaction(() => {
+      const workflow = this.workflow(target, id);
+      assert.equal(payload.version, workflow.version, 'Workflow changed since this outcome was issued');
+      matchOutcomeRule(payload, signer, workflow.outcomes?.[payload.path]);
+      const required = workflow.vantages?.[payload.path];
+      if (required) assert.ok(required.some(item => item.id === payload.vantage), 'Application outcome is outside required locations');
+      else assert.ok(!payload.vantage, 'This path has no enrolled observer locations');
+      this.outcomes.record(payload, document, now);
+      if (workflow.policy === payload.policy && payload.lane === 'live') this.updateIncident(target, workflow, now);
+      return payload;
+    });
+  }
+
+  observeDecision(target, id, document, now = Date.now()) {
+    const scope = this.scope(target);
+    const { payload, signer } = openSignedEnvelope(document, 'workflow-verifier', scope.trust.evidenceKeys);
+    validateDecision(payload);
+    assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Verifier decision is for a different target');
+    assert.equal(payload.workflow, id);
+    const observed = Date.parse(payload.observedAt);
+    assert.ok(observed <= now + 5000 && observed >= now - 86400000, 'Verifier decision is outside the receipt window');
+    return this.transaction(() => {
+      const workflow = this.workflow(target, id);
+      assert.equal(payload.version, workflow.version, 'Workflow changed since this verifier decision was issued');
+      matchDecisionRule(payload, signer, workflow.decisions?.[payload.path]);
+      const required = workflow.vantages?.[payload.path];
+      if (required) assert.ok(required.some(item => item.id === payload.vantage), 'Verifier decision is outside required locations');
+      else assert.ok(!payload.vantage, 'This path has no enrolled observer locations');
+      this.decisions.record(payload, document, now);
+      if (workflow.policy === payload.policy && payload.lane === 'live') this.updateIncident(target, workflow, now);
+      return payload;
+    });
+  }
+
+  observeConsumer(target, id, document, now = Date.now()) {
+    const scope = this.scope(target);
+    const { payload, signer } = openSignedEnvelope(document, 'workflow-consumer', scope.trust.evidenceKeys);
+    validateConsumerEvidence(payload);
+    assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Consumer observation is for a different target');
+    assert.equal(payload.workflow, id, 'Consumer observation is for a different workflow');
+    const observed = Date.parse(payload.observedAt);
+    assert.ok(observed <= now && observed >= now - 86400000, 'Consumer observation is outside the receipt window');
+    return this.transaction(() => {
+      const workflow = this.workflow(target, id);
+      assert.equal(payload.version, workflow.version, 'Workflow changed since this consumer observation was issued');
+      matchConsumer(payload, signer, workflow.consumers?.find(rule => rule.id === payload.consumer));
+      this.consumers.record(payload, document, now);
+      return payload;
+    });
+  }
+
+  observeTelemetry(target, id, document, now = Date.now()) {
+    const scope = this.scope(target);
+    const { payload, signer } = openSignedEnvelope(document, 'workflow-telemetry', scope.trust.evidenceKeys);
+    validateTelemetry(payload);
+    assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Runtime telemetry is for another target');
+    assert.equal(payload.workflow, id, 'Runtime telemetry is for another workflow');
+    const observed = Date.parse(payload.observedAt);
+    assert.ok(observed <= now + 5000 && observed >= now - 86_400_000, 'Runtime heartbeat is outside the receipt window');
+    return this.transaction(() => {
+      const workflow = this.workflow(target, id);
+      assert.equal(payload.version, workflow.version, 'Workflow changed since this runtime batch was issued');
+      const rule = workflow.telemetry?.find(item => item.source === payload.source);
+      assert.ok(rule && rule.signer === signer && rule.path === payload.path && rule.vantage === payload.vantage && rule.profile === payload.profile,
+        'Telemetry is outside its enrolled source, path, location, profile, or signer');
+      const accepted = this.telemetry.record(payload, document, rule, now);
+      if (payload.lane === 'live' && payload.policy === workflow.policy) this.updateRuntime(target, workflow, now, rule.source);
+      return { source: payload.source, accepted, coverage: payload.coverage, observedAt: payload.observedAt };
+    });
+  }
+
+  runtimeReport(target, id, now = Date.now()) {
+    const scope = this.scope(target);
+    const workflow = this.workflow(target, id);
+    const { policy, monitoringSince: since } = workflow;
+    const sources = this.telemetry.summary(workflow, scope, policy, 'live', now, since, { detail: true }).map(row => ({ ...row,
+      recent: row.recent.map(item => ({ ...item, correlated: this.telemetry.correlate(row.rule, item.event, workflow, scope,
+        policy, 'live', this.decisions, this.outcomes, now, since) })),
+    }));
+    const report = { schemaVersion: 1, kind: 'trust-runtime-report', targetSha256: scope.selected.targetSha256, workflow: id, version: workflow.version,
+      policy: policy ?? null, since: since ?? null, at: date(now), sources };
+    return { ...report, evidence: seal(report, scope.privateKey) };
+  }
+
+  updateRuntime(target, workflow, now, source) {
+    if (!workflow.policy || !workflow.telemetry?.length) return;
+    const scope = this.scope(target);
+    const discovery = this.snapshot(target)?.workflows.find(item => item.id === workflow.id);
+    const rows = this.telemetry.summary(workflow, scope, workflow.policy, 'live', now, workflow.monitoringSince, { source });
+    for (const row of rows) {
+      const previous = this.telemetry.remember(scope.selected.targetSha256, workflow, workflow.policy, row);
+      if (previous === row.status || (!runtimeAlerts.includes(row.status) &&
+        !(row.status === 'within-threshold' && runtimeAlerts.includes(previous)))) continue;
+      const path = row.path;
+      const currentPath = discovery?.edges.find(item => item.id === path.id);
+      const supportGroup = (currentPath ?? path).to.ci?.support ?? discovery?.entry.ci?.support ?? workflow.entry.ci.support;
+      const message = { id: hash({ scope: scope.selected.targetSha256, workflow: workflow.id, version: workflow.version, source: row.rule.source }),
+        kind: row.status === 'within-threshold' ? 'trust-runtime-within-threshold' : row.status === 'degraded' ? 'trust-runtime-anomaly' : 'trust-runtime-coverage-gap',
+        at: date(now), target, workflow: workflow.id, name: workflow.name, recipients: [supportGroup.id],
+        findings: [{ path: path.id, from: path.from.name, to: path.to.name, vantage: row.rule.vantage, supportGroup, status: row.status,
+          detail: row.rule.source + ' · ' + row.counts.failed + ' failed · ' + row.counts.passed + ' passed · ' + row.counts.unknown + ' unknown' }] };
+      this.db.prepare('INSERT OR IGNORE INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)')
+        .run(hash(message), scope.selected.targetSha256, now, JSON.stringify(message));
+    }
+  }
+
+  monitor(target, id, actor, input, now = Date.now()) {
+    requireShape(input, ['version', 'policy']);
+    assert.match(input.policy, sha256, 'Pin the live trust policy');
+    return this.transaction(() => {
+      const workflow = this.workflow(target, id);
+      assert.equal(workflow.version, input.version, 'Workflow changed; reload before enabling monitoring');
+      if (workflow.policy === input.policy) return workflow;
+      workflow.policy = input.policy;
+      workflow.monitoringSince = date(now);
+      workflow.monitoringEnabledBy = actor;
+      this.db.prepare('UPDATE trust_workflows SET document=? WHERE scope=? AND id=?')
+        .run(JSON.stringify(workflow), this.scope(target).selected.targetSha256, id);
+      this.updateIncident(target, workflow, now);
+      return workflow;
+    });
+  }
+
+  evaluate(target, workflow, policy, now = Date.now(), since = '', lane = 'live') {
+    const scope = this.scope(target);
+    const discovery = this.snapshot(target)?.workflows.find(draft => draft.id === workflow.id);
+    const check = this.db.prepare('SELECT document FROM trust_checks WHERE scope=? AND workflow=? AND version=? AND path=?' +
+      ' AND policy=? AND observed_at>=? ORDER BY observed_at DESC LIMIT 2');
+    const paths = workflow.paths.map(path => {
+      const enrollment = this.topology?.dnsEnrollment(target, workflow.id, path.id);
+      const outcomeRule = workflow.outcomes?.[path.id];
+      const decisionRule = workflow.decisions?.[path.id];
+      function state(item) {
+        if (!item || now - Date.parse(item.observedAt) >= workflow.maxAgeSeconds * 1000) return 'unverified';
+        if (enrollment && !matchesDnsPolicy(enrollment, item)) return 'unverified';
+        if (item.trust === 'disallowed' || item.retirement?.outcome === 'accepted' || item.dns?.status === 'mismatch') return 'policy-violation';
+        if (item.trust === 'rejected' || item.operation === 'failed' || item.dns?.status === 'missing') return 'broken';
+        if (item.trust === 'accepted' && item.operation === 'passed') return 'healthy';
+        return 'unverified';
+      }
+      const assess = location => {
+        const observations = policy ? check.all(scope.selected.targetSha256, workflow.id, workflow.version, path.id,
+          checkStream(policy, lane, location?.id), since).map(row => {
+          const document = parsed(row);
+          return { document, ...openSignedEnvelope(document, 'workflow-check', scope.trust.evidenceKeys).payload };
+        }) : [];
+        const [latest, previous] = observations;
+        const outcome = outcomeRule ? this.outcomes.assess(latest, outcomeRule, scope.trust.evidenceKeys, now, since, workflow.maxAgeSeconds) : null;
+        const decisions = decisionRule ? this.decisions.assess(latest, decisionRule, scope.trust.evidenceKeys, now, since, workflow.maxAgeSeconds) : null;
+        const transportStatus = state(latest);
+        const outcomeStatus = outcome?.status === 'failed' ? 'broken' : outcome?.status === 'passed' ? 'healthy' : 'unverified';
+        const verifierStatus = decisions ? summarizeDecisions(decisions) : 'healthy';
+        const status = summaryState([{ status: transportStatus }, ...(outcome ? [{ status: outcomeStatus }] : []), { status: verifierStatus }]);
+        const failedDecision = decisions?.find(item => item.status === 'policy-violation' || item.status === 'denied');
+        const verifierDetail = failedDecision ? 'Verifier ' + (failedDecision.status === 'policy-violation' ? 'policy violation' : 'denied') +
+          ' · ' + failedDecision.decision.source + ' · ' + failedDecision.decision.action + ' · ' + failedDecision.decision.reason : null;
+        const outcomeDetail = outcome && outcome.status !== 'passed' && ['healthy', 'unverified'].includes(transportStatus) ?
+          (outcome.status === 'failed' ? 'Application assertion failed: ' : 'Application outcome unverified: ') + outcome.assertion : null;
+        const deadline = Date.parse(latest?.observedAt ?? since) + workflow.maxAgeSeconds * 1000;
+        return { ...(location && { vantage: location.id }), status,
+          confirmedFailure: status === 'policy-violation' || Boolean(failedDecision) || outcome?.status === 'failed' ||
+            (status === 'broken' && state(previous) === 'broken'),
+          expiresAt: Number.isFinite(deadline) ? date(deadline) : null,
+          observedAt: latest?.observedAt ?? null, identitySha256: latest?.identitySha256 ?? null, trust: latest?.trust ?? null,
+          detail: verifierDetail ?? outcomeDetail ?? latest?.detail ?? null, dns: latest?.dns ?? null, retirement: latest?.retirement ?? null,
+          ...(latest?.operationSha256 && { operationSha256: latest.operationSha256 }),
+          ...(outcome && { outcome, detailSource: outcomeDetail ? 'application' : 'probe' }),
+          ...(decisions && { decisions, ...(verifierDetail && { detailSource: 'verifier' }) }),
+          transport: latest?.transport ?? null, evidence: latest?.document ?? null };
+      };
+      const locations = workflow.vantages?.[path.id]?.map(assess);
+      const summary = locations ? locations.find(check => check.status === summaryState(locations)) : assess();
+      const currentPath = discovery?.edges.find(edge => edge.id === path.id);
+      const edgeOwner = currentPath ? currentPath.to.ci?.support : path.to.ci?.support;
+      const owner = edgeOwner ?? discovery?.entry.ci?.support ?? workflow.entry.ci.support;
+      return { ...summary, path, owner, ownerSource: edgeOwner ? 'path' : 'workflow-fallback', ...(locations && { locations }) };
+    });
+    return { state: summaryState(paths), paths, ...(workflow.vantages && { requiredLocations: workflow.vantages }),
+      ...(workflow.outcomes && { requiredOutcomes: workflow.outcomes }), ...(workflow.decisions && { requiredDecisions: workflow.decisions }) };
+  }
+
+  updateIncident(target, workflow, now) {
+    if (!workflow.policy) return;
+    const scope = this.scope(target).selected.targetSha256;
+    const health = this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince);
+    const prior = parsed(this.db.prepare('SELECT document FROM trust_incidents WHERE scope=? AND workflow=?').get(scope, workflow.id));
+    const pairs = health.paths.flatMap(path => pathChecks(path).map(check => ({ ...check, path: path.path, owner: path.owner })));
+    const expiry = check => [check.expiresAt, check.outcome?.expiresAt, check.outcome?.coverageExpiresAt,
+      ...(check.decisions ?? []).flatMap(item => [item.expiresAt, item.coverageExpiresAt])].filter(Boolean).sort()[0];
+    const findings = pairs.filter(check => check.confirmedFailure ||
+      (check.status === 'unverified' && Date.parse(expiry(check)) <= now));
+    if (!findings.length && health.state !== 'healthy') return;
+    if (!findings.length && !prior?.open) return;
+    const previousScope = !prior?.open ? [] : prior.affected ?? prior.findings.map(item =>
+      ({ path: item.path, ...(item.vantage && { vantage: item.vantage }), since: prior.at }));
+    const pairKey = item => hash({ path: item.path, vantage: item.vantage ?? null });
+    const affected = new Map(previousScope.map(item => [pairKey(item), item]));
+    for (const item of findings) {
+      const since = (item.status === 'unverified' ? expiry(item) :
+        [item.observedAt, item.outcome?.status === 'failed' && item.outcome.observedAt,
+          ...(item.decisions ?? []).filter(entry => ['denied', 'policy-violation'].includes(entry.status)).map(entry => entry.observedAt)]
+          .filter(Boolean).sort().at(-1)) ?? date(now);
+      const entry = { path: item.path.id, ...(item.vantage && { vantage: item.vantage }), since };
+      const key = pairKey(entry);
+      if (!affected.has(key) || affected.get(key).since < since) affected.set(key, entry);
+    }
+    if (!findings.length && [...affected.values()].some(entry => !pairs.some(check => check.path.id === entry.path &&
+      check.vantage === entry.vantage && check.status === 'healthy' && check.observedAt > entry.since &&
+      (!check.outcome || check.outcome.observedAt > entry.since) &&
+      (check.decisions ?? []).every(item => item.observedAt > entry.since)))) return;
+    const incident = { id: prior?.open ? prior.id : hash({ scope, workflow: workflow.id, openedAt: date(now) }),
+      workflow: workflow.id, name: workflow.name, open: Boolean(findings.length), at: date(now),
+      findings: findings.map(item => ({ path: item.path.id, from: item.path.from.name, to: item.path.to.name,
+        supportGroup: item.owner, status: item.status, detail: item.detail, ...(item.vantage && { vantage: item.vantage }) })),
+      affected: [...affected.values()],
+      recipients: findings.length ? [...new Set(findings.map(item => item.owner.id))].sort() : prior.recipients };
+    const findingSummary = item => [item.path, item.vantage ?? null, item.status, item.supportGroup.id];
+    const sameFindings = prior?.open === incident.open && hash(prior.findings.map(findingSummary)) === hash(incident.findings.map(findingSummary));
+    if (sameFindings && hash(previousScope) === hash(incident.affected)) return;
+    if (prior?.open && incident.open) incident.recipients = [...new Set([...prior.recipients, ...incident.recipients])].sort();
+    this.db.prepare('INSERT INTO trust_incidents VALUES (?,?,?) ON CONFLICT(scope,workflow) DO UPDATE SET document=excluded.document')
+      .run(scope, workflow.id, JSON.stringify(incident));
+    this.db.prepare('INSERT INTO trust_incident_events VALUES (?,?,?)').run(scope, workflow.id, JSON.stringify(incident));
+    this.db.prepare('INSERT OR IGNORE INTO trust_incident_checks VALUES (?,?,?)').run(scope, hash(incident), JSON.stringify({
+      version: workflow.version, policy: workflow.policy, since: workflow.monitoringSince, maxAgeSeconds: workflow.maxAgeSeconds,
+      successCriterion: workflow.successCriterion, ...health,
+    }));
+    if (sameFindings) return;
+    const message = { kind: incident.open ? prior?.open ? 'trust-incident-updated' : 'trust-incident-opened' : 'trust-incident-recovered',
+      target, ...incident };
+    this.db.prepare('INSERT OR IGNORE INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)')
+      .run(hash(message), scope, now, JSON.stringify(message));
+  }
+
+  incident(target, workflow, id) {
+    assert.match(id, sha256, 'Choose an incident');
+    const scope = this.scope(target).selected.targetSha256;
+    const events = this.db.prepare('SELECT document FROM trust_incident_events WHERE scope=? AND workflow=?' +
+      " AND json_extract(document,'$.id')=? ORDER BY rowid").all(scope, workflow, id).map(parsed);
+    assert.ok(events.length, 'Incident is outside this workflow or target');
+    const actions = this.db.prepare('SELECT document FROM trust_incident_actions WHERE scope=? AND incident=? ORDER BY rowid')
+      .all(scope, id).map(parsed);
+    const deliveries = this.db.prepare("SELECT id,attempts,sent_at,json_extract(document,'$.kind') AS kind FROM trust_notifications" +
+      " WHERE scope=? AND json_extract(document,'$.id')=? ORDER BY rowid").all(scope, id)
+      .map(({ id, attempts, sent_at, kind }) => ({ id, attempts, deliveredAt: sent_at, kind }));
+    return { id, events, actions, deliveries };
+  }
+
+  respond(target, workflow, actor, input, now = Date.now()) {
+    requireShape(input, ['incident', 'request', 'type', 'note']);
+    assert.match(input.incident, sha256);
+    assert.match(input.request, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/, 'Invalid response request identifier');
+    assert.ok(['acknowledged', 'mitigation'].includes(input.type) && typeof input.note === 'string' && input.note.length <= 1600,
+      'Enter a response of at most 1600 characters');
+    const note = input.note.trim();
+    assert.ok(input.type === 'mitigation' ? note : !note, 'Enter a mitigation note or acknowledge the incident');
+    const scope = this.scope(target).selected.targetSha256;
+    return this.transaction(() => {
+      const incident = this.incident(target, workflow, input.incident);
+      const prior = incident.actions.find(item => item.request === input.request);
+      if (prior) {
+        assert.ok(prior.actor === actor && prior.type === input.type && prior.note === note, 'Conflicting incident response request');
+        return prior;
+      }
+      if (input.type === 'acknowledged') {
+        const previous = incident.actions.find(item => item.type === 'acknowledged');
+        if (previous) return previous;
+        assert.ok(incident.events.at(-1).open, 'This incident already recovered');
+      }
+      const record = { request: input.request, actor, type: input.type, note, at: date(now) };
+      this.db.prepare('INSERT INTO trust_incident_actions VALUES (?,?,?,?)').run(scope, incident.id, input.request, JSON.stringify(record));
+      return record;
+    });
+  }
+
+  exportIncident(target, workflow, id, now = Date.now()) {
+    const scope = this.scope(target);
+    const incident = this.incident(target, workflow, id);
+    const evidence = this.db.prepare('SELECT document FROM trust_incident_checks WHERE scope=? AND event=?');
+    return seal({ schemaVersion: 1, kind: 'trust-incident', targetSha256: scope.selected.targetSha256, workflow,
+      at: date(now), ...incident, checks: incident.events.map(event => parsed(evidence.get(scope.selected.targetSha256, hash(event)))) }, scope.privateKey);
+  }
+
+  tick(target, now = Date.now()) {
+    this.transaction(() => {
+      for (const workflow of this.list(target)) {
+        this.updateIncident(target, workflow, now);
+        this.updateRuntime(target, workflow, now);
+      }
+      this.telemetry.prune(this.scope(target).selected.targetSha256, now);
+    });
+  }
+
+  list(target) {
+    return this.db.prepare('SELECT document FROM trust_workflows WHERE scope=? ORDER BY id')
+      .all(this.scope(target).selected.targetSha256).map(parsed);
+  }
+
+  newPaths(target, workflow) {
+    const draft = this.snapshot(target)?.workflows.find(item => item.id === workflow.id);
+    const reviewed = new Set(workflow.reviewedPaths ?? workflow.paths.map(path => path.id));
+    return (draft?.edges ?? []).filter(edge => !reviewed.has(edge.id));
+  }
+
+  view(target, now = Date.now()) {
+    const scope = this.scope(target);
+    const snapshot = this.snapshot(target);
+    const workflows = this.list(target).map(workflow => ({
+      ...workflow, unreviewedPaths: this.newPaths(target, workflow).length,
+      health: this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince),
+      ...(workflow.telemetry && { runtimeStatus: this.telemetry.summary(workflow, scope, workflow.policy, 'live', now, workflow.monitoringSince) }),
+      ...(workflow.consumers && { consumerState: this.consumers.assess(workflow, scope, workflow.policy, 'live', now, workflow.monitoringSince ?? '') }),
+      incident: parsed(this.db.prepare('SELECT document FROM trust_incidents WHERE scope=? AND workflow=?')
+        .get(this.scope(target).selected.targetSha256, workflow.id)),
+    }));
+    return { snapshot, snapshotHash: snapshot ? hash(snapshot) : null, workflows };
+  }
+
+  history(target, id, policy, path, now = Date.now()) {
+    const workflow = this.workflow(target, id);
+    assert.ok(workflow.paths.some(edge => edge.id === path), 'Check history is outside required paths');
+    const scope = this.scope(target).selected.targetSha256;
+    const incidents = this.db.prepare('SELECT document FROM trust_incident_events WHERE scope=? AND workflow=? ORDER BY rowid DESC LIMIT 25')
+      .all(scope, id).map(parsed);
+    const streams = (workflow.vantages?.[path] ?? [null]).map(location => checkStream(policy, 'live', location?.id));
+    const checks = policy ? this.db.prepare('SELECT document FROM trust_checks WHERE scope=? AND workflow=? AND version=? AND path=?' +
+      ` AND policy IN (${streams.map(() => '?').join(',')}) AND observed_at<=? ORDER BY observed_at DESC,policy LIMIT 25`)
+      .all(scope, id, workflow.version, path, ...streams, date(now)).map(parsed) : [];
+    return { incidents, checks: checks.map(document => ({
+      ...openSignedEnvelope(document, 'workflow-check', this.scope(target).trust.evidenceKeys).payload, evidence: document,
+    })) };
+  }
+
+  rehearse(target, id, policy, since, now = Date.now()) {
+    assert.match(policy, sha256);
+    assert.ok(Number.isFinite(Date.parse(since)) && since === date(Date.parse(since)) &&
+      Date.parse(since) <= now, 'Set a valid rehearsal start time');
+    const workflow = this.workflow(target, id);
+    const scope = this.scope(target);
+    const verdict = this.evaluate(target, workflow, policy, now, since, 'rehearsal');
+    return seal({ schemaVersion: 1, kind: 'workflow-rehearsal', targetSha256: scope.selected.targetSha256,
+      workflow: id, version: workflow.version, policy, since, at: date(now),
+      maxAgeSeconds: workflow.maxAgeSeconds, successCriterion: workflow.successCriterion, ...verdict }, scope.privateKey);
+  }
+
+  async deliver(target, config, fetcher = fetch, now = Date.now()) {
+    const scope = this.scope(target).selected.targetSha256;
+    const db = this.db;
+    const ready = db.prepare('SELECT event.id, event.attempts, event.document FROM trust_notifications event' +
+      ' WHERE event.scope=? AND event.sent_at IS NULL AND event.next_attempt<=?' +
+      " AND NOT EXISTS (SELECT 1 FROM trust_notifications prior WHERE prior.scope=event.scope AND prior.sent_at IS NULL" +
+      " AND prior.rowid<event.rowid AND json_extract(prior.document,'$.workflow')=json_extract(event.document,'$.workflow'))" +
+      ' ORDER BY event.rowid LIMIT 10').all(scope, now);
+    for (const item of ready) {
+      const leased = db.prepare('UPDATE trust_notifications SET next_attempt=?,attempts=attempts+1 WHERE id=? AND next_attempt<=? AND sent_at IS NULL')
+        .run(now + 120000, item.id, now);
+      if (!leased.changes) continue;
+      const event = parsed(item);
+      const destinations = [];
+      const webhook = config.webhook ?? (config.url ? config : null);
+      if (webhook) destinations.push({ id: 'webhook', ...webhook, payload: event });
+      const slackGroups = event.recipients.map(group => config.slackByGroup?.[group] ?? config.slackDefaultEnv).filter(Boolean);
+      const escapeSlack = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+      const lines = event.findings.map(item => [item.from + ' → ' + item.to, item.vantage, item.status, item.detail].filter(Boolean).join(' · '));
+      const title = event.name + ' · ' + event.kind;
+      for (const variable of new Set(slackGroups)) {
+        destinations.push({ id: 'slack:' + variable, url: process.env[variable],
+          payload: { text: [title, ...lines].map(escapeSlack).join('\n'),
+            mrkdwn: false, unfurl_links: false, unfurl_media: false } });
+      }
+      for (const route of config.routes ?? []) {
+        if (route.group && !event.recipients.includes(route.group)) continue;
+        let payload = event;
+        if (route.type === 'slack') payload = { text: [title, ...lines].map(escapeSlack).join('\n'), mrkdwn: false,
+          unfurl_links: false, unfurl_media: false };
+        if (route.type === 'teams') payload = { type: 'message', attachments: [{
+          contentType: 'application/vnd.microsoft.card.adaptive', contentUrl: null,
+          content: { type: 'AdaptiveCard', version: '1.2', body: [{ type: 'TextBlock', text: title, weight: 'Bolder', wrap: true },
+            ...lines.map(text => ({ type: 'TextBlock', text, wrap: true }))] },
+        }] };
+        destinations.push({ id: route.type + ':' + route.id, url: route.url, payload });
+      }
+      try {
+        assert.ok(destinations.length, 'No route configured for this incident');
+        const results = await Promise.allSettled(destinations.map(async destination => {
+          const deliveryId = hash({ event: item.id, destination: destination.id });
+          if (db.prepare('SELECT 1 FROM trust_notification_deliveries WHERE id=?').get(deliveryId)) return;
+          const url = new URL(destination.url);
+          assert.ok(url.protocol === 'https:' && !url.username && !url.password && !url.hash, 'Expected an HTTPS notification destination');
+          const headers = { 'content-type': 'application/json', 'idempotency-key': deliveryId };
+          if (destination.tokenEnv) {
+            const token = process.env[destination.tokenEnv];
+            assert.ok(token && !/[\r\n]/.test(token), 'Notification credential is unavailable');
+            headers.authorization = 'Bearer ' + token;
+          }
+          const response = await fetcher(url, { method: 'POST', redirect: 'error', headers,
+            body: JSON.stringify(destination.payload), signal: AbortSignal.timeout(10000) });
+          assert.ok(response.ok, 'Notification webhook rejected delivery');
+          db.prepare('INSERT OR IGNORE INTO trust_notification_deliveries VALUES (?,?)').run(deliveryId, date(now));
+        }));
+        assert.ok(results.every(result => result.status === 'fulfilled'), 'A notification route was unavailable');
+        db.prepare('UPDATE trust_notifications SET sent_at=? WHERE id=?').run(date(now), item.id);
+      } catch {
+        const wait = Math.min(3600000, 30000 * 2 ** Math.min(item.attempts, 8));
+        db.prepare('UPDATE trust_notifications SET next_attempt=? WHERE id=?').run(now + wait, item.id);
+      }
+    }
+  }
+}

@@ -1,0 +1,267 @@
+import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { discoverWorkflows, fetchDiscovery } from '../src/trust-discovery.mjs';
+import { TrustOperations } from '../src/trust-operations.mjs';
+import { TrustRollouts } from '../src/trust-rollouts.mjs';
+import { transitionReport } from '../src/trust-transitions.mjs';
+import { verifyTrustExport } from '../src/trust-verify.mjs';
+import { digest, openSignedEnvelope, seal } from '../src/operator-evidence.mjs';
+import { hash } from '../src/release-state.mjs';
+
+const cmdbId = name => hash(name).slice(0, 32);
+const reference = name => ({ value: cmdbId(name), display_value: name });
+const ci = (name, external) => ({ sys_id: cmdbId(name), name, correlation_id: external,
+  owned_by: reference(name + ' owner'), support_group: reference(name + ' support'),
+  change_control: reference(name + ' changes'), business_criticality: { value: '1', display_value: 'Critical' } });
+const records = [ci('checkout', 'SERVICE-checkout'), ci('payments', 'SERVICE-payments'), ci('settlement', '')];
+const now = Date.now();
+const time = offset => new Date(now + offset).toISOString();
+const config = {
+  entries: [{ id: 'checkout', name: 'Checkout', entity: 'SERVICE-checkout', route: '/checkout' }],
+  dynatrace: { origin: 'https://dynatrace.example', tokenEnv: 'DYNATRACE_TEST_TOKEN', topologyQuery: 'topology', traceQuery: 'traces' },
+  serviceNow: { origin: 'https://servicenow.example', tokenEnv: 'SERVICENOW_TEST_TOKEN', ciIds: records.map(item => item.sys_id) },
+};
+const topology = [{ from: 'SERVICE-checkout', to: 'SERVICE-payments', fromName: 'Checkout', toName: 'Payment API' },
+  { from: 'SERVICE-checkout', to: 'SERVICE-edge', toName: 'Tax service' }];
+const spanRows = [
+  { trace: 'trace-1', span: 'span-root', entity: 'SERVICE-checkout', route: '/checkout', name: 'Checkout', at: time(-1000) },
+  { trace: 'trace-1', span: 'span-1', parent: 'span-root', at: time(-1000) },
+  { trace: 'trace-1', span: 'span-2', parent: 'span-1', entity: 'SERVICE-payments', name: 'Payment API', at: time(-1000) },
+  { trace: 'trace-2', span: 'span-other', entity: 'SERVICE-checkout', route: '/health', name: 'Checkout' },
+  { trace: 'trace-2', span: 'span-other-2', parent: 'span-other', entity: 'SERVICE-internal', name: 'Internal' },
+];
+const requests = [];
+const env = { DYNATRACE_TEST_TOKEN: 'dynatrace-fixture', SERVICENOW_TEST_TOKEN: 'servicenow-fixture' };
+const fetcher = async (value, options) => {
+  const url = new URL(value);
+  requests.push(url);
+  if (url.host === 'dynatrace.example') {
+    assert.equal(options.headers.authorization, 'Bearer dynatrace-fixture');
+    if (url.pathname.endsWith(':execute')) {
+      return Response.json({ state: 'SUCCEEDED', requestToken: JSON.parse(options.body).query });
+    }
+    const query = url.searchParams.get('request-token');
+    assert.ok(['topology', 'traces'].includes(query));
+    return Response.json({ state: 'SUCCEEDED', result: { records: query === 'topology' ? topology : spanRows } });
+  }
+  assert.equal(options.headers.authorization, 'Bearer servicenow-fixture');
+  if (url.pathname.endsWith('cmdb_rel_ci')) {
+    return Response.json({ result: [{ parent: records[1].sys_id, child: records[2].sys_id, type: reference('Depends on') }] });
+  }
+  return Response.json({ result: records });
+};
+const graph = discoverWorkflows(config, await fetchDiscovery(config, { fetcher, env }));
+assert.equal(requests.length, 6);
+assert.equal(graph.workflows.length, 1);
+const draft = graph.workflows[0];
+assert.equal(draft.entry.ci.owner.name, 'checkout owner');
+const payment = draft.edges.find(edge => edge.to.id === 'SERVICE-payments');
+assert.deepEqual(payment.sources, ['trace', 'topology']);
+assert.equal(payment.to.ci.support.name, 'payments support');
+assert.ok(!draft.edges.some(edge => edge.to.id === 'SERVICE-internal'), 'Other routes cannot create trace evidence for Checkout');
+assert.ok(draft.edges.some(edge => edge.to.ci?.name === 'settlement' && edge.sources[0] === 'cmdb'));
+assert.ok(graph.unmatched.some(item => item.name === 'Tax service'));
+const relationType = cmdbId('Depends on');
+const expanded = await fetchDiscovery({ ...config, serviceNow: { ...config.serviceNow, ciIds: [records[1].sys_id],
+  relationshipDepth: 1, relationshipTypeIds: [relationType] } }, { env, fetcher: async (url, options) => {
+  const request = new URL(url);
+  if (request.hostname !== 'servicenow.example') return fetcher(url, options);
+  if (request.pathname.endsWith('cmdb_rel_ci')) {
+    return Response.json({ result: [{ parent: records[1].sys_id, child: records[2].sys_id, type: reference('Depends on') },
+      { parent: records[1].sys_id, child: records[0].sys_id, type: reference('Unrelated relationship') }] });
+  }
+  return Response.json({ result: records });
+} });
+assert.deepEqual(expanded.cmdb.map(record => record.name), ['payments', 'settlement']);
+
+const observer = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+const coordinator = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+const target = 'stage-east';
+const scope = { selected: { targetSha256: hash(target), environment: 'stage' }, coordinator: coordinator.publicKey,
+  privateKey: coordinator.privateKey, trust: { evidenceKeys: [observer.publicKey] } };
+const db = new DatabaseSync(':memory:');
+db.exec('PRAGMA foreign_keys=ON');
+const trust = new TrustOperations(db, new Map([[target, scope]]));
+const snapshot = trust.discover(target, graph, now);
+assert.throws(() => trust.bind(target, 'operator', { snapshot: hash(snapshot), entity: 'SERVICE-edge', ci: cmdbId('other') }), /outside/);
+assert.equal(trust.bind(target, 'operator', { snapshot: hash(snapshot), entity: 'SERVICE-edge', ci: cmdbId('payments') }).ci,
+  cmdbId('payments'));
+assert.equal(trust.bindings(target)['SERVICE-edge'], cmdbId('payments'));
+const requiredPaths = draft.edges.filter(edge => edge.to.name !== 'Tax service').map(edge => edge.id);
+const input = { snapshot: hash(snapshot), requiredPaths, successCriterion: 'Payment was authorized and settlement queued', maxAgeSeconds: 60 };
+assert.throws(() => trust.confirm(target, 'checkout', 'operator', { ...input, snapshot: hash('old') }, now), /Discovery changed/);
+const workflow = trust.confirm(target, 'checkout', 'operator', input, now);
+assert.equal(trust.confirm(target, 'checkout', 'operator', input, now + 1).version, workflow.version);
+const policy = hash('candidate');
+const retiredIdentity = hash('retired');
+const observe = (path, offset, { lane = 'live', check = 'healthy', retirement, key = observer.privateKey } = {}) => {
+  const record = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: scope.selected.targetSha256,
+    workflow: 'checkout', version: workflow.version, path, policy, lane, observedAt: time(offset),
+    identitySha256: hash('replacement'), trust: check === 'broken' ? 'rejected' : 'accepted',
+    operation: check === 'broken' ? 'unverified' : 'passed', detail: 'Fixture check', ...(retirement && { retirement }) }, key);
+  return trust.observe(target, 'checkout', record, now + offset);
+};
+trust.monitor(target, 'checkout', 'operator', { version: workflow.version, policy }, now);
+for (const path of requiredPaths) observe(path, 1, { lane: 'rehearsal' });
+assert.equal(trust.view(target, now + 2).workflows[0].health.state, 'unverified', 'Rehearsal cannot satisfy live checks');
+const rehearsal = trust.rehearse(target, 'checkout', policy, time(0), now + 2);
+assert.equal(openSignedEnvelope(rehearsal, 'workflow-rehearsal', [coordinator.publicKey]).payload.state, 'healthy');
+assert.equal(verifyTrustExport(rehearsal, 'workflow-rehearsal', scope, new Map(), now + 2).status, 'healthy');
+assert.throws(() => observe(payment.id, 3, { key: coordinator.privateKey }), /signer/);
+for (const path of requiredPaths) observe(path, 4);
+assert.equal(trust.view(target, now + 5).workflows[0].health.state, 'healthy');
+observe(payment.id, 6, { check: 'broken' });
+assert.equal(trust.view(target, now + 7).workflows[0].incident, null);
+observe(payment.id, 8, { check: 'broken' });
+const incident = trust.view(target, now + 9).workflows[0].incident;
+assert.ok(incident.open);
+assert.deepEqual(incident.recipients, [cmdbId('payments support')]);
+observe(payment.id, 8, { check: 'broken' });
+assert.equal(db.prepare('SELECT count(*) AS count FROM trust_notifications').get().count, 1);
+observe(payment.id, 10);
+assert.equal(trust.view(target, now + 11).workflows[0].incident.open, false);
+assert.equal(trust.history(target, 'checkout', policy, payment.id, now + 11).incidents.length, 2);
+const events = [];
+await trust.deliver(target, { url: 'https://notify.example/trust' }, async () => new Response(null, { status: 503 }), now + 12);
+const accept = async (_, options) => {
+  events.push({ delivery: options.headers['idempotency-key'], ...JSON.parse(options.body) });
+  return new Response(null, { status: 204 });
+};
+await trust.deliver(target, { url: 'https://notify.example/trust' }, accept, now + 30013);
+await trust.deliver(target, { url: 'https://notify.example/trust' }, accept, now + 30014);
+assert.deepEqual(events.map(item => item.kind), ['trust-incident-opened', 'trust-incident-recovered']);
+assert.equal(events[0].id, events[1].id);
+assert.notEqual(events[0].delivery, events[1].delivery);
+
+const east = '1'.repeat(32);
+const west = '2'.repeat(32);
+const releases = new Map([[east, target], [west, 'stage-west']].map(([id, name]) => [
+  id, { timeline: [{ at: time(0) }], state: { releaseId: id, target: name, status: 'approved',
+    proposalSha256: hash(id), proposal: { candidateGit: 'a'.repeat(40) } } },
+]));
+const releaseStore = { db, read: id => releases.get(id), export: id => ({ fixture: id }) };
+let rollouts = new TrustRollouts(releaseStore, trust);
+const principal = { id: 'operator', targets: [target, 'stage-west'] };
+const plan = rollouts.create(target, 'checkout', principal,
+  { version: workflow.version, policy, since: time(0), waves: [east, west], retiredIdentity }, now + 15);
+rollouts.assertPromotion(releases.get(east).state, now + 16);
+assert.throws(() => rollouts.assertPromotion(releases.get(west).state, now + 16), /previous rollout wave/);
+releases.get(east).state.status = 'verified';
+releases.get(east).timeline.push({ at: time(20) });
+rollouts = new TrustRollouts(releaseStore, trust);
+assert.throws(() => rollouts.assertPromotion(releases.get(west).state, now + 21), /fresh passing/);
+for (const path of requiredPaths) observe(path, 22);
+rollouts.assertPromotion(releases.get(west).state, now + 23);
+assert.deepEqual(rollouts.list({ targets: [target] }), []);
+releases.get(west).state.status = 'rolled-back';
+releases.get(west).timeline.push({ at: time(24) });
+const replacement = '3'.repeat(32);
+const revised = structuredClone(releases.get(west));
+revised.state = { ...revised.state, releaseId: replacement, status: 'approved', proposalSha256: hash(replacement) };
+releases.set(replacement, revised);
+rollouts.replaceWave(plan.id, principal, { previous: west, replacement }, now + 25);
+assert.throws(() => rollouts.assertPromotion(revised.state, now + 25), /fresh passing/);
+for (const path of requiredPaths) observe(path, 26);
+rollouts.assertPromotion(revised.state, now + 27);
+revised.state.status = 'verified';
+revised.timeline.push({ at: time(28) });
+assert.equal(rollouts.view(rollouts.read(plan.id), false, now + 28).status, 'awaiting-final-evidence');
+for (const path of requiredPaths) observe(path, 29, { retirement: { identitySha256: retiredIdentity, outcome: 'rejected' } });
+assert.equal(rollouts.complete(plan.id, principal, now + 30).status, 'complete');
+const exported = rollouts.export(plan.id, principal, now + 31);
+assert.equal(openSignedEnvelope(exported, 'trust-rollout', [coordinator.publicKey]).payload.status, 'verified');
+trust.tick(target, now + 60040);
+assert.equal(trust.view(target, now + 60040).workflows[0].health.state, 'unverified');
+assert.ok(trust.view(target, now + 60040).workflows[0].incident.open);
+assert.equal(rollouts.view(rollouts.read(plan.id), false, now + 60040).status, 'complete');
+assert.deepEqual(rollouts.export(plan.id, principal, now + 60040), exported);
+db.close();
+
+const westObserver = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+const signer = key => digest(key.export({ type: 'spki', format: 'der' }));
+const locations = [{ id: 'east-client', signer: signer(observer.publicKey) }, { id: 'west-client', signer: signer(westObserver.publicKey) }];
+const locationScope = { ...scope, trust: { evidenceKeys: [observer.publicKey, westObserver.publicKey] } };
+const locatedDb = new DatabaseSync(':memory:');
+const located = new TrustOperations(locatedDb, new Map([[target, locationScope]]));
+located.discover(target, graph, now);
+const required = { [payment.id]: locations };
+assert.throws(() => located.confirm(target, 'checkout', 'operator', { ...input, vantages: { [payment.id]:
+  [locations[0], { ...locations[1], signer: locations[0].signer }] } }, now), /different observer keys/);
+const enrolled = located.confirm(target, 'checkout', 'operator', { ...input, vantages: required }, now);
+located.monitor(target, 'checkout', 'operator', { version: enrolled.version, policy }, now);
+function report(path, offset, { vantage, key = observer.privateKey, lane = 'live', failed = false, received = offset, retirement, group } = {}) {
+  return located.observe(target, 'checkout', seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: scope.selected.targetSha256,
+    workflow: 'checkout', version: enrolled.version, path, policy, lane, observedAt: time(offset),
+    identitySha256: hash('replacement'), trust: 'accepted', operation: failed ? 'failed' : 'passed', detail: 'Fixture business outcome',
+    ...(vantage && { vantage }), ...(retirement && { retirement }), ...(group && { transport: { protocol: 'TLSv1.3',
+      cipher: 'TLS_AES_256_GCM_SHA384', keyExchange: group, publicKeyAlgorithm: 'rsa', rsaBits: 2048, curve: null,
+      signatureOid: '1.2.840.113549.1.1.11' } }) }, key), now + received);
+}
+const eastCheck = { vantage: 'east-client' };
+const westCheck = { vantage: 'west-client', key: westObserver.privateKey };
+const healthAt = offset => located.view(target, now + offset).workflows[0];
+assert.throws(() => report(payment.id, 2, { vantage: 'west-client' }), /enrolled observer/);
+assert.throws(() => report(payment.id, 2), /enrolled observer/);
+for (const path of requiredPaths) report(path, 2, path === payment.id ? eastCheck : {});
+assert.equal(healthAt(3).health.state, 'unverified');
+report(payment.id, 2, westCheck);
+assert.equal(healthAt(3).health.state, 'healthy');
+for (const path of requiredPaths) report(path, 4, { lane: 'rehearsal', ...(path === payment.id && eastCheck) });
+const singleRelease = { timeline: [{ at: time(0) }], state: { releaseId: east, target, status: 'approved', proposalSha256: hash(east),
+  proposal: { candidateGit: 'b'.repeat(40) } } };
+const locatedRollout = new TrustRollouts({ db: locatedDb, read: () => singleRelease, export: () => ({ fixture: east }) }, located);
+const locatedPlan = locatedRollout.create(target, 'checkout', { id: 'operator', targets: [target] },
+  { version: enrolled.version, policy, since: time(0), waves: [east], retiredIdentity }, now + 5);
+assert.throws(() => locatedRollout.assertPromotion(singleRelease.state, now + 5), /fresh passing/);
+report(payment.id, 4, { ...westCheck, lane: 'rehearsal' });
+locatedRollout.assertPromotion(singleRelease.state, now + 6);
+const locatedRehearsal = located.rehearse(target, 'checkout', policy, time(0), now + 6);
+assert.equal(verifyTrustExport(locatedRehearsal, 'workflow-rehearsal', locationScope, new Map(), now + 6).status, 'healthy');
+const omitted = openSignedEnvelope(locatedRehearsal, 'workflow-rehearsal', [coordinator.publicKey]).payload;
+omitted.paths.find(item => item.path.id === payment.id).locations.pop();
+assert.throws(() => verifyTrustExport(seal(omitted, coordinator.privateKey), 'workflow-rehearsal', locationScope, new Map(), now + 6),
+  /every required observer location/);
+report(payment.id, 8, { ...westCheck, failed: true });
+report(payment.id, 10, { ...westCheck, failed: true });
+assert.deepEqual(healthAt(11).health.paths.find(item => item.path.id === payment.id).locations.map(check => check.status), ['healthy', 'broken']);
+assert.equal(healthAt(11).incident.findings[0].vantage, 'west-client');
+report(payment.id, 12, eastCheck);
+assert.ok(healthAt(13).incident.open);
+report(payment.id, 14, westCheck);
+const firstRecovery = healthAt(15).incident;
+assert.equal(firstRecovery.open, false);
+assert.equal(verifyTrustExport(located.exportIncident(target, 'checkout', firstRecovery.id, now + 15), 'trust-incident',
+  locationScope, new Map(), now + 15).recoveryVerified, true);
+for (const path of requiredPaths) report(path, 59990, path === payment.id ? { ...eastCheck, group: 'X25519MLKEM768' } : {});
+located.tick(target, now + 60014);
+const stale = healthAt(60014).health.paths.find(item => item.path.id === payment.id).locations[1];
+assert.equal(stale.status, 'unverified');
+assert.equal(stale.expiresAt, time(60014));
+const transitionInput = { workflow: 'checkout', purpose: 'tls-key-establishment', lane: 'live', policy: null, from: time(-100),
+  to: null, selections: { legacy: ['X25519'], successor: ['MLKEM768'], hybrid: ['X25519MLKEM768'] } };
+const transition = transitionReport(located, target, transitionInput, now + 60014);
+assert.equal(transition.lowerBound, time(0));
+assert.equal(transition.totals.hybrid, 1);
+assert.equal(transition.totals.unknown, transition.totals.attempts - 1);
+assert.equal(transition.cohorts.find(item => item.vantage === 'west-client').freshness, 'stale');
+assert.equal(transition.cohorts.find(item => item.vantage === 'east-client').freshness, 'current');
+assert.equal(verifyTrustExport(transition.evidence, 'trust-transition', locationScope, new Map(), now + 60014).stale, 1);
+assert.equal(transitionReport(located, target, { ...transitionInput, lane: 'rehearsal', policy }, now + 60014).totals.attempts,
+  transition.cohorts.length, 'Rehearsals have their own signed probe population');
+assert.throws(() => transitionReport(located, target, { ...transitionInput,
+  selections: { legacy: ['X25519'], successor: ['x25519'], hybrid: [] } }, now + 60014), /only one category/);
+report(payment.id, 40000, { ...westCheck, received: 60015 });
+assert.ok(healthAt(60015).incident.open, 'Evidence preceding the unverified period cannot prove recovery');
+report(payment.id, 60016, westCheck);
+assert.equal(healthAt(60017).incident.open, false);
+singleRelease.state.status = 'verified';
+singleRelease.timeline.push({ at: time(60018) });
+const retire = { identitySha256: retiredIdentity, outcome: 'rejected' };
+for (const path of requiredPaths) report(path, 60019, { ...(path === payment.id && eastCheck), retirement: retire });
+report(payment.id, 60019, westCheck);
+assert.equal(locatedRollout.view(locatedPlan, false, now + 60020).status, 'awaiting-final-evidence');
+report(payment.id, 60021, { ...westCheck, retirement: retire });
+assert.equal(locatedRollout.view(locatedPlan, false, now + 60022).status, 'verified');
+locatedDb.close();
+console.log('Verified discovery, single-location compatibility, isolated observer locations, incident scope, rollout gates, and signed evidence.');

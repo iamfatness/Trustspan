@@ -35,7 +35,7 @@ export function loadConfig(filename) {
     assert.notEqual(entry.id, 'deployment-worker', 'Principal ID is reserved');
     if (oidc) assert.match(entry.subject, /^[\x21-\x7e]{1,255}$/, 'Invalid enrolled subject');
     else assert.match(entry.tokenSha256, sha256, 'Invalid token hash');
-    assert.ok(['operator', 'approver', 'reviewer'].includes(entry.role), 'Unknown principal role');
+    assert.ok(['admin', 'operator', 'approver', 'reviewer', 'collector'].includes(entry.role), 'Unknown principal role');
     assert.ok(Array.isArray(entry.targets) && entry.targets.length && entry.targets.every(key => targets.has(key)), 'Unknown authorized target');
     if (entry.role === 'approver') assert.match(entry.approvalKeyId, sha256, 'Approver requires a signing key fingerprint');
     else assert.equal(entry.approvalKeyId, null);

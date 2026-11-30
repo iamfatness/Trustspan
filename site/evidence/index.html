@@ -33,6 +33,7 @@
           <a class="button secondary" href="https://github.com/iamfatness/Trustspan/blob/v0.6.0/docs/release-v0.6.md">Verification guide</a>
         </div>
         <nav class="report-jump" aria-label="Evidence by release">
+          <a href="#trust-operations">Trust Operations rehearsal</a>
           <a href="#release-candidate">1.0 release</a>
           <a href="#release-control">v0.6 release control</a>
           <a href="#operator-staging">v0.5 operator staging</a>
@@ -43,6 +44,21 @@
       </div>
     </section>
     <div class="wrap report-body report-section">
+
+      <section id="trust-operations" aria-labelledby="trust-operations-title">
+        <h2 id="trust-operations-title">Trust Operations rehearsal</h2>
+        <p>A local checkout rehearsal connected the coordinator to HTTPS fixtures for Dynatrace, the ServiceNow CMDB, and a webhook receiver. It discovered a traced payment path and a declared settlement dependency, then picked up a change in the payment service’s support group.</p>
+        <p>Two TLS checks failed against a certificate outside the client’s trust bundle. The test receiver received an incident for the new support group. After the client completed the workflow again, the same incident received a recovery notification. A separate candidate rehearsal produced signed evidence that verified offline.</p>
+        <p>This result covers the reproducible local scenario. Live Dynatrace and ServiceNow tenants and customer notification destinations still need validation. See the published release histories below for the staging rollout and rollback evidence.</p>
+        <div class="report-actions">
+          <a href="/evidence/trust-operations-checkout.json">Download the signed checkout rehearsal record</a>
+          <a href="#release-control">Review verified staging rollout and rollback</a>
+        </div>
+        <p>In the Windows fleet rehearsal, both IIS configurations point to the replacement certificate. One enrolled listener still presents the old certificate. A later report shows that both local listeners have switched while the old certificate remains installed. The rehearsal uses directory and IIS configuration fixtures and real loopback TLS.</p>
+        <p><a href="/evidence/windows-fleet-checkout.json">Download the signed Windows fleet comparison</a></p>
+        <p>The Route 53 rehearsal puts checkout on the intended DNS view when public and private zones share a name. An approved change reaches Route 53. Client verification follows when a fresh signed resolver check sees the new address set. The rehearsal uses a local AWS SDK transport fixture.</p>
+        <p><a href="/evidence/route53-checkout.json">Download the signed Route 53 comparison</a></p>
+      </section>
 
       <section id="release-candidate" aria-labelledby="candidate-title">
         <h2 id="candidate-title">Trustspan 1.0 release</h2>

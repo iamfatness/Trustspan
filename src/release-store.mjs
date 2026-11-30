@@ -66,6 +66,15 @@ export class ReleaseStore {
     assert.ok(scope && this.#currentPolicy(state.target, scope), 'Target policy epoch was superseded');
     assertPolicyAllowsDispatch(this.db, scope, now);
     assertIncidentDispatch(state, scope, now);
+    if (state.intent.direction === 'promotion') {
+      if (state.artifact) this.#assertArtifactWorkflow(state);
+      this.checkWorkflowPromotion?.(state, now);
+    }
+  }
+
+  #assertArtifactWorkflow(state) {
+    assert.ok(this.checkArtifactWorkflow, 'Artifact release requires an enrolled workflow');
+    this.checkArtifactWorkflow(state.target, state.artifact.workflow);
   }
 
   policyHolds(target) {
@@ -107,6 +116,29 @@ export class ReleaseStore {
 
   list() {
     return this.db.prepare('SELECT id FROM releases ORDER BY rowid DESC').all().map(({ id }) => summary(this.read(id).state));
+  }
+
+  artifactInventory(target, now = Date.now()) {
+    const current = this.targets.get(target);
+    assert.ok(current, 'Target configuration is unavailable');
+    const limit = 100;
+    const rows = this.db.prepare("SELECT id FROM releases WHERE target=? AND json_type(verification,'$.artifactPolicy')='object'" +
+      ' ORDER BY rowid DESC LIMIT ?').all(target, limit + 1);
+    const releases = rows.slice(0, limit).map(({ id }) => this.read(id));
+    const latestDeployment = releases.find(({ state }) => state.intent)?.state.releaseId;
+    return { truncated: rows.length > limit, releases: releases.map(({ state, scope }) => {
+      const { artifact, deployedArtifact, releaseId } = state;
+      let deployment = null;
+      if (state.intent) {
+        const latest = releaseId === latestDeployment && scope.deploymentBinding === current.deploymentBinding &&
+          scope.artifactPolicy?.digest === current.artifactPolicy?.digest;
+        const status = !latest ? 'historical' : !deployedArtifact ? 'unverified' : deployedArtifact.status === 'mismatch' ? 'mismatch' :
+          Date.parse(deployedArtifact.observedAt) + scope.trust.maxObservationAgeSeconds * 1000 <= now ? 'stale' : 'observed';
+        const expected = state.intent.direction === 'rollback' ? artifact.recovery : artifact.candidate;
+        deployment = { ...deployedArtifact, status, expected: expected.sha256, signer: expected.signer };
+      }
+      return { id: releaseId, workflow: artifact.workflow, candidate: artifact.candidate, recovery: artifact.recovery, deployment };
+    }) };
   }
 
   pending() {
@@ -155,7 +187,9 @@ export class ReleaseStore {
       assert.ok(!before || at >= before.timeline.at(-1).at, 'Clock moved behind the last event');
       const event = { schemaVersion: 1, kind: 'release-event', releaseId: releaseIdentifier, targetSha256: eventScope.selected.targetSha256,
         sequence: (before?.documents.length ?? 0) + 1, previous: before?.head ?? null, action, actor, at, data };
+      if (action === 'promote') this.checkWorkflowPromotion?.(before.state, now, true);
       const after = reduceRelease(before?.state ?? null, event, eventScope);
+      if (after.artifact && (creating || action === 'promote')) this.#assertArtifactWorkflow(after);
       const strict = eventScope.selected.profile === rsaRetirementProfile;
       const challenges = strict ? after.observations.slice(before?.state?.observations.length ?? 0)
         : creating || action === 'observe' ? [after.observations.at(-1)] : [];

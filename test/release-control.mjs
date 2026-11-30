@@ -8,6 +8,9 @@ import { argoConfig, argoStep } from '../src/release-argo.mjs';
 import { verificationScope, verifyReleaseExport } from '../src/release-journal.mjs';
 import { approvalRequest, hash } from '../src/release-state.mjs';
 import { ReleaseStore } from '../src/release-store.mjs';
+import { TrustOperations } from '../src/trust-operations.mjs';
+import { TrustRollouts } from '../src/trust-rollouts.mjs';
+import { verifyTrustExport } from '../src/trust-verify.mjs';
 
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   publicKeyEncoding: { type: 'spki', format: 'pem' } });
@@ -25,6 +28,11 @@ const targets = new Map([[manifest.targetId, { ...scope, privateKey: coordinator
 const directory = mkdtempSync(join(tmpdir(), 'trustspan-control-'));
 const db = join(directory, 'release.sqlite');
 let store = new ReleaseStore(db, targets);
+const trustTarget = manifest.targetId;
+let trust = new TrustOperations(store.db, targets);
+let rollouts = new TrustRollouts(store, trust);
+const requireWorkflow = (state, at, record) => rollouts.assertPromotion(state, at, record);
+store.checkWorkflowPromotion = requireWorkflow;
 let now = Date.now() - 500;
 const at = () => new Date(now).toISOString();
 const source = 'b'.repeat(40);
@@ -74,6 +82,23 @@ try {
   now += 91000;
   assert.throws(() => submit('promote', {}, { id }), /expired/i);
   now = approvedAt + 2;
+  const owner = { id: 'checkout-owner', name: 'Checkout owner' };
+  const ci = { id: 'checkout-ci', owner, support: { id: 'payment-support', name: 'Payments support' } };
+  const root = { id: 'checkout-api', name: 'Checkout API', ci };
+  const ingress = { id: 'entry:checkout', name: 'Checkout client', ci };
+  const path = hash({ from: ingress.id, to: root.id });
+  const snapshot = trust.discover(trustTarget, { workflows: [{ id: 'checkout', name: 'Checkout', entry: root,
+    edges: [{ id: path, from: ingress, to: root, sources: ['configured-entry'], lastSeen: null }] }], unmatched: [] }, now);
+  const workflow = trust.confirm(trustTarget, 'checkout', 'operator', { snapshot: hash(snapshot), requiredPaths: [path],
+    successCriterion: 'Payment was authorized', maxAgeSeconds: 60 }, now);
+  const policy = hash('new trust policy');
+  const principal = { id: 'operator', targets: [trustTarget] };
+  const plan = rollouts.create(trustTarget, 'checkout', principal, { version: workflow.version, policy,
+    since: at(), waves: [id], retiredIdentity: null }, now);
+  assert.throws(() => submit('promote', {}, { id, idempotency }), /fresh passing/);
+  trust.observe(trustTarget, workflow.id, seal({ schemaVersion: 1, kind: 'workflow-check', workflow: workflow.id,
+    targetSha256: scope.selected.targetSha256, version: workflow.version, path, policy, lane: 'rehearsal', observedAt: at(),
+    identitySha256: hash('candidate certificate'), trust: 'accepted', operation: 'passed', detail: 'Test payment passed' }, observer.privateKey), now);
   assert.equal(submit('promote', {}, { id, idempotency }).status, 'deploying');
   assert.equal(submit('promote', {}, { id, idempotency }).status, 'deploying');
   assert.throws(() => submit('expire', {}, { id, idempotency }), /reused/i);
@@ -91,6 +116,10 @@ try {
   app.spec.source.targetRevision = afterGit;
   store.close();
   store = new ReleaseStore(db, targets);
+  trust = new TrustOperations(store.db, targets);
+  rollouts = new TrustRollouts(store, trust);
+  store.checkWorkflowPromotion = requireWorkflow;
+  store.assertDispatch(store.pending()[0], now);
   assert.deepEqual(store.pending()[0].intent, intent);
   assert.deepEqual(argoStep(app, demo, intent), {});
   app.status.operationState = { operation, phase: 'Succeeded', syncResult: { revision: afterGit } };
@@ -112,6 +141,8 @@ try {
   assert.equal(submit('observe', { observation: observation('rollback', beforeRev) }, { id }).status, 'rolled-back');
   const bundle = store.export(id);
   assert.equal(verifyReleaseExport(bundle, scope, now).status, 'rolled-back');
+  const rolloutExport = rollouts.export(plan.id, principal, now);
+  assert.equal(verifyTrustExport(rolloutExport, 'trust-rollout', scope, new Map([[trustTarget, scope]]), now).status, 'rolled-back');
   assert.throws(() => verifyReleaseExport({ ...bundle, events: bundle.events.slice(0, -1) }, scope, now), /checkpoint/i);
   const tamper = structuredClone(bundle);
   const payload = JSON.parse(Buffer.from(tamper.events[0].payload, 'base64url'));

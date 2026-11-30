@@ -1,0 +1,159 @@
+import { randomUUID } from 'node:crypto';
+import { hash } from './release-state.mjs';
+import { pathChecks } from './trust-vantages.mjs';
+
+const property = (name, value) => ({ name: 'trustspan:' + name, value: String(value) });
+const asset = (name, reference, cryptoProperties, properties = []) =>
+  ({ type: 'cryptographic-asset', name, 'bom-ref': reference, cryptoProperties, ...(properties.length && { properties }) });
+
+export function inventoryCbom(trust, topology, target, now = Date.now(), artifactInventory = { releases: [], truncated: false }, managedKeys = []) {
+  const scope = trust.scope(target).selected.targetSha256;
+  const inventory = topology.map(target);
+  const workflows = trust.view(target, now).workflows;
+  const ref = (kind, value) => 'urn:trustspan:' + kind + ':' + hash({ scope, value });
+  const components = new Map();
+  const dependencies = new Map();
+  const services = [];
+  const rows = [];
+  const consumers = new Map();
+  const managedVersions = new Map();
+
+  function addCertificate(item) {
+    const reference = ref('certificate', item.sha256);
+    const properties = (item.sources ?? []).map(source => property('source', source.kind + (source.coverage ? ':' + source.coverage : '')));
+    if (item.keyType) properties.push(property('inventory:public-key-algorithm', item.keyType));
+    if (item.rsaBits) properties.push(property('inventory:rsa-modulus-bits', item.rsaBits));
+    const certificate = asset('X.509 ' + item.sha256.slice(0, 12), reference,
+      { assetType: 'certificate', certificateProperties: { certificateFormat: 'X.509', ...(item.expiresAt && { notValidAfter: item.expiresAt }) } }, properties);
+    certificate.hashes = [{ alg: 'SHA-256', content: item.sha256 }];
+    components.set(reference, certificate);
+    return certificate;
+  }
+
+  function addAlgorithm(purpose, value, detail) {
+    if (!value) return null;
+    const reference = ref('algorithm', { purpose, value, detail });
+    components.set(reference, asset(value, reference, { assetType: 'algorithm', ...(purpose === 'certificate-signature' && { oid: value }) },
+      [property('use', purpose), ...Object.entries(detail).filter(([, content]) => content != null).map(([name, content]) => property(name, content))]));
+    return reference;
+  }
+
+  function addUses(reference, values) {
+    const uses = dependencies.get(reference) ?? new Set();
+    for (const value of values.filter(Boolean)) uses.add(value);
+    dependencies.set(reference, uses);
+  }
+
+  for (const item of inventory.certificates) addCertificate(item);
+  for (const source of managedKeys) {
+    const observation = source.observation;
+    if (!observation) continue;
+    const aws = source.kind === 'aws-kms';
+    for (const version of observation.versions) {
+      if (!version.fingerprint) continue;
+      const reference = ref('managed-key', { source: source.id, version: version.version, fingerprint: version.fingerprint });
+      const algorithmRef = addAlgorithm('managed-signing-key', version.algorithm ?? observation.algorithm, {});
+      components.set(reference, asset('Managed public key ' + reference.slice(-12), reference,
+        { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key', algorithmRef } }, [
+          property('source', (aws ? 'aws-kms:' : 'vault-transit:') + source.coverage),
+          ...(aws ? [property('kms-state-coverage', version.stateCoverage),
+            ...(version.stateCoverage === 'current' && ['current', 'partial'].includes(source.coverage) ? [property('kms-state', version.providerState)] : [])] :
+            [property('key-version', version.version), property('vault-verification-floor', observation.minVerify)]),
+          property('observed-at', observation.observedAt),
+          property('key-version-retained', Boolean(version.retained)),
+        ]));
+      if (['current', 'partial'].includes(source.coverage)) {
+        for (const identity of [version.fingerprint, version.jwkThumbprint]) {
+          const references = managedVersions.get(identity) ?? new Set();
+          references.add(reference);
+          managedVersions.set(identity, references);
+        }
+      }
+    }
+  }
+  for (const workflow of workflows) {
+    const checks = workflow.health.paths.flatMap(item => pathChecks(item).map(check => ({ ...check, path: item.path })));
+    for (const check of checks) {
+      const transport = Date.parse(check.expiresAt) > now ? check.transport : null;
+      const verifiers = (check.decisions ?? []).map(({ decision, purpose, status, observedAt }) => ({ purpose, status, observedAt,
+        ...(decision && { profile: decision.profile, credential: decision.credentialSha256, artifact: decision.artifactSha256 ?? null }) }));
+      const row = { workflow: workflow.name, from: check.path.from.name, to: check.path.to.name,
+        status: check.status, observedAt: check.observedAt, transport, verifiers, ...(check.vantage && { vantage: check.vantage }) };
+      rows.push(row);
+      const pathRef = ref('path', { workflow: workflow.id, path: check.path.id, ...(check.vantage && { vantage: check.vantage }) });
+      const workflowPath = ref('workflow-path', { id: workflow.id, version: workflow.version, path: check.path.id });
+      if (!consumers.has(workflowPath)) consumers.set(workflowPath, []);
+      consumers.get(workflowPath).push(pathRef);
+      const app = { name: 'Workflow path ' + pathRef.slice(-12), 'bom-ref': pathRef, properties: [] };
+      services.push(app);
+      for (const item of verifiers) {
+        app.properties.push(property('verifier-coverage', item.purpose + ':' + item.status));
+        if (!item.credential) continue;
+        const credential = ref('credential', item.credential);
+        if (!components.has(credential)) components.set(credential, asset('Verifier credential ' + credential.slice(-12), credential,
+          { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'credential' } }));
+        app.properties.push(property('verifier-evidence', [item.profile, item.purpose, item.status, credential].join(':')));
+        if (item.purpose === 'operation' && item.status === 'accepted') {
+          addUses(pathRef, [credential, ...(managedVersions.get(item.credential) ?? [])]);
+        }
+      }
+      if (!transport || !check.identitySha256) continue;
+      const certificateRef = ref('certificate', check.identitySha256);
+      const certificate = components.get(certificateRef) ?? addCertificate({ sha256: check.identitySha256 });
+      const signature = addAlgorithm('certificate-signature', transport.signatureOid, {});
+      const auth = addAlgorithm('server-public-key', transport.publicKeyAlgorithm, { 'rsa-modulus-bits': transport.rsaBits, curve: transport.curve });
+      const exchange = addAlgorithm('key-establishment', transport.keyExchange, {});
+      const cipher = ref('tls', { protocol: transport.protocol, cipher: transport.cipher });
+      components.set(cipher, asset(transport.cipher ?? transport.protocol, cipher, { assetType: 'protocol',
+        protocolProperties: { type: 'tls', version: transport.protocol.slice(4) } }));
+      if (signature) certificate.cryptoProperties.certificateProperties.signatureAlgorithmRef = signature;
+      app.properties.push(property('source', 'signed-live-client-check'), property('observed-at', check.observedAt));
+      addUses(pathRef, [certificateRef, cipher, signature, auth, exchange]);
+    }
+  }
+  const artifactReleases = artifactInventory.releases;
+  function addFile(sha256) {
+    const reference = ref('artifact', sha256);
+    if (!components.has(reference)) components.set(reference, { type: 'file', name: 'Build artifact ' + reference.slice(-12),
+      'bom-ref': reference, properties: [] });
+    return components.get(reference);
+  }
+  for (const { workflow, candidate, recovery, deployment } of artifactReleases) {
+    for (const [role, admission] of [['candidate', candidate], ['recovery', recovery]]) {
+      const file = addFile(admission.sha256);
+      file.properties.push(property('artifact-admission', [role, admission.reason, admission.observedAt].join(':')));
+      if (!admission.signer) continue;
+      const signer = ref('artifact-signer', admission.signer);
+      if (!components.has(signer)) components.set(signer, asset('Artifact signer ' + signer.slice(-12), signer,
+        { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key' } },
+        [property('use', 'artifact-signature'), property('source', 'signed-release-journal')]));
+      if (['accepted', 'retired-signer'].includes(admission.reason)) {
+        const algorithm = addAlgorithm('artifact-signature', 'Ed25519', {});
+        addUses(file['bom-ref'], [signer, algorithm]);
+      }
+    }
+    if (!deployment?.sha256) continue;
+    const file = addFile(deployment.sha256);
+    file.properties.push(property('deployment-evidence', deployment.status + ':' + deployment.observedAt));
+    const workflowPath = ref('workflow-path', { id: workflow.id, version: workflow.version, path: workflow.path });
+    if (deployment.status === 'observed') for (const consumer of consumers.get(workflowPath) ?? []) addUses(consumer, [file['bom-ref']]);
+  }
+  const covered = rows.filter(item => item.transport).length;
+  const verifierChecks = rows.flatMap(row => row.verifiers);
+  const coverage = { covered, required: rows.length, inventoryCertificates: inventory.certificates.length,
+    verifierRequired: verifierChecks.length,
+    verifierObserved: verifierChecks.filter(item => ['accepted', 'denied', 'rejected', 'policy-violation'].includes(item.status)).length,
+    releaseRecords: artifactReleases.length, releaseHistoryTruncated: artifactInventory.truncated,
+    managedKeySources: managedKeys.length, managedKeySourcesCurrent: managedKeys.filter(source => source.coverage === 'current').length };
+  return { coverage, rows, artifactReleases, bom: { $schema: 'https://cyclonedx.org/schema/bom-1.6.schema.json', bomFormat: 'CycloneDX',
+    specVersion: '1.6', serialNumber: 'urn:uuid:' + randomUUID(), version: 1,
+    metadata: { timestamp: new Date(now).toISOString(), properties: [property('profile', 'tls-x509'), property('profile', 'signed-verifier'),
+      property('profile', 'signed-artifact-release'), property('target', scope),
+      property('runtime-covered-paths', covered), property('required-paths', rows.length),
+      property('unobserved-paths', rows.length - covered), property('required-verifier-decisions', coverage.verifierRequired),
+      property('observed-verifier-decisions', coverage.verifierObserved), property('artifact-release-records', coverage.releaseRecords),
+      property('artifact-release-history-truncated', coverage.releaseHistoryTruncated),
+      property('managed-key-sources', coverage.managedKeySources),
+      property('current-managed-key-sources', coverage.managedKeySourcesCurrent)] },
+    components: [...components.values()], services, dependencies: [...dependencies].map(([ref, values]) => ({ ref, dependsOn: [...values] })) } };
+}

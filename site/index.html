@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Trustspan | Release decisions and verified rollback</title>
-  <meta name="description" content="Use signed staging evidence to approve or block certificate, trust-bundle, and signing-key changes. Verify that rollback restores the workload.">
+  <title>Trustspan | Know when trust breaks</title>
+  <meta name="description" content="Find the workflows affected by broken digital trust, get evidence to the right team, and verify recovery.">
   <meta name="theme-color" content="#0a1220">
-  <meta property="og:title" content="Trustspan | Release decisions and verified rollback">
-  <meta property="og:description" content="Decide whether a cryptographic change is ready to ship and verify that rollback restores the workload.">
+  <meta property="og:title" content="Trustspan | Know when trust breaks">
+  <meta property="og:description" content="Discover where your business depends on digital trust, detect breaks, and prove recovery.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://trustspan.app/">
   <meta property="og:image" content="https://trustspan.app/bridge.webp">
   <link rel="canonical" href="https://trustspan.app/">
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css?v=release-polish">
+  <link rel="stylesheet" href="/style.css?v=trust-operations">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -33,38 +33,45 @@
     <section class="hero hero-home" aria-labelledby="headline">
       <div class="wrap hero-inner">
         <div class="hero-copy">
-          <p class="eyebrow">Release control for cryptographic changes</p>
-          <h1 id="headline">Decide if it’s ready to ship. <em>Verify rollback.</em></h1>
-          <p class="lead">Use signed staging evidence to approve or block certificate, trust-bundle, and signing-key changes. Confirm the approved revision is running and that rollback restores the workload.</p>
+          <h1 id="headline">Know when trust breaks. <em>Prove it’s restored.</em></h1>
+          <p class="lead">When AI agents and partner systems act for your customers, a broken trust relationship can stop their work. How quickly your business understands the break, responds, and proves recovery shapes how clients see you.</p>
           <div class="actions">
-            <a class="button primary" href="/evidence/#release-control">Review the staging evidence</a>
-            <a class="button secondary" href="https://github.com/iamfatness/Trustspan/blob/v0.6.0/docs/release-v0.6.md">Run a staging rehearsal</a>
+            <a class="button primary" href="#incident">Walk through a trust incident</a>
+            <a class="button secondary" href="/evidence/#trust-operations">See what we verified</a>
           </div>
           <p class="hero-note report-actions"><a href="/evidence/#release-candidate">Review the Trustspan 1.0 release evidence</a></p>
         </div>
-
-        <section class="decision" aria-labelledby="decision-title">
+        <section class="decision incident-example" id="incident" aria-labelledby="decision-title">
           <header class="decision-header">
-            <p class="eyebrow">Published staging rehearsal · v0.6</p>
-            <h2 id="decision-title">Gateway trust cutover</h2>
-            <p>Website and API TLS · Envoy / Argo CD</p>
+            <h2 id="decision-title">A checkout trust incident</h2>
+            <p>Illustrative scenario · Gateway to payment service</p>
           </header>
           <div class="decision-rows">
             <details name="cutover-decisions" open>
-              <summary><span>Stale upstream trust</span><span class="status blocked">Blocked</span></summary>
-              <p>The client reached the gateway, but the gateway rejected the origin’s certificate chain. Trustspan blocked promotion.</p>
+              <summary><span>Find the break</span><span class="status blocked">Detected</span></summary>
+              <p>The storefront loads, but checkout fails. The payment client rejects the replacement certificate chain. Trustspan shows the failing connection and the workflow it affects.</p>
             </details>
             <details name="cutover-decisions">
-              <summary><span>Corrected deployment</span><span class="status passed">Verified</span></summary>
-              <p>The corrected revision reached the staging target. Trustspan checked the deployed revision and the workload.</p>
+              <summary><span>Get the right team on it</span><span class="status">Routed</span></summary>
+              <p>Dynatrace traces connect checkout to the payment service. The ServiceNow CMDB identifies its support group. The incident carries the failing path and the evidence they need to act.</p>
             </details>
             <details name="cutover-decisions">
-              <summary><span>Rollback after regression</span><span class="status passed">Verified</span></summary>
-              <p>Argo CD restored the approved revision after a live regression. Fresh observations confirmed the restored workload.</p>
+              <summary><span>Verify the recovery</span><span class="status passed">Verified</span></summary>
+              <p>A checkout test completes using the approved trust chain. A separate check confirms the retired identity is rejected. The team can explain exactly what recovered and what still needs verification.</p>
             </details>
           </div>
-          <a class="decision-link" href="https://github.com/iamfatness/Trustspan/releases/download/v0.6.0/trustspan-v0.6.0-evidence.zip">Download signed release histories</a>
+          <a class="decision-link" href="/evidence/#trust-operations">See the Trust Operations rehearsal</a>
         </section>
+      </div>
+    </section>
+
+    <section class="section trust-stakes" aria-labelledby="stakes-title">
+      <div class="wrap split">
+        <div><h2 id="stakes-title">More software acts on your customers’ behalf.</h2></div>
+        <div class="body-copy">
+          <p>AI agents, automated integrations, and partner systems rely on machine identities to call APIs and act on behalf of people. A broken trust relationship can leave a customer facing a failed refund, a delayed settlement, or an order that never reaches a partner.</p>
+          <p>How quickly you identify the impact, reach the right team, and show what recovered shapes how customers see your response.</p>
+        </div>
       </div>
     </section>
 
@@ -76,17 +83,17 @@
       </dl>
     </div>
 
-    <section class="section workflow" id="why" aria-labelledby="why-title">
+    <section class="section workflow trust-platform" id="why" aria-labelledby="why-title">
       <div class="wrap">
         <header class="section-heading">
-          <h2 id="why-title">From a proposed change to a verified rollout.</h2>
-          <p class="section-intro">A successful connection to the gateway can hide a broken connection to the origin. Trustspan checks the paths and workload your policy requires.</p>
+          <h2 id="why-title">Decide if a change is ready. Verify rollback.</h2>
+          <p class="section-intro">Trust Operations brings discovery, live trust checks, and change rehearsals to the workflows customers depend on. Explore the locally verified scope and the integrations that still need real tenant validation.</p>
         </header>
-        <ol class="workflow-grid">
-          <li><h3>Observe</h3><p>Compare the candidate with an approved baseline. Record TLS negotiation, certificate identity, and workload behavior separately.</p></li>
-          <li><h3>Approve</h3><p>Review the GitHub check and sign off on the exact target, policy, and source revision.</p></li>
-          <li><h3>Promote</h3><p>Deploy to staging through Argo CD. Verify the live revision and exercise the workload after sync.</p></li>
-          <li><h3>Recover</h3><p>Restore the approved revision after a regression, verify the workload again, and export the signed history.</p></li>
+        <ol class="trust-capabilities">
+          <li><h3>Discover critical paths</h3><p>Connect Dynatrace service calls with ServiceNow business services and ownership. Find the connections you can observe and the partner or batch paths that still need a check.</p></li>
+          <li><h3>Detect and route a break</h3><p>See what changed in Cloudflare or Route 53, what customer systems resolve and accept, and whether the workflow still completes. Alert the responsible team with the affected path and its evidence.</p></li>
+          <li><h3>Rehearse the next change</h3><p>Find the workflows that depend on a certificate, signing key, DNS name, or service. See when an enrolled Windows listener still serves the old certificate, then verify the replacement on the paths your customers rely on.</p></li>
+          <li><h3>Prove what recovered</h3><p>Record who responded and what they changed. Run the operation again after recovery or rollback, then export signed evidence of what passed and where coverage still needs work.</p></li>
         </ol>
       </div>
     </section>
@@ -139,12 +146,12 @@
 
     <section class="section contribute" id="contribute" aria-labelledby="contribute-title">
       <div class="wrap split">
-        <div><h2 id="contribute-title">Bring a real rollout to staging.</h2></div>
+        <div><h2 id="contribute-title">Start with a critical workflow.</h2></div>
         <div class="body-copy">
-          <p>Run in report-only mode against an existing target or contribute an adapter for another team to reproduce. Use the partner kit to scope the rehearsal and publish evidence for review.</p>
+          <p>Use the staging guide to pick one service customers rely on and identify how you would verify a safe recovery. Share what you find through GitHub.</p>
           <div class="actions">
             <a class="button primary" href="https://github.com/iamfatness/Trustspan/blob/v0.6.0/docs/partner-kit-v0.6.md">Open the partner kit</a>
-            <a class="button secondary" href="https://github.com/iamfatness/Trustspan/issues/new?template=trustspan-staging.yml">Report a staging run</a>
+            <a class="button secondary" href="https://github.com/iamfatness/Trustspan/issues/new?template=trustspan-staging.yml">Share feedback on GitHub</a>
           </div>
         </div>
       </div>

@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict';
+import { createHash, randomBytes, X509Certificate } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { request } from 'node:https';
+import { setTimeout as delay } from 'node:timers/promises';
+import { checkServerIdentity, connect } from 'node:tls';
+import { pathToFileURL } from 'node:url';
+import { seal } from './operator-evidence.mjs';
+import { hash, identifier, sha256 } from './release-state.mjs';
+import { checkWorkflowDns, observedLookup } from './trust-dns.mjs';
+
+const authErrors = new Set(['CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'CERT_REVOKED', 'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'ERR_TLS_CERT_ALTNAME_INVALID', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_GET_ISSUER_CERT',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CERT_SIGNATURE_FAILURE',
+  'CERT_UNTRUSTED', 'INVALID_CA', 'PATH_LENGTH_EXCEEDED', 'ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED',
+  'ERR_SSL_TLSV1_ALERT_UNKNOWN_CA', 'ERR_SSL_SSLV3_ALERT_BAD_CERTIFICATE']);
+
+const fingerprint = cert => new X509Certificate(cert.raw).fingerprint256.replaceAll(':', '').toLowerCase();
+
+function chain(socket) {
+  const fingerprints = [];
+  let current = socket.getPeerCertificate(true);
+  while (current?.raw && fingerprints.length < 15) {
+    const digest = fingerprint(current);
+    if (fingerprints.includes(digest)) break;
+    fingerprints.push(digest);
+    current = current.issuerCertificate;
+  }
+  return fingerprints;
+}
+
+function endpoint(value) {
+  const url = new URL(value);
+  assert.ok(url.protocol === 'https:' && !url.username && !url.password && !url.hash, 'Use a configured HTTPS endpoint');
+  return url;
+}
+
+function tlsOptions(config) {
+  assert.equal(Boolean(config.clientCertFile), Boolean(config.clientKeyFile), 'Supply both client certificate and key');
+  return {
+    minVersion: 'TLSv1.2',
+    ...(config.caFile && { ca: readFileSync(config.caFile) }),
+    ...(config.crlFile && { crl: readFileSync(config.crlFile) }),
+    ...(config.clientCertFile && { cert: readFileSync(config.clientCertFile), key: readFileSync(config.clientKeyFile) }),
+  };
+}
+
+function transportEvidence(socket) {
+  try {
+    const leaf = socket.getPeerX509Certificate();
+    const key = leaf.publicKey;
+    const details = key.asymmetricKeyDetails;
+    return { protocol: socket.getProtocol(), cipher: socket.getCipher()?.standardName ?? null,
+      keyExchange: socket.getEphemeralKeyInfo()?.name ?? null, publicKeyAlgorithm: key.asymmetricKeyType ?? null,
+      rsaBits: ['rsa', 'rsa-pss'].includes(key.asymmetricKeyType) ? details?.modulusLength ?? null : null,
+      curve: details?.namedCurve ?? null, signatureOid: leaf.signatureAlgorithmOid ?? null };
+  } catch {
+    return null;
+  }
+}
+
+function operation(url, config, options) {
+  return new Promise(resolve => {
+    let identities = [];
+    let transport = null;
+    const req = request(url, { ...options, agent: false, method: 'GET', signal: AbortSignal.timeout(10000) }, response => {
+      const digest = createHash('sha256');
+      let length = 0;
+      response.on('data', part => {
+        length += part.length;
+        if (length > 1024 * 1024) req.destroy(new Error('response-size'));
+        else digest.update(part);
+      });
+      response.on('end', () => {
+        const served = identities[0] ?? null;
+        if (!served) return resolve({ trust: 'unknown', operation: 'unverified', identitySha256: null, detail: 'No peer identity observed' });
+        const disallowed = identities.some(value => config.disallowedIdentities.includes(value)) ||
+          (config.expectedIdentity && !identities.includes(config.expectedIdentity));
+        const passed = response.statusCode === config.expectedStatus &&
+          (!config.expectedBodySha256 || digest.digest('hex') === config.expectedBodySha256);
+        return resolve({ trust: disallowed ? 'disallowed' : 'accepted', operation: passed ? 'passed' : 'failed',
+          identitySha256: served, ...(transport && { transport }), detail: disallowed ? 'Observed a peer identity outside policy' :
+            'HTTP ' + response.statusCode + (passed ? ' matched the workflow criterion' : ' failed the workflow criterion') });
+      });
+      response.on('error', () => resolve({ trust: identities.length ? 'accepted' : 'unknown',
+        operation: 'unverified', identitySha256: identities[0] ?? null, detail: 'Incomplete response' }));
+    });
+    req.on('socket', socket => socket.once('secureConnect', () => {
+      identities = chain(socket);
+      transport = transportEvidence(socket);
+    }));
+    req.on('error', error => {
+      const failure = authErrors.has(error.code);
+      resolve({ trust: failure ? 'rejected' : 'unknown', operation: 'unverified', identitySha256: null,
+        detail: failure ? String(error.code) : 'Client could not complete the probe' });
+    });
+    req.end();
+  });
+}
+
+function retiredControl(config, options) {
+  if (!config) return null;
+  const url = endpoint(config.url);
+  assert.match(config.identitySha256, sha256);
+  return new Promise(resolve => {
+    const socket = connect({ ...options, host: url.hostname, servername: url.hostname,
+      port: Number(url.port || '443'), rejectUnauthorized: false, timeout: 8000 });
+    const finish = (outcome, reason) => {
+      socket.destroy();
+      resolve({ identitySha256: config.identitySha256, outcome, ...(reason && { reason }) });
+    };
+    socket.once('timeout', () => finish('unverified'));
+    socket.once('error', () => finish('unverified'));
+    socket.once('close', () => resolve({ identitySha256: config.identitySha256, outcome: 'unverified' }));
+    socket.once('secureConnect', () => {
+      if (!chain(socket).includes(config.identitySha256)) return finish('unverified');
+      if (socket.authorized) return finish('accepted');
+      const peer = socket.getPeerCertificate(true);
+      const certificate = new X509Certificate(peer.raw);
+      const now = Date.now();
+      if (checkServerIdentity(url.hostname, peer) || now < certificate.validFromDate.getTime() ||
+        now > certificate.validToDate.getTime()) return finish('unverified');
+      if (socket.authorizationError === 'CERT_REVOKED') {
+        return fingerprint(peer) === config.identitySha256 ? finish('rejected', 'certificate-revoked') : finish('unverified');
+      }
+      const caRejected = new Set(['SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_GET_ISSUER_CERT',
+        'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CERT_UNTRUSTED', 'INVALID_CA']);
+      return finish(caRejected.has(socket.authorizationError) ? 'rejected' : 'unverified');
+    });
+  });
+}
+
+export async function runTrustProbe(config, dependencies) {
+  for (const field of ['targetSha256', 'version', 'path', 'policy']) assert.match(config[field], sha256);
+  assert.match(config.workflow, identifier);
+  if (Object.hasOwn(config, 'vantage')) assert.match(config.vantage, identifier);
+  if (Object.hasOwn(config, 'operationSha256')) assert.match(config.operationSha256, sha256);
+  assert.ok(!Object.hasOwn(config, 'correlateOutcome') || typeof config.correlateOutcome === 'boolean', 'Choose whether to correlate application outcomes');
+  assert.ok(!config.correlateOutcome || !config.operationSha256, 'Use a generated or a supplied operation reference');
+  const operationSha256 = config.correlateOutcome ? randomBytes(32).toString('hex') : config.operationSha256;
+  assert.ok(['live', 'rehearsal'].includes(config.lane), 'Choose the check lane');
+  assert.ok(Number.isInteger(config.expectedStatus) && config.expectedStatus >= 200 && config.expectedStatus < 300,
+    'Configure the expected successful HTTP status');
+  if (config.expectedBodySha256) assert.match(config.expectedBodySha256, sha256);
+  if (config.expectedIdentity) assert.match(config.expectedIdentity, sha256);
+  assert.ok(Array.isArray(config.disallowedIdentities) && config.disallowedIdentities.every(value => sha256.test(value)),
+    'Configure disallowed certificate fingerprints');
+  const url = endpoint(config.url);
+  const options = tlsOptions(config);
+  const dns = config.dns ? await checkWorkflowDns(config.dns, url.hostname, dependencies) : null;
+  const operationOptions = { ...options, ...(dns && { lookup: observedLookup.bind(null, dns) }),
+    ...(operationSha256 && { headers: { 'x-trustspan-operation': operationSha256 } }) };
+  const [result, retirement] = dns && dns.status !== 'resolved' ? [{ trust: 'unknown', operation: 'unverified',
+    identitySha256: null, detail: dns.detail }, null] : await Promise.all([
+    operation(url, config, operationOptions),
+    retiredControl(config.retiredChallenge, options),
+  ]);
+  return seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: config.targetSha256, workflow: config.workflow,
+    version: config.version, path: config.path, policy: config.policy, lane: config.lane, observedAt: new Date().toISOString(),
+    ...result, ...(retirement && { retirement }), ...(dns && { dns }),
+    ...(config.vantage && { vantage: config.vantage }), ...(operationSha256 && { operationSha256 }) }, readFileSync(config.signingKeyFile));
+}
+
+async function submit(config) {
+  const document = await runTrustProbe(config);
+  if (!config.coordinator) return process.stdout.write(JSON.stringify(document) + '\n');
+  const base = new URL(config.coordinator.origin);
+  assert.ok(base.protocol === 'https:' || (base.protocol === 'http:' && base.hostname === '127.0.0.1'), 'Use HTTPS or loopback');
+  assert.equal(base.href, base.origin + '/');
+  assert.match(config.coordinator.target, identifier);
+  const token = process.env[config.coordinator.tokenEnv];
+  assert.ok(token, 'Coordinator credential unavailable');
+  const route = '/api/v1/trust-workflows/' + config.coordinator.target + '/' + config.workflow + '/check';
+  const response = await fetch(new URL(route, base), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'idempotency-key': hash(document) },
+    body: JSON.stringify(document) });
+  assert.ok(response.ok, 'Coordinator rejected observation with HTTP ' + response.status);
+  process.stdout.write('Submitted signed workflow observation\n');
+}
+
+async function cli() {
+  const [filename, flag, seconds, ...extra] = process.argv.slice(2);
+  assert.ok(filename && !extra.length, 'Usage: node src/trust-probe.mjs probe-config.json [--interval seconds]');
+  if (!flag) return submit(JSON.parse(readFileSync(filename, 'utf8')));
+  const interval = Number(seconds);
+  assert.ok(flag === '--interval' && Number.isSafeInteger(interval) && interval >= 15 && interval <= 43200,
+    'Continuous probe interval must be 15–43200 seconds');
+  const lifecycle = new AbortController();
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => lifecycle.abort());
+  while (!lifecycle.signal.aborted) {
+    try {
+      const config = JSON.parse(readFileSync(filename, 'utf8'));
+      assert.ok(config.coordinator, 'Continuous monitoring requires the coordinator submission destination');
+      assert.ok(!config.operationSha256, 'Set correlateOutcome for continuous monitoring with application outcomes');
+      await submit(config);
+    } catch (error) {
+      process.stderr.write(error.message + '\n');
+    }
+    await delay(interval * 1000, undefined, { signal: lifecycle.signal }).catch(error => {
+      if (error.name !== 'AbortError') throw error;
+    });
+  }
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  cli().catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 1; });
+}

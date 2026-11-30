@@ -6,6 +6,10 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ $name }}
+  {{- with .Values.serviceAccountAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 automountServiceAccountToken: false
 ---
 apiVersion: apps/v1
@@ -47,6 +51,37 @@ spec:
               value: /etc/trustspan/tls/tls.crt
             - name: TRUSTSPAN_TLS_KEY
               value: /etc/trustspan/tls/tls.key
+            {{- if .Values.trustIntegrations.enabled }}
+            - name: TRUSTSPAN_INTEGRATIONS_CONFIG
+              value: /etc/trustspan/config/trust-integrations.json
+            {{- end }}
+            {{- if .Values.trustIntegrations.consoleSettingsSecret }}
+            - name: TRUSTSPAN_INTEGRATIONS_STORAGE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.trustIntegrations.consoleSettingsSecret | quote }}
+                  key: storage-key
+            {{- end }}
+            {{- if .Values.trustIntegrations.allowedOrigins }}
+            - name: TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS
+              value: {{ .Values.trustIntegrations.allowedOrigins | quote }}
+            {{- end }}
+            {{- if .Values.trustIntegrations.awsKmsRoles }}
+            - name: TRUSTSPAN_AWS_KMS_ROLES
+              value: {{ .Values.trustIntegrations.awsKmsRoles | toJson | quote }}
+            {{- end }}
+            {{- if .Values.trustIntegrations.awsKmsWriteRoles }}
+            - name: TRUSTSPAN_AWS_KMS_WRITE_ROLES
+              value: {{ .Values.trustIntegrations.awsKmsWriteRoles | toJson | quote }}
+            {{- end }}
+            {{- if .Values.trustIntegrations.route53ReadRoles }}
+            - name: TRUSTSPAN_ROUTE53_READ_ROLES
+              value: {{ .Values.trustIntegrations.route53ReadRoles | toJson | quote }}
+            {{- end }}
+            {{- if .Values.trustIntegrations.route53WriteRoles }}
+            - name: TRUSTSPAN_ROUTE53_WRITE_ROLES
+              value: {{ .Values.trustIntegrations.route53WriteRoles | toJson | quote }}
+            {{- end }}
             {{- if .Values.issuerCAConfigMap }}
             - name: NODE_EXTRA_CA_CERTS
               value: /etc/trustspan/issuer/ca.pem
@@ -55,6 +90,11 @@ spec:
             - name: KUBECONFIG
               value: /etc/trustspan/kubernetes/config
             {{- end }}
+          {{- if .Values.trustIntegrations.enabled }}
+          envFrom:
+            - secretRef:
+                name: {{ required "Set the trust integrations credentials Secret." .Values.trustIntegrations.credentialsSecret | quote }}
+          {{- end }}
           ports:
             - name: https
               containerPort: 8788

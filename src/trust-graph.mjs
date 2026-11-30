@@ -1,0 +1,608 @@
+import assert from 'node:assert/strict';
+import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
+import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
+import { pathChecks } from './trust-vantages.mjs';
+import { evaluateDecision, matchDecisionRule, validateDecision } from './trust-decisions.mjs';
+import { matchConsumer, validateConsumerEvidence } from './trust-consumers.mjs';
+
+export const nodeKinds = ['service', 'gateway', 'queue', 'workload', 'service-account', 'verifier', 'issuer', 'partner',
+  'trust-store', 'certificate', 'credential', 'bundle', 'artifact', 'algorithm'];
+export const relations = ['calls', 'publishes-to', 'reads-from', 'acts-as', 'delegates-to', 'authenticates-with', 'verifies-with',
+  'federates-with', 'trusts', 'issued-by', 'loads-from', 'contains', 'distributed-to', 'runs', 'uses-algorithm', 'alternative'];
+const refPattern = /^[a-zA-Z0-9][a-zA-Z0-9:._/+@-]{0,179}$/;
+const digestKinds = ['certificate', 'credential', 'bundle', 'artifact'];
+const resultStates = ['confirmed', 'potential', 'unknown'];
+const nodeId = node => hash({ kind: node.kind, ref: node.ref });
+const edgeId = edge => hash({ from: nodeId(edge.from), to: nodeId(edge.to), relation: edge.relation });
+const date = time => new Date(time).toISOString();
+const validTime = value => Number.isFinite(Date.parse(value)) && value === date(Date.parse(value));
+const labelPattern = /^[^\u0000-\u001f\u007f]{1,100}$/u;
+const read = row => row ? JSON.parse(row.document) : null;
+const limits = { declarations: 100, sourceEdges: 120, sources: 8, collected: 1800, depth: 12, matches: 250 };
+const targetLimits = { scanned: 25, included: 10, edges: 2500 };
+
+function validateEdges(edges, limit) {
+  assert.ok(Array.isArray(edges) && edges.length <= limit, 'Too many trust relationships in this snapshot');
+  const ids = new Set();
+  const names = new Map();
+  for (const edge of edges) {
+    requireShape(edge, ['from', 'to', 'relation']);
+    for (const endpoint of [edge.from, edge.to]) {
+      requireShape(endpoint, ['kind', 'ref', 'name']);
+      assert.ok(nodeKinds.includes(endpoint.kind), 'Unknown trust graph node type');
+      assert.match(endpoint.ref, digestKinds.includes(endpoint.kind) ? sha256 : refPattern, 'Use a stable reference for the endpoint');
+      assert.match(endpoint.name, labelPattern, 'Enter an endpoint name of up to 100 characters');
+      const id = nodeId(endpoint);
+      assert.ok(!names.has(id) || names.get(id) === endpoint.name, 'Use the same name for each occurrence of an endpoint');
+      names.set(id, endpoint.name);
+    }
+    assert.ok(relations.includes(edge.relation), 'Unknown directed trust relationship');
+    assert.notEqual(nodeId(edge.from), nodeId(edge.to), 'A dependency must link two distinct nodes');
+    assert.ok(!ids.has(edgeId(edge)), 'Snapshot repeats a trust relationship');
+    ids.add(edgeId(edge));
+  }
+  return [...edges].sort((a, b) => edgeId(a).localeCompare(edgeId(b)));
+}
+
+function validateSources(sources, keys) {
+  assert.ok(Array.isArray(sources) && sources.length <= limits.sources, 'Enroll up to eight graph sources per workflow');
+  const known = new Set(keys.map(evidenceKeyId));
+  const ids = new Set();
+  for (const source of sources) {
+    requireShape(source, ['id', 'kind', 'signer', 'maxAgeSeconds']);
+    assert.match(source.id, identifier, 'Use a lowercase graph source ID');
+    assert.ok(!ids.has(source.id), 'Graph source IDs must be distinct');
+    assert.ok(['runtime', 'configuration'].includes(source.kind) && known.has(source.signer), 'Select a graph source kind and enrolled signing key');
+    assert.ok(Number.isSafeInteger(source.maxAgeSeconds) && source.maxAgeSeconds >= 60 && source.maxAgeSeconds <= 86400, 'Set source freshness to 60–86400 seconds');
+    ids.add(source.id);
+  }
+  return [...sources].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+export function validateGraphSnapshot(event) {
+  requireShape(event, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'version', 'enrollment', 'source', 'observedAt', 'coverage', 'edges']);
+  for (const field of ['targetSha256', 'version', 'enrollment']) assert.match(event[field], sha256);
+  for (const field of ['workflow', 'source']) assert.match(event[field], identifier);
+  assert.ok(validTime(event.observedAt) && ['complete', 'partial', 'unavailable'].includes(event.coverage), 'Invalid graph coverage or timestamp');
+  assert.ok(event.coverage !== 'unavailable' || event.edges.length === 0, 'An unavailable source cannot attest to dependencies');
+  validateEdges(event.edges, limits.sourceEdges);
+  return event;
+}
+
+export function signGraphSnapshot(event, key) {
+  return seal(validateGraphSnapshot({ ...event, schemaVersion: 1, kind: 'trust-graph-source' }), key);
+}
+
+function added(kind, ref, name) {
+  return { kind, ref, name };
+}
+
+function probeAlgorithms(transport) {
+  if (!transport) return [];
+  const { keyExchange, signatureOid, publicKeyAlgorithm, rsaBits, curve, cipher } = transport;
+  const key = [publicKeyAlgorithm, rsaBits ?? curve].filter(Boolean).join(':');
+  return [['key-establishment', keyExchange], ['certificate-signature', signatureOid], ['server-public-key', key], ['cipher-suite', cipher]]
+    .filter(([, name]) => name).map(([purpose, name]) => added('algorithm', purpose + ':' + name, name + ' · ' + purpose));
+}
+
+export class TrustGraph {
+  constructor(trust, topology, store) {
+    this.trust = trust;
+    this.topology = topology;
+    this.store = store;
+    this.db = trust.db;
+    this.db.exec('CREATE TABLE IF NOT EXISTS trust_graph_settings (scope TEXT NOT NULL,workflow TEXT NOT NULL,document TEXT NOT NULL,' +
+      ' PRIMARY KEY(scope,workflow));' +
+      'CREATE TABLE IF NOT EXISTS trust_graph_source (scope TEXT NOT NULL,workflow TEXT NOT NULL,version TEXT NOT NULL,enrollment TEXT NOT NULL,' +
+      ' source TEXT NOT NULL,latest TEXT NOT NULL,complete TEXT,observed_at TEXT NOT NULL,PRIMARY KEY(scope,workflow,version,enrollment,source));');
+  }
+
+  settings(target, id) {
+    const scope = this.trust.scope(target).selected.targetSha256;
+    return read(this.db.prepare('SELECT document FROM trust_graph_settings WHERE scope=? AND workflow=?').get(scope, id)) ??
+      { revision: null, sources: [], declared: [], at: null };
+  }
+
+  configure(target, id, actor, input, now = Date.now()) {
+    requireShape(input, ['version', 'revision', 'sources', 'declared']);
+    return this.trust.transaction(() => {
+      const workflow = this.trust.workflow(target, id);
+      assert.equal(workflow.version, input.version, 'Workflow changed; reload the graph settings');
+      const scope = this.trust.scope(target);
+      const previous = this.settings(target, id);
+      assert.equal(previous.revision, input.revision, 'Graph settings changed; reload before saving');
+      const rules = validateSources(input.sources, scope.trust.evidenceKeys);
+      const reserved = [...Object.values(workflow.vantages ?? {}).flat().map(item => item.signer), ...Object.values(workflow.outcomes ?? {}).map(item => item.signer),
+        ...Object.values(workflow.decisions ?? {}).map(item => item.signer), ...(workflow.telemetry ?? []).map(item => item.signer),
+        ...(workflow.consumers ?? []).flatMap(item => [item.issuer, item.distribution, item.runtime])];
+      assert.ok(rules.every(rule => !reserved.includes(rule.signer)), 'Graph sources require a distinct signing key');
+      const declared = validateEdges(input.declared, limits.declarations);
+      const at = date(now);
+      // Preserve a source's evidence when an unrelated declaration or source is edited.
+      const sources = rules.map(rule => {
+        const prior = previous.sources.find(item => item.id === rule.id);
+        const enrollment = prior && hash(rule) === hash({ id: prior.id, kind: prior.kind, signer: prior.signer, maxAgeSeconds: prior.maxAgeSeconds })
+          ? prior.enrollment : hash({ workflow: id, target: scope.selected.targetSha256, rule, at, previous: previous.revision });
+        return { ...rule, enrollment };
+      });
+      const config = { sources, declared, at, actor, revision: hash({ sources, declared, at, previous: previous.revision }) };
+      this.db.prepare('INSERT INTO trust_graph_settings VALUES (?,?,?) ON CONFLICT(scope,workflow) DO UPDATE SET document=excluded.document')
+        .run(scope.selected.targetSha256, id, JSON.stringify(config));
+      return config;
+    });
+  }
+
+  observe(target, id, document, now = Date.now()) {
+    const scope = this.trust.scope(target);
+    const { payload, signer } = openSignedEnvelope(document, 'trust-graph-source', scope.trust.evidenceKeys);
+    validateGraphSnapshot(payload);
+    assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Graph evidence belongs to another target');
+    assert.equal(payload.workflow, id, 'Graph evidence belongs to another workflow');
+    const observed = Date.parse(payload.observedAt);
+    assert.ok(observed <= now + 5000 && observed >= now - 86400000, 'Graph evidence is outside the receipt window');
+    return this.trust.transaction(() => {
+      assert.equal(payload.version, this.trust.workflow(target, id).version, 'Workflow changed since this snapshot was issued');
+      const rule = this.settings(target, id).sources.find(item => item.id === payload.source);
+      assert.ok(rule && rule.enrollment === payload.enrollment && rule.signer === signer, 'Graph snapshot is outside the enrolled source or signer');
+      const fields = [payload.targetSha256, id, payload.version, rule.enrollment, rule.id];
+      const previous = this.db.prepare('SELECT latest,observed_at,complete FROM trust_graph_source WHERE scope=? AND workflow=?' +
+        ' AND version=? AND enrollment=? AND source=?').get(...fields);
+      if (previous && previous.observed_at >= payload.observedAt) {
+        if (previous.observed_at === payload.observedAt) assert.equal(hash(JSON.parse(previous.latest)), hash(document), 'Conflicting graph source snapshot timestamp');
+        return { applied: false, coverage: payload.coverage };
+      }
+      const encoded = JSON.stringify(document);
+      this.db.prepare('INSERT INTO trust_graph_source VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET latest=excluded.latest,' +
+        ' complete=excluded.complete, observed_at=excluded.observed_at')
+        .run(...fields, encoded, payload.coverage === 'complete' ? encoded : previous?.complete ?? null, payload.observedAt);
+      return { applied: true, coverage: payload.coverage };
+    });
+  }
+
+  #targetState(target, now) {
+    return { topology: this.topology.map(target), workflows: this.trust.view(target, now).workflows,
+      artifacts: this.store?.artifactInventory(target, now).releases ?? [] };
+  }
+
+  view(target, id, now = Date.now(), includeEvidence = false, state = this.#targetState(target, now)) {
+    const scope = this.trust.scope(target);
+    const { topology } = state;
+    const workflow = state.workflows.find(item => item.id === id);
+    assert.ok(workflow, 'Unknown confirmed workflow');
+    const draft = topology.workflows.find(item => item.id === id);
+    const config = this.settings(target, id);
+    const context = { workflow: id, version: workflow.version, policy: workflow.policy ?? null, targetSha256: scope.selected.targetSha256, at: date(now) };
+    const nodes = new Map();
+    const edges = new Map();
+    const proof = new Map();
+    const gaps = [];
+    function node(value, owner = null) {
+      const id = nodeId(value);
+      if (nodes.has(id) && !owner) return id;
+      nodes.set(id, { ...value, id, owner });
+      return id;
+    }
+    function attach(edge, source, owners = [], document = null) {
+      const id = edgeId(edge);
+      const from = node(edge.from, owners[0]);
+      const to = node(edge.to, owners[1]);
+      if (!edges.has(id)) edges.set(id, { id, from, to, relation: edge.relation, sources: [] });
+      const reference = document ? hash(document) : null;
+      if (includeEvidence && reference) proof.set(reference, document);
+      const evidence = { ...source, reference };
+      const record = edges.get(id);
+      if (!record.sources.some(item => hash(item) === hash(evidence))) record.sources.push(evidence);
+    }
+    const root = draft?.edges.find(edge => edge.from.id === 'entry:' + id)?.from ?? workflow.paths.find(edge => edge.from.id === 'entry:' + id)?.from;
+    const service = item => added('service', item.id, item.name);
+    const rootId = node(service(root), draft?.entry.ci?.support ?? workflow.entry.ci.support);
+    const paths = new Map((draft?.edges ?? []).map(item => [item.id, item]));
+    for (const { path } of workflow.health.paths) if (!paths.has(path.id)) paths.set(path.id, path);
+    for (const item of paths.values()) {
+      for (const name of item.sources) {
+        const at = name === 'trace' ? item.lastSeen ?? null : null;
+        const freshTrace = name === 'trace' && Date.parse(at) + workflow.maxAgeSeconds * 1000 > now;
+        attach({ from: service(item.from), to: service(item.to), relation: 'calls' },
+          { name, kind: name, status: freshTrace ? 'observed' : name === 'trace' ? 'unknown' : 'declared', at },
+          [item.from.ci?.support ?? null, item.to.ci?.support ?? null]);
+      }
+    }
+    for (const item of workflow.health.paths) {
+      const { path, owner } = item;
+      const destination = service(paths.get(path.id).to);
+      for (const check of pathChecks(item)) {
+        const current = Date.parse(check.expiresAt) > now;
+        const status = current && check.trust === 'accepted' ? 'observed' : 'unknown';
+        const origin = { name: 'workflow-probe', kind: 'probe', status, at: check.observedAt, vantage: check.vantage ?? null, path: path.id,
+          fromRef: path.from.id, toRef: path.to.id };
+        if (check.evidence) attach({ from: service(paths.get(path.id).from), to: destination, relation: 'calls' }, origin,
+          [paths.get(path.id).from.ci?.support ?? null, owner], check.evidence);
+        if (!current || check.trust !== 'accepted') gaps.push({ node: node(destination, owner), source: 'workflow-probe',
+          vantage: check.vantage ?? null, reason: 'No current accepted client observation' });
+        if (check.identitySha256) attach({ from: destination, to: added('certificate', check.identitySha256, 'TLS certificate'), relation: 'authenticates-with' },
+          origin, [owner], check.evidence);
+        for (const algorithm of probeAlgorithms(check.transport)) {
+          attach({ from: destination, to: algorithm, relation: 'uses-algorithm' }, origin, [owner], check.evidence);
+        }
+        const rule = workflow.decisions?.[path.id];
+        if (!rule) continue;
+        const verifier = added('verifier', rule.source, rule.source);
+        attach({ from: destination, to: verifier, relation: 'verifies-with' },
+          { name: 'configured-verifier', kind: 'rule', status: 'declared', at: workflow.confirmedAt }, [owner]);
+        for (const record of check.decisions ?? []) {
+          const event = record.decision;
+          if (!event || record.purpose !== 'operation') continue;
+          const provenance = { name: event.source, kind: 'verifier', status: current && record.status === 'accepted' ? 'observed' : 'unknown',
+            at: event.observedAt, vantage: check.vantage ?? null, path: path.id, toRef: path.to.id, rule, probe: hash(check.evidence) };
+          attach({ from: destination, to: verifier, relation: 'verifies-with' }, provenance, [owner], record.evidence);
+          attach({ from: verifier, to: added('credential', event.credentialSha256, 'Verifier credential'), relation: 'trusts' },
+            provenance, [], record.evidence);
+          if (event.issuerSha256) attach({ from: verifier, to: added('issuer', event.issuerSha256, 'Verifier issuer'), relation: 'federates-with' },
+            provenance, [], record.evidence);
+          if (event.actorSha256 && event.principalSha256) {
+            const actor = added('workload', event.actorSha256, 'Delegated actor');
+            attach({ from: verifier, to: actor, relation: 'authenticates-with' }, provenance, [], record.evidence);
+            attach({ from: actor, to: added('service-account', event.principalSha256, 'Represented principal'), relation: 'acts-as' },
+              provenance, [], record.evidence);
+          }
+        }
+      }
+    }
+    const consumerState = workflow.consumers ? this.trust.consumers.assess(workflow, scope, workflow.policy, 'live', now,
+      workflow.monitoringSince ?? '', {}, true) : [];
+    for (const consumer of consumerState) {
+      const { rule, stages } = consumer;
+      const item = paths.get(rule.path);
+      const trustStore = added('trust-store', id + ':' + rule.id, rule.id + ' · ' + rule.store);
+      attach({ from: service(item.to), to: trustStore, relation: 'loads-from' },
+        { name: 'consumer-enrollment', kind: 'rule', status: 'declared', at: workflow.confirmedAt }, [item.to.ci?.support]);
+      if (stages.loaded?.event?.digest) {
+        const kind = rule.store === 'certificate-pin' ? 'certificate' : rule.store === 'public-key-pin' ? 'credential' : 'bundle';
+        attach({ from: trustStore, to: added(kind, stages.loaded.event.digest, 'Loaded trust material'), relation: 'contains' },
+          { name: rule.id, kind: 'consumer', status: ['observed', 'different-digest'].includes(stages.loaded.status) ? 'observed' : 'unknown',
+            at: stages.loaded.event.observedAt, vantage: rule.vantage, path: rule.path, rule }, [], stages.loaded.evidence);
+      } else gaps.push({ node: node(trustStore), source: rule.id, reason: 'Effective loaded digest is unverified' });
+    }
+    for (const item of state.artifacts) {
+      if (item.workflow.id !== id || item.workflow.version !== workflow.version || !item.deployment?.sha256) continue;
+      const path = paths.get(item.workflow.path);
+      if (!path) continue;
+      attach({ from: service(path.to), to: added('artifact', item.deployment.sha256, 'Installed artifact'), relation: 'runs' },
+        { name: item.id, kind: 'artifact-release', status: item.deployment.status === 'observed' ? 'observed' : 'unknown', at: item.deployment.observedAt },
+        [path.to.ci?.support]);
+    }
+    for (const edge of config.declared) attach(edge, { name: 'operator', kind: 'manual', status: 'declared', at: config.at });
+    const sources = config.sources.map(rule => {
+      const row = this.db.prepare('SELECT latest,complete FROM trust_graph_source WHERE scope=? AND workflow=? AND version=? AND enrollment=? AND source=?')
+        .get(context.targetSha256, id, workflow.version, rule.enrollment, rule.id);
+      const open = document => document ? openSignedEnvelope(JSON.parse(document), 'trust-graph-source', scope.trust.evidenceKeys).payload : null;
+      const latest = open(row?.latest);
+      const complete = open(row?.complete);
+      const deadline = complete ? Date.parse(complete.observedAt) + rule.maxAgeSeconds * 1000 : null;
+      const status = sourceStatus(latest, deadline, now);
+      const batch = latest?.coverage === 'partial' ? [...(complete?.edges ?? []), ...latest.edges] : complete?.edges ?? [];
+      for (const edge of batch) {
+        const current = status === 'current';
+        const document = latest?.coverage === 'partial' && latest.edges.includes(edge) ? row.latest : row.complete;
+        const at = document === row.latest ? latest.observedAt : complete.observedAt;
+        attach(edge, { name: rule.id, kind: rule.kind, status: !current ? 'unknown' : rule.kind === 'runtime' ? 'observed' : 'declared', at },
+          [], JSON.parse(document));
+      }
+      if (status !== 'current') gaps.push({ node: null, source: rule.id, reason: 'Graph source ' + status });
+      const result = { ...rule, status, observedAt: latest?.observedAt ?? null, completeAt: complete?.observedAt ?? null };
+      if (includeEvidence && row?.latest) {
+        const document = JSON.parse(row.latest);
+        result.receipt = hash(document);
+        proof.set(result.receipt, document);
+        if (row.complete) {
+          const completeDoc = JSON.parse(row.complete);
+          result.completeReceipt = hash(completeDoc);
+          proof.set(result.completeReceipt, completeDoc);
+        }
+      }
+      return result;
+    });
+    const observedConsumers = new Set([...edges.values()].filter(edge => edge.sources.some(source => source.status === 'observed')).map(edge => edge.from));
+    for (const node of nodes.values()) if (node.kind === 'partner' && !observedConsumers.has(node.id)) {
+      gaps.push({ node: node.id, source: null, reason: 'External dependencies are unverified' });
+    }
+    const selected = [...edges.values()].sort((a, b) => a.id.localeCompare(b.id)).slice(0, limits.collected);
+    const nodeIds = new Set([rootId, ...selected.flatMap(edge => [edge.from, edge.to])]);
+    const published = { targetSha256: context.targetSha256, workflow: id, version: workflow.version, policy: context.policy, root: rootId,
+      maxAgeSeconds: workflow.maxAgeSeconds, monitoringSince: workflow.monitoringSince ?? null,
+      owner: draft?.entry.ci?.support ?? workflow.entry.ci.support,
+      nodes: [...nodes.values()].filter(node => nodeIds.has(node.id)).sort((a, b) => a.id.localeCompare(b.id)),
+      edges: selected, sources: sources.map(({ receipt, completeReceipt, ...state }) => state), gaps: gaps.filter(gap => !gap.node || nodeIds.has(gap.node)),
+      truncated: selected.length !== edges.size };
+    const revision = hash(published);
+    const retained = new Set([...sources.flatMap(source => [source.receipt, source.completeReceipt]),
+      ...selected.flatMap(edge => edge.sources.flatMap(source => [source.reference, source.probe]))]);
+    return { ...published, revision, at: context.at, name: workflow.name, configuration: config,
+      ...(includeEvidence && { evidenceSources: sources, documents: Object.fromEntries([...proof].filter(([id]) => retained.has(id))) }) };
+  }
+
+  report(target, id, input, now = Date.now()) {
+    requireShape(input, ['revision', 'subject', 'direction', 'action', ...(Object.hasOwn(input, 'scope') ? ['scope'] : [])]);
+    const scope = this.trust.scope(target);
+    const state = this.#targetState(target, now);
+    const graph = this.view(target, id, now, true, state);
+    assert.equal(input.revision, graph.revision, 'The graph changed; reload the current revision');
+    const result = traverseGraph(graph, input);
+    if (input.scope === 'target') {
+      assert.equal(input.direction, 'consumers', 'Target-wide graph queries trace consumers');
+      const records = [{ graph, input, result }];
+      let scanned = 1;
+      let edgeCount = graph.edges.length;
+      let truncated = state.workflows.length > targetLimits.scanned;
+      for (const workflow of state.workflows.filter(item => item.id !== id).slice(0, targetLimits.scanned - 1)) {
+        scanned++;
+        const candidate = this.view(target, workflow.id, now, true, state);
+        truncated ||= candidate.truncated;
+        if (!candidate.nodes.some(node => node.id === input.subject)) continue;
+        if (records.length >= targetLimits.included || edgeCount + candidate.edges.length > targetLimits.edges) {
+          truncated = true;
+          continue;
+        }
+        const local = { ...input, revision: candidate.revision };
+        records.push({ graph: candidate, input: local, result: traverseGraph(candidate, local) });
+        edgeCount += candidate.edges.length;
+      }
+      truncated ||= records.some(record => record.result.truncated);
+      const payload = { schemaVersion: 1, kind: 'trust-target-graph-impact', targetSha256: graph.targetSha256, at: graph.at, input,
+        scanned, truncated, records };
+      return { revision: graph.revision, scanned, truncated, workflows: records.map(({ graph, result }) => ({
+        ...result, name: graph.name, nodes: graph.nodes, edges: graph.edges, revision: graph.revision,
+      })), evidence: seal(payload, scope.privateKey) };
+    }
+    assert.ok(input.scope === undefined || input.scope === 'workflow', 'Choose a graph search scope');
+    const evidence = seal({ schemaVersion: 1, kind: 'trust-graph-impact', graph, input, result, at: graph.at }, scope.privateKey);
+    return { ...result, revision: graph.revision, evidence };
+  }
+}
+
+export function verifyTargetGraphImpact(payload, scope) {
+  assert.equal(payload.targetSha256, scope.selected.targetSha256);
+  assert.equal(payload.input.scope, 'target');
+  assert.equal(payload.input.direction, 'consumers');
+  assert.ok(payload.records.length >= 1 && payload.records.length <= targetLimits.included &&
+    payload.records.reduce((sum, record) => sum + record.graph.edges.length, 0) <= targetLimits.edges);
+  assert.ok(Number.isSafeInteger(payload.scanned) && payload.scanned >= payload.records.length && payload.scanned <= targetLimits.scanned);
+  assert.equal(typeof payload.truncated, 'boolean');
+  assert.deepEqual(payload.records[0].input, payload.input);
+  const workflows = new Set();
+  let affected = 0;
+  for (const item of payload.records) {
+    assert.ok(!workflows.has(item.graph.workflow), 'The graph report repeats a workflow');
+    workflows.add(item.graph.workflow);
+    assert.deepEqual(item.input, { ...payload.input, revision: item.graph.revision });
+    const valid = verifyGraphImpact({ ...item, kind: 'trust-graph-impact', at: payload.at }, scope);
+    if (valid.rootAffected) affected++;
+    if (valid.truncated) assert.ok(payload.truncated);
+  }
+  return { kind: payload.kind, scanned: payload.scanned, matched: payload.records.length, affectedWorkflows: affected,
+    truncated: payload.truncated, at: payload.at };
+}
+
+function sourceStatus(latest, deadline, now) {
+  if (!latest) return 'missing';
+  if (Date.parse(latest.observedAt) > now) return 'pending';
+  if (latest.coverage !== 'complete') return latest.coverage;
+  return deadline <= now ? 'stale' : 'current';
+}
+
+export function verifyGraphImpact(payload, scope) {
+  const { graph, input, result } = payload;
+  const { revision, at, name, configuration, evidenceSources, documents, ...projection } = graph;
+  assert.equal(graph.targetSha256, scope.selected.targetSha256);
+  assert.equal(graph.at, payload.at);
+  assert.equal(hash(projection), revision);
+  assert.equal(input.revision, revision);
+  assert.match(graph.workflow, identifier);
+  assert.match(graph.version, sha256);
+  const now = Date.parse(at);
+  assert.ok(validTime(at) && graph.edges.length <= limits.collected);
+  assert.ok(Number.isSafeInteger(graph.maxAgeSeconds) && graph.maxAgeSeconds >= 60 && graph.maxAgeSeconds <= 86400);
+  if (graph.policy !== null) {
+    assert.match(graph.policy, sha256);
+    assert.ok(validTime(graph.monitoringSince) && graph.monitoringSince <= at);
+  }
+  const nodes = new Map(graph.nodes.map(node => {
+    assert.equal(node.id, nodeId(node));
+    assert.ok(nodeKinds.includes(node.kind));
+    return [node.id, node];
+  }));
+  assert.ok(nodes.size === graph.nodes.length && nodes.has(graph.root));
+  assert.equal(new Set(graph.edges.map(edge => edge.id)).size, graph.edges.length);
+  const opened = new Map();
+  const readProof = (id, kind) => {
+    const cache = kind + ':' + id;
+    if (opened.has(cache)) return opened.get(cache);
+    assert.ok(typeof id === 'string' && Object.hasOwn(documents, id), 'Graph evidence document is missing');
+    assert.equal(hash(documents[id]), id);
+    const parsed = openSignedEnvelope(documents[id], kind, scope.trust.evidenceKeys);
+    assert.equal(parsed.payload.targetSha256, graph.targetSha256);
+    assert.equal(parsed.payload.workflow, graph.workflow);
+    assert.equal(parsed.payload.version, graph.version);
+    assert.ok(validTime(parsed.payload.observedAt) && Date.parse(parsed.payload.observedAt) <= now + 5000);
+    opened.set(cache, parsed);
+    return parsed;
+  };
+  function readProbe(id) {
+    const parsed = readProof(id, 'workflow-check');
+    assert.equal(parsed.payload.policy, graph.policy);
+    assert.equal(parsed.payload.lane, 'live');
+    assert.ok(parsed.payload.observedAt >= graph.monitoringSince);
+    return parsed.payload;
+  }
+  function probeCurrent(check) {
+    return Date.parse(check.observedAt) + graph.maxAgeSeconds * 1000 > now;
+  }
+  validateSources(configuration.sources.map(({ enrollment, ...rule }) => rule), scope.trust.evidenceKeys);
+  validateEdges(configuration.declared, limits.declarations);
+  assert.deepEqual(graph.sources, evidenceSources.map(({ receipt, completeReceipt, ...source }) => source));
+  assert.equal(evidenceSources.length, configuration.sources.length);
+  const snapshots = new Map();
+  const sourceStates = new Map();
+  function snapshot(receipt, source) {
+    const { payload: event, signer } = readProof(receipt, 'trust-graph-source');
+    validateGraphSnapshot(event);
+    assert.equal(event.source, source.id);
+    assert.equal(event.enrollment, source.enrollment);
+    assert.equal(signer, source.signer);
+    if (!snapshots.has(receipt)) snapshots.set(receipt, new Set(event.edges.map(edgeId)));
+    return event;
+  }
+  for (const [index, source] of evidenceSources.entries()) {
+    const { receipt, completeReceipt, status, observedAt, completeAt, ...rule } = source;
+    assert.deepEqual(rule, configuration.sources[index]);
+    const latest = receipt ? snapshot(receipt, source) : null;
+    const complete = completeReceipt ? snapshot(completeReceipt, source) : null;
+    assert.equal(observedAt, latest?.observedAt ?? null);
+    assert.equal(completeAt, complete?.observedAt ?? null);
+    if (complete) assert.equal(complete.coverage, 'complete');
+    if (latest?.coverage === 'complete') assert.equal(completeAt, observedAt);
+    else if (completeAt !== null) assert.ok(validTime(completeAt) && completeAt < observedAt);
+    assert.equal(status, sourceStatus(latest, completeAt === null ? null : Date.parse(completeAt) + rule.maxAgeSeconds * 1000, now));
+    sourceStates.set(source.id, source);
+  }
+  for (const edge of graph.edges) {
+    const from = nodes.get(edge.from);
+    const to = nodes.get(edge.to);
+    assert.ok(from && to && edge.from !== edge.to && edge.sources.length && relations.includes(edge.relation));
+    assert.equal(edge.id, edgeId({ from, to, relation: edge.relation }));
+    for (const source of edge.sources) {
+      assert.ok(['observed', 'declared', 'unknown'].includes(source.status));
+      if (['runtime', 'configuration'].includes(source.kind)) {
+        const state = sourceStates.get(source.name);
+        assert.equal(state.kind, source.kind);
+        const event = snapshot(source.reference, state);
+        assert.equal(source.at, event.observedAt);
+        assert.ok(snapshots.get(source.reference).has(edge.id), 'Graph relationship is missing from its claimed source');
+        assert.ok((event.coverage === 'complete' && event.observedAt === state.completeAt) ||
+          (event.coverage === 'partial' && source.reference === state.receipt));
+        const expected = state.status !== 'current' ? 'unknown' : state.kind === 'runtime' ? 'observed' : 'declared';
+        assert.equal(source.status, expected);
+      } else if (source.kind === 'probe') {
+        const event = readProbe(source.reference);
+        assert.equal(event.path, hash({ from: source.fromRef, to: source.toRef }));
+        assert.equal(event.path, source.path);
+        assert.equal(event.vantage ?? null, source.vantage);
+        assert.equal(event.observedAt, source.at);
+        assert.equal(source.status, probeCurrent(event) && event.trust === 'accepted' ? 'observed' : 'unknown');
+        if (edge.relation === 'calls') assert.ok(from.kind === 'service' && from.ref === source.fromRef && to.kind === 'service' && to.ref === source.toRef);
+        else {
+          assert.ok(from.kind === 'service' && from.ref === source.toRef);
+          if (edge.relation === 'authenticates-with') assert.ok(to.kind === 'certificate' && event.identitySha256 === to.ref);
+          else {
+            assert.equal(edge.relation, 'uses-algorithm');
+            assert.ok(to.kind === 'algorithm' && probeAlgorithms(event.transport).some(item => item.ref === to.ref));
+          }
+        }
+      } else if (source.kind === 'verifier') {
+        const { payload: event, signer } = readProof(source.reference, 'workflow-verifier');
+        validateDecision(event);
+        matchDecisionRule(event, signer, source.rule);
+        const probe = readProbe(source.probe);
+        for (const field of ['operationSha256', 'path', 'policy', 'vantage', 'lane']) assert.equal(event[field], probe[field]);
+        assert.equal(source.at, event.observedAt);
+        assert.equal(event.purpose, 'operation');
+        assert.equal(source.status, probeCurrent(probe) && evaluateDecision(source.rule, event, now, graph.maxAgeSeconds) === 'accepted' ? 'observed' : 'unknown');
+        if (edge.relation === 'acts-as') assert.ok(from.kind === 'workload' && from.ref === event.actorSha256 &&
+          to.kind === 'service-account' && to.ref === event.principalSha256);
+        else if (edge.relation === 'verifies-with') {
+          assert.ok(from.kind === 'service' && to.kind === 'verifier' && to.ref === event.source && from.ref === source.toRef);
+          assert.ok(graph.edges.some(call => call.to === from.id && call.sources.some(origin => origin.reference === source.probe && origin.path === event.path)) ||
+            graph.truncated);
+        } else {
+          assert.ok(from.kind === 'verifier' && from.ref === event.source);
+          const expected = { trusts: ['credential', event.credentialSha256], 'federates-with': ['issuer', event.issuerSha256],
+            'authenticates-with': ['workload', event.actorSha256] };
+          assert.deepEqual([to.kind, to.ref], expected[edge.relation]);
+        }
+      } else if (source.kind === 'consumer') {
+        const { payload: event, signer } = readProof(source.reference, 'workflow-consumer');
+        validateConsumerEvidence(event);
+        matchConsumer(event, signer, source.rule);
+        assert.ok(event.stage === 'loaded' && event.lane === 'live' && event.policy === graph.policy);
+        const kind = source.rule.store === 'certificate-pin' ? 'certificate' : source.rule.store === 'public-key-pin' ? 'credential' : 'bundle';
+        assert.ok(edge.relation === 'contains' && to.kind === kind && to.ref === event.digest && from.kind === 'trust-store' &&
+          from.ref === graph.workflow + ':' + event.consumer);
+        assert.equal(source.at, event.observedAt);
+        assert.equal(source.status, event.observedAt >= graph.monitoringSince && Date.parse(event.observedAt) + graph.maxAgeSeconds * 1000 > now
+          ? 'observed' : 'unknown');
+      } else {
+        const kinds = ['configured-entry', 'topology', 'cmdb', 'manual', 'rule', 'artifact-release', 'trace'];
+        assert.ok(kinds.includes(source.kind), 'Unknown graph evidence type');
+        assert.equal(source.reference, null);
+        if (source.kind === 'manual' && source.name === 'operator') {
+          assert.ok(configuration.declared.some(item => edgeId(item) === edge.id), 'Graph declaration is missing');
+        }
+        if (source.kind === 'trace') assert.equal(source.status, Date.parse(source.at) + graph.maxAgeSeconds * 1000 > now ? 'observed' : 'unknown');
+        else if (source.kind !== 'artifact-release') assert.equal(source.status, 'declared');
+      }
+    }
+  }
+  const reported = new Map(graph.edges.map(edge => [edge.id, edge.sources]));
+  if (!graph.truncated) {
+    for (const state of sourceStates.values()) {
+      const receipts = [state.completeReceipt, ...(state.status === 'partial' ? [state.receipt] : [])].filter(Boolean);
+      for (const receipt of new Set(receipts)) {
+        for (const id of snapshots.get(receipt)) assert.ok(reported.get(id)?.some(source => source.reference === receipt),
+          'Graph omitted a signed source relationship');
+      }
+    }
+    for (const edge of configuration.declared) assert.ok(reported.get(edgeId(edge))?.some(source => source.name === 'operator' && source.kind === 'manual'),
+      'Graph omitted a declared relationship');
+  }
+  assert.deepEqual(result, traverseGraph(graph, input), 'Graph traversal differs from the signed dependency snapshot');
+  return { kind: payload.kind, workflow: graph.workflow, revision, direction: input.direction, affected: result.matches.length,
+    rootAffected: result.rootAffected, truncated: result.truncated, at };
+}
+
+export function traverseGraph(graph, input) {
+  assert.ok(['consumers', 'dependencies'].includes(input.direction) && ['rotate', 'revoke', 'change-policy'].includes(input.action), 'Choose an impact direction and action');
+  assert.match(input.subject, sha256);
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  assert.ok(nodes.has(input.subject), 'Choose a current graph subject');
+  const connections = new Map();
+  const reverse = input.direction === 'consumers';
+  for (const edge of graph.edges) {
+    const vertex = reverse ? edge.to : edge.from;
+    if (!connections.has(vertex)) connections.set(vertex, []);
+    connections.get(vertex).push(edge);
+  }
+  const result = new Map();
+  const alternatives = new Map();
+  let truncated = graph.truncated;
+  const queue = [{ id: input.subject, level: 0, route: [] }];
+  const seen = new Set();
+  while (queue.length) {
+    queue.sort((a, b) => a.level - b.level || a.route.length - b.route.length);
+    const state = queue.shift();
+    if (seen.has(state.id)) continue;
+    seen.add(state.id);
+    if (state.id !== input.subject) {
+      const node = nodes.get(state.id);
+      result.set(state.id, { node, owner: node.owner ?? graph.owner, ownerSource: node.owner ? 'node' : 'workflow',
+        confidence: resultStates[state.level], route: state.route });
+    }
+    if (result.size === limits.matches) { truncated = queue.length > 0 || connections.has(state.id) || truncated; break; }
+    for (const edge of connections.get(state.id) ?? []) {
+      if (edge.relation === 'alternative') continue;
+      const id = reverse ? edge.from : edge.to;
+      if (seen.has(id)) continue;
+      if (state.route.length >= limits.depth) { truncated = true; continue; }
+      const edgeLevel = edge.sources.some(source => source.status === 'observed') ? 0 :
+        edge.sources.some(source => source.status === 'declared') ? 1 : 2;
+      const status = (nodes.get(id).kind === 'partner' || nodes.get(state.id).kind === 'partner') && edgeLevel !== 0 ? 2 : edgeLevel;
+      queue.push({ id, level: Math.max(state.level, status), route: [...state.route, edge.id] });
+    }
+  }
+  for (const edge of graph.edges) {
+    if (edge.relation !== 'alternative' || edge.to === input.subject || (!result.has(edge.from) && edge.from !== input.subject) ||
+      !edge.sources.some(source => source.status === 'observed')) continue;
+    alternatives.set(edge.id, { consumer: nodes.get(edge.from), alternative: nodes.get(edge.to), edge: edge.id });
+  }
+  return { workflow: graph.workflow, rootAffected: result.has(graph.root), subject: nodes.get(input.subject), direction: input.direction,
+    action: input.action, matches: [...result.values()], alternatives: [...alternatives.values()], gaps: graph.gaps, truncated };
+}

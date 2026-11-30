@@ -1,0 +1,340 @@
+import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
+import { hash, identifier } from './release-state.mjs';
+
+const sysId = /^[a-f0-9]{32}$/i;
+const envName = /^[A-Z][A-Z0-9_]{1,100}$/;
+const fieldName = /^[a-z][a-z0-9_]{0,63}$/;
+const services = '/api/now/table/';
+const grail = '/platform/storage/query/v1/query:';
+
+function origin(value) {
+  const parsed = new URL(value);
+  assert.equal(parsed.protocol, 'https:', 'Connector URLs must use HTTPS');
+  assert.equal(parsed.href, parsed.origin + '/', 'Expected a connector origin');
+  return parsed.origin;
+}
+
+function secret(name, env) {
+  assert.match(name, envName, 'Expected a connector credential environment variable');
+  const value = env[name];
+  assert.ok(value && !/[\r\n]/.test(value), 'Connector credential is unavailable');
+  return value;
+}
+
+async function request(fetcher, url, options = {}) {
+  const response = await fetcher(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(15000) });
+  assert.ok(response.ok, 'Connector returned HTTP ' + response.status);
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    assert.ok(size <= 8 * 1024 * 1024, 'Connector response exceeded its size limit');
+    chunks.push(chunk);
+  }
+  try {
+    return { data: JSON.parse(Buffer.concat(chunks)), headers: response.headers };
+  } catch {
+    assert.fail('Connector returned invalid JSON');
+  }
+}
+
+function bearer(token) {
+  return { authorization: 'Bearer ' + token, accept: 'application/json' };
+}
+
+export async function queryGrail(config, query, token, fetcher) {
+  const base = origin(config.origin);
+  assert.ok(typeof query === 'string' && query.length > 0 && query.length <= 16000, 'Expected a deployment-configured DQL query');
+  const headers = bearer(token);
+  let { data } = await request(fetcher, base + grail + 'execute', { method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ query, requestTimeoutMilliseconds: 5000 }) });
+  let requestToken = data.requestToken;
+  for (let attempt = 0; !data.result && ['RUNNING', 'NOT_STARTED', 'SUCCEEDED'].includes(data.state) && attempt < 12; attempt++) {
+    requestToken = data.requestToken ?? requestToken;
+    assert.ok(typeof requestToken === 'string' && requestToken, 'Grail did not return a query token');
+    await delay(500);
+    const params = new URLSearchParams({ 'request-token': requestToken });
+    ({ data } = await request(fetcher, base + grail + 'poll?' + params, { headers }));
+  }
+  assert.equal(data.state, 'SUCCEEDED', 'Grail query did not complete successfully');
+  assert.ok(Array.isArray(data.result?.records), 'Grail returned no tabular result');
+  const metadata = data.result.metadata?.grail;
+  assert.ok(!metadata?.sampled, 'Grail returned sampled data');
+  const notifications = metadata?.notifications ?? [];
+  assert.ok(!notifications.some(item => /truncat|limit|partial|sampl/i.test([item.notificationType, item.message].join(' '))),
+    'Grail returned a partial result');
+  return data.result.records;
+}
+
+async function cmdbRows(config, table, query, fields, fetcher, token) {
+  assert.match(table, fieldName, 'Invalid CMDB table');
+  assert.ok(fields.every(field => fieldName.test(field)), 'Invalid CMDB field');
+  const headers = bearer(token);
+  const base = origin(config.origin);
+  const rows = [];
+  const pageSize = 200;
+  for (let offset = 0; offset < 4000; offset += pageSize) {
+    const params = new URLSearchParams({ sysparm_fields: fields.join(','), sysparm_query: query + '^ORDERBYsys_id',
+      sysparm_limit: String(pageSize), sysparm_offset: String(offset),
+      sysparm_display_value: 'all', sysparm_exclude_reference_link: 'true' });
+    const { data, headers: responseHeaders } = await request(fetcher, base + services + table + '?' + params, { headers });
+    assert.ok(Array.isArray(data.result), 'CMDB returned no rows');
+    rows.push(...data.result);
+    const link = responseHeaders.get('link');
+    const total = responseHeaders.get('x-total-count');
+    if (link ? !/rel="?next"?/i.test(link) : total !== null ? offset + pageSize >= Number(total) : data.result.length < pageSize) return rows;
+  }
+  assert.fail('CMDB row limit exceeded; narrow the integration scope');
+}
+
+const value = field => field && typeof field === 'object' ? field.value : field;
+const label = field => field && typeof field === 'object' ? field.display_value : field;
+const text = (field, max = 200) => typeof field === 'string' ? field.slice(0, max) : '';
+function reference(field) {
+  return sysId.test(value(field) ?? '') ? { id: value(field), name: text(label(field)) } : null;
+}
+
+async function connectorToken(config, fetcher, env, dynatrace = false) {
+  if (!config.oauth) return secret(config.tokenEnv, env);
+  const oauth = config.oauth;
+  const tokenURL = dynatrace ? new URL('/sso/oauth2/token', origin(oauth.origin ?? 'https://sso.dynatrace.com')) :
+    new URL('/oauth_token.do', origin(config.origin));
+  const params = new URLSearchParams({ grant_type: 'client_credentials', client_id: secret(oauth.clientIdEnv, env),
+    client_secret: secret(oauth.clientSecretEnv, env) });
+  if (dynatrace) {
+    params.set('scope', 'storage:smartscape:read storage:spans:read storage:buckets:read' +
+      (config.syntheticQuery ? ' storage:metrics:read storage:events:read' : ''));
+    if (oauth.resource) params.set('resource', oauth.resource);
+  } else if (oauth.scope) params.set('scope', oauth.scope);
+  const { data } = await request(fetcher, tokenURL, { method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' }, body: params });
+  assert.ok(typeof data.access_token === 'string' && data.access_token && !/[\r\n]/.test(data.access_token), 'OAuth token was unavailable');
+  return data.access_token;
+}
+
+async function fetchCmdb(serviceNow, fetcher, token) {
+  const field = { owner: 'owned_by', support: 'support_group', change: 'change_control',
+    criticality: 'business_criticality', ...serviceNow.fields };
+  assert.ok(Array.isArray(serviceNow.ciIds) && serviceNow.ciIds.length && serviceNow.ciIds.length <= 200 &&
+    serviceNow.ciIds.every(id => sysId.test(id)), 'Set scoped ServiceNow CI sys IDs');
+  const ciIds = new Set(serviceNow.ciIds.map(id => id.toLowerCase()));
+  const depth = serviceNow.relationshipDepth ?? 0;
+  assert.ok(Number.isSafeInteger(depth) && depth >= 0 && depth <= 5, 'CMDB expansion depth must be 0–5');
+  const relationFields = ['parent', 'child', 'type', 'sys_id'];
+  const allowedTypes = new Set(serviceNow.relationshipTypeIds ?? []);
+  assert.ok(!depth || (allowedTypes.size > 0 && allowedTypes.size <= 20 && [...allowedTypes].every(id => sysId.test(id))),
+    'Select ServiceNow dependency relationship types before expanding the CI scope');
+  const relationships = [];
+  let frontier = [...ciIds];
+  for (let level = 0; frontier.length && level <= depth; level++) {
+    const query = 'parentIN' + frontier.join(',') + (depth ? '^typeIN' + [...allowedTypes].join(',') :
+      '^childIN' + [...ciIds].join(','));
+    const parents = new Set(frontier);
+    const rows = await cmdbRows(serviceNow, 'cmdb_rel_ci', query, relationFields, fetcher, token);
+    frontier = [];
+    for (const row of rows) {
+      const from = value(row.parent);
+      const to = value(row.child);
+      if (!parents.has(from) || !sysId.test(to ?? '') || (depth && !allowedTypes.has(value(row.type)))) continue;
+      if (!ciIds.has(to)) {
+        if (level >= depth) continue;
+        ciIds.add(to);
+        assert.ok(ciIds.size <= 200, 'CMDB dependency scope exceeds 200 configuration items');
+        frontier.push(to);
+      }
+      relationships.push({ from, to, type: text(label(row.type)) });
+    }
+  }
+  const records = await cmdbRows(serviceNow, serviceNow.table ?? 'cmdb_ci_service', 'sys_idIN' + [...ciIds].join(','),
+    [...new Set(['sys_id', 'name', 'correlation_id', 'fqdn', ...Object.values(field)])], fetcher, token);
+  const cmdb = records.filter(row => ciIds.has(value(row.sys_id))).map(row => ({
+    id: value(row.sys_id), name: text(label(row.name)), externalId: text(value(row.correlation_id)),
+    owner: reference(row[field.owner]), support: reference(row[field.support]), change: reference(row[field.change]),
+    criticality: text(label(row[field.criticality])),
+    ...(typeof value(row.fqdn) === 'string' && value(row.fqdn).trim() && { fqdn: value(row.fqdn).trim().toLowerCase().replace(/\.$/, '') }),
+  }));
+  const recordIds = new Set(cmdb.map(ci => ci.id));
+  return { cmdb, relationships: relationships.filter(row => recordIds.has(row.from) && recordIds.has(row.to)) };
+}
+
+export async function fetchDiscovery(config, { fetcher = fetch, env = process.env } = {}) {
+  const { dynatrace, serviceNow } = config;
+  const [dynatraceCredential, serviceNowCredential] = await Promise.all([
+    connectorToken(dynatrace, fetcher, env, true), connectorToken(serviceNow, fetcher, env),
+  ]);
+  const cmdbResult = fetchCmdb(serviceNow, fetcher, serviceNowCredential);
+  let resolvedEntry;
+  let { topologyQuery, traceQuery } = dynatrace;
+  if (config.consoleSetup) {
+    const [entry] = config.entries;
+    const entity = entry.entity || (await cmdbResult).cmdb.find(ci => ci.id === serviceNow.ciIds[0])?.externalId;
+    assert.ok(/^SERVICE-[A-Za-z0-9-]{1,100}$/.test(entity ?? ''),
+      'Set the Dynatrace service ID because the first ServiceNow CI has no compatible correlation ID');
+    resolvedEntry = { ...entry, entity };
+    topologyQuery ||= 'smartscapeEdges "*" | filter type == "calls" and source_type == "SERVICE" and target_type == "SERVICE"' +
+      ' | fields from = toString(source_id), to = toString(target_id)';
+    traceQuery ||= 'fetch spans, from: -30m | filter trace.id in [fetch spans, from: -30m' +
+      ' | filter toString(dt.smartscape.service) == ' + JSON.stringify(entity) + ' | fields trace.id]' +
+      ' | fields trace = toString(trace.id), span = toString(span.id), parent = toString(span.parent_id),' +
+      ' entity = toString(dt.smartscape.service), name = dt.service.name, route = http.route, at = toString(start_time) | limit 10000';
+  }
+  const results = await Promise.allSettled([
+    queryGrail(dynatrace, topologyQuery, dynatraceCredential, fetcher),
+    queryGrail(dynatrace, traceQuery, dynatraceCredential, fetcher),
+    cmdbResult,
+    dynatrace.syntheticQuery ? queryGrail(dynatrace, dynatrace.syntheticQuery, dynatraceCredential, fetcher) : Promise.resolve([]),
+  ]);
+  const problem = results.find(item => item.status === 'rejected');
+  if (problem) throw problem.reason;
+  const [topology, spans, cmdb, synthetics] = results.map(item => item.value);
+  return { topology, spans, ...cmdb, synthetics, ...(resolvedEntry && { resolvedEntry }) };
+}
+
+export function discoverWorkflows(config, { topology, spans, cmdb, relationships, synthetics = [] }) {
+  const cis = new Map(cmdb.map(ci => [ci.id, ci]));
+  const ciToEntity = new Map();
+  const entityToCi = new Map();
+  const unmatched = [];
+  const servicesById = new Map();
+  function service(id, name) {
+    if (!servicesById.has(id)) {
+      const bound = config.bindings?.[id];
+      const mapped = Object.hasOwn(config.bindings ?? {}, id) ? [cis.get(bound)].filter(Boolean) :
+        cmdb.filter(ci => ci.externalId === id);
+      const ci = mapped.length === 1 ? mapped[0] : null;
+      servicesById.set(id, { id, name: text(name) || ci?.name || id, ci });
+      if (ci) {
+        entityToCi.set(id, ci.id);
+        if (!ciToEntity.has(ci.id)) ciToEntity.set(ci.id, new Set());
+        ciToEntity.get(ci.id).add(id);
+      }
+      if (!ci?.support || !ci?.owner) unmatched.push({ id, name: text(name) || id,
+        reason: mapped.length > 1 ? 'ambiguous-ci' : ci ? 'missing-owner-or-support' : 'unmatched-ci' });
+    }
+    return servicesById.get(id);
+  }
+
+  const valid = id => typeof id === 'string' && /^[A-Za-z0-9:_./-]{1,180}$/.test(id);
+  const traces = new Map();
+  for (const row of spans) {
+    if (![row.trace, row.span].every(valid)) continue;
+    if (!traces.has(row.trace)) traces.set(row.trace, new Map());
+    traces.get(row.trace).set(row.span, row);
+    if (valid(row.entity)) service(row.entity, row.name);
+  }
+  for (const row of topology) {
+    if (valid(row.from)) service(row.from, row.fromName);
+    if (valid(row.to)) service(row.to, row.toName);
+  }
+
+  const entries = config.entries.flatMap(entry => {
+    if (!entry.discoverRoutes || entry.route) return [entry];
+    const routes = [...new Set(spans.filter(row => row.entity === entry.entity && typeof row.route === 'string' &&
+      row.route.startsWith('/') && row.route.length <= 180).map(row => row.route))].sort();
+    assert.ok(routes.length <= 100, 'Too many discovered entry routes; narrow the Dynatrace query scope');
+    return routes.length ? routes.map(route => ({ ...entry, route, id: entry.id.slice(0, 44) + '-' + hash(route).slice(0, 12),
+      name: entry.name + ' ' + route })) : [entry];
+  });
+  const seedEntities = new Set(config.entries.map(entry => entry.entity));
+  const monitors = new Set();
+  for (const monitor of synthetics) {
+    if (!valid(monitor.id) || !seedEntities.has(monitor.entity) || monitor.enabled === false || monitors.has(monitor.id)) continue;
+    monitors.add(monitor.id);
+    entries.push({ id: 'synthetic-' + hash(monitor.id).slice(0, 24), entity: monitor.entity,
+      name: text(monitor.name) || monitor.id, route: text(monitor.route), synthetic: monitor.id });
+  }
+  assert.ok(entries.length <= 250, 'Workflow discovery is too broad; narrow the scope');
+  const workflows = [];
+  const key = (from, to) => hash({ from, to });
+  for (const entry of entries) {
+    assert.match(entry.id, identifier);
+    assert.ok(valid(entry.entity), 'Invalid Dynatrace entry entity');
+    const root = service(entry.entity, entry.name);
+    const edges = new Map();
+    function edge(from, to, source, timestamp) {
+      if (from === to) return;
+      const id = key(from, to);
+      const prior = edges.get(id) ?? { id, from, to, sources: [], lastSeen: null };
+      if (!prior.sources.includes(source)) prior.sources.push(source);
+      const observed = Date.parse(timestamp);
+      if (Number.isFinite(observed)) {
+        const time = new Date(observed).toISOString();
+        if (!prior.lastSeen || time > prior.lastSeen) prior.lastSeen = time;
+      }
+      edges.set(id, prior);
+    }
+
+    for (const trace of traces.values()) {
+      const byParent = new Map();
+      for (const span of trace.values()) {
+        if (!byParent.has(span.parent)) byParent.set(span.parent, []);
+        byParent.get(span.parent).push(span);
+      }
+      const roots = [...trace.values()].filter(row => row.entity === entry.entity && (!entry.route || row.route === entry.route));
+      const pending = roots.map(row => [row, entry.entity]);
+      const seen = new Set();
+      for (let i = 0; i < pending.length; i++) {
+        const [row, upstream] = pending[i];
+        if (seen.has(row.span)) continue;
+        seen.add(row.span);
+        const current = valid(row.entity) ? row.entity : upstream;
+        edge(upstream, current, 'trace', row.at);
+        for (const child of byParent.get(row.span) ?? []) pending.push([child, current]);
+      }
+    }
+    const reachable = new Set([root.id, ...[...edges.values()].flatMap(item => [item.from, item.to])]);
+    const topologyEdges = new Map();
+    for (const row of topology) {
+      if (!valid(row.from) || !valid(row.to)) continue;
+      if (!topologyEdges.has(row.from)) topologyEdges.set(row.from, []);
+      topologyEdges.get(row.from).push(row.to);
+    }
+    // Service topology can span workflows, so keep these links distinct from trace-backed links.
+    const queue = [...reachable];
+    for (let cursor = 0; cursor < queue.length; cursor++) {
+      const from = queue[cursor];
+      for (const to of topologyEdges.get(from) ?? []) {
+        edge(from, to, 'topology');
+        if (reachable.has(to)) continue;
+        reachable.add(to);
+        queue.push(to);
+      }
+      assert.ok(queue.length <= 500, 'Workflow topology exceeds the discovery limit; narrow the scope');
+    }
+    const declared = new Map();
+    for (const relationship of relationships) {
+      if (!declared.has(relationship.from)) declared.set(relationship.from, []);
+      declared.get(relationship.from).push(relationship);
+    }
+    for (let cursor = 0; cursor < queue.length; cursor++) {
+      const from = queue[cursor];
+      const ci = entityToCi.get(from) ?? servicesById.get(from)?.ci?.id;
+      for (const row of declared.get(ci) ?? []) {
+        const actual = ciToEntity.get(row.to);
+        const dest = actual?.size === 1 ? [...actual][0] : 'cmdb:' + row.to;
+        if (dest.startsWith('cmdb:') && !servicesById.has(dest)) {
+          servicesById.set(dest, { id: dest, name: cis.get(row.to).name, ci: cis.get(row.to) });
+        }
+        edge(from, dest, 'cmdb');
+        if (reachable.has(dest)) continue;
+        reachable.add(dest);
+        queue.push(dest);
+      }
+      assert.ok(queue.length <= 500, 'Workflow dependencies exceed the discovery limit; narrow the scope');
+    }
+    // Ingress is required even for a single-service workflow.
+    const ingress = 'entry:' + entry.id;
+    servicesById.set(ingress, { id: ingress, name: entry.name, ci: root.ci });
+    edge(ingress, root.id, 'configured-entry');
+    assert.ok(edges.size <= 2000, 'Workflow contains too many links; narrow the discovery scope');
+    workflows.push({ id: entry.id, name: entry.name, entry: root, ...(entry.synthetic && { synthetic: entry.synthetic }), edges: [...edges.values()].map(item =>
+      ({ ...item, from: servicesById.get(item.from), to: servicesById.get(item.to) })) });
+  }
+  const enrolledEntities = new Set(workflows.flatMap(workflow => [workflow.entry.id,
+    ...workflow.edges.flatMap(edge => [edge.from.id, edge.to.id])]));
+  return { workflows, unmatched: unmatched.filter(item => enrolledEntities.has(item.id)),
+    services: [...servicesById.values()].filter(item => enrolledEntities.has(item.id)), ciRecords: cmdb,
+    ciOptions: cmdb.map(ci => ({ id: ci.id, name: ci.name })) };
+}

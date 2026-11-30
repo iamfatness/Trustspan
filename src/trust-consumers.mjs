@@ -1,0 +1,170 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
+import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
+import { checkStream } from './trust-vantages.mjs';
+
+const stages = ['issued', 'distributed', 'loaded', 'exercised'];
+const roles = { issued: 'issuer', distributed: 'distribution', loaded: 'runtime', exercised: 'runtime' };
+const stores = ['certificate-pin', 'public-key-pin', 'static-bundle', 'dynamic-source', 'unknown'];
+const refreshModes = ['automatic', 'manual', 'unknown'];
+const iso = time => new Date(time).toISOString();
+const validTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) && iso(Date.parse(value)) === value;
+
+export function validateConsumerRules(value, paths, keys, vantages = {}, otherSigners = []) {
+  assert.ok(Array.isArray(value) && value.length <= 50, 'Enroll up to fifty consumers per workflow');
+  const enrolled = new Set(keys.map(evidenceKeyId));
+  const pathsById = new Set(paths.map(path => path.id));
+  const occupied = new Set([...otherSigners, ...Object.values(vantages).flatMap(locations => locations.map(item => item.signer))]);
+  const consumers = new Set();
+  const keyRoles = new Map();
+  for (const rule of value) {
+    requireShape(rule, ['id', 'path', 'vantage', 'store', 'refresh', 'issuer', 'distribution', 'runtime']);
+    assert.match(rule.id, identifier, 'Use a lowercase consumer identifier');
+    assert.ok(!consumers.has(rule.id), 'Consumer identifiers must be distinct across the workflow');
+    assert.ok(pathsById.has(rule.path), 'Consumer is outside required paths');
+    const locations = vantages[rule.path];
+    assert.ok(locations ? locations.some(location => location.id === rule.vantage) : rule.vantage === null,
+      'Choose an enrolled observer location for this consumer');
+    assert.ok(stores.includes(rule.store) && refreshModes.includes(rule.refresh), 'Choose the store type and refresh mode');
+    consumers.add(rule.id);
+    for (const role of ['issuer', 'distribution', 'runtime']) {
+      const signer = rule[role];
+      if (signer === null) continue;
+      assert.match(signer, sha256, 'Pin the consumer evidence signing key digest');
+      assert.ok(enrolled.has(signer) && !occupied.has(signer), 'Consumer evidence needs a distinct enrolled signing key');
+      assert.ok(!keyRoles.has(signer) || keyRoles.get(signer) === role, 'Use different keys for issuing, distributing, and runtime evidence');
+      keyRoles.set(signer, role);
+    }
+  }
+  return [...value].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+export function validateConsumerEvidence(event) {
+  requireShape(event, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'version', 'path', 'policy', 'lane', 'vantage',
+    'consumer', 'stage', 'digest', 'stateAt', 'observedAt', 'validUntil']);
+  for (const key of ['targetSha256', 'version', 'path', 'policy']) assert.match(event[key], sha256);
+  for (const key of ['workflow', 'consumer']) assert.match(event[key], identifier);
+  if (event.vantage !== null) assert.match(event.vantage, identifier);
+  if (event.digest !== null) assert.match(event.digest, sha256);
+  assert.ok(stages.includes(event.stage) && ['live', 'rehearsal'].includes(event.lane), 'Invalid consumer stage or lane');
+  assert.ok(validTime(event.observedAt), 'Invalid consumer observation time');
+  if (event.digest === null) assert.equal(event.stateAt, null, 'An unknown digest has no attested change time');
+  else assert.ok(validTime(event.stateAt) && event.stateAt <= event.observedAt, 'Invalid consumer stage time');
+  if (event.validUntil !== null) assert.ok(event.stage === 'issued' && event.digest && validTime(event.validUntil) &&
+    event.validUntil > event.stateAt, 'Only an issued digest can have a validity deadline');
+  return event;
+}
+
+export function signConsumerEvidence(event, key) {
+  return seal(validateConsumerEvidence({ ...event, schemaVersion: 1, kind: 'workflow-consumer' }), key);
+}
+
+export function matchConsumer(event, signer, rule) {
+  assert.ok(rule && event.consumer === rule.id && event.path === rule.path && event.vantage === rule.vantage &&
+    signer === rule[roles[event.stage]], 'Consumer observation is outside its enrolled path, location, stage, or signer');
+}
+
+function summarize(rule, records, expected, at, since, maxAgeSeconds) {
+  const now = Date.parse(at);
+  const latest = expected ?? records.distributed?.event.digest ?? records.issued?.event.digest ?? null;
+  const age = maxAgeSeconds * 1000;
+  const observed = Object.fromEntries(stages.map(stage => {
+    const record = records[stage];
+    if (!record) return [stage, { status: rule[roles[stage]] ? 'missing' : 'source-unenrolled' }];
+    const { event } = record;
+    const runtime = roles[stage] === 'runtime';
+    let status = 'observed';
+    if (Date.parse(event.observedAt) + age <= now || (runtime && event.observedAt < since)) status = 'stale';
+    else if (event.digest === null) status = 'unknown';
+    else if (event.validUntil && event.validUntil <= at) status = 'expired';
+    else if (latest && latest !== event.digest) status = 'different-digest';
+    else if (stage === 'exercised' && (event.stateAt < since || Date.parse(event.stateAt) + age <= now)) status = 'stale';
+    return [stage, { ...record, status }];
+  }));
+  const problem = stages.find(stage => observed[stage].status !== 'observed');
+  const ordered = !problem && stages.slice(1).every((stage, index) =>
+    observed[stage].event.stateAt >= observed[stages[index]].event.stateAt);
+  const status = problem ? problem + '-' + observed[problem].status : ordered ? 'ready' : 'sequence-unverified';
+  return { rule, expected, stages: observed, status };
+}
+
+export function consumerTargets(value, rules) {
+  requireShape(value, rules.map(rule => rule.id));
+  for (const digest of Object.values(value)) assert.match(digest, sha256, 'Pin a replacement digest for every enrolled consumer');
+  return value;
+}
+
+export class TrustConsumers {
+  constructor(db) {
+    this.db = db;
+    db.exec('CREATE TABLE IF NOT EXISTS trust_consumer_observations (scope TEXT NOT NULL,workflow TEXT NOT NULL,version TEXT NOT NULL,' +
+      ' consumer TEXT NOT NULL,stream TEXT NOT NULL,stage TEXT NOT NULL,observed_at TEXT NOT NULL,received_at TEXT NOT NULL,' +
+      ' document TEXT NOT NULL,PRIMARY KEY(scope,workflow,version,consumer,stream,stage,observed_at))');
+  }
+
+  record(event, document, now) {
+    const fields = [event.targetSha256, event.workflow, event.version, event.consumer, checkStream(event.policy, event.lane),
+      event.stage, event.observedAt];
+    const inserted = this.db.prepare('INSERT OR IGNORE INTO trust_consumer_observations VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(...fields, iso(now), JSON.stringify(document));
+    if (inserted.changes) return;
+    const prior = this.db.prepare('SELECT document FROM trust_consumer_observations WHERE scope=? AND workflow=? AND version=?' +
+      ' AND consumer=? AND stream=? AND stage=? AND observed_at=?').get(...fields);
+    assert.equal(hash(JSON.parse(prior.document)), hash(document), 'Conflicting consumer observation at the same time');
+  }
+
+  assess(workflow, scope, policy, lane, now, since, targets = {}, includeEvidence = false) {
+    const at = iso(now);
+    const rows = this.db.prepare('SELECT document FROM trust_consumer_observations WHERE scope=? AND workflow=? AND version=?' +
+      ' AND consumer=? AND stream=? AND stage=? AND observed_at<=? AND received_at<=? ORDER BY observed_at DESC LIMIT 1');
+    return (workflow.consumers ?? []).map(rule => {
+      const records = {};
+      for (const stage of stages) {
+        const row = policy && rows.get(scope.selected.targetSha256, workflow.id, workflow.version, rule.id, checkStream(policy, lane), stage, at, at);
+        if (!row) continue;
+        const evidence = JSON.parse(row.document);
+        const { payload: event, signer } = openSignedEnvelope(evidence, 'workflow-consumer', scope.trust.evidenceKeys);
+        matchConsumer(event, signer, rule);
+        records[stage] = { event, ...(includeEvidence && { evidence }) };
+      }
+      return summarize(rule, records, Object.hasOwn(targets, rule.id) ? targets[rule.id] : null, at, since, workflow.maxAgeSeconds);
+    });
+  }
+}
+
+export function verifyConsumerProof(proof, targets, paths, scope, context) {
+  assert.ok(Array.isArray(proof), 'Required consumer evidence is missing');
+  const rules = validateConsumerRules(proof.map(row => row.rule), paths.map(row => row.path), scope.trust.evidenceKeys,
+    context.requiredLocations, [...Object.values(context.requiredOutcomes ?? {}), ...Object.values(context.requiredDecisions ?? {})].map(rule => rule.signer));
+  consumerTargets(targets, rules);
+  for (const row of proof) {
+    const records = {};
+    for (const stage of stages) {
+      const entry = row.stages[stage];
+      if (!entry.evidence) continue;
+      const { payload: event, signer } = openSignedEnvelope(entry.evidence, 'workflow-consumer', scope.trust.evidenceKeys);
+      validateConsumerEvidence(event);
+      matchConsumer(event, signer, row.rule);
+      for (const [key, expected] of Object.entries({ targetSha256: scope.selected.targetSha256, workflow: context.workflow,
+        version: context.version, policy: context.policy, lane: context.lane, stage })) assert.equal(event[key], expected);
+      assert.ok(event.observedAt <= context.at, 'Consumer evidence postdates the decision');
+      records[stage] = { event, evidence: entry.evidence };
+    }
+    assert.deepEqual(row, summarize(row.rule, records, targets[row.rule.id], context.at, context.since, context.maxAgeSeconds),
+      'Consumer status disagrees with signed stage evidence');
+  }
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try {
+    const [filename, ...extra] = process.argv.slice(2);
+    assert.ok(filename && !extra.length, 'Usage: node src/trust-consumers.mjs consumer-observation.json');
+    const { signingKeyFile, event } = JSON.parse(readFileSync(filename, 'utf8'));
+    process.stdout.write(JSON.stringify(signConsumerEvidence(event, readFileSync(signingKeyFile))) + '\n');
+  } catch (error) {
+    process.stderr.write(error.message.split('\n')[0] + '\n');
+    process.exitCode = 2;
+  }
+}

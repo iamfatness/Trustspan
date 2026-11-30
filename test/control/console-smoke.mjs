@@ -1,27 +1,53 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 import { inventoryStatement } from '../../src/release-inventory.mjs';
+import { observeAdmission, signArtifactManifest } from '../../src/release-artifacts.mjs';
+import { verificationScope } from '../../src/release-journal.mjs';
 import { digest, measurement, nonce, seal, target } from '../../src/operator-evidence.mjs';
+import { TrustOperations } from '../../src/trust-operations.mjs';
+import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
+import { signTelemetry } from '../../src/trust-telemetry.mjs';
+import { signGraphSnapshot } from '../../src/trust-graph.mjs';
+import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { signWindowsFleet } from '../../src/trust-windows-fleet.mjs';
+import { hash } from '../../src/release-state.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'trustspan-console-'));
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const observer = key();
+const partnerObserver = key();
+const outcomeObserver = key();
+const verifierObserver = key();
 const reviewer = key();
 const coordinator = key();
-const roles = { operator: randomBytes(32).toString('hex'), approver: randomBytes(32).toString('hex') };
+const publisher = key();
+const admissionObserver = key();
+const deploymentObserver = key();
+const runtimeObserver = key();
+const issuingObserver = key();
+const distributionObserver = key();
+const telemetryObserver = key();
+const graphObserver = key();
+const roles = Object.fromEntries(['operator', 'approver', 'admin', 'collector'].map(role => [role, randomBytes(32).toString('hex')]));
 const manifest = { schemaVersion: 1, targetId: 'console-fixture', environment: 'staging-console', topology: 'operator-runner',
   profile: 'gateway-tls', policySha256: 'a'.repeat(64) };
 const selected = target(manifest);
 const trust = { schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256,
-  evidenceKeys: [observer.publicKey], approvalKeys: [reviewer.publicKey], maxObservationAgeSeconds: 600, maxApprovalAgeSeconds: 1200 };
-const verification = { manifest, trust, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey };
+  evidenceKeys: [observer.publicKey, partnerObserver.publicKey, outcomeObserver.publicKey, verifierObserver.publicKey,
+    issuingObserver.publicKey, distributionObserver.publicKey, runtimeObserver.publicKey, telemetryObserver.publicKey, graphObserver.publicKey],
+  approvalKeys: [reviewer.publicKey],
+  maxObservationAgeSeconds: 600, maxApprovalAgeSeconds: 1200 };
+const verification = { manifest, trust, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey,
+  artifactPolicy: { allowedKeys: [publisher.publicKey], retiredKeys: [], verifierKey: admissionObserver.publicKey,
+    deploymentKey: deploymentObserver.publicKey } };
 function put(name, value) { const path = join(dir, name); writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value)); return path; }
 const config = put('config.json', { schemaVersion: 1, principals: Object.entries(roles).map(([role, token]) => ({
   id: role + '-console', role, targets: [manifest.targetId], tokenSha256: digest(token), approvalKeyId:
@@ -30,8 +56,14 @@ const config = put('config.json', { schemaVersion: 1, principals: Object.entries
 const verify = put('verification.json', verification);
 const approveKey = put('approve.pem', reviewer.privateKey);
 const port = 35621;
+const awsRole = 'arn:aws:iam::123456789012:role/TrustspanInventory';
+const awsWriter = 'arn:aws:iam::123456789012:role/TrustspanChanges';
 const server = spawn(process.execPath, ['src/release-server.mjs', config, join(dir, 'test.sqlite')],
-  { env: { ...process.env, TRUSTSPAN_PORT: String(port) }, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] });
+  { env: { ...process.env, TRUSTSPAN_PORT: String(port), TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: randomBytes(32).toString('hex'),
+    TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS: 'https://127.0.0.1:1',
+    TRUSTSPAN_AWS_KMS_ROLES: JSON.stringify({ [selected.targetId]: [{ roleArn: awsRole }] }),
+    TRUSTSPAN_AWS_KMS_WRITE_ROLES: JSON.stringify({ [selected.targetId]: [{ roleArn: awsWriter }] }) },
+    windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] });
 const base = 'http://127.0.0.1:' + port;
 const until = async fn => {
   for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -44,6 +76,107 @@ const until = async fn => {
 let browser;
 try {
   await until(async () => (await fetch(base + '/health').catch(() => null))?.ok);
+  const db = new DatabaseSync(join(dir, 'test.sqlite'));
+  const trustPreview = new TrustOperations(db, new Map([[selected.targetId, { selected }]]));
+  const owner = { id: 'owner', name: 'Checkout owner' };
+  const support = { id: 'support', name: 'Payments support' };
+  const fleetHost = 'gateway-a.corp.example';
+  const entry = { id: 'checkout-service', name: 'Checkout gateway', ci: { id: 'checkout-ci', fqdn: fleetHost, owner, support } };
+  const browserEntry = { id: 'entry:checkout', name: 'Customer browser' };
+  const partner = { id: 'partner', name: 'Settlement partner' };
+  const edges = [{ id: hash({ from: browserEntry.id, to: entry.id }), from: browserEntry, to: entry,
+    sources: ['configured-entry'], lastSeen: null }, { id: hash({ from: entry.id, to: partner.id }), from: entry, to: partner,
+    sources: ['cmdb'], lastSeen: null }];
+  trustPreview.discover(selected.targetId, { workflows: [{ id: 'checkout', name: 'Checkout', entry, edges }],
+    unmatched: [{ id: 'partner', name: 'Settlement partner', reason: 'unmatched-ci' }] });
+  db.close();
+  const workflowAPI = base + '/api/v1/trust-workflows/' + selected.targetId + '/checkout';
+  const send = (role, path, value) => fetch(workflowAPI + '/' + path, { method: 'POST', headers: {
+    authorization: 'Bearer ' + roles[role], 'content-type': 'application/json',
+  }, body: JSON.stringify(value) });
+  const discovery = await fetch(base + '/api/v1/trust-workflows/' + selected.targetId,
+    { headers: { authorization: 'Bearer ' + roles.operator } }).then(response => response.json());
+  const keyAPI = '/api/v1/trust-settings/' + selected.targetId + '/managed-keys';
+  const keyRequest = (role, path, value) => fetch(base + path, { ...(value && { method: 'POST', body: JSON.stringify(value) }),
+    headers: { authorization: 'Bearer ' + roles[role], 'content-type': 'application/json' } });
+  const dnsAPI = keyAPI.replace(/managed-keys$/, 'dns-providers');
+  const dnsDiscoveryAPI = keyAPI.replace(/managed-keys$/, 'dns-provider-discovery');
+  const dnsRefreshAPI = keyAPI.replace(/managed-keys$/, 'dns-provider-refresh');
+  const dnsWriteAPI = keyAPI.replace(/managed-keys$/, 'dns-write-access');
+  const dnsActionAPI = keyAPI.replace(/managed-keys$/, 'dns-action');
+  const dnsAssociationAPI = keyAPI.replace(/managed-keys$/, 'dns-provider-association');
+  const adcsActionAPI = keyAPI.replace(/managed-keys$/, 'adcs-action');
+  const adcsAccessAPI = keyAPI.replace(/managed-keys$/, 'adcs-action-access');
+  const adcsRunnerAPI = keyAPI.replace(/managed-keys$/, 'adcs-runner');
+  const fleetAPI = keyAPI.replace(/managed-keys$/, 'windows-fleet');
+  const fleetObservationAPI = fleetAPI + '-observation';
+  const fleetEnrollAPI = fleetAPI + '-enroll';
+  const windowsObservationAPI = fleetAPI.replace(/windows-fleet$/, 'windows-observation');
+  const iisViewAPI = keyAPI.replace(/managed-keys$/, 'iis-deployments');
+  const iisAPI = keyAPI.replace(/managed-keys$/, 'iis-deployment');
+  const iisRunnerAPI = keyAPI.replace(/managed-keys$/, 'iis-runner');
+  const dnsAccount = 'a'.repeat(32);
+  const dnsZone = { id: 'b'.repeat(32), name: 'corp.example' };
+  const invalidDns = { id: 'cloudflare-edge', revision: null, accountId: dnsAccount, token: '' };
+  assert.equal((await keyRequest('operator', dnsDiscoveryAPI, invalidDns)).status, 403);
+  assert.equal((await keyRequest('approver', dnsAPI, invalidDns)).status, 403);
+  assert.equal((await keyRequest('admin', dnsDiscoveryAPI, invalidDns)).status, 409);
+  assert.equal((await keyRequest('approver', dnsAPI)).status, 200);
+  assert.equal((await keyRequest('approver', dnsAPI + '?zone=' + dnsZone.id)).status, 409);
+  assert.equal((await keyRequest('approver', dnsWriteAPI, {})).status, 403);
+  assert.equal((await keyRequest('approver', dnsActionAPI + '?operation=propose', {})).status, 403);
+  assert.equal((await keyRequest('operator', dnsActionAPI + '?operation=approve', {})).status, 403);
+  assert.equal((await keyRequest('approver', dnsAssociationAPI, {})).status, 403);
+  assert.equal((await keyRequest('approver', adcsAccessAPI, {})).status, 403);
+  assert.equal((await keyRequest('collector', adcsActionAPI + '?operation=propose', {})).status, 403);
+  assert.equal((await keyRequest('operator', adcsRunnerAPI + '?operation=submit', {})).status, 403);
+  assert.equal((await keyRequest('collector', adcsRunnerAPI + '?operation=submit', {})).status, 409);
+  assert.equal((await keyRequest('approver', fleetAPI, {})).status, 403);
+  assert.equal((await keyRequest('approver', fleetEnrollAPI, {})).status, 403);
+  assert.equal((await keyRequest('collector', fleetAPI)).status, 403);
+  assert.equal((await keyRequest('approver', iisAPI + '?operation=queue', {})).status, 403);
+  assert.equal((await keyRequest('operator', iisRunnerAPI + '?operation=apply', {})).status, 403);
+  assert.equal((await keyRequest('collector', iisRunnerAPI + '?operation=apply', {})).status, 409);
+  const initialKey = { id: 'payments-test', revision: null, token: 'fixture-key-token', configuration: { label: 'Endpoint RBAC test',
+    origin: 'https://127.0.0.1:1', namespace: '', scope: 'transit', name: 'payments', intervalMinutes: 5, bindings: [] } };
+  assert.equal((await keyRequest('approver', keyAPI, initialKey)).status, 403);
+  assert.equal((await keyRequest('operator', keyAPI, initialKey)).status, 403);
+  assert.equal((await keyRequest('admin', keyAPI, initialKey)).status, 200);
+  const initialInventory = await (await keyRequest('approver', keyAPI)).json();
+  assert.equal(initialInventory.sources[0].id, initialKey.id);
+  assert.doesNotMatch(JSON.stringify(initialInventory), /fixture-key-token/);
+  const keyAccessAPI = keyAPI.replace(/managed-keys$/, 'managed-key-access');
+  const keyActionAPI = keyAPI.replace(/managed-keys$/, 'managed-key-action');
+  const keyDiscoverAPI = keyAPI.replace(/managed-keys$/, 'managed-key-discovery');
+  const forbiddenQuery = { roleArn: 'arn:aws:iam::000000000000:role/Other', region: 'us-east-1', prefix: 'alias/' };
+  assert.equal((await keyRequest('operator', keyDiscoverAPI, forbiddenQuery)).status, 403);
+  assert.equal((await keyRequest('admin', keyDiscoverAPI, forbiddenQuery)).status, 409);
+  assert.deepEqual(await (await keyRequest('approver', keyAPI)).json().then(item => item.awsRoles), []);
+  assert.deepEqual(await (await keyRequest('admin', keyAPI)).json().then(item => item.awsRoles), [awsRole]);
+  const keyWriteAccess = { source: initialKey.id, sourceRevision: initialInventory.sources[0].revision,
+    revision: null, token: 'fixture-action-token', configuration: { rotate: true, retire: true } };
+  assert.equal((await keyRequest('operator', keyAccessAPI, keyWriteAccess)).status, 403);
+  assert.equal((await keyRequest('approver', keyAccessAPI, keyWriteAccess)).status, 403);
+  assert.equal((await keyRequest('admin', keyAccessAPI, keyWriteAccess)).status, 200);
+  assert.equal((await keyRequest('admin', keyActionAPI + '?operation=propose', { source: initialKey.id, action: 'rotate', reason: 'Testing enrolled role' })).status, 403);
+  assert.equal((await keyRequest('operator', keyActionAPI + '?operation=approve', { payload: 'denied' })).status, 403);
+  assert.doesNotMatch(JSON.stringify(await (await keyRequest('operator', keyAPI)).json()), /fixture-action-token/);
+  assert.equal((await keyRequest('admin', keyAPI, { id: initialKey.id, revision: initialInventory.sources[0].revision,
+    configuration: null, token: '' })).status, 200);
+  const confirm = { snapshot: discovery.snapshotHash, requiredPaths: [edges[0].id], successCriterion: 'Payment is authorized', maxAgeSeconds: 180 };
+  assert.equal((await send('approver', 'confirm', confirm)).status, 403);
+  const confirmed = await send('operator', 'confirm', confirm);
+  assert.equal(confirmed.status, 200);
+  const { version } = await confirmed.json();
+  const policy = hash('checkout-live');
+  assert.equal((await send('operator', 'monitor', { version, policy })).status, 200);
+  const checkAt = new Date().toISOString();
+  const workflowCheck = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: selected.targetSha256,
+    workflow: 'checkout', version, path: edges[0].id, policy, lane: 'live', observedAt: checkAt,
+    identitySha256: hash('fixture-cert'), trust: 'accepted', operation: 'passed', detail: 'Fixture payment passed',
+    transport: { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', keyExchange: 'X25519', publicKeyAlgorithm: 'rsa',
+      rsaBits: 2048, curve: null, signatureOid: '1.2.840.113549.1.1.11' } }, observer.privateKey);
+  assert.equal((await send('operator', 'check', workflowCheck)).status, 200);
   const source = '2'.repeat(40);
   const revision = '3'.repeat(64);
   const observation = phase => {
@@ -69,10 +202,17 @@ try {
   assert.equal((await publish('operator', inventory)).status, 200);
   assert.equal((await publish('operator', { ...inventory, observedAt: new Date(Date.parse(inventory.observedAt) - 1000).toISOString() })).status, 409);
   const endpoint = base + '/api/v1/releases';
+  const candidateFile = put('build.bin', 'console candidate artifact');
+  const priorFile = put('recovery.bin', 'console recovery artifact');
+  const scope = verificationScope(verification);
+  const admission = file => signArtifactManifest(file, source, 'console-fixture', publisher.privateKey)
+    .then(manifest => observeAdmission(file, manifest, source, scope, admissionObserver.privateKey));
   const proposed = await fetch(endpoint, { method: 'POST', headers: { authorization: 'Bearer ' + roles.operator,
     'content-type': 'application/json', 'idempotency-key': digest(nonce()) },
     body: JSON.stringify({ target: selected.targetId, proposal: { baseline: observation('baseline'), candidate: observation('promotion'),
-      baselineGit: source, candidateGit: source, sourceCommit: source, expectedRevision: revision } }) });
+      baselineGit: source, candidateGit: source, sourceCommit: source, expectedRevision: revision,
+      artifacts: { workflow: { id: 'checkout', version, path: edges[0].id }, candidate: await admission(candidateFile), recovery: await admission(priorFile) },
+    } }) });
   const record = await proposed.json();
   assert.equal(record.status, 'awaiting-approval', record.error);
   const request = await fetch(endpoint + '/' + record.releaseId + '/approval-request', { headers: { authorization: 'Bearer ' + roles.approver } });
@@ -85,10 +225,26 @@ try {
   await page.getByLabel('Role token').fill(roles.approver);
   await page.getByRole('button', { name: 'Connect' }).click();
   await page.getByRole('heading', { name: 'Approve this proposal' }).waitFor();
+  assert.match(await page.locator('#summary').innerText(), /Affected workflow\s+checkout/);
+  assert.match(await page.locator('#summary').innerText(), new RegExp(record.artifact.candidate.sha256));
+  assert.match(await page.locator('#summary').innerText(), /Artifact admission\s+accepted/);
+  await page.setViewportSize({ width: 390, height: 840 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-artifact-review-mobile.png'), fullPage: true });
+  }
   await page.getByRole('button', { name: 'Certificate inventory' }).click();
   await page.getByRole('heading', { name: 'Certificate inventory' }).waitFor();
   assert.match(await page.locator('#inventory-targets').innerText(), /platform-team/);
   assert.match(await page.locator('#inventory-targets').innerText(), /hybrid served leaf\s+different/);
+  await page.getByRole('button', { name: 'Trust health' }).click();
+  await page.locator('.trust-workflow').getByText('Customer browser → Checkout gateway', { exact: true }).waitFor();
+  assert.match(await page.locator('#trust-health-targets').innerText(), /Healthy[\s\S]*Payments support/);
+  assert.equal(await page.getByRole('button', { name: 'Confirm required paths' }).count(), 0);
+  await page.setViewportSize({ width: 390, height: 840 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.setViewportSize({ width: 1440, height: 980 });
+  if (process.env.TRUSTSPAN_TRUST_HEALTH_SCREENSHOT) await page.screenshot({ path: process.env.TRUSTSPAN_TRUST_HEALTH_SCREENSHOT });
   await page.getByRole('button', { name: 'Releases' }).click();
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download request' }).click();
@@ -107,7 +263,1154 @@ try {
   assert.equal(JSON.parse(verified).status, 'report-verified');
   assert.throws(() => execFileSync(process.execPath, [...check, 'f'.repeat(40)], { stdio: 'pipe' }),
     error => error.status === 2 && /different source commit/.test(error.stderr.toString()));
-  console.log('Chrome verified role login, signed approval, decision history, and mobile layout. The PR check verified the exact source revision.');
+  await page.getByRole('button', { name: 'Trust setup' }).click();
+  await page.getByRole('heading', { name: 'Services and ownership' }).waitFor();
+  const settingsView = page.locator('#trust-settings-view');
+  assert.equal(await settingsView.locator('option[value=integrations]').count(), 0);
+  await page.getByLabel('Role token').fill(roles.admin);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await settingsView.locator('option[value=access]').waitFor({ state: 'attached' });
+  await settingsView.selectOption('access');
+  const operator = page.locator('.trust-settings-section').filter({ has: page.getByRole('heading', { name: 'operator-console' }) });
+  await operator.getByLabel('Manage integrations and notification destinations').check();
+  await operator.getByRole('button', { name: 'Save permissions' }).click();
+  await operator.getByText('Saved.').waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await settingsView.locator('option[value=integrations]').waitFor({ state: 'attached' });
+  await settingsView.selectOption('integrations');
+  await page.getByRole('heading', { name: 'Dynatrace' }).waitFor();
+  await page.getByRole('button', { name: 'Add destination' }).click();
+  await page.getByLabel('Delivery type').selectOption('teams');
+  await page.getByLabel('Workflow ID').fill('checkout');
+  await page.getByLabel('Workflow name').fill('Checkout');
+  const dynatrace = page.locator('section.trust-settings-section').filter({ has: page.getByRole('heading', { name: 'Dynatrace', exact: true }) });
+  const servicenow = page.locator('section.trust-settings-section').filter({ has: page.getByRole('heading', { name: 'ServiceNow CMDB', exact: true }) });
+  for (const [provider, credential] of [[dynatrace, 'browser-test-dt'], [servicenow, 'browser-test-sn']]) {
+    await provider.getByLabel('Tenant URL').fill('https://127.0.0.1:1');
+    await provider.getByLabel('Credential type', { exact: true }).selectOption('bearer');
+    await provider.getByLabel('Bearer token').fill(credential);
+  }
+  await page.getByLabel('Seed CI sys IDs').fill('1'.repeat(32));
+  await page.getByLabel('Webhook URL').fill('https://127.0.0.1:1/teams?sig=browser-test-teams');
+  const saved = page.waitForResponse(response => response.url().endsWith('/integrations') && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Save and discover' }).click();
+  const response = await saved;
+  assert.ok(response.ok(), await response.text());
+  assert.doesNotMatch(await response.text(), /browser-test-dt|browser-test-sn|browser-test-teams/);
+  await page.getByText('Stored. Leave blank to keep it.').first().waitFor();
+  await page.setViewportSize({ width: 390, height: 840 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (process.env.TRUSTSPAN_TRUST_SETUP_SCREENSHOT) {
+    await page.setViewportSize({ width: 1440, height: 980 });
+    await page.screenshot({ path: process.env.TRUSTSPAN_TRUST_SETUP_SCREENSHOT, fullPage: true });
+  }
+  await settingsView.selectOption('issuers');
+  await page.getByText('Add issuer connection', { exact: true }).waitFor();
+  await page.getByLabel('Connection ID').fill('vault-fixture');
+  await page.getByLabel('Connection name').fill('Vault test connection');
+  await page.getByLabel('Issuer URL').fill('https://127.0.0.1:1');
+  await page.getByLabel(/PKI mount, DigiCert division ID/).fill('test-pki');
+  await page.getByLabel('Provider credential', { exact: true }).fill('fixture-vault-secret');
+  const providerSaved = page.waitForResponse(response => response.url().endsWith('/issuers') && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Save issuer connection' }).click();
+  const providerResponse = await providerSaved;
+  assert.ok(providerResponse.ok(), await providerResponse.text());
+  assert.doesNotMatch(await providerResponse.text(), /fixture-vault-secret/);
+  await page.getByRole('heading', { name: 'Vault test connection' }).waitFor();
+  const addIssuer = page.locator('details').filter({ has: page.getByText('Add issuer connection', { exact: true }) });
+  await addIssuer.getByText('Add issuer connection', { exact: true }).click();
+  await addIssuer.getByLabel('Connection ID').fill('adcs-fixture');
+  await addIssuer.getByLabel('Connection name').fill('Windows CA');
+  await addIssuer.getByLabel('Issuer provider').selectOption('adcs');
+  assert.ok(await addIssuer.getByLabel('Provider credential', { exact: true }).isHidden());
+  await addIssuer.getByLabel(/PKI mount, DigiCert division ID/).fill('ca.corp.example\\Corp CA');
+  const directorySaved = page.waitForResponse(response => response.url().endsWith('/issuers') && response.request().method() === 'POST');
+  await addIssuer.getByRole('button', { name: 'Save issuer connection' }).click();
+  const directoryResponse = await directorySaved;
+  assert.ok(directoryResponse.ok(), await directoryResponse.text());
+  await page.getByText('Collector enrollment', { exact: true }).click();
+  const collector = JSON.parse(await page.locator('.trust-collector-config').textContent());
+  assert.equal(collector.provider, 'adcs-fixture');
+  assert.equal(collector.coordinator.target, manifest.targetId);
+  const issuersPath = '**/api/v1/trust-settings/' + selected.targetId + '/issuers';
+  const initialIssuers = await directoryResponse.json();
+  const directoryCA = initialIssuers.issuers.find(item => item.id === collector.provider);
+  const adcsTemplate = 'TrustspanTls';
+  const adcsRunnerKey = hash('console Windows action runner');
+  let adcsAccess = null;
+  let adcsRequest = null;
+  await page.route(issuersPath, route => route.fulfill({ json: { ...initialIssuers, adcsRunnerKeys: [adcsRunnerKey],
+    adcsActions: adcsRequest ? [adcsRequest] : [], issuers: [{ ...directoryCA, adcsAccess,
+      inventory: { templates: [adcsTemplate], directory: 'observed', certificates: [] } }] } }));
+  await page.route('**' + adcsAccessAPI, async route => {
+    const input = route.request().postDataJSON();
+    assert.deepEqual(input, { provider: collector.provider, revision: null, configuration: { template: adcsTemplate,
+      templateOid: '1.3.6.1.4.1.311.21.8.42', suffix: 'corp.example', runner: adcsRunnerKey,
+      maxDays: 90, issuerCertificate: 'Fixture CA PEM' } });
+    adcsAccess = { active: true, revision: hash('console AD CS access'), ...input.configuration };
+    await route.fulfill({ json: { access: adcsAccess } });
+  });
+  await page.route('**' + adcsActionAPI + '?*', async route => {
+    const operation = new URL(route.request().url()).searchParams.get('operation');
+    if (operation === 'propose') {
+      const input = route.request().postDataJSON();
+      assert.equal(input.action, 'renew');
+      assert.equal(input.predecessor.trim(), 'Current public leaf');
+      assert.equal(input.csr.trim(), 'Replacement request');
+      adcsRequest = { status: 'pending', proposal: { id: hash('console AD CS request'), action: input.action, ca: directoryCA.scope,
+        reason: input.reason, operator: 'operator-console', template: adcsTemplate,
+        replacement: { commonName: 'checkout.corp.example', dns: ['checkout.corp.example'] }, impact: [{ workflow: 'checkout', owner: 'payments' }] } };
+    }
+    if (operation === 'approve') {
+      adcsRequest.status = 'approved';
+      adcsRequest.approval = { actor: 'approver-console' };
+    }
+    if (operation === 'queue') adcsRequest.status = 'queued';
+    await route.fulfill({ json: { ...adcsRequest, client: 'unverified' } });
+  });
+  await settingsView.selectOption('topology');
+  await settingsView.selectOption('issuers');
+  await page.getByText('Delegated AD CS enrollment · Disabled', { exact: true }).click();
+  await page.getByLabel('Published AD CS template').selectOption(adcsTemplate);
+  await page.getByLabel('AD CS template OID').fill('1.3.6.1.4.1.311.21.8.42');
+  await page.getByLabel('Allowed DNS suffix').fill('corp.example');
+  await page.getByLabel('Windows action runner key').selectOption(adcsRunnerKey);
+  await page.getByLabel('Issuing CA certificate (PEM)').fill('Fixture CA PEM');
+  await page.getByRole('button', { name: 'Save AD CS enrollment access' }).click();
+  await page.getByText('Request AD CS issuance or renewal', { exact: true }).click();
+  await page.getByLabel('AD CS request type').selectOption('renew');
+  await page.getByLabel('Certificate signing request (PEM)').fill('Replacement request');
+  await page.getByLabel('Current certificate (PEM)').fill('Current public leaf');
+  await page.getByLabel('AD CS request reason').fill('Renew the checkout branch certificate');
+  await page.getByRole('button', { name: 'Request AD CS approval' }).click();
+  const adcsPending = page.getByText('checkout.corp.example · Renewal · Awaiting approval', { exact: true });
+  await adcsPending.waitFor();
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Download AD CS approval request', includeHidden: true }).waitFor({ state: 'attached' });
+  await adcsPending.click();
+  await page.getByLabel('Signed AD CS approval').setInputFiles({ name: 'adcs-approval.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+  await page.getByRole('button', { name: 'Submit AD CS approval' }).click();
+  const adcsApproved = page.getByText('checkout.corp.example · Renewal · Approved', { exact: true });
+  await adcsApproved.waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Queue approved AD CS request', includeHidden: true }).waitFor({ state: 'attached' });
+  await adcsApproved.click();
+  await page.getByRole('button', { name: 'Queue approved AD CS request' }).click();
+  await page.getByText('checkout.corp.example · Renewal · Ready for Windows runner', { exact: true }).waitFor();
+  adcsRequest.status = 'provider-issued';
+  adcsRequest.requestId = '42';
+  adcsRequest.result = { certificate: 'Public TLS certificate' };
+  await settingsView.selectOption('topology');
+  await settingsView.selectOption('issuers');
+  const adcsIssued = page.getByText('checkout.corp.example · Renewal · Issued by AD CS', { exact: true });
+  await adcsIssued.click();
+  await adcsIssued.locator('..').getByText('Awaiting fresh signed client evidence', { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await adcsIssued.locator('..').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-adcs-action-' + width + '.png'),
+    });
+  }
+  await page.unroute(issuersPath);
+  await page.unroute('**' + adcsAccessAPI);
+  await page.unroute('**' + adcsActionAPI + '?*');
+  await settingsView.selectOption('windows-fleet');
+  await page.getByText('Add Windows directory scope', { exact: true }).click();
+  await page.getByLabel('Directory scope ID').fill('web-ou');
+  await page.getByLabel('Active Directory DNS domain').fill('corp.example');
+  await page.getByLabel('Directory search base').fill('OU=Web,DC=corp,DC=example');
+  const fleetKey = key => digest(createPublicKey(key.publicKey).export({ type: 'spki', format: 'der' }));
+  await page.getByLabel('Directory signing key').selectOption(fleetKey(graphObserver));
+  await page.getByRole('button', { name: 'Save Windows directory scope' }).click();
+  await page.getByText('web-ou · corp.example · unverified', { exact: true }).waitFor();
+  const savedFleet = await (await keyRequest('operator', fleetAPI)).json();
+  const directoryScope = savedFleet.sources[0];
+  const directoryDocument = signWindowsFleet({ source: directoryScope.id, revision: directoryScope.revision,
+    targetSha256: savedFleet.targetSha256, domain: directoryScope.domain, searchBase: directoryScope.searchBase },
+  { domain: directoryScope.domain, searchBase: directoryScope.searchBase, state: 'current', hosts: [fleetHost] }, graphObserver.privateKey);
+  assert.equal((await keyRequest('collector', fleetObservationAPI, directoryDocument)).status, 200);
+  await settingsView.selectOption('topology');
+  await settingsView.selectOption('windows-fleet');
+  await page.getByText('web-ou · corp.example · current', { exact: true }).click();
+  await page.getByText('Review discovered hosts', { exact: true }).click();
+  await page.getByText(fleetHost, { exact: true }).click();
+  await page.getByText('Checkout gateway · ServiceNow CI FQDN', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Service for ' + fleetHost).inputValue(), entry.id);
+  await page.getByLabel('Signing key for ' + fleetHost).selectOption(fleetKey(partnerObserver));
+  await page.getByRole('button', { name: 'Select host for enrollment' }).click();
+  await page.getByRole('button', { name: 'Enroll selected Windows hosts' }).click();
+  await page.getByRole('heading', { name: 'Enrolled Windows hosts' }).waitFor();
+  const oldWindowsLeaf = hash('old Windows TLS leaf');
+  const [windowsEnrollment] = (await (await keyRequest('operator', fleetAPI)).json()).enrolled;
+  const expiry = new Date(Date.now() + 86400000).toISOString();
+  const hostPayload = { schemaVersion: 1, kind: 'windows-stores', targetSha256: savedFleet.targetSha256,
+    enrollment: windowsEnrollment.id, revision: windowsEnrollment.revision, observedAt: new Date().toISOString(),
+    inventory: { host: fleetHost, stores: [{ name: 'My', state: 'current', certificates: [{ sha256: oldWindowsLeaf, expiresAt: expiry }] },
+      { name: 'Root', state: 'current', certificates: [] }], iis: { state: 'current', bindings: [{ site: 'Checkout', ip: '*', port: 443, hostname: fleetHost,
+        mode: 'sni', store: 'My', configured: { sha256: hash('new Windows TLS leaf'), expiresAt: expiry }, local: { sha256: oldWindowsLeaf, expiresAt: expiry } }] } } };
+  assert.equal((await keyRequest('collector', windowsObservationAPI, seal(hostPayload, graphObserver.privateKey))).status, 409);
+  assert.equal((await keyRequest('collector', windowsObservationAPI, seal(hostPayload, partnerObserver.privateKey))).status, 200);
+  await page.getByLabel('Certificate SHA-256 fingerprint', { exact: true }).fill(oldWindowsLeaf);
+  await page.getByRole('button', { name: 'Find certificate in fleet' }).click();
+  const fleetMismatch = page.getByText('IIS is configured for a different certificate while local TLS still presents the selected one.', { exact: true });
+  await fleetMismatch.waitFor();
+  const fleetResult = await (await keyRequest('operator', fleetAPI + '-report?fingerprint=' + oldWindowsLeaf)).json();
+  assert.equal(verifyTrustExport(fleetResult.evidence, 'windows-fleet-report', verificationScope(verification)).matchingLocalListeners, 1);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await fleetMismatch.locator('..').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-windows-fleet-' + width + '.png'),
+    });
+  }
+  const iisId = hash('checkout IIS binding');
+  const renewalId = hash('issued AD CS renewal');
+  const newIisLeaf = hash('new IIS binding certificate');
+  const iisHost = { id: windowsEnrollment.id, host: fleetHost, coverage: 'current',
+    bindings: [{ id: iisId, site: 'Checkout', hostname: fleetHost, port: 443, configured: oldWindowsLeaf, local: oldWindowsLeaf }] };
+  let iisRequest = null;
+  await page.route('**' + iisViewAPI, route => route.fulfill({ json: { hosts: [iisHost],
+    renewals: [{ id: renewalId, name: fleetHost, dns: [fleetHost], before: oldWindowsLeaf, after: newIisLeaf }],
+    deployments: iisRequest ? [iisRequest] : [],
+  } }));
+  await page.route('**' + iisAPI + '?*', async route => {
+    const operation = new URL(route.request().url()).searchParams.get('operation');
+    if (operation === 'propose') {
+      const input = route.request().postDataJSON();
+      assert.equal(input.binding, iisId);
+      assert.equal(input.issuance, renewalId);
+      assert.equal(input.host, windowsEnrollment.id);
+      assert.equal(input.rollbackOf, null);
+      iisRequest = { status: 'pending', proposal: { id: hash('console IIS request'), action: 'deploy', binding: iisHost.bindings[0],
+        host: { id: windowsEnrollment.id, hostname: fleetHost }, before: oldWindowsLeaf, after: newIisLeaf, bindingId: iisId,
+        issuanceId: renewalId, operator: 'operator-console', reason: input.reason, impact: [{ workflow: 'checkout', owner: 'payments' }] } };
+    } else if (operation === 'approve') {
+      iisRequest.status = 'approved';
+      iisRequest.approval = { actor: 'approver-console' };
+    } else if (operation === 'queue') iisRequest.status = 'queued';
+    await route.fulfill({ json: { ...iisRequest, client: 'unverified' } });
+  });
+  await settingsView.selectOption('iis-deployments');
+  await page.getByLabel('Windows deployment host').selectOption(windowsEnrollment.id);
+  await page.getByLabel('IIS HTTPS listener').selectOption(iisId);
+  await page.getByLabel('Issued AD CS replacement').selectOption(renewalId);
+  await page.getByLabel('IIS deployment reason').fill('Install the approved checkout certificate');
+  await page.getByRole('button', { name: 'Request IIS deployment approval' }).click();
+  const iisPending = page.getByText(fleetHost + ' · Deployment · Awaiting approval', { exact: true });
+  await iisPending.waitFor();
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Download IIS approval request', includeHidden: true }).waitFor({ state: 'attached' });
+  await iisPending.click();
+  await page.getByLabel('Signed IIS approval').setInputFiles({ name: 'iis-approval.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+  await page.getByRole('button', { name: 'Submit IIS approval' }).click();
+  const iisApproved = page.getByText(fleetHost + ' · Deployment · Approved', { exact: true });
+  await iisApproved.waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Queue approved IIS change', includeHidden: true }).waitFor({ state: 'attached' });
+  await iisApproved.click();
+  await page.getByRole('button', { name: 'Queue approved IIS change' }).click();
+  await page.getByText(fleetHost + ' · Deployment · Ready for Windows runner', { exact: true }).waitFor();
+  iisRequest.status = 'configured';
+  iisRequest.readback = { installed: true, configured: true, local: 'unverified' };
+  await settingsView.selectOption('windows-fleet');
+  await settingsView.selectOption('iis-deployments');
+  const iisConfigured = page.getByText(fleetHost + ' · Deployment · IIS binding confirmed', { exact: true });
+  await iisConfigured.click();
+  await iisConfigured.locator('..').getByText('Awaiting fresh signed client evidence', { exact: true }).waitFor();
+  await iisConfigured.locator('..').getByText('Request IIS rollback', { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await iisConfigured.locator('..').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-iis-deployment-' + width + '.png'),
+    });
+  }
+  await page.unroute('**' + iisViewAPI);
+  await page.unroute('**' + iisAPI + '?*');
+  await settingsView.selectOption('impact');
+  await page.getByRole('heading', { name: 'Workflow impact' }).waitFor();
+  await page.getByLabel('Dependency', { exact: true }).selectOption(hash('fixture-cert'));
+  await page.getByRole('button', { name: 'Assess impact' }).focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('heading', { name: 'Workflows with this dependency' }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Workflows with this dependency');
+  await page.getByText('Observed dependency · healthy · Payments support', { exact: true }).waitFor();
+  await page.getByText('Coverage gaps · 1', { exact: true }).click();
+  await page.getByText(/Settlement partner.*outside confirmed monitoring/).waitFor();
+  const downloaded = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed impact report' }).click();
+  assert.match((await downloaded).suggestedFilename(), /^trust-impact-[0-9a-f]{12}\.json$/);
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    await page.setViewportSize({ width: 1440, height: 980 });
+    await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-impact-desktop.png'), fullPage: true });
+  }
+  await page.setViewportSize({ width: 390, height: 840 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-impact-mobile.png'), fullPage: true });
+  }
+  await settingsView.selectOption('cbom');
+  await page.getByText(/1 of 1 required paths have current TLS metadata/).waitFor();
+  await page.getByText(/Server public key · rsa · 2048 bits · Certificate signature OID/).waitFor();
+  const cbomDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download CycloneDX CBOM' }).click();
+  assert.equal((await cbomDownload).suggestedFilename(), 'trustspan-cbom.json');
+  await settingsView.selectOption('transitions');
+  await page.getByLabel('Cryptographic purpose').selectOption('tls-server-public-key');
+  await page.getByLabel('Successor selections').fill('rsa:2048');
+  await page.getByRole('button', { name: 'Measure transition' }).click();
+  await page.getByRole('heading', { name: 'Signed probe attempts · live' }).waitFor();
+  await page.getByText(/1 attempt · 0 legacy · 1 successor/).waitFor();
+  const transitionDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed transition report' }).click();
+  assert.equal((await transitionDownload).suggestedFilename(), 'trust-transition-checkout.json');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-transitions-mobile.png'), fullPage: true });
+    await settingsView.selectOption('cbom');
+    await page.getByRole('heading', { name: 'Cryptographic inventory' }).waitFor();
+    await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-cbom-mobile.png'), fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 980 });
+    await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-cbom-desktop.png'), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 840 });
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await wait(5);
+    const failed = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: selected.targetSha256,
+      workflow: 'checkout', version, path: edges[0].id, policy, lane: 'live', observedAt: new Date().toISOString(),
+      identitySha256: null, trust: 'rejected', operation: 'unverified', detail: 'Fixture checkout rejected the server certificate' }, observer.privateKey);
+    assert.equal((await send('operator', 'check', failed)).status, 200);
+  }
+  await page.getByRole('button', { name: 'Trust health' }).click();
+  await page.getByText('Open incident · 1 affected paths', { exact: true }).click();
+  await page.getByRole('button', { name: 'Acknowledge incident' }).click();
+  await page.getByText('Acknowledged by operator-console', { exact: true }).waitFor();
+  await page.getByLabel('Mitigation note').fill('Restored the approved checkout certificate and started client verification.');
+  await page.getByRole('button', { name: 'Add mitigation note' }).click();
+  await page.getByText('Mitigation by operator-console', { exact: true }).waitFor();
+  const incidentDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed incident' }).click();
+  assert.equal((await incidentDownload).suggestedFilename(), 'checkout-incident.json');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-incident-mobile.png'), fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 980 });
+    await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-incident-desktop.png'), fullPage: true });
+  }
+  await page.getByRole('button', { name: 'Trust setup' }).click();
+  await settingsView.selectOption('topology');
+  await page.getByText('Set a workflow DNS policy', { exact: true }).click();
+  await page.getByLabel('Workflow hostname', { exact: true }).fill('checkout.corp.example');
+  await page.getByLabel('DNS zone', { exact: true }).fill('corp.example');
+  await page.getByLabel('Trusted DNS-over-HTTPS URL').fill('https://resolver.corp.example/dns-query');
+  await page.getByText('Zone records and policy', { exact: true }).click();
+  await page.getByLabel('Check zone records using the trusted resolver').check();
+  await page.getByLabel('Expected nameservers').fill('ns1.corp.example');
+  await page.getByLabel('Compare CAA records to an exact set').check();
+  await page.getByLabel('Expected CAA records').fill('0 issue ca.example');
+  await page.getByLabel('Require authenticated DNSSEC delegation').check();
+  await page.getByLabel('Check effective CAA for the workflow hostname').check();
+  await page.getByLabel('Compare effective CAA to an exact set').check();
+  await page.getByLabel('Expected effective CAA records').fill('0 issue ca.example');
+  await page.getByRole('button', { name: 'Save DNS policy' }).click();
+  await page.getByRole('heading', { name: 'Workflow DNS policies' }).waitFor();
+  await page.getByText('checkout.corp.example · A · checkout', { exact: true }).click();
+  await page.getByText(/"expectedCaa": \[/).waitFor();
+  await page.getByText(/"effectiveCaa": \{/).waitFor();
+  await page.getByText('Enroll Windows certificate stores', { exact: true }).click();
+  await page.getByLabel('Windows DNS hostname').fill('checkout.corp.example');
+  await page.getByLabel('Service deployed on the host').selectOption('checkout-service');
+  await page.getByRole('button', { name: 'Save Windows store enrollment' }).click();
+  await page.getByRole('heading', { name: 'Windows certificate stores' }).waitFor();
+  const checkoutHost = page.getByText('checkout.corp.example · Checkout gateway', { exact: true });
+  await checkoutHost.click();
+  const checkoutWindowsSettings = checkoutHost.locator('..');
+  await checkoutWindowsSettings.getByText('Windows store collector enrollment', { exact: true }).click();
+  await checkoutWindowsSettings.getByText(/"enrollment": "[a-f0-9]{64}"/).waitFor();
+  await page.getByRole('button', { name: 'Trust health' }).click();
+  await page.locator('summary').getByText('Checkout', { exact: true }).click();
+  await page.getByText('Observer locations for Checkout gateway', { exact: true }).click();
+  const signer = key => digest(createPublicKey(key).export({ type: 'spki', format: 'der' }));
+  await page.getByLabel('Location and signing key digest, one pair per line').filter({ visible: true }).fill(
+    'east-client=' + signer(observer.publicKey) + '\nwest-client=' + signer(partnerObserver.publicKey));
+  await page.getByText('Application outcome for Checkout gateway', { exact: true }).click();
+  await page.getByLabel('Outcome assertion ID').filter({ visible: true }).fill('payment-acknowledged');
+  await page.getByLabel('Outcome source ID').filter({ visible: true }).fill('payment-service');
+  await page.getByLabel('Outcome signing key digest').filter({ visible: true }).fill(signer(outcomeObserver.publicKey));
+  await page.getByText('Verifier decision for Checkout gateway', { exact: true }).click();
+  await page.getByLabel('Verifier profile').filter({ visible: true }).selectOption('delegated-action');
+  await page.getByLabel('Verifier action ID').filter({ visible: true }).fill('settle-order');
+  await page.getByLabel('Verifier source ID').filter({ visible: true }).fill('checkout-verifier');
+  await page.getByLabel('Verifier signing key digest').filter({ visible: true }).fill(signer(verifierObserver.publicKey));
+  await page.getByLabel('Retired credential digest').filter({ visible: true }).fill(hash('fixture-retired-grant'));
+  await page.getByText('Trust consumers for Checkout gateway', { exact: true }).click();
+  await page.getByRole('button', { name: 'Add trust consumer' }).click();
+  await page.getByLabel('Consumer ID', { exact: true }).fill('checkout-bundle');
+  await page.getByLabel('Enrolled observer location (optional)').fill('east-client');
+  await page.getByLabel('Trust store', { exact: true }).selectOption('static-bundle');
+  await page.getByLabel('Refresh method', { exact: true }).selectOption('manual');
+  await page.getByLabel('Issuer signing key digest (optional)').fill(signer(issuingObserver.publicKey));
+  await page.getByLabel('Distribution signing key digest (optional)').fill(signer(distributionObserver.publicKey));
+  await page.getByLabel('Runtime signing key digest (optional)').fill(signer(runtimeObserver.publicKey));
+  await page.getByText('Runtime sources for Checkout gateway', { exact: true }).click();
+  await page.getByRole('button', { name: 'Add runtime source' }).click();
+  await page.getByLabel('Runtime source ID').fill('edge-listener');
+  await page.getByLabel('Runtime observer location (optional)').fill('east-client');
+  await page.getByLabel('Runtime source signing key digest').fill(signer(telemetryObserver.publicKey));
+  await page.getByLabel('Minimum known results').fill('1');
+  await page.getByRole('button', { name: 'Confirm required paths' }).click();
+  await page.getByText(/west-client · Unverified · Awaiting first check/).waitFor();
+  await page.getByText(/east-client · Unverified · Awaiting first check/).waitFor();
+  await page.getByText('Application outcome · missing · payment-acknowledged · payment-service', { exact: true }).last().waitFor();
+  await page.getByText('Verifier decision · missing', { exact: true }).last().waitFor();
+  await page.getByText('Retired credential check · missing', { exact: true }).last().click();
+  await page.getByText('Awaiting a signed decision for this operation.', { exact: true }).filter({ visible: true }).waitFor();
+  const enrolled = await fetch(base + '/api/v1/trust-workflows/' + selected.targetId,
+    { headers: { authorization: 'Bearer ' + roles.operator } }).then(response => response.json());
+  assert.equal(enrolled.workflows[0].consumers[0].id, 'checkout-bundle');
+  assert.equal(enrolled.workflows[0].telemetry[0].source, 'edge-listener');
+  const nextDigest = hash('fixture successor bundle');
+  for (const [stage, digest, source] of [['issued', nextDigest, issuingObserver], ['distributed', nextDigest, distributionObserver],
+    ['loaded', hash('fixture old bundle'), runtimeObserver]]) {
+    const at = new Date().toISOString();
+    const observation = signConsumerEvidence({ targetSha256: selected.targetSha256, workflow: 'checkout', version: enrolled.workflows[0].version,
+      path: edges[0].id, policy, lane: 'live', vantage: 'east-client', consumer: 'checkout-bundle',
+      stage, digest, stateAt: at, observedAt: at, validUntil: null }, source.privateKey);
+    assert.equal((await send('approver', 'consumer', observation)).status, 403);
+    assert.equal((await send('operator', 'consumer', observation)).status, 200);
+  }
+  const telemetryTime = new Date().toISOString();
+  const telemetry = signTelemetry({ targetSha256: selected.targetSha256, workflow: 'checkout', version: enrolled.workflows[0].version,
+    path: edges[0].id, policy, lane: 'live', vantage: 'east-client', source: 'edge-listener', batchSha256: hash('fixture runtime batch'),
+    profile: 'tls', observedAt: telemetryTime, coverage: 'complete', events: [{ id: hash('fixture TLS rejection'), at: telemetryTime,
+      outcome: 'failed', reason: 'handshake-rejected', operationSha256: null, algorithm: null, lifetimeSeconds: null }] }, telemetryObserver.privateKey);
+  assert.equal((await send('approver', 'telemetry', telemetry)).status, 403);
+  assert.equal((await send('collector', 'monitor', { version: enrolled.workflows[0].version, policy })).status, 403);
+  assert.equal((await fetch(base + '/api/v1/releases', { headers: { authorization: 'Bearer ' + roles.collector } })).status, 403);
+  assert.equal((await send('collector', 'telemetry', telemetry)).status, 200);
+  await page.getByRole('button', { name: 'Trust health' }).click();
+  const consumerStatus = page.getByText('checkout-bundle · east-client · loaded different digest', { exact: true });
+  await consumerStatus.click();
+  await page.getByText('loaded · different digest', { exact: true }).waitFor();
+  await page.getByText('exercised · missing', { exact: true }).waitFor();
+  const runtimeDetails = page.locator('details').filter({ has: page.locator('summary').getByText('Runtime telemetry', { exact: true }) });
+  await runtimeDetails.locator('summary').click();
+  await runtimeDetails.getByText('edge-listener · east-client · degraded').waitFor();
+  await runtimeDetails.getByRole('button', { name: 'View recent runtime events' }).click();
+  await runtimeDetails.getByRole('listitem').getByText(/failed · handshake rejected/).waitFor();
+  const runtimeDownload = page.waitForEvent('download');
+  await runtimeDetails.getByRole('button', { name: 'Download signed runtime report' }).click();
+  assert.equal((await runtimeDownload).suggestedFilename(), 'checkout-runtime.json');
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+      await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-observer-locations-' + width + '.png'), fullPage: true });
+      await consumerStatus.locator('..').screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-consumer-' + width + '.png') });
+      await runtimeDetails.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-runtime-' + width + '.png') });
+    }
+  }
+  await page.getByRole('button', { name: 'Trust setup' }).click();
+  await settingsView.selectOption('graph');
+  await page.getByRole('heading', { name: 'Directed trust graph' }).waitFor();
+  const sources = page.getByText('Graph sources and declared relationships', { exact: true });
+  await sources.click();
+  await page.getByText('Enroll or update a graph source', { exact: true }).click();
+  await page.getByLabel('Graph source ID').fill('checkout-trust');
+  await page.getByLabel('Graph source signing key digest').fill(signer(graphObserver.publicKey));
+  await page.getByRole('button', { name: 'Save graph source' }).click();
+  await page.getByText('checkout-trust · missing', { exact: true }).waitFor({ state: 'attached' });
+  const graphUrl = base + '/api/v1/trust-settings/' + selected.targetId + '/graph?workflow=checkout';
+  const savedGraph = await fetch(graphUrl, { headers: { authorization: 'Bearer ' + roles.operator } }).then(response => response.json());
+  const graphSource = savedGraph.configuration.sources[0];
+  assert.equal(graphSource.id, 'checkout-trust');
+  const checkoutGraph = { kind: 'service', ref: entry.id, name: entry.name };
+  const queueGraph = { kind: 'queue', ref: 'settlement-queue', name: 'Settlement queue' };
+  const posted = signGraphSnapshot({ targetSha256: selected.targetSha256, workflow: 'checkout', version: savedGraph.version,
+    enrollment: graphSource.enrollment, source: graphSource.id, observedAt: new Date().toISOString(), coverage: 'complete',
+    edges: [{ from: checkoutGraph, to: queueGraph, relation: 'publishes-to' }] }, graphObserver.privateKey);
+  assert.equal((await send('collector', 'graph-source', posted)).status, 200);
+  await page.getByRole('button', { name: 'Reload graph' }).click();
+  await page.getByLabel('Start at', { exact: true }).selectOption({ label: 'Settlement queue · queue' });
+  await sources.click();
+  await page.getByText('Declare a directed relationship', { exact: true }).click();
+  await page.getByLabel('Consumer from graph').selectOption({ label: 'Settlement queue · queue' });
+  await page.getByLabel('Dependency type', { exact: true }).selectOption('partner');
+  await page.getByLabel('Dependency reference').fill('settlement-provider');
+  await page.getByLabel('Dependency name').fill('Settlement provider');
+  await page.getByLabel('Relationship', { exact: true }).selectOption('publishes-to');
+  await page.getByRole('button', { name: 'Save relationship' }).click();
+  await page.getByText('Settlement queue → Settlement provider · publishes to', { exact: true }).waitFor({ state: 'attached' });
+  await page.getByLabel('Start at', { exact: true }).selectOption({ label: 'Checkout gateway · service' });
+  await page.getByRole('button', { name: 'Trace trust relationships' }).click();
+  await page.getByText('Settlement queue · queue · confirmed', { exact: true }).click();
+  await page.getByText('Settlement provider · partner · unknown', { exact: true }).waitFor();
+  const graphDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed graph report' }).click();
+  const graphRecord = await graphDownload;
+  assert.match(graphRecord.suggestedFilename(), /^trust-graph-[a-f0-9]{12}\.json$/);
+  assert.ok(verifyTrustExport(JSON.parse(readFileSync(await graphRecord.path(), 'utf8')), 'trust-graph-impact', verificationScope(verification)).affected >= 2);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await page.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-graph-' + width + '.png'), fullPage: true,
+    });
+  }
+  await page.getByLabel('Start at', { exact: true }).selectOption({ label: 'Settlement queue · queue' });
+  await page.getByLabel('Trace', { exact: true }).selectOption('consumers');
+  await page.getByLabel('Search scope', { exact: true }).selectOption('target');
+  await page.getByRole('button', { name: 'Trace trust relationships' }).click();
+  await page.getByText(/1 workflow searched/).waitFor();
+  const targetDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed graph report' }).click();
+  const targetRecord = await targetDownload;
+  assert.equal(verifyTrustExport(JSON.parse(readFileSync(await targetRecord.path(), 'utf8')), 'trust-target-graph-impact',
+    verificationScope(verification)).affectedWorkflows, 1);
+  const issuerFingerprint = hash('browser issuer leaf');
+  const issuerProposal = { id: hash('browser issuer approval'), operator: 'operator-console', action: 'revoke', provider: 'checkout-ca',
+    fingerprint: issuerFingerprint, reason: 'Withdraw the retired checkout leaf following deployment',
+    impact: [{ workflow: 'checkout', vantage: 'east-client', owner: 'Payments support', monitored: true }] };
+  let issuerRecord = null;
+  await page.route('**/api/v1/trust-settings/*/issuers', route => route.fulfill({ json: {
+    storageReady: true, targetSha256: selected.targetSha256, actions: issuerRecord ? [issuerRecord] : [], issuers: [{
+      id: issuerProposal.provider, label: 'Checkout issuer', kind: 'vault-pki', origin: 'https://vault.fixture.invalid', scope: 'checkout-pki',
+      coverage: 'current', checkedAt: new Date().toISOString(), actionAccess: { active: true, role: null, allowRevoke: true },
+      inventory: { certificates: [{ fingerprint: issuerFingerprint, subject: 'CN=checkout.fixture', expiresAt: new Date(Date.now() + 86400000).toISOString(),
+        remaining: 1, providerStatus: 'issued', findings: [], paths: [] }] },
+    }],
+  } }));
+  await page.route('**/api/v1/trust-settings/*/issuer-action?*', async route => {
+    const url = new URL(route.request().url());
+    const operation = url.searchParams.get('operation');
+    if (operation === 'propose') {
+      assert.deepEqual(route.request().postDataJSON(), { provider: issuerProposal.provider, fingerprint: issuerFingerprint,
+        reason: issuerProposal.reason, action: 'revoke', csr: null });
+      issuerRecord = { proposal: issuerProposal, status: 'pending' };
+    } else if (operation === 'approve') {
+      assert.deepEqual(route.request().postDataJSON(), { payload: 'fixture approval for browser' });
+      issuerRecord = { ...issuerRecord, status: 'approved', approval: { actor: 'approver-console' } };
+    } else if (operation === 'execute') {
+      assert.deepEqual(route.request().postDataJSON(), {});
+      issuerRecord = { ...issuerRecord, status: 'provider-applied', providerResult: { at: new Date().toISOString() } };
+    }
+    await route.fulfill({ json: { ...issuerRecord, client: 'unverified' } });
+  });
+  await settingsView.selectOption('issuers');
+  await page.getByText('CN=checkout.fixture · issued', { exact: true }).click();
+  await page.getByText('Request an issuer action', { exact: true }).click();
+  await page.getByLabel('Issuer change reason').fill(issuerProposal.reason);
+  await page.getByRole('button', { name: 'Request issuer approval' }).click();
+  await page.getByText(/Revocation · checkout-ca.*Awaiting approval/).waitFor();
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Download issuer approval request', includeHidden: true }).waitFor({ state: 'attached' });
+  await page.getByText(/Revocation · checkout-ca.*Awaiting approval/).click();
+  const downloadIssuer = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download issuer approval request' }).click();
+  assert.match((await downloadIssuer).suggestedFilename(), /^issuer-approval-[a-f0-9]{12}\.json$/);
+  await page.getByLabel('Signed issuer approval').setInputFiles({ name: 'approval.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ payload: 'fixture approval for browser' })) });
+  await page.getByRole('button', { name: 'Submit issuer approval' }).click();
+  await page.getByText(/Revocation · checkout-ca.*Approved/).waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Execute approved revoke', includeHidden: true }).waitFor({ state: 'attached' });
+  await page.getByText(/Revocation · checkout-ca.*Approved/).click();
+  await page.getByRole('button', { name: 'Execute approved revoke' }).click();
+  await page.getByText(/Revocation · checkout-ca.*Issuer confirmed/).click();
+  await page.getByText('Client evidence', { exact: true }).click();
+  await page.getByText('Awaiting fresh evidence for affected client paths', { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await page.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-issuer-action-' + width + '.png'), fullPage: true,
+    });
+  }
+  const certcentral = { ...issuerProposal, id: hash('certcentral browser approval'), provider: 'certcentral', providerKind: 'digicert',
+    orderId: '73', certificateId: '501' };
+  let digiReview = { proposal: certcentral, status: 'approved', approval: { actor: 'approver-console' } };
+  await page.unroute('**/api/v1/trust-settings/*/issuers');
+  await page.route('**/api/v1/trust-settings/*/issuers', route => route.fulfill({ json: {
+    storageReady: true, targetSha256: selected.targetSha256, actions: [digiReview], issuers: [{
+      id: certcentral.provider, label: 'Checkout CertCentral', kind: 'digicert', scope: '41', origin: 'https://www.digicert.com',
+      coverage: 'current', checkedAt: new Date().toISOString(), actionAccess: { active: true, allowReissue: true, allowRevoke: true },
+      inventory: { certificates: [{ fingerprint: issuerFingerprint, subject: 'CN=checkout.fixture', expiresAt: new Date(Date.now() + 86400000).toISOString(),
+        remaining: 1, providerStatus: 'issued', historical: true, findings: [], paths: [] }] },
+    }],
+  } }));
+  await page.unroute('**/api/v1/trust-settings/*/issuer-action?*');
+  await page.route('**/api/v1/trust-settings/*/issuer-action?*', async route => {
+    const operation = new URL(route.request().url()).searchParams.get('operation');
+    if (operation === 'execute') {
+      assert.deepEqual(route.request().postDataJSON(), {});
+      digiReview = { ...digiReview, status: 'provider-pending', providerRequest: { id: '902', status: 'pending' } };
+    } else if (operation === 'reconcile') {
+      assert.deepEqual(route.request().postDataJSON(), { serial: null });
+      digiReview = { ...digiReview, providerRequest: { id: '902', status: 'approved' }, diagnostic: 'Waiting for the issuer CRL to contain the approved leaf' };
+    }
+    await route.fulfill({ json: { ...digiReview, client: 'unverified' } });
+  });
+  await settingsView.selectOption('integrations');
+  await settingsView.selectOption('issuers');
+  await page.getByText(/CN=checkout.fixture · issued · Prior leaf/).click();
+  await page.getByText('Request an issuer action', { exact: true }).click();
+  assert.deepEqual(await page.getByLabel('Issuer action', { exact: true }).locator('option').allTextContents(), ['Revoke this leaf']);
+  await page.getByText(/Revocation · certcentral.*Approved/).click();
+  await page.getByRole('button', { name: 'Submit to CertCentral' }).click();
+  await page.getByText(/Revocation · certcentral.*CertCentral request pending/).click();
+  await page.getByRole('button', { name: 'Check CertCentral status' }).click();
+  await page.getByText(/Revocation · certcentral.*Awaiting issuer evidence/).click();
+  await page.getByText('CertCentral request 902 · approved', { exact: true }).waitFor();
+  const crlPending = page.getByText('Waiting for the issuer CRL to contain the approved leaf', { exact: true });
+  await crlPending.waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+      await crlPending.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-certcentral-pending-' + width + '.png') });
+    }
+  }
+  const keyPath = hash('payment webhook path');
+  const keyIdentity = hash('payment webhook signing key');
+  const keyItems = [{ id: 'payment-events', revision: hash('payment key connection'), label: 'Payment event signing', origin: 'https://vault.fixture.invalid',
+    namespace: 'payments', scope: 'transit', name: 'checkout', intervalMinutes: 5, bindings: [], coverage: 'current',
+    observation: { observedAt: new Date().toISOString(), algorithm: 'ed25519', latest: 2, minVerify: 2, supportsSigning: true,
+      publicSigning: true, autoRotate: 0,
+      versions: [{ version: 2, fingerprint: keyIdentity }, { version: 1, fingerprint: hash('prior payment key'), retained: true }] },
+    matches: [{ name: 'Checkout', from: 'Webhook', to: 'Gateway', owner: { name: 'Payments support' },
+      basis: 'signed-verifier', version: 2, client: 'accepted' }] }];
+  let keyRecord = null;
+  let cloudRecord = null;
+  let cloudAccess = false;
+  const keyProposal = { id: hash('key rotation request'), source: keyItems[0].id, operator: 'operator-console', action: 'rotate',
+    reason: 'Rotate payment webhook signing key', before: { latest: 2, previous: { fingerprint: keyIdentity, version: 2 } },
+    impact: [{ workflow: 'checkout', owner: 'Payments support' }] };
+  const keyArn = 'arn:aws:kms:us-east-1:123456789012:key/6671408a-378a-4614-a63a-08acf86cb903';
+  const nextArn = 'arn:aws:kms:us-east-1:123456789012:key/f0459768-b5b4-4f6e-9e93-b18402d466a8';
+  const cloudAlias = 'alias/payments/checkout';
+  const cloudProposal = { id: hash('cloud key change request'), source: 'cloud-checkout', operator: 'operator-console', action: 'cutover',
+    reason: 'Replace the checkout signing key behind its alias', before: { alias: cloudAlias, previous: { version: keyArn }, successor: { version: nextArn } },
+    impact: [{ workflow: 'checkout', vantage: 'east', owner: 'Payments support' }] };
+  await page.route('**' + keyDiscoverAPI, async route => {
+    assert.deepEqual(route.request().postDataJSON(), { roleArn: awsRole, region: 'us-east-1', prefix: 'alias/payments/' });
+    await route.fulfill({ json: { aliases: [{ name: cloudAlias, keyArn }], scanned: 1, partial: true } });
+  });
+  await page.route('**' + keyAPI, async route => {
+    if (route.request().method() === 'POST') {
+      const input = route.request().postDataJSON();
+      assert.equal(input.token, '');
+      if (input.configuration.kind === 'aws-kms') {
+        assert.deepEqual(input, { id: 'cloud-checkout', revision: null, token: '',
+          configuration: { kind: 'aws-kms', roleArn: awsRole, region: 'us-east-1', reference: cloudAlias,
+            label: 'Checkout KMS', intervalMinutes: 5, bindings: [] } });
+        keyItems.push({ ...input.configuration, id: input.id, revision: hash(input), coverage: 'current',
+          observation: { observedAt: new Date().toISOString(), algorithm: 'ECC_NIST_EDWARDS25519', keyState: 'Disabled',
+            versions: [{ version: keyArn, fingerprint: keyIdentity, retained: true, providerState: 'Disabled', stateCoverage: 'current' }] },
+          matches: [{ name: 'Checkout', from: 'Webhook', to: 'Gateway', owner: { name: 'Payments support' },
+            basis: 'signed-verifier', version: keyArn, client: 'accepted' }] });
+      } else {
+        assert.equal(input.revision, keyItems[0].revision);
+        assert.deepEqual(input.configuration.bindings, [{ workflow: 'checkout', path: keyPath }]);
+        keyItems[0] = { ...keyItems[0], bindings: input.configuration.bindings,
+          matches: [{ ...keyItems[0].matches[0], basis: 'declared' }] };
+      }
+    }
+    await route.fulfill({ json: { storageReady: true, awsRoles: [awsRole], sources: keyItems, actions: [keyRecord, cloudRecord].filter(Boolean),
+      actionAccess: { [keyItems[0].id]: { revision: hash('key access'), active: true, rotate: true, retire: true }, 'cloud-checkout': {
+        revision: cloudAccess ? hash('cloud-key-access') : null, active: cloudAccess, cutover: cloudAccess, disable: cloudAccess,
+        roles: [awsWriter], roleArn: cloudAccess ? awsWriter : null,
+      } },
+      paths: [{ workflow: 'checkout', path: keyPath, name: 'Checkout', from: 'Webhook', to: 'Gateway' }] } });
+  });
+  await page.route('**' + keyAccessAPI, async route => {
+    assert.deepEqual(route.request().postDataJSON(), { source: 'cloud-checkout', sourceRevision: keyItems[1].revision,
+      revision: null, token: '', configuration: { roleArn: awsWriter, cutover: true, disable: true } });
+    cloudAccess = true;
+    keyItems[1].observation = { ...keyItems[1].observation, publicSigning: true, keyState: 'Enabled' };
+    await route.fulfill({ json: {} });
+  });
+  await page.route('**' + keyActionAPI + '?*', async route => {
+    const params = new URL(route.request().url()).searchParams;
+    const operation = params.get('operation');
+    const input = route.request().postDataJSON();
+    if (input?.source === cloudProposal.source || params.get('id') === cloudProposal.id) {
+      if (operation === 'propose') {
+        assert.deepEqual(input, { source: cloudProposal.source, action: 'cutover', reason: cloudProposal.reason, successor: nextArn });
+        cloudRecord = { proposal: cloudProposal, status: 'pending' };
+      } else if (operation === 'approve') {
+        assert.deepEqual(input, { payload: 'browser KMS action approval' });
+        cloudRecord = { ...cloudRecord, status: 'approved', approval: { actor: 'approver-console' } };
+      } else if (operation === 'execute') {
+        assert.deepEqual(input, {});
+        cloudRecord = { ...cloudRecord, status: 'uncertain' };
+      } else if (operation === 'reconcile') {
+        assert.deepEqual(input, {});
+        cloudRecord = { ...cloudRecord, status: 'provider-observed', acknowledged: false, result: { active: { version: nextArn } } };
+      }
+      await route.fulfill({ json: { ...cloudRecord, client: 'unverified' } });
+      return;
+    }
+    if (operation === 'propose') {
+      assert.deepEqual(route.request().postDataJSON(), { source: keyProposal.source, action: 'rotate', reason: keyProposal.reason });
+      keyRecord = { proposal: keyProposal, status: 'pending' };
+    } else if (operation === 'approve') {
+      assert.deepEqual(route.request().postDataJSON(), { payload: 'fixture key approval for browser' });
+      keyRecord = { ...keyRecord, status: 'approved', approval: { actor: 'approver-console' } };
+    } else if (operation === 'execute') {
+      assert.deepEqual(route.request().postDataJSON(), {});
+      keyRecord = { ...keyRecord, status: 'uncertain' };
+    } else if (operation === 'reconcile') {
+      assert.deepEqual(route.request().postDataJSON(), {});
+      keyRecord = { ...keyRecord, status: 'provider-observed', acknowledged: false, result: { latest: 3, minVerify: 2 } };
+    }
+    await route.fulfill({ json: { ...keyRecord, client: 'unverified' } });
+  });
+  await settingsView.selectOption('managed-keys');
+  await page.getByText('Payments support · Signed verifier · version 2 · accepted', { exact: true }).waitFor();
+  await page.getByText('Observed key versions', { exact: true }).click();
+  await page.getByText(keyIdentity, { exact: true }).waitFor();
+  await page.getByText('Edit managed key connection', { exact: true }).click();
+  const keyEditor = page.locator('details').filter({ has: page.getByText('Edit managed key connection', { exact: true }) });
+  await keyEditor.getByText('Link verifier paths manually', { exact: true }).click();
+  await keyEditor.getByLabel('Checkout · Webhook → Gateway').check();
+  await keyEditor.getByRole('button', { name: 'Save managed key connection' }).click();
+  const matchedKey = page.getByText('Payments support · Manually linked · client evidence unverified', { exact: true });
+  await matchedKey.waitFor();
+  await page.getByText('Request a managed key change', { exact: true }).click();
+  await page.getByLabel('Key change reason').fill(keyProposal.reason);
+  await page.getByRole('button', { name: 'Request key approval' }).click();
+  const pendingKey = page.getByText(/Rotation · payment-events · Awaiting approval/);
+  await pendingKey.waitFor();
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Download key approval request', includeHidden: true }).waitFor({ state: 'attached' });
+  await pendingKey.click();
+  const keyDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download key approval request' }).click();
+  assert.match((await keyDownload).suggestedFilename(), /^key-approval-[a-f0-9]{12}\.json$/);
+  await page.getByLabel('Signed key approval').setInputFiles({ name: 'key-approval.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ payload: 'fixture key approval for browser' })) });
+  await page.getByRole('button', { name: 'Submit key approval' }).click();
+  const approvedKey = page.getByText('Rotation · payment-events · Approved', { exact: true });
+  await approvedKey.waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Execute approved key change', includeHidden: true }).waitFor({ state: 'attached' });
+  await approvedKey.click();
+  await page.getByRole('button', { name: 'Execute approved key change' }).click();
+  await page.getByText(/Rotation · payment-events · Waiting for Vault read-back/).click();
+  await page.getByRole('button', { name: 'Check Vault status' }).click();
+  await page.getByText(/Rotation · payment-events · Vault state observed/).click();
+  await page.getByText('Key client evidence', { exact: true }).click();
+  const keyClientPending = page.getByText('Awaiting fresh evidence from affected verifiers', { exact: true });
+  await keyClientPending.waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+      await keyClientPending.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-managed-key-actions-' + width + '.png') });
+    }
+  }
+  await page.getByText('Add AWS KMS key', { exact: true }).click();
+  const addKms = page.locator('details').filter({ has: page.getByText('Add AWS KMS key', { exact: true }) });
+  await addKms.getByLabel('Connection ID').fill('cloud-checkout');
+  await addKms.getByLabel('Connection name').fill('Checkout KMS');
+  await addKms.getByLabel('AWS Region').fill('us-east-1');
+  await addKms.getByText('Discover aliases', { exact: true }).click();
+  await addKms.getByLabel('Alias prefix').fill('alias/payments/');
+  await addKms.getByRole('button', { name: 'Find KMS aliases' }).click();
+  await addKms.getByText('1 alias found · Partial coverage', { exact: true }).waitFor();
+  await addKms.getByRole('button', { name: 'Use selected alias' }).click();
+  assert.equal(await addKms.getByLabel('KMS alias or key ARN').inputValue(), cloudAlias);
+  await addKms.getByRole('button', { name: 'Save KMS key connection' }).click();
+  const cloudBlock = page.locator('.trust-settings-section').filter({ has: page.getByRole('heading', { name: 'Checkout KMS', exact: true }) });
+  await cloudBlock.getByText(/Signed verifier · KMS key.*accepted/).waitFor();
+  await cloudBlock.getByText('Observed key identities', { exact: true }).click();
+  await cloudBlock.getByText(/Disabled · Previously observed public key/).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await cloudBlock.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-aws-kms-' + width + '.png'),
+    });
+  }
+  await cloudBlock.getByText('Enroll KMS action access', { exact: true }).click();
+  await cloudBlock.getByLabel('Allow approved alias cutovers').check();
+  await cloudBlock.getByLabel('Allow approved predecessor retirement').check();
+  await cloudBlock.getByRole('button', { name: 'Save KMS action access' }).click();
+  await cloudBlock.getByText('Request a managed key change', { exact: true }).click();
+  await cloudBlock.getByLabel('Key action', { exact: true }).selectOption('disable');
+  await cloudBlock.getByLabel('Successor KMS key ARN').waitFor({ state: 'hidden' });
+  await cloudBlock.getByLabel('Key action', { exact: true }).selectOption('cutover');
+  await cloudBlock.getByLabel('Successor KMS key ARN').fill(nextArn);
+  await cloudBlock.getByLabel('Key change reason').fill(cloudProposal.reason);
+  await cloudBlock.getByRole('button', { name: 'Request key approval' }).click();
+  const cloudPending = page.getByText('Alias cutover · cloud-checkout · Awaiting approval', { exact: true });
+  await cloudPending.waitFor();
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Download key approval request', includeHidden: true }).waitFor({ state: 'attached' });
+  await cloudPending.click();
+  await page.getByLabel('Signed key approval').setInputFiles({ name: 'aws-approval.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ payload: 'browser KMS action approval' })) });
+  await page.getByRole('button', { name: 'Submit key approval' }).click();
+  const cloudApproved = page.getByText('Alias cutover · cloud-checkout · Approved', { exact: true });
+  await cloudApproved.waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Execute approved key change', includeHidden: true }).waitFor({ state: 'attached' });
+  await cloudApproved.click();
+  await page.getByRole('button', { name: 'Execute approved key change' }).click();
+  await page.getByText('Alias cutover · cloud-checkout · Waiting for AWS KMS read-back', { exact: true }).click();
+  await page.getByRole('button', { name: 'Check AWS KMS status' }).click();
+  const cloudObserved = page.getByText('Alias cutover · cloud-checkout · AWS KMS state observed', { exact: true });
+  await cloudObserved.click();
+  const cloudReview = cloudObserved.locator('..');
+  await cloudReview.getByText('Key client evidence', { exact: true }).click();
+  await cloudReview.getByText('Awaiting fresh evidence from affected verifiers', { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await cloudReview.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-aws-kms-cutover-' + width + '.png'),
+    });
+  }
+  let dnsSource = null;
+  let dnsWriteAccess = {};
+  let dnsChange = null;
+  const manualZone = { id: 'c'.repeat(32), name: 'returns.example' };
+  const discoveryRequest = { id: 'cloudflare-edge', revision: null, accountId: dnsAccount, token: 'fixture-dns-token' };
+  const resolver = { status: 'resolved', effectiveCaa: { status: 'current', steps: [{ owner: 'corp.example', records: ['0 issue ca.example'] }] } };
+  const caaRecord = { id: 'e'.repeat(32), name: 'corp.example', type: 'CAA', ttl: 60, proxied: false, content: '0 issue old.example' };
+  const requestId = hash('dns change request');
+  await page.route('**' + dnsWriteAPI, async route => {
+    assert.deepEqual(route.request().postDataJSON(), { source: discoveryRequest.id, zone: dnsZone.id, revision: null, token: 'fixture-dns-write-token' });
+    dnsWriteAccess = { [dnsZone.id]: { active: true, revision: hash('dns write access') } };
+    await route.fulfill({ json: { actionAccess: dnsWriteAccess } });
+  });
+  await page.route('**' + dnsActionAPI + '?*', async route => {
+    const query = new URL(route.request().url()).searchParams;
+    const operation = query.get('operation');
+    if (operation === 'propose') {
+      const input = route.request().postDataJSON();
+      assert.deepEqual(input, { source: discoveryRequest.id, zone: dnsZone.id, record: caaRecord.id, value: '0 issue ca.example' });
+      dnsChange = { status: 'pending', proposal: { id: requestId, operator: 'operator-console', name: caaRecord.name, type: caaRecord.type,
+        before: [caaRecord], after: [{ ...caaRecord, content: input.value }],
+        impact: [{ workflow: 'checkout', owner: 'payments', vantage: 'external' }] } };
+    } else {
+      assert.equal(query.get('id'), requestId);
+      if (operation === 'approve') dnsChange.status = 'approved';
+      else if (operation === 'execute') dnsChange.status = 'uncertain';
+      else if (operation === 'reconcile') {
+        dnsChange.status = 'provider-observed';
+        dnsChange.acknowledged = false;
+        dnsChange.result = { at: new Date().toISOString() };
+      }
+    }
+    await route.fulfill({ json: { ...dnsChange, client: 'unverified' } });
+  });
+  await page.route('**' + dnsDiscoveryAPI, async route => {
+    assert.deepEqual(route.request().postDataJSON(), discoveryRequest);
+    await route.fulfill({ json: { zones: [{ ...dnsZone, status: 'active' }], partial: false } });
+  });
+  await page.route('**' + dnsAPI + '?zone=*', async route => {
+    assert.equal(new URL(route.request().url()).searchParams.get('zone'), dnsZone.id);
+    await route.fulfill({ json: { records: [{ id: 'd'.repeat(32), name: 'checkout.corp.example', type: 'A', ttl: 1, proxied: true, content: null }, caaRecord] } });
+  });
+  await page.route('**' + dnsRefreshAPI, async route => {
+    assert.deepEqual(route.request().postDataJSON(), { id: 'cloudflare-edge' });
+    await route.fulfill({ json: { refreshing: true } });
+  });
+  await page.route('**' + dnsAPI, async route => {
+    if (route.request().method() === 'POST') {
+      const data = route.request().postDataJSON();
+      assert.deepEqual(data, { id: discoveryRequest.id, revision: null, token: discoveryRequest.token,
+        configuration: { label: 'Checkout DNS', accountId: dnsAccount, intervalMinutes: 5, zones: [dnsZone, manualZone] } });
+      dnsSource = { id: data.id, revision: hash('dns connection'), ...data.configuration, zones: [
+        { ...dnsZone, coverage: 'current', observation: { status: 'active', recordsCount: 2, observedAt: new Date().toISOString(),
+          nameservers: ['ns1.corp.example'], dnssec: { status: 'active' } }, paths: [{ name: 'Checkout', hostname: 'checkout.corp.example',
+          owner: { name: 'Payments support' }, resolver, relations: { address: 'proxied', nameservers: 'match', caa: 'different', delegation: 'match' } }] },
+        { ...manualZone, coverage: 'unverified', observation: null, paths: [] },
+      ] };
+    }
+    await route.fulfill({ json: { storageReady: true, sources: dnsSource ? [dnsSource] : [],
+      actionAccess: dnsWriteAccess, actions: dnsChange ? [dnsChange] : [] } });
+  });
+  await settingsView.selectOption('dns-providers');
+  await page.getByLabel('DNS connection ID').fill(discoveryRequest.id);
+  await page.getByLabel('DNS connection name').fill('Checkout DNS');
+  await page.getByLabel('Cloudflare account ID').fill(dnsAccount);
+  await page.getByLabel('Cloudflare DNS read token').fill(discoveryRequest.token);
+  await page.getByText('Find Cloudflare zones', { exact: true }).click();
+  await page.getByRole('button', { name: 'Discover DNS zones' }).click();
+  await page.getByText('1 zone found', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Add selected DNS zone' }).click();
+  await page.getByText('Enter a zone manually', { exact: true }).click();
+  await page.getByLabel('Cloudflare zone name', { exact: true }).fill(manualZone.name);
+  await page.getByLabel('Cloudflare zone ID', { exact: true }).fill(manualZone.id);
+  await page.getByRole('button', { name: 'Add manual DNS zone' }).click();
+  await page.getByText('2 zones selected', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Save DNS provider connection' }).click();
+  await page.getByText('corp.example · current · active', { exact: true }).click();
+  await page.getByText('Provider records · 2', { exact: true }).click();
+  await page.getByText('checkout.corp.example · A · Proxied · Auto TTL', { exact: true }).waitFor();
+  const dnsRelation = page.getByText(/Addresses proxied · Nameservers match · Apex CAA different/);
+  await dnsRelation.waitFor();
+  await page.getByText('Effective CAA · current · corp.example · 0 issue ca.example', { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+      await dnsRelation.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-dns-provider-' + width + '.png') });
+    }
+  }
+  await page.getByRole('button', { name: 'Refresh DNS inventory' }).click();
+  await page.getByRole('heading', { name: 'Checkout DNS' }).waitFor();
+  await page.getByText('corp.example · current · active', { exact: true }).click();
+  await page.getByText('DNS write access · Disabled', { exact: true }).first().click();
+  await page.getByLabel('Cloudflare DNS write token').filter({ visible: true }).fill('fixture-dns-write-token');
+  await page.getByRole('button', { name: 'Save DNS write access' }).click();
+  await page.getByText('DNS write access · Enabled', { exact: true }).waitFor({ state: 'attached' });
+  await page.getByText('corp.example · current · active', { exact: true }).click();
+  await page.getByText('Provider records · 2', { exact: true }).click();
+  await page.getByText('Request value replacement', { exact: true }).click();
+  await page.getByLabel('Replacement CAA value').fill('0 issue ca.example');
+  await page.getByRole('button', { name: 'Request DNS change' }).click();
+  const dnsPending = page.getByText('corp.example · CAA · Awaiting approval', { exact: true });
+  await dnsPending.waitFor();
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Download DNS approval request', includeHidden: true }).waitFor({ state: 'attached' });
+  await dnsPending.click();
+  await page.getByLabel('Signed DNS approval').setInputFiles({ name: 'dns-approval.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+  await page.getByRole('button', { name: 'Submit DNS approval' }).click();
+  const dnsApproved = page.getByText('corp.example · CAA · Approved', { exact: true });
+  await dnsApproved.waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Execute approved DNS change', includeHidden: true }).waitFor({ state: 'attached' });
+  await dnsApproved.click();
+  await page.getByRole('button', { name: 'Execute approved DNS change' }).click();
+  await page.getByText('corp.example · CAA · Cloudflare result unconfirmed', { exact: true }).click();
+  await page.getByRole('button', { name: 'Check Cloudflare result' }).click();
+  const dnsObserved = page.getByText('corp.example · CAA · Observed in Cloudflare', { exact: true });
+  await dnsObserved.click();
+  await page.getByText('Cloudflare’s write response was unavailable.', { exact: true }).waitFor();
+  await page.getByText('Awaiting fresh signed client evidence', { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await dnsObserved.locator('..').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-dns-change-' + width + '.png'),
+    });
+  }
+  await page.unroute('**' + dnsAPI);
+  await page.unroute('**' + dnsDiscoveryAPI);
+  await page.unroute('**' + dnsWriteAPI);
+  await page.unroute('**' + dnsAPI + '?zone=*');
+  await page.unroute('**' + dnsActionAPI + '?*');
+  const routeReadRole = 'arn:aws:iam::123456789012:role/route53-read';
+  const routeWriteRole = 'arn:aws:iam::123456789012:role/route53-write';
+  const routePublic = { id: 'ZBROWSERPUB', name: 'corp.example', visibility: 'public' };
+  const routePrivate = { id: 'ZBROWSERPRIV', name: 'corp.example', visibility: 'private' };
+  const routeHost = 'checkout.corp.example';
+  const routePolicy = { workflow: 'checkout', name: 'Checkout', path: edges[0].id, hostname: routeHost, zone: routePublic.name, association: null };
+  const routeRecord = { id: 'a'.repeat(32), name: routeHost, type: 'A', content: '192.0.2.10', ttl: 1, routing: 'simple', proxied: false };
+  let routeSource = null;
+  let routeAccess = { active: false, roles: [routeWriteRole], revision: null };
+  let routeChange = null;
+  await page.route('**' + dnsDiscoveryAPI, async route => {
+    assert.deepEqual(route.request().postDataJSON(), { kind: 'route53', id: 'route53-dns', revision: null, readRole: routeReadRole });
+    await route.fulfill({ json: { zones: [routePublic, routePrivate], partial: false } });
+  });
+  await page.route('**' + dnsAPI, async route => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON();
+      assert.deepEqual(body, { id: 'route53-dns', revision: null, token: '', configuration: { kind: 'route53',
+        label: 'Checkout Route 53', readRole: routeReadRole, intervalMinutes: 5, zones: [routePublic, routePrivate] } });
+      routeSource = { id: body.id, revision: hash('route53-source'), ...body.configuration };
+    }
+    const sources = routeSource ? [{ ...routeSource, zones: routeSource.zones.map(zone => ({ ...zone,
+      coverage: 'current', observation: { status: 'active', recordsCount: 1, nameservers: [], dnssec: { status: zone.visibility === 'public' ? 'active' : 'not-applicable' },
+        observedAt: new Date().toISOString() }, paths: routePolicy.association?.zone === zone.id ? [{ name: 'Checkout', hostname: routeHost,
+        owner: { name: 'Payments support' }, resolver, relations: { address: 'different', nameservers: 'match', caa: 'match', delegation: 'match' } }] : [],
+    })) }] : [];
+    await route.fulfill({ json: { storageReady: false, route53Roles: [routeReadRole], sources, policies: [routePolicy],
+      actionAccess: { [routePublic.id]: routeAccess }, actions: routeChange ? [routeChange] : [] } });
+  });
+  await page.route('**' + dnsAssociationAPI, async route => {
+    const body = route.request().postDataJSON();
+    assert.deepEqual(body, { workflow: 'checkout', path: edges[0].id, association: { source: 'route53-dns', zone: routePublic.id } });
+    routePolicy.association = body.association;
+    await route.fulfill({ json: { saved: true } });
+  });
+  await page.route('**' + dnsWriteAPI, async route => {
+    assert.deepEqual(route.request().postDataJSON(), { source: 'route53-dns', zone: routePublic.id, revision: null, roleArn: routeWriteRole });
+    routeAccess = { active: true, roles: [routeWriteRole], roleArn: routeWriteRole, revision: hash('approved writer') };
+    await route.fulfill({ json: { actionAccess: { [routePublic.id]: routeAccess } } });
+  });
+  await page.route('**' + dnsAPI + '?zone=*', async route => {
+    assert.equal(new URL(route.request().url()).searchParams.get('zone'), routePublic.id);
+    await route.fulfill({ json: { records: [routeRecord] } });
+  });
+  await page.route('**' + dnsActionAPI + '?*', async route => {
+    const operation = new URL(route.request().url()).searchParams.get('operation');
+    if (operation === 'propose') {
+      const body = route.request().postDataJSON();
+      assert.deepEqual(body, { source: 'route53-dns', zone: routePublic.id, record: routeRecord.id, value: '192.0.2.11' });
+      routeChange = { status: 'pending', proposal: { id: hash('route53 browser change'), operator: 'operator-console', provider: 'route53',
+        name: routeHost, type: 'A', before: [routeRecord], after: [{ ...routeRecord, content: body.value }],
+        impact: [{ workflow: 'checkout', owner: 'payments' }],
+      } };
+    } else if (operation === 'approve') routeChange.status = 'approved';
+    else if (operation === 'execute') {
+      routeChange.status = 'provider-observed';
+      routeChange.result = { at: new Date().toISOString() };
+      routeChange.providerReceipt = { id: '/change/CBROWSER', status: 'PENDING' };
+    }
+    await route.fulfill({ json: { ...routeChange, client: 'unverified' } });
+  });
+  await settingsView.selectOption('topology');
+  await settingsView.selectOption('dns-providers');
+  await page.getByText('Add Route 53 DNS connection', { exact: true }).click();
+  await page.getByLabel('DNS connection ID').fill('route53-dns');
+  await page.getByLabel('DNS connection name').fill('Checkout Route 53');
+  await page.getByLabel('Route 53 inventory role').selectOption(routeReadRole);
+  await page.getByText('Find Route 53 zones', { exact: true }).click();
+  await page.getByRole('button', { name: 'Discover DNS zones' }).click();
+  await page.getByRole('button', { name: 'Add selected DNS zone' }).click();
+  await page.getByLabel('Discovered DNS zone').selectOption(routePrivate.id);
+  await page.getByRole('button', { name: 'Add selected DNS zone' }).click();
+  await page.getByRole('button', { name: 'Save DNS provider connection' }).click();
+  await page.getByText('corp.example · private · current · active', { exact: true }).waitFor();
+  await page.getByText('Checkout · ' + routeHost, { exact: true }).click();
+  await page.getByLabel('Provider zone for ' + routeHost).selectOption('route53-dns|' + routePublic.id);
+  await page.getByRole('button', { name: 'Save workflow DNS zone' }).click();
+  const routePanel = page.getByText('corp.example · public · current · active', { exact: true });
+  await routePanel.click();
+  const publicDetails = routePanel.locator('..');
+  await publicDetails.getByText('DNS write access · Disabled', { exact: true }).click();
+  await publicDetails.getByLabel('Route 53 action role').selectOption(routeWriteRole);
+  await publicDetails.getByRole('button', { name: 'Save DNS write access' }).click();
+  await routePanel.click();
+  await publicDetails.getByText('Provider records · 1', { exact: true }).click();
+  await publicDetails.getByText(routeHost + ' · A · 192.0.2.10 · 1 s', { exact: true }).waitFor();
+  await publicDetails.getByText('Request value replacement', { exact: true }).click();
+  await page.getByLabel('Replacement A value', { exact: true }).fill('192.0.2.11');
+  await publicDetails.getByRole('button', { name: 'Request DNS change' }).click();
+  const routePending = page.getByText(routeHost + ' · A · Awaiting approval', { exact: true });
+  await routePending.waitFor();
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Download DNS approval request', includeHidden: true }).waitFor({ state: 'attached' });
+  await routePending.click();
+  await page.getByLabel('Signed DNS approval').setInputFiles({ name: 'route53-approval.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+  await page.getByRole('button', { name: 'Submit DNS approval' }).click();
+  const routeApproved = page.getByText(routeHost + ' · A · Approved', { exact: true });
+  await routeApproved.waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Execute approved DNS change', includeHidden: true }).waitFor({ state: 'attached' });
+  await routeApproved.click();
+  await page.getByRole('button', { name: 'Execute approved DNS change' }).click();
+  const routeObserved = page.getByText(routeHost + ' · A · Observed in Route 53', { exact: true });
+  await routeObserved.click();
+  await routeObserved.locator('..').getByText('Route 53 submission receipt · PENDING · /change/CBROWSER', { exact: true }).waitFor();
+  await routeObserved.locator('..').getByText('Awaiting fresh signed client evidence', { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await routeObserved.locator('..').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-route53-change-' + width + '.png'),
+    });
+  }
+  const westTarget = 'west-fixture';
+  const westVersion = hash('west workflow');
+  const eastRelease = 'a'.repeat(32);
+  const westRelease = 'b'.repeat(32);
+  const rotationId = hash('browser rotation plan');
+  const eastPolicy = hash('east candidate policy');
+  const westPolicy = hash('west candidate policy');
+  const eastRetired = hash('east retired issuer');
+  const westRetired = hash('west retired issuer');
+  const eastReplacement = hash('east replacement');
+  const westReplacement = hash('west replacement');
+  const rows = [enrolled, { ...enrolled, target: westTarget, snapshot: null,
+    workflows: [{ ...enrolled.workflows[0], version: westVersion }] }];
+  const approvedWaves = [{ target: selected.targetId, releaseId: eastRelease, status: 'approved' },
+    { target: westTarget, releaseId: westRelease, status: 'approved' }];
+  let emergencyPlan = null;
+  let authorized = false;
+  await page.route('**/api/v1/trust-workflows', route => route.fulfill({ json: { targets: rows } }));
+  await page.route('**/api/v1/releases', route => route.fulfill({ json: { releases: approvedWaves } }));
+  await page.route('**/api/v1/trust-rollouts', route => route.fulfill({ json: { rollouts: emergencyPlan ? [emergencyPlan] : [] } }));
+  await page.route('**/checkout/rollout', async route => {
+    const input = route.request().postDataJSON();
+    assert.deepEqual(input.waves, [eastRelease, westRelease]);
+    assert.deepEqual(input.emergency, [
+      { version: enrolled.workflows[0].version, policy: eastPolicy, retiredIdentity: eastRetired, consumerTargets: { 'checkout-bundle': eastReplacement } },
+      { version: westVersion, policy: westPolicy, retiredIdentity: westRetired, consumerTargets: { 'checkout-bundle': westReplacement } },
+    ]);
+    emergencyPlan = { id: rotationId, workflowId: 'checkout', emergency: true, status: 'held', orderApproved: false,
+      blockedReason: 'Rollout held: an independent, current emergency order approval is required',
+      waves: approvedWaves.map(({ releaseId, ...item }) => ({ ...item, id: releaseId })) };
+    await route.fulfill({ json: emergencyPlan });
+  });
+  await page.route('**/rotation-authorization*', async route => {
+    if (route.request().method() === 'GET') await route.fulfill({ json: { rollout: rotationId, type: 'order' } });
+    else {
+      assert.deepEqual(route.request().postDataJSON(), { payload: 'synthetic browser upload' });
+      authorized = true;
+      emergencyPlan.orderApproved = true;
+      emergencyPlan.blockedReason = 'Rollout held: checkout-bundle · loaded different digest';
+      emergencyPlan.exposures = [{ consumer: 'checkout-bundle' }];
+      await route.fulfill({ json: emergencyPlan });
+    }
+  });
+  await page.getByRole('button', { name: 'Trust health' }).click();
+  const planner = page.locator('details').filter({ has: page.locator('summary').getByText('Emergency rotation', { exact: true }) }).first();
+  await planner.locator('summary').click();
+  await planner.getByLabel('Shadow checks started').fill('2026-11-29T18:00');
+  await planner.getByLabel('Candidate policy for ' + selected.targetId).fill(eastPolicy);
+  await planner.getByLabel('Retired identity for ' + selected.targetId).fill(eastRetired);
+  await planner.getByLabel('Replacement digest for checkout-bundle in ' + selected.targetId).fill(eastReplacement);
+  await planner.getByRole('button', { name: 'Add wave' }).click();
+  await planner.getByLabel('Wave release target').nth(1).selectOption(westTarget);
+  await planner.getByLabel('Candidate policy for ' + westTarget).fill(westPolicy);
+  await planner.getByLabel('Retired identity for ' + westTarget).fill(westRetired);
+  await planner.getByLabel('Replacement digest for checkout-bundle in ' + westTarget).fill(westReplacement);
+  await planner.getByRole('button', { name: 'Create emergency rotation' }).click();
+  const rotation = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'checkout · Emergency rotation · held' }) });
+  const orderDownload = page.waitForEvent('download');
+  await rotation.getByRole('button', { name: 'Download emergency order' }).click();
+  assert.equal((await orderDownload).suggestedFilename(), 'trustspan-rotation-order.json');
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await rotation.getByLabel('Signed rotation authorization').setInputFiles({
+    name: 'authorization.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ payload: 'synthetic browser upload' })),
+  });
+  await rotation.getByRole('button', { name: 'Submit rotation authorization' }).click();
+  await rotation.getByText('Rollout held: checkout-bundle · loaded different digest').waitFor();
+  assert.equal(authorized, true);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await rotation.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-emergency-review-' + width + '.png'),
+    });
+  }
+  console.log('Chrome verified trust and source enrollment, graph queries, issuer actions, signed reports, and emergency approval.');
 } finally {
   await browser?.close();
   server.kill();

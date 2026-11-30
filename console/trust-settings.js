@@ -1,0 +1,2226 @@
+function node(parent, tag, text = '', className) {
+  const item = document.createElement(tag);
+  if (text) item.textContent = text;
+  if (className) item.className = className;
+  parent.append(item);
+  return item;
+}
+
+let fieldCount = 0;
+
+function field(container, title, { type = 'text', value = '', choices, optional = false, hint } = {}) {
+  const label = node(container, 'label', '', 'trust-field');
+  const name = node(label, 'span', title);
+  name.id = 'trust-setting-label-' + ++fieldCount;
+  const input = node(label, choices ? 'select' : type === 'textarea' ? 'textarea' : 'input');
+  input.setAttribute('aria-labelledby', name.id);
+  if (choices) for (const [key, name] of choices) node(input, 'option', name).value = key;
+  if (input.tagName === 'INPUT') input.type = type;
+  if (type === 'checkbox') input.checked = Boolean(value);
+  else {
+    input.value = value;
+    input.required = !optional;
+  }
+  if (type === 'password') input.autocomplete = 'new-password';
+  if (hint) {
+    const description = node(label, 'span', hint, 'meta');
+    description.id = name.id + '-hint';
+    input.setAttribute('aria-describedby', description.id);
+  }
+  return input;
+}
+
+function section(parent, title) {
+  const block = node(parent, 'section', '', 'trust-settings-section');
+  node(block, 'h2', title);
+  return block;
+}
+
+function perform(form, title, handler, { pending = 'Saving…', success = 'Saved.' } = {}) {
+  const button = node(form, 'button', title);
+  button.type = 'submit';
+  const message = node(form, 'p', '', 'meta');
+  message.setAttribute('role', 'status');
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    button.disabled = true;
+    message.textContent = pending;
+    try {
+      await handler();
+      message.textContent = success;
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return button;
+}
+
+const authChoices = [['bearer', 'Bearer token'], ['oauth', 'OAuth client credentials']];
+const routeChoices = [['slack', 'Slack webhook'], ['teams', 'Microsoft Teams workflow'], ['webhook', 'Generic webhook']];
+const split = value => value.split(/[,\s]+/).filter(Boolean);
+const graphKinds = ['service', 'gateway', 'queue', 'workload', 'service-account', 'verifier', 'issuer', 'partner',
+  'trust-store', 'certificate', 'credential', 'bundle', 'artifact', 'algorithm'];
+const graphRelations = ['calls', 'publishes-to', 'reads-from', 'acts-as', 'delegates-to', 'authenticates-with', 'verifies-with',
+  'federates-with', 'trusts', 'issued-by', 'loads-from', 'contains', 'distributed-to', 'runs', 'uses-algorithm', 'alternative'];
+const words = value => value.replaceAll('-', ' ');
+
+export function mountTrustSettings(request, downloadTrustRecord) {
+  const root = document.getElementById('trust-settings-content');
+  const select = document.getElementById('trust-settings-target');
+  const status = document.getElementById('trust-settings-notice');
+  const menu = document.getElementById('trust-settings-view');
+  let targets = [];
+  let generation = 0;
+  let nextRoute = 0;
+  const api = (action, data) => request('/' + select.value + '/' + action, undefined, data, '/trust-settings');
+
+  function renderCbom(parent, { coverage, rows, artifactReleases, bom }) {
+    const block = section(parent, 'Cryptographic inventory');
+    node(block, 'p', `${coverage.covered} of ${coverage.required} required paths have current TLS metadata · ${coverage.inventoryCertificates} inventoried certificates`, 'meta');
+    const paths = node(block, 'ul', '', 'trust-paths');
+    if (coverage.verifierRequired) node(block, 'p',
+      `${coverage.verifierObserved} of ${coverage.verifierRequired} required verifier decisions have current signed evidence`, 'meta');
+    for (const { workflow, from, to, vantage, transport, verifiers } of rows) {
+      const path = node(paths, 'li', '', 'trust-path');
+      node(path, 'strong', [workflow, from + ' → ' + to, vantage].filter(Boolean).join(' · '));
+      if (!transport) {
+        node(path, 'p', 'Current cryptographic use is unverified.', 'meta');
+      } else {
+        node(path, 'p', [transport.protocol, transport.cipher, transport.keyExchange ? 'Key establishment · ' + transport.keyExchange :
+          'Key establishment unverified'].filter(Boolean).join(' · '), 'meta');
+        node(path, 'p', [transport.publicKeyAlgorithm ? 'Server public key · ' + transport.publicKeyAlgorithm : 'Server public key algorithm unverified',
+          transport.rsaBits ? transport.rsaBits + ' bits' : transport.curve, transport.signatureOid ? 'Certificate signature OID · ' + transport.signatureOid :
+            'Certificate signature algorithm unverified'].filter(Boolean).join(' · '), 'meta');
+      }
+      for (const item of verifiers) {
+        node(path, 'p', [item.profile ?? 'Verifier', item.purpose, item.status].join(' · ').replaceAll('-', ' '), 'meta');
+        if (item.credential) node(path, 'code', item.credential, 'trust-fingerprint');
+      }
+    }
+    if (artifactReleases.length) {
+      const details = node(block, 'details', '', 'trust-draft');
+      node(details, 'summary', 'Signed artifact releases · ' + coverage.releaseRecords);
+      if (coverage.releaseHistoryTruncated) node(details, 'p', 'Showing the most recent 100 artifact release records.', 'meta');
+      const releases = node(details, 'ul', '', 'trust-paths');
+      for (const release of artifactReleases) {
+        const row = node(releases, 'li', '', 'trust-path');
+        node(row, 'strong', 'Release ' + release.id);
+        for (const [name, record] of [['Candidate', release.candidate], ['Recovery', release.recovery]]) {
+          node(row, 'p', [name, record.reason.replaceAll('-', ' '), record.sha256.slice(0, 12) + '…'].join(' · '), 'meta');
+        }
+        node(row, 'p', 'Installed byte evidence · ' + (release.deployment?.status ?? 'no deployment intent'), 'meta');
+      }
+    }
+    const download = node(block, 'button', 'Download CycloneDX CBOM', 'plain');
+    download.type = 'button';
+    download.addEventListener('click', () => downloadTrustRecord('trustspan-cbom', bom));
+  }
+
+  function renderTransitions(parent, { workflows }, current) {
+    const block = section(parent, 'Cryptographic transitions');
+    if (!workflows.length) {
+      node(block, 'p', 'Enroll a workflow to measure cryptographic change.');
+      return;
+    }
+    const form = node(block, 'form', '', 'trust-form');
+    const workflow = field(form, 'Workflow', { choices: workflows.map(item => [item.id, item.name]), value: workflows[0].id });
+    const purposes = [['tls-key-establishment', 'TLS key establishment'], ['tls-certificate-signature', 'TLS certificate signature'],
+      ['tls-server-public-key', 'TLS server public key'], ['delegated-credential', 'Delegated credential'],
+      ['webhook-credential', 'Signed webhook credential'], ['federation-credential', 'Federation credential'],
+      ['artifact-verifier-credential', 'Artifact verifier credential']];
+    const purpose = field(form, 'Cryptographic purpose', { choices: purposes, value: purposes[0][0] });
+    const lane = field(form, 'Probe lane', { choices: [['live', 'Live monitoring'], ['rehearsal', 'Rehearsal']], value: 'live' });
+    const policy = field(form, 'Rehearsal policy SHA-256', { optional: true });
+    const updateLane = () => {
+      const rehearsal = lane.value === 'rehearsal';
+      policy.closest('label').style.display = rehearsal ? '' : 'none';
+      policy.required = rehearsal;
+    };
+    lane.addEventListener('change', updateLane);
+    updateLane();
+    const hours = field(form, 'Lookback in hours', { type: 'number', value: '24' });
+    hours.min = '1';
+    hours.max = '168';
+    const selectionFields = ['Legacy', 'Successor', 'Hybrid'].map(label => [label.toLowerCase(), field(form, label + ' selections', { optional: true })]);
+    const hint = node(form, 'p', '', 'meta');
+    const updateHint = () => {
+      hint.textContent = purpose.value.endsWith('-credential') ? 'Enter comma-separated credential SHA-256 digests.' :
+        purpose.value === 'tls-server-public-key' ? 'Enter comma-separated algorithm and key sizes or curves, such as rsa:2048.' :
+          purpose.value === 'tls-certificate-signature' ? 'Enter comma-separated certificate signature OIDs.' :
+            'Enter comma-separated TLS group names, such as X25519.';
+    };
+    purpose.addEventListener('change', updateHint);
+    updateHint();
+    const run = node(form, 'button', 'Measure transition');
+    run.type = 'submit';
+    const message = node(form, 'p', '', 'meta');
+    message.setAttribute('role', 'status');
+    const output = node(block, 'div');
+    form.addEventListener('input', () => output.replaceChildren());
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const controls = [...form.elements];
+      const request = { workflow: workflow.value, purpose: purpose.value, lane: lane.value,
+        policy: lane.value === 'rehearsal' ? policy.value.trim() : null, from: new Date(Date.now() - hours.valueAsNumber * 3600000).toISOString(),
+        to: null, selections: Object.fromEntries(selectionFields.map(([key, input]) => [key, split(input.value)])) };
+      controls.forEach(input => { input.disabled = true; });
+      output.replaceChildren();
+      message.textContent = 'Measuring transition…';
+      try {
+        const report = await api('transitions', request);
+        if (generation !== current) return;
+        const title = node(output, 'h3', 'Signed probe attempts · ' + report.lane);
+        title.tabIndex = -1;
+        title.focus();
+        const selections = counts => ['legacy', 'successor', 'hybrid', 'other', 'unknown'].map(key => counts[key] + ' ' + key).join(' · ');
+        const results = counts => ['succeeded', 'failed', 'inconclusive'].map(key => counts[key] + ' ' + key).join(' · ');
+        node(output, 'p', report.totals.attempts + (report.totals.attempts === 1 ? ' attempt · ' : ' attempts · ') + selections(report.totals), 'meta');
+        node(output, 'p', results(report.totals), 'meta');
+        const list = node(output, 'ul', '', 'trust-paths');
+        for (const cohort of report.cohorts) {
+          const item = node(list, 'li', '', 'trust-path');
+          node(item, 'strong', [cohort.from + ' → ' + cohort.to, cohort.vantage].filter(Boolean).join(' · '));
+          const captured = cohort.coverage === 'truncated' ? `${cohort.counts.attempts} of ${cohort.available} attempts included` :
+            cohort.available + (cohort.available === 1 ? ' attempt' : ' attempts');
+          const freshness = cohort.freshness === 'no-observations' ? 'No observations' : 'Latest probe ' + cohort.freshness;
+          node(item, 'p', freshness + ' · ' + captured, 'meta');
+          node(item, 'p', selections(cohort.counts) + ' · ' + results(cohort.counts), 'meta');
+        }
+        const download = node(output, 'button', 'Download signed transition report', 'plain');
+        download.type = 'button';
+        download.addEventListener('click', () => downloadTrustRecord('trust-transition-' + report.workflow.id, report.evidence));
+        message.textContent = '';
+      } catch (error) {
+        if (generation === current) message.textContent = error.message;
+      } finally {
+        controls.forEach(input => { input.disabled = false; });
+      }
+    });
+  }
+
+  function renderImpact(parent, { subjects }, current) {
+    const block = section(parent, 'Workflow impact');
+    if (!subjects.length) {
+      node(block, 'p', 'Discover services, enroll a DNS policy, or collect a certificate observation to assess impact.');
+      return;
+    }
+    const form = node(block, 'form', '', 'trust-form');
+    const labels = { certificate: 'Certificate', credential: 'Verifier credential', dns: 'DNS hostname', service: 'Service' };
+    const kind = field(form, 'Dependency type', { choices: Object.entries(labels).filter(([id]) => subjects.some(item => item.kind === id)),
+      value: subjects[0].kind });
+    const subject = field(form, 'Dependency', { choices: [] });
+    const run = node(form, 'button', 'Assess impact');
+    run.type = 'submit';
+    const message = node(form, 'p', '', 'meta');
+    message.setAttribute('role', 'status');
+    const output = node(block, 'div');
+    const display = item => ['certificate', 'credential'].includes(item.kind) ?
+      (item.name === item.id ? '' : item.name + ' · ') + item.id.slice(0, 16) + '…' : item.name;
+    function updateChoices() {
+      subject.replaceChildren();
+      for (const item of subjects.filter(item => item.kind === kind.value)) node(subject, 'option', display(item)).value = item.id;
+      output.replaceChildren();
+      message.textContent = '';
+    }
+    updateChoices();
+    kind.addEventListener('change', updateChoices);
+    subject.addEventListener('change', () => { output.replaceChildren(); message.textContent = ''; });
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      run.disabled = kind.disabled = subject.disabled = true;
+      message.textContent = 'Assessing impact…';
+      output.replaceChildren();
+      try {
+        const report = await api('impact', { kind: kind.value, id: subject.value });
+        if (current !== generation) return;
+        const title = node(output, 'h3', report.workflows.length ? 'Workflows with this dependency' : 'No linked workflows');
+        title.tabIndex = -1;
+        run.disabled = kind.disabled = subject.disabled = false;
+        title.focus();
+        message.textContent = '';
+        if (['certificate', 'credential'].includes(report.subject.kind)) node(output, 'code', report.subject.id, 'trust-fingerprint');
+        for (const workflow of report.workflows) {
+          const item = node(output, 'details', '', 'trust-draft');
+          const observed = workflow.matches.filter(match => match.confidence === 'observed').length;
+          node(item, 'summary', workflow.name + ' · ' + observed + ' observed · ' + (workflow.matches.length - observed) + ' potential');
+          if (report.workflows.length === 1) item.open = true;
+          const paths = node(item, 'ul', '', 'trust-paths');
+          for (const match of workflow.matches) {
+            const path = node(paths, 'li', '', 'trust-path');
+            const chain = match.chain.edges.map(edge => edge.from.name).concat(match.path.from.name, match.path.to.name);
+            node(path, 'strong', chain.join(' → '));
+            node(path, 'p', [match.confidence === 'observed' ? 'Observed dependency' : 'Potential dependency',
+              match.vantage, match.status.replaceAll('-', ' '), match.owner?.name ?? 'Support group unresolved'].filter(Boolean).join(' · '), 'meta');
+            node(path, 'p', 'Sources: ' + match.basis.join(', ').replaceAll('-', ' ') +
+              (match.chain.fromEntry ? '' : ' · Connection to workflow entry is unverified'), 'meta');
+          }
+        }
+        if (report.gaps.length) {
+          const coverage = node(output, 'details', '', 'trust-draft');
+          node(coverage, 'summary', 'Coverage gaps · ' + report.gaps.length);
+          const gaps = node(coverage, 'ul', '', 'trust-paths');
+          for (const gap of report.gaps) node(gaps, 'li', [gap.name, gap.path.from.name + ' → ' + gap.path.to.name, gap.vantage, gap.reason]
+            .filter(Boolean).join(' · '), 'trust-path');
+        }
+        const download = node(output, 'button', 'Download signed impact report', 'plain');
+        download.type = 'button';
+        download.addEventListener('click', () => downloadTrustRecord('trust-impact-' + report.revision.slice(0, 12), report.evidence));
+      } catch (error) {
+        if (current === generation) message.textContent = error.message + ' Select a current dependency and try again.';
+      } finally {
+        run.disabled = kind.disabled = subject.disabled = false;
+      }
+    });
+  }
+
+  function renderGraph(parent, { workflows }, selected, current) {
+    const block = section(parent, 'Directed trust graph');
+    if (!workflows.length) {
+      node(block, 'p', 'Confirm a workflow to trace its trust relationships.');
+      return;
+    }
+    const workflow = field(block, 'Workflow', { choices: workflows.map(item => [item.id, item.name]), value: workflows[0].id });
+    const reload = node(block, 'button', 'Reload graph', 'plain');
+    reload.type = 'button';
+    const notice = node(block, 'p', '', 'meta');
+    notice.setAttribute('role', 'status');
+    const content = node(block, 'div');
+    let requestVersion = 0;
+
+    function show(graph, route, version) {
+      const nodes = new Map(graph.nodes.map(item => [item.id, item]));
+      const edges = new Map(graph.edges.map(item => [item.id, item]));
+      const label = item => item.name + ' · ' + words(item.kind) +
+        (['certificate', 'credential', 'artifact', 'bundle'].includes(item.kind) ? ' · ' + item.ref.slice(0, 12) + '…' : '');
+      node(content, 'p', graph.edges.length + ' relationships · ' + graph.gaps.length + ' coverage gaps' +
+        (graph.truncated ? ' · Graph exceeds the relationship limit' : ''), 'meta');
+      const form = node(content, 'form', '', 'trust-form');
+      const subject = field(form, 'Start at', { choices: [...nodes.values()].sort((a, b) => a.name.localeCompare(b.name))
+        .map(item => [item.id, label(item)]), value: graph.root });
+      const direction = field(form, 'Trace', { choices: [['dependencies', 'Dependencies'], ['consumers', 'Consumers']], value: 'dependencies' });
+      const searchScope = field(form, 'Search scope', { choices: [['workflow', 'Selected workflow'], ['target', 'All workflows in this target']], value: 'workflow' });
+      const updateSearchScope = () => { searchScope.disabled = direction.value !== 'consumers'; };
+      direction.addEventListener('change', updateSearchScope);
+      updateSearchScope();
+      const action = field(form, 'Proposed action', { choices: [['change-policy', 'Change policy'], ['rotate', 'Rotate'], ['revoke', 'Revoke']], value: 'change-policy' });
+      const output = node(content, 'div', '');
+      let runVersion = 0;
+      perform(form, 'Trace trust relationships', async () => {
+        const request = ++runVersion;
+        output.replaceChildren();
+        const report = await api(route.replace('graph?', 'graph-impact?'), { revision: graph.revision,
+          subject: subject.value, direction: direction.value, action: action.value, scope: searchScope.disabled ? 'workflow' : searchScope.value });
+        if (version !== requestVersion || request !== runVersion || current !== generation) return;
+        const results = report.workflows ?? [report];
+        const selectedSubject = results[0].subject;
+        if (selectedSubject.kind !== 'service') node(output, 'code', selectedSubject.ref, 'trust-fingerprint');
+        const heading = node(output, 'h3', results[0].direction === 'consumers' ? 'Affected consumers' : 'Workflow dependencies');
+        heading.tabIndex = -1;
+        heading.focus();
+        if (report.scanned) node(output, 'p', report.scanned + (report.scanned === 1 ? ' workflow searched · ' : ' workflows searched · ') +
+          results.filter(item => item.rootAffected).length + ' workflow entries reached', 'meta');
+        if (report.truncated) node(output, 'p', 'The search reached a coverage, depth, or result limit.', 'meta');
+        for (const item of results) {
+          const group = report.workflows ? node(output, 'details', '', 'trust-draft') : output;
+          if (report.workflows) node(group, 'summary', item.name + ' · ' + item.matches.length + ' relationships');
+          const members = item.nodes ? new Map(item.nodes.map(record => [record.id, record])) : nodes;
+          const links = item.edges ? new Map(item.edges.map(record => [record.id, record])) : edges;
+          if (item.rootAffected) node(group, 'p', 'Reaches the workflow entry.', 'meta');
+          if (!item.matches.length) node(group, 'p', 'No dependency paths found in this direction.');
+          for (const match of item.matches) {
+            const detail = node(group, 'details', '', 'trust-draft');
+            node(detail, 'summary', label(match.node) + ' · ' + words(match.confidence));
+            node(detail, 'p', (match.ownerSource === 'node' ? 'Support group · ' : 'Workflow support group · ') + match.owner.name, 'meta');
+            const chain = node(detail, 'ol', '', 'trust-paths');
+            const route = item.direction === 'consumers' ? [...match.route].reverse() : match.route;
+            for (const id of route) {
+              const edge = links.get(id);
+              const link = node(chain, 'li', '', 'trust-path');
+              node(link, 'strong', members.get(edge.from).name + ' → ' + members.get(edge.to).name);
+              node(link, 'p', words(edge.relation), 'meta');
+              const evidence = node(link, 'ul', '', 'trust-paths');
+              for (const provenance of edge.sources) node(evidence, 'li', [provenance.name, words(provenance.status),
+                provenance.at && new Date(provenance.at).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+            }
+          }
+          if (item.alternatives.length) {
+            const alternatives = node(group, 'details', '', 'trust-draft');
+            node(alternatives, 'summary', 'Observed alternatives · ' + item.alternatives.length);
+            for (const item of item.alternatives) node(alternatives, 'p', item.consumer.name + ' → ' + item.alternative.name, 'meta');
+          }
+          if (report.workflows && item.gaps.length) {
+            const gaps = node(group, 'details', '', 'trust-draft');
+            node(gaps, 'summary', 'Coverage gaps · ' + item.gaps.length);
+            for (const gap of item.gaps) node(gaps, 'p', [members.get(gap.node)?.name, gap.source, gap.reason].filter(Boolean).join(' · '), 'meta');
+          }
+        }
+        const download = node(output, 'button', 'Download signed graph report', 'plain');
+        download.type = 'button';
+        download.addEventListener('click', () => downloadTrustRecord('trust-graph-' + graph.revision.slice(0, 12), report.evidence));
+      }, { pending: 'Tracing relationships…', success: '' });
+      form.addEventListener('change', () => { runVersion++; output.replaceChildren(); });
+      if (graph.gaps.length) {
+        const gaps = node(content, 'details', '', 'trust-draft');
+        node(gaps, 'summary', 'Coverage gaps · ' + graph.gaps.length);
+        const list = node(gaps, 'ul', '', 'trust-paths');
+        for (const gap of graph.gaps) node(list, 'li',
+          [nodes.get(gap.node)?.name, gap.source, gap.vantage, gap.reason].filter(Boolean).join(' · '), 'trust-path');
+      }
+      const sources = node(content, 'details', '', 'trust-draft');
+      node(sources, 'summary', 'Graph sources and declared relationships');
+      const config = graph.configuration;
+      const saved = config.sources.map(({ enrollment, ...rule }) => rule);
+      const save = async (sourceList, declared = config.declared) => {
+        await api(route, { version: graph.version, revision: config.revision, sources: sourceList, declared });
+        if (version === requestVersion && current === generation) await load();
+      };
+      for (const source of graph.sources) {
+        const record = node(sources, 'details', '', 'trust-draft');
+        node(record, 'summary', source.id + ' · ' + words(source.status));
+        if (source.observedAt) node(record, 'p', 'Last snapshot ' + new Date(source.observedAt).toLocaleString(), 'meta');
+        if (selected.topology) {
+          node(record, 'p', 'Collector enrollment', 'meta');
+          node(record, 'code', source.enrollment, 'trust-fingerprint');
+          perform(node(record, 'form', '', 'trust-form'), 'Remove source ' + source.id, () => save(saved.filter(rule => rule.id !== source.id)));
+        }
+      }
+      for (const item of config.declared) {
+        const record = node(sources, 'div', '', 'trust-path');
+        node(record, 'p', item.from.name + ' → ' + item.to.name + ' · ' + words(item.relation), 'meta');
+        if (selected.topology) perform(node(record, 'form', '', 'trust-form'), 'Remove declaration',
+          () => save(saved, config.declared.filter(candidate => candidate !== item)));
+      }
+      if (!selected.topology) return;
+      const enrollment = node(sources, 'details', '', 'trust-draft');
+      node(enrollment, 'summary', 'Enroll or update a graph source');
+      const sourceForm = node(enrollment, 'form', '', 'trust-form');
+      const id = field(sourceForm, 'Graph source ID');
+      const kind = field(sourceForm, 'Graph source kind', { choices: [['runtime', 'Runtime observation'], ['configuration', 'Configuration inventory']], value: 'runtime' });
+      const signer = field(sourceForm, 'Graph source signing key digest');
+      signer.pattern = '[a-f0-9]{64}';
+      const freshness = field(sourceForm, 'Graph source freshness (seconds)', { type: 'number', value: '300' });
+      freshness.min = 60;
+      freshness.max = 86400;
+      id.addEventListener('change', () => {
+        const existing = saved.find(rule => rule.id === id.value.trim());
+        if (!existing) return;
+        kind.value = existing.kind;
+        signer.value = existing.signer;
+        freshness.value = existing.maxAgeSeconds;
+      });
+      perform(sourceForm, 'Save graph source', () => save([...saved.filter(rule => rule.id !== id.value.trim()),
+        { id: id.value.trim(), kind: kind.value, signer: signer.value.trim(), maxAgeSeconds: freshness.valueAsNumber }]));
+      const editor = node(sources, 'details', '', 'trust-draft');
+      node(editor, 'summary', 'Declare a directed relationship');
+      const declaration = node(editor, 'form', '', 'trust-form');
+      const endpoint = title => {
+        const group = node(declaration, 'fieldset', '', 'trust-path');
+        node(group, 'legend', title);
+        const existing = field(group, title + ' from graph', { choices: [['', 'Enter a new endpoint'],
+          ...[...nodes.values()].map(item => [item.id, label(item)])], optional: true });
+        const kind = field(group, title + ' type', { choices: graphKinds.map(value => [value, words(value)]), value: 'service' });
+        const ref = field(group, title + ' reference');
+        const name = field(group, title + ' name');
+        existing.addEventListener('change', () => {
+          const item = nodes.get(existing.value);
+          if (!item) return;
+          kind.value = item.kind;
+          ref.value = item.ref;
+          name.value = item.name;
+        });
+        return () => ({ kind: kind.value, ref: ref.value.trim(), name: name.value.trim() });
+      };
+      const from = endpoint('Consumer');
+      const to = endpoint('Dependency');
+      const relationship = field(declaration, 'Relationship', { choices: graphRelations.map(value => [value, words(value)]), value: 'calls' });
+      perform(declaration, 'Save relationship', () =>
+        save(saved, [...config.declared, { from: from(), to: to(), relation: relationship.value }]));
+    }
+
+    async function load() {
+      const version = ++requestVersion;
+      const route = 'graph?workflow=' + encodeURIComponent(workflow.value);
+      content.replaceChildren();
+      reload.disabled = true;
+      notice.textContent = 'Loading graph…';
+      try {
+        const graph = await api(route);
+        if (version !== requestVersion || current !== generation) return;
+        show(graph, route, version);
+        notice.textContent = '';
+      } catch (error) {
+        if (version === requestVersion && current === generation) notice.textContent = error.message;
+      } finally {
+        if (version === requestVersion) reload.disabled = false;
+      }
+    }
+    workflow.addEventListener('change', load);
+    reload.addEventListener('click', load);
+    void load();
+  }
+
+  function renderIntegrations(parent, view) {
+    const config = view.config ?? {};
+    const { entry = {}, dynatrace = {}, serviceNow = {} } = config;
+    const discovery = view.discovery;
+    const info = section(parent, 'Discovery status');
+    const description = discovery.refreshing ? 'Discovery is running.' : discovery.error ??
+      (discovery.lastAttempt ? 'Last checked ' + new Date(discovery.lastAttempt).toLocaleString() :
+        'Save a connection to start discovery.');
+    node(info, 'p', description, 'meta');
+    if (discovery.configured) perform(node(info, 'form', '', 'trust-form'), 'Discover now', async () => {
+      await api('discover', {});
+      void refreshDiscovery();
+    });
+    if (!view.storageReady) {
+      node(parent, 'p', 'Set the integration storage key on this coordinator to save connection credentials here.');
+      return;
+    }
+    if (view.source === 'deployment') node(parent, 'p',
+      'This target currently uses deployment settings. Saving here activates the console settings for this target.', 'meta');
+    const form = node(parent, 'form', '', 'trust-settings-form');
+    const discoveryScope = section(form, 'Starting workflow');
+    const workflowId = field(discoveryScope, 'Workflow ID', { value: entry.id ?? '' });
+    workflowId.pattern = '[a-z][a-z0-9-]{0,62}';
+    const workflowName = field(discoveryScope, 'Workflow name', { value: entry.name ?? '' });
+    const entryService = field(discoveryScope, 'Dynatrace entry service ID', { value: entry.entity ?? '', optional: true,
+      hint: 'Leave blank to use the first ServiceNow CI’s Dynatrace correlation ID.' });
+    const entryRoute = field(discoveryScope, 'Entry route', { value: entry.route ?? '', optional: true,
+      hint: 'Leave blank to discover routes from traces.' });
+    const interval = field(discoveryScope, 'Refresh interval in seconds', { type: 'number', value: config.refreshSeconds ?? 300 });
+    interval.min = '60';
+    interval.max = '86400';
+
+    const connectors = node(form, 'div', '', 'trust-connector-grid');
+    function provider(title, id, data) {
+      const block = section(connectors, title);
+      const origin = field(block, 'Tenant URL', { type: 'url', value: data.origin ?? '' });
+      const mode = field(block, 'Credential type', { choices: authChoices, value: data.authMode ?? 'oauth' });
+      const credentialInputs = {};
+      for (const [suffix, label, match] of [['Token', 'Bearer token', 'bearer'],
+        ['ClientId', 'OAuth client ID', 'oauth'], ['ClientSecret', 'OAuth client secret', 'oauth']]) {
+        credentialInputs[id + suffix] = { match, input: field(block, label, { type: 'password', optional: true,
+          hint: view.credentials.includes(id + suffix) ? 'Stored. Leave blank to keep it.' : 'Required for this credential type.' }) };
+      }
+      function toggle() {
+        for (const { match, input } of Object.values(credentialInputs)) input.parentElement.hidden = mode.value !== match;
+      }
+      mode.addEventListener('change', toggle);
+      toggle();
+      return { block, origin, mode, credentialInputs };
+    }
+
+    const dt = provider('Dynatrace', 'dynatrace', dynatrace);
+    const resource = field(dt.block, 'Dynatrace account resource', { value: dynatrace.resource ?? '', optional: true });
+    const dtAdvanced = node(dt.block, 'details', '', 'trust-draft');
+    node(dtAdvanced, 'summary', 'Advanced discovery queries');
+    const topology = field(dtAdvanced, 'Service topology query', { type: 'textarea', value: dynatrace.topologyQuery ?? '', optional: true,
+      hint: 'Leave blank to use the default service topology query.' });
+    const trace = field(dtAdvanced, 'Trace query', { type: 'textarea', value: dynatrace.traceQuery ?? '', optional: true,
+      hint: 'Leave blank to discover traces from the configured entry service.' });
+    const synthetic = field(dtAdvanced, 'Synthetic journey query', { type: 'textarea', value: dynatrace.syntheticQuery ?? '', optional: true });
+
+    const snow = provider('ServiceNow CMDB', 'serviceNow', serviceNow);
+    const ids = field(snow.block, 'Seed CI sys IDs', { value: serviceNow.ciIds?.join(', ') ?? '',
+      hint: 'Enter the starting CI first. Add other in-scope CI IDs separated by commas.' });
+    const depth = field(snow.block, 'Dependency discovery depth', { type: 'number', value: serviceNow.relationshipDepth ?? 0 });
+    depth.min = '0';
+    depth.max = '5';
+    const relationship = field(snow.block, 'Dependency relationship type sys IDs', {
+      value: serviceNow.relationshipTypeIds?.join(', ') ?? '', optional: true });
+    const snowAdvanced = node(snow.block, 'details', '', 'trust-draft');
+    node(snowAdvanced, 'summary', 'Ownership field mapping');
+    const ownership = Object.fromEntries(Object.entries({ owner: 'owned_by', support: 'support_group',
+      change: 'change_control', criticality: 'business_criticality' }).map(([key, fallback]) =>
+      [key, field(snowAdvanced, key + ' field', { value: serviceNow.fields?.[key] ?? fallback })]));
+
+    const deliveries = section(form, 'Incident destinations');
+    const destinationList = node(deliveries, 'div', '', 'trust-notification-list');
+    const rows = [];
+    const add = node(deliveries, 'button', 'Add destination', 'plain');
+    add.type = 'button';
+    const makeRoute = (current = {}) => {
+      let id = current.id;
+      if (!id) do id = 'route-' + ++nextRoute; while (rows.some(row => row.id === id));
+      const panel = node(destinationList, 'fieldset', '', 'trust-notification');
+      node(panel, 'legend', 'Destination');
+      const type = field(panel, 'Delivery type', { choices: routeChoices, value: current.type ?? 'slack' });
+      const group = field(panel, 'ServiceNow support group sys ID', { value: current.group ?? '', optional: true,
+        hint: 'Leave blank to receive incidents for all support groups on this target.' });
+      const url = field(panel, 'Webhook URL', { type: 'password', optional: true,
+        hint: view.credentials.includes('route:' + id) ? 'Stored. Leave blank to keep it.' : 'Use the URL supplied by the destination.' });
+      const remove = node(panel, 'button', 'Remove destination', 'plain');
+      remove.type = 'button';
+      const row = { id, type, group, url };
+      rows.push(row);
+      remove.addEventListener('click', () => {
+        rows.splice(rows.indexOf(row), 1);
+        panel.remove();
+      });
+    };
+    for (const route of config.notifications ?? []) makeRoute(route);
+    add.addEventListener('click', () => makeRoute());
+    perform(form, 'Save and discover', async () => {
+      const credentials = {};
+      for (const provider of [dt, snow]) for (const [key, { input, match }] of Object.entries(provider.credentialInputs)) {
+        if (input.value && provider.mode.value === match) credentials[key] = input.value;
+      }
+      for (const row of rows) if (row.url.value) credentials['route:' + row.id] = row.url.value;
+      await api('integrations', { revision: view.revision, credentials, config: {
+        refreshSeconds: Number(interval.value),
+        entry: { id: workflowId.value.trim(), name: workflowName.value, entity: entryService.value.trim(), route: entryRoute.value.trim() },
+        dynatrace: { origin: dt.origin.value.trim(), authMode: dt.mode.value, resource: resource.value.trim(),
+          topologyQuery: topology.value, traceQuery: trace.value, syntheticQuery: synthetic.value },
+        serviceNow: { origin: snow.origin.value.trim(), authMode: snow.mode.value, ciIds: split(ids.value.toLowerCase()),
+          relationshipDepth: Number(depth.value), relationshipTypeIds: split(relationship.value.toLowerCase()),
+          fields: Object.fromEntries(Object.entries(ownership).map(([key, input]) => [key, input.value.trim()])) },
+        notifications: rows.map(row => ({ id: row.id, type: row.type.value, group: row.group.value.trim().toLowerCase() })),
+      } });
+      await refreshDiscovery();
+    });
+  }
+
+  async function refreshDiscovery() {
+    const selected = select.value;
+    await render();
+    for (let attempt = 0; attempt < 18 && select.value === selected && menu.value === 'integrations'; attempt++) {
+      const current = generation;
+      const view = await api('integrations').catch(() => null);
+      if (select.value !== selected || current !== generation || !view) return;
+      if (!view.discovery.refreshing) {
+        const updated = root.querySelector('.trust-settings-section .meta');
+        if (updated) updated.textContent = view.discovery.error ?? (view.discovery.lastAttempt ?
+          'Last checked ' + new Date(view.discovery.lastAttempt).toLocaleString() : 'Waiting for discovery.');
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  }
+
+  function renderAccess(parent, result) {
+    node(parent, 'p', 'Manage permissions for identities already enrolled on this target.');
+    for (const principal of result.principals) {
+      const form = node(parent, 'form', '', 'trust-settings-section trust-form');
+      node(form, 'h2', principal.id);
+      node(form, 'p', 'Release role · ' + principal.role, 'meta');
+      if (principal.role === 'collector') {
+        node(form, 'p', 'Can submit signed runtime telemetry and graph snapshots for this target.', 'meta');
+        continue;
+      }
+      const integrations = field(form, 'Manage integrations and notification destinations', { type: 'checkbox', value: principal.integrations });
+      const topology = field(form, 'Edit service and certificate relationships', { type: 'checkbox', value: principal.topology });
+      if (principal.role === 'admin') {
+        integrations.disabled = topology.disabled = true;
+        continue;
+      }
+      perform(form, 'Save permissions', () => api('access', { principal: principal.id,
+        integrations: integrations.checked, topology: topology.checked }));
+    }
+  }
+
+  function adcsAccess(parent, source, view, target) {
+    const access = source.adcsAccess;
+    if (target.integrations) {
+      const panel = node(parent, 'details', '', 'trust-draft');
+      node(panel, 'summary', 'Delegated AD CS enrollment · ' + (access?.active ? 'Enabled' : 'Disabled'));
+      const form = node(panel, 'form', '', 'trust-settings-form');
+      const templates = source.inventory?.templates ?? [];
+      const template = field(form, 'Published AD CS template', { choices: [...new Set([...(access ? [access.template] : []), ...templates])]
+        .map(value => [value, value]), value: access?.template });
+      const templateOid = field(form, 'AD CS template OID', { value: access?.templateOid });
+      const suffix = field(form, 'Allowed DNS suffix', { value: access?.suffix });
+      const runner = field(form, 'Windows action runner key', { choices: (view.adcsRunnerKeys ?? []).map(key => [key, key]), value: access?.runner });
+      const maxDays = field(form, 'Maximum issued lifetime in days', { type: 'number', value: access?.maxDays ?? 90 });
+      maxDays.min = '1';
+      maxDays.max = '730';
+      const issuer = field(form, 'Issuing CA certificate (PEM)', { type: 'textarea', value: access?.issuerCertificate });
+      const configure = async configuration => {
+        await api('adcs-action-access', { provider: source.id, revision: access?.revision ?? null, configuration });
+        await render();
+      };
+      if (!templates.length) node(panel, 'p', 'Run the signed inventory collector to refresh the published template list.', 'meta');
+      perform(form, 'Save AD CS enrollment access', () => configure({ template: template.value, templateOid: templateOid.value.trim(),
+        suffix: suffix.value.trim().toLowerCase(), runner: runner.value, maxDays: maxDays.valueAsNumber, issuerCertificate: issuer.value.trim() }));
+      if (access) perform(node(panel, 'form', '', 'trust-form'), 'Disable AD CS enrollment access', () => configure(null));
+    }
+    if (target.issuerActions !== 'operator' || !access?.active) return;
+    const runner = node(parent, 'details', '', 'trust-draft');
+    node(runner, 'summary', 'Windows enrollment runner configuration');
+    node(runner, 'pre', JSON.stringify({ coordinatorOrigin: window.location.origin, tokenEnv: 'TRUSTSPAN_ADCS_RUNNER_TOKEN',
+      verificationFile: 'verification.json', signingKeyFile: 'adcs-runner.pem', stateDirectory: 'adcs-action-state',
+      ca: source.scope, template: access.template }, null, 2), 'trust-collector-config');
+    const panel = node(parent, 'details', '', 'trust-draft');
+    node(panel, 'summary', 'Request AD CS issuance or renewal');
+    const form = node(panel, 'form', '', 'trust-settings-form');
+    const action = field(form, 'AD CS request type', { choices: [['issue', 'Issue a certificate'], ['renew', 'Renew with a new key']], value: 'issue' });
+    const csr = field(form, 'Certificate signing request (PEM)', { type: 'textarea',
+      hint: 'Use a DNS-only CSR generated where the private key will be held.' });
+    const predecessor = field(form, 'Current certificate (PEM)', { type: 'textarea' });
+    const reason = field(form, 'AD CS request reason', { type: 'textarea' });
+    const change = () => {
+      predecessor.required = action.value === 'renew';
+      predecessor.parentElement.hidden = !predecessor.required;
+    };
+    change();
+    action.addEventListener('change', change);
+    perform(form, 'Request AD CS approval', async () => {
+      await api('adcs-action?operation=propose', { provider: source.id, action: action.value, csr: csr.value.trim() + '\n',
+        predecessor: predecessor.required ? predecessor.value.trim() + '\n' : null, reason: reason.value });
+      await render();
+    });
+  }
+
+  function adcsHistory(parent, records, target) {
+    if (!records?.length) return;
+    const group = section(parent, 'AD CS issuance and renewal requests');
+    const statuses = { pending: 'Awaiting approval', approved: 'Approved', queued: 'Ready for Windows runner', dispatching: 'Claimed by Windows runner',
+      'provider-pending': 'Pending in AD CS', 'provider-issued': 'Issued by AD CS', 'provider-denied': 'Denied by AD CS',
+      'provider-held': 'CA identity preflight held submission',
+      uncertain: 'AD CS result unconfirmed', cancelled: 'Withdrawn' };
+    for (const record of records) {
+      const { proposal, status } = record;
+      const panel = node(group, 'details', '', 'trust-draft');
+      const query = 'adcs-action?id=' + encodeURIComponent(proposal.id);
+      node(panel, 'summary', [proposal.replacement.commonName, proposal.action === 'issue' ? 'Issuance' : 'Renewal', statuses[status]].join(' · '));
+      node(panel, 'p', proposal.reason);
+      node(panel, 'p', [proposal.ca, proposal.template, 'Requested by ' + proposal.operator,
+        record.approval && 'Approved by ' + record.approval.actor].filter(Boolean).join(' · '), 'meta');
+      node(panel, 'p', 'DNS names · ' + proposal.replacement.dns.join(', '), 'meta');
+      node(panel, 'p', 'Action ID · ' + proposal.id, 'meta trust-fingerprint');
+      if (record.requestId) node(panel, 'p', 'CA request ID · ' + record.requestId, 'meta');
+      const paths = node(panel, 'ul', '', 'trust-paths');
+      for (const path of proposal.impact) node(paths, 'li', [path.workflow, path.owner, path.vantage].filter(Boolean).join(' · '), 'trust-path');
+      if (target.issuerActions === 'approver' && ['pending', 'approved'].includes(status)) {
+        const download = node(panel, 'button', 'Download AD CS approval request', 'plain');
+        download.type = 'button';
+        download.addEventListener('click', () => downloadTrustRecord('adcs-approval-' + proposal.id.slice(0, 12), proposal));
+        const form = node(panel, 'form', '', 'trust-form');
+        const signed = field(form, 'Signed AD CS approval', { type: 'file' });
+        signed.accept = '.json,application/json';
+        perform(form, 'Submit AD CS approval', async () => {
+          if (signed.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
+          await api(query + '&operation=approve', JSON.parse(await signed.files[0].text()));
+          await render();
+        });
+      }
+      if (target.issuerActions === 'operator' && proposal.operator === target.principal) {
+        const control = (operation, label) => perform(node(panel, 'form', '', 'trust-form'), label, async () => {
+          await api(query + '&operation=' + operation, {});
+          await render();
+        });
+        if (status === 'approved') control('queue', 'Queue approved AD CS request');
+        if (['pending', 'approved', 'queued'].includes(status)) control('cancel', 'Withdraw AD CS request');
+      }
+      if (status === 'provider-issued') {
+        const cert = node(panel, 'details', '', 'trust-draft');
+        node(cert, 'summary', 'Issued certificate (PEM)');
+        node(cert, 'pre', record.result.certificate, 'trust-collector-config');
+        const client = node(panel, 'p', '', 'meta');
+        client.setAttribute('role', 'status');
+        panel.addEventListener('toggle', async () => {
+          if (!panel.open) return;
+          client.textContent = 'Checking signed client evidence…';
+          try {
+            const report = await api(query);
+            client.textContent = report.client === 'verified' ? 'Affected client paths verified' : 'Awaiting fresh signed client evidence';
+          } catch (error) {
+            client.textContent = error.message;
+          }
+        });
+      }
+      perform(node(panel, 'form', '', 'trust-form'), 'Download signed AD CS report', async () => {
+        const { evidence } = await api(query);
+        downloadTrustRecord('adcs-action-' + proposal.id.slice(0, 12), evidence);
+      }, { pending: 'Reading evidence…', success: '' });
+    }
+  }
+
+  function renderIssuers(parent, view, target) {
+    const labels = { 'vault-pki': 'HashiCorp Vault PKI', digicert: 'DigiCert CertCentral', adcs: 'Active Directory Certificate Services' };
+    const findings = { 'compromise-reported': 'Compromise reported by issuer', revoked: 'Revoked by issuer', expired: 'Expired',
+      'renewal-window': 'Renewal window', 'client-rejected': 'Client rejected trust',
+      'renewed-order-prior-certificate-observed': 'Renewed order · prior certificate still observed' };
+    function actionAccess(parent, source) {
+      if (!target.integrations || !view.storageReady || !['vault-pki', 'digicert'].includes(source.kind)) return;
+      const digi = source.kind === 'digicert';
+      const details = node(parent, 'details', '', 'trust-draft');
+      node(details, 'summary', source.actionAccess?.active ? 'Edit issuer action access' : 'Enable issuer actions');
+      const saved = source.actionAccess;
+      const form = node(details, 'form', '', 'trust-form');
+      const role = digi ? null : field(form, 'Vault signing role (optional)', { value: saved?.role, optional: true });
+      const ttl = digi ? null : field(form, 'Maximum replacement lifetime in hours', { type: 'number', value: saved?.ttlHours ?? 720 });
+      if (ttl) {
+        ttl.min = '1';
+        ttl.max = '2160';
+      }
+      const issuer = field(form, 'Issuing CA certificate (PEM)', { type: 'textarea', value: saved?.issuerCertificate });
+      const token = field(form, digi ? 'Separate CertCentral action key' : 'Separate Vault action credential', { type: 'password', optional: Boolean(saved?.active),
+        hint: digi ? 'Use a key scoped to this division with CertCentral approval enabled.' : 'Limit this credential to the selected signing role or revocation endpoint.' });
+      const reissue = digi ? field(form, 'Allow same-order TLS reissue', { type: 'checkbox', value: saved?.allowReissue }) : null;
+      const revoke = field(form, 'Allow approved leaf revocation', { type: 'checkbox', value: saved?.allowRevoke,
+        hint: digi ? 'Set Certificate Revocations (API Only) to Revoke individual certificates in CertCentral.' : null });
+      const crl = digi ? field(form, 'Issuer CRL URL', { type: 'url', optional: true, value: saved?.crlUrl,
+        hint: 'Use the HTTPS endpoint for the pinned issuer CRL.' }) : null;
+      if (crl) {
+        const requirements = () => { crl.required = revoke.checked; crl.closest('label').style.display = revoke.checked ? '' : 'none'; };
+        revoke.addEventListener('change', requirements);
+        requirements();
+      }
+      const binding = { provider: source.id, providerRevision: source.revision, revision: saved?.revision ?? null };
+      perform(form, 'Save issuer action access', async () => {
+        await api('issuer-write-access', { ...binding, token: token.value,
+          configuration: { role: role?.value.trim() || null, ttlHours: ttl?.valueAsNumber ?? null, issuerCertificate: issuer.value.trim(),
+            allowRevoke: revoke.checked, ...(digi && { allowReissue: reissue.checked, crlUrl: revoke.checked ? crl.value.trim() : null }) } });
+        await render();
+      });
+      if (saved) perform(node(details, 'form', '', 'trust-form'), 'Remove issuer action access', async () => {
+        await api('issuer-write-access', { ...binding, token: '', configuration: null });
+        await render();
+      });
+    }
+
+    function propose(parent, source, certificate) {
+      const access = source.actionAccess;
+      if (target.issuerActions !== 'operator' || !access?.active || !['current', 'partial'].includes(source.coverage) ||
+        !['issued', 'revoked'].includes(certificate.providerStatus)) return;
+      const choices = [...(access.role || (access.allowReissue && !certificate.historical && certificate.providerStatus === 'issued') ?
+        [['renew', access.allowReissue ? 'Reissue on the current order' : 'Issue a replacement from a CSR']] : []),
+        ...(access.allowRevoke && certificate.providerStatus === 'issued' ? [['revoke', 'Revoke this leaf']] : [])];
+      if (!choices.length) return;
+      const details = node(parent, 'details', '', 'trust-draft');
+      node(details, 'summary', 'Request an issuer action');
+      const form = node(details, 'form', '', 'trust-form');
+      const action = field(form, 'Issuer action', { choices, value: choices[0][0] });
+      const csr = field(form, 'Certificate signing request (PEM)', { type: 'textarea', optional: true, hint: 'Use a new key and the same DNS names.' });
+      const setCsr = () => { csr.closest('label').style.display = action.value === 'renew' ? '' : 'none'; csr.required = action.value === 'renew'; };
+      action.addEventListener('change', setCsr);
+      setCsr();
+      const reason = field(form, 'Issuer change reason', { type: 'textarea' });
+      reason.minLength = 10;
+      reason.maxLength = 1200;
+      perform(form, 'Request issuer approval', async () => {
+        await api('issuer-action?operation=propose', { provider: source.id, fingerprint: certificate.fingerprint,
+          action: action.value, reason: reason.value.trim(), csr: action.value === 'renew' ? csr.value.trim() : null });
+        await render();
+      });
+    }
+
+    function actionReview(parent, records) {
+      if (!records.length) return;
+      const block = section(parent, 'Issuer action requests');
+      for (const record of records) {
+        const proposal = record.proposal;
+        const query = 'issuer-action?id=' + proposal.id;
+        const item = node(block, 'details', '', 'trust-draft');
+        const statusLabel = { pending: 'Awaiting approval', approved: 'Approved', dispatching: 'Request sent to issuer',
+          uncertain: 'Issuer result unconfirmed', 'provider-pending': record.providerRequest?.status === 'approved' ?
+            'Awaiting issuer evidence' : 'CertCentral request pending', 'provider-rejected': 'Rejected by CertCentral',
+          'provider-applied': 'Issuer confirmed', cancelled: 'Withdrawn' };
+        node(item, 'summary', [proposal.action === 'renew' ? 'Replacement' : 'Revocation',
+          proposal.provider, proposal.fingerprint.slice(0, 12) + '…', statusLabel[record.status] ?? words(record.status)].join(' · '));
+        node(item, 'p', proposal.reason);
+        node(item, 'p', 'Requested by ' + proposal.operator + (record.approval ? ' · Approved by ' + record.approval.actor : ''), 'meta');
+        node(item, 'code', proposal.fingerprint, 'trust-fingerprint');
+        if (proposal.replacement) node(item, 'p', 'Approved names · ' + proposal.replacement.dns.join(', ') + ' · ' +
+          (proposal.orderValidThrough ? 'Order expires ' + proposal.orderValidThrough : proposal.ttlHours + ' hours'), 'meta');
+        if (proposal.orderId) node(item, 'p', 'CertCentral order ' + proposal.orderId + ' · Certificate ' + proposal.certificateId, 'meta');
+        if (record.providerRequest) node(item, 'p', 'CertCentral request ' + record.providerRequest.id + ' · ' + record.providerRequest.status, 'meta');
+        if (!proposal.impact.length) node(item, 'p', 'No affected client paths are known.', 'meta');
+        else {
+          const paths = node(item, 'ul', '', 'trust-paths');
+          for (const path of proposal.impact) node(paths, 'li', [path.workflow, path.vantage, path.owner,
+            path.monitored ? 'Monitored path' : 'Unverified coverage'].filter(Boolean).join(' · '), 'trust-path');
+        }
+        if (record.diagnostic) node(item, 'p', record.diagnostic, 'meta');
+        const unfinished = ['pending', 'approved'].includes(record.status);
+        if (unfinished && target.issuerActions === 'approver') {
+          const download = node(item, 'button', 'Download issuer approval request', 'plain');
+          download.type = 'button';
+          download.addEventListener('click', () => downloadTrustRecord('issuer-approval-' + proposal.id.slice(0, 12), proposal));
+          const upload = node(item, 'form', '', 'trust-form');
+          const signed = field(upload, 'Signed issuer approval', { type: 'file' });
+          signed.accept = '.json,application/json';
+          perform(upload, 'Submit issuer approval', async () => {
+            if (signed.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
+            await api(query + '&operation=approve', JSON.parse(await signed.files[0].text()));
+            await render();
+          });
+        }
+        if (target.issuerActions === 'operator' && proposal.operator === target.principal) {
+          if (record.status === 'approved') perform(node(item, 'form', '', 'trust-form'),
+            proposal.providerKind === 'digicert' ? 'Submit to CertCentral' : 'Execute approved ' + proposal.action, async () => {
+            await api(query + '&operation=execute', {});
+            await render();
+          });
+          if (unfinished) perform(node(item, 'form', '', 'trust-form'), 'Withdraw request', async () => {
+            await api(query + '&operation=cancel', {});
+            await render();
+          });
+          if (['uncertain', 'dispatching', 'provider-pending'].includes(record.status)) {
+            const form = node(item, 'form', '', 'trust-form');
+            const serial = proposal.action === 'renew' && proposal.providerKind !== 'digicert' ? field(form, 'Replacement serial from Vault') : null;
+            perform(form, proposal.providerKind === 'digicert' ? 'Check CertCentral status' : 'Reconcile issuer result', async () => {
+              await api(query + '&operation=reconcile', { serial: serial?.value.trim() ?? null });
+              await render();
+            });
+          }
+        }
+        if (record.status === 'provider-applied') {
+          node(item, 'p', 'Confirmed by issuer ' + new Date(record.providerResult.at).toLocaleString(), 'meta');
+          const details = node(item, 'details', '', 'trust-draft');
+          node(details, 'summary', 'Client evidence');
+          const status = node(details, 'p', '', 'meta');
+          status.setAttribute('role', 'status');
+          details.addEventListener('toggle', async () => {
+            if (!details.open) return;
+            status.textContent = 'Checking current evidence…';
+            try {
+              const report = await api(query);
+              status.textContent = report.client === 'verified' ? 'Affected client paths verified' : 'Awaiting fresh evidence for affected client paths';
+            } catch (error) {
+              status.textContent = error.message;
+            }
+          });
+          if (record.providerResult.certificate) {
+            const cert = node(item, 'details', '', 'trust-draft');
+            node(cert, 'summary', 'Issued certificate (PEM)');
+            node(cert, 'pre', record.providerResult.certificate, 'trust-collector-config');
+          }
+        }
+        const exportForm = node(item, 'form', '', 'trust-form');
+        perform(exportForm, 'Download signed issuer report', async () => {
+          const report = await api(query);
+          downloadTrustRecord('issuer-action-' + proposal.id.slice(0, 12), report.evidence);
+        }, { pending: 'Reading evidence…', success: '' });
+      }
+    }
+    function editor(container, current) {
+      const form = node(container, 'form', '', 'trust-settings-form');
+      const id = field(form, 'Connection ID', { value: current?.id ?? '' });
+      id.pattern = '[a-z][a-z0-9-]{0,62}';
+      id.readOnly = Boolean(current);
+      const label = field(form, 'Connection name', { value: current?.label ?? '' });
+      const choices = Object.entries(labels).filter(([id]) => view.storageReady || id === 'adcs' || id === current?.kind);
+      const kind = field(form, 'Issuer provider', { choices, value: current?.kind ?? choices[0][0] });
+      const origin = field(form, 'Issuer URL', { type: 'url', value: current?.origin ?? '', optional: true });
+      const scope = field(form, 'PKI mount, DigiCert division ID, or machine\\CA name', { value: current?.scope ?? '' });
+      const namespace = field(form, 'Vault namespace', { value: current?.namespace ?? '', optional: true });
+      const token = field(form, 'Provider credential', { type: 'password', optional: true,
+        hint: current ? 'Leave blank to keep the stored credential.' : 'Use a read-only token or API key.' });
+      const interval = field(form, 'Refresh interval in minutes', { type: 'number', value: current?.intervalMinutes ?? 15 });
+      interval.min = '5';
+      interval.max = '1440';
+      const renewal = field(form, 'Renewal warning in days', { type: 'number', value: current?.renewalDays ?? 30 });
+      renewal.min = '1';
+      renewal.max = '90';
+      const showKind = () => {
+        namespace.parentElement.hidden = kind.value !== 'vault-pki';
+        origin.parentElement.hidden = token.parentElement.hidden = kind.value === 'adcs';
+        origin.required = kind.value !== 'adcs';
+        token.required = kind.value !== 'adcs' && !current;
+      };
+      kind.addEventListener('change', showKind);
+      showKind();
+      perform(form, 'Save issuer connection', async () => {
+        await api('issuers', { id: id.value.trim(), revision: current?.revision ?? null, token: kind.value === 'adcs' ? '' : token.value,
+          provider: { kind: kind.value, label: label.value, origin: kind.value === 'adcs' ? '' : origin.value, scope: scope.value.trim(),
+            namespace: kind.value === 'vault-pki' ? namespace.value.trim() : '', intervalMinutes: Number(interval.value),
+            renewalDays: Number(renewal.value) } });
+        await render();
+      });
+    }
+    node(parent, 'p', 'Compare issuer records with certificate evidence from your monitored client paths.');
+    for (const source of view.issuers) {
+      const block = section(parent, source.label);
+      node(block, 'p', [labels[source.kind], source.refreshing ? 'Refreshing inventory' : source.coverage,
+        source.checkedAt ? new Date(source.checkedAt).toLocaleString() : 'Waiting for first sync'].join(' · '), 'meta');
+      if (source.error) node(block, 'p', source.error, 'meta');
+      if (source.kind === 'adcs') {
+        node(block, 'p', 'Run the Windows read-only collector against ' + source.scope + '.', 'meta');
+        const config = node(block, 'details', '', 'trust-draft');
+        node(config, 'summary', 'Collector enrollment');
+        node(config, 'pre', JSON.stringify({ targetSha256: view.targetSha256, provider: source.id, revision: source.revision,
+          signingKeyFile: 'observer.pem', coordinator: { origin: window.location.origin, target: target.id,
+            tokenEnv: 'TRUSTSPAN_COLLECTOR_TOKEN' } }, null, 2), 'trust-collector-config');
+        if (source.inventory?.directory === 'unverified') node(block, 'p', 'Published template coverage is unverified.', 'meta');
+        if (source.inventory?.templates?.length) node(block, 'p', 'Published templates · ' + source.inventory.templates.join(', '), 'meta');
+        adcsAccess(block, source, view, target);
+      }
+      if (target.integrations && source.kind !== 'adcs') {
+        const refresh = node(block, 'button', 'Refresh issuer', 'plain');
+        refresh.type = 'button';
+        refresh.addEventListener('click', async () => {
+          refresh.disabled = true;
+          const message = node(block, 'p', '', 'meta');
+          message.setAttribute('role', 'status');
+          try {
+            await api('refresh-issuer', { id: source.id });
+            message.textContent = 'Refresh requested.';
+          } catch (error) {
+            message.textContent = error.message;
+          } finally {
+            refresh.disabled = false;
+          }
+        });
+      }
+      if (target.integrations) {
+        const settings = node(block, 'details', '', 'trust-draft');
+        node(settings, 'summary', 'Edit issuer connection');
+        editor(settings, source);
+        const disconnect = node(settings, 'details', '', 'trust-draft');
+        node(disconnect, 'summary', 'Remove this issuer connection');
+        perform(node(disconnect, 'form', '', 'trust-form'), 'Confirm removal', async () => {
+          await api('issuers', { id: source.id, revision: source.revision, token: '', provider: null });
+          await render();
+        });
+      }
+      actionAccess(block, source);
+      if (!source.inventory) continue;
+      const entries = [...source.inventory.certificates].sort((a, b) => b.findings.length - a.findings.length || a.remaining - b.remaining);
+      node(block, 'p', entries.length + ' certificates in the latest scan. ' + (source.inventory.skipped ?
+        source.inventory.skipped + ' certificates could not be read.' : ''), 'meta');
+      for (const certificate of entries) {
+        const item = node(block, 'details', '', 'trust-draft');
+        node(item, 'summary', (certificate.subject || certificate.serial) + ' · ' + certificate.providerStatus +
+          (certificate.historical ? ' · Prior leaf' : ''));
+        node(item, 'p', 'Expires ' + new Date(certificate.expiresAt).toLocaleDateString(), 'meta');
+        if (certificate.template) node(item, 'p', 'Template · ' + certificate.template, 'meta');
+        node(item, 'code', certificate.fingerprint, 'trust-fingerprint');
+        for (const finding of certificate.findings) node(item, 'p', findings[finding], 'meta');
+        for (const path of certificate.paths) node(item, 'p', path.workflow + ' · ' + path.connection.from + ' → ' + path.connection.to +
+          ' · ' + (path.source === 'last-observed-before-rejection' ? 'Last seen before rejection' : path.source) +
+          (path.owner?.name ? ' · ' + path.owner.name : ''), 'meta');
+        if (!certificate.paths.length) node(item, 'p', 'No matching client-path evidence yet.', 'meta');
+        propose(item, source, certificate);
+      }
+    }
+    if (target.integrations) {
+      const add = node(parent, 'details', '', 'trust-draft');
+      node(add, 'summary', 'Add issuer connection');
+      add.open = view.issuers.length === 0;
+      editor(add);
+    } else if (!view.issuers.length) node(parent, 'p', 'An integration manager can add issuer connections.');
+    actionReview(parent, view.actions ?? []);
+    adcsHistory(parent, view.adcsActions, target);
+  }
+
+  function renderTopology(parent, map, selected) {
+    const labels = new Map(map.services.map(item => [item.id, item.name]));
+    const workflowBlock = section(parent, 'Workflow dependencies');
+    if (!map.workflows.length) node(workflowBlock, 'p', 'Run discovery or add a workflow and its entry service.');
+    for (const workflow of map.workflows) {
+      const details = node(workflowBlock, 'details', '', 'trust-draft');
+      node(details, 'summary', workflow.name + ' · ' + workflow.edges.length + ' connections');
+      const paths = node(details, 'ul', '', 'trust-paths');
+      for (const edge of workflow.edges) {
+        const item = node(paths, 'li', '', 'trust-path');
+        node(item, 'strong', edge.from.name + ' → ' + edge.to.name);
+        node(item, 'p', edge.sources.join(' · ') + ' · ' + (edge.to.ci?.support?.name || 'Support group unresolved'), 'meta');
+      }
+    }
+    const services = section(parent, 'Services and ownership');
+    if (!map.services.length) node(services, 'p', 'No services are mapped.');
+    const list = node(services, 'ul', '', 'trust-paths');
+    for (const service of map.services.filter(item => !item.id.startsWith('entry:'))) {
+      const item = node(list, 'li', service.name, 'trust-path');
+      node(item, 'p', [service.id, service.ci?.name || 'CI not linked', service.ci?.support?.name || 'Support group unresolved',
+        service.manual ? 'Manual correction' : 'Discovered'].join(' · '), 'meta');
+    }
+    const certificates = section(parent, 'Certificates and trust anchors');
+    if (!map.certificates.length) node(certificates, 'p', 'No signed certificate observations or manual links are available.');
+    for (const cert of map.certificates) {
+      const details = node(certificates, 'details', '', 'trust-draft');
+      node(details, 'summary', cert.sha256.slice(0, 12) + '… · ' + (cert.keyType || 'Certificate') +
+        ' · ' + (cert.services.some(link => !link.suppressed) ? 'Linked' : 'Unlinked'));
+      node(details, 'code', cert.sha256, 'trust-fingerprint');
+      for (const issuer of cert.issuers ?? []) node(details, 'p', issuer.label + ' · ' + issuer.status, 'meta');
+      for (const link of cert.sources) node(details, 'p', link.kind + (link.coverage ? ' · ' + link.coverage : ''), 'meta');
+      for (const link of cert.services) node(details, 'p', (labels.get(link.id) ?? link.id) + ' · ' + link.source +
+        (link.suppressed ? ' · Hidden by operator' : ''), 'meta');
+    }
+    const dnsPolicies = map.corrections.filter(item => item.kind === 'dns');
+    if (dnsPolicies.length) {
+      const dns = section(parent, 'Workflow DNS policies');
+      for (const { value } of dnsPolicies) {
+        const entry = node(dns, 'details', '', 'trust-draft');
+        node(entry, 'summary', value.config.name + ' · ' + value.config.recordType + ' · ' + value.workflow);
+        node(entry, 'p', 'Apply this DNS configuration to the observer for this path.', 'meta');
+        node(entry, 'pre', JSON.stringify({ path: value.path, dns: value.config }, null, 2), 'trust-collector-config');
+      }
+    }
+    if (map.windowsStores.length) {
+      const windows = section(parent, 'Windows certificate stores');
+      for (const source of map.windowsStores) {
+        const entry = node(windows, 'details', '', 'trust-draft');
+        node(entry, 'summary', source.host + ' · ' + (labels.get(source.service) ?? source.service));
+        node(entry, 'p', source.observedAt ? 'Last collected ' + new Date(source.observedAt).toLocaleString() : 'Awaiting signed collection', 'meta');
+        for (const store of source.stores) node(entry, 'p', store.name + ' · ' + store.certificates.length + ' public certificates · ' + store.state, 'meta');
+        const enrollment = node(entry, 'details', '', 'trust-draft');
+        node(enrollment, 'summary', 'Windows store collector enrollment');
+        node(enrollment, 'pre', JSON.stringify({ targetSha256: map.targetSha256, enrollment: source.id, revision: source.revision,
+          signingKeyFile: 'observer.pem', coordinator: { origin: window.location.origin, target: selected.id,
+            tokenEnv: 'TRUSTSPAN_COLLECTOR_TOKEN' } }, null, 2), 'trust-collector-config');
+      }
+    }
+    if (!selected.topology) return;
+    const corrections = section(parent, 'Manual corrections');
+    node(corrections, 'p', 'Corrections stay in place when discovery runs again. You can reset them to use discovery evidence.');
+    const allServices = map.services.filter(item => !item.id.startsWith('entry:')).map(item => [item.id, item.name]);
+    const ciChoices = [['', 'No CI change'], ['unlink', 'Unlink the current CI'], ...map.cis.map(ci => [ci.id, ci.name])];
+    const workflows = map.workflows.map(item => [item.id, item.name]);
+    const edit = async (kind, id, value) => {
+      await api('topology', { revision: map.revision, kind, id, value });
+      await render();
+    };
+    const serviceEditor = node(corrections, 'details', '', 'trust-draft');
+    node(serviceEditor, 'summary', 'Add or correct a service');
+    const serviceForm = node(serviceEditor, 'form', '', 'trust-form');
+    const service = field(serviceForm, 'Service', { choices: [['', 'Add a manual service'], ...allServices], optional: true });
+    const serviceId = field(serviceForm, 'Manual service ID', { optional: true });
+    const serviceName = field(serviceForm, 'Service name');
+    const ci = field(serviceForm, 'ServiceNow CI', { choices: ciChoices, optional: true });
+    service.addEventListener('change', () => {
+      serviceId.parentElement.hidden = Boolean(service.value);
+      const saved = map.services.find(item => item.id === service.value);
+      serviceName.value = saved?.name ?? '';
+      ci.value = saved?.ci?.id ?? '';
+    });
+    perform(serviceForm, 'Save service', () => edit('service', service.value || 'manual:' + serviceId.value.trim(),
+      { name: serviceName.value, ci: ci.value === 'unlink' ? '' : ci.value || null }));
+
+    if (allServices.length) {
+      const windowsEditor = node(corrections, 'details', '', 'trust-draft');
+      node(windowsEditor, 'summary', 'Enroll Windows certificate stores');
+      const windowsForm = node(windowsEditor, 'form', '', 'trust-form');
+      const host = field(windowsForm, 'Windows DNS hostname');
+      const service = field(windowsForm, 'Service deployed on the host', { choices: allServices, value: allServices[0][0] });
+      const age = field(windowsForm, 'Maximum store evidence age in hours', { type: 'number', value: 24 });
+      age.min = '1';
+      age.max = '168';
+      perform(windowsForm, 'Save Windows store enrollment', () => edit('windows-store', '', {
+        host: host.value.trim(), service: service.value, maxAgeSeconds: Number(age.value) * 3600,
+      }));
+      const workflowEditor = node(corrections, 'details', '', 'trust-draft');
+      node(workflowEditor, 'summary', 'Add or rename a workflow');
+      const workflowForm = node(workflowEditor, 'form', '', 'trust-form');
+      const workflow = field(workflowForm, 'Workflow ID');
+      const name = field(workflowForm, 'Workflow name');
+      const entry = field(workflowForm, 'Entry service', { choices: allServices, value: allServices[0][0] });
+      perform(workflowForm, 'Save workflow', () => edit('workflow', workflow.value.trim(), { name: name.value, entry: entry.value }));
+
+      const certEditor = node(corrections, 'details', '', 'trust-draft');
+      node(certEditor, 'summary', 'Correct a service certificate link');
+      const certForm = node(certEditor, 'form', '', 'trust-form');
+      const fingerprint = field(certForm, 'Certificate SHA-256 fingerprint');
+      fingerprint.pattern = '[a-fA-F0-9:]{64,95}';
+      const certificateService = field(certForm, 'Service', { choices: allServices, value: allServices[0][0] });
+      const hide = field(certForm, 'Hide this automatic service link', { type: 'checkbox' });
+      perform(certForm, 'Save certificate link', () => edit('certificate', '', { fingerprint: fingerprint.value.replaceAll(':', '').toLowerCase(),
+        service: certificateService.value, hidden: hide.checked }));
+    }
+    if (workflows.length && allServices.length > 1) {
+      const pathEditor = node(corrections, 'details', '', 'trust-draft');
+      node(pathEditor, 'summary', 'Add or hide a dependency');
+      const pathForm = node(pathEditor, 'form', '', 'trust-form');
+      const workflow = field(pathForm, 'Workflow', { choices: workflows, value: workflows[0][0] });
+      const from = field(pathForm, 'From service', { choices: allServices, value: allServices[0][0] });
+      const to = field(pathForm, 'To service', { choices: allServices, value: allServices[1][0] });
+      const hide = field(pathForm, 'Hide this dependency in the discovery review', { type: 'checkbox' });
+      perform(pathForm, 'Save dependency', () => edit('path', '',
+        { workflow: workflow.value, from: from.value, to: to.value, hidden: hide.checked }));
+    }
+    if (workflows.length) {
+      const resolverEditor = node(corrections, 'details', '', 'trust-draft');
+      node(resolverEditor, 'summary', 'Set a workflow DNS policy');
+      const resolverForm = node(resolverEditor, 'form', '', 'trust-form');
+      const workflow = field(resolverForm, 'DNS workflow', { choices: workflows, value: workflows[0][0] });
+      const path = field(resolverForm, 'DNS path', { choices: [] });
+      const name = field(resolverForm, 'Workflow hostname');
+      const zone = field(resolverForm, 'DNS zone');
+      const type = field(resolverForm, 'Record type', { choices: [['A', 'A · IPv4'], ['AAAA', 'AAAA · IPv6']], value: 'A' });
+      const expected = field(resolverForm, 'Expected addresses', { optional: true, hint: 'Use a comma-separated exact set or leave blank to require any usable answer.' });
+      const resolver = field(resolverForm, 'Trusted DNS-over-HTTPS URL', { type: 'url', optional: true, hint: 'Leave blank to use the observer’s system resolver.' });
+      const dnssec = field(resolverForm, 'Require DNSSEC validation from the trusted resolver', { type: 'checkbox' });
+      const zoneOptions = node(resolverForm, 'details', '', 'trust-draft');
+      node(zoneOptions, 'summary', 'Zone records and policy');
+      const collectZone = field(zoneOptions, 'Check zone records using the trusted resolver', { type: 'checkbox' });
+      const nameservers = field(zoneOptions, 'Expected nameservers', { optional: true, hint: 'Enter an exact comma-separated set, or leave blank to observe the set.' });
+      const compareCaa = field(zoneOptions, 'Compare CAA records to an exact set', { type: 'checkbox' });
+      const caa = field(zoneOptions, 'Expected CAA records', { type: 'textarea', optional: true,
+        hint: 'Enter one record per line as flags, tag, and value. A blank set expects zero CAA records at the zone apex.' });
+      const requireDs = field(zoneOptions, 'Require authenticated DNSSEC delegation', { type: 'checkbox' });
+      const collectEffective = field(zoneOptions, 'Check effective CAA for the workflow hostname', { type: 'checkbox' });
+      const compareEffective = field(zoneOptions, 'Compare effective CAA to an exact set', { type: 'checkbox' });
+      const effectiveCaa = field(zoneOptions, 'Expected effective CAA records', { type: 'textarea', optional: true,
+        hint: 'Enter flags, tag, and value on each line. An empty set expects no effective CAA records.' });
+      const updateZoneInputs = () => {
+        nameservers.disabled = compareCaa.disabled = requireDs.disabled = !collectZone.checked;
+        caa.disabled = !collectZone.checked || !compareCaa.checked;
+        compareEffective.disabled = !collectEffective.checked;
+        effectiveCaa.disabled = !collectEffective.checked || !compareEffective.checked;
+      };
+      collectZone.addEventListener('change', updateZoneInputs);
+      compareCaa.addEventListener('change', updateZoneInputs);
+      collectEffective.addEventListener('change', updateZoneInputs);
+      compareEffective.addEventListener('change', updateZoneInputs);
+      function loadPolicy() {
+        const saved = dnsPolicies.find(item => item.value.workflow === workflow.value && item.value.path === path.value)?.value.config;
+        name.value = saved?.name ?? '';
+        zone.value = saved?.zone ?? '';
+        type.value = saved?.recordType ?? 'A';
+        expected.value = saved?.expectedAddresses.join(', ') ?? '';
+        resolver.value = saved?.resolverUrl ?? '';
+        dnssec.checked = Boolean(saved?.requireDnssec);
+        collectZone.checked = Boolean(saved?.zoneChecks);
+        nameservers.value = saved?.zoneChecks?.expectedNameservers.join(', ') ?? '';
+        compareCaa.checked = Array.isArray(saved?.zoneChecks?.expectedCaa);
+        caa.value = saved?.zoneChecks?.expectedCaa?.join('\n') ?? '';
+        requireDs.checked = Boolean(saved?.zoneChecks?.requireDs);
+        collectEffective.checked = Boolean(saved?.effectiveCaa);
+        compareEffective.checked = Array.isArray(saved?.effectiveCaa?.expected);
+        effectiveCaa.value = saved?.effectiveCaa?.expected?.join('\n') ?? '';
+        updateZoneInputs();
+      }
+      function loadPaths() {
+        path.replaceChildren();
+        const selectedWorkflow = map.workflows.find(item => item.id === workflow.value);
+        for (const edge of selectedWorkflow?.edges ?? []) node(path, 'option', edge.from.name + ' → ' + edge.to.name).value = edge.id;
+        loadPolicy();
+      }
+      workflow.addEventListener('change', loadPaths);
+      path.addEventListener('change', loadPolicy);
+      loadPaths();
+      perform(resolverForm, 'Save DNS policy', () => edit('dns', '', { workflow: workflow.value, path: path.value, config: {
+        name: name.value.trim(), zone: zone.value.trim(), recordType: type.value, resolverUrl: resolver.value.trim(),
+        requireDnssec: dnssec.checked, expectedAddresses: split(expected.value),
+        ...(collectZone.checked && { zoneChecks: { expectedNameservers: split(nameservers.value),
+          expectedCaa: compareCaa.checked ? caa.value.split(/\r?\n/).map(line => line.trimStart()).filter(line => line.trim()) : null,
+          requireDs: requireDs.checked } }),
+        ...(collectEffective.checked && { effectiveCaa: { expected: compareEffective.checked ?
+          effectiveCaa.value.split(/\r?\n/).map(line => line.trimStart()).filter(line => line.trim()) : null } }),
+      } }));
+    }
+    if (map.corrections.length) {
+      const history = node(corrections, 'details', '', 'trust-draft');
+      node(history, 'summary', 'Reset a saved correction');
+      for (const correction of map.corrections) {
+        const form = node(history, 'form', '', 'trust-form');
+        node(form, 'p', correction.kind + ' · ' + (correction.value.name ?? correction.value.fingerprint ?? correction.value.config?.name ??
+          [labels.get(correction.value.from), labels.get(correction.value.to)].filter(Boolean).join(' → ')), 'meta');
+        perform(form, 'Reset correction', () => edit(correction.kind, correction.id, null));
+      }
+    }
+  }
+
+  function renderManagedKeys(parent, view, target) {
+    const editable = Boolean(target.integrations);
+    const vaultEditable = editable && view.storageReady;
+    const cloudEditable = editable && view.awsRoles?.length;
+    function actionEditor(container, source, access) {
+      const details = node(container, 'details', '', 'trust-draft');
+      node(details, 'summary', access?.active ? 'Edit key action access' : 'Enroll key action access');
+      const form = node(details, 'form', '', 'trust-form');
+      const token = field(form, 'Separate Vault action token', { type: 'password', optional: Boolean(access?.active),
+        hint: 'Scope the token to rotate or update verification policy for this named signing key.' });
+      const rotate = field(form, 'Allow signing-key rotation', { type: 'checkbox', value: access?.rotate });
+      const retire = field(form, 'Allow retirement of the oldest enabled signing version', { type: 'checkbox', value: access?.retire });
+      const binding = { source: source.id, sourceRevision: source.revision, revision: access?.revision ?? null };
+      perform(form, 'Save managed key action access', async () => {
+        await api('managed-key-access', { ...binding, token: token.value, configuration: { rotate: rotate.checked, retire: retire.checked } });
+        await render();
+      });
+      if (access) perform(node(details, 'form', '', 'trust-form'), 'Remove key action access', async () => {
+        await api('managed-key-access', { ...binding, token: '', configuration: null });
+        await render();
+      });
+    }
+
+    function kmsActionEditor(container, source, access) {
+      if (!access?.roles?.length && !access?.revision) return;
+      const details = node(container, 'details', '', 'trust-draft');
+      node(details, 'summary', access.active ? 'Edit KMS action access' : 'Enroll KMS action access');
+      const binding = { source: source.id, sourceRevision: source.revision, revision: access.revision };
+      if (access.roles?.length) {
+        const form = node(details, 'form', '', 'trust-form');
+        const role = field(form, 'AWS action role', { choices: access.roles.map(arn => [arn, arn]),
+          value: access.roles.includes(access.roleArn) ? access.roleArn : access.roles[0] });
+        const cutover = field(form, 'Allow approved alias cutovers', { type: 'checkbox', value: access.cutover });
+        const disable = field(form, 'Allow approved predecessor retirement', { type: 'checkbox', value: access.disable });
+        perform(form, 'Save KMS action access', async () => {
+          await api('managed-key-access', { ...binding, token: '', configuration: { roleArn: role.value, cutover: cutover.checked, disable: disable.checked } });
+          await render();
+        });
+      }
+      if (access.revision) perform(node(details, 'form', '', 'trust-form'), 'Remove KMS action access', async () => {
+        await api('managed-key-access', { ...binding, token: '', configuration: null });
+        await render();
+      });
+    }
+
+    function requestAction(container, source, access) {
+      const current = source.observation;
+      const aws = source.kind === 'aws-kms';
+      if (target.keyActions !== 'operator' || !access?.active || !['current', ...(aws ? ['partial'] : [])].includes(source.coverage) || !current?.publicSigning) return;
+      if (aws ? current.keyState !== 'Enabled' || !source.reference.startsWith('alias/') :
+        current.supportsEncryption || current.exportable || current.imported || current.autoRotate !== 0) return;
+      const choices = aws ? [...(access.cutover ? [['cutover', 'Switch the KMS alias']] : []),
+        ...(access.disable ? [['disable', 'Retire the predecessor key']] : [])] :
+        [...(access.rotate ? [['rotate', 'Rotate signing key']] : []),
+          ...(access.retire && current.minVerify < current.latest ? [['retire', 'Retire signing version ' + current.minVerify]] : [])];
+      if (!choices.length) return;
+      const details = node(container, 'details', '', 'trust-draft');
+      node(details, 'summary', 'Request a managed key change');
+      const form = node(details, 'form', '', 'trust-form');
+      const action = field(form, 'Key action', { choices, value: choices[0][0] });
+      const successor = aws ? field(form, 'Successor KMS key ARN', { optional: true }) : null;
+      if (successor) {
+        const showSuccessor = () => {
+          successor.closest('label').style.display = action.value === 'cutover' ? '' : 'none';
+          successor.required = action.value === 'cutover';
+        };
+        action.addEventListener('change', showSuccessor);
+        showSuccessor();
+      }
+      const reason = field(form, 'Key change reason', { type: 'textarea' });
+      reason.minLength = 10;
+      reason.maxLength = 1200;
+      perform(form, 'Request key approval', async () => {
+        await api('managed-key-action?operation=propose', { source: source.id, action: action.value, reason: reason.value.trim(),
+          ...(action.value === 'cutover' && { successor: successor.value.trim() }) });
+        await render();
+      });
+    }
+
+    function actionReviews() {
+      if (!view.actions?.length) return;
+      const block = section(parent, 'Managed key requests');
+      for (const record of view.actions) {
+        const { proposal } = record;
+        const aws = ['cutover', 'disable'].includes(proposal.action);
+        const provider = aws ? 'AWS KMS' : 'Vault';
+        const captions = { pending: 'Awaiting approval', approved: 'Approved', cancelled: 'Withdrawn', dispatching: 'Sent to ' + provider,
+          uncertain: 'Waiting for ' + provider + ' read-back', 'provider-observed': provider + ' state observed', 'provider-rejected': provider + ' denied the write' };
+        const query = 'managed-key-action?id=' + proposal.id;
+        const item = node(block, 'details', '', 'trust-draft');
+        const title = { rotate: 'Rotation', cutover: 'Alias cutover', disable: 'KMS retirement', retire: 'Retirement' }[proposal.action];
+        node(item, 'summary', [title, proposal.source, captions[record.status] ?? words(record.status)].join(' · '));
+        node(item, 'p', proposal.reason);
+        node(item, 'p', 'Requested by ' + proposal.operator + (record.approval ? ' · Approved by ' + record.approval.actor : ''), 'meta');
+        if (aws) {
+          node(item, 'p', proposal.before.alias, 'meta trust-fingerprint');
+          node(item, 'p', 'Predecessor ' + proposal.before.previous.version, 'meta trust-fingerprint');
+          if (proposal.before.previous.fingerprint) node(item, 'code', proposal.before.previous.fingerprint, 'trust-fingerprint');
+          node(item, 'p', 'Successor ' + proposal.before.successor.version, 'meta trust-fingerprint');
+          if (proposal.before.successor.fingerprint) node(item, 'code', proposal.before.successor.fingerprint, 'trust-fingerprint');
+        } else {
+          node(item, 'p', proposal.action === 'rotate' ? 'Current version ' + proposal.before.latest :
+            'Retire version ' + proposal.before.previous.version + ' · Successor version ' + proposal.before.successor.version, 'meta');
+          node(item, 'code', proposal.before.previous.fingerprint, 'trust-fingerprint');
+        }
+        const paths = node(item, 'ul', '', 'trust-paths');
+        for (const path of proposal.impact) node(paths, 'li', [path.workflow, path.vantage, path.owner].filter(Boolean).join(' · '), 'trust-path');
+        const open = ['pending', 'approved'].includes(record.status);
+        if (open && target.keyActions === 'approver') {
+          const download = node(item, 'button', 'Download key approval request', 'plain');
+          download.type = 'button';
+          download.addEventListener('click', () => downloadTrustRecord('key-approval-' + proposal.id.slice(0, 12), proposal));
+          const form = node(item, 'form', '', 'trust-form');
+          const signed = field(form, 'Signed key approval', { type: 'file' });
+          signed.accept = '.json,application/json';
+          perform(form, 'Submit key approval', async () => {
+            if (signed.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
+            await api(query + '&operation=approve', JSON.parse(await signed.files[0].text()));
+            await render();
+          });
+        }
+        if (target.keyActions === 'operator' && proposal.operator === target.principal) {
+          const buttons = [...(open ? [['cancel', 'Withdraw key request']] : []),
+            ...(record.status === 'approved' ? [['execute', 'Execute approved key change']] : []),
+            ...(['uncertain', 'dispatching'].includes(record.status) ? [['reconcile', 'Check ' + provider + ' status']] : [])];
+          for (const [operation, label] of buttons) perform(node(item, 'form', '', 'trust-form'), label, async () => {
+            await api(query + '&operation=' + operation, {});
+            await render();
+          });
+        }
+        if (record.result) {
+          if (aws) {
+            node(item, 'p', 'Alias now resolves to ' + record.result.active.version, 'meta trust-fingerprint');
+            if (record.result.retired) node(item, 'p', 'KMS reports the predecessor disabled.', 'meta');
+          } else node(item, 'p', 'Active version ' + record.result.latest + ' · Verification floor ' + record.result.minVerify, 'meta');
+          node(item, 'p', record.acknowledged ? provider + ' acknowledged the write.' :
+            provider + ' returned the expected state. The write response remains unconfirmed.', 'meta');
+          if (record.requestId) node(item, 'p', 'AWS request ID ' + record.requestId, 'meta trust-fingerprint');
+          const checks = node(item, 'details', '', 'trust-draft');
+          node(checks, 'summary', 'Key client evidence');
+          const status = node(checks, 'p', '', 'meta');
+          status.setAttribute('role', 'status');
+          checks.addEventListener('toggle', async () => {
+            if (!checks.open) return;
+            status.textContent = 'Checking current evidence…';
+            try {
+              const report = await api(query);
+              status.textContent = report.client === 'verified' ? 'Affected verifier paths verified' : 'Awaiting fresh evidence from affected verifiers';
+            } catch (error) { status.textContent = error.message; }
+          });
+        }
+        perform(node(item, 'form', '', 'trust-form'), 'Download signed key action report', async () => {
+          const report = await api(query);
+          downloadTrustRecord('managed-key-action-' + proposal.id.slice(0, 12), report.evidence);
+        }, { pending: 'Reading evidence…', success: '' });
+      }
+    }
+
+    function commonFields(form, source) {
+      const id = field(form, 'Connection ID', { value: source?.id ?? '' });
+      id.pattern = '[a-z][a-z0-9-]{0,62}';
+      id.readOnly = Boolean(source);
+      const label = field(form, 'Connection name', { value: source?.label });
+      return { id, label };
+    }
+
+    function scheduleAndBindings(form, source) {
+      const interval = field(form, 'Refresh interval in minutes', { type: 'number', value: source?.intervalMinutes ?? 5 });
+      interval.min = '1';
+      interval.max = '1440';
+      const choices = node(form, 'details', '', 'trust-draft');
+      node(choices, 'summary', 'Link verifier paths manually');
+      const bindingKey = item => item.workflow + '/' + item.path;
+      const saved = new Set((source?.bindings ?? []).map(bindingKey));
+      const paths = view.paths.map(({ workflow, path, name, from, to }) => {
+        const binding = { workflow, path };
+        return { binding, control: field(choices, name + ' · ' + from + ' → ' + to,
+          { type: 'checkbox', value: saved.has(bindingKey(binding)) }) };
+      });
+      if (!paths.length) node(choices, 'p', 'Enroll a signed webhook, federation, or artifact verifier on a required workflow path.');
+      const orphaned = (source?.bindings ?? []).filter(binding => !paths.some(path => bindingKey(path.binding) === bindingKey(binding)));
+      if (orphaned.length) node(choices, 'p', 'Saving removes links to verifier paths that are no longer enrolled.', 'meta');
+      return () => ({ intervalMinutes: interval.valueAsNumber, bindings: paths.filter(item => item.control.checked).map(item => item.binding) });
+    }
+
+    function vaultEditor(container, source) {
+      const form = node(container, 'form', '', 'trust-settings-form');
+      const { id, label } = commonFields(form, source);
+      const origin = field(form, 'Vault HTTPS origin', { type: 'url', value: source?.origin });
+      const namespace = field(form, 'Vault namespace', { value: source?.namespace, optional: true });
+      const scope = field(form, 'Transit mount', { value: source?.scope ?? 'transit' });
+      const name = field(form, 'Transit key name', { value: source?.name });
+      const token = field(form, 'Vault Transit inventory token', { type: 'password', optional: Boolean(source),
+        hint: 'Grant read access to this named key’s metadata. Leave blank when keeping the current token and key.' });
+      const settings = scheduleAndBindings(form, source);
+      perform(form, 'Save managed key connection', async () => {
+        await api('managed-keys', { id: id.value.trim(), revision: source?.revision ?? null, token: token.value,
+          configuration: { label: label.value.trim(), origin: origin.value.trim(), namespace: namespace.value.trim(),
+            scope: scope.value.trim(), name: name.value.trim(), ...settings() } });
+        await render();
+      });
+    }
+
+    function kmsEditor(container, source) {
+      const form = node(container, 'form', '', 'trust-settings-form');
+      const { id, label } = commonFields(form, source);
+      const role = field(form, 'AWS inventory role', { choices: view.awsRoles.map(arn => [arn, arn]),
+        value: view.awsRoles.includes(source?.roleArn) ? source.roleArn : view.awsRoles[0] });
+      const region = field(form, 'AWS Region', { value: source?.region });
+      const ref = field(form, 'KMS alias or key ARN', { value: source?.reference });
+      const find = node(form, 'details', '', 'trust-draft');
+      node(find, 'summary', 'Discover aliases');
+      const aliasPrefix = field(find, 'Alias prefix', { value: 'alias/' });
+      const lookup = node(find, 'button', 'Find KMS aliases', 'plain');
+      lookup.type = 'button';
+      const status = node(find, 'p', '', 'meta');
+      status.setAttribute('role', 'status');
+      const selection = node(find, 'div');
+      const clearDiscovery = () => { selection.replaceChildren(); status.textContent = ''; };
+      role.addEventListener('change', clearDiscovery);
+      region.addEventListener('input', clearDiscovery);
+      aliasPrefix.addEventListener('input', clearDiscovery);
+      lookup.addEventListener('click', async () => {
+        const input = { roleArn: role.value, region: region.value.trim(), prefix: aliasPrefix.value.trim() };
+        lookup.disabled = true;
+        clearDiscovery();
+        status.textContent = 'Reading aliases…';
+        try {
+          const found = await api('managed-key-discovery', input);
+          if (role.value !== input.roleArn || region.value.trim() !== input.region || aliasPrefix.value.trim() !== input.prefix) return;
+          status.textContent = (found.aliases.length ? found.aliases.length + (found.aliases.length === 1 ? ' alias found' : ' aliases found') :
+            'No matching customer aliases') + (found.partial ? ' · Partial coverage' : '');
+          if (!found.aliases.length) return;
+          const discovered = field(selection, 'Discovered alias', { value: found.aliases[0].name,
+            choices: found.aliases.map(item => [item.name, item.name + ' · …' + item.keyArn.slice(-12)]) });
+          const choose = node(selection, 'button', 'Use selected alias', 'plain');
+          choose.type = 'button';
+          choose.addEventListener('click', () => { ref.value = discovered.value; ref.focus(); });
+        } catch (error) { status.textContent = error.message; }
+        finally { lookup.disabled = false; }
+      });
+      const settings = scheduleAndBindings(form, source);
+      perform(form, 'Save KMS key connection', async () => {
+        await api('managed-keys', { id: id.value.trim(), revision: source?.revision ?? null, token: '',
+          configuration: { kind: 'aws-kms', label: label.value.trim(), roleArn: role.value, region: region.value.trim(),
+            reference: ref.value.trim(), ...settings() } });
+        await render();
+      });
+    }
+    if (!view.sources.length) node(parent, 'p', 'No managed keys are enrolled for this target.');
+    for (const source of view.sources) {
+      const block = section(parent, source.label);
+      const access = view.actionAccess?.[source.id];
+      const aws = source.kind === 'aws-kms';
+      node(block, 'p', [aws ? 'AWS KMS' : 'Vault Transit', source.coverage, source.observation && 'Observed ' + new Date(source.observation.observedAt).toLocaleString()]
+        .filter(Boolean).join(' · '), 'meta');
+      if (source.error) node(block, 'p', source.error, 'meta');
+      if (source.observation) {
+        const snapshot = source.observation;
+        node(block, 'p', snapshot.algorithm + ' · ' + (aws ?
+          (source.coverage === 'stale' ? 'Last observed state ' : '') + snapshot.keyState : 'Latest version ' + snapshot.latest));
+        if (aws) {
+          node(block, 'p', source.reference + ' · ' + source.region, 'meta trust-fingerprint');
+          if (snapshot.usage) node(block, 'p', { SIGN_VERIFY: 'Signing and verification', ENCRYPT_DECRYPT: 'Encryption and decryption',
+            GENERATE_VERIFY_MAC: 'MAC generation and verification', KEY_AGREEMENT: 'Key agreement', ENCAPSULATE_DECAPSULATE: 'Key encapsulation' }[snapshot.usage] ??
+            snapshot.usage, 'meta');
+        }
+        else node(block, 'p', (snapshot.supportsSigning ? 'Vault verification floor' : 'Vault decryption floor') + ' · version ' + snapshot.minVerify, 'meta');
+        if (snapshot.exportable) node(block, 'p', 'Vault reports that key export is enabled.', 'meta');
+        const versions = node(block, 'details', '', 'trust-draft');
+        node(versions, 'summary', aws ? 'Observed key identities' : 'Observed key versions');
+        for (const { version, fingerprint, retained, providerState, stateCoverage } of snapshot.versions) {
+          const key = aws ? 'KMS key …' + version.slice(-12) + ' · ' +
+            (stateCoverage === 'current' && ['current', 'partial'].includes(source.coverage) ? providerState : 'Provider state unverified') : 'Version ' + version;
+          node(versions, 'p', key + (retained ? ' · Previously observed public key' : '') +
+            (!aws && version < snapshot.minVerify ? ' · Below Vault verification or decryption floor' : ''), 'meta');
+          if (fingerprint) node(versions, 'code', fingerprint, 'trust-fingerprint');
+        }
+      }
+      if (source.matches.length) {
+        const paths = node(block, 'ul', '', 'trust-paths');
+        for (const item of source.matches) {
+          const path = node(paths, 'li', '', 'trust-path');
+          node(path, 'strong', item.name + ' · ' + item.from + ' → ' + item.to);
+          const match = item.versions ? 'Public key matches multiple provider keys' :
+            aws ? 'KMS key …' + item.version?.slice(-12) : 'version ' + item.version;
+          node(path, 'div', [item.owner?.name ?? 'Owner unresolved', item.vantage,
+            item.basis === 'signed-verifier' ? 'Signed verifier · ' + match + ' · ' + words(item.client) :
+              'Manually linked · client evidence unverified'].filter(Boolean).join(' · '), 'meta');
+        }
+      } else node(block, 'p', 'No signed verifier matches or manual workflow links.', 'meta');
+      requestAction(block, source, access);
+      if (aws ? editable : vaultEditable) {
+        perform(node(block, 'form', '', 'trust-form'), 'Refresh key inventory', async () => {
+          await api('refresh-key', { id: source.id });
+          await render();
+        });
+        if (!aws || cloudEditable) {
+          const edit = node(block, 'details', '', 'trust-draft');
+          node(edit, 'summary', aws ? 'Edit KMS key connection' : 'Edit managed key connection');
+          if (aws) kmsEditor(edit, source);
+          else vaultEditor(edit, source);
+        }
+        if (aws) kmsActionEditor(block, source, access);
+        else actionEditor(block, source, access);
+        const disconnect = node(block, 'details', '', 'trust-draft');
+        node(disconnect, 'summary', 'Remove this connection');
+        perform(node(disconnect, 'form', '', 'trust-form'), 'Remove managed key connection', async () => {
+          await api('managed-keys', { id: source.id, revision: source.revision, configuration: null, token: '' });
+          await render();
+        });
+      }
+    }
+    if (vaultEditable) {
+      const add = node(parent, 'details', '', 'trust-draft');
+      node(add, 'summary', 'Add Vault Transit key');
+      add.open = !view.sources.length;
+      vaultEditor(add);
+    }
+    if (cloudEditable) {
+      const add = node(parent, 'details', '', 'trust-draft');
+      node(add, 'summary', 'Add AWS KMS key');
+      add.open = !view.sources.length && !vaultEditable;
+      kmsEditor(add, null);
+    }
+    actionReviews();
+  }
+
+  function renderDnsProviders(parent, view, target) {
+    const editable = target.integrations && view.storageReady;
+    const providerName = kind => kind === 'route53' ? 'Route 53' : 'Cloudflare';
+    function editor(container, source, kind = source?.kind ?? 'cloudflare') {
+      const route = kind === 'route53';
+      const provider = providerName(kind);
+      const form = node(container, 'form', '', 'trust-settings-form');
+      const id = field(form, 'DNS connection ID', { value: source?.id ?? '' });
+      id.pattern = '[a-z][a-z0-9-]{0,62}';
+      id.readOnly = Boolean(source);
+      const name = field(form, 'DNS connection name', { value: source?.label });
+      const account = route ? null : field(form, 'Cloudflare account ID', { value: source?.accountId });
+      if (account) account.pattern = '[a-f0-9]{32}';
+      const role = route ? field(form, 'Route 53 inventory role', { value: source?.readRole,
+        choices: [['', 'Choose an approved role'], ...(view.route53Roles ?? []).map(arn => [arn, arn])] }) : null;
+      const interval = field(form, 'DNS refresh interval in minutes', { type: 'number', value: source?.intervalMinutes ?? 5 });
+      interval.min = '1';
+      interval.max = '1440';
+      const token = route ? null : field(form, 'Cloudflare DNS read token', { type: 'password', optional: Boolean(source),
+        hint: 'Use Zone Read and DNS Read on the selected zones.' });
+      const chosen = new Map((source?.zones ?? []).map(zone =>
+        [zone.id, { id: zone.id, name: zone.name, ...(route && { visibility: zone.visibility }) }]));
+      const selected = node(form, 'div');
+      const selectedStatus = node(form, 'p', '', 'meta');
+      selectedStatus.setAttribute('role', 'status');
+      function showSelected() {
+        selected.replaceChildren();
+        for (const zone of chosen.values()) {
+          const row = node(selected, 'div', '', 'trust-heading');
+          node(row, 'span', [zone.name, zone.visibility, ...(route ? [zone.id] : [])].filter(Boolean).join(' · '));
+          const remove = node(row, 'button', 'Remove ' + zone.name, 'plain');
+          remove.type = 'button';
+          remove.addEventListener('click', () => { chosen.delete(zone.id); showSelected(); });
+        }
+        selectedStatus.textContent = chosen.size ? chosen.size + (chosen.size === 1 ? ' zone selected' : ' zones selected') : 'Select at least one zone.';
+      }
+      const addZone = zone => {
+        if (chosen.size >= 16 && !chosen.has(zone.id)) {
+          selectedStatus.textContent = 'Select up to sixteen zones per connection.';
+          return;
+        }
+        chosen.set(zone.id, zone);
+        showSelected();
+      };
+      showSelected();
+      const discover = node(form, 'details', '', 'trust-draft');
+      node(discover, 'summary', 'Find ' + provider + ' zones');
+      const lookup = node(discover, 'button', 'Discover DNS zones', 'plain');
+      lookup.type = 'button';
+      const lookupStatus = node(discover, 'p', '', 'meta');
+      lookupStatus.setAttribute('role', 'status');
+      const results = node(discover, 'div');
+      const resetDiscovery = () => { results.replaceChildren(); lookupStatus.textContent = ''; };
+      account?.addEventListener('input', resetDiscovery);
+      token?.addEventListener('input', resetDiscovery);
+      role?.addEventListener('change', resetDiscovery);
+      lookup.addEventListener('click', async () => {
+        const draft = { id: id.value.trim(), revision: source?.revision ?? null,
+          ...(route ? { kind, readRole: role.value } : { accountId: account.value.trim(), token: token.value.trim() }) };
+        lookup.disabled = true;
+        resetDiscovery();
+        lookupStatus.textContent = 'Reading account zones…';
+        try {
+          const data = await api('dns-provider-discovery', draft);
+          if (route ? draft.readRole !== role.value : draft.accountId !== account.value.trim() || draft.token !== token.value.trim()) return;
+          lookupStatus.textContent = (data.zones.length ? data.zones.length + (data.zones.length === 1 ? ' zone found' : ' zones found') :
+            'No zones found in this account') + (data.partial ? ' · Partial coverage' : '');
+          if (!data.zones.length) return;
+          const choice = field(results, 'Discovered DNS zone', { value: data.zones[0].id,
+            choices: data.zones.map(zone => [zone.id, [zone.name, zone.visibility, ...(route ? [zone.id] : [])].filter(Boolean).join(' · ')]) });
+          const add = node(results, 'button', 'Add selected DNS zone', 'plain');
+          add.type = 'button';
+          add.addEventListener('click', () => {
+            const zone = data.zones.find(item => item.id === choice.value);
+            if (zone) addZone({ id: zone.id, name: zone.name, ...(route && { visibility: zone.visibility }) });
+          });
+        } catch (error) { lookupStatus.textContent = error.message; }
+        finally { lookup.disabled = false; }
+      });
+      const manual = node(form, 'details', '', 'trust-draft');
+      node(manual, 'summary', 'Enter a zone manually');
+      const manualName = field(manual, provider + ' zone name', { optional: true });
+      const manualId = field(manual, provider + ' zone ID', { optional: true });
+      const visibility = route ? field(manual, 'Route 53 zone visibility', { choices: [['public', 'Public'], ['private', 'Private']], value: 'public' }) : null;
+      const addManual = node(manual, 'button', 'Add manual DNS zone', 'plain');
+      addManual.type = 'button';
+      addManual.addEventListener('click', () => {
+        const name = manualName.value.trim();
+        const id = manualId.value.trim();
+        if (!name || !(route ? /^Z[A-Z0-9]{1,31}$/ : /^[a-f0-9]{32}$/).test(id)) {
+          selectedStatus.textContent = route ? 'Enter a zone name and its Route 53 hosted zone ID.' : 'Enter the zone name and its 32-character Cloudflare ID.';
+          return;
+        }
+        addZone({ name, id, ...(route && { visibility: visibility.value }) });
+        manualName.value = '';
+        manualId.value = '';
+      });
+      perform(form, 'Save DNS provider connection', async () => {
+        if (!chosen.size) throw new Error('Select at least one DNS zone.');
+        await api('dns-providers', { id: id.value.trim(), revision: source?.revision ?? null, token: token?.value.trim() ?? '',
+          configuration: { label: name.value.trim(), intervalMinutes: interval.valueAsNumber, zones: [...chosen.values()],
+            ...(route ? { kind, readRole: role.value } : { accountId: account.value.trim() }) } });
+        await render();
+      });
+    }
+
+    function changeRequests(container) {
+      const records = view.actions ?? [];
+      if (!records.length) return;
+      const group = section(container, 'DNS change requests');
+      for (const record of records) {
+        const { proposal, status } = record;
+        const provider = providerName(proposal.provider);
+        const statuses = { pending: 'Awaiting approval', approved: 'Approved', dispatching: 'Sending to ' + provider,
+          uncertain: provider + ' result unconfirmed', 'provider-observed': 'Observed in ' + provider,
+          'provider-rejected': proposal.provider === 'route53' ? 'Route 53 rejected the change' : 'Cloudflare denied access', cancelled: 'Withdrawn' };
+        const query = 'dns-action?id=' + encodeURIComponent(proposal.id);
+        const detail = node(group, 'details', '', 'trust-draft');
+        node(detail, 'summary', [proposal.name, proposal.type, statuses[status]].join(' · '));
+        for (const [label, rows] of [['Before', proposal.before], ['After', proposal.after]]) {
+          node(detail, 'p', label + ' · ' + rows.map(row => row.content).join(' | '), 'meta');
+        }
+        const impact = node(detail, 'ul', '', 'trust-paths');
+        for (const path of proposal.impact) node(impact, 'li', [path.workflow, path.owner, path.vantage].filter(Boolean).join(' · '), 'trust-path');
+        const pending = ['pending', 'approved'].includes(status);
+        if (pending && target.dnsActions === 'approver') {
+          const download = node(detail, 'button', 'Download DNS approval request', 'plain');
+          download.type = 'button';
+          download.addEventListener('click', () => downloadTrustRecord('dns-approval-' + proposal.id.slice(0, 12), proposal));
+          const form = node(detail, 'form', '', 'trust-form');
+          const signed = field(form, 'Signed DNS approval', { type: 'file' });
+          signed.accept = '.json,application/json';
+          perform(form, 'Submit DNS approval', async () => {
+            if (signed.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
+            await api(query + '&operation=approve', JSON.parse(await signed.files[0].text()));
+            await render();
+          });
+        }
+        if (target.dnsActions === 'operator' && proposal.operator === target.principal) {
+          const action = (operation, label) => perform(node(detail, 'form', '', 'trust-form'), label, async () => {
+            await api(query + '&operation=' + operation, {});
+            await render();
+          });
+          if (status === 'approved') action('execute', 'Execute approved DNS change');
+          if (pending) action('cancel', 'Withdraw DNS request');
+          if (['dispatching', 'uncertain'].includes(status)) action('reconcile', 'Check ' + provider + ' result');
+        }
+        if (record.result) {
+          node(detail, 'p', 'Provider read-back · ' + new Date(record.result.at).toLocaleString(), 'meta');
+          if (record.acknowledged === false) node(detail, 'p', provider + '’s write response was unavailable.', 'meta');
+          if (record.providerReceipt) node(detail, 'p', 'Route 53 submission receipt · ' + record.providerReceipt.status + ' · ' + record.providerReceipt.id, 'meta');
+          const proof = node(detail, 'p', '', 'meta');
+          proof.setAttribute('role', 'status');
+          detail.addEventListener('toggle', async () => {
+            if (!detail.open) return;
+            proof.textContent = 'Checking signed client evidence…';
+            try {
+              const report = await api(query);
+              proof.textContent = report.client === 'verified' ? 'Affected client paths verified' : 'Awaiting fresh signed client evidence';
+            } catch (error) {
+              proof.textContent = error.message;
+            }
+          });
+        }
+        perform(node(detail, 'form', '', 'trust-form'), 'Download signed DNS change report', async () => {
+          const { evidence } = await api(query);
+          downloadTrustRecord('dns-change-' + proposal.id.slice(0, 12), evidence);
+        }, { pending: 'Reading evidence…', success: '' });
+      }
+    }
+
+    function writeAccess(container, source, zone) {
+      const route = source.kind === 'route53';
+      if (!target.integrations || !route && !editable) return;
+      const access = view.actionAccess?.[zone.id];
+      const details = node(container, 'details', '', 'trust-draft');
+      node(details, 'summary', 'DNS write access · ' + (access?.active ? 'Enabled' : 'Disabled'));
+      const form = node(details, 'form', '', 'trust-settings-form');
+      const secret = route ? field(form, 'Route 53 action role', { value: access?.roleArn,
+        choices: [['', 'Choose a role approved for this zone'], ...(access?.roles ?? []).map(arn => [arn, arn])] }) :
+        field(form, 'Cloudflare DNS write token', { type: 'password', hint: 'Use a separate DNS Write token restricted to this zone.' });
+      const configure = async value => {
+        await api('dns-write-access', { source: source.id, zone: zone.id, revision: access?.revision ?? null, [route ? 'roleArn' : 'token']: value });
+        await render();
+      };
+      perform(form, 'Save DNS write access', () => configure(secret.value.trim()));
+      if (access?.revision) perform(node(details, 'form', '', 'trust-form'), 'Remove DNS write access', () => configure(null));
+    }
+
+    function recordList(container, zone, source) {
+      const log = node(container, 'details', '', 'trust-draft');
+      node(log, 'summary', 'Provider records · ' + zone.observation.recordsCount);
+      const contents = node(log, 'div');
+      log.addEventListener('toggle', async () => {
+        if (!log.open || log.dataset.loaded) return;
+        log.dataset.loaded = 'true';
+        contents.replaceChildren();
+        const status = node(contents, 'p', 'Loading provider records…', 'meta');
+        status.setAttribute('role', 'status');
+        try {
+          const { records } = await api('dns-providers?zone=' + encodeURIComponent(zone.id));
+          status.textContent = records.length ? '' : 'No supported records in this snapshot.';
+          const list = node(contents, 'ul', '', 'trust-paths');
+          for (const record of records) {
+            const value = record.proxied ? 'Proxied' : record.type === 'DS' ?
+              [record.content.keyTag, record.content.algorithm, record.content.digestType, record.content.digest].join(' ') : record.content;
+            const row = node(list, 'li', '', 'trust-path');
+            const ttl = record.alias ? 'Route 53 alias' : record.ttl === 1 && source.kind !== 'route53' ? 'Auto TTL' : record.ttl + ' s';
+            node(row, 'span', [record.name, record.type, value, ttl, record.routing === 'policy' ? 'Routing policy' : null]
+              .filter(Boolean).join(' · '), 'meta trust-fingerprint');
+            if (target.dnsActions === 'operator' && view.actionAccess?.[zone.id]?.active && !record.proxied && !record.alias && record.routing !== 'policy' &&
+                ['A', 'AAAA', 'CAA'].includes(record.type) && !record.name.startsWith('*.') && !record.name.includes('_')) {
+              const edit = node(row, 'details', '', 'trust-draft');
+              node(edit, 'summary', 'Request value replacement');
+              const form = node(edit, 'form', '', 'trust-settings-form');
+              const replacement = field(form, 'Replacement ' + record.type + ' value', { value: record.content });
+              perform(form, 'Request DNS change', async () => {
+                await api('dns-action?operation=propose', { source: source.id, zone: zone.id, record: record.id,
+                  value: record.type === 'CAA' ? replacement.value : replacement.value.trim() });
+                await render();
+              });
+            }
+          }
+        } catch (error) {
+          status.textContent = error.message;
+          delete log.dataset.loaded;
+        }
+      });
+    }
+
+    for (const source of view.sources) {
+      const block = section(parent, source.label);
+      const provider = providerName(source.kind);
+      node(block, 'p', source.refreshing ? 'Refreshing ' + provider + ' DNS inventory' : provider + ' DNS', 'meta');
+      for (const zone of source.zones) {
+        const detail = node(block, 'details', '', 'trust-draft');
+        node(detail, 'summary', [zone.name, zone.visibility, words(zone.coverage), zone.observation?.status].filter(Boolean).join(' · '));
+        if (zone.error) node(detail, 'p', zone.error, 'meta');
+        if (zone.observation) {
+          const provider = zone.observation;
+          node(detail, 'p', 'Provider observed ' + new Date(provider.observedAt).toLocaleString() +
+            ' · DNSSEC ' + (provider.dnssec?.status ?? 'unverified'), 'meta');
+          if (provider.nameservers.length) node(detail, 'p', 'Provider nameservers · ' + provider.nameservers.join(', '), 'meta');
+          recordList(detail, zone, source);
+        }
+        writeAccess(detail, source, zone);
+        if (!zone.paths.length) node(detail, 'p', 'No monitored workflow DNS policy links this zone.', 'meta');
+        for (const path of zone.paths) {
+          const story = node(detail, 'div', '', 'trust-path');
+          node(story, 'strong', [path.name, path.hostname, path.vantage, path.owner?.name].filter(Boolean).join(' · '));
+          if (!path.resolver) node(story, 'p', 'Awaiting fresh signed resolver evidence', 'meta');
+          else {
+            const relationName = { address: 'Addresses', nameservers: 'Nameservers', caa: 'Apex CAA', delegation: 'DNSSEC delegation' };
+            node(story, 'p', 'Signed resolver · ' + words(path.resolver.status), 'meta');
+            node(story, 'p', Object.entries(path.relations).map(([key, value]) => relationName[key] + ' ' +
+              (value === 'proxied' ? 'proxied' : value === 'alias' ? 'uses a provider alias' : words(value))).join(' · '), 'meta');
+            if (path.resolver.effectiveCaa) {
+              const audit = path.resolver.effectiveCaa;
+              const selected = audit.steps.at(-1);
+              node(story, 'p', ['Effective CAA', words(audit.status), selected.owner, selected.records.join(' | ')].filter(Boolean).join(' · '), 'meta');
+            }
+          }
+        }
+      }
+      if (editable || target.integrations && source.kind === 'route53') {
+        perform(node(block, 'form', '', 'trust-form'), 'Refresh DNS inventory', async () => {
+          await api('dns-provider-refresh', { id: source.id });
+          await render();
+        });
+        const detail = node(block, 'details', '', 'trust-draft');
+        node(detail, 'summary', 'Edit DNS provider connection');
+        editor(detail, source);
+        const removal = node(block, 'details', '', 'trust-draft');
+        node(removal, 'summary', 'Remove DNS provider connection');
+        perform(node(removal, 'form', '', 'trust-form'), 'Confirm DNS connection removal', async () => {
+          await api('dns-providers', { id: source.id, revision: source.revision, configuration: null, token: '' });
+          await render();
+        });
+      }
+    }
+    changeRequests(parent);
+    if (target.topology && view.policies?.length && view.sources.length) {
+      const block = section(parent, 'Workflow DNS zone associations');
+      for (const policy of view.policies) {
+        const possible = view.sources.flatMap(source => source.zones.filter(zone => zone.name === policy.zone).map(zone =>
+          ({ source, zone, id: source.id + '|' + zone.id })));
+        if (!possible.length && !policy.association) continue;
+        const details = node(block, 'details', '', 'trust-draft');
+        node(details, 'summary', policy.name + ' · ' + policy.hostname);
+        const form = node(details, 'form', '', 'trust-settings-form');
+        const current = policy.association ? policy.association.source + '|' + policy.association.zone : '';
+        const choices = [['', 'Automatic for a single public match'], ...possible.map(({ source, zone, id }) =>
+          [id, [source.label, zone.name, zone.visibility, zone.id].filter(Boolean).join(' · ')])];
+        if (current && !possible.some(row => row.id === current)) choices.push([current, 'Previously associated zone is unavailable']);
+        const selected = field(form, 'Provider zone for ' + policy.hostname, { choices, value: current, optional: true });
+        perform(form, 'Save workflow DNS zone', async () => {
+          const [source, zone] = selected.value.split('|');
+          await api('dns-provider-association', { workflow: policy.workflow, path: policy.path, association: source ? { source, zone } : null });
+          await render();
+        });
+      }
+    }
+    if (!view.sources.length) node(parent, 'p', 'No DNS providers are enrolled for this target.');
+    if (editable) {
+      const detail = node(parent, 'details', '', 'trust-draft');
+      node(detail, 'summary', 'Add Cloudflare DNS connection');
+      detail.open = view.sources.length === 0;
+      editor(detail);
+    }
+    if (target.integrations && view.route53Roles?.length) {
+      const detail = node(parent, 'details', '', 'trust-draft');
+      node(detail, 'summary', 'Add Route 53 DNS connection');
+      editor(detail, null, 'route53');
+    }
+  }
+
+  function renderWindowsFleet(parent, view, target) {
+    const deployment = section(parent, 'Find a Windows certificate');
+    const search = node(deployment, 'form', '', 'trust-settings-form');
+    const fingerprint = field(search, 'Certificate SHA-256 fingerprint');
+    fingerprint.pattern = '[a-fA-F0-9:]{64,95}';
+    const output = node(deployment, 'div');
+    const names = new Map(view.services.map(service => [service.id, service]));
+    const labels = { found: 'Present', absent: 'Absent', unverified: 'Unverified', match: 'Selected certificate',
+      'other-certificate': 'Different certificate' };
+    async function showReport(digest, offset = 0) {
+      const report = await api('windows-fleet-report?fingerprint=' + encodeURIComponent(digest) + '&offset=' + offset);
+      output.replaceChildren();
+      node(output, 'p', report.findings.length ? 'Hosts ' + (offset + 1) + '–' + (offset + report.findings.length) + ' of ' + report.hostCount :
+        'No host enrollments on this page', 'meta');
+      for (const [page, label] of [[report.previous, 'Previous fleet results'], [report.next, 'Next fleet results']]) {
+        if (page === null || page === undefined) continue;
+        perform(node(output, 'form', '', 'trust-form'), label, () => showReport(digest, page), { pending: 'Reading fleet evidence…', success: '' });
+      }
+      const download = node(output, 'button', 'Download signed Windows fleet report', 'plain');
+      download.type = 'button';
+      download.addEventListener('click', () => downloadTrustRecord('windows-fleet-' + digest.slice(0, 12), report.evidence));
+      for (const row of report.findings) {
+        const details = node(output, 'details', '', 'trust-draft');
+        const localMatch = row.listeners.some(item => item.local === 'match' && item.state === 'observed');
+        const mismatch = row.listeners.some(item => item.configured === 'other-certificate' && item.local === 'match' && item.state === 'observed');
+        node(details, 'summary', [row.host, row.owner?.name, localMatch ? 'Serves selected certificate' : words(row.coverage)].filter(Boolean).join(' · '));
+        details.open = localMatch;
+        if (mismatch) node(details, 'p', 'IIS is configured for a different certificate while local TLS still presents the selected one.');
+        if (row.observedAt) node(details, 'p', 'Collected ' + new Date(row.observedAt).toLocaleString(), 'meta');
+        for (const store of row.stores) node(details, 'p', store.name + ' store · ' + labels[store.certificate] + ' · ' + words(store.state), 'meta');
+        for (const binding of row.listeners) {
+          const item = node(details, 'div', '', 'trust-path');
+          node(item, 'strong', [binding.site, binding.hostname || binding.ip, 'Port ' + binding.port].join(' · '));
+          node(item, 'p', ['Configured · ' + labels[binding.configured], 'Local TLS · ' + labels[binding.local], words(binding.state)].join(' · '), 'meta');
+        }
+      }
+    }
+    perform(search, 'Find certificate in fleet', () => showReport(fingerprint.value.replaceAll(':', '').toLowerCase()),
+      { pending: 'Reading fleet evidence…', success: '' });
+
+    const directories = section(parent, 'Active Directory discovery');
+    const services = [['', 'Choose a service'], ...view.services.map(row => [row.id, row.name + (row.owner ? ' · ' + row.owner.name : '')])];
+    const keys = [['', 'Choose an enrolled signing key'], ...(view.keys ?? []).map(key => [key, key])];
+    const collector = (source, tokenEnv = 'TRUSTSPAN_COLLECTOR_TOKEN') => ({ ...source, signingKeyFile: 'observer.pem',
+      targetSha256: view.targetSha256, coordinator: { origin: window.location.origin, target: target.id, tokenEnv } });
+    function directoryEditor(container, source) {
+      const form = node(container, 'form', '', 'trust-settings-form');
+      const id = field(form, 'Directory scope ID', { value: source?.id });
+      id.pattern = '[a-z][a-z0-9-]{0,62}';
+      id.readOnly = Boolean(source);
+      const domain = field(form, 'Active Directory DNS domain', { value: source?.domain });
+      const searchBase = field(form, 'Directory search base', { value: source?.searchBase, hint: 'For example OU=Web,DC=corp,DC=example.' });
+      const signer = field(form, 'Directory signing key', { choices: keys, value: source?.signer });
+      const age = field(form, 'Maximum directory evidence age in hours', { type: 'number', value: (source?.maxAgeSeconds ?? 86400) / 3600 });
+      age.min = '1';
+      age.max = '168';
+      const save = async configuration => {
+        await api('windows-fleet', { id: id.value.trim(), revision: source?.revision ?? null, configuration });
+        await render();
+      };
+      perform(form, 'Save Windows directory scope', () => save({ domain: domain.value.trim().toLowerCase(), searchBase: searchBase.value.trim(),
+        signer: signer.value, maxAgeSeconds: age.valueAsNumber * 3600 }));
+      if (source) perform(node(container, 'form', '', 'trust-form'), 'Remove directory scope', () => save(null));
+    }
+
+    for (const source of view.sources) {
+      const panel = node(directories, 'details', '', 'trust-draft');
+      node(panel, 'summary', [source.id, source.domain, words(source.state)].join(' · '));
+      node(panel, 'p', source.searchBase, 'meta');
+      node(panel, 'p', source.observedAt ? source.hosts.length + ' computer accounts · ' + new Date(source.observedAt).toLocaleString() :
+        'Awaiting signed directory collection', 'meta');
+      if (target.integrations) {
+        const config = node(panel, 'details', '', 'trust-draft');
+        node(config, 'summary', 'Directory collector configuration');
+        node(config, 'pre', JSON.stringify(collector({ source: source.id, revision: source.revision, domain: source.domain,
+          searchBase: source.searchBase }), null, 2), 'trust-collector-config');
+        const edit = node(panel, 'details', '', 'trust-draft');
+        node(edit, 'summary', 'Edit Windows directory scope');
+        directoryEditor(edit, source);
+      }
+      if (!source.hosts.length) continue;
+      const review = node(panel, 'details', '', 'trust-draft');
+      node(review, 'summary', 'Review discovered hosts');
+      const filter = field(review, 'Filter Windows hostnames', { optional: true });
+      const entries = node(review, 'div');
+      const pages = node(review, 'div', '', 'trust-heading');
+      const previous = node(pages, 'button', 'Previous hosts', 'plain');
+      const pagination = node(pages, 'span', '', 'meta');
+      const next = node(pages, 'button', 'Next hosts', 'plain');
+      const canEnroll = target.topology && ['current', 'partial'].includes(source.state);
+      const form = canEnroll ? node(review, 'form', '', 'trust-form') : null;
+      const count = canEnroll ? node(form, 'p', '0 hosts selected', 'meta') : null;
+      count?.setAttribute('role', 'status');
+      const selected = new Map();
+      let page = 0;
+      function showHosts() {
+        entries.replaceChildren();
+        const matched = source.hosts.filter(row => row.host.includes(filter.value.trim().toLowerCase()));
+        const size = 20;
+        pagination.textContent = matched.length ? (page * size + 1) + '–' + Math.min((page + 1) * size, matched.length) + ' of ' + matched.length : 'No matches';
+        previous.disabled = page === 0;
+        next.disabled = (page + 1) * size >= matched.length;
+        for (const row of matched.slice(page * size, (page + 1) * size)) {
+          const card = node(entries, 'details', '', 'trust-draft');
+          node(card, 'summary', row.host + (row.enrolled.length ? ' · Enrolled' : ''));
+          for (const candidate of row.candidates) node(card, 'p', (names.get(candidate.service)?.name ?? candidate.service) +
+            ' · ' + candidate.basis.join(', '), 'meta');
+          if (!canEnroll || row.enrolled.length) continue;
+          const prior = selected.get(row.host);
+          const service = field(card, 'Service for ' + row.host, { choices: services,
+            value: prior?.service ?? (row.candidates.length === 1 ? row.candidates[0].service : '') });
+          const key = field(card, 'Signing key for ' + row.host, { choices: keys, value: prior?.signer });
+          const choose = node(card, 'button', prior ? 'Remove from enrollment' : 'Select host for enrollment', 'plain');
+          choose.type = 'button';
+          const message = node(card, 'p', '', 'meta');
+          message.setAttribute('role', 'status');
+          const sync = () => {
+            choose.textContent = selected.has(row.host) ? 'Remove from enrollment' : 'Select host for enrollment';
+            count.textContent = selected.size + ' hosts selected';
+          };
+          choose.addEventListener('click', () => {
+            message.textContent = '';
+            if (selected.has(row.host)) selected.delete(row.host);
+            else if (!service.value || !key.value) { message.textContent = 'Select a service and signing key.'; return; }
+            else if (selected.size >= 50) { message.textContent = 'Enroll up to 50 hosts at a time.'; return; }
+            else selected.set(row.host, { host: row.host, service: service.value, signer: key.value, maxAgeSeconds: source.maxAgeSeconds });
+            sync();
+          });
+          for (const control of [service, key]) control.addEventListener('change', () => { selected.delete(row.host); sync(); });
+        }
+      }
+      filter.addEventListener('input', () => { page = 0; showHosts(); });
+      previous.addEventListener('click', () => { page--; showHosts(); });
+      next.addEventListener('click', () => { page++; showHosts(); });
+      showHosts();
+      if (form) perform(form, 'Enroll selected Windows hosts', async () => {
+        if (!selected.size) throw new Error('Select at least one host.');
+        await api('windows-fleet-enroll', { source: source.id, revision: source.revision, observedAt: source.observedAt,
+          topologyRevision: view.revision, hosts: [...selected.values()] });
+        await render();
+      });
+    }
+    if (!view.sources.length) node(directories, 'p', 'No Active Directory scopes enrolled.', 'meta');
+    if (target.integrations) {
+      const configure = node(directories, 'details', '', 'trust-draft');
+      node(configure, 'summary', 'Add Windows directory scope');
+      directoryEditor(configure);
+    }
+
+    if (!view.enrolled.length) return;
+    const enrolled = section(parent, 'Enrolled Windows hosts');
+    for (const row of view.enrolled) {
+      const service = names.get(row.service);
+      const details = node(enrolled, 'details', '', 'trust-draft');
+      node(details, 'summary', [row.host, service?.name ?? row.service, service?.owner?.name].filter(Boolean).join(' · '));
+      node(details, 'p', row.observedAt ? 'Last collected ' + new Date(row.observedAt).toLocaleString() : 'Awaiting signed collection', 'meta');
+      if (row.iis) node(details, 'p', 'IIS coverage · ' + words(row.iis.state) + ' · ' + row.iis.count + ' bindings', 'meta');
+      const config = node(details, 'details', '', 'trust-draft');
+      node(config, 'summary', 'Host collector configuration');
+      node(config, 'pre', JSON.stringify(collector({ enrollment: row.id, revision: row.revision },
+        row.signer ? 'TRUSTSPAN_COLLECTOR_TOKEN' : 'TRUSTSPAN_OPERATOR_TOKEN'), null, 2), 'trust-collector-config');
+      if (!target.topology) continue;
+      const form = node(details, 'form', '', 'trust-settings-form');
+      const host = field(form, 'Windows host name', { value: row.host });
+      const serviceField = field(form, 'Windows host service', { choices: services, value: row.service });
+      const signer = field(form, 'Pinned host signing key', { choices: keys, value: row.signer, optional: !row.signer });
+      perform(form, 'Save Windows host correction', async () => {
+        await api('topology', { revision: view.revision, kind: 'windows-store', id: row.id, value: {
+          host: host.value.trim(), service: serviceField.value, signer: signer.value || null, maxAgeSeconds: row.maxAgeSeconds,
+        } });
+        await render();
+      });
+    }
+  }
+
+  function renderIisDeployments(parent, view, target) {
+    const history = section(parent, 'IIS certificate changes');
+    const statuses = { pending: 'Awaiting approval', approved: 'Approved', queued: 'Ready for Windows runner',
+      dispatching: 'Claimed by Windows runner', uncertain: 'IIS result unconfirmed', held: 'Held before write',
+      configured: 'IIS binding confirmed', drifted: 'IIS binding changed after confirmation', cancelled: 'Withdrawn' };
+    if (!view.deployments.length) node(history, 'p', 'No IIS certificate changes recorded.', 'meta');
+    for (const record of view.deployments) {
+      const { proposal } = record;
+      const { host, binding } = proposal;
+      const panel = node(history, 'details', '', 'trust-draft');
+      node(panel, 'summary', [binding.hostname, proposal.action === 'deploy' ? 'Deployment' : 'Rollback', statuses[record.status]].join(' · '));
+      node(panel, 'p', proposal.reason);
+      node(panel, 'p', [host.hostname, binding.site, 'Port ' + binding.port].join(' · '), 'meta');
+      node(panel, 'p', 'Before · ' + proposal.before, 'meta trust-fingerprint');
+      node(panel, 'p', 'After · ' + proposal.after, 'meta trust-fingerprint');
+      node(panel, 'p', 'Requested by ' + proposal.operator + (record.approval ? ' · Approved by ' + record.approval.actor : ''), 'meta');
+      const impact = node(panel, 'ul', '', 'trust-paths');
+      for (const item of proposal.impact) node(impact, 'li', [item.workflow, item.owner, item.vantage].filter(Boolean).join(' · '), 'trust-path');
+      const query = 'iis-deployment?id=' + encodeURIComponent(proposal.id);
+      if (record.readback) {
+        const state = record.readback;
+        node(panel, 'p', ['Machine store · ' + (state.installed ? 'Approved leaf installed' : 'Approved leaf unverified'),
+          'IIS binding · ' + (state.configured ? 'Approved leaf configured' : 'Approved leaf unverified'),
+          'Local TLS · ' + (state.local === 'verified' ? 'Approved leaf served' : 'Approved leaf unverified')].join(' · '), 'meta');
+        if (state.servedFingerprint && state.local !== 'verified') node(panel, 'p', 'Observed local TLS fingerprint · ' +
+          state.servedFingerprint, 'meta trust-fingerprint');
+        if (state.observedAt) node(panel, 'p', 'Host read-back · ' + new Date(state.observedAt).toLocaleString(), 'meta');
+      }
+      if (record.status === 'configured') {
+        const proof = node(panel, 'p', '', 'meta');
+        proof.setAttribute('role', 'status');
+        panel.addEventListener('toggle', async () => {
+          if (!panel.open) return;
+          proof.textContent = 'Checking signed client evidence…';
+          try {
+            const result = await api(query);
+            proof.textContent = result.client === 'verified' ? 'Affected client workflows verified' : 'Awaiting fresh signed client evidence';
+          } catch (error) {
+            proof.textContent = error.message;
+          }
+        });
+      }
+      const pending = ['pending', 'approved'].includes(record.status);
+      if (pending && target.issuerActions === 'approver') {
+        const download = node(panel, 'button', 'Download IIS approval request', 'plain');
+        download.type = 'button';
+        download.addEventListener('click', () => downloadTrustRecord('iis-approval-' + proposal.id.slice(0, 12), proposal));
+        const form = node(panel, 'form', '', 'trust-form');
+        const signed = field(form, 'Signed IIS approval', { type: 'file' });
+        signed.accept = '.json,application/json';
+        perform(form, 'Submit IIS approval', async () => {
+          if (signed.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
+          await api(query + '&operation=approve', JSON.parse(await signed.files[0].text()));
+          await render();
+        });
+      }
+      if (target.issuerActions === 'operator') {
+        if (proposal.operator === target.principal) {
+          const control = (operation, label) => perform(node(panel, 'form', '', 'trust-form'), label, async () => {
+            await api(query + '&operation=' + operation, {});
+            await render();
+          });
+          if (record.status === 'approved') control('queue', 'Queue approved IIS change');
+          if (pending || record.status === 'queued') control('cancel', 'Withdraw IIS request');
+        }
+        if (['queued', 'dispatching', 'uncertain', 'configured'].includes(record.status)) {
+          const runner = node(panel, 'details', '', 'trust-draft');
+          node(runner, 'summary', 'Windows IIS runner configuration');
+          const operation = record.status === 'queued' ? 'apply' : 'inspect';
+          node(runner, 'p', 'Run on ' + host.hostname + ' with the pinned host signing key.', 'meta');
+          node(runner, 'pre', JSON.stringify({ coordinatorOrigin: window.location.origin, tokenEnv: 'TRUSTSPAN_COLLECTOR_TOKEN',
+            verificationFile: 'verification.json', signingKeyFile: 'observer.pem', stateDirectory: 'iis-deployment-state', hostname: host.hostname },
+          null, 2), 'trust-collector-config');
+          node(runner, 'pre', 'node src/trust-iis-runner.mjs ' + operation + ' runner.json ' + proposal.id, 'trust-collector-config');
+        }
+        if (record.status === 'configured' && proposal.action === 'deploy') {
+          const rollback = node(panel, 'details', '', 'trust-draft');
+          node(rollback, 'summary', 'Request IIS rollback');
+          const form = node(rollback, 'form', '', 'trust-settings-form');
+          const reason = field(form, 'IIS rollback reason', { type: 'textarea' });
+          perform(form, 'Request rollback approval', async () => {
+            await api('iis-deployment?operation=propose', { host: host.id, binding: proposal.bindingId, issuance: proposal.issuanceId,
+              rollbackOf: proposal.id, reason: reason.value });
+            await render();
+          });
+        }
+      }
+      perform(node(panel, 'form', '', 'trust-form'), 'Download signed IIS deployment report', async () => {
+        const { evidence } = await api(query);
+        downloadTrustRecord('iis-deployment-' + proposal.id.slice(0, 12), evidence);
+      }, { pending: 'Reading evidence…', success: '' });
+    }
+    if (target.issuerActions !== 'operator') return;
+    const create = section(parent, 'Deploy an issued AD CS replacement');
+    const hosts = view.hosts.filter(host => ['current', 'partial'].includes(host.coverage) && host.bindings.length);
+    if (!hosts.length || !view.renewals.length) {
+      node(create, 'p', 'Collect signed IIS listener evidence and complete an approved AD CS renewal to start a deployment.', 'meta');
+      return;
+    }
+    const form = node(create, 'form', '', 'trust-settings-form');
+    const selectedHost = field(form, 'Windows deployment host', { choices: [['', 'Choose a host'], ...hosts.map(row => [row.id, row.host])] });
+    const selectedBinding = field(form, 'IIS HTTPS listener', { choices: [['', 'Choose a listener']] });
+    const selectedRenewal = field(form, 'Issued AD CS replacement', { choices: [['', 'Choose a replacement']] });
+    const reason = field(form, 'IIS deployment reason', { type: 'textarea' });
+    let listeners = [];
+    function replaceChoices(select, placeholder, rows) {
+      select.replaceChildren();
+      node(select, 'option', placeholder).value = '';
+      for (const [id, label] of rows) node(select, 'option', label).value = id;
+    }
+    function refreshRenewals() {
+      const binding = listeners.find(row => row.id === selectedBinding.value);
+      const renewals = binding && binding.configured === binding.local ? view.renewals.filter(row =>
+        row.before === binding.configured && row.dns.includes(binding.hostname)) : [];
+      replaceChoices(selectedRenewal, 'Choose a replacement', renewals.map(row => [row.id, row.name + ' · ' + row.after.slice(0, 12)]));
+    }
+    selectedHost.addEventListener('change', () => {
+      listeners = hosts.find(row => row.id === selectedHost.value)?.bindings ?? [];
+      replaceChoices(selectedBinding, 'Choose a listener', listeners.map(row => [row.id, [row.site, row.hostname, row.port].join(' · ')]));
+      refreshRenewals();
+    });
+    selectedBinding.addEventListener('change', refreshRenewals);
+    perform(form, 'Request IIS deployment approval', async () => {
+      await api('iis-deployment?operation=propose', { host: selectedHost.value, binding: selectedBinding.value,
+        issuance: selectedRenewal.value, rollbackOf: null, reason: reason.value });
+      await render();
+    });
+  }
+
+  async function render() {
+    const current = ++generation;
+    const selected = targets.find(target => target.id === select.value);
+    root.replaceChildren();
+    status.textContent = '';
+    menu.replaceChildren();
+    if (!selected) return;
+    const previous = menu.dataset.view || 'topology';
+    const options = [['topology', 'Service and certificate map'], ['graph', 'Directed trust graph'], ['impact', 'Workflow impact'],
+      ['issuers', 'Issuer lifecycle'], ['managed-keys', 'Managed keys'], ['dns-providers', 'DNS providers'], ['windows-fleet', 'Windows fleet'],
+      ['iis-deployments', 'IIS deployment'],
+      ['cbom', 'Cryptographic inventory'], ['transitions', 'Cryptographic transitions']];
+    if (selected.integrations) options.push(['integrations', 'Integrations']);
+    if (selected.access) options.push(['access', 'Access controls']);
+    for (const [id, label] of options) node(menu, 'option', label).value = id;
+    menu.value = options.some(([id]) => id === previous) ? previous : options[0][0];
+    menu.dataset.view = menu.value;
+    status.textContent = 'Loading…';
+    try {
+      const data = await api(menu.value);
+      if (current !== generation) return;
+      if (menu.value === 'integrations') renderIntegrations(root, data);
+      else if (menu.value === 'access') renderAccess(root, data);
+      else if (menu.value === 'issuers') renderIssuers(root, data, selected);
+      else if (menu.value === 'managed-keys') renderManagedKeys(root, data, selected);
+      else if (menu.value === 'dns-providers') renderDnsProviders(root, data, selected);
+      else if (menu.value === 'windows-fleet') renderWindowsFleet(root, data, selected);
+      else if (menu.value === 'iis-deployments') renderIisDeployments(root, data, selected);
+      else if (menu.value === 'impact') renderImpact(root, data, current);
+      else if (menu.value === 'graph') renderGraph(root, data, selected, current);
+      else if (menu.value === 'cbom') renderCbom(root, data);
+      else if (menu.value === 'transitions') renderTransitions(root, data, current);
+      else renderTopology(root, data, selected);
+      status.textContent = '';
+    } catch (error) {
+      if (current === generation) status.textContent = error.message;
+    }
+  }
+
+  select.addEventListener('change', () => void render());
+  menu.addEventListener('change', () => {
+    menu.dataset.view = menu.value;
+    void render();
+  });
+  return {
+    update(sessionTargets) {
+      const previous = select.value;
+      targets = sessionTargets;
+      select.replaceChildren();
+      for (const target of targets) node(select, 'option', target.id).value = target.id;
+      if (targets.some(item => item.id === previous)) select.value = previous;
+    },
+    render,
+    clear() {
+      generation++;
+      targets = [];
+      select.replaceChildren();
+      root.replaceChildren();
+      status.textContent = '';
+    },
+  };
+}

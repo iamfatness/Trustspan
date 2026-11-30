@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { generateKeyPairSync, X509Certificate } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { connect, createServer } from 'node:tls';
+import { evidenceKeyId, openSignedEnvelope, seal, target as scopeTarget } from '../../src/operator-evidence.mjs';
+import { verificationScope } from '../../src/release-journal.mjs';
+import { hash } from '../../src/release-state.mjs';
+import { TrustOperations } from '../../src/trust-operations.mjs';
+import { assessImpact } from '../../src/trust-impact.mjs';
+import { TrustSetup } from '../../src/trust-setup.mjs';
+import { TrustTopology } from '../../src/trust-topology.mjs';
+import { signWindowsFleet, WindowsFleet } from '../../src/trust-windows-fleet.mjs';
+import { signWindowsStores } from '../../src/trust-windows-store.mjs';
+import { verifyTrustExport } from '../../src/trust-verify.mjs';
+
+const dir = mkdtempSync(join(tmpdir(), 'trustspan-windows-fleet-'));
+const write = (name, body) => { const path = join(dir, name); writeFileSync(path, body); return path; };
+const read = name => readFileSync(join(dir, name), 'utf8');
+const keys = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  publicKeyEncoding: { type: 'spki', format: 'pem' } });
+const [coordinator, reviewer, directory, hostAKey, hostBKey, observer] = Array.from({ length: 6 }, keys);
+const manifest = { schemaVersion: 1, targetId: 'fleet-stage', environment: 'stage', topology: 'operator-runner',
+  profile: 'gateway-tls', policySha256: hash('Fleet fixture') };
+const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey, trust: {
+  schemaVersion: 1, environment: manifest.environment, targetSha256: scopeTarget(manifest).targetSha256,
+  maxObservationAgeSeconds: 120, maxApprovalAgeSeconds: 120, approvalKeys: [reviewer.publicKey],
+  evidenceKeys: [directory, hostAKey, hostBKey, observer].map(key => key.publicKey),
+} };
+const scope = { ...verificationScope(verification), privateKey: coordinator.privateKey };
+const target = manifest.targetId;
+const targets = new Map([[target, scope]]);
+const db = new DatabaseSync(':memory:');
+const trust = new TrustOperations(db, targets);
+const setup = new TrustSetup(db, targets, new Map(), { storageKey: 'f'.repeat(64) });
+const topology = new TrustTopology(trust, () => null);
+trust.topology = topology;
+const fleet = new WindowsFleet(trust, setup, topology);
+const domain = 'corp.example';
+const searchBase = 'ou=web,dc=corp,dc=example';
+const hostA = 'gateway-a.' + domain;
+const hostB = 'gateway-b.' + domain;
+const unlinked = 'maintenance.' + domain;
+const service = 'SERVICE-checkout';
+const owner = { id: 'payments', name: 'Payments support' };
+const from = { id: 'entry:checkout', name: 'Customer' };
+const to = { id: service, name: 'Checkout gateway', ci: { id: 'e'.repeat(32), name: 'Windows checkout', fqdn: hostA, owner, support: owner } };
+const path = { id: hash({ from: from.id, to: to.id }), from, to, sources: ['trace', 'cmdb'] };
+
+function makeCertificate(name) {
+  execFileSync('openssl', ['req', '-new', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc', '-days', '1',
+    '-subj', '/CN=' + hostA, '-addext', 'subjectAltName=DNS:' + hostA, '-keyout', name + '.key', '-out', name + '.pem'],
+  { cwd: dir, stdio: 'ignore' });
+  const cert = new X509Certificate(read(name + '.pem'));
+  return { sha256: cert.fingerprint256.replaceAll(':', '').toLowerCase(), raw: cert.raw.toString('base64') };
+}
+
+async function localLeaf(name, expected) {
+  const server = createServer({ cert: read(name + '.pem'), key: read(name + '.key') });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = server.address().port;
+  try {
+    if (process.env.TRUSTSPAN_TEST_WINDOWS_TLS_HELPER === '1') {
+      const script = readFileSync(new URL('../../src/trust-windows-store.ps1', import.meta.url), 'utf8');
+      const source = script.match(/Add-Type -TypeDefinition @'\r?\n([\s\S]+?)\r?\n'@/)[1];
+      const compile = write('local-probe.ps1', "$ErrorActionPreference = 'Stop'\nAdd-Type -TypeDefinition @'\n" + source +
+        "\n'@\nif ([Trustspan.LocalTlsObservation]::Read('192.0.2.1', 443, 'ignored.example')) { throw 'Unexpected outbound connection' }\n" +
+        "[Trustspan.LocalTlsObservation]::Read('127.0.0.1', " + port + ", '" + hostA + "')");
+      const child = spawn('pwsh', ['-NoProfile', '-NonInteractive', '-File', compile], { windowsHide: true });
+      let output = '';
+      let errors = '';
+      child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
+      child.stderr.setEncoding('utf8').on('data', chunk => { errors += chunk; });
+      const [status] = await once(child, 'close');
+      assert.equal(status, 0, errors);
+      assert.equal(output.trim(), expected);
+      return output.trim();
+    }
+    const client = connect({ host: '127.0.0.1', port, servername: hostA, ca: read(name + '.pem') });
+    await once(client, 'secureConnect');
+    assert.equal(client.authorized, true);
+    const result = client.getPeerCertificate().raw.toString('base64');
+    client.end();
+    assert.equal(result, expected);
+    return result;
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
+try {
+  const old = makeCertificate('old');
+  const successor = makeCertificate('successor');
+  const workflow = 'checkout';
+  trust.discover(target, { workflows: [{ id: workflow, name: 'Checkout', entry: to, edges: [path] }], unmatched: [] });
+  topology.edit(target, 'operator', { revision: topology.map(target).revision, kind: 'dns', id: '',
+    value: { workflow, path: path.id, config: { name: hostB, zone: domain, recordType: 'A', resolverUrl: '',
+      requireDnssec: false, expectedAddresses: [] } } });
+  const id = 'web-servers';
+  const config = { domain, searchBase, signer: evidenceKeyId(directory.publicKey), maxAgeSeconds: 3600 };
+  assert.throws(() => fleet.configure(target, 'admin', { id, revision: null, configuration: { ...config, searchBase: 'dc=other,' + searchBase } }));
+  fleet.configure(target, 'admin', { id, revision: null, configuration: config });
+  const view = () => fleet.view(target, true);
+  const directoryConfig = { ...config, targetSha256: scope.selected.targetSha256, source: id, revision: view().sources[0].revision };
+  const inventory = { domain, searchBase, state: 'partial', hosts: [hostB, hostA, unlinked] };
+  assert.throws(() => fleet.publish(target, signWindowsFleet(directoryConfig, inventory, hostAKey.privateKey)), /signing key changed/);
+  assert.throws(() => signWindowsFleet(directoryConfig, { ...inventory, hosts: ['host.other.example'] }, directory.privateKey), /outside the enrolled/);
+  const signedDirectory = signWindowsFleet(directoryConfig, inventory, directory.privateKey);
+  fleet.publish(target, signedDirectory);
+  fleet.publish(target, signedDirectory);
+  const source = view().sources[0];
+  assert.equal(source.state, 'partial');
+  assert.deepEqual(source.hosts.map(item => item.candidates), [
+    [{ service, basis: ['ServiceNow CI FQDN'] }], [{ service, basis: ['Workflow DNS policy'] }], [],
+  ]);
+  const enrollment = { source: id, revision: source.revision, topologyRevision: view().revision, observedAt: source.observedAt,
+    hosts: [hostA, hostB].map((host, index) => ({ host, service, signer: evidenceKeyId([hostAKey, hostBKey][index].publicKey), maxAgeSeconds: 3600 })) };
+  assert.throws(() => fleet.enroll(target, 'operator', { ...enrollment, hosts: [enrollment.hosts[0],
+    { ...enrollment.hosts[1], signer: enrollment.hosts[0].signer }] }), /separate signing key/);
+  assert.equal(view().enrolled.length, 0);
+  assert.throws(() => fleet.enroll(target, 'operator', enrollment, Date.now() + 3600_001), /Refresh the signed directory/);
+  fleet.enroll(target, 'operator', enrollment);
+  assert.equal(view().enrolled.length, 2);
+  const rows = new Map(view().enrolled.map(row => [row.host, row]));
+  const hostReceipt = (host, key, served, includeIis = true) => {
+    const row = rows.get(host);
+    return signWindowsStores({ targetSha256: scope.selected.targetSha256, enrollment: row.id, revision: row.revision },
+      { host, stores: [{ state: 'current', name: 'My', certificates: [old.raw, successor.raw] }, { state: 'current', name: 'Root', certificates: [] }],
+        ...(includeIis && { iis: { state: 'current', bindings: [{ site: 'Checkout', ip: '*', port: 443, hostname: hostA, mode: 'sni',
+          store: 'My', configured: successor.raw, local: served }] } }) }, key.privateKey);
+  };
+  const oldServed = await localLeaf('old', old.raw);
+  const nextServed = await localLeaf('successor', successor.raw);
+  assert.throws(() => topology.publishWindowsStores(target, hostReceipt(hostA, hostBKey, oldServed), Date.now(), true), /pinned Windows signing key/);
+  topology.publishWindowsStores(target, hostReceipt(hostA, hostAKey, oldServed), Date.now(), true);
+  const beforeSecondHost = fleet.report(target, old.sha256);
+  assert.equal(beforeSecondHost.findings.find(row => row.host === hostB).coverage, 'unverified');
+  topology.publishWindowsStores(target, hostReceipt(hostB, hostBKey, nextServed), Date.now(), true);
+  const oldEvidence = fleet.report(target, old.sha256);
+  const findings = oldEvidence.findings;
+  assert.deepEqual(findings.map(row => [row.host, row.owner.id, row.stores[0].certificate, row.listeners[0].configured, row.listeners[0].local]), [
+    [hostA, owner.id, 'found', 'other-certificate', 'match'], [hostB, owner.id, 'found', 'other-certificate', 'other-certificate'],
+  ]);
+  const independently = document => verifyTrustExport(document, 'windows-fleet-report', scope);
+  assert.equal(independently(oldEvidence.evidence).matchingLocalListeners, 1);
+  const body = openSignedEnvelope(oldEvidence.evidence, 'windows-fleet-report', [scope.coordinator]).payload;
+  body.findings[1].listeners[0].local = 'match';
+  assert.throws(() => independently(seal(body, coordinator.privateKey)), /differ from the signed host receipts/);
+  assert.equal(topology.map(target).certificates.find(row => row.sha256 === old.sha256).paths.length, 0,
+    'Host evidence must not fabricate an external workflow observation');
+  const impact = assessImpact(topology.map(target), trust.view(target).workflows, { kind: 'certificate', id: old.sha256 });
+  assert.ok(impact.workflows[0].matches.some(row => row.confidence === 'potential' && row.basis.includes('windows-local-tls')));
+  const stale = fleet.report(target, old.sha256, Date.now() + 3600_001);
+  assert.equal(verifyTrustExport(stale.evidence, 'windows-fleet-report', scope, new Map(), Date.now() + 3600_001).matchingLocalListeners, 0);
+  topology.publishWindowsStores(target, hostReceipt(hostA, hostAKey, nextServed), Date.now(), true);
+  const updated = fleet.report(target, old.sha256);
+  assert.equal(independently(updated.evidence).matchingLocalListeners, 0);
+  assert.ok(updated.findings.every(row => row.stores[0].certificate === 'found'));
+  if (process.env.TRUSTSPAN_WINDOWS_FLEET_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_WINDOWS_FLEET_EVIDENCE, JSON.stringify({
+    source: 'Signed AD directory and IIS configuration fixtures with real loopback TLS',
+    verification, directory: signedDirectory, missingHost: beforeSecondHost.evidence, oldLeafStillServed: oldEvidence.evidence,
+    afterLocalCutover: updated.evidence,
+  }, null, 2) + '\n');
+  console.log('Verified Windows directory scope, reviewed batch enrollment, per-host keys, signed IIS and loopback TLS evidence, and stale coverage.');
+} finally {
+  db.close();
+}

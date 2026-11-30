@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   approvalFor, canonicalJSON, digest, freshness, openSignedEnvelope, rsaRetirementProfile, target, trustPolicy, validateObservation,
 } from './operator-evidence.mjs';
+import { verifyAdmission, verifyArtifactProposal, verifyDeployedArtifact } from './release-artifacts.mjs';
 
 export const identifier = /^[a-z][a-z0-9-]{0,62}$/;
 export const gitCommit = /^[a-f0-9]{40}$/;
@@ -45,6 +46,10 @@ function approvalSigner(state, data, scope, now) {
 
 export function validateApproval(state, data, scope, now) {
   const { signer, approvedAt } = approvalSigner(state, data, scope, now);
+  if (scope.artifactPolicy) {
+    const artifact = verifyArtifactProposal(state.proposal, scope, now);
+    assert.ok(artifact.candidate.status === 'accepted' && artifact.recovery.status === 'accepted', 'Artifact admission must pass before approval');
+  }
   if (isIncident(scope)) {
     recoveryPreview(state.proposal.recovery, state.proposal, scope, now);
     assert.equal(validateObservation(state.proposal.candidate, scope.selected, scope.trust, now).verdict, 'pass', 'A passing proposal is required');
@@ -78,7 +83,7 @@ function proposal(event, scope, now) {
   const incident = isIncident(scope);
   requireShape(data, ['baseline', 'candidate', 'baselineGit', 'candidateGit', 'sourceCommit', 'expectedRevision',
     ...(incident ? ['recovery', 'recoveryGit', 'recoveryRevision'] : []),
-    ...(scope.policyEpoch ? ['policyEpoch'] : [])]);
+    ...(scope.policyEpoch ? ['policyEpoch'] : []), ...(scope.artifactPolicy ? ['artifacts'] : [])]);
   const signedProposal = proposalDigest(data, scope);
   for (const commit of [data.baselineGit, data.candidateGit, data.sourceCommit]) assert.match(commit, gitCommit, 'Invalid Git revision');
   assert.match(data.expectedRevision, sha256, 'Invalid expected revision');
@@ -108,13 +113,17 @@ function proposal(event, scope, now) {
     assert.ok(!observations.includes(recovery.requestId), 'Replayed recovery preview');
     observations.push(recovery.requestId);
   }
+  const artifact = scope.artifactPolicy ? verifyArtifactProposal(data, scope, now) : null;
+  const artifactFinding = artifact?.candidate.status === 'denied' ? 'artifact-admission' :
+    artifact?.recovery.status === 'denied' ? 'artifact-recovery-admission' : null;
   const finding = candidate.checks.find(item => item.verdict === 'fail') ?? candidate.checks.find(item => item.verdict === 'unknown');
+  const verdict = artifactFinding ? 'fail' : candidate.verdict;
   return { releaseId: event.releaseId, target: scope.selected.targetId, targetSha256: scope.selected.targetSha256,
     profile: scope.selected.profile, environment: scope.selected.environment, mode: scope.mode, proposal: data,
     proposalSha256: signedProposal, proposedAt: now, operator: event.actor, baselineRevision: baseline.observedRevision,
     ...(incident && { baselineVerdict: baseline.verdict }),
-    observations, status: candidate.verdict === 'pass' ? 'awaiting-approval' : 'blocked',
-    finding: finding?.id ?? null, verdict: candidate.verdict };
+    observations, status: verdict === 'pass' ? 'awaiting-approval' : 'blocked',
+    finding: artifactFinding ?? finding?.id ?? null, verdict, ...(artifact && { artifact }) };
 }
 
 function applyReceipt(state, event) {
@@ -133,7 +142,7 @@ function applyReceipt(state, event) {
 
 function liveObservation(state, event, scope, now) {
   assert.ok(['awaiting-observation', 'monitoring'].includes(state.status), 'No deployment is awaiting live evidence');
-  requireShape(event.data, ['observation']);
+  requireShape(event.data, ['observation', ...(scope.artifactPolicy ? ['artifactDeployment'] : [])]);
   const observation = validateObservation(event.data.observation, scope.selected, scope.trust, now);
   const rollback = state.intent.direction === 'rollback';
   assert.equal(observation.phase, rollback ? 'rollback' : 'deployment', 'Wrong observation phase');
@@ -144,11 +153,20 @@ function liveObservation(state, event, scope, now) {
   if (isIncident(scope)) assert.equal(observation.workloadGit, state.intent.git, 'Observed Git revision differs from the authorized revision');
   assert.ok(parseTime(observation.recordedAt) >= state.receiptAt, 'Observation predates the deployment receipt');
   assert.ok(!state.observations.includes(observation.requestId), 'Replayed live evidence');
+  const deployedArtifact = scope.artifactPolicy ? verifyDeployedArtifact(event.data.artifactDeployment, state, scope, now, observation.requestId) : null;
   const finding = observation.checks.find(item => item.verdict === 'fail') ?? observation.checks.find(item => item.verdict === 'unknown');
-  return { ...state, observations: [...state.observations, observation.requestId], verdict: observation.verdict,
-    status: observation.verdict === 'pass' ? rollback ? 'rolled-back' : 'monitoring' : 'rollback-required',
+  const verdict = deployedArtifact?.status === 'mismatch' ? 'fail' : observation.verdict;
+  return { ...state, observations: [...state.observations, observation.requestId], verdict,
+    status: verdict === 'pass' ? rollback ? 'rolled-back' : 'monitoring' : 'rollback-required',
     lastLiveAt: observation.recordedAt,
-    finding: finding?.id ?? null };
+    finding: deployedArtifact?.status === 'mismatch' ? 'deployed-artifact-mismatch' : finding?.id ?? null,
+    ...(deployedArtifact && { deployedArtifact }) };
+}
+
+function checkRecoveryArtifact(signed, state, scope, now) {
+  const result = verifyAdmission(signed, scope, state.proposal.recoveryGit ?? state.proposal.baselineGit, now);
+  assert.ok(result.status === 'accepted' && result.sha256 === state.artifact.recovery.sha256,
+    'Recovery requires fresh admission for the approved recovery artifact');
 }
 
 export function reduceRelease(state, event, scope) {
@@ -174,9 +192,10 @@ export function reduceRelease(state, event, scope) {
   if (event.action === 'promote' || event.action === 'rollback') {
     const rollback = event.action === 'rollback';
     const strictRecovery = rollback && isIncident(scope);
-    requireShape(event.data, strictRecovery ? ['recovery'] : []);
+    requireShape(event.data, [...(strictRecovery ? ['recovery'] : []), ...(rollback && scope.artifactPolicy ? ['artifactAdmission'] : [])]);
     assert.equal(state.status, rollback ? 'rollback-required' : 'approved', 'Release cannot start this operation');
     if (!rollback) validateApproval(state, state.approval, scope, now);
+    if (rollback && scope.artifactPolicy) checkRecoveryArtifact(event.data.artifactAdmission, state, scope, now);
     let observations = state.observations;
     if (strictRecovery) {
       if (scope.policyEpoch) assert.equal(state.proposal.policyEpoch, scope.policyEpoch, 'Approved proposal policy epoch is no longer active');
@@ -194,6 +213,7 @@ export function reduceRelease(state, event, scope) {
         baselineGit: state.proposal.baselineGit,
         ...(strictRecovery && { expectedCurrentGit: state.appliedGit }) },
       ...(strictRecovery && { recoveryObservation: event.data.recovery }),
+      ...(state.artifact && { deployedArtifact: null, ...(rollback && { artifactRecoveryAdmission: event.data.artifactAdmission }) }),
       receiptAt: null };
   }
   if (event.action === 'receipt') {
@@ -205,6 +225,10 @@ export function reduceRelease(state, event, scope) {
     requireShape(event.data, []);
     assert.equal(state.status, 'monitoring', 'A verified live observation is required');
     freshness(state.lastLiveAt, now, scope.trust.maxObservationAgeSeconds);
+    if (scope.artifactPolicy) {
+      assert.equal(state.deployedArtifact?.status, 'verified', 'The approved artifact must be verified on the deployment');
+      freshness(state.deployedArtifact.observedAt, now, scope.trust.maxObservationAgeSeconds);
+    }
     return { ...state, status: 'verified' };
   }
   if (event.action === 'expire') {
@@ -216,10 +240,15 @@ export function reduceRelease(state, event, scope) {
 }
 
 export function assertIncidentDispatch(state, scope, now) {
+  assert.equal(Boolean(state.artifact), Boolean(scope.artifactPolicy), 'Artifact enrollment changed before dispatch');
+  if (scope.artifactPolicy) {
+    if (state.intent.direction === 'rollback') checkRecoveryArtifact(state.artifactRecoveryAdmission, state, scope, now);
+    else validateApproval(state, state.approval, scope, now);
+  }
   if (!isIncident(scope)) return;
   approvalSigner(state, state.approval, scope, now);
   if (state.intent.direction === 'rollback') recoveryPreview(state.recoveryObservation, state.proposal, scope, now);
-  else validateApproval(state, state.approval, scope, now);
+  else if (!scope.artifactPolicy) validateApproval(state, state.approval, scope, now);
 }
 
 export function releaseScope(manifest, config, mode) {

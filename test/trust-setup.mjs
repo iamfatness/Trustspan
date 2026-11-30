@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { TrustSetup } from '../src/trust-setup.mjs';
+import { TrustOperations } from '../src/trust-operations.mjs';
+import { TrustTopology } from '../src/trust-topology.mjs';
+import { hash } from '../src/release-state.mjs';
+import { seal } from '../src/operator-evidence.mjs';
+
+const db = new DatabaseSync(':memory:');
+const east = 'east';
+const west = 'west';
+const key = generateKeyPairSync('ed25519', { privateKeyEncoding: { format: 'pem', type: 'pkcs8' },
+  publicKeyEncoding: { format: 'pem', type: 'spki' } });
+const scopes = new Map([east, west].map(id => [id, { selected: { targetSha256: hash(id) },
+  trust: { evidenceKeys: [createPublicKey(key.publicKey)] } }]));
+const admin = { id: 'admin', role: 'admin', targets: [east] };
+const operator = { id: 'operator', role: 'operator', targets: [east, west] };
+const reviewer = { id: 'reviewer', role: 'reviewer', targets: [west] };
+const setup = new TrustSetup(db, scopes, new Map(), { storageKey: randomBytes(32).toString('hex') });
+assert.equal(setup.can(admin, west, 'integrations'), false);
+assert.equal(setup.can(operator, east, 'topology'), true);
+assert.equal(setup.can(operator, east, 'integrations'), false);
+assert.throws(() => setup.grant(east, admin.id, { principal: reviewer.id, integrations: true, topology: true }, [admin, operator, reviewer]));
+setup.grant(east, admin.id, { principal: operator.id, integrations: true, topology: false }, [admin, operator, reviewer]);
+assert.equal(setup.can(operator, east, 'integrations'), true);
+assert.equal(setup.can(operator, east, 'topology'), false);
+assert.equal(setup.can(operator, west, 'topology'), true);
+
+const ciId = hash('checkout-ci').slice(0, 32);
+const group = hash('checkout-support').slice(0, 32);
+const config = {
+  entry: { id: 'checkout', name: 'Checkout', entity: '', route: '' },
+  dynatrace: { origin: 'https://fixture.apps.dynatrace.com', authMode: 'bearer', resource: '', topologyQuery: '', traceQuery: '',
+    syntheticQuery: '' },
+  serviceNow: { origin: 'https://fixture.service-now.com', authMode: 'oauth', ciIds: [ciId], relationshipDepth: 0,
+    relationshipTypeIds: [], fields: { owner: 'owned_by', support: 'support_group', change: 'change_control', criticality: 'business_criticality' } },
+  refreshSeconds: 300,
+  notifications: [{ id: 'operations', type: 'teams', group }, { id: 'all-support', type: 'slack', group: '' }],
+};
+const credentials = { dynatraceToken: 'fixture-token', serviceNowClientId: 'fixture-client', serviceNowClientSecret: 'fixture-secret',
+  'route:operations': 'https://fixture.logic.azure.com/workflows/sample?sig=fixture-only',
+  'route:all-support': 'https://hooks.slack.com/services/T1/B1/fixture-only' };
+const configured = setup.save(east, operator.id, { revision: null, config, credentials });
+const safeView = JSON.stringify(configured);
+assert.doesNotMatch(safeView, /fixture-token|fixture-client|fixture-secret|fixture-only/);
+const stored = setup.row(east);
+assert.doesNotMatch(JSON.stringify(stored), /fixture-token|fixture-client|fixture-secret|fixture-only/);
+assert.equal(setup.effective(east).env.TRUSTSPAN_UI_DT_TOKEN, 'fixture-token');
+assert.equal(setup.effective(east).serviceNow.oauth.clientIdEnv, 'TRUSTSPAN_UI_SN_CLIENT_ID');
+assert.equal(setup.effective(west), undefined);
+assert.throws(() => setup.save(east, operator.id, { revision: null, config, credentials }), /Settings changed/);
+assert.throws(() => setup.save(east, operator.id, { revision: configured.revision, credentials: {},
+  config: { ...config, dynatrace: { ...config.dynatrace, origin: 'https://other.apps.dynatrace.com' } } }), /credentials/);
+assert.throws(() => setup.save(east, operator.id, { revision: configured.revision, credentials,
+  config: { ...config, dynatrace: { ...config.dynatrace, origin: 'https://127.0.0.1' } } }), /allowlist/);
+
+const trust = new TrustOperations(db, scopes);
+const leaf = hash('observed-certificate');
+const issuer = hash('observed-issuer');
+const topology = new TrustTopology(trust, () => ({ coverage: 'current', observedAt: new Date().toISOString(),
+  report: { active: { hybrid: { authentication: { chain: [{ sha256: leaf, role: 'leaf' }, { sha256: issuer, role: 'anchor' }] } } } } }));
+trust.topology = topology;
+const owner = { id: hash('owner').slice(0, 32), name: 'Checkout owner' };
+const ci = { id: ciId, name: 'Checkout CI', owner, support: { id: group, name: 'Checkout support' } };
+const gateway = { id: 'SERVICE-checkout', name: 'Checkout gateway', ci };
+const ingress = { id: 'entry:checkout', name: 'Checkout entry', ci };
+const path = { id: hash({ from: ingress.id, to: gateway.id }), from: ingress, to: gateway, sources: ['configured-entry'], lastSeen: null };
+const raw = { workflows: [{ id: 'checkout', name: 'Checkout', entry: gateway, edges: [path] }],
+  unmatched: [], ciRecords: [ci], ciOptions: [{ id: ciId, name: ci.name }], services: [gateway] };
+trust.discover(east, raw);
+const edit = (kind, id, value) => topology.edit(east, admin.id, { revision: topology.map(east).revision, kind, id, value });
+edit('service', 'manual:partner', { name: 'Settlement partner', ci: ciId });
+edit('service', gateway.id, { name: 'Checkout ingress', ci: ciId });
+edit('path', '', { workflow: 'checkout', from: gateway.id, to: 'manual:partner', hidden: false });
+const declared = hash('manual certificate');
+edit('certificate', '', { fingerprint: declared, service: 'manual:partner' });
+trust.discover(east, raw, Date.now() + 30);
+const effective = trust.snapshot(east);
+assert.equal(effective.workflows[0].entry.name, 'Checkout ingress');
+assert.ok(effective.workflows[0].edges.some(item => item.to.id === 'manual:partner' && item.sources.includes('manual')));
+assert.equal(topology.map(west).services.length, 0);
+const workflow = trust.confirm(east, 'checkout', admin.id, { snapshot: hash(effective), requiredPaths: [path.id],
+  successCriterion: 'Checkout completed', maxAgeSeconds: 90 });
+const policy = hash('policy');
+trust.monitor(east, workflow.id, operator.id, { version: workflow.version, policy });
+const record = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: scopes.get(east).selected.targetSha256,
+  workflow: workflow.id, version: workflow.version, path: path.id, policy, lane: 'live', observedAt: new Date().toISOString(),
+  identitySha256: leaf, trust: 'accepted', operation: 'passed', detail: 'Verified.' }, key.privateKey);
+trust.observe(east, workflow.id, record);
+const map = topology.map(east);
+for (const [fingerprint, role] of [[leaf, 'observed'], [issuer, 'matching-signed-inventory'], [declared, 'manual']]) {
+  assert.ok(map.certificates.find(item => item.sha256 === fingerprint).services.some(item => item.source === role));
+}
+edit('service', gateway.id, null);
+assert.equal(trust.snapshot(east).workflows[0].entry.name, gateway.name);
+
+const event = { kind: 'trust-incident-opened', workflow: 'checkout', name: 'Checkout', recipients: [group],
+  findings: [{ from: 'Checkout', to: 'Payments', status: 'broken', detail: 'Fixture rejection' }] };
+db.prepare('INSERT INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)')
+  .run(hash(event), scopes.get(east).selected.targetSha256, Date.now(), JSON.stringify(event));
+const delivered = new Map();
+await trust.deliver(east, setup.effective(east).notifications, async (url, request) => {
+  delivered.set(url.hostname, JSON.parse(request.body));
+  return new Response(null, { status: 202 });
+});
+assert.equal(delivered.get('fixture.logic.azure.com').attachments[0].content.type, 'AdaptiveCard');
+assert.match(delivered.get('hooks.slack.com').text, /Fixture rejection/);
+db.close();
+console.log('Verified scoped RBAC, encrypted connector settings, topology corrections, signed certificate links, and Slack and Teams payloads.');

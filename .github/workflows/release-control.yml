@@ -1,7 +1,7 @@
 name: Release control plane
 on:
   pull_request:
-    paths: ['src/release-*.mjs', 'src/operator-evidence.mjs', 'console/**', 'test/release-control*', 'test/release-backup.mjs', 'test/control/**', '.github/workflows/release-control.yml']
+    paths: ['src/release-*.mjs', 'src/ca-retirement.mjs', 'src/trust-*.mjs', 'src/trust-*.ps1', 'src/operator-evidence.mjs', 'console/**', 'test/ca-retirement-preview.mjs', 'test/trust-*.mjs', 'test/release-control*', 'test/release-backup.mjs', 'test/control/**', 'package.json', 'package-lock.json', '.github/workflows/release-control.yml']
   workflow_dispatch:
   workflow_call:
 permissions:
@@ -17,7 +17,28 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
+      - run: npm ci --ignore-scripts
       - run: node test/release-control.mjs
+      - run: node test/ca-retirement-preview.mjs
+      - run: node test/trust-operations.mjs
+      - run: node test/trust-outcomes.mjs
+      - run: node test/trust-decisions.mjs
+      - run: node test/trust-telemetry.mjs
+      - run: node test/trust-graph.mjs
+      - run: node test/trust-probe.mjs
+      - run: node test/trust-dns.mjs
+      - run: node test/trust-setup.mjs
+      - run: node test/trust-issuers.mjs
+      - run: node test/control/trust-connected.mjs
+      - run: node test/control/artifact-admission.mjs
+      - run: node test/control/issuer-actions.mjs
+      - run: node test/control/adcs-actions.mjs
+      - run: node test/control/windows-fleet.mjs
+      - run: node test/control/managed-keys.mjs
+      - run: node test/control/aws-kms.mjs
+      - run: node test/control/dns-providers.mjs
+      - run: node test/control/route53.mjs
+      - run: node test/control/emergency-rotation.mjs
       - run: node test/release-backup.mjs
       - name: Exercise the review console in Chrome
         run: |

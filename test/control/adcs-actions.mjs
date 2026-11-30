@@ -1,0 +1,352 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { generateKeyPairSync, X509Certificate } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { connect, createServer } from 'node:tls';
+import { setTimeout as delay } from 'node:timers/promises';
+import { evidenceKeyId, openSignedEnvelope, seal, target as selection } from '../../src/operator-evidence.mjs';
+import { verificationScope } from '../../src/release-journal.mjs';
+import { hash } from '../../src/release-state.mjs';
+import { signAdcsInventory } from '../../src/trust-adcs.mjs';
+import { AdcsActions, adcsApproval } from '../../src/trust-adcs-actions.mjs';
+import { runAdcsEnrollment } from '../../src/trust-adcs-runner.mjs';
+import { iisBindingId, iisDeploymentApproval, IisDeployments } from '../../src/trust-iis-deployment.mjs';
+import { runIisDeployment } from '../../src/trust-iis-runner.mjs';
+import { dnsPolicy } from '../../src/trust-dns.mjs';
+import { fingerprint } from '../../src/trust-issuer-actions.mjs';
+import { IssuerLifecycle } from '../../src/trust-issuers.mjs';
+import { TrustOperations } from '../../src/trust-operations.mjs';
+import { TrustSetup } from '../../src/trust-setup.mjs';
+import { TrustTopology } from '../../src/trust-topology.mjs';
+import { WindowsFleet } from '../../src/trust-windows-fleet.mjs';
+import { signWindowsStores } from '../../src/trust-windows-store.mjs';
+import { verifyTrustExport } from '../../src/trust-verify.mjs';
+
+const dir = mkdtempSync(join(tmpdir(), 'trustspan-adcs-action-'));
+const write = (name, value) => { const path = join(dir, name); writeFileSync(path, value); return path; };
+const read = name => readFileSync(join(dir, name), 'utf8');
+const openssl = (...args) => execFileSync('openssl', args, { cwd: dir, stdio: 'ignore' });
+const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  publicKeyEncoding: { type: 'spki', format: 'pem' } });
+const [coordinator, approvalKey, observer, runner, intruder] = Array.from({ length: 5 }, key);
+const manifest = { schemaVersion: 1, targetId: 'domain-stage', environment: 'stage', topology: 'operator-runner',
+  profile: 'gateway-tls', policySha256: hash('domain CA fixture') };
+const target = manifest.targetId;
+const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey, trust: {
+  schemaVersion: 1, environment: manifest.environment, targetSha256: selection(manifest).targetSha256, maxObservationAgeSeconds: 120,
+  maxApprovalAgeSeconds: 120, approvalKeys: [approvalKey.publicKey], evidenceKeys: [observer.publicKey, runner.publicKey, intruder.publicKey],
+} };
+const scope = { ...verificationScope(verification), privateKey: coordinator.privateKey };
+const targets = new Map([[target, scope]]);
+const db = new DatabaseSync(':memory:');
+const trust = new TrustOperations(db, targets);
+const setup = new TrustSetup(db, targets, new Map(), { storageKey: 'a'.repeat(64) });
+const topology = new TrustTopology(trust, () => null);
+trust.topology = topology;
+const lifecycle = new IssuerLifecycle(trust, setup, target => topology.map(target), () => true);
+topology.issuerInventory = target => lifecycle.snapshots(target);
+const actions = new AdcsActions(trust, setup, lifecycle, topology, () => true);
+const operator = { id: 'domain-operator', role: 'operator' };
+const approver = { id: 'domain-approver', role: 'approver', approvalKeyId: evidenceKeyId(approvalKey.publicKey) };
+const host = 'checkout.ad.example';
+const ca = 'ca.ad.example\\Trustspan Test CA';
+const template = 'TrustspanTls';
+const oid = '1.3.6.1.4.1.311.21.8.12345';
+const config = { coordinatorOrigin: 'http://127.0.0.1:8788', tokenEnv: 'TRUSTSPAN_TEST_ADCS_TOKEN',
+  verificationFile: write('verification.json', JSON.stringify(verification)), stateDirectory: join(dir, 'runner-state'),
+  signingKeyFile: write('runner.pem', runner.privateKey), ca, template };
+process.env[config.tokenEnv] = 'fixture-collector';
+const at = () => new Date().toISOString();
+const owner = { id: 'payments', name: 'Payments support' };
+const from = { id: 'entry:checkout', name: 'Customer' };
+const to = { id: 'gateway', name: 'Checkout gateway', ci: { id: 'gateway', owner, support: owner } };
+const path = { id: hash({ from: from.id, to: to.id }), from, to, sources: ['configured-entry'] };
+const workflow = 'checkout';
+const policy = hash('approved checkout policy');
+const namePolicy = { name: host, zone: 'ad.example', recordType: 'A', requireDnssec: false, resolverUrl: '', expectedAddresses: ['127.0.0.1'] };
+const location = 'branch-office';
+let submissions = 0;
+
+function tlsProfile(name, certificateTemplate) {
+  const profile = write(name + '.ext', '[tls]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n' +
+    'extendedKeyUsage=serverAuth\nsubjectAltName=DNS:' + host + '\n1.3.6.1.4.1.311.21.7=ASN1:SEQUENCE:template\n' +
+    '[template]\noid=OID:' + certificateTemplate + '\nmajor=INTEGER:2\nminor=INTEGER:1\n');
+  openssl('x509', '-req', '-in', name + '.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-days', '1',
+    '-extfile', profile, '-extensions', 'tls', '-out', name + '.pem');
+}
+
+function enrollmentResponse(url, input) {
+  assert.equal(url.pathname, '/api/v1/trust-settings/domain-stage/adcs-runner');
+  assert.equal(input.headers.authorization, 'Bearer fixture-collector');
+  assert.equal(input.redirect, 'error');
+  const operation = url.searchParams.get('operation');
+  const document = JSON.parse(input.body);
+  try {
+    return Response.json(operation === 'result' ? actions.observe(target, document) : actions.grant(target, operation, document));
+  } catch (error) {
+    if (error.code !== 'ERR_ASSERTION') throw error;
+    return Response.json({ error: error.message }, { status: 409 });
+  }
+}
+
+async function serveLeaf(name, version) {
+  const server = createServer({ key: read(name + '.key'), cert: read(name + '.pem') });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const socket = connect({ port: server.address().port, host: '127.0.0.1', servername: host, ca: read('ca.pem') });
+    await once(socket, 'secureConnect');
+    assert.equal(socket.authorized, true);
+    const presented = fingerprint(new X509Certificate(socket.getPeerCertificate().raw));
+    socket.end();
+    const { resolverSha256, policySha256 } = dnsPolicy(namePolicy, host);
+    await delay(5);
+    const observation = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: scope.selected.targetSha256,
+      workflow, version, path: path.id, policy, vantage: location, lane: 'live', observedAt: at(), identitySha256: presented,
+      trust: 'accepted', operation: 'passed', detail: 'Local TLS exposed the exact leaf',
+      dns: { zone: 'ad.example', name: host, type: 'A', resolver: 'system', resolverSha256, policySha256,
+        status: 'resolved', authenticated: false, addresses: ['127.0.0.1'], detail: 'Fixture loopback address' },
+    }, observer.privateKey);
+    trust.observe(target, workflow, observation, Date.now());
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
+try {
+  openssl('req', '-new', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc', '-subj', '/CN=Fixture CA',
+    '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign,cRLSign', '-days', '5', '-keyout', 'ca.key', '-out', 'ca.pem');
+  for (const name of ['initial', 'renewed', 'wrong-template']) {
+    openssl('req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc', '-subj', '/CN=' + host,
+      '-addext', 'subjectAltName=DNS:' + host, '-keyout', name + '.key', '-out', name + '.csr');
+    tlsProfile(name, name === 'wrong-template' ? oid + '.1' : oid);
+  }
+  openssl('req', '-new', '-key', 'renewed.key', '-subj', '/CN=other.example',
+    '-addext', 'subjectAltName=DNS:other.example', '-out', 'other.csr');
+  trust.discover(target, { workflows: [{ id: workflow, name: 'Checkout', entry: to, edges: [path] }], unmatched: [] });
+  const version = trust.confirm(target, workflow, operator.id, { snapshot: hash(trust.snapshot(target)), requiredPaths: [path.id],
+    successCriterion: 'Checkout completes', maxAgeSeconds: 100, vantages: { [path.id]: [{ id: location, signer: evidenceKeyId(observer.publicKey) }] } }).version;
+  trust.monitor(target, workflow, operator.id, { version, policy });
+  topology.edit(target, operator.id, { revision: topology.map(target).revision, kind: 'dns', id: '',
+    value: { workflow, path: path.id, config: namePolicy } });
+  const provider = 'directory-ca';
+  lifecycle.configure(target, 'admin', { id: provider, token: '', revision: null, provider: { kind: 'adcs', scope: ca,
+    label: 'Checkout directory CA', namespace: '', origin: '', renewalDays: 14, intervalMinutes: 5 } });
+  const inventoryConfig = { targetSha256: scope.selected.targetSha256, provider, revision: lifecycle.providers(target)[0].revision };
+  const gather = records => lifecycle.publishAdcs(target,
+    signAdcsInventory(inventoryConfig, { ca, directory: 'observed', templates: [template], complete: true, records }, observer.privateKey));
+  gather([]);
+  actions.configure(target, 'admin', { provider, revision: null, configuration: { template, templateOid: oid, suffix: 'ad.example',
+    maxDays: 2, issuerCertificate: read('ca.pem'), runner: evidenceKeyId(runner.publicKey) } });
+  const intent = { provider, reason: 'Enable checkout TLS in the branch domain', action: 'issue', csr: read('initial.csr'), predecessor: null };
+  await assert.rejects(actions.propose(target, operator, { ...intent, csr: read('other.csr') }), /outside the enrolled/);
+  const issue = (await actions.propose(target, operator, intent)).proposal;
+  assert.equal(issue.impact[0].owner, owner.id);
+  assert.equal(issue.impact[0].vantage, location);
+  assert.throws(() => actions.control(target, issue.id, operator, 'queue'), /Independent approval/);
+  const signApproval = proposal => seal(adcsApproval(proposal, at()), approvalKey.privateKey);
+  assert.throws(() => actions.approve(target, issue.id, { ...approver, id: operator.id }, signApproval(issue)), /independent approval/);
+  actions.approve(target, issue.id, approver, signApproval(issue));
+  actions.control(target, issue.id, operator, 'queue');
+  const makeClaim = (proposal, signingKey) => seal({ schemaVersion: 1, kind: 'adcs-runner-request', action: 'submit',
+    id: proposal.id, targetSha256: proposal.targetSha256, at: at(), nonce: hash('manual claim'), requestId: null }, signingKey);
+  assert.throws(() => actions.grant(target, 'submit', makeClaim(issue, intruder.privateKey)), /enrolled Windows action runner/);
+  const run = (mode, id, requestId, enroll) => runAdcsEnrollment(mode, config, id, requestId, { fetcher: enrollmentResponse, enroll });
+  assert.equal((await run('submit', issue.id, null, input => {
+    assert.equal(input.ca, ca);
+    assert.equal(input.template, template);
+    assert.ok(input.csr);
+    submissions++;
+    return { status: 'pending', requestId: '42', certificate: null };
+  })).status, 'provider-pending');
+  await assert.rejects(run('submit', issue.id, null, () => assert.fail('A pending request cannot submit again')), /HTTP 409/);
+  await assert.rejects(run('retrieve', issue.id, '43', () => assert.fail('The runner may only retrieve the pinned request')), /HTTP 409/);
+  const verify = record => verifyTrustExport(record.evidence, 'adcs-action-report', scope);
+  assert.equal(verify(actions.report(target, issue.id)).provider, 'provider-pending');
+  await delay(5);
+  assert.equal((await run('retrieve', issue.id, '42', input => {
+    assert.equal(input.csr, null);
+    assert.equal(input.requestId, '42');
+    return { status: 'issued', requestId: '42', certificate: read('initial.pem') };
+  })).status, 'provider-issued');
+  const pending = actions.report(target, issue.id);
+  assert.equal(verify(pending).client, 'unverified');
+  await serveLeaf('initial', version);
+  const issued = actions.report(target, issue.id);
+  assert.equal(verify(issued).client, 'verified');
+  const projected = openSignedEnvelope(issued.evidence, 'adcs-action-report', [scope.coordinator]).payload;
+  projected.observations[0].paths[0].locations[0].identitySha256 = hash('fabricated client certificate');
+  assert.throws(() => verifyTrustExport(seal(projected, coordinator.privateKey), 'adcs-action-report', scope), /identity differs from the signed probe/);
+  gather([{ certificate: new X509Certificate(read('initial.pem')).raw.toString('base64'), requestId: 42,
+    disposition: 'issued', template: oid, revokedAt: null, revocationReason: null }]);
+  const renew = { ...intent, action: 'renew', predecessor: read('initial.pem'), csr: read('renewed.csr') };
+  await assert.rejects(actions.propose(target, operator, { ...renew, csr: read('initial.csr') }), /requires a new key/);
+  const renewal = (await actions.propose(target, operator, renew)).proposal;
+  actions.approve(target, renewal.id, approver, signApproval(renewal));
+  actions.control(target, renewal.id, operator, 'queue');
+  assert.equal((await run('submit', renewal.id, null, () => {
+    submissions++;
+    return { status: 'uncertain', requestId: null, certificate: null };
+  })).status, 'uncertain');
+  await assert.rejects(run('submit', renewal.id, null, () => assert.fail('An uncertain submission cannot be repeated')), /HTTP 409/);
+  await assert.rejects(run('retrieve', renewal.id, '55', () => ({ status: 'denied', requestId: '55', certificate: null })), /HTTP 409/);
+  await assert.rejects(run('retrieve', renewal.id, '55', () =>
+    ({ status: 'issued', requestId: '55', certificate: read('wrong-template.pem') })), /HTTP 409/);
+  tlsProfile('renewed', oid + '.1');
+  await assert.rejects(run('retrieve', renewal.id, '55', () =>
+    ({ status: 'issued', requestId: '55', certificate: read('renewed.pem') })), /HTTP 409/);
+  tlsProfile('renewed', oid);
+  assert.equal((await run('retrieve', renewal.id, '55', () =>
+    ({ status: 'issued', requestId: '55', certificate: read('renewed.pem') }))).status, 'provider-issued');
+  await serveLeaf('initial', version);
+  const previousStillServed = actions.report(target, renewal.id);
+  assert.equal(verify(previousStillServed).client, 'unverified');
+  await serveLeaf('renewed', version);
+  const recovered = actions.report(target, renewal.id);
+  assert.equal(verify(recovered).client, 'verified');
+  assert.equal(submissions, 2);
+  const fleet = new WindowsFleet(trust, setup, topology);
+  const deployments = new IisDeployments(trust, topology, fleet, actions, () => true);
+  const hostname = 'gateway-01.ad.example';
+  topology.enrollWindowsBatch(target, 'operator', topology.map(target).revision,
+    [{ host: hostname, service: to.id, signer: evidenceKeyId(runner.publicKey), maxAgeSeconds: 900 }]);
+  const [enrolled] = topology.map(target).windowsStores;
+  const binding = { site: 'Checkout', ip: '*', port: 443, hostname: host, mode: 'sni', store: 'My' };
+  const oldLeaf = new X509Certificate(read('initial.pem'));
+  const newLeaf = new X509Certificate(read('renewed.pem'));
+  let configured = oldLeaf;
+  let serving = oldLeaf;
+  let installed = [oldLeaf];
+  let writes = 0;
+  let dropReceipt = false;
+  const oldDigest = fingerprint(oldLeaf);
+  const nextDigest = fingerprint(newLeaf);
+  const rawHost = () => ({ host: hostname, stores: [
+    { name: 'My', state: 'current', certificates: installed.map(leaf => leaf.raw.toString('base64')) },
+    { name: 'Root', state: 'current', certificates: [] },
+  ], iis: { state: 'current', bindings: [{ ...binding, configured: configured.raw.toString('base64'), local: serving.raw.toString('base64') }] } });
+  const publishHost = () => topology.publishWindowsStores(target, signWindowsStores({ targetSha256: scope.selected.targetSha256,
+    enrollment: enrolled.id, revision: enrolled.revision }, rawHost(), runner.privateKey));
+  publishHost();
+  const runnerConfig = { coordinatorOrigin: config.coordinatorOrigin, tokenEnv: config.tokenEnv, verificationFile: config.verificationFile,
+    stateDirectory: join(dir, 'iis-state'), signingKeyFile: config.signingKeyFile, hostname };
+  const runIis = (operation, id, apply) => runIisDeployment(operation, runnerConfig, id, {
+    collect: rawHost, apply,
+    fetcher(url, input) {
+      assert.equal(url.pathname, '/api/v1/trust-settings/domain-stage/iis-runner');
+      const action = url.searchParams.get('operation');
+      const document = JSON.parse(input.body);
+      if (dropReceipt && action === 'result') throw new Error('Fixture drops the post-deploy receipt');
+      try {
+        return Response.json(action === 'result' ? deployments.observe(target, document) : deployments.grant(target, action, document));
+      } catch (error) {
+        if (error.code !== 'ERR_ASSERTION') throw error;
+        return Response.json({ error: error.message }, { status: 409 });
+      }
+    },
+  });
+  const deployRequest = { host: enrolled.id, binding: iisBindingId(binding), issuance: renewal.id, rollbackOf: null, reason: 'Install the checkout replacement in IIS' };
+  const approveDeployment = proposal => deployments.approve(target, proposal.id, approver,
+    seal(iisDeploymentApproval(proposal, at()), approvalKey.privateKey));
+  const iisVerify = report => verifyTrustExport(report.evidence, 'iis-deployment-report', scope);
+  assert.throws(() => deployments.propose(target, operator, { ...deployRequest, issuance: issue.id }), /issued AD CS renewal/);
+  const deploy = deployments.propose(target, operator, deployRequest).proposal;
+  assert.equal(deploy.before, oldDigest);
+  assert.equal(deploy.after, nextDigest);
+  assert.equal(deploy.impact[0].owner, owner.id);
+  assert.throws(() => deployments.control(target, deploy.id, operator, 'queue'), /Independently approve/);
+  approveDeployment(deploy);
+  deployments.control(target, deploy.id, operator, 'queue');
+  const forgedClaim = seal({ schemaVersion: 1, kind: 'iis-deployment-request', actionId: deploy.id, operation: 'apply',
+    nonce: hash('wrong host claim'), at: at(), targetSha256: scope.selected.targetSha256 }, intruder.privateKey);
+  assert.throws(() => deployments.grant(target, 'apply', forgedClaim), /pinned host signing key/);
+  dropReceipt = true;
+  await assert.rejects(runIis('apply', deploy.id, intent => {
+    writes++;
+    assert.equal(intent.before, oldDigest);
+    assert.equal(intent.after, nextDigest);
+    assert.equal(intent.action, 'deploy');
+    assert.equal(intent.certificate, newLeaf.raw.toString('base64'));
+    installed = [oldLeaf, newLeaf];
+    return { execution: 'uncertain' };
+  }), /Saved the IIS receipt/);
+  assert.equal(iisVerify(deployments.report(target, deploy.id)).provider, 'dispatching');
+  dropReceipt = false;
+  await assert.rejects(runIis('apply', deploy.id, () => assert.fail('A dropped result may not dispatch twice')), /HTTP 409/);
+  const installedOnly = await runIis('inspect', deploy.id, () => assert.fail('Inspection must be read-only'));
+  assert.ok(installedOnly.status === 'uncertain' && installedOnly.readback.installed && !installedOnly.readback.configured);
+  const installationProof = deployments.report(target, deploy.id);
+  assert.equal(iisVerify(installationProof).client, 'unverified');
+  configured = newLeaf;
+  await delay(5);
+  assert.equal((await runIis('inspect', deploy.id, () => assert.fail('Inspection must be read-only'))).status, 'configured');
+  const lagging = deployments.report(target, deploy.id);
+  assert.equal(lagging.readback.boundFingerprint, nextDigest);
+  assert.equal(lagging.readback.servedFingerprint, oldDigest);
+  assert.deepEqual(iisVerify(lagging), { kind: 'iis-deployment-report', action: 'deploy', provider: 'configured',
+    local: 'unverified', client: 'unverified', at: iisVerify(lagging).at });
+  await serveLeaf('initial', version);
+  assert.equal(iisVerify(deployments.report(target, deploy.id)).client, 'unverified');
+  serving = newLeaf;
+  await runIis('inspect', deploy.id);
+  assert.equal(iisVerify(deployments.report(target, deploy.id)).local, 'verified');
+  assert.equal(iisVerify(deployments.report(target, deploy.id)).client, 'unverified');
+  await serveLeaf('renewed', version);
+  const deploymentProof = deployments.report(target, deploy.id);
+  assert.equal(iisVerify(deploymentProof).client, 'verified');
+  const tampered = openSignedEnvelope(lagging.evidence, 'iis-deployment-report', [scope.coordinator]).payload;
+  tampered.readback.local = 'verified';
+  assert.throws(() => iisVerify({ evidence: seal(tampered, coordinator.privateKey) }), /differs from the signed host observation/);
+  publishHost();
+  const rollback = deployments.propose(target, operator, { ...deployRequest, rollbackOf: deploy.id, reason: 'Return the listener to the prior certificate' }).proposal;
+  assert.equal(rollback.before, nextDigest);
+  assert.equal(rollback.after, oldDigest);
+  approveDeployment(rollback);
+  deployments.control(target, rollback.id, operator, 'queue');
+  await runIis('apply', rollback.id, intent => {
+    writes++;
+    assert.equal(intent.action, 'rollback');
+    assert.equal(intent.certificate, oldLeaf.raw.toString('base64'));
+    configured = serving = oldLeaf;
+    return { execution: 'returned' };
+  });
+  await serveLeaf('initial', version);
+  const rollbackProof = deployments.report(target, rollback.id);
+  assert.equal(iisVerify(rollbackProof).client, 'verified');
+  assert.equal(writes, 2);
+  assert.equal(installed.length, 2, 'Deployment and rollback must preserve both local keys');
+  if (process.env.TRUSTSPAN_IIS_DEPLOYMENT_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_IIS_DEPLOYMENT_EVIDENCE, JSON.stringify({
+    source: 'Simulated AD CS and IIS mutations with pinned Windows runner claims and real loopback workflow TLS',
+    verification, installedWithoutBinding: installationProof.evidence, bindingWithoutRecovery: lagging.evidence,
+    deployment: deploymentProof.evidence, rollback: rollbackProof.evidence,
+  }, null, 2) + '\n');
+  console.log('Verified approved IIS installation and binding, lost-response read-back, client cutover, and independently approved rollback.');
+  await assert.rejects(actions.propose(target, operator, intent), /already issued a certificate for the proposed key/);
+  const heldIntent = { ...intent, csr: read('wrong-template.csr') };
+  const held = (await actions.propose(target, operator, heldIntent)).proposal;
+  actions.approve(target, held.id, approver, signApproval(held));
+  actions.control(target, held.id, operator, 'queue');
+  assert.equal((await run('submit', held.id, null, input => {
+    assert.equal(input.issuer, held.issuer);
+    return { status: 'blocked', requestId: null, certificate: null };
+  })).status, 'provider-held');
+  assert.equal(verify(actions.report(target, held.id)).provider, 'provider-held');
+  const restored = (await actions.propose(target, operator, heldIntent)).proposal;
+  actions.approve(target, restored.id, approver, signApproval(restored));
+  actions.control(target, restored.id, operator, 'queue');
+  db.prepare('INSERT INTO restore_guard VALUES (1,?,?,?,?,?)').run(hash('snapshot'), hash('new generation'), at(), at(), '{}');
+  assert.throws(() => actions.grant(target, 'submit', makeClaim(restored, runner.privateKey)), /coordinator generation changed/);
+  assert.equal(actions.control(target, restored.id, operator, 'cancel').status, 'cancelled');
+  if (process.env.TRUSTSPAN_ADCS_ACTION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ADCS_ACTION_EVIDENCE, JSON.stringify({
+    source: 'Simulated AD CS dispositions, real PKCS #10 CSRs, issued X.509 certificates, and local TLS observations',
+    verification, beforeClientProof: pending.evidence, issuance: issued.evidence,
+    renewalWithPredecessorStillServed: previousStillServed.evidence, renewal: recovered.evidence,
+  }, null, 2) + '\n');
+  console.log('Verified delegated AD CS issuance and renewal, signed runner claims, pending and ambiguous retrieval, exact template and key checks, and live TLS recovery.');
+} finally {
+  db.close();
+}

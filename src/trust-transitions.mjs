@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import { openSignedEnvelope, seal } from './operator-evidence.mjs';
+import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
+import { checkStream } from './trust-vantages.mjs';
+import { evaluateDecision } from './trust-decisions.mjs';
+
+const date = value => new Date(value).toISOString();
+const isoTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) && date(Date.parse(value)) === value;
+const selections = ['legacy', 'successor', 'hybrid'];
+const valuePattern = /^[a-z0-9.:_+-]{1,201}$/;
+const profiles = { 'delegated-credential': 'delegated-action', 'webhook-credential': 'signed-webhook',
+  'federation-credential': 'federated-session', 'artifact-verifier-credential': 'artifact-signature' };
+const purposes = ['tls-key-establishment', 'tls-certificate-signature', 'tls-server-public-key', ...Object.keys(profiles)];
+const sampleLimit = 1500;
+
+function normalizeSelection(input, purpose) {
+  requireShape(input, selections);
+  const dictionary = Object.fromEntries(selections.map(bucket => {
+    assert.ok(Array.isArray(input[bucket]) && input[bucket].length <= 20, 'Choose up to twenty values per transition category');
+    const values = input[bucket].map(value => {
+      assert.ok(typeof value === 'string', 'A transition selection must be text');
+      const id = value.trim().toLowerCase();
+      assert.match(id, Object.hasOwn(profiles, purpose) ? sha256 : valuePattern, 'Invalid transition selection');
+      return id;
+    });
+    return [bucket, [...new Set(values)].sort()];
+  }));
+  const all = Object.values(dictionary).flat();
+  assert.equal(new Set(all).size, all.length, 'A transition value can belong to only one category');
+  return dictionary;
+}
+
+function tlsSelection(check, purpose) {
+  const tls = check.transport;
+  if (!tls) return null;
+  if (purpose === 'tls-key-establishment') return tls.keyExchange;
+  if (purpose === 'tls-certificate-signature') return tls.signatureOid;
+  return tls.publicKeyAlgorithm ? [tls.publicKeyAlgorithm, tls.rsaBits ?? tls.curve].filter(Boolean).join(':') : null;
+}
+
+function classify(values, sample) {
+  if (!sample.selection) return 'unknown';
+  return selections.find(bucket => values[bucket].includes(sample.selection)) ?? 'other';
+}
+
+function counts(rows, values) {
+  const result = { attempts: rows.length, legacy: 0, successor: 0, hybrid: 0, other: 0, unknown: 0, succeeded: 0, failed: 0, inconclusive: 0 };
+  for (const row of rows) {
+    result[classify(values, row)]++;
+    result[row.result]++;
+  }
+  return result;
+}
+
+function summarize(cohort, values, to, maxAgeSeconds) {
+  const latest = cohort.latest;
+  return { counts: counts(cohort.samples, values), coverage: cohort.available > cohort.samples.length ? 'truncated' : 'complete',
+    freshness: !latest ? 'no-observations' : Date.parse(latest) + maxAgeSeconds * 1000 <= Date.parse(to) ? 'stale' : 'current' };
+}
+
+export function transitionReport(trust, target, input, now = Date.now()) {
+  requireShape(input, ['workflow', 'purpose', 'lane', 'policy', 'from', 'to', 'selections']);
+  assert.match(input.workflow, identifier);
+  assert.ok(purposes.includes(input.purpose), 'Choose a cryptographic purpose');
+  assert.ok(['live', 'rehearsal'].includes(input.lane), 'Choose a probe lane');
+  const workflow = trust.workflow(target, input.workflow);
+  const policy = input.lane === 'live' ? workflow.policy : input.policy;
+  assert.match(policy, sha256, 'Specify a rehearsal policy or enable live monitoring');
+  if (input.lane === 'live') assert.ok(input.policy === null || input.policy === policy, 'Live reports use the current monitoring policy');
+  const from = input.from;
+  const to = input.to ?? date(now);
+  assert.ok(isoTime(from) && isoTime(to) && Date.parse(from) < Date.parse(to) && Date.parse(to) <= now &&
+    Date.parse(to) - Date.parse(from) <= 7 * 86400000, 'Select an observation window of up to seven days ending no later than now');
+  const lowerBound = input.lane === 'live' && workflow.monitoringSince > from ? workflow.monitoringSince : from;
+  const choices = normalizeSelection(input.selections, input.purpose);
+  const scope = trust.scope(target);
+  const profile = profiles[input.purpose];
+  const cohorts = workflow.paths.filter(path => !profile || workflow.decisions?.[path.id]?.profile === profile).flatMap(path =>
+    (workflow.vantages?.[path.id] ?? [null]).map(location => ({ path: path.id, from: path.from.name, to: path.to.name,
+      vantage: location?.id ?? null, available: 0, latest: null, samples: [] })));
+  assert.ok(cohorts.length, 'No required paths are enrolled for this cryptographic purpose');
+  const streams = cohorts.flatMap((row, index) => [index, row.path, checkStream(policy, input.lane, row.vantage)]);
+  const enrolled = `WITH enrolled (cohort,path,stream) AS (VALUES ${cohorts.map(() => '(?,?,?)').join(',')}) `;
+  const clause = ' FROM enrolled s JOIN trust_checks c ON c.path=s.path AND c.policy=s.stream' +
+    ' WHERE c.scope=? AND c.workflow=? AND c.version=? AND c.observed_at>? AND c.observed_at>=? AND c.observed_at<=?';
+  const select = columns => enrolled + 'SELECT ' + columns + clause;
+  const params = [...streams, scope.selected.targetSha256, workflow.id, workflow.version, from, lowerBound, to];
+  for (const row of trust.db.prepare(select('s.cohort, count(*) AS available, max(c.observed_at) AS latest') +
+    ' GROUP BY s.cohort').all(...params)) Object.assign(cohorts[row.cohort], { available: row.available, latest: row.latest });
+  for (const row of trust.db.prepare(select('s.cohort,c.document') +
+    ' ORDER BY c.observed_at DESC,s.cohort LIMIT ?').all(...params, sampleLimit)) {
+    const evidence = JSON.parse(row.document);
+    const { payload: check } = openSignedEnvelope(evidence, 'workflow-check', scope.trust.evidenceKeys);
+    const rule = workflow.decisions?.[check.path];
+    const verifier = profile ? trust.decisions.operationInWindow(check, rule, scope.trust.evidenceKeys, lowerBound, to) : null;
+    const selection = profile ? verifier?.payload.credentialSha256 : tlsSelection(check, input.purpose);
+    const decision = verifier ? evaluateDecision(rule, verifier.payload, Date.parse(verifier.payload.observedAt), workflow.maxAgeSeconds) : null;
+    const result = profile ? (decision === 'accepted' ? 'succeeded' : ['denied', 'policy-violation'].includes(decision) ? 'failed' : 'inconclusive') :
+      (selection && check.trust === 'accepted' ? 'succeeded' : ['rejected', 'disallowed'].includes(check.trust) ? 'failed' : 'inconclusive');
+    cohorts[row.cohort].samples.push({ at: check.observedAt, selection: selection?.toLowerCase() ?? null, result, observationSha256: hash(evidence),
+      ...(verifier && { verifierSha256: hash(verifier.evidence), verifierAt: verifier.payload.observedAt }) });
+  }
+  const report = { workflow: { id: workflow.id, name: workflow.name, version: workflow.version }, environment: scope.selected.environment,
+    audience: 'signed-probe-attempts', purpose: input.purpose, lane: input.lane, policy, from, to, lowerBound, selections: choices,
+    maxAgeSeconds: workflow.maxAgeSeconds, cohorts: cohorts.map(cohort => ({ ...cohort, ...summarize(cohort, choices, to, workflow.maxAgeSeconds) })),
+    totals: counts(cohorts.flatMap(item => item.samples), choices) };
+  return { ...report, evidence: seal({ schemaVersion: 1, kind: 'trust-transition', targetSha256: scope.selected.targetSha256,
+    at: date(now), ...report }, scope.privateKey) };
+}
+
+export function verifyTransition(report, scope) {
+  assert.equal(report.targetSha256, scope.selected.targetSha256);
+  assert.equal(report.environment, scope.selected.environment);
+  assert.equal(report.audience, 'signed-probe-attempts');
+  assert.ok(purposes.includes(report.purpose) && ['live', 'rehearsal'].includes(report.lane));
+  assert.match(report.workflow.id, identifier);
+  assert.match(report.workflow.version, sha256);
+  assert.match(report.policy, sha256);
+  assert.ok(isoTime(report.from) && isoTime(report.lowerBound) && isoTime(report.to) && report.from < report.to &&
+    report.from <= report.lowerBound && report.to <= report.at && Date.parse(report.to) - Date.parse(report.from) <= 7 * 86400000);
+  assert.ok(Number.isSafeInteger(report.maxAgeSeconds) && report.maxAgeSeconds >= 60 && report.maxAgeSeconds <= 86400);
+  assert.deepEqual(report.selections, normalizeSelection(report.selections, report.purpose));
+  const distinct = new Set();
+  const distinctSamples = new Set();
+  assert.ok(report.cohorts.length > 0 && report.cohorts.length <= 1200);
+  for (const cohort of report.cohorts) {
+    assert.match(cohort.path, sha256);
+    if (cohort.vantage !== null) assert.match(cohort.vantage, identifier);
+    distinct.add(hash({ path: cohort.path, vantage: cohort.vantage }));
+    assert.ok(Number.isSafeInteger(cohort.available) && cohort.available >= cohort.samples.length);
+    assert.ok(cohort.available ? isoTime(cohort.latest) && cohort.latest > report.from && cohort.latest >= report.lowerBound &&
+      cohort.latest <= report.to : cohort.latest === null);
+    for (const sample of cohort.samples) {
+      assert.match(sample.observationSha256, sha256);
+      assert.ok(!distinctSamples.has(sample.observationSha256), 'Transition repeats an observation');
+      distinctSamples.add(sample.observationSha256);
+      assert.ok(isoTime(sample.at) && sample.at > report.from && sample.at >= report.lowerBound && sample.at <= cohort.latest &&
+        ['succeeded', 'failed', 'inconclusive'].includes(sample.result));
+      const profile = Object.hasOwn(profiles, report.purpose);
+      if (sample.selection !== null) assert.match(sample.selection, profile ? sha256 : valuePattern);
+      if (sample.verifierSha256) {
+        assert.ok(profile && isoTime(sample.verifierAt) && sample.verifierAt >= report.lowerBound && sample.verifierAt <= report.to);
+        assert.match(sample.verifierSha256, sha256);
+      }
+    }
+    assert.deepEqual({ counts: cohort.counts, coverage: cohort.coverage, freshness: cohort.freshness },
+      summarize(cohort, report.selections, report.to, report.maxAgeSeconds), 'Transition cohort totals or freshness differ from the sample manifest');
+  }
+  assert.equal(distinct.size, report.cohorts.length, 'Transition repeats a cohort');
+  assert.ok(distinctSamples.size <= sampleLimit);
+  assert.deepEqual(report.totals, counts(report.cohorts.flatMap(item => item.samples), report.selections), 'Transition totals differ from the sample manifest');
+  return { kind: report.kind, workflow: report.workflow.id, purpose: report.purpose, lane: report.lane, totals: report.totals,
+    cohorts: report.cohorts.length, stale: report.cohorts.filter(item => item.freshness === 'stale').length,
+    truncated: report.cohorts.some(item => item.coverage === 'truncated'), at: report.at };
+}

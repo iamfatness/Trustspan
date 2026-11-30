@@ -1,0 +1,525 @@
+# Trustspan Trust Operations
+
+Trustspan helps a platform security team understand what a business workflow trusts, detect when it breaks, and prove service has recovered. A workflow has a business outcome, an owner in the ServiceNow CMDB, and a set of required client-to-service paths. The same workflow drives live monitoring, rehearsal, and rollout decisions.
+
+## Pilot setup
+
+### Set up integrations in the console
+
+Enroll a scoped bootstrap principal with role admin in the coordinator identity configuration. The bootstrap administrator can grant or revoke integration management and topology editing for existing identities on that target. Operator, approver, and reviewer release permissions continue to come from their enrolled release roles.
+
+Set TRUSTSPAN_INTEGRATIONS_STORAGE_KEY to a deployment-managed 32-byte key encoded as 64 hexadecimal characters. The coordinator stores secrets encrypted and the console accepts write-only credential values. Preserve the key with the deployment’s secret and recovery process. For Helm, set trustIntegrations.consoleSettingsSecret to the Secret whose storage-key field contains this key. Private or proxy connector origins can be set by the deployment using TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS or the matching chart value. Console-provided URLs use HTTPS.
+
+Open **Trust setup**, choose the target, and select **Integrations**. Enter the two tenant URLs, OAuth client credentials or bearer tokens, and the in-scope ServiceNow CI IDs. Put the entry CI first. If it has a Dynatrace service correlation ID, leave the Dynatrace entry service field blank. An empty route enables route discovery. Review discovery queries and ownership fields under advanced settings when your environment differs. Add Slack incoming webhook, Microsoft Teams Workflow webhook, or generic webhook destinations and map them to ServiceNow support group IDs. Teams delivery uses an Adaptive Card payload to a Teams Workflow webhook that accepts the configured callback. [Microsoft Teams webhook setup](https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/add-incoming-webhook)
+
+Open **Service and certificate map** to review workflow dependencies, service ownership, signed client observations, and certificate inventory. You can add missing services and workflows, add or hide dependencies in discovery review, link a ServiceNow CI, and attach a certificate by fingerprint. Manual corrections survive refreshes, and the console can reset each correction individually. A manual certificate link is an operator declaration. Fresh signed observations still determine workflow health and rollout decisions.
+
+### Connect a certificate issuer
+
+In **Trust setup**, choose **Issuer lifecycle**. Integration managers can add multiple connections with separate credentials, scopes, refresh intervals, and renewal warnings. Readers on the target can review records and workflow impact. Credentials use the same encrypted storage as other console integrations.
+
+- **HashiCorp Vault PKI.** Allowlist the HTTPS Vault origin, then enter the exact PKI mount and optional namespace. Use an existing read-only token authorized to list certificates on that mount and read certificate records. The list covers stored certificates on that mount. [Vault PKI API](https://developer.hashicorp.com/vault/api-docs/secret/pki#list-certificates)
+- **DigiCert CertCentral.** Use the CertCentral origin, an API key scoped to the intended division, and its division ID. Trustspan reads orders and issued reissue history for that division and downloads public leaves for fingerprint verification. [CertCentral order inventory](https://dev.digicert.com/certcentral-apis/services-api/orders/list-orders.html) · [Reissue history](https://dev.digicert.com/certcentral-apis/services-api/orders/list-reissues.html) · [Certificate download](https://dev.digicert.com/certcentral-apis/services-api/certificates/download-certificate-by-format.html)
+- **Active Directory Certificate Services.** Add the CA using the `machine\CA name` shown by discovery. An enrolled collector sends signed observations from Windows. The coordinator stores the public inventory and does not need Windows credentials. [Microsoft CA database query API](https://learn.microsoft.com/en-us/windows/win32/seccrypto/viewing-the-certificate-services-database)
+
+Trustspan joins issuer records to signed client and inventory observations using the certificate SHA-256 fingerprint. It shows expiration, revocation, reported compromise, and client rejection separately. A last-seen fingerprint can help investigate a rejected connection if that connection could not report its peer. It remains labeled as historical evidence. A DigiCert renewed order can still be serving its prior certificate and remains visible as such. A Vault revocation reason for key or CA compromise is an issuer report.
+
+For a certificate with a current monitored path, issuer findings generate owner-routed notifications through the target’s existing destinations. Incomplete or stale provider inventory is visible. Each Vault or DigiCert collection reads up to 500 certificates per provider. Vault and DigiCert support independently approved replacement and individual leaf revocation. AD CS supports signed inventory and independently approved delegated issuance and renewal.
+
+#### Approve and verify Vault certificate changes
+
+Under **Issuer lifecycle**, enable issuer actions on the Vault connection. Pin the issuing CA's public certificate, choose a specific signing role and maximum certificate lifetime for replacements, and explicitly enable leaf revocation if needed. Store a separate action token with write access only to the chosen `sign/<role>` path and, if enabled, `revoke` on the enrolled mount. Keep the inventory token read-only. Use a role that stores signed certificates so Trustspan can verify the result by serial. [Vault PKI HTTP API](https://developer.hashicorp.com/vault/api-docs/secret/pki)
+
+Select a certificate and request a replacement or revocation. For replacement, supply a signed PEM CSR with the same subject and DNS SANs and a new key. The requester retains the private key. The proposal pins the issuer revision, fingerprint, serial, approved CSR key and names where applicable, and affected paths. An independent approver downloads the proposal, signs it with the enrolled approval key, and uploads the result for the requesting operator to execute.
+
+~~~powershell
+node src/trust-issuer-approve.mjs issuer-approval-request.json approver.pem > signed-issuer-approval.json
+~~~
+
+The coordinator rechecks the approved issuer, affected scope and approval freshness before the write. If the response is lost, Trustspan records the outcome as unconfirmed and requires issuer read-back to resume. Reconcile a revocation by reading the original serial. For a replacement, enter the issued serial from Vault so Trustspan can verify the certificate against the approved CSR and issuer.
+
+The issuer result and client result appear separately. Collect fresh live evidence from every affected monitored client after the read-back. A replacement needs the approved new fingerprint on a passing workflow. A revocation also needs the original fingerprint's negative control. For CRL-based testing, use the probe's `crlFile` with the issuing CA trust bundle. When a TLS client rejects the exact old leaf with `CERT_REVOKED`, the signed negative control records that result. [Node.js TLS certificate errors](https://nodejs.org/api/tls.html#x509-certificate-error-codes)
+
+~~~powershell
+node src/trust-verify.mjs issuer-action-report issuer-action.json verification.json
+~~~
+
+Install the locked Node dependencies with `npm ci --ignore-scripts` for CSR handling and replacement report verification. Replay with `node test/control/issuer-actions.mjs`. Set `TRUSTSPAN_ISSUER_ACTION_EVIDENCE` to retain the Vault fixture's signed provider and client reports.
+
+#### Approve and verify DigiCert certificate changes
+
+Under **Issuer lifecycle**, enable actions on the CertCentral connection. Pin the issuing CA's public certificate and enter a separate action key scoped to the enrolled division. Enable same-order TLS reissue, individual leaf revocation, or both. Before enabling revocation, set **Certificate Revocations (API Only)** to **Revoke individual certificates** in CertCentral and configure the issuing CA's HTTPS CRL URL. The endpoint must use an approved origin and serve a complete, directly signed CRL. [CertCentral certificate revocation](https://dev.digicert.com/certcentral-apis/services-api/certificates/revoke-certificate.html)
+
+Use the same independent Trustspan approval procedure. A reissue keeps the existing order and requires a CSR with a new key and the same subject and DNS SANs. Trustspan preserves the enrolled server platform and checks the resulting certificate against the pinned issuer, expected key usages, approved CSR and existing order validity. Trustspan retains the prior leaf from a tracked reissue so it can be selected for revocation after the replacement is serving. CertCentral's own review remains enabled. [CertCentral reissue](https://dev.digicert.com/certcentral-apis/services-api/orders/reissue-certificate.html) · [CertCentral request status](https://dev.digicert.com/certcentral-apis/services-api/requests/request-info.html)
+
+The console tracks the CertCentral request separately from issuer evidence and live client evidence. Read-back after a lost response uses the exact action marker and continues without a second write. Revocation confirmation requires a fresh, signed CRL entry for the exact leaf serial. The signed export includes the CRL so a reviewer can verify it offline. A monitored workflow can route the confirmed revocation or reported compromise to its owner. Fresh passing client checks and rejection of the retired leaf are still required to verify recovery.
+
+Set `TRUSTSPAN_DIGICERT_ACTION_EVIDENCE` before running `node test/control/issuer-actions.mjs` to retain signed snapshots. The fixture uses simulated CertCentral responses and a disposable CA with actual HTTPS clients and CRL enforcement. Live CertCentral tenant qualification is open.
+
+### Monitor Vault Transit keys
+
+In **Trust setup**, choose **Managed keys**. An integration manager enrolls a named key with an allowlisted Vault HTTPS origin, the Transit mount, and its optional namespace. Use a token with `read` access to the named key's metadata at `<mount>/keys/<key-name>`. Set the refresh interval or use **Refresh key inventory**. Trustspan reads versions, supported operations, and the provider's minimum verification or decryption version. [HashiCorp Vault Transit API](https://developer.hashicorp.com/vault/api-docs/secret/transit)
+
+For supported asymmetric signing keys, Trustspan calculates SHA-256 over the DER-encoded public SubjectPublicKeyInfo and the RFC 7638 JWK thumbprint. An enrolled signed-webhook, federation, or artifact verifier can report either identifier as lowercase hexadecimal in `credentialSha256`. The console links current verifier evidence to the observed key version and the current workflow owner. Integration managers can link or remove verifier paths manually. Those links help route provider changes while client evidence remains unverified. [RFC 7638](https://www.rfc-editor.org/rfc/rfc7638)
+
+Changes to the latest version, verification floor, or provider coverage route to the owners of linked workflow paths. When Vault stops returning a previously observed version, Trustspan retains its fingerprint with a historical label. A provider floor change and a rejected customer request are separate observations. The CycloneDX export includes portable public-key references, collection coverage and dependencies tied to accepted signed verifier decisions. Replay the local signing and Teams fixture with `node test/control/managed-keys.mjs`. Set `TRUSTSPAN_MANAGED_KEY_EVIDENCE` to retain the snapshots, portable inventory and independently verifiable recovery report.
+
+#### Approve signing-key rotation and retirement
+
+Enroll a dedicated, non-exportable Ed25519 or ECDSA Vault-managed signing key with automatic rotation disabled. Coordinate its writes through Trustspan. Under **Managed keys**, an integration manager can enable rotation or retirement with a separate write token. Grant `update` on the named key's `/rotate` endpoint only if rotation is enabled. If retirement is enabled, grant `update` on the named key's `/config` endpoint and require and allow only `min_decryption_version` and `min_encryption_version` on that policy path. In Transit these parameters set the verification and signing floors for signing-only keys. [Vault Transit endpoints](https://developer.hashicorp.com/vault/api-docs/secret/transit) · [Vault ACL parameter constraints](https://developer.hashicorp.com/vault/docs/concepts/policies#parameter-constraints)
+
+The operator requests the change. The proposal pins the exact provider connection, key versions, workflow policies, required observer locations and the current owners. An independent approver signs the exported proposal. Before the provider write, the coordinator rechecks the last approved version, current scope and approval freshness.
+
+~~~powershell
+node src/trust-key-approve.mjs key-approval-request.json approver.pem > signed-key-approval.json
+~~~
+
+Rotation creates the next version and preserves the existing floors. Retirement disables signing and verification for the oldest enabled version inside Vault. Every affected location needs a fresh successful operation authenticated by the exact successor and an enrolled negative control for the old key. A lost or ambiguous response leaves the action in read-back. Vault has no per-request compare-and-swap on these endpoints. Use the dedicated write policy and pause other writers for keys managed through Trustspan.
+
+The console records the provider's observed state separately from external verifier evidence. After retirement read-back, every affected location must show a fresh successful successor operation and rejection of the exact old key. Set `TRUSTSPAN_MANAGED_KEY_ACTION_EVIDENCE` when replaying the managed-key fixture to retain those signed reports.
+
+~~~powershell
+node src/trust-verify.mjs managed-key-action-report key-action.json verification.json
+~~~
+
+### Discover and monitor AWS KMS keys
+
+Give the coordinator AWS workload credentials that can assume the inventory role for each enrolled target. Set `TRUSTSPAN_AWS_KMS_ROLES` to a JSON object that maps target IDs to lists of `roleArn` entries. A role entry can include an `externalId` required by the role's trust policy. Helm accepts the same map in `trustIntegrations.awsKmsRoles` and can add workload identity annotations through `serviceAccountAnnotations`. The console uses the deployment's role enrollment, so operators do not enter access keys. [AWS SDK credential providers](https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/migrate-credential-providers.html) · [AWS STS AssumeRole](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html)
+
+Give the inventory role `kms:DescribeKey` for the monitored customer-managed keys and `kms:GetPublicKey` for their asymmetric signing public keys. Grant `kms:ListAliases` through IAM with resource `*` if you want discovery. Include predecessor key ARNs in the read policy when you monitor an alias through a change. Trustspan reads the public key by ARN after resolving the alias, so an alias-only IAM condition can restrict that read. [AWS alias permissions](https://docs.aws.amazon.com/kms/latest/developerguide/alias-access.html) · [AWS DescribeKey](https://docs.aws.amazon.com/kms/latest/APIReference/API_DescribeKey.html) · [AWS GetPublicKey](https://docs.aws.amazon.com/kms/latest/APIReference/API_GetPublicKey.html)
+
+In **Trust setup → Managed keys**, open **Add AWS KMS key**. Select the role and Region, then use **Discover aliases** with a customer alias prefix or enter an exact key ARN. The preview scans up to 500 alias records in the enrolled account and Region and marks partial coverage. An alias connection tracks the resolved ARN and reads the state of up to eight previously observed keys each refresh. You can link a verifier path manually when your signed evidence is unavailable.
+
+Trustspan routes an alias change, provider state change or lost coverage to the workflow owners it can identify. Verify client behavior independently after the provider change. Disabling a key in KMS controls operations at KMS. A client that already trusts the public key can still verify a signature outside KMS. The CycloneDX export records provider coverage and opaque key references. Replay with `node test/control/aws-kms.mjs`. Set `TRUSTSPAN_AWS_KMS_EVIDENCE` to retain the fixture snapshots, action reports and signed checkout incident. Live AWS tenant qualification remains open. [AWS asymmetric keys and public key use](https://docs.aws.amazon.com/kms/latest/developerguide/asymmetric-key-specs.html)
+
+#### Approve a KMS alias cutover or predecessor retirement
+
+Enroll a customer alias and use a separate action role in the enrolled account. Set `TRUSTSPAN_AWS_KMS_WRITE_ROLES` or Helm `trustIntegrations.awsKmsWriteRoles` with the same target-to-role structure as inventory. Grant `kms:UpdateAlias` on the exact alias and both approved physical keys as required by AWS IAM and the key policies. For retirement, grant `kms:DisableKey` on the eligible predecessor ARNs. The inventory role needs `kms:ListAliases` to confirm that the predecessor has no other aliases. Coordinate other writers during the change because AWS applies alias updates with eventual consistency and provides no compare-and-swap parameter. [AWS UpdateAlias](https://docs.aws.amazon.com/kms/latest/APIReference/API_UpdateAlias.html) · [AWS DisableKey](https://docs.aws.amazon.com/kms/latest/APIReference/API_DisableKey.html) · [AWS alias permissions](https://docs.aws.amazon.com/kms/latest/developerguide/alias-access.html)
+
+Under **Managed keys**, enroll the action role on the alias. An operator requests a cutover to the exact successor ARN. The request binds both public-key fingerprints, signing algorithms, workflow paths, owners and verifier locations. Both keys must be distinct enabled customer-managed signing keys in the same account and Region with identical key specifications and signing algorithms. The approver signs the exported request with `trust-key-approve.mjs`. A lost write response leaves the action in reconciliation. The controller reads back the alias target before reporting the KMS state and independently checks the workflow's accepted successor.
+
+Retirement uses a separate approved request referencing the observed cutover. Every affected location must show a fresh successful operation with the successor and have an enrolled negative control for the predecessor. An AWS alias still pointing to the predecessor holds retirement. After the exact predecessor is disabled in KMS, fresh success with the replacement and explicit rejection of the old key are required at every affected verifier location. Download the managed-key action report to verify those states offline.
+
+### Run the Windows certificate collector
+
+On a domain-connected Windows runner with PowerShell 7 and access to the CA query interface, use the runner’s approved Windows identity. Discover enterprise CAs and their published template names. [Microsoft enterprise CA directory configuration](https://learn.microsoft.com/en-us/troubleshoot/windows-server/certificates-and-public-key-infrastructure-pki/no-certificate-templates-be-found)
+
+~~~powershell
+pwsh -File src/trust-adcs-collector.ps1 -Discover
+~~~
+
+In **Issuer lifecycle**, save the AD CS source and copy the collector enrollment JSON to the runner. Set `signingKeyFile` to an approved evidence key on the runner. If the JSON includes `coordinator`, set `origin` to the coordinator HTTPS origin and supply the enrolled target-scoped operator bearer through the environment variable named by `tokenEnv`. Schedule collection at the interval set on the CA source. Run one collection with the same Windows identity before scheduling it.
+
+~~~powershell
+pwsh -File src/trust-adcs-collector.ps1 -CAConfig 'ca.corp.example\Corp CA' |
+  node src/trust-adcs.mjs C:\trustspan\adcs-collector.json
+~~~
+
+The collector reads public certificates, issued and revoked dispositions, and available database metadata. Its default window is up to 60 records per disposition. A capped result or a collection started above request ID 1 has partial coverage. If the CA can be read while directory templates are unavailable, template coverage appears as unverified. The coordinator joins observed public fingerprints to monitored workflows and routes reported compromises and revocations to their current owners. This inventory covers issuance records. Client-side probes supply evidence of the certificate deployed on a workflow path.
+
+Under **Service and certificate map**, enroll the Windows DNS hostname and its associated service. Copy the **Windows store collector enrollment** JSON onto that host. Schedule the collector with the scoped observer key and operator credential used for that target.
+
+~~~powershell
+pwsh -File src/trust-windows-store.ps1 |
+  node src/trust-windows-store.mjs C:\trustspan\windows-store-collector.json
+~~~
+
+This collector reads public certificates from `LocalMachine\My` and `LocalMachine\Root`. The map tracks freshness for each enrolled host, links fingerprints to the associated service, and uses them to identify potential workflow exposure. Installation, issuer status and a client-observed certificate are distinct evidence sources.
+
+### Discover Windows hosts and find certificates still in use
+
+Open **Trust setup → Windows fleet**. An integration manager enrolls a directory DNS domain, search base and directory signing key. Export the collector configuration to a domain-joined runner and set its target-scoped collector bearer and signing key. The runner reads enabled AD computer accounts with DNS names from the selected subtree, capped at 500 entries. It reports unavailable or partial coverage when applicable. [Microsoft DirectorySearcher](https://learn.microsoft.com/en-us/dotnet/api/system.directoryservices.directorysearcher)
+
+~~~powershell
+pwsh -File src/trust-windows-directory.ps1 -Domain corp.example -SearchBase 'OU=Web,DC=corp,DC=example' |
+  node src/trust-windows-fleet.mjs C:\trustspan\windows-directory.json
+~~~
+
+Review discovered hostnames. Exact ServiceNow CI or enrolled workflow DNS name matches suggest a service. The operator can correct the suggested service or choose one for an unmatched host. Select a target-enrolled signing key for each host and enroll up to 50 at once. The console provides per-host collector configuration when the batch completes. In the enrolled host view you can correct an existing association and reissue the collector configuration.
+
+~~~powershell
+pwsh -File src/trust-windows-store.ps1 -InspectIis -ProbeIis |
+  node src/trust-windows-store.mjs C:\trustspan\windows-host.json
+~~~
+
+Run on the host with read access to its machine certificate stores and IIS configuration. **InspectIis** reads HTTPS bindings. **ProbeIis** additionally attempts a local TLS handshake on addresses assigned to that machine or on loopback, with the configured server name when available. The collector defaults to at most 32 bindings and 12 listeners probed per collection. Missing or unprobed certificates remain unverified. The local handshake records the presented public leaf. The workflow's enrolled client probes still decide customer trust and recovery. [Microsoft IIS binding model](https://learn.microsoft.com/en-us/dotnet/api/microsoft.web.administration.binding.protocol?view=iis-dotnet)
+
+Search by the previous certificate's SHA-256 fingerprint to see which stores still contain it, which IIS bindings point to it, and which local TLS listeners still serve it. The fleet report pages include up to 50 host enrollments and keep signed evidence for each host. Verify a downloaded page using `node src/trust-verify.mjs windows-fleet-report report.json verification.json`. The fixture uses directory and IIS configuration data with real loopback TLS. End-to-end domain and IIS service qualification is deferred.
+
+### Delegate AD CS issuance and renewal
+
+Under the CA in **Issuer lifecycle**, refresh the signed inventory. In **Delegated AD CS enrollment**, select a published version 2 or later template. Pin its directory OID and the issuing CA certificate. Set the allowed DNS suffix, maximum lifetime and an enrolled action runner signing key. The domain-joined runner uses a Windows identity with enrollment rights for the selected template. Configure the template for server authentication with digital signature and optional key encipherment. Use the CA and template ACLs to enforce where the Windows identity may submit. [Microsoft template extension](https://learn.microsoft.com/en-us/windows/win32/api/certenroll/nn-certenroll-ix509extensiontemplate)
+
+The requesting operator supplies a signed PKCS #10 CSR with DNS SANs and the issuance reason. Generate the key at the destination where it will be held. Each name on a new certificate needs a monitored workflow DNS policy. Renewal also takes the current public leaf, matches an issued predecessor from the same template, preserves the approved subject and DNS names, and requires a new key. The console lists the affected workflow owners and observer locations.
+
+An independent approver downloads the request, signs it with `node src/trust-adcs-approve.mjs adcs-proposal.json approver-key.pem`, and uploads the result. The requesting operator queues the approved request. Copy the Windows runner configuration from the console, provide the target verification JSON and delegated action key, and set the target-scoped **collector** bearer named in the configuration. Restrict the runner state directory to the runner identity. The runner checks the coordinator signature, approval and CA signing certificate before submitting. [Microsoft Certificate Services request interface](https://learn.microsoft.com/en-us/windows/win32/api/certcli/nf-certcli-icertrequest-submit) · [Microsoft CA signing certificate lookup](https://learn.microsoft.com/en-us/windows/win32/api/certcli/nf-certcli-icertrequest-getcacertificate)
+
+~~~powershell
+node src/trust-adcs-runner.mjs submit C:\trustspan\adcs-runner.json '<action-id>'
+node src/trust-adcs-runner.mjs retrieve C:\trustspan\adcs-runner.json '<action-id>' '<ca-request-id>'
+~~~
+
+The submission is claimable once. If AD CS returns pending or the response is lost, use the existing CA request ID from the runner receipt or CA records for read-only retrieval. The runner keeps its signed dispatch and result records locally. A retrieved leaf must match the CSR key, exact subject and SANs, template OID, approved usage and validity, and pinned CA. Deploy the public leaf using the application’s existing installation process. Trustspan verifies the result when every affected location observes that exact leaf and the monitored workflow passes.
+
+Download the signed action report and run `node src/trust-verify.mjs adcs-action-report report.json verification.json`. Run `node test/control/adcs-actions.mjs` to exercise simulated CA dispositions, real X.509 issuance and loopback TLS. Set `TRUSTSPAN_ADCS_ACTION_EVIDENCE` to retain the signed reports. Live deployment against a Windows domain and template permissions remain to be qualified.
+
+### Approve an IIS certificate deployment or rollback
+
+Generate the renewal CSR in the destination machine context and keep its private key on that host. Complete the AD CS renewal, then collect signed Windows store and IIS evidence with `-InspectIis -ProbeIis`. In **Trust setup → IIS deployment**, select the enrolled host, named SNI HTTPS listener and issued renewal. The request ties the exact IIS listener, predecessor and replacement fingerprints, Windows signing key, and affected workflow owners to the approval.
+
+An independent approver signs the downloaded request with `node src/trust-iis-approve.mjs iis-proposal.json approver-key.pem`. Once the operator queues it, run the action on the enrolled Windows host with PowerShell 7, the pinned host evidence key, a scoped collector bearer and the Windows permissions needed to manage that IIS binding. Restrict the runner's state directory to that Windows identity. Schedule changes to the selected listener so it has one writer during the change.
+
+~~~powershell
+node src/trust-iis-runner.mjs apply C:\trustspan\iis-runner.json '<deployment-id>'
+node src/trust-iis-runner.mjs inspect C:\trustspan\iis-runner.json '<deployment-id>'
+~~~
+
+The runner rechecks the exact listener and current leaf before any write. If the replacement is missing from the machine store, Windows associates the issued leaf with its matching pending machine key. The runner verifies the certificate and private key association before updating the existing IIS SNI binding. Both leaves remain installed. [Microsoft certreq](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/certreq_1#certreq--accept) · [IIS HTTPS binding certificate hash](https://learn.microsoft.com/en-us/dotnet/api/microsoft.web.administration.binding.certificatehash?view=iis-dotnet)
+
+The action is claimable once. After an uncertain or lost response, `inspect` collects signed read-back without executing a write. The console distinguishes the installed leaf, configured binding, locally served leaf, and client-observed workflow result. If a rollback is needed, refresh host inventory and request separate approval to bind the still-installed predecessor. Verify a downloaded report with `node src/trust-verify.mjs iis-deployment-report report.json verification.json`. The local fixture simulates AD CS and IIS writes and uses live loopback TLS for client verification. Windows domain and IIS write qualification is deferred.
+
+### Monitor DNS on a workflow path
+
+Under **Service and certificate map**, enroll a DNS policy for an existing required path. Choose the endpoint hostname, its zone, and an A or AAAA record. Enter expected IP addresses if the approved answer set is fixed. Copy the displayed `dns` configuration into that path’s probe and run it from the network that uses the workflow. The probe uses the local system resolver by default. For DNSSEC assertions, enter the HTTPS DNS-over-HTTPS endpoint of an approved validating recursive resolver and require authenticated answers. The DNSSEC indicator records that resolver’s Authenticated Data assertion. [DNS over HTTPS](https://www.rfc-editor.org/info/rfc8484/) · [DNSSEC protocol modifications](https://www.rfc-editor.org/info/rfc4035/)
+
+The probe connects to a checked address while keeping the original TLS hostname. Trust Health shows missing resolution, unexpected addresses, unverified resolution, and TLS rejection separately. A changed policy requires a new matching observation. DNS policies are scoped to monitored paths and have no DNS provider write access.
+
+Under **Zone records and policy**, enable collection from the same trusted resolver to add signed SOA, nameserver, CAA and delegation signer records for the enrolled zone apex. An optional exact nameserver or CAA set flags drift. Select **Require authenticated DNSSEC delegation** to require a resolver-authenticated DS record. A configured zone policy mismatch blocks the positive trust check and surfaces as a policy violation. A resolver failure leaves the check unverified. [DNS delegation signer records](https://www.rfc-editor.org/rfc/rfc4034.html)
+
+Select **Check effective CAA for the workflow hostname** to look for the relevant CAA record set. The observer resolves aliases at each query and, when the answer is empty, climbs the original hostname's parent tree. The first non-empty set is the effective set. Optionally compare it with an exact set and require resolver-reported DNSSEC validation for every lookup. The signed check preserves the queried names, owner of the first matching set, and result. A mismatch blocks the checkout probe before the TLS connection. [CAA processing rules](https://www.rfc-editor.org/rfc/rfc8659.html)
+
+### Discover Cloudflare DNS zones and compare resolver evidence
+
+Open **Trust setup → DNS providers**. An integration manager enters the Cloudflare account ID and a token with Zone Read and DNS Read for the intended zones. Use **Find Cloudflare zones** to select entries or enter exact zone names and IDs manually. Select up to sixteen zones per connection. The coordinator refreshes enrolled zones independently, validates the returned account and zone, and stores the token through the encrypted integration store. [Cloudflare zone discovery](https://developers.cloudflare.com/api/resources/zones/methods/list/) · [Cloudflare DNS records](https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/list/) · [Cloudflare DNSSEC](https://developers.cloudflare.com/api/resources/dns/subresources/dnssec/methods/get/)
+
+The view lists provider A, AAAA, CNAME, NS, CAA and DS records, assigned nameservers, and DNSSEC configuration. The inventory scans up to 500 records per zone and identifies partial coverage. Cloudflare proxy settings and CNAMEs are shown explicitly so public IPs can be interpreted correctly. Proxied origin addresses and TXT contents stay out of the captured inventory.
+
+An enrolled workflow DNS policy links the zone to the required path, observer location, and current support owner. The console puts fresh signed resolver findings next to the provider state. Provider changes and lost coverage can notify the workflow owner even while checkout still passes. Client trust and recovery continue to require fresh signed checks. Replay the inventory and incident with `node test/control/dns-providers.mjs` and the resolver and TLS scenarios with `node test/trust-dns.mjs`. Set `TRUSTSPAN_DNS_PROVIDER_EVIDENCE` to retain provider snapshots and a signed incident report.
+
+### Approve a Cloudflare DNS value replacement
+
+Under the enrolled zone, an integration manager enables **DNS write access** with a separate token scoped to that zone. The requesting operator opens **Provider records** and selects **Request value replacement** on an existing unproxied A, AAAA, or CAA record. The proposal pins the full record set before and after the change, the selected record ID, and each known affected workflow, owner, DNS policy, and observer location. For CAA it includes monitored descendants in the enrolled zone.
+
+The independent approver reviews the scope under **DNS change requests**, downloads the proposal, and signs it with `node src/trust-dns-approve.mjs dns-proposal.json approver-key.pem`. After the approver uploads the signed approval, the requesting operator can execute. Trustspan stops before writing if the provider record set, access, or workflow scope changed. Coordinate the change window with other zone writers. The provider update has no conditional write guard, so a simultaneous external edit may occur between the last read and the write. [Cloudflare DNS record update](https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/edit/)
+
+Cloudflare read-back confirms the expected record set is visible. If the write response is lost, **Check Cloudflare result** only reads and keeps the request open until the expected set is observed. After read-back, the console waits for fresh signed client checks from every approved location. A and AAAA checks must see the exact address set. A CAA check must see the exact effective CAA set at the approved record owner. All required workflow checks must pass.
+
+Download the signed report and run `node src/trust-verify.mjs dns-change-report report.json verification.json`. Set `TRUSTSPAN_DNS_CHANGE_EVIDENCE` when replaying the DNS provider fixture to capture reports before and after signed client verification. Live Cloudflare tenant qualification, changes to record membership or TTL, and DNSSEC delegation writes remain open.
+
+### Discover and manage Route 53 hosted zones
+
+Give the coordinator workload credentials that can assume the approved roles in a standard AWS account. Set `TRUSTSPAN_ROUTE53_READ_ROLES` to a JSON object keyed by Trustspan target, with entries containing `roleArn` and an optional `externalId`. Register separate write roles in `TRUSTSPAN_ROUTE53_WRITE_ROLES`. Each write entry also includes a `zones` array of permitted hosted zone IDs. The two roles must be in the same AWS account. Helm accepts the same maps in `trustIntegrations.route53ReadRoles` and `trustIntegrations.route53WriteRoles`. [AWS STS AssumeRole](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html)
+
+Allow the read role to discover account zones with `route53:ListHostedZones` when discovery is wanted. Scope the read role's hosted zone permissions to `route53:GetHostedZone`, `route53:ListResourceRecordSets` and, for public zones, `route53:GetDNSSEC`. Scope the action role's `route53:ChangeResourceRecordSets` to the exact enrolled zone resources. Route 53 IAM conditions can restrict that role to the approved record names, A, AAAA and CAA types, and the `DELETE` and `CREATE` actions. [Route 53 IAM permissions and condition keys](https://docs.aws.amazon.com/service-authorization/latest/reference/list_route53.html)
+
+In **Trust setup → DNS providers**, select **Add Route 53 DNS connection**, choose the approved inventory role, and discover or manually enter the public or private hosted zones. Under **Workflow DNS zone associations**, select the correct source and hosted zone for each ambiguous or private DNS name. Enroll private resolver checks from the relevant client networks. Aliases and routing policies appear in inventory with their routing semantics and are excluded from direct address-set comparison. Public DNSSEC configuration and active signing-key DS records appear beside the signed delegation observations. Private zones show DNSSEC as inapplicable.
+
+After an integration manager selects a scoped action role for the zone, request value replacement for an existing simple A, AAAA or CAA record. The same independent DNS approval and offline verifier apply. Route 53 receives one transactional batch that deletes the exact approved previous set and creates the replacement while preserving TTL and the other values. A stale predecessor causes the transaction to fail. If the write response is unavailable, **Check Route 53 result** only reads. Provider read-back, any submission receipt, and fresh signed client verification remain separate. [Route 53 transactional change batches](https://docs.aws.amazon.com/Route53/latest/APIReference/API_ChangeResourceRecordSets.html) · [Route 53 record listing and pending state](https://docs.aws.amazon.com/Route53/latest/APIReference/API_ListResourceRecordSets.html)
+
+Run `node test/control/route53.mjs` and set `TRUSTSPAN_ROUTE53_EVIDENCE` to keep the signed fixture reports. It exercises the SDK wire format against a local transport fixture. Live AWS account qualification remains open.
+
+### Assess impact before changing trust
+
+Open **Workflow impact**, choose a certificate, verifier credential, enrolled DNS name, or service, and select **Assess impact**. For each matching workflow, the report shows the dependency route from the entry when known, the support group, and the evidence for the match. A direct current observation supports an observed match. A declared link, historical association, retirement policy or control, or incomplete route appears as potential. Credential reports pair the path check with a signed presentation to the enrolled verifier. Coverage gaps list required paths without fresh evidence and discovered paths outside confirmed monitoring for the target.
+
+Download the signed report to preserve the assessed graph revision and nested client observations. An independent reviewer can verify the export with the enrolled coordinator and observer keys.
+
+~~~powershell
+node src/trust-verify.mjs trust-impact impact.json verification.json
+~~~
+
+### Trace directed trust across service boundaries
+
+Open **Directed trust graph** for a confirmed workflow. Start at a service, queue, workload, trust store, issuer, credential, artifact or algorithm. Trace forward to its dependencies. Trace in reverse from material you plan to rotate, revoke or change to find the consumers that rely on it. For a consumer query, switch to **All workflows in this target** to follow the same asset across enrolled workflows. The results show the directed path, named sources, support owner, coverage gaps, and currently observed alternatives. A dependency match identifies potential exposure to the proposed change. A rehearsal supplies evidence about how the business operation would respond.
+
+The graph joins configured paths with recent service calls, signed TLS checks, verifier decisions, consumer loaded state and installed artifact records. TLS key establishment, certificate signatures, server public keys and cipher suites have separate references. Operators with topology editing access can add or remove a declaration, and enroll signed runtime or configuration sources. Use the existing service reference when a source relationship attaches to a discovered service. A partner branch with missing direct evidence stays unknown. Partial or unavailable sources preserve their prior complete relationships as unverified. A completed source refresh replaces only that source's relationships.
+
+For a custom source, add its public key to the target evidence enrollment and enter the key digest in **Graph sources and declared relationships**. Keep the source's signing key separate from enrolled probe, verifier and consumer keys. The collector JSON contains `signingKeyFile`, `snapshot`, and optionally `coordinator` with the HTTPS `origin`, target ID in `target`, and `tokenEnv`. The snapshot contains `targetSha256`, `workflow`, `version`, `enrollment` from the graph source settings, `source`, UTC `observedAt`, `coverage`, and `edges`. Each edge has a directed `from` consumer, a `to` dependency, and a `relation`. Both endpoints have `kind`, `ref`, and `name`. Use stable scoped references and SHA-256 digests for certificates, bundles, credentials and artifacts.
+
+~~~powershell
+node src/trust-graph-collector.mjs graph-source.json
+node src/trust-verify.mjs trust-graph-impact graph-report.json verification.json
+node src/trust-verify.mjs trust-target-graph-impact target-graph-report.json verification.json
+~~~
+
+The signed reports preserve graph revisions, proposed action, traversal and source evidence. Target-wide reports give the number of searched workflows and flag limits. Replay with `node test/trust-graph.mjs`. Set `TRUSTSPAN_GRAPH_EVIDENCE` to retain the checkout, returns and partial-source evidence from the fixture.
+
+### Export the cryptographic inventory
+
+Open **Cryptographic inventory** for an enrolled target. A current TLS probe reports the observed protocol, cipher suite, key establishment group when exposed by the runtime, server public-key algorithm and RSA modulus size or curve, and certificate-signature OID. Scope coverage is shown over required paths. Certificate inventory records retain their collection sources. The CycloneDX 1.6 JSON export uses opaque workflow path references and records the extent of live coverage. [CycloneDX 1.6 reference](https://cyclonedx.org/docs/1.6/json/)
+
+The inventory also shows separately signed verifier decisions, including denials, stale evidence, and retired-credential checks. Accepted operational credentials are listed as path dependencies. Artifact releases show candidate and recovery admission decisions alongside independently observed installed bytes. A current matching installed digest is linked to its enrolled workflow revision and path. The portable BOM uses opaque references for credential and artifact identifiers.
+
+### Measure cryptographic transitions
+
+Open **Cryptographic transitions** and choose a workflow, cryptographic purpose, and lookback of up to seven days. Live monitoring uses the current workflow revision and monitored policy. A rehearsal uses the supplied policy SHA-256. Enter TLS group names, certificate signature OIDs, server public-key algorithms with their parameters (such as `rsa:2048`), or verifier credential SHA-256 digests. Assign each value to legacy, successor, or hybrid.
+
+The report counts signed probe attempts by required path and observer location. It shows selection and result separately, including unmatched selections, missing observations, denials, and inconclusive results. In a credential report, a terminal operational decision must match the probe operation before it can contribute a selection or result. The separate retirement control remains in incident and rollout evidence. Latest probe freshness is shown for each location. When the 1,500-attempt export limit applies, the report shows how many attempts it included and how many were available. Use these counts to review monitored path coverage. Production transaction volume requires its own telemetry.
+
+The signed export preserves the workflow revision, observation window, and the digest of each included observation. The verifier checks the coordinator signature and recomputes the counts from the manifest.
+
+~~~powershell
+node src/trust-verify.mjs trust-transition transition.json verification.json
+~~~
+
+### Track what each consumer loaded
+
+In **Trust health**, open a discovered workflow and expand **Trust consumers** on a required path. Add a consumer for each store or instance that should participate in retirement. Choose its observer location when the path has enrolled locations, store type, and refresh method. Pin the key digests for the issuer, distribution source, and runtime collector. Add their public keys to the target evidence enrollment. A consumer may be enrolled before its sources are available. Trustspan shows the missing source and holds replacement verification until it has evidence.
+
+Collectors submit one signed observation per stage. Use a canonical SHA-256 digest for the same certificate, public key, artifact, or bundle across every source for a consumer. Record that digest at each stage from the actual source. The process collector must get effective state from the process or verifier. A manifest, file on disk, or sync receipt can establish distribution.
+
+| Stage | Source and required observation |
+| --- | --- |
+| `issued` | Issuer or publisher record for the digest, when that object was issued, and its validity deadline when available. |
+| `distributed` | Delivery or installation record for the configured digest and its distribution time. |
+| `loaded` | Process or verifier evidence of the effective digest and when it was loaded. |
+| `exercised` | A successful operation with the effective digest and when the operation occurred. |
+
+The signing CLI reads a JSON file with `signingKeyFile` and `event`. Set `targetSha256`, `workflow`, `version`, `path`, `policy`, `lane`, `vantage` (or null), `consumer`, `stage`, `digest`, `stateAt`, `observedAt`, and `validUntil` (null unless reported for issuance). Use UTC ISO 8601 with milliseconds. To attest that a version cannot be determined, set both `digest` and `stateAt` to null. Sign with the enrolled key for that stage. Post the resulting envelope to the workflow's consumer endpoint using the target's operator credentials.
+
+~~~powershell
+node src/trust-consumers.mjs consumer-observation.json
+# POST envelope to /api/v1/trust-workflows/{target}/{workflow}/consumer
+~~~
+
+For a retirement rollout with enrolled consumers, set a replacement digest for each consumer. The first wave checks rehearsal evidence. Later waves and completion use live evidence under the rollout policy. To advance, the same digest must be observed at all four stages in order, with fresh observations and fresh use after the applicable wave cutoff. The retired identity must also fail the required client checks for the rollout to record retirement. The signed rollout includes stage evidence and can be verified offline.
+
+### Monitor runtime telemetry
+
+In **Trust health**, review a discovered workflow and expand **Runtime sources** on a required path. Enroll a source ID, profile, signing key digest, and observer location when the path uses them. Set heartbeat freshness, the decision window, minimum known results and the maximum percentage of failed results. TLS profiles can restrict reported protocol versions. Token and federation profiles can set a maximum lifetime. Use a registered public key dedicated to runtime telemetry.
+
+The collector reads an array of records from a JSON file or queries an approved Dynatrace Grail projection. Start with a single listener or upstream connection and one target, workflow, path, and location per source. Configure the same identity and policy bindings as the saved workflow. Use a `collector` principal scoped to the target with `approvalKeyId: null`. That role grants signed telemetry and graph snapshot submission.
+
+| Collector configuration | Required fields |
+| --- | --- |
+| `binding` | `targetSha256`, `workflow`, `version`, `path`, `vantage` (or null), `policy`, `lane`, `source`, `profile`. |
+| `source` | For Grail, `type: "grail"`, HTTPS `origin`, DQL `query`, `tokenEnv`, and `format`. For an array in a JSON file, use `type: "file"`, `filename`, `format`, and `coverage` (`complete`, `partial`, or `unavailable`). |
+| `signingKeyFile` | Path to the collector's Ed25519 private key. |
+| `coordinator` (optional) | HTTPS `origin`, target ID in `target`, and token environment variable in `tokenEnv`. Without this block the CLI writes the signed envelope to stdout. |
+
+For the `envoy` format, project only `id`, `at`, `tlsVersion`, `transportFailure` and optional `operationSha256`. Use a durable event ID. Use downstream transport failure metadata from a TLS listener's access logs. For an upstream TLS path use the upstream transport failure and version fields together. The adapter discards the raw failure text and ignores fields outside the projection. Missing transport metadata counts as unknown. [Envoy log formatters](https://www.envoyproxy.io/docs/envoy/v1.40.0/configuration/advanced/substitution_formatter)
+
+For Grail, filter the scoped log bucket, listener or service and timeframe before projecting fields. Grant the collector credential access to the relevant bucket and data table. Use a collection window and cadence that stay under 250 records per batch. A full-size Grail result is treated as potentially incomplete. A sampled query or a query failure produces an unavailable heartbeat. Overlapping windows are safe with stable event IDs. [Dynatrace Grail permissions](https://docs.dynatrace.com/docs/platform/grail/organize-data/assign-permissions-in-grail) · [Dynatrace query API](https://docs.dynatrace.com/docs/observe/business-observability/bo-events-capturing/bo-events-capturing-external-sources)
+
+Use the `normalized` format for verifier, artifact, federation and webhook adapters. Each event provides a hashed `id`, UTC `at`, `outcome`, profile-specific `reason`, nullable `algorithm`, nullable `lifetimeSeconds`, and nullable `operationSha256`. Keep event IDs stable across retries and scoped to the workflow revision, source and lane. Use only opaque digests and normalized fields. Applications can use the existing operation reference to join the event to the probe, verifier and application evidence.
+
+~~~powershell
+node src/trust-telemetry-collector.mjs telemetry-config.json
+node src/trust-verify.mjs trust-runtime-report checkout-runtime.json verification.json
+~~~
+
+Run collection on a schedule faster than the configured heartbeat deadline. Trust Health shows counts, threshold breaches, incomplete input, and collector outages per source. Slack, Teams and generic webhook routes use the affected path's support group. The reported rate uses known results, with unknowns counted separately. The signed snapshot preserves current source summaries and up to twenty recent events per source. The offline verifier checks the coordinator signature and report arithmetic. Passive telemetry surfaces degradation and missing coverage separately from signed workflow recovery.
+
+### File-based installation
+
+Run the existing coordinator with an optional integration file:
+
+~~~powershell
+$env:TRUSTSPAN_INTEGRATIONS_CONFIG = 'C:\trustspan\trust-integrations.json'
+node src/release-server.mjs C:\trustspan\config.json C:\trustspan\release.sqlite
+~~~
+
+For the Helm chart, include the integration file as trust-integrations.json in the existing coordinator configuration Secret. Set trustIntegrations.enabled to true and trustIntegrations.credentialsSecret to the name of the Secret containing connector credentials. Restart the deployment to pick up configuration changes. Keep connectors scoped to a single business service and environment per enrolled target. Use a read-only ServiceNow identity and a Dynatrace identity restricted to the corresponding business service telemetry.
+
+This example uses OAuth client credentials for Grail and ServiceNow. Each connector can also use tokenEnv in place of oauth for a deployment-supplied bearer token.
+
+~~~json
+{
+  "schemaVersion": 1,
+  "targets": {
+    "stage-east": {
+      "refreshSeconds": 300,
+      "serviceNow": {
+        "origin": "https://your-instance.service-now.com",
+        "oauth": {
+          "clientIdEnv": "TRUSTSPAN_SN_CLIENT_ID",
+          "clientSecretEnv": "TRUSTSPAN_SN_CLIENT_SECRET"
+        },
+        "ciIds": ["11111111111111111111111111111111", "22222222222222222222222222222222"],
+        "fields": {
+          "owner": "owned_by",
+          "support": "support_group",
+          "change": "change_control",
+          "criticality": "business_criticality"
+        }
+      },
+      "dynatrace": {
+        "origin": "https://your-environment.apps.dynatrace.com",
+        "oauth": {
+          "clientIdEnv": "TRUSTSPAN_DT_CLIENT_ID",
+          "clientSecretEnv": "TRUSTSPAN_DT_CLIENT_SECRET",
+          "resource": "urn:dtaccount:your-account-uuid"
+        },
+        "topologyQuery": "smartscapeEdges \"*\" | filter type == \"calls\" and source_type == \"SERVICE\" and target_type == \"SERVICE\" | fields from = toString(source_id), to = toString(target_id)",
+        "traceQuery": "fetch spans, from: -30m | fields trace = toString(trace.id), span = toString(span.id), parent = toString(span.parent_id), entity = toString(dt.smartscape.service), name = dt.service.name, route = http.route, at = toString(start_time) | limit 10000"
+      },
+      "bindings": {
+        "SERVICE-0011223344556677": "11111111111111111111111111111111"
+      },
+      "entries": [
+        {
+          "id": "checkout",
+          "name": "Checkout",
+          "entity": "SERVICE-0011223344556677",
+          "route": "/checkout"
+        }
+      ],
+      "notifications": {
+        "webhook": { "url": "https://incident-router.example/events", "tokenEnv": "TRUSTSPAN_WEBHOOK_TOKEN" },
+        "slackByGroup": { "33333333333333333333333333333333": "TRUSTSPAN_PAYMENTS_SLACK_WEBHOOK" },
+        "slackDefaultEnv": "TRUSTSPAN_FALLBACK_SLACK_WEBHOOK"
+      }
+    }
+  }
+}
+~~~
+
+Replace every example ID. Confirm the queries in your tenant and scope their records before installing the configuration. Keep intermediary trace spans in the projection so chains through proxies and client spans remain reconstructable. Use normalized route templates that do not contain request values. Explicitly bind a Dynatrace service ID to the intended CI sys_id when the ServiceNow Service Graph Connector already provides a mapping. Trustspan also resolves exact, unique matches against CMDB correlation_id. Review ambiguous and unmatched records in the console. Ensure required business, application, and partner or batch CIs are included. Confirm the configured field and table names in ServiceNow for your CSDM implementation.
+
+To discover CMDB dependencies from seed CIs, set relationshipDepth and provide the approved dependency type sys_ids in relationshipTypeIds. Trustspan follows parent-to-child relationships within that scope, including dependencies with no Dynatrace traffic. Choose a table that covers those CIs. For example, use cmdb_ci when the scope includes more than service subclasses. Confirm the relationship direction in your CMDB.
+
+A configured application-service entry can propose routes automatically by setting discoverRoutes to true and omitting route. An optional syntheticQuery can project enabled Dynatrace monitors as id, entity, name, route, and enabled to seed named workflows for enrolled entities. Keep trace-observed calls, topology candidates, and CMDB relationships distinct during owner review. Discovered paths without verified evidence stay visible alongside observed paths.
+
+ServiceNow ownership uses the service instance's owned-by, support group, and change group fields. The destination support group receives incidents, with the workflow's support group as the fallback for unresolved links. The generic webhook includes ServiceNow group IDs and preserves an idempotency key across retries. Slack routing maps the support group sys_id to an incoming webhook stored in an environment variable. Trustspan keeps incident state locally and sends open, update, and recovery events.
+
+## Verify the workflow from the client side
+
+In **Trust Health**, open a discovered workflow and select its required paths. For each path that needs observations from several client networks, open its observer locations and enter one `location=signing-key-digest` line per required location. Register the corresponding public keys in the target evidence key list first, and use a distinct key for each location. For example, derive the digest from an enrolled public PEM file with Node.js.
+
+~~~powershell
+node -e "const c=require('node:crypto'); const f=require('node:fs'); console.log(c.createHash('sha256').update(c.createPublicKey(f.readFileSync(process.argv[1])).export({type:'spki',format:'der'})).digest('hex'))" .\observer-public.pem
+~~~
+
+Set `vantage` in each observer's probe JSON to its enrolled location ID and keep the matching signing key on that runner. Confirming a location change creates a new workflow revision and requires fresh checks. Paths with an empty observer-location list continue using their single existing check stream. Trust Health and signed exports show each required location, its last check, and its freshness deadline. A missing location holds promotion and retirement. Another location's passing result cannot clear an affected location's incident.
+
+1. Open **Trust health** and review discovered paths. Confirm the required paths, describe the successful business outcome, and set a maximum age for evidence.
+2. Enroll the observer's public key in the release target's existing evidence trust configuration. Run the observer from the client network with the same trust bundle and client identity where applicable. Store its private key on the observer.
+3. Give each check a workflow ID and version, path ID, target digest, policy digest, and lane. Use live for the actual deployed client and rehearsal for the isolated candidate. Trustspan keeps the two sets of evidence separate.
+4. Configure the approved HTTPS operation, expected HTTP status, and optional SHA-256 digest of the exact expected body. Use a dedicated safe synthetic endpoint for a workflow that requires a business transaction. The probe uses GET and verifies server authorization and optional mTLS. An adapter can submit the same signed workflow-check statement for other clients or operations.
+5. For CA retirement, configure a distinct negative-control endpoint that presents the retired identity and specify its fingerprint. The probe performs a handshake without sending an HTTP request to that endpoint. A timeout or an unexpected certificate is Unverified.
+6. Save the live policy digest in the console. Schedule probes from each relevant network. Two consecutive fresh observations of a broken path open an incident. A policy violation alerts immediately. An overdue check becomes Unverified. A fresh successful observation on all required paths closes an open incident.
+
+Run a probe once or continuously:
+
+~~~powershell
+node src/trust-probe.mjs C:\trustspan\checkout-gateway.json
+node src/trust-probe.mjs C:\trustspan\checkout-gateway.json --interval 30
+~~~
+
+A probe config has these fields:
+
+~~~json
+{
+  "targetSha256": "<enrolled target digest>",
+  "workflow": "checkout",
+  "version": "<confirmed workflow version>",
+  "path": "<required path ID>",
+  "policy": "<reviewed trust policy digest>",
+  "lane": "live",
+  "url": "https://checkout.stage.example/workflow-check",
+  "expectedStatus": 200,
+  "expectedBodySha256": "<optional digest of the expected response bytes>",
+  "expectedIdentity": "<optional certificate fingerprint>",
+  "disallowedIdentities": [],
+  "caFile": "/etc/trustspan/client-ca.pem",
+  "signingKeyFile": "/etc/trustspan/observer.pem",
+  "coordinator": {
+    "origin": "https://coordinator.stage.example",
+    "target": "stage-east",
+    "tokenEnv": "TRUSTSPAN_COORDINATOR_TOKEN"
+  }
+}
+~~~
+
+Omit optional fields when unused. Add clientCertFile and clientKeyFile together for mTLS. Add retiredChallenge with url and identitySha256 for the negative control. Use the approved policy artifact's SHA-256 as policy. The probe credential must be an operator scoped to its enrolled target. Keep review credentials separate. Refresh short-lived coordinator and ServiceNow credentials through the deployment's approved credential mechanism.
+
+### Require a signed application outcome
+
+In the workflow's path editor, open **Application outcome** and specify an assertion ID, a source ID, an enrolled outcome signing key digest, and Application or Synthetic provenance. The source uses a key distinct from the workflow probes. Saving the requirement creates a workflow revision. It applies to each required location on that path, including rehearsal and live rollout evidence.
+
+Set `correlateOutcome` to `true` in the probe JSON to generate an opaque attempt reference and include it in the HTTPS request's `X-Trustspan-Operation` header. An orchestrated one-shot check can supply a unique `operationSha256` for the attempt. Propagate that reference to the application adapter and submit an outcome after the assertion runs. A probe and an outcome can arrive in either order. The record must match the target, workflow revision, path, location, policy, lane, source, assertion, and operation reference. Use a new reference for each attempt, including retries of an HTTPS operation.
+
+An application adapter can sign or submit one normalized event with `node src/trust-outcomes.mjs outcome-config.json`. Set `signingKeyFile` and optional `coordinator` (with `origin`, `target`, and `tokenEnv`) in that configuration. Its `event` object uses the following fields.
+
+| Field | Meaning |
+| --- | --- |
+| `targetSha256`, `workflow`, `version`, `path`, `policy`, `lane` | The target enrollment, workflow and policy revisions, required path, and live or rehearsal lane from the probe configuration. |
+| `vantage` | The enrolled location ID. Omit for a single unscoped path. |
+| `source`, `assertion`, `provenance` | The enrolled source and assertion IDs, and `application` or `synthetic` provenance. |
+| `operationSha256` | The same opaque reference carried by the probe and application. |
+| `eventSha256`, `observedAt`, `result` | A stable source-event digest, the event's UTC ISO timestamp, and `passed`, `failed` or `unverified`. |
+
+Submit the same signed event again for a delivery retry. Each attempt accepts one terminal assertion. Supply opaque digests and normalized results to keep customer payloads and credentials out of the record. Trust Health shows the outcome source and evidence state. A valid application failure opens an incident even when HTTPS succeeds. Recovery requires a passing probe and application result observed after the failure. Signed incident, rehearsal, and rollout exports carry the independently signed result so an offline reviewer can check the correlation.
+
+### Require a signed verifier decision
+
+In the path editor, open **Verifier decision** and select Delegated action, Signed webhook, Federated session, or Artifact signature. Enroll the verifier's source ID, normalized action, and signing key digest. Use a target evidence key distinct from client probes and business-outcome publishers. Optional issuer and audience digests specify what the verifier should accept. A verifier can report accepted, denied, or unverified. Trustspan marks acceptance outside the enrolled issuer, audience, or retirement policy as a policy violation.
+
+Use the same `X-Trustspan-Operation` reference as the probe and, when enrolled, the application outcome. Send the actual verifier observation with `node src/trust-decisions.mjs verifier-config.json`. The JSON contains `signingKeyFile`, an `event` object, and optional `coordinator` settings with `origin`, `target`, and `tokenEnv`. With no coordinator settings, the command writes the signed decision to stdout.
+
+| Event fields | Content |
+| --- | --- |
+| `targetSha256`, `workflow`, `version`, `path`, `policy`, `lane`, `vantage` | The probe scope. Omit `vantage` on an unscoped path. |
+| `source`, `profile`, `action`, `purpose` | Source and selected profile and action. Set purpose to `operation` for the requested action and `retirement` for the negative control. |
+| `credentialSha256`, `issuerSha256`, `audienceSha256` | Opaque credential, issuer, and audience references. The issuer or audience may be `null` if the verifier did not observe it. |
+| `actorSha256`, `principalSha256`, `artifactSha256` | Delegated action reports separate acting agent and represented customer digests. Artifact signature reports the artifact digest. Include only the fields relevant to the selected profile. |
+| `operationSha256`, `eventSha256`, `observedAt`, `result`, `reason` | Correlated attempt, stable source event digest, UTC ISO observation time, and typed verifier result. For example, send `accepted` with `authorized`, `denied` with `revoked`, or `unverified` with `challenge-inconclusive`. |
+
+Use opaque digests and the normalized reason codes. The signed contract is for an adapter running alongside the actual verifier. A saved retired credential digest requires a separate negative control presenting that credential under the same operation reference. A verified rejection for revocation, expiry, or retirement completes that control. A signature error leaves it unverified. Live recovery requires fresh proof of the current action, the retired-credential check when enrolled, and the business outcome when enrolled. Qualification against a live identity provider remains pending.
+
+## Rehearse, promote, recover, and verify
+
+Open the incident in **Trust Health** to see checks, affected paths, support ownership and notification delivery. An enrolled operator can acknowledge the open incident and add mitigation notes. A note records what the operator did. Fresh successful live checks close the incident automatically. Download the signed incident to review detection, response and recovery offline. An export flags older events where a check snapshot was unavailable.
+
+~~~powershell
+node src/trust-verify.mjs trust-incident checkout-incident.json verification.json
+~~~
+
+- Exercise the required paths in an isolated rehearsal under the proposed policy. Download the rehearsal evidence in the console. A passing rehearsal requires a fresh positive result for every required path.
+- Prepare and independently approve one exact release revision per rollout wave using the current release process. Create the rollout in Trust health and enter the approved release IDs in order. During dispatch, the coordinator rechecks the same gate. New discovery paths require review before advancing.
+- The first wave requires candidate rehearsal evidence. Each later wave requires fresh candidate-policy live checks after the previous wave finished. If a different live policy is being monitored, its required paths must remain healthy. Collect observations using the deployed paths suitable for each wave.
+- When a rollout stops, use the existing recovery flow for the affected release. If the wave rolled back or was expired before deployment, approve a replacement for the same target. Replace the wave in Trustspan and run new checks. The old release and its signed recovery remain in the rollout evidence.
+- After the final wave, collect fresh live checks. If the rollout specifies a retired identity, each required client path needs a passing replacement and a negative control rejecting that identity. Complete the rollout to record the signed final evidence. Use the existing independently approved policy hold process during an emergency.
+
+Verify a downloaded record with previously trusted verification files. A rollout requires verification for each enrolled wave target.
+
+~~~powershell
+node src/trust-verify.mjs workflow-rehearsal rehearsal.json east-verification.json
+node src/trust-verify.mjs trust-rollout rollout.json east-verification.json west-verification.json
+~~~
+
+### Run an emergency rotation
+
+Confirm the workflow and its required consumers separately in each environment. Approve a release for every environment. Under **Trust health**, open **Emergency rotation** on the first target and add the other waves in order. Set each target's candidate policy, retired identity and consumer replacement digests. Start the shadow window before collecting candidate rehearsal evidence on the actual wave targets. Rehearsals require successful operations and rejection of the specific retired identity.
+
+An approver with access to all wave targets downloads the order, signs it with the coordinating target's enrolled approval key, and uploads the signed authorization. Approve for up to 24 hours. For an eligible shadow consumer gap, download the separate exception request. It names the exact release, affected consumers, stage, expected digest and observed exposure. Sign for up to 15 minutes and include why the change needs to proceed while that gap is open.
+
+~~~powershell
+$expires = [DateTime]::UtcNow.AddMinutes(10).ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+node src/trust-emergency.mjs trustspan-rotation-exception.json approver.pem $expires 'Deploy the corrective wave while the partner bundle is refreshed'
+~~~
+
+The exception applies only to the named shadow consumer gaps. The coordinator rechecks scope and expiry at promotion and dispatch. The wave decision records the approver, reason, expiry and exposure. Failed shadow checks, failed negative controls, baseline health failures and missing recovery evidence from a preceding wave still hold the rollout. After each deployment, enable the candidate policy for live monitoring in that target. Collect fresh evidence of replacement use and retired-identity rejection before proceeding to the next environment. Complete only after every environment proves that same result. Export the rollout evidence and verify using the coordinating target's verification file followed by the other wave targets' verification files.
+
+Replay with `node test/control/emergency-rotation.mjs`. The fixture uses two isolated coordinator targets, distinct signers, synthetic client observations, and signed release journals. To retain the impact reports, CycloneDX inventories, transition counts, held decisions and verified retirement, set `TRUSTSPAN_ROTATION_EVIDENCE` to an output file.
+
+## Major release acceptance
+
+See the [next major release plan](next-major-release-plan.md) for the release objective, execution sequence, and launch decision.
+
+Run the connected checkout rehearsal with Node 24 and OpenSSL. It starts a disposable coordinator, HTTPS connector fixtures, and webhook receivers. It exercises discovery, updated CMDB ownership, TLS and DNS failure classification, signed AD CS inventory and a reported compromise, Teams incident and recovery delivery, and a signed candidate rehearsal.
+
+~~~powershell
+$env:TRUSTSPAN_CONNECTED_EVIDENCE = 'checkout-rehearsal.json'
+node test/control/trust-connected.mjs
+~~~
+
+The optional output includes the signed rehearsal and its public verification scope. It uses fixture data. The signed rehearsal supports offline review of candidate checks. The scenario’s incident delivery is asserted by the test against its local webhook receiver.
+
+Set `TRUSTSPAN_CBOM_EVIDENCE` to write the synthetic CycloneDX export. If Chrome and Playwright are installed, set `TRUSTSPAN_PLAYWRIGHT` to Playwright’s `index.mjs` and `TRUSTSPAN_DEMO_SCREENSHOTS` to an output directory to capture the recovered incident, dependency assessment, and inventory from the fixture console. The connected evidence file also includes the signed impact and incident records.
+
+Use owned staging for the change scenario. Resolve ownership, confirm business success criteria, and exercise ingress and internal identity from separate networks. Break trust on one required path, deliver the incident to the configured test receiver, hold the next wave, verify recovery, then resume. Prove the retired identity is rejected and verify the final signed evidence offline. Rehearse an emergency hold through the same operational flow. Run with real Dynatrace and ServiceNow credentials and customer routing when a team opts in, then record the results and gaps through GitHub.
+
+Windows infrastructure qualification is deferred. A future evaluation in an isolated AD CS domain can verify discovery, collection, delegated enrollment and renewal, fingerprint matching for a deployed leaf, and recovery from the domain client network. The self-serve fixtures demonstrate these coordinator and client workflows with simulated AD CS requests and real loopback TLS.
+
+Use the same scenario as the public launch story. Explain that AI agents, automated integrations, and partners increasingly act on customers’ behalf. Show the customer-visible failure, who responded, and how the team verified recovery. Keep the illustrative homepage scenario distinct from published, reproducible evidence. Ship the public site alongside the verified major release.

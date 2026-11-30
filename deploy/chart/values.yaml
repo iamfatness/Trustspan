@@ -4,6 +4,16 @@ configSecret: ""
 tlsSecret: ""
 issuerCAConfigMap: ""
 kubeconfigSecret: ""
+trustIntegrations:
+  enabled: false
+  credentialsSecret: ""
+  consoleSettingsSecret: ""
+  allowedOrigins: ""
+  awsKmsRoles: {}
+  awsKmsWriteRoles: {}
+  route53ReadRoles: {}
+  route53WriteRoles: {}
+serviceAccountAnnotations: {}
 storage:
   existingClaim: ""
   size: 2Gi

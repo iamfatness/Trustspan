@@ -1,7 +1,7 @@
 name: Guarded coordinator restore
 on:
   pull_request:
-    paths: ['.github/workflows/guarded-restore.yml', 'src/restore*.mjs', 'src/release-backup.mjs', 'src/release-restore.mjs', 'src/release-store.mjs', 'src/release-argo.mjs', 'src/release-server.mjs', 'test/release-backup.mjs', 'test/control/**']
+    paths: ['.github/workflows/guarded-restore.yml', 'src/restore*.mjs', 'src/release-backup.mjs', 'src/release-restore.mjs', 'src/release-store.mjs', 'src/release-argo.mjs', 'src/release-server.mjs', 'test/release-backup.mjs', 'test/control/**', 'package-lock.json']
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,6 +20,7 @@ jobs:
         with:
           go-version-file: staging/https-gate/go.mod
           cache: false
+      - run: npm ci --ignore-scripts
       - run: node test/release-backup.mjs
       - name: Reconcile a restored coordinator against live Argo CD
         env:

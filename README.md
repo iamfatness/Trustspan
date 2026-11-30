@@ -110,3 +110,7 @@ This is a synthetic conformance lab. A verification result represents a lab outc
 ## License
 
 Trustspan's original software is licensed under the [Apache License, Version 2.0](LICENSE). Third-party components are covered by their [upstream terms](THIRD_PARTY_NOTICES.md). The project name, logos, and artwork are governed by separate permissions.
+
+## Trust Operations pilot
+
+Discover critical workflows from Dynatrace and ServiceNow, monitor their trust health, and rehearse and verify changes across rollout waves. See the [pilot configuration and release acceptance guide](docs/trust-operations.md).

@@ -1,0 +1,400 @@
+import assert from 'node:assert/strict';
+import { freshness, openSignedEnvelope, seal } from './operator-evidence.mjs';
+import { hash, requireShape, sha256 } from './release-state.mjs';
+import { certificate, fingerprint, leafNames } from './trust-issuer-actions.mjs';
+import { verifyAdcsAction } from './trust-adcs-actions.mjs';
+import { validateWindowsStores } from './trust-windows-store.mjs';
+import { pathChecks } from './trust-vantages.mjs';
+
+const date = now => new Date(now).toISOString();
+const cancellable = ['pending', 'approved', 'queued'];
+const claimed = ['dispatching', 'uncertain'];
+const localStore = 'my';
+export const iisBindingId = ({ site, ip, port, hostname }) => hash({ site, ip, port, hostname });
+const owns = (record, principal) => assert.ok(principal.role === 'operator' && principal.id === record.proposal.operator,
+  'Use the requesting deployment operator');
+
+export function iisDeploymentApproval(proposal, at) {
+  const { id, ...body } = proposal;
+  assert.equal(hash(body), id, 'The IIS deployment proposal digest changed');
+  assert.match(body.targetSha256, sha256);
+  assert.ok(['deploy', 'rollback'].includes(body.action));
+  return { schemaVersion: 1, kind: 'iis-deployment-approval', actionId: id, targetSha256: body.targetSha256, at };
+}
+
+function independentApproval(record, scope, now) {
+  const { payload, signer } = openSignedEnvelope(record.approval.document, 'iis-deployment-approval', scope.trust.approvalKeys);
+  freshness(payload.at, now, scope.trust.maxApprovalAgeSeconds);
+  assert.ok(payload.at >= record.proposal.at && record.approval.actor !== record.proposal.operator, 'Use an independent deployment approver');
+  assert.deepEqual(payload, iisDeploymentApproval(record.proposal, payload.at));
+  return signer;
+}
+
+function issuance(document, scope) {
+  const { payload } = openSignedEnvelope(document, 'adcs-action-report', [scope.coordinator]);
+  verifyAdcsAction(payload, scope);
+  assert.ok(payload.status === 'provider-issued' && payload.proposal.action === 'renew', 'Select an issued AD CS renewal with a known predecessor');
+  return payload;
+}
+
+function hostState(document, host, bindingId, scope, now) {
+  const { payload, signer } = openSignedEnvelope(document, 'windows-stores', scope.trust.evidenceKeys);
+  requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'enrollment', 'revision', 'observedAt', 'inventory']);
+  assert.ok(payload.targetSha256 === scope.selected.targetSha256 && payload.enrollment === host.id &&
+    payload.revision === host.revision && signer === host.signer && payload.inventory.host === host.hostname,
+  'Windows evidence is outside the approved host enrollment');
+  freshness(payload.observedAt, now, Math.min(host.maxAgeSeconds, 900));
+  const inventory = validateWindowsStores(payload.inventory);
+  const bindings = (inventory.iis?.bindings ?? []).filter(row => iisBindingId(row) === bindingId);
+  assert.ok(bindings.length === 1 && bindings[0].mode === 'sni' && bindings[0].hostname &&
+    bindings[0].store?.toLowerCase() === localStore, 'Use a named IIS SNI listener in LocalMachine My');
+  return { at: payload.observedAt, binding: bindings[0], store: inventory.stores.find(store => store.name === 'My') };
+}
+
+function bindingShape(binding) {
+  const { site, ip, port, hostname, mode, store } = binding;
+  return { site, ip, port, hostname, mode, store };
+}
+
+function exactLeaf(state, fingerprint) {
+  return state.binding.configured?.sha256 === fingerprint && state.store.certificates.some(leaf => leaf.sha256 === fingerprint);
+}
+
+function validateLeaf(proposal, proof, now) {
+  const leaf = certificate(proof.result.certificate);
+  const predecessor = certificate(proof.proposal.predecessor);
+  const rollback = proposal.action === 'rollback';
+  const selected = rollback ? predecessor : leaf;
+  assert.equal(proof.proposal.id, proposal.issuanceId, 'The issued certificate is for another request');
+  assert.equal(proposal.before, fingerprint(rollback ? leaf : predecessor), 'The pinned predecessor changed');
+  assert.equal(proposal.after, fingerprint(selected), 'The resulting IIS fingerprint differs from the approved certificate');
+  assert.ok(leafNames(selected).dns.includes(proposal.binding.hostname), 'The issued leaf does not cover the IIS hostname');
+  assert.ok(selected.validFromDate <= now && selected.validToDate > now, 'The selected installation certificate is outside its validity period');
+  return selected;
+}
+
+export function iisDeploymentClient(record, observations) {
+  if (record.status !== 'configured' || !record.result || !record.proposal.impact.length) return 'unverified';
+  return record.proposal.impact.every(row => {
+    const proof = observations.find(item => item.workflow === row.workflow && item.version === row.version && item.policy === row.policy);
+    const path = proof?.paths.find(item => item.path.id === row.path);
+    const check = path && pathChecks(path).find(item => (item.vantage ?? null) === row.vantage);
+    return Boolean(check?.evidence && check.status === 'healthy' && check.observedAt > record.result.at &&
+      check.identitySha256 === record.proposal.after && (!check.outcome || check.outcome.observedAt > record.result.at) &&
+      !check.decisions?.some(item => item.observedAt <= record.result.at));
+  }) ? 'verified' : 'unverified';
+}
+
+export class IisDeployments {
+  constructor(trust, topology, fleet, adcs, writable) {
+    this.trust = trust;
+    this.topology = topology;
+    this.fleet = fleet;
+    this.adcs = adcs;
+    this.writable = writable;
+    this.db = trust.db;
+    this.db.exec('CREATE TABLE IF NOT EXISTS trust_iis_deployments (scope TEXT NOT NULL,id TEXT NOT NULL,authority TEXT NOT NULL,' +
+      'status TEXT NOT NULL,document TEXT NOT NULL,PRIMARY KEY(scope,id));' +
+      "CREATE UNIQUE INDEX IF NOT EXISTS trust_iis_active ON trust_iis_deployments(authority) WHERE status IN ('pending','approved','queued','dispatching','uncertain');");
+  }
+
+  #generation() {
+    return this.db.prepare('SELECT hold_id FROM restore_guard WHERE singleton=1').get()?.hold_id ?? null;
+  }
+
+  #host(target, id) {
+    const { enrollment, evidence } = this.fleet.hostReceipt(target, id);
+    return { host: { id, revision: enrollment.revision, hostname: enrollment.host, service: enrollment.service,
+      signer: enrollment.signer, maxAgeSeconds: enrollment.maxAgeSeconds }, evidence };
+  }
+
+  #impact(target, host, hostname, now) {
+    const dns = new Map(this.topology.corrections(target).filter(row => row.kind === 'dns').map(row => [row.id, row.value]));
+    const impact = this.trust.view(target, now).workflows.flatMap(workflow => workflow.health.paths.flatMap(path => {
+      const id = hash({ workflow: workflow.id, path: path.path.id });
+      const policy = dns.get(id);
+      if (path.path.to.id !== host.service || policy?.config.name !== hostname) return [];
+      assert.ok(workflow.policy && path.owner?.id, 'Confirm monitoring and ownership for every affected IIS workflow path');
+      return pathChecks(path).map(check => ({ workflow: workflow.id, path: path.path.id, version: workflow.version,
+        policy: workflow.policy, dns: hash(policy), owner: path.owner.id, vantage: check.vantage ?? null }));
+    }));
+    assert.ok(impact.length && impact.length <= 64, 'Link the IIS hostname and service to one to 64 monitored workflow locations');
+    return impact.sort((a, b) => hash(a).localeCompare(hash(b)));
+  }
+
+  propose(target, principal, input, now = Date.now()) {
+    requireShape(input, ['host', 'binding', 'issuance', 'rollbackOf', 'reason']);
+    assert.equal(principal.role, 'operator');
+    assert.match(input.binding, sha256);
+    assert.ok(typeof input.reason === 'string' && input.reason.trim().length >= 10 && input.reason.length <= 1200, 'Record the reason for the IIS change');
+    return this.trust.transaction(() => {
+      const scope = this.trust.scope(target);
+      const forward = input.rollbackOf === null ? null : this.#read(target, input.rollbackOf);
+      if (forward) assert.ok(forward.status === 'configured' && forward.proposal.action === 'deploy' &&
+        forward.proposal.host.id === input.host && forward.proposal.bindingId === input.binding &&
+        forward.proposal.issuanceId === input.issuance, 'Choose a configured deployment of the same IIS listener and AD CS renewal');
+      const issued = this.adcs.issuedEvidence(target, input.issuance, now);
+      const proof = issuance(issued, scope);
+      const { host, evidence } = this.#host(target, input.host);
+      const state = hostState(evidence, host, input.binding, scope, now);
+      const before = forward ? proof.result.fingerprint : proof.proposal.original;
+      const after = forward ? proof.proposal.original : proof.result.fingerprint;
+      assert.ok(exactLeaf(state, before), 'The signed IIS binding or machine store differs from the intended predecessor');
+      if (!forward) assert.equal(state.binding.local?.sha256, before, 'Verify the current leaf on the local IIS listener before deployment');
+      if (forward) assert.ok(state.store.certificates.some(leaf => leaf.sha256 === after), 'The rollback certificate must still be installed');
+      const body = { targetSha256: scope.selected.targetSha256, generation: this.#generation(), action: forward ? 'rollback' : 'deploy',
+        rollbackOf: input.rollbackOf, issuanceId: input.issuance, issuanceSha256: hash(issued), host, binding: bindingShape(state.binding),
+        bindingId: input.binding, before, after, operator: principal.id, reason: input.reason.trim(), at: date(now),
+        impact: this.#impact(target, host, state.binding.hostname, now) };
+      validateLeaf(body, proof, now);
+      const proposal = { ...body, id: hash(body) };
+      const authority = hash({ host: host.hostname, port: state.binding.port, hostname: state.binding.hostname });
+      assert.ok(!this.db.prepare("SELECT 1 FROM trust_iis_deployments WHERE authority=? AND status IN ('pending','approved','queued','dispatching','uncertain')")
+        .get(authority), 'An active IIS request already covers this listener');
+      const record = { proposal, status: 'pending', issued, prepared: evidence, ...(forward && { forward: { ...forward, at: date(now) } }) };
+      this.db.prepare('INSERT INTO trust_iis_deployments VALUES (?,?,?,?,?)').run(body.targetSha256, proposal.id, authority, record.status, JSON.stringify(record));
+      return this.#summary(record);
+    });
+  }
+
+  #read(target, id) {
+    assert.match(id, sha256);
+    const row = this.db.prepare('SELECT document FROM trust_iis_deployments WHERE scope=? AND id=?').get(this.topology.scope(target), id);
+    assert.ok(row, 'Unknown IIS deployment in this target');
+    return JSON.parse(row.document);
+  }
+
+  #save(record, changes) {
+    const next = { ...record, ...changes };
+    this.db.prepare('UPDATE trust_iis_deployments SET status=?,document=? WHERE scope=? AND id=?')
+      .run(next.status, JSON.stringify(next), record.proposal.targetSha256, record.proposal.id);
+    return next;
+  }
+
+  #summary({ proposal, status, approval, result, readback }) {
+    return { proposal, status, approval: approval ? { actor: approval.actor, at: approval.at } : null, result, readback };
+  }
+
+  approve(target, id, principal, document, now = Date.now()) {
+    return this.trust.transaction(() => {
+      const record = this.#read(target, id);
+      assert.ok(principal.role === 'approver' && ['pending', 'approved'].includes(record.status), 'This IIS request cannot be approved');
+      const approval = { actor: principal.id, at: date(now), document };
+      assert.equal(independentApproval({ ...record, approval }, this.trust.scope(target), now), principal.approvalKeyId,
+        'Use the assigned deployment approver key');
+      return this.#summary(this.#save(record, { status: 'approved', approval }));
+    });
+  }
+
+  control(target, id, principal, operation, now = Date.now()) {
+    return this.trust.transaction(() => {
+      const record = this.#read(target, id);
+      owns(record, principal);
+      if (operation === 'cancel') {
+        assert.ok(cancellable.includes(record.status), 'The Windows runner may already have started');
+        return this.#summary(this.#save(record, { status: 'cancelled' }));
+      }
+      assert.ok(operation === 'queue' && record.status === 'approved', 'Independently approve the IIS change before queuing it');
+      this.#prepare(target, record, now);
+      return this.#summary(this.#save(record, { status: 'queued', queuedAt: date(now) }));
+    });
+  }
+
+  #prepare(target, record, now) {
+    const { proposal } = record;
+    const scope = this.trust.scope(target);
+    assert.ok(this.writable() && proposal.generation === this.#generation(), 'Request a new approval after coordinator restoration');
+    independentApproval(record, scope, now);
+    const { host, evidence } = this.#host(target, proposal.host.id);
+    assert.deepEqual(host, proposal.host, 'Windows host enrollment changed after review');
+    const state = hostState(evidence, host, proposal.bindingId, scope, now);
+    assert.deepEqual(bindingShape(state.binding), proposal.binding, 'IIS listener configuration changed after review');
+    assert.ok(exactLeaf(state, proposal.before), 'IIS changed since the approved predecessor was observed');
+    if (proposal.action === 'deploy') assert.equal(state.binding.local?.sha256, proposal.before, 'Recheck which leaf IIS serves before deployment');
+    else assert.ok(state.store.certificates.some(leaf => leaf.sha256 === proposal.after), 'The rollback certificate is no longer installed');
+    assert.deepEqual(this.#impact(target, host, state.binding.hostname, now), proposal.impact, 'Affected IIS paths or owners changed after approval');
+    const cert = validateLeaf(proposal, issuance(record.issued, scope), now);
+    return { evidence, cert };
+  }
+
+  grant(target, operation, document, now = Date.now()) {
+    const scope = this.trust.scope(target);
+    const { payload, signer } = openSignedEnvelope(document, 'iis-deployment-request', scope.trust.evidenceKeys);
+    requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'actionId', 'operation', 'at', 'nonce']);
+    assert.ok(payload.targetSha256 === scope.selected.targetSha256 && payload.operation === operation && ['apply', 'inspect'].includes(operation));
+    assert.match(payload.nonce, sha256);
+    freshness(payload.at, now, 60);
+    return this.trust.transaction(() => {
+      const record = this.#read(target, payload.actionId);
+      assert.equal(signer, record.proposal.host.signer, 'Use the pinned host signing key');
+      let leaf = null;
+      if (operation === 'apply') {
+        assert.equal(record.status, 'queued', 'The approved IIS change can only be claimed once');
+        assert.ok(!this.db.prepare("SELECT 1 FROM trust_iis_deployments WHERE status IN ('dispatching','uncertain') " +
+          "AND json_extract(document,'$.proposal.host.hostname')=?").get(record.proposal.host.hostname),
+        'Resolve the outstanding IIS write on this Windows host before starting another');
+        const { evidence, cert } = this.#prepare(target, record, now);
+        leaf = cert.toString();
+        this.#save(record, { status: 'dispatching', dispatchedAt: date(now), dispatchEvidence: evidence, claim: document });
+      } else assert.ok([...claimed, 'configured'].includes(record.status), 'This IIS request has no dispatch to inspect');
+      return seal({ schemaVersion: 1, kind: 'iis-deployment-grant', targetSha256: scope.selected.targetSha256, operation, nonce: payload.nonce,
+        at: date(now), proposal: record.proposal, approval: operation === 'apply' ? record.approval : null, certificate: leaf }, scope.privateKey);
+    });
+  }
+
+  observe(target, document, now = Date.now()) {
+    const scope = this.trust.scope(target);
+    const { payload, signer } = openSignedEnvelope(document, 'iis-deployment-receipt', scope.trust.evidenceKeys);
+    requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'actionId', 'operation', 'at', 'nonce', 'execution', 'evidence']);
+    assert.equal(payload.targetSha256, scope.selected.targetSha256);
+    freshness(payload.at, now, 120);
+    assert.match(payload.nonce, sha256);
+    return this.trust.transaction(() => {
+      const record = this.#read(target, payload.actionId);
+      const { proposal } = record;
+      assert.equal(signer, proposal.host.signer, 'Use the pinned host receipt key');
+      if (record.receipt && hash(record.receipt) === hash(document)) return this.#summary(record);
+      assert.ok([...claimed, 'configured'].includes(record.status) && payload.at >= record.dispatchedAt);
+      const claim = openSignedEnvelope(record.claim, 'iis-deployment-request', scope.trust.evidenceKeys).payload;
+      if (payload.operation === 'apply') assert.ok(payload.nonce === claim.nonce && ['held', 'returned', 'uncertain'].includes(payload.execution));
+      else assert.ok(payload.operation === 'inspect' && payload.execution === 'read-only');
+      if (record.receipt) {
+        const prior = openSignedEnvelope(record.receipt, 'iis-deployment-receipt', scope.trust.evidenceKeys).payload;
+        assert.ok(payload.at > prior.at, 'The IIS receipt predates a saved receipt');
+      }
+      let result = record.result ?? null;
+      let readback = null;
+      let status = record.status === 'configured' ? 'configured' : 'uncertain';
+      if (payload.evidence) {
+        const state = hostState(payload.evidence, proposal.host, proposal.bindingId, scope, now);
+        assert.ok(state.at >= record.dispatchedAt && state.at <= payload.at, 'The IIS receipt predates deployment');
+        assert.deepEqual(bindingShape(state.binding), proposal.binding, 'The IIS binding changed outside this deployment');
+        readback = { at: date(now), observedAt: state.at,
+          installed: state.store.certificates.some(leaf => leaf.sha256 === proposal.after),
+          configured: state.binding.configured?.sha256 === proposal.after,
+          boundFingerprint: state.binding.configured?.sha256 ?? null, servedFingerprint: state.binding.local?.sha256 ?? null,
+          local: state.binding.local?.sha256 === proposal.after ? 'verified' : 'unverified' };
+        if (readback.configured && readback.installed) {
+          status = 'configured';
+          result = { at: result?.at ?? date(now), readAt: state.at, installed: true, configured: true, local: readback.local };
+        } else if (result) {
+          status = 'drifted';
+          result = null;
+        } else if (payload.execution === 'held') status = 'held';
+      } else if (result) return this.#summary(record);
+      return this.#summary(this.#save(record, { status, receipt: document, readback, result }));
+    });
+  }
+
+  list(target) {
+    return this.db.prepare('SELECT document FROM trust_iis_deployments WHERE scope=? ORDER BY rowid DESC LIMIT 30')
+      .all(this.topology.scope(target)).map(row => this.#summary(JSON.parse(row.document)));
+  }
+
+  view(target) {
+    const hosts = this.topology.windowsStores(target, this.topology.corrections(target)).filter(row => row.signer && row.iis)
+      .map(row => ({ id: row.id, host: row.host, service: row.service, coverage: row.iis.state,
+        bindings: row.iis.bindings.filter(binding => binding.mode === 'sni' && binding.hostname && binding.store?.toLowerCase() === localStore)
+          .map(binding => ({ id: iisBindingId(binding), ...bindingShape(binding), configured: binding.configured?.sha256 ?? null,
+            local: binding.local?.sha256 ?? null })) }));
+    const renewals = this.adcs.list(target).filter(row => row.status === 'provider-issued' && row.proposal.action === 'renew')
+      .map(({ proposal, result }) => ({ id: proposal.id, name: proposal.replacement.commonName, dns: proposal.replacement.dns,
+        before: proposal.original, after: result.fingerprint }));
+    return { hosts, renewals, deployments: this.list(target) };
+  }
+
+  report(target, id, now = Date.now()) {
+    const record = this.#read(target, id);
+    const { proposal, result } = record;
+    let observations = [];
+    if (result) {
+      let sameImpact = false;
+      try {
+        sameImpact = hash(this.#impact(target, proposal.host, proposal.binding.hostname, now)) === hash(proposal.impact);
+      } catch (error) {
+        if (error.code !== 'ERR_ASSERTION') throw error;
+      }
+      if (sameImpact) {
+        const workflows = new Map(this.trust.list(target).map(row => [row.id, row]));
+        observations = [...new Set(proposal.impact.map(row => row.workflow))].map(id => {
+          const workflow = workflows.get(id);
+          const since = [workflow.monitoringSince, result.at].sort().at(-1);
+          return { workflow: id, version: workflow.version, policy: workflow.policy, maxAgeSeconds: workflow.maxAgeSeconds,
+            since, at: date(now), lane: 'live', ...this.trust.evaluate(target, workflow, workflow.policy, now, since) };
+        });
+      }
+    }
+    const client = iisDeploymentClient(record, observations);
+    const report = { schemaVersion: 1, kind: 'iis-deployment-report', at: date(now), ...record, observations, client };
+    return { ...this.#summary(record), client, evidence: seal(report, this.trust.scope(target).privateKey) };
+  }
+}
+
+export function verifyIisDeployment(record, scope) {
+  const { proposal } = record;
+  iisDeploymentApproval(proposal, proposal.at);
+  assert.equal(proposal.targetSha256, scope.selected.targetSha256);
+  assert.equal(proposal.bindingId, iisBindingId(proposal.binding));
+  assert.equal(hash(record.issued), proposal.issuanceSha256);
+  validateLeaf(proposal, issuance(record.issued, scope), Date.parse(proposal.at));
+  const prepared = hostState(record.prepared, proposal.host, proposal.bindingId, scope, Date.parse(proposal.at));
+  assert.deepEqual(bindingShape(prepared.binding), proposal.binding);
+  assert.ok(exactLeaf(prepared, proposal.before));
+  if (proposal.action === 'deploy') {
+    assert.equal(proposal.rollbackOf, null);
+    assert.equal(record.forward, undefined);
+    assert.equal(prepared.binding.local?.sha256, proposal.before);
+  } else {
+    const forward = record.forward;
+    assert.ok(forward?.proposal.action === 'deploy' && forward.status === 'configured' && forward.proposal.id === proposal.rollbackOf &&
+      forward.proposal.host.id === proposal.host.id && forward.proposal.issuanceId === proposal.issuanceId && forward.proposal.bindingId === proposal.bindingId);
+    assert.ok(prepared.store.certificates.some(leaf => leaf.sha256 === proposal.after));
+    verifyIisDeployment(forward, scope);
+  }
+  if (record.approval) independentApproval(record, scope, Date.parse(record.dispatchedAt ?? record.approval.at));
+  else assert.ok(['pending', 'cancelled'].includes(record.status));
+  if (!record.dispatchedAt) {
+    assert.ok(!record.claim && !record.receipt && !record.result && [...cancellable, 'cancelled'].includes(record.status));
+    return;
+  }
+  assert.ok(record.approval && record.queuedAt >= record.approval.at && record.dispatchedAt >= record.queuedAt && record.at >= record.dispatchedAt);
+  const { payload: claim, signer } = openSignedEnvelope(record.claim, 'iis-deployment-request', scope.trust.evidenceKeys);
+  assert.equal(signer, proposal.host.signer);
+  assert.ok(claim.actionId === proposal.id && claim.targetSha256 === proposal.targetSha256 && claim.operation === 'apply');
+  freshness(claim.at, Date.parse(record.dispatchedAt), 60);
+  const dispatch = hostState(record.dispatchEvidence, proposal.host, proposal.bindingId, scope, Date.parse(record.dispatchedAt));
+  assert.deepEqual(bindingShape(dispatch.binding), proposal.binding);
+  assert.ok(exactLeaf(dispatch, proposal.before));
+  if (proposal.action === 'deploy') assert.equal(dispatch.binding.local?.sha256, proposal.before);
+  if (!record.receipt) {
+    assert.ok(record.status === 'dispatching' && !record.result);
+    return;
+  }
+  const { payload: receipt, signer: reporter } = openSignedEnvelope(record.receipt, 'iis-deployment-receipt', scope.trust.evidenceKeys);
+  assert.equal(reporter, proposal.host.signer);
+  assert.ok(receipt.actionId === proposal.id && receipt.targetSha256 === proposal.targetSha256 && receipt.at >= record.dispatchedAt);
+  if (receipt.operation === 'apply') assert.ok(receipt.nonce === claim.nonce && ['held', 'returned', 'uncertain'].includes(receipt.execution));
+  else assert.ok(receipt.operation === 'inspect' && receipt.execution === 'read-only');
+  let configured = false;
+  if (receipt.evidence) {
+    assert.ok(record.readback && record.readback.at <= record.at);
+    freshness(receipt.at, Date.parse(record.readback.at), 120);
+    const actual = hostState(receipt.evidence, proposal.host, proposal.bindingId, scope, Date.parse(record.readback.at));
+    assert.ok(actual.at >= record.dispatchedAt && actual.at <= receipt.at);
+    assert.deepEqual(bindingShape(actual.binding), proposal.binding);
+    const expected = { at: record.readback.at, observedAt: actual.at,
+      installed: actual.store.certificates.some(leaf => leaf.sha256 === proposal.after),
+      configured: actual.binding.configured?.sha256 === proposal.after,
+      boundFingerprint: actual.binding.configured?.sha256 ?? null, servedFingerprint: actual.binding.local?.sha256 ?? null,
+      local: actual.binding.local?.sha256 === proposal.after ? 'verified' : 'unverified' };
+    assert.deepEqual(record.readback, expected, 'IIS read-back differs from the signed host observation');
+    configured = expected.installed && expected.configured;
+    if (record.status === 'held') assert.equal(receipt.execution, 'held');
+  } else assert.equal(record.readback, null);
+  if (configured) {
+    assert.equal(record.status, 'configured');
+    assert.ok(record.result?.at >= record.dispatchedAt && record.result.at <= record.readback.at);
+    assert.deepEqual(record.result, { at: record.result.at, readAt: record.readback.observedAt,
+      installed: true, configured: true, local: record.readback.local });
+  } else assert.ok(!record.result && ['uncertain', 'held', 'drifted'].includes(record.status));
+}

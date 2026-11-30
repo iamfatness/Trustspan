@@ -1,3 +1,5 @@
+import { mountTrustSettings } from './trust-settings.js';
+
 const byId = id => document.getElementById(id);
 let token = '';
 let selected = '';
@@ -6,6 +8,9 @@ let releases = [];
 let role = '';
 let approval = null;
 let view = 'releases';
+let retirementGeneration = 0;
+let retirementAnchor = null;
+let targetAccess = new Map();
 
 async function request(path, credential = token, body, route = '/releases') {
   const headers = { authorization: 'Bearer ' + credential };
@@ -23,6 +28,8 @@ async function request(path, credential = token, body, route = '/releases') {
   if (!response.ok) throw new Error(data.error);
   return data;
 }
+
+const trustSettings = mountTrustSettings(request, downloadTrustRecord);
 
 function label(value) {
   return value ? value.replaceAll('-', ' ') : '—';
@@ -91,11 +98,114 @@ function paintInventory(targets) {
 }
 
 function showView(next) {
+  if (next !== 'retirement') retirementGeneration++;
+  if (next !== 'trust-health') trustGeneration++;
   view = next;
   byId('release-view').hidden = next !== 'releases';
   byId('inventory').hidden = next !== 'inventory';
+  byId('retirement').hidden = next !== 'retirement';
   byId('show-releases').setAttribute('aria-pressed', String(next === 'releases'));
   byId('show-inventory').setAttribute('aria-pressed', String(next === 'inventory'));
+  byId('show-retirement').setAttribute('aria-pressed', String(next === 'retirement'));
+  byId('show-trust-health').setAttribute('aria-pressed', String(next === 'trust-health'));
+  byId('show-trust-settings').setAttribute('aria-pressed', String(next === 'trust-settings'));
+  byId('trust-health').hidden = next !== 'trust-health';
+  byId('trust-settings').hidden = next !== 'trust-settings';
+  byId('notice').hidden = ['retirement', 'trust-health', 'trust-settings'].includes(next);
+}
+
+const retirementLabel = { blocked: 'Uses this CA', 'needs-evidence': 'Needs evidence',
+  'clear-in-samples': 'Clear in samples' };
+
+function shortFingerprint(value) {
+  return value.slice(0, 12);
+}
+
+function paintRetirement(data) {
+  const select = byId('retirement-anchor');
+  select.replaceChildren();
+  for (const anchor of data.anchors) {
+    const name = (anchor.keyType ?? 'CA').toUpperCase() + (anchor.rsaBits ? ' ' + anchor.rsaBits : '');
+    put(select, 'option', name + ' · ' + shortFingerprint(anchor.sha256) + ' · ' + anchor.environments.join(', ')).value =
+      anchor.sha256;
+  }
+  put(select, 'option', 'Enter a fingerprint').value = 'custom';
+  const custom = !data.anchors.some(anchor => anchor.sha256 === data.selected);
+  select.value = custom ? 'custom' : data.selected;
+  byId('retirement-custom').hidden = !custom;
+  byId('retirement-fingerprint').value = custom ? data.selected ?? '' : '';
+  byId('retirement-fingerprint-details').hidden = !data.selected;
+  byId('retirement-selected').textContent = data.selected ?? '';
+  byId('retirement-results').hidden = !data.selected;
+  if (!data.selected) {
+    byId('retirement-notice').textContent = 'No CA has been observed yet. Enter a fingerprint to check the enrolled targets.';
+    return;
+  }
+  byId('retirement-outcome').textContent = {
+    blocked: 'Retirement is blocked', 'needs-evidence': 'More evidence is needed', 'clear-in-samples': 'Clear in sampled paths',
+  }[data.outcome];
+  byId('retirement-outcome').dataset.outcome = data.outcome;
+  const count = outcome => data.targets.filter(row => row.outcome === outcome).length;
+  byId('retirement-counts').textContent =
+    count('blocked') + ' using this CA · ' + count('needs-evidence') + ' with missing evidence · ' +
+    count('clear-in-samples') + ' clear in samples';
+  const results = byId('retirement-targets');
+  results.replaceChildren();
+  const ordered = data.targets.toSorted((left, right) =>
+    Number(right.outcome === 'blocked') - Number(left.outcome === 'blocked'));
+  const environments = Map.groupBy(ordered, row => row.environment);
+  for (const [environment, targets] of environments) {
+    const section = put(results, 'section', '', 'retirement-environment');
+    put(section, 'h3', environment);
+    for (const row of targets) {
+      const article = put(section, 'article', '', 'retirement-row');
+      const identity = put(article, 'div', '', 'retirement-identity');
+      put(identity, 'h4', row.target);
+      if (row.owner) put(identity, 'p', row.owner);
+      if (row.observedAt) put(identity, 'p', 'Observed ' + new Date(row.observedAt).toLocaleString());
+      const evidence = put(article, 'div', '', 'retirement-evidence');
+      if (row.coverage !== 'current') {
+        put(evidence, 'p', { stale: 'Signed evidence is stale', unverified: 'Signature or enrollment could not be verified',
+          unobserved: 'No signed observations' }[row.coverage]);
+      } else {
+        for (const path of row.paths) {
+          const line = put(evidence, 'p', '');
+          put(line, 'strong', path.mode === 'hybrid' ? 'Hybrid' : 'Classical');
+          const detail = { 'uses-anchor': 'Uses the selected CA', 'other-anchor': 'Uses a different CA',
+            unknown: 'Trust path unverified' }[path.state];
+          put(line, 'span', detail);
+          if (path.anchor && path.state === 'other-anchor') {
+            const fingerprint = put(line, 'code', shortFingerprint(path.anchor));
+            fingerprint.title = path.anchor;
+          }
+        }
+        if (row.bundle === 'contains-anchor') put(evidence, 'p', 'Published bundle still contains this CA.');
+      }
+      const decision = put(article, 'p', retirementLabel[row.outcome], 'retirement-decision');
+      decision.dataset.outcome = row.outcome;
+    }
+  }
+}
+
+async function refreshRetirement(fingerprint = retirementAnchor) {
+  const version = ++retirementGeneration;
+  const select = byId('retirement-anchor');
+  const notice = byId('retirement-notice');
+  byId('retirement-results').hidden = true;
+  byId('retirement-fingerprint-details').hidden = true;
+  notice.textContent = 'Checking signed observations…';
+  try {
+    const params = fingerprint ? '?' + new URLSearchParams({ anchor: fingerprint }) : '';
+    const data = await request(params, token, undefined, '/retirement-preview');
+    if (version !== retirementGeneration) return;
+    retirementAnchor = data.selected;
+    notice.textContent = '';
+    paintRetirement(data);
+  } catch (error) {
+    if (version === retirementGeneration) notice.textContent = error.message;
+  } finally {
+    if (version === retirementGeneration) select.disabled = select.options.length === 0;
+  }
 }
 
 async function show(id) {
@@ -115,6 +225,10 @@ async function show(id) {
   summary.replaceChildren();
   for (const [name, value] of [['Status', label(review.status)], ['Decision', label(review.verdict)],
     ['Blocking check', label(review.finding)], ['Candidate revision', review.proposal.candidateGit],
+    ...(review.artifact ? [['Affected workflow', review.artifact.workflow.id], ['Candidate artifact', review.artifact.candidate.sha256],
+      ['Artifact admission', label(review.artifact.candidate.reason)], ['Recovery artifact', review.artifact.recovery.sha256],
+      ['Recovery admission', label(review.artifact.recovery.reason)],
+      ...(review.deployedArtifact ? [['Deployed artifact', review.deployedArtifact.sha256], ['Artifact verification', label(review.deployedArtifact.status)]] : [])] : []),
     [review.proposal.recoveryGit ? 'Observed baseline' : 'Approved baseline', review.proposal.baselineGit],
     ...(review.proposal.recoveryGit ? [['Baseline policy verdict', review.proposal.baselineVerdict],
       ['Qualified recovery', review.proposal.recoveryGit],
@@ -140,9 +254,26 @@ function displayError(error) {
 async function refresh(credential) {
   const version = ++generation;
   if (credential !== token) {
+    targetAccess = new Map();
+    trustSettings.clear();
+    byId('trust-settings').hidden = true;
+    trustGeneration++;
+    byId('trust-health').hidden = true;
+    byId('trust-health-targets').replaceChildren();
+    byId('trust-rollout-list').replaceChildren();
+    byId('trust-rollouts').hidden = true;
+    byId('notice').hidden = false;
+    retirementGeneration++;
+    retirementAnchor = null;
     byId('details').hidden = true;
     byId('workspace').hidden = true;
     byId('inventory').hidden = true;
+    byId('retirement').hidden = true;
+    byId('retirement-results').hidden = true;
+    byId('retirement-fingerprint-details').hidden = true;
+    byId('retirement-custom').hidden = true;
+    byId('retirement-anchor').replaceChildren();
+    byId('retirement-anchor').disabled = true;
     byId('console-views').hidden = true;
     byId('refresh').disabled = true;
     selected = '';
@@ -154,6 +285,8 @@ async function refresh(credential) {
   if (version !== generation) return;
   token = credential;
   role = session.role;
+  targetAccess = new Map((session.targets ?? []).map(target => [target.id, target]));
+  trustSettings.update(session.targets ?? []);
   releases = data.releases;
   byId('refresh').disabled = false;
   byId('workspace').hidden = !releases.length;
@@ -162,6 +295,9 @@ async function refresh(credential) {
   paintInventory(inventory.targets);
   byId('console-views').hidden = false;
   showView(view);
+  if (view === 'retirement') await refreshRetirement();
+  if (view === 'trust-health') await refreshTrustHealth();
+  if (view === 'trust-settings') await trustSettings.render();
   if (releases.length) await show(releases.find(record => record.releaseId === selected)?.releaseId ?? releases[0].releaseId);
 }
 
@@ -178,6 +314,30 @@ byId('refresh').addEventListener('click', () => refresh(token).catch(displayErro
 byId('show-releases').addEventListener('click', () => showView('releases'));
 byId('show-inventory').addEventListener('click', () => showView('inventory'));
 byId('refresh-inventory').addEventListener('click', () => refresh(token).catch(displayError));
+byId('show-retirement').addEventListener('click', () => {
+  showView('retirement');
+  void refreshRetirement();
+});
+byId('refresh-retirement').addEventListener('click', () => void refreshRetirement());
+byId('retirement-anchor').addEventListener('change', event => {
+  const value = event.target.value;
+  if (value === 'custom') {
+    byId('retirement-results').hidden = true;
+    byId('retirement-fingerprint-details').hidden = true;
+    byId('retirement-custom').hidden = false;
+    byId('retirement-notice').textContent = '';
+    byId('retirement-fingerprint').value = '';
+    byId('retirement-fingerprint').focus();
+  } else {
+    byId('retirement-custom').hidden = true;
+    void refreshRetirement(value);
+  }
+});
+byId('retirement-custom').addEventListener('submit', event => {
+  event.preventDefault();
+  const value = byId('retirement-fingerprint').value.trim();
+  if (value) void refreshRetirement(value);
+});
 byId('export').addEventListener('click', async () => {
   try {
     const id = selected;
@@ -233,4 +393,756 @@ byId('approve').addEventListener('click', async () => {
     displayError(error);
     byId('approve').disabled = false;
   }
+});
+
+
+let trustGeneration = 0;
+
+const healthLabels = { healthy: 'Healthy', broken: 'Broken', 'policy-violation': 'Policy violation', unverified: 'Unverified' };
+const workflowRoute = '/trust-workflows';
+
+function downloadTrustRecord(name, record) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(record, null, 2) + '\n'], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name + '.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function field(parent, title, type, value) {
+  const label = put(parent, 'label', title, 'trust-field');
+  const input = put(label, 'input', '');
+  input.type = type;
+  input.value = value ?? '';
+  input.required = true;
+  return input;
+}
+
+function trustAction(form, title, run, refresh = true) {
+  const button = put(form, 'button', title);
+  button.type = 'submit';
+  const outcome = put(form, 'p', '', 'meta');
+  outcome.setAttribute('role', 'status');
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    button.disabled = true;
+    outcome.textContent = 'Working…';
+    const version = trustGeneration;
+    const credential = token;
+    try {
+      await run(credential);
+      if (version !== trustGeneration) return;
+      outcome.textContent = 'Done.';
+      if (refresh) await refreshTrustHealth();
+    } catch (error) {
+      if (version === trustGeneration) outcome.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+function paintIncident(parent, target, workflow) {
+  const incident = workflow.incident;
+  const details = put(parent, 'details', '', 'trust-draft');
+  put(details, 'summary', incident.open ? 'Open incident · ' + incident.findings.length + ' affected paths' : 'Recovered incident');
+  const content = put(details, 'div', '');
+  const base = '/' + target + '/' + workflow.id + '/incident';
+  const query = '?id=' + incident.id;
+  const credential = token;
+  const time = item => new Date(item.at).toLocaleString();
+  async function load() {
+    content.replaceChildren();
+    const message = put(content, 'p', 'Loading incident…', 'meta');
+    message.setAttribute('role', 'status');
+    let report;
+    try {
+      report = await request(base + query, credential, undefined, workflowRoute);
+    } catch (error) {
+      message.textContent = error.message + ' Reopen the incident to retry.';
+      delete details.dataset.loaded;
+      return;
+    }
+    if (!details.isConnected || credential !== token) return;
+    message.remove();
+    const timeline = put(content, 'ol', '', 'trust-paths');
+    const changes = report.events.map((event, index) => ({ ...event, label: !event.open ? 'Workflow recovered' : index ? 'Incident updated' : 'Monitoring incident opened' }));
+    const actions = report.actions.map(action => ({ ...action,
+      label: action.type === 'acknowledged' ? 'Acknowledged by ' + action.actor : 'Mitigation by ' + action.actor }));
+    for (const item of [...changes, ...actions].sort((a, b) => a.at.localeCompare(b.at))) {
+      const line = put(timeline, 'li', '', 'trust-path');
+      put(line, 'strong', item.label);
+      put(line, 'p', time(item), 'meta');
+      if (item.note) put(line, 'p', item.note);
+      for (const finding of item.findings ?? []) put(line, 'p', [finding.from + ' → ' + finding.to,
+        finding.vantage, finding.supportGroup.name, finding.detail ?? healthLabels[finding.status]].filter(Boolean).join(' · '), 'meta');
+    }
+    const delivery = report.deliveries.at(-1);
+    if (delivery) put(content, 'p', delivery.deliveredAt ? 'Latest notification delivered ' + new Date(delivery.deliveredAt).toLocaleString() :
+      'Latest notification pending · ' + delivery.attempts + ' attempts', 'meta');
+    if (role === 'operator') {
+      const respond = (type, note) => request(base, credential, { incident: incident.id, request: crypto.randomUUID(), type, note }, workflowRoute);
+      if (report.events.at(-1).open && !report.actions.some(item => item.type === 'acknowledged')) {
+        trustAction(put(content, 'form', '', 'trust-form'), 'Acknowledge incident', async () => {
+          await respond('acknowledged', '');
+          await load();
+        }, false);
+      }
+      const mitigation = put(content, 'form', '', 'trust-form');
+      const note = put(put(mitigation, 'label', 'Mitigation note', 'trust-field'), 'textarea', '');
+      note.maxLength = 1600;
+      note.required = true;
+      trustAction(mitigation, 'Add mitigation note', async () => {
+        await respond('mitigation', note.value);
+        await load();
+      }, false);
+    }
+    trustAction(put(content, 'form', '', 'trust-form'), 'Download signed incident', async () => {
+      const evidence = await request(base + '-export' + query, credential, undefined, workflowRoute);
+      if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-incident', evidence);
+    }, false);
+  }
+  details.addEventListener('toggle', () => {
+    if (!details.open || details.dataset.loaded) return;
+    details.dataset.loaded = 'true';
+    void load();
+  });
+}
+
+function trustSelect(parent, title, choices, value) {
+  const input = put(put(parent, 'label', title, 'trust-field'), 'select', '');
+  input.setAttribute('aria-label', title);
+  for (const [code, name] of choices) put(input, 'option', name).value = code;
+  input.value = value;
+  return input;
+}
+
+function consumerFields(parent, path, enrolled) {
+  const details = put(parent, 'details', '', 'trust-draft');
+  put(details, 'summary', 'Trust consumers for ' + path.to.name);
+  put(details, 'p', 'Use one entry per store or instance. Sources without a signing key remain unverified.', 'meta');
+  const entries = put(details, 'div', '');
+  const add = put(details, 'button', 'Add trust consumer', 'plain');
+  add.type = 'button';
+  const fields = new Map();
+  function append(rule) {
+    const item = put(entries, 'fieldset', '', 'trust-path');
+    put(item, 'legend', rule.id ?? 'Consumer');
+    const id = field(item, 'Consumer ID', 'text', rule.id);
+    id.pattern = '[a-z][a-z0-9-]{0,62}';
+    const vantage = field(item, 'Enrolled observer location (optional)', 'text', rule.vantage);
+    const store = trustSelect(item, 'Trust store', ['certificate-pin', 'public-key-pin', 'static-bundle', 'dynamic-source', 'unknown']
+      .map(value => [value, label(value)]), rule.store ?? 'unknown');
+    const refresh = trustSelect(item, 'Refresh method', ['automatic', 'manual', 'unknown'].map(value => [value, label(value)]), rule.refresh ?? 'unknown');
+    const keys = Object.fromEntries([['issuer', 'Issuer'], ['distribution', 'Distribution'], ['runtime', 'Runtime']].map(([key, title]) => {
+      const input = field(item, title + ' signing key digest (optional)', 'text', rule[key]);
+      input.required = false;
+      input.pattern = '[a-f0-9]{64}';
+      return [key, input];
+    }));
+    const remove = put(item, 'button', 'Remove consumer', 'plain');
+    remove.type = 'button';
+    remove.addEventListener('click', () => { fields.delete(item); item.remove(); add.focus(); });
+    id.required = vantage.required = false;
+    fields.set(item, { id, vantage, store, refresh, keys });
+    return id;
+  }
+  for (const rule of enrolled) append(rule);
+  add.addEventListener('click', () => append({}).focus());
+  return () => [...fields.values()].map(({ id, vantage, store, refresh, keys }) => {
+    if (!id.value.trim()) { id.focus(); throw new Error('Enter an ID for each trust consumer, or remove its entry.'); }
+    return { id: id.value.trim(), path: path.id, vantage: vantage.value.trim() || null, store: store.value, refresh: refresh.value,
+      ...Object.fromEntries(Object.entries(keys).map(([key, input]) => [key, input.value.trim() || null])) };
+  });
+}
+
+function telemetryFields(parent, path, enrolled) {
+  const details = put(parent, 'details', '', 'trust-draft');
+  put(details, 'summary', 'Runtime sources for ' + path.to.name);
+  const list = put(details, 'div', '');
+  const add = put(details, 'button', 'Add runtime source', 'plain');
+  add.type = 'button';
+  const rows = new Map();
+  function append(rule) {
+    const item = put(list, 'fieldset', '', 'trust-path');
+    put(item, 'legend', rule.source ?? 'Runtime source');
+    const source = field(item, 'Runtime source ID', 'text', rule.source);
+    source.pattern = '[a-z][a-z0-9-]{0,62}';
+    const vantage = field(item, 'Runtime observer location (optional)', 'text', rule.vantage);
+    const profile = trustSelect(item, 'Runtime profile', [['tls', 'TLS'], ['token', 'Token verification'],
+      ['artifact', 'Artifact verification'], ['federation', 'Federation'], ['webhook', 'Signed webhook']], rule.profile ?? 'tls');
+    const signer = field(item, 'Runtime source signing key digest', 'text', rule.signer);
+    signer.pattern = '[a-f0-9]{64}';
+    source.required = vantage.required = signer.required = false;
+    const numbers = [['heartbeatSeconds', 'Heartbeat freshness (seconds)', 60, 30, 3600], ['windowSeconds', 'Decision window (seconds)', 300, 30, 3600],
+      ['minSamples', 'Minimum known results', 20, 1, 10000], ['maxFailurePercent', 'Maximum failed results (%)', 5, 0, 100],
+      ['maxLifetimeSeconds', 'Maximum token lifetime (seconds, optional)', '', 1, 31536000]];
+    const thresholds = Object.fromEntries(numbers.map(([key, title, fallback, min, max]) => {
+      const input = field(item, title, 'number', rule[key] ?? fallback);
+      input.min = min;
+      input.max = max;
+      input.required = false;
+      return [key, input];
+    }));
+    const refreshProfile = () => {
+      thresholds.maxLifetimeSeconds.closest('label').style.display = ['token', 'federation'].includes(profile.value) ? '' : 'none';
+      thresholds.maxLifetimeSeconds.disabled = !['token', 'federation'].includes(profile.value);
+    };
+    profile.addEventListener('change', refreshProfile);
+    refreshProfile();
+    const allowed = field(item, 'Allowed protocols or algorithms (optional)', 'text', rule.allowedAlgorithms?.join(', '));
+    allowed.required = false;
+    const remove = put(item, 'button', 'Remove runtime source', 'plain');
+    remove.type = 'button';
+    remove.addEventListener('click', () => { rows.delete(item); item.remove(); add.focus(); });
+    rows.set(item, { source, vantage, profile, signer, thresholds, allowed });
+    return source;
+  }
+  for (const rule of enrolled) append(rule);
+  add.addEventListener('click', () => append({}).focus());
+  return () => [...rows.values()].map(({ source, vantage, profile, signer, thresholds, allowed }) => {
+    for (const input of [source, signer]) {
+      if (!input.value.trim()) { input.focus(); throw new Error('Enter a source ID and an enrolled signing key digest.'); }
+    }
+    return { source: source.value.trim(), path: path.id, vantage: vantage.value.trim() || null, profile: profile.value, signer: signer.value.trim(),
+      allowedAlgorithms: allowed.value.toLowerCase().split(/[,\s]+/).filter(Boolean),
+      ...Object.fromEntries(Object.entries(thresholds).map(([key, input]) =>
+        [key, !input.disabled && input.value ? input.valueAsNumber : null])) };
+  });
+}
+
+function paintConsumer(parent, row) {
+  const { rule, stages, status, expected } = row;
+  const details = put(parent, 'details', '', 'trust-draft');
+  const progress = status === 'ready' ? (expected ? 'Replacement evidence ready' : 'Stage evidence current') : label(status);
+  put(details, 'summary', [rule.id, rule.vantage, progress].filter(Boolean).join(' · '));
+  put(details, 'p', label(rule.store) + ' · ' + label(rule.refresh) + ' refresh', 'meta');
+  if (expected) put(put(details, 'p', 'Expected digest ', 'meta'), 'code', expected, 'trust-fingerprint');
+  const list = put(details, 'ul', '', 'trust-paths');
+  for (const stage of ['issued', 'distributed', 'loaded', 'exercised']) {
+    const record = stages[stage];
+    const line = put(list, 'li', '', 'trust-path');
+    put(line, 'strong', label(stage) + ' · ' + label(record.status));
+    if (!record.event) continue;
+    if (record.event.digest) put(line, 'code', record.event.digest, 'trust-fingerprint');
+    put(line, 'p', ['Observed ' + new Date(record.event.observedAt).toLocaleString(),
+      record.event.stateAt && record.event.stateAt !== record.event.observedAt && 'Stage time ' + new Date(record.event.stateAt).toLocaleString(),
+      record.event.validUntil && 'Valid until ' + new Date(record.event.validUntil).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+  }
+}
+
+function paintDraft(parent, row, draft) {
+  const edit = targetAccess.get(row.target)?.topology;
+  const summary = put(parent, 'details', '', 'trust-draft');
+  put(summary, 'summary', draft.name);
+  put(summary, 'p', draft.entry.ci?.owner?.name ?
+    'Business owner: ' + draft.entry.ci.owner.name : 'Business owner needs resolution', 'meta');
+  if (draft.synthetic) put(summary, 'p', 'Dynatrace synthetic monitor · ' + draft.synthetic, 'meta');
+  const form = put(summary, edit ? 'form' : 'div', '', 'trust-form');
+  const required = [];
+  const confirmed = row.workflows.find(workflow => workflow.id === draft.id);
+  for (const edge of draft.edges) {
+    const item = put(form, 'div', '', 'trust-path');
+    const name = edit ? put(item, 'label', '') : put(item, 'p', '');
+    if (edit) {
+      const check = put(name, 'input', '');
+      check.type = 'checkbox';
+      check.checked = confirmed ? confirmed.paths.some(path => path.id === edge.id) : edge.from.id === 'entry:' + draft.id;
+      const locations = put(item, 'details', '', 'trust-draft');
+      put(locations, 'summary', 'Observer locations for ' + edge.to.name);
+      const list = put(put(locations, 'label', 'Location and signing key digest, one pair per line', 'trust-field'), 'textarea', '');
+      list.placeholder = 'location=observer-key-digest';
+      list.value = (confirmed?.vantages?.[edge.id] ?? []).map(observer => observer.id + '=' + observer.signer).join('\n');
+      locations.open = Boolean(list.value);
+      const outcomeDetails = put(item, 'details', '', 'trust-draft');
+      put(outcomeDetails, 'summary', 'Application outcome for ' + edge.to.name);
+      const enrolled = confirmed?.outcomes?.[edge.id];
+      const assertion = field(outcomeDetails, 'Outcome assertion ID', 'text', enrolled?.assertion);
+      const source = field(outcomeDetails, 'Outcome source ID', 'text', enrolled?.source);
+      const signer = field(outcomeDetails, 'Outcome signing key digest', 'text', enrolled?.signer);
+      assertion.required = source.required = signer.required = false;
+      const provenance = put(put(outcomeDetails, 'label', 'Outcome provenance', 'trust-field'), 'select', '');
+      put(provenance, 'option', 'Application').value = 'application';
+      put(provenance, 'option', 'Synthetic').value = 'synthetic';
+      provenance.value = enrolled?.provenance ?? 'application';
+      outcomeDetails.open = Boolean(enrolled);
+      const verifier = put(item, 'details', '', 'trust-draft');
+      put(verifier, 'summary', 'Verifier decision for ' + edge.to.name);
+      const decision = confirmed?.decisions?.[edge.id];
+      const profile = put(put(verifier, 'label', 'Verifier profile', 'trust-field'), 'select', '');
+      for (const [id, name] of [['', 'Optional'], ['delegated-action', 'Delegated action'], ['signed-webhook', 'Signed webhook'],
+        ['federated-session', 'Federated session'], ['artifact-signature', 'Artifact signature']]) put(profile, 'option', name).value = id;
+      profile.value = decision?.profile ?? '';
+      const action = field(verifier, 'Verifier action ID', 'text', decision?.action);
+      const verifierSource = field(verifier, 'Verifier source ID', 'text', decision?.source);
+      const verifierKey = field(verifier, 'Verifier signing key digest', 'text', decision?.signer);
+      const issuer = field(verifier, 'Expected issuer digest', 'text', decision?.issuerSha256);
+      const audience = field(verifier, 'Expected audience digest', 'text', decision?.audienceSha256);
+      const retired = field(verifier, 'Retired credential digest', 'text', decision?.retiredCredentialSha256);
+      issuer.required = audience.required = retired.required = false;
+      const setVerifier = () => {
+        for (const input of [action, verifierSource, verifierKey, issuer, audience, retired]) input.disabled = !profile.value || !check.checked;
+      };
+      setVerifier();
+      profile.addEventListener('change', setVerifier);
+      check.addEventListener('change', setVerifier);
+      verifier.open = Boolean(decision);
+      const consumers = consumerFields(item, edge, (confirmed?.consumers ?? []).filter(rule => rule.path === edge.id));
+      const telemetry = telemetryFields(item, edge, (confirmed?.telemetry ?? []).filter(rule => rule.path === edge.id));
+      required.push({ check, id: edge.id, list, assertion, source, signer, provenance,
+        profile, action, verifierSource, verifierKey, issuer, audience, retired, consumers, telemetry });
+    }
+    name.append(document.createTextNode(edge.from.name + ' → ' + edge.to.name));
+    const sources = edge.sources.map(source =>
+      ({ trace: 'Trace observed', topology: 'Topology candidate', cmdb: 'CMDB declared',
+        'configured-entry': 'Configured entry', manual: 'Manual dependency' })[source]);
+    put(item, 'p', sources.join(' · ') + ' · ' + (edge.to.ci?.support?.name || 'Support group unresolved') +
+      (edge.lastSeen ? ' · ' + new Date(edge.lastSeen).toLocaleString() : ''), 'meta');
+  }
+  if (!edit) return;
+  const criterion = field(form, 'Successful workflow outcome', 'text', confirmed?.successCriterion);
+  criterion.maxLength = 240;
+  const freshness = field(form, 'Check freshness (seconds)', 'number', confirmed?.maxAgeSeconds ?? 300);
+  freshness.min = '60';
+  freshness.max = '86400';
+  trustAction(form, 'Confirm required paths', credential => {
+    const included = required.filter(item => item.check.checked);
+    const vantages = Object.fromEntries(included.filter(item => item.list.value.trim()).map(item => {
+      const locations = item.list.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+        const [id, signer, ...extra] = line.split('=');
+        if (!id || !signer || extra.length) throw new Error('Enter each observer as a location followed by = and its signing key digest.');
+        return { id: id.trim(), signer: signer.trim() };
+      });
+      return [item.id, locations];
+    }));
+    const outcomes = Object.fromEntries(included.filter(item => [item.assertion, item.source, item.signer].some(field => field.value.trim()))
+      .map(item => [item.id, { assertion: item.assertion.value.trim(), source: item.source.value.trim(),
+        signer: item.signer.value.trim(), provenance: item.provenance.value }]));
+    const decisions = Object.fromEntries(included.filter(item => item.profile.value).map(item => [item.id, {
+      profile: item.profile.value, action: item.action.value.trim(), source: item.verifierSource.value.trim(), signer: item.verifierKey.value.trim(),
+      issuerSha256: item.issuer.value.trim() || null, audienceSha256: item.audience.value.trim() || null,
+      retiredCredentialSha256: item.retired.value.trim() || null,
+    }]));
+    return request('/' + row.target + '/' + draft.id + '/confirm', credential,
+      { snapshot: row.snapshotHash, requiredPaths: included.map(item => item.id),
+        successCriterion: criterion.value, maxAgeSeconds: Number(freshness.value), vantages, outcomes, decisions,
+        consumers: included.flatMap(item => item.consumers()), telemetry: included.flatMap(item => item.telemetry()) }, workflowRoute);
+  });
+}
+
+function paintEmergencyPlanner(parent, candidates, initial, workflowId) {
+  const details = put(parent, 'details', '', 'trust-draft');
+  put(details, 'summary', 'Emergency rotation');
+  const context = candidates.find(item => item.target === initial);
+  if (!context || candidates.length < 2) {
+    put(details, 'p', 'Approve a release and confirm this workflow in at least two targets to plan an emergency rotation.', 'meta');
+    return;
+  }
+  const form = put(details, 'form', '', 'trust-form');
+  const since = field(form, 'Shadow checks started', 'datetime-local');
+  const waves = put(form, 'ol', '', 'trust-paths');
+  const add = put(form, 'button', 'Add wave', 'plain');
+  add.type = 'button';
+  const configured = new Map();
+  function updateOptions() {
+    const used = [...configured.values()].map(item => item.select.value).filter(Boolean);
+    for (const { select } of configured.values()) {
+      for (const option of select.options) option.disabled = option.value !== select.value && used.includes(option.value);
+    }
+    add.disabled = configured.size >= candidates.length;
+  }
+  function append(first) {
+    const item = put(waves, 'li', '', 'trust-path');
+    const select = put(put(item, 'label', 'Wave release target', 'trust-field'), 'select', '');
+    select.setAttribute('aria-label', 'Wave release target');
+    select.required = true;
+    if (!first) put(select, 'option', 'Choose a target').value = '';
+    for (const wave of first ? [context] : candidates.filter(wave => wave.target !== initial)) {
+      put(select, 'option', wave.target + ' · ' + wave.release.releaseId.slice(0, 8)).value = wave.target;
+    }
+    const content = put(item, 'div', '');
+    const configuration = { select };
+    configured.set(item, configuration);
+    const configure = () => {
+      content.replaceChildren();
+      const wave = candidates.find(candidate => candidate.target === select.value);
+      if (wave) {
+        configuration.wave = wave;
+        configuration.policy = field(content, 'Candidate policy for ' + wave.target, 'text');
+        configuration.retired = field(content, 'Retired identity for ' + wave.target, 'text');
+        configuration.replacements = (wave.workflow.consumers ?? []).map(rule =>
+          [rule.id, field(content, 'Replacement digest for ' + rule.id + ' in ' + wave.target, 'text')]);
+        for (const input of [configuration.policy, configuration.retired, ...configuration.replacements.map(([, input]) => input)]) {
+          input.pattern = '[a-f0-9]{64}';
+        }
+      }
+      updateOptions();
+    };
+    if (!first) {
+      const remove = put(item, 'button', 'Remove wave', 'plain');
+      remove.type = 'button';
+      remove.addEventListener('click', () => { item.remove(); configured.delete(item); updateOptions(); add.focus(); });
+    }
+    select.addEventListener('change', configure);
+    configure();
+    if (!first) select.focus();
+  }
+  append(true);
+  add.addEventListener('click', () => append(false));
+  trustAction(form, 'Create emergency rotation', credential => {
+    if (configured.size < 2) { add.focus(); throw new Error('Add at least one more release wave.'); }
+    const order = [...configured.values()];
+    const emergency = order.map(({ wave, policy, retired, replacements }) => ({
+      version: wave.workflow.version, policy: policy.value.trim(), retiredIdentity: retired.value.trim(),
+      consumerTargets: Object.fromEntries(replacements.map(([id, input]) => [id, input.value.trim()])),
+    }));
+    const first = emergency[0];
+    return request('/' + initial + '/' + workflowId + '/rollout', credential, {
+      version: first.version, policy: first.policy, retiredIdentity: first.retiredIdentity, since: new Date(since.value).toISOString(),
+      waves: order.map(({ wave }) => wave.release.releaseId), emergency,
+    }, workflowRoute);
+  });
+}
+
+function paintEmergencyReview(parent, rollout, next) {
+  put(parent, 'p', rollout.status === 'complete' ? 'Retirement verified in every wave target' :
+    rollout.orderApproved ? 'Emergency order approved' : 'Awaiting independent approval of the order', 'meta');
+  for (const proof of [rollout.shadow, ...(rollout.rotationLive ?? [])].filter(Boolean)) {
+    const details = put(parent, 'details', '', 'trust-draft');
+    put(details, 'summary', proof.target + ' · ' + (proof.lane === 'rehearsal' ? 'Shadow checks' : 'Live checks') +
+      ' · ' + healthLabels[proof.evidence.state]);
+    for (const path of proof.evidence.paths) put(details, 'p', path.path.from.name + ' → ' + path.path.to.name + ' · ' + healthLabels[path.status], 'meta');
+    for (const row of proof.consumerProof ?? []) paintConsumer(details, row);
+  }
+  for (const exception of rollout.usedExceptions ?? []) {
+    const details = put(parent, 'details', '', 'trust-draft');
+    put(details, 'summary', 'Exception used in ' + exception.target);
+    put(details, 'p', exception.actor + ' · Expires ' + new Date(exception.expiresAt).toLocaleString(), 'meta');
+    put(details, 'p', exception.reason);
+    const list = put(details, 'ul', '', 'trust-paths');
+    for (const exposure of exception.exposures) put(list, 'li', exposure.consumer + ' · ' + label(exposure.status), 'trust-path');
+  }
+  if (!next || !['operator', 'approver'].includes(role)) return;
+  const route = '/' + rollout.id + '/rotation-authorization';
+  for (const [type, title] of [['order', 'Download emergency order'], ['exception', 'Download exception request']]) {
+    if (type === 'exception' && !rollout.exposures?.length) continue;
+    trustAction(put(parent, 'form', '', 'trust-form'), title, async credential => {
+      const data = await request(route + '?type=' + type, credential, undefined, '/trust-rollouts');
+      if (credential === token && view === 'trust-health') downloadTrustRecord('trustspan-rotation-' + type, data);
+    }, false);
+  }
+  if (role === 'approver') {
+    const form = put(parent, 'form', '', 'trust-form');
+    const signed = field(form, 'Signed rotation authorization', 'file');
+    signed.accept = '.json,application/json';
+    trustAction(form, 'Submit rotation authorization', async credential => {
+      if (signed.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
+      const data = JSON.parse(await signed.files[0].text());
+      return request(route, credential, data, '/trust-rollouts');
+    });
+  }
+}
+
+function paintRuntime(parent, target, workflow) {
+  const details = put(parent, 'details', '', 'trust-draft');
+  put(details, 'summary', 'Runtime telemetry');
+  if (!workflow.policy) put(details, 'p', 'Enable live monitoring to evaluate enrolled sources.', 'meta');
+  const sources = put(details, 'div', '');
+  for (const item of workflow.runtimeStatus ?? []) {
+    const row = put(sources, 'section', '', 'trust-path');
+    put(row, 'strong', [item.rule.source, item.rule.vantage, label(item.status)].filter(Boolean).join(' · '));
+    put(row, 'p', [item.path.from.name + ' → ' + item.path.to.name, item.rule.profile.toUpperCase(),
+      item.lastHeartbeat ? 'Heartbeat ' + new Date(item.lastHeartbeat).toLocaleString() : 'Awaiting heartbeat'].join(' · '), 'meta');
+    put(row, 'p', item.counts.passed + ' passed · ' + item.counts.failed + ' failed · ' + item.counts.unknown + ' unknown', 'meta');
+    if (item.findings.length) put(row, 'p', item.findings.map(finding => label(finding.reason) + ' (' + finding.count + ')').join(' · '), 'meta');
+  }
+  if (!workflow.policy) return;
+  const output = put(details, 'div', '');
+  const route = '/' + target + '/' + workflow.id + '/runtime-report';
+  trustAction(put(details, 'form', '', 'trust-form'), 'View recent runtime events', async credential => {
+    const report = await request(route, credential, undefined, workflowRoute);
+    if (credential !== token || view !== 'trust-health') return;
+    output.replaceChildren();
+    for (const cohort of report.sources) {
+      put(output, 'h4', cohort.rule.source);
+      if (!cohort.recent.length) put(output, 'p', 'No events in the decision window.', 'meta');
+      const list = put(output, 'ul', '', 'trust-paths');
+      for (const item of cohort.recent) {
+        const event = put(list, 'li', [new Date(item.event.at).toLocaleString(), label(item.result), label(item.reason)].join(' · '), 'trust-path');
+        if (item.correlated) put(event, 'p', ['Probe ' + label(item.correlated.probeResult),
+          item.correlated.verifier && 'Verifier ' + label(item.correlated.verifier.result),
+          item.correlated.outcome && 'Application ' + label(item.correlated.outcome.result)].filter(Boolean).join(' · '), 'meta');
+        else if (item.event.operationSha256) put(event, 'p', 'No matching workflow operation observed.', 'meta');
+      }
+    }
+  }, false);
+  trustAction(put(details, 'form', '', 'trust-form'), 'Download signed runtime report', async credential => {
+    const report = await request(route, credential, undefined, workflowRoute);
+    if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-runtime', report.evidence);
+  }, false);
+}
+
+function paintWorkflow(parent, row, workflow, rotationTargets) {
+  const article = put(parent, 'article', '', 'details trust-workflow');
+  const heading = put(article, 'div', '', 'title-row trust-heading');
+  put(heading, 'h3', workflow.name);
+  const current = put(heading, 'span', workflow.policy ? healthLabels[workflow.health.state] : 'Monitoring off', 'trust-status');
+  current.dataset.health = workflow.health.state;
+  put(article, 'p', workflow.successCriterion, 'trust-criterion');
+  put(article, 'p', 'Owner: ' + workflow.entry.ci.owner.name + ' · Support: ' + workflow.entry.ci.support.name, 'meta');
+  if (workflow.unreviewedPaths) put(article, 'p', workflow.unreviewedPaths + ' new paths need review before rollout.', 'meta');
+  if (workflow.incident) paintIncident(article, row.target, workflow);
+  if (workflow.telemetry?.length) paintRuntime(article, row.target, workflow);
+  const paths = put(article, 'ul', '', 'trust-paths');
+  for (const { path, status, observedAt, owner, ownerSource, detail, detailSource, dns, locations, outcome, decisions } of workflow.health.paths) {
+    const item = put(paths, 'li', '', 'trust-path');
+    const line = put(item, 'div', '', 'trust-heading');
+    put(line, 'strong', path.from.name + ' → ' + path.to.name);
+    const statusNode = put(line, 'span', healthLabels[status], 'trust-status');
+    statusNode.dataset.health = status;
+    put(item, 'p', owner.name + (ownerSource === 'workflow-fallback' ? ' (workflow support)' : '') +
+      (observedAt ? ' · ' + new Date(observedAt).toLocaleString() : ' · No current check'), 'meta');
+    if (detail && !['application', 'verifier'].includes(detailSource)) put(item, 'p', detail, 'meta');
+    for (const consumer of workflow.consumerState ?? []) if (consumer.rule.path === path.id) paintConsumer(item, consumer);
+    const paintOutcome = (parent, outcome) => {
+      if (!outcome) return;
+      put(parent, 'p', [outcome.provenance === 'synthetic' ? 'Synthetic outcome' : 'Application outcome', label(outcome.status),
+        outcome.assertion, outcome.source, outcome.observedAt && new Date(outcome.observedAt).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+    };
+    const paintEffectiveCaa = (parent, audit) => {
+      if (!audit) return;
+      const details = put(parent, 'details', '', 'trust-draft');
+      put(details, 'summary', 'Effective CAA · ' + label(audit.status));
+      for (const step of audit.steps) {
+        put(details, 'p', [step.name, step.owner !== step.name ? step.owner : null, label(step.status),
+          step.records.length ? step.records.join(' | ') : '0 records'].filter(Boolean).join(' · '), 'meta');
+      }
+    };
+    const paintDecisions = (parent, records) => {
+      for (const record of records ?? []) {
+        const decision = record.decision;
+        const details = put(parent, 'details', '', 'trust-draft');
+        const title = record.purpose === 'retirement' ? 'Retired credential check' : 'Verifier decision';
+        put(details, 'summary', [title, label(record.status), decision?.source].filter(Boolean).join(' · '));
+        if (!decision) {
+          put(details, 'p', 'Awaiting a signed decision for this operation.', 'meta');
+          continue;
+        }
+        put(details, 'p', [label(decision.profile), decision.action, label(decision.reason), new Date(record.observedAt).toLocaleString()].join(' · '), 'meta');
+        for (const [label, reference] of [['Credential', decision.credentialSha256], ['Agent', decision.actorSha256],
+          ['Customer', decision.principalSha256], ['Artifact', decision.artifactSha256]]) {
+          if (!reference) continue;
+          const line = put(details, 'p', label + ' ', 'meta');
+          put(line, 'code', reference, 'trust-fingerprint');
+        }
+      }
+    };
+    if (!locations) paintOutcome(item, outcome);
+    if (!locations) paintDecisions(item, decisions);
+    if (locations) {
+      const list = put(item, 'ul', '', 'trust-paths');
+      for (const check of locations) {
+        const freshness = check.observedAt ? 'Last check ' + new Date(check.observedAt).toLocaleString() : 'Awaiting first check';
+        const expiry = check.expiresAt ? 'Freshness deadline ' + new Date(check.expiresAt).toLocaleString() : null;
+        const location = put(list, 'li', [check.vantage, healthLabels[check.status], freshness, expiry].filter(Boolean).join(' · '), 'meta');
+        paintOutcome(location, check.outcome);
+        paintDecisions(location, check.decisions);
+        paintEffectiveCaa(location, check.dns?.effectiveCaa);
+      }
+    }
+    if (dns) put(item, 'p', 'DNS · ' + dns.zone + ' · ' + label(dns.status) +
+      ' · ' + (dns.authenticated ? 'DNSSEC reported by resolver' : 'DNSSEC not reported') +
+      (dns.addresses.length ? ' · ' + dns.addresses.join(', ') : ''), 'meta');
+    if (dns?.zoneAudit) {
+      const zone = put(item, 'details', '', 'trust-draft');
+      const audit = dns.zoneAudit;
+      put(zone, 'summary', 'DNS zone records · ' + label(audit.status));
+      if (audit.soa) put(zone, 'p', 'SOA · ' + audit.soa.primary + ' · Serial ' + audit.soa.serial, 'meta');
+      put(zone, 'p', 'Nameservers · ' + (audit.nameservers.join(', ') || audit.queries.NS), 'meta');
+      put(zone, 'p', 'CAA · ' + (audit.caa.join(' | ') || '0 records') + ' · ' + audit.queries.CAA, 'meta');
+      put(zone, 'p', 'DNSSEC delegation · ' + audit.delegation.length + ' DS records · ' + audit.queries.DS, 'meta');
+    }
+    if (!locations) paintEffectiveCaa(item, dns?.effectiveCaa);
+    if (workflow.policy) {
+      const history = put(item, 'details', '', 'trust-draft');
+      put(history, 'summary', 'Recent checks');
+      const content = put(history, 'div', '');
+      history.addEventListener('toggle', async () => {
+        if (!history.open || history.dataset.loaded) return;
+        history.dataset.loaded = 'true';
+        content.replaceChildren();
+        const result = put(content, 'p', 'Loading checks…', 'meta');
+        try {
+          const data = await request('/' + row.target + '/' + workflow.id + '/history?path=' + path.id,
+            token, undefined, workflowRoute);
+          result.textContent = data.checks.length ? '' : 'No live checks recorded.';
+          const list = put(content, 'ol', '');
+          for (const check of data.checks) {
+            put(list, 'li', [new Date(check.observedAt).toLocaleString(), check.vantage, check.trust, check.operation, check.detail]
+              .filter(Boolean).join(' · '), 'meta');
+          }
+        } catch (error) {
+          result.textContent = error.message;
+          delete history.dataset.loaded;
+        }
+      });
+    }
+  }
+  if (role !== 'operator') return;
+  const settings = put(article, 'details', '', 'trust-draft');
+  put(settings, 'summary', 'Monitoring and rehearsal');
+  const monitor = put(settings, 'form', '', 'trust-form');
+  const policy = field(monitor, 'Live policy SHA-256', 'text', workflow.policy);
+  policy.pattern = '[a-f0-9]{64}';
+  trustAction(monitor, 'Save live policy', credential => request('/' + row.target + '/' + workflow.id + '/monitor', credential,
+    { version: workflow.version, policy: policy.value }, workflowRoute));
+  const rehearsal = put(settings, 'form', '', 'trust-form');
+  const candidate = field(rehearsal, 'Rehearsal policy SHA-256', 'text');
+  candidate.pattern = '[a-f0-9]{64}';
+  const since = field(rehearsal, 'Rehearsal started', 'datetime-local');
+  trustAction(rehearsal, 'Download rehearsal evidence', async credential => {
+    const evidence = await request('/' + row.target + '/' + workflow.id + '/rehearse', credential,
+      { policy: candidate.value, since: new Date(since.value).toISOString() }, workflowRoute);
+    if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-rehearsal', evidence);
+  }, false);
+  const rollout = put(settings, 'form', '', 'trust-form');
+  const waves = field(rollout, 'Approved release IDs in wave order, separated by commas', 'text');
+  const rolloutPolicy = field(rollout, 'Rollout policy SHA-256', 'text');
+  rolloutPolicy.pattern = '[a-f0-9]{64}';
+  const rolloutSince = field(rollout, 'Rollout rehearsal started', 'datetime-local');
+  const retired = field(rollout, 'Retired identity SHA-256 (optional)', 'text');
+  retired.required = false;
+  retired.pattern = '[a-f0-9]{64}';
+  const replacements = (workflow.consumers ?? []).map(rule => {
+    const input = field(rollout, 'Replacement digest for ' + rule.id, 'text');
+    input.pattern = '[a-f0-9]{64}';
+    input.required = false;
+    return [rule.id, input];
+  });
+  retired.addEventListener('input', () => {
+    for (const [, input] of replacements) input.required = Boolean(retired.value);
+  });
+  trustAction(rollout, 'Create gated rollout', credential => request('/' + row.target + '/' + workflow.id + '/rollout', credential,
+    { version: workflow.version, waves: waves.value.split(',').map(item => item.trim()), policy: rolloutPolicy.value,
+      since: new Date(rolloutSince.value).toISOString(), retiredIdentity: retired.value || null,
+      ...(replacements.some(([, item]) => item.value) && { consumerTargets: Object.fromEntries(replacements.map(([id, item]) => [id, item.value])) }) }, workflowRoute));
+  paintEmergencyPlanner(article, rotationTargets, row.target, workflow.id);
+}
+
+function paintTrustHealth(targets, rollouts, availableReleases) {
+  const list = byId('trust-health-targets');
+  list.replaceChildren();
+  for (const row of targets) {
+    const section = put(list, 'section', '', 'trust-target');
+    const heading = put(section, 'div', '', 'title-row trust-heading');
+    put(heading, 'h2', row.target);
+    if (role === 'operator' && row.discovery.configured) {
+      const discover = put(heading, 'form', '');
+      trustAction(discover, 'Refresh discovery', credential => request('/' + row.target + '/discover', credential, {}, workflowRoute));
+    }
+    const status = row.discovery.refreshing ? 'Refreshing Dynatrace and ServiceNow…' : row.discovery.error ??
+      (row.snapshot ? 'Last discovery ' + new Date(row.snapshot.refreshedAt).toLocaleString() :
+        row.discovery.configured ? 'Waiting for the first discovery run.' : 'Dynatrace and ServiceNow are not configured for this target.');
+    put(section, 'p', status, 'meta');
+    for (const workflow of row.workflows) {
+      const rotationTargets = targets.flatMap(item => {
+        const reviewed = item.workflows.find(candidate => candidate.id === workflow.id);
+        const release = availableReleases.find(candidate => candidate.target === item.target && candidate.status === 'approved');
+        return reviewed && release ? [{ target: item.target, workflow: reviewed, release }] : [];
+      });
+      paintWorkflow(section, row, workflow, rotationTargets);
+    }
+    if (row.snapshot?.workflows.length) {
+      put(section, 'h3', 'Discovered paths');
+      for (const draft of row.snapshot.workflows) paintDraft(section, row, draft);
+    }
+    if (row.snapshot?.unmatched.length) {
+      const review = put(section, 'details', '', 'trust-draft');
+      put(review, 'summary', 'Ownership to review · ' + row.snapshot.unmatched.length);
+      const items = put(review, 'ul', '', 'trust-paths');
+      for (const match of row.snapshot.unmatched) {
+        const item = put(items, 'li', match.name + ' · ' + label(match.reason), 'trust-path');
+        if (!targetAccess.get(row.target)?.topology || !row.discovery.configured || !row.snapshot.ciOptions?.length) continue;
+        const form = put(item, 'form', '', 'trust-form');
+        const choice = put(put(form, 'label', 'ServiceNow CI for ' + match.name, 'trust-field'), 'select', '');
+        choice.required = true;
+        put(choice, 'option', 'Choose a configuration item').value = '';
+        for (const ci of row.snapshot.ciOptions) put(choice, 'option', ci.name + ' · ' + ci.id.slice(0, 8)).value = ci.id;
+        trustAction(form, 'Link ServiceNow CI', credential => request('/' + row.target + '/bind-ci', credential,
+          { snapshot: row.snapshotHash, entity: match.id, ci: choice.value }, workflowRoute));
+      }
+    }
+  }
+  byId('trust-rollouts').hidden = rollouts.length === 0;
+  const listRollouts = byId('trust-rollout-list');
+  listRollouts.replaceChildren();
+  for (const rollout of rollouts) {
+    const card = put(listRollouts, 'article', '', 'details trust-workflow');
+    put(card, 'h3', rollout.workflowId + (rollout.emergency ? ' · Emergency rotation · ' : ' · ') + label(rollout.status));
+    if (rollout.blockedReason) put(card, 'p', rollout.blockedReason, 'meta');
+    for (const consumer of rollout.consumerReadiness ?? []) paintConsumer(card, consumer);
+    const waves = put(card, 'ol', '');
+    for (const wave of rollout.waves) put(waves, 'li', wave.target + ' · ' + label(wave.status));
+    if (rollout.recoveries?.length) {
+      const past = put(card, 'details', '', 'trust-draft');
+      put(past, 'summary', 'Recovery history');
+      const history = put(past, 'ul', '');
+      for (const wave of rollout.recoveries) put(history, 'li', wave.target + ' · ' + label(wave.status) +
+        ' · ' + new Date(wave.recoveredAt).toLocaleString());
+    }
+    const next = rollout.waves.find(wave => wave.status !== 'verified');
+    if (rollout.emergency) paintEmergencyReview(card, rollout, next);
+    if (role === 'operator' && next && rollout.status === 'approved') {
+      trustAction(put(card, 'form', '', 'trust-form'), 'Promote ' + next.target,
+        credential => request('/' + next.id + '/promote', credential, {}));
+    }
+    if (role === 'operator' && next && ['rolled-back', 'expired'].includes(next.status)) {
+      const replacement = put(card, 'form', '', 'trust-form');
+      const release = field(replacement, 'Replacement approved release ID', 'text');
+      release.pattern = '[a-f0-9]{32}';
+      trustAction(replacement, 'Replace recovered wave', credential => request('/' + rollout.id + '/replace-wave', credential,
+        { previous: next.id, replacement: release.value }, '/trust-rollouts'));
+    }
+    if (role === 'operator' && rollout.status === 'verified') {
+      trustAction(put(card, 'form', '', 'trust-form'), 'Complete rollout', credential =>
+        request('/' + rollout.id + '/complete', credential, {}, '/trust-rollouts'));
+    }
+    const exportForm = put(card, 'form', '');
+    trustAction(exportForm, 'Download rollout evidence', async credential => {
+      const evidence = await request('/' + rollout.id + '/export', credential, undefined, '/trust-rollouts');
+      if (credential === token && view === 'trust-health') downloadTrustRecord(rollout.workflowId + '-rollout', evidence);
+    }, false);
+  }
+}
+
+async function refreshTrustHealth() {
+  const version = ++trustGeneration;
+  const notice = byId('trust-health-notice');
+  const refresh = byId('refresh-trust-health');
+  notice.textContent = 'Loading workflow and rollout evidence…';
+  refresh.disabled = true;
+  try {
+    const [{ targets }, { rollouts }, available] = await Promise.all([
+      request('', token, undefined, workflowRoute), request('', token, undefined, '/trust-rollouts'),
+      role === 'operator' ? request('') : { releases: [] },
+    ]);
+    if (version !== trustGeneration) return;
+    paintTrustHealth(targets, rollouts, available.releases);
+    notice.textContent = '';
+  } catch (error) {
+    if (version === trustGeneration) notice.textContent = error.message;
+  } finally {
+    if (version === trustGeneration) refresh.disabled = false;
+  }
+}
+
+byId('show-trust-health').addEventListener('click', () => {
+  showView('trust-health');
+  void refreshTrustHealth();
+});
+byId('refresh-trust-health').addEventListener('click', () => void refreshTrustHealth());
+byId('show-trust-settings').addEventListener('click', () => {
+  showView('trust-settings');
+  void trustSettings.render();
 });
