@@ -1,4 +1,4 @@
-name: Trustspan 1.0 candidate package
+name: Trustspan 1.0 release package
 on:
   pull_request:
     paths: ['.github/workflows/candidate-package.yml', 'deploy/**', 'docs/candidate-package.md', 'test/coordinator-install.sh']
@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 env:
-  RELEASE_VERSION: 1.0.0-rc.2
+  RELEASE_VERSION: 1.0.0
 jobs:
   control:
     uses: ./.github/workflows/release-control.yml
@@ -45,6 +45,7 @@ jobs:
       - name: Build distributable assets and bind verified evidence
         run: |
           set -euo pipefail
+          test "$(node -p 'require("./package.json").version')" = "$RELEASE_VERSION"
           mkdir -p dist "$RUNNER_TEMP/cli"
           image="trustspan-coordinator:$RELEASE_VERSION"
           docker build --platform linux/amd64 -f deploy/coordinator.Dockerfile -t "$image" .
@@ -77,7 +78,7 @@ jobs:
         run: cp "$BUNDLE" dist/SHA256SUMS.sigstore.json
       - uses: actions/upload-artifact@v4
         with:
-          name: trustspan-candidate-package
+          name: trustspan-v1-release-package
           path: dist/
           if-no-files-found: error
   verify-install:
@@ -97,7 +98,7 @@ jobs:
           cache: false
       - uses: actions/download-artifact@v4
         with:
-          name: trustspan-candidate-package
+          name: trustspan-v1-release-package
           path: dist
       - name: Check package provenance
         if: github.ref == 'refs/heads/main'
@@ -107,7 +108,7 @@ jobs:
           gh attestation verify dist/SHA256SUMS --bundle dist/SHA256SUMS.sigstore.json \
             --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/candidate-package.yml" \
             --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
-      - name: Independently verify and install the exact candidate assets
+      - name: Independently verify and install the exact release assets
         run: |
           set -euo pipefail
           (cd dist && sha256sum --strict -c SHA256SUMS)
