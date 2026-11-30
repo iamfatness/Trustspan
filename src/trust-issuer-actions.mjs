@@ -14,8 +14,8 @@ const domain = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9
 const rolePattern = /^[a-zA-Z0-9_-]{1,100}$/;
 const revocationWindow = 60 * 60 * 1000;
 const date = time => new Date(time).toISOString();
-const fingerprint = cert => digest(cert.raw);
-const keyHash = cert => digest(cert.publicKey.export({ type: 'spki', format: 'der' }));
+export const fingerprint = cert => digest(cert.raw);
+export const keyHash = cert => digest(cert.publicKey.export({ type: 'spki', format: 'der' }));
 const rawSerial = serial => serial.replaceAll(/[:-]/g, '').toLowerCase().replace(/^0+(?=[0-9a-f])/, '');
 const pem = (text, label) => typeof text === 'string' && text.length <= 16384 &&
   new RegExp('^-----BEGIN ' + label + '-----\\r?\\n(?:[A-Za-z0-9+/=]+\\r?\\n)+-----END ' + label + '-----(?:\\r?\\n)?$').test(text);
@@ -27,7 +27,7 @@ function x509() {
   return require('@peculiar/x509');
 }
 
-function certificate(text) {
+export function certificate(text) {
   assert.ok(pem(text, 'CERTIFICATE'), 'Supply one PEM certificate');
   return new X509Certificate(text);
 }
@@ -44,8 +44,13 @@ function names(value) {
   return { commonName: cn[0], dns, subject: value.subject };
 }
 
-async function renewal(csrPem, previous) {
-  const { Pkcs10CertificateRequest, X509Certificate: CertificateDetails } = x509();
+export function leafNames(cert) {
+  const { X509Certificate: CertificateDetails } = x509();
+  return names(new CertificateDetails(cert.raw));
+}
+
+export async function requestedLeaf(csrPem, previous) {
+  const { Pkcs10CertificateRequest } = x509();
   assert.ok(pem(csrPem, 'CERTIFICATE REQUEST'), 'Supply one PEM certificate signing request');
   let csr;
   try {
@@ -57,17 +62,17 @@ async function renewal(csrPem, previous) {
   assert.ok(csr.attributes.length === 1 && csr.attributes[0].type === '1.2.840.113549.1.9.14' && csr.attributes[0].values.length === 1 &&
     csr.extensions.length === 1 && csr.extensions[0].type === '2.5.29.17', 'The renewal CSR may only request DNS SANs');
   const details = names(csr);
-  assert.deepEqual(details, names(new CertificateDetails(previous.raw)), 'Renewal cannot change the certificate subject or DNS names');
+  if (previous) assert.deepEqual(details, leafNames(previous), 'Renewal cannot change the certificate subject or DNS names');
   const key = createPublicKey({ key: Buffer.from(csr.publicKey.rawData), type: 'spki', format: 'der' });
   assert.ok((key.asymmetricKeyType === 'rsa' && key.asymmetricKeyDetails.modulusLength >= 2048) ||
     (key.asymmetricKeyType === 'ec' && ['prime256v1', 'secp384r1', 'secp521r1'].includes(key.asymmetricKeyDetails.namedCurve)) ||
     key.asymmetricKeyType === 'ed25519', 'Use RSA 2048 or stronger, a supported NIST curve, or Ed25519');
   const publicKeySha256 = digest(Buffer.from(csr.publicKey.rawData));
-  assert.notEqual(publicKeySha256, keyHash(previous), 'Renewal requires a new key held by the requester');
+  if (previous) assert.notEqual(publicKeySha256, keyHash(previous), 'Renewal requires a new key held by the requester');
   return { ...details, publicKeySha256, csrSha256: digest(Buffer.from(csr.rawData)) };
 }
 
-function usage(cert) {
+export function usage(cert) {
   const { X509Certificate: CertificateDetails } = x509();
   const extensions = new CertificateDetails(cert.raw);
   return {
@@ -76,7 +81,7 @@ function usage(cert) {
   };
 }
 
-function expectedLeaf(cert, issuer) {
+export function expectedLeaf(cert, issuer) {
   assert.ok(!cert.ca && cert.checkIssued(issuer) && cert.verify(issuer.publicKey), 'Certificate is outside the pinned leaf issuer');
 }
 
@@ -279,7 +284,7 @@ export class IssuerActions {
     assert.equal(fingerprint(old.leaf), input.fingerprint, 'The inventory fingerprint no longer matches the provider serial');
     if (input.action === 'revoke') assert.equal(old.revokedAt, null, 'The selected certificate is already revoked');
     expectedLeaf(old.leaf, certificate(access.issuerCertificate));
-    const replacement = input.action === 'renew' ? await renewal(input.csr, old.leaf) : null;
+    const replacement = input.action === 'renew' ? await requestedLeaf(input.csr, old.leaf) : null;
     if (input.action === 'revoke') assert.equal(input.csr, null, 'Revocation does not require a CSR');
     let providerIntent;
     if (provider.config.kind === 'digicert') {
@@ -360,7 +365,7 @@ export class IssuerActions {
     assert.equal(fingerprint(previous.leaf), proposal.fingerprint, 'The target serial no longer matches the approved leaf');
     if (proposal.action === 'revoke') assert.equal(previous.revokedAt, null, 'The selected certificate is already revoked');
     expectedLeaf(previous.leaf, certificate(access.issuerCertificate));
-    if (proposal.replacement) assert.deepEqual(await renewal(record.csr, previous.leaf), proposal.replacement, 'The stored CSR differs from the approved request');
+    if (proposal.replacement) assert.deepEqual(await requestedLeaf(record.csr, previous.leaf), proposal.replacement, 'The stored CSR differs from the approved request');
     if (proposal.providerKind === 'digicert') {
       const order = await this.#digiOrder(target, provider, proposal.orderId);
       await this.#checkDigiOrder(target, provider, order, proposal, now);

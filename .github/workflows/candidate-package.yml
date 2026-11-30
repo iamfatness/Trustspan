@@ -52,7 +52,7 @@ jobs:
           docker save "$image" | gzip -n > "dist/trustspan-coordinator-$RELEASE_VERSION-linux-amd64.tar.gz"
           helm package deploy/chart --version "$RELEASE_VERSION" --app-version "$RELEASE_VERSION" --destination dist
           git archive "$GITHUB_SHA" LICENSE THIRD_PARTY_NOTICES.md README.md console docs fixtures policies schemas src package.json package-lock.json \
-            test/control/trust-connected.mjs test/control/artifact-admission.mjs test/control/issuer-actions.mjs \
+            test/control/trust-connected.mjs test/control/artifact-admission.mjs test/control/issuer-actions.mjs test/control/adcs-actions.mjs \
             test/control/managed-keys.mjs test/control/aws-kms.mjs test/control/dns-providers.mjs test/trust-dns.mjs \
             | tar -xf - -C "$RUNNER_TEMP/cli"
           (
@@ -125,6 +125,7 @@ jobs:
           (
             cd "$RUNNER_TEMP/cli"
             node test/control/issuer-actions.mjs
+            node test/control/adcs-actions.mjs
             node test/control/managed-keys.mjs
             node test/control/aws-kms.mjs
             node test/control/dns-providers.mjs

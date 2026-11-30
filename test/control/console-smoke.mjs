@@ -102,6 +102,9 @@ try {
   const dnsRefreshAPI = keyAPI.replace(/managed-keys$/, 'dns-provider-refresh');
   const dnsWriteAPI = keyAPI.replace(/managed-keys$/, 'dns-write-access');
   const dnsActionAPI = keyAPI.replace(/managed-keys$/, 'dns-action');
+  const adcsActionAPI = keyAPI.replace(/managed-keys$/, 'adcs-action');
+  const adcsAccessAPI = keyAPI.replace(/managed-keys$/, 'adcs-action-access');
+  const adcsRunnerAPI = keyAPI.replace(/managed-keys$/, 'adcs-runner');
   const dnsAccount = 'a'.repeat(32);
   const dnsZone = { id: 'b'.repeat(32), name: 'corp.example' };
   const invalidDns = { id: 'cloudflare-edge', revision: null, accountId: dnsAccount, token: '' };
@@ -113,6 +116,10 @@ try {
   assert.equal((await keyRequest('approver', dnsWriteAPI, {})).status, 403);
   assert.equal((await keyRequest('approver', dnsActionAPI + '?operation=propose', {})).status, 403);
   assert.equal((await keyRequest('operator', dnsActionAPI + '?operation=approve', {})).status, 403);
+  assert.equal((await keyRequest('approver', adcsAccessAPI, {})).status, 403);
+  assert.equal((await keyRequest('collector', adcsActionAPI + '?operation=propose', {})).status, 403);
+  assert.equal((await keyRequest('operator', adcsRunnerAPI + '?operation=submit', {})).status, 403);
+  assert.equal((await keyRequest('collector', adcsRunnerAPI + '?operation=submit', {})).status, 409);
   const initialKey = { id: 'payments-test', revision: null, token: 'fixture-key-token', configuration: { label: 'Endpoint RBAC test',
     origin: 'https://127.0.0.1:1', namespace: '', scope: 'transit', name: 'payments', intervalMinutes: 5, bindings: [] } };
   assert.equal((await keyRequest('approver', keyAPI, initialKey)).status, 403);
@@ -309,6 +316,91 @@ try {
   const collector = JSON.parse(await page.locator('.trust-collector-config').textContent());
   assert.equal(collector.provider, 'adcs-fixture');
   assert.equal(collector.coordinator.target, manifest.targetId);
+  const issuersPath = '**/api/v1/trust-settings/' + selected.targetId + '/issuers';
+  const initialIssuers = await directoryResponse.json();
+  const directoryCA = initialIssuers.issuers.find(item => item.id === collector.provider);
+  const adcsTemplate = 'TrustspanTls';
+  const adcsRunnerKey = hash('console Windows action runner');
+  let adcsAccess = null;
+  let adcsRequest = null;
+  await page.route(issuersPath, route => route.fulfill({ json: { ...initialIssuers, adcsRunnerKeys: [adcsRunnerKey],
+    adcsActions: adcsRequest ? [adcsRequest] : [], issuers: [{ ...directoryCA, adcsAccess,
+      inventory: { templates: [adcsTemplate], directory: 'observed', certificates: [] } }] } }));
+  await page.route('**' + adcsAccessAPI, async route => {
+    const input = route.request().postDataJSON();
+    assert.deepEqual(input, { provider: collector.provider, revision: null, configuration: { template: adcsTemplate,
+      templateOid: '1.3.6.1.4.1.311.21.8.42', suffix: 'corp.example', runner: adcsRunnerKey,
+      maxDays: 90, issuerCertificate: 'Fixture CA PEM' } });
+    adcsAccess = { active: true, revision: hash('console AD CS access'), ...input.configuration };
+    await route.fulfill({ json: { access: adcsAccess } });
+  });
+  await page.route('**' + adcsActionAPI + '?*', async route => {
+    const operation = new URL(route.request().url()).searchParams.get('operation');
+    if (operation === 'propose') {
+      const input = route.request().postDataJSON();
+      assert.equal(input.action, 'renew');
+      assert.equal(input.predecessor.trim(), 'Current public leaf');
+      assert.equal(input.csr.trim(), 'Replacement request');
+      adcsRequest = { status: 'pending', proposal: { id: hash('console AD CS request'), action: input.action, ca: directoryCA.scope,
+        reason: input.reason, operator: 'operator-console', template: adcsTemplate,
+        replacement: { commonName: 'checkout.corp.example', dns: ['checkout.corp.example'] }, impact: [{ workflow: 'checkout', owner: 'payments' }] } };
+    }
+    if (operation === 'approve') {
+      adcsRequest.status = 'approved';
+      adcsRequest.approval = { actor: 'approver-console' };
+    }
+    if (operation === 'queue') adcsRequest.status = 'queued';
+    await route.fulfill({ json: { ...adcsRequest, client: 'unverified' } });
+  });
+  await settingsView.selectOption('topology');
+  await settingsView.selectOption('issuers');
+  await page.getByText('Delegated AD CS enrollment · Disabled', { exact: true }).click();
+  await page.getByLabel('Published AD CS template').selectOption(adcsTemplate);
+  await page.getByLabel('AD CS template OID').fill('1.3.6.1.4.1.311.21.8.42');
+  await page.getByLabel('Allowed DNS suffix').fill('corp.example');
+  await page.getByLabel('Windows action runner key').selectOption(adcsRunnerKey);
+  await page.getByLabel('Issuing CA certificate (PEM)').fill('Fixture CA PEM');
+  await page.getByRole('button', { name: 'Save AD CS enrollment access' }).click();
+  await page.getByText('Request AD CS issuance or renewal', { exact: true }).click();
+  await page.getByLabel('AD CS request type').selectOption('renew');
+  await page.getByLabel('Certificate signing request (PEM)').fill('Replacement request');
+  await page.getByLabel('Current certificate (PEM)').fill('Current public leaf');
+  await page.getByLabel('AD CS request reason').fill('Renew the checkout branch certificate');
+  await page.getByRole('button', { name: 'Request AD CS approval' }).click();
+  const adcsPending = page.getByText('checkout.corp.example · Renewal · Awaiting approval', { exact: true });
+  await adcsPending.waitFor();
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Download AD CS approval request', includeHidden: true }).waitFor({ state: 'attached' });
+  await adcsPending.click();
+  await page.getByLabel('Signed AD CS approval').setInputFiles({ name: 'adcs-approval.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+  await page.getByRole('button', { name: 'Submit AD CS approval' }).click();
+  const adcsApproved = page.getByText('checkout.corp.example · Renewal · Approved', { exact: true });
+  await adcsApproved.waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Queue approved AD CS request', includeHidden: true }).waitFor({ state: 'attached' });
+  await adcsApproved.click();
+  await page.getByRole('button', { name: 'Queue approved AD CS request' }).click();
+  await page.getByText('checkout.corp.example · Renewal · Ready for Windows runner', { exact: true }).waitFor();
+  adcsRequest.status = 'provider-issued';
+  adcsRequest.requestId = '42';
+  adcsRequest.result = { certificate: 'Public TLS certificate' };
+  await settingsView.selectOption('topology');
+  await settingsView.selectOption('issuers');
+  const adcsIssued = page.getByText('checkout.corp.example · Renewal · Issued by AD CS', { exact: true });
+  await adcsIssued.click();
+  await adcsIssued.locator('..').getByText('Awaiting fresh signed client evidence', { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await adcsIssued.locator('..').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-adcs-action-' + width + '.png'),
+    });
+  }
+  await page.unroute(issuersPath);
+  await page.unroute('**' + adcsAccessAPI);
+  await page.unroute('**' + adcsActionAPI + '?*');
   await settingsView.selectOption('impact');
   await page.getByRole('heading', { name: 'Workflow impact' }).waitFor();
   await page.getByLabel('Dependency', { exact: true }).selectOption(hash('fixture-cert'));

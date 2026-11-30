@@ -15,6 +15,7 @@ import { verifyGraphImpact, verifyTargetGraphImpact } from './trust-graph.mjs';
 import { issuerClientState, verifyIssuerApproval } from './trust-issuer-actions.mjs';
 import { keyPreparationSince, managedKeyClient, readyToRetire, retiresKey, verifyManagedKeyAction } from './trust-managed-key-actions.mjs';
 import { dnsChangeClient, verifyDnsChangeRecord } from './trust-dns-actions.mjs';
+import { adcsClient, verifyAdcsAction } from './trust-adcs-actions.mjs';
 import { validateEffectiveCaa } from './trust-dns.mjs';
 
 function verifyDecisions(item, probe, rule, scope, expected) {
@@ -118,6 +119,7 @@ function verifyPaths(paths, scope, expected) {
     assert.equal(payload.policy, expected.policy);
     assert.equal(payload.lane, expected.lane);
     assert.equal(payload.observedAt, item.observedAt);
+    assert.equal(payload.identitySha256 ?? null, item.identitySha256 ?? null, 'Certificate identity differs from the signed probe');
     assert.equal(hash(payload.dns ?? null), hash(item.dns ?? null), 'DNS result differs from the signed probe');
     if (payload.dns?.effectiveCaa) validateEffectiveCaa(payload.dns.effectiveCaa, payload.dns.name);
     assert.equal(hash(payload.transport ?? null), hash(item.transport ?? null), 'TLS metadata differs from the signed probe');
@@ -152,7 +154,7 @@ function verifyPaths(paths, scope, expected) {
 
 export function verifyTrustExport(document, kind, scope, waveScopes = new Map(), now = Date.now()) {
   assert.ok(['workflow-rehearsal', 'trust-rollout', 'trust-impact', 'trust-incident', 'trust-transition', 'trust-runtime-report',
-    'trust-graph-impact', 'trust-target-graph-impact', 'issuer-action-report', 'managed-key-action-report', 'dns-change-report'].includes(kind),
+    'trust-graph-impact', 'trust-target-graph-impact', 'issuer-action-report', 'managed-key-action-report', 'dns-change-report', 'adcs-action-report'].includes(kind),
     'Unknown trust export kind');
   const { payload } = openSignedEnvelope(document, kind, [scope.coordinator]);
   assert.ok(Number.isFinite(Date.parse(payload.at)) && Date.parse(payload.at) <= now + 5000, 'Export time is invalid');
@@ -160,6 +162,20 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   if (kind === 'trust-runtime-report') return verifyRuntimeReport(payload, scope);
   if (kind === 'trust-graph-impact') return verifyGraphImpact(payload, scope);
   if (kind === 'trust-target-graph-impact') return verifyTargetGraphImpact(payload, scope);
+  if (kind === 'adcs-action-report') {
+    verifyAdcsAction(payload, scope);
+    const seen = new Set();
+    for (const proof of payload.observations) {
+      assert.ok(payload.result && proof.at === payload.at && proof.since >= payload.result.at && proof.lane === 'live' &&
+        !seen.has(proof.workflow) && payload.proposal.impact.some(row =>
+          row.workflow === proof.workflow && row.version === proof.version && row.policy === proof.policy),
+      'AD CS report contains an unapproved workflow or observation period');
+      seen.add(proof.workflow);
+      verifyPaths(proof.paths, scope, proof);
+    }
+    assert.equal(payload.client, adcsClient(payload, payload.observations), 'AD CS client status differs from signed workflow evidence');
+    return { kind, action: payload.proposal.action, provider: payload.status, client: payload.client, at: payload.at };
+  }
   if (kind === 'dns-change-report') {
     verifyDnsChangeRecord(payload, scope);
     const seen = new Set();

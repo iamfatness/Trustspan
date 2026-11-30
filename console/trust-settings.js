@@ -620,6 +620,123 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     }
   }
 
+  function adcsAccess(parent, source, view, target) {
+    const access = source.adcsAccess;
+    if (target.integrations) {
+      const panel = node(parent, 'details', '', 'trust-draft');
+      node(panel, 'summary', 'Delegated AD CS enrollment · ' + (access?.active ? 'Enabled' : 'Disabled'));
+      const form = node(panel, 'form', '', 'trust-settings-form');
+      const templates = source.inventory?.templates ?? [];
+      const template = field(form, 'Published AD CS template', { choices: [...new Set([...(access ? [access.template] : []), ...templates])]
+        .map(value => [value, value]), value: access?.template });
+      const templateOid = field(form, 'AD CS template OID', { value: access?.templateOid });
+      const suffix = field(form, 'Allowed DNS suffix', { value: access?.suffix });
+      const runner = field(form, 'Windows action runner key', { choices: (view.adcsRunnerKeys ?? []).map(key => [key, key]), value: access?.runner });
+      const maxDays = field(form, 'Maximum issued lifetime in days', { type: 'number', value: access?.maxDays ?? 90 });
+      maxDays.min = '1';
+      maxDays.max = '730';
+      const issuer = field(form, 'Issuing CA certificate (PEM)', { type: 'textarea', value: access?.issuerCertificate });
+      const configure = async configuration => {
+        await api('adcs-action-access', { provider: source.id, revision: access?.revision ?? null, configuration });
+        await render();
+      };
+      if (!templates.length) node(panel, 'p', 'Run the signed inventory collector to refresh the published template list.', 'meta');
+      perform(form, 'Save AD CS enrollment access', () => configure({ template: template.value, templateOid: templateOid.value.trim(),
+        suffix: suffix.value.trim().toLowerCase(), runner: runner.value, maxDays: maxDays.valueAsNumber, issuerCertificate: issuer.value.trim() }));
+      if (access) perform(node(panel, 'form', '', 'trust-form'), 'Disable AD CS enrollment access', () => configure(null));
+    }
+    if (target.issuerActions !== 'operator' || !access?.active) return;
+    const runner = node(parent, 'details', '', 'trust-draft');
+    node(runner, 'summary', 'Windows enrollment runner configuration');
+    node(runner, 'pre', JSON.stringify({ coordinatorOrigin: window.location.origin, tokenEnv: 'TRUSTSPAN_ADCS_RUNNER_TOKEN',
+      verificationFile: 'verification.json', signingKeyFile: 'adcs-runner.pem', stateDirectory: 'adcs-action-state',
+      ca: source.scope, template: access.template }, null, 2), 'trust-collector-config');
+    const panel = node(parent, 'details', '', 'trust-draft');
+    node(panel, 'summary', 'Request AD CS issuance or renewal');
+    const form = node(panel, 'form', '', 'trust-settings-form');
+    const action = field(form, 'AD CS request type', { choices: [['issue', 'Issue a certificate'], ['renew', 'Renew with a new key']], value: 'issue' });
+    const csr = field(form, 'Certificate signing request (PEM)', { type: 'textarea',
+      hint: 'Use a DNS-only CSR generated where the private key will be held.' });
+    const predecessor = field(form, 'Current certificate (PEM)', { type: 'textarea' });
+    const reason = field(form, 'AD CS request reason', { type: 'textarea' });
+    const change = () => {
+      predecessor.required = action.value === 'renew';
+      predecessor.parentElement.hidden = !predecessor.required;
+    };
+    change();
+    action.addEventListener('change', change);
+    perform(form, 'Request AD CS approval', async () => {
+      await api('adcs-action?operation=propose', { provider: source.id, action: action.value, csr: csr.value.trim() + '\n',
+        predecessor: predecessor.required ? predecessor.value.trim() + '\n' : null, reason: reason.value });
+      await render();
+    });
+  }
+
+  function adcsHistory(parent, records, target) {
+    if (!records?.length) return;
+    const group = section(parent, 'AD CS issuance and renewal requests');
+    const statuses = { pending: 'Awaiting approval', approved: 'Approved', queued: 'Ready for Windows runner', dispatching: 'Claimed by Windows runner',
+      'provider-pending': 'Pending in AD CS', 'provider-issued': 'Issued by AD CS', 'provider-denied': 'Denied by AD CS',
+      'provider-held': 'CA identity preflight held submission',
+      uncertain: 'AD CS result unconfirmed', cancelled: 'Withdrawn' };
+    for (const record of records) {
+      const { proposal, status } = record;
+      const panel = node(group, 'details', '', 'trust-draft');
+      const query = 'adcs-action?id=' + encodeURIComponent(proposal.id);
+      node(panel, 'summary', [proposal.replacement.commonName, proposal.action === 'issue' ? 'Issuance' : 'Renewal', statuses[status]].join(' · '));
+      node(panel, 'p', proposal.reason);
+      node(panel, 'p', [proposal.ca, proposal.template, 'Requested by ' + proposal.operator,
+        record.approval && 'Approved by ' + record.approval.actor].filter(Boolean).join(' · '), 'meta');
+      node(panel, 'p', 'DNS names · ' + proposal.replacement.dns.join(', '), 'meta');
+      node(panel, 'p', 'Action ID · ' + proposal.id, 'meta trust-fingerprint');
+      if (record.requestId) node(panel, 'p', 'CA request ID · ' + record.requestId, 'meta');
+      const paths = node(panel, 'ul', '', 'trust-paths');
+      for (const path of proposal.impact) node(paths, 'li', [path.workflow, path.owner, path.vantage].filter(Boolean).join(' · '), 'trust-path');
+      if (target.issuerActions === 'approver' && ['pending', 'approved'].includes(status)) {
+        const download = node(panel, 'button', 'Download AD CS approval request', 'plain');
+        download.type = 'button';
+        download.addEventListener('click', () => downloadTrustRecord('adcs-approval-' + proposal.id.slice(0, 12), proposal));
+        const form = node(panel, 'form', '', 'trust-form');
+        const signed = field(form, 'Signed AD CS approval', { type: 'file' });
+        signed.accept = '.json,application/json';
+        perform(form, 'Submit AD CS approval', async () => {
+          if (signed.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
+          await api(query + '&operation=approve', JSON.parse(await signed.files[0].text()));
+          await render();
+        });
+      }
+      if (target.issuerActions === 'operator' && proposal.operator === target.principal) {
+        const control = (operation, label) => perform(node(panel, 'form', '', 'trust-form'), label, async () => {
+          await api(query + '&operation=' + operation, {});
+          await render();
+        });
+        if (status === 'approved') control('queue', 'Queue approved AD CS request');
+        if (['pending', 'approved', 'queued'].includes(status)) control('cancel', 'Withdraw AD CS request');
+      }
+      if (status === 'provider-issued') {
+        const cert = node(panel, 'details', '', 'trust-draft');
+        node(cert, 'summary', 'Issued certificate (PEM)');
+        node(cert, 'pre', record.result.certificate, 'trust-collector-config');
+        const client = node(panel, 'p', '', 'meta');
+        client.setAttribute('role', 'status');
+        panel.addEventListener('toggle', async () => {
+          if (!panel.open) return;
+          client.textContent = 'Checking signed client evidence…';
+          try {
+            const report = await api(query);
+            client.textContent = report.client === 'verified' ? 'Affected client paths verified' : 'Awaiting fresh signed client evidence';
+          } catch (error) {
+            client.textContent = error.message;
+          }
+        });
+      }
+      perform(node(panel, 'form', '', 'trust-form'), 'Download signed AD CS report', async () => {
+        const { evidence } = await api(query);
+        downloadTrustRecord('adcs-action-' + proposal.id.slice(0, 12), evidence);
+      }, { pending: 'Reading evidence…', success: '' });
+    }
+  }
+
   function renderIssuers(parent, view, target) {
     const labels = { 'vault-pki': 'HashiCorp Vault PKI', digicert: 'DigiCert CertCentral', adcs: 'Active Directory Certificate Services' };
     const findings = { 'compromise-reported': 'Compromise reported by issuer', revoked: 'Revoked by issuer', expired: 'Expired',
@@ -829,6 +946,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             tokenEnv: 'TRUSTSPAN_COLLECTOR_TOKEN' } }, null, 2), 'trust-collector-config');
         if (source.inventory?.directory === 'unverified') node(block, 'p', 'Published template coverage is unverified.', 'meta');
         if (source.inventory?.templates?.length) node(block, 'p', 'Published templates · ' + source.inventory.templates.join(', '), 'meta');
+        adcsAccess(block, source, view, target);
       }
       if (target.integrations && source.kind !== 'adcs') {
         const refresh = node(block, 'button', 'Refresh issuer', 'plain');
@@ -885,6 +1003,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       editor(add);
     } else if (!view.issuers.length) node(parent, 'p', 'An integration manager can add issuer connections.');
     actionReview(parent, view.actions ?? []);
+    adcsHistory(parent, view.adcsActions, target);
   }
 
   function renderTopology(parent, map, selected) {

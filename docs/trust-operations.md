@@ -24,7 +24,7 @@ In **Trust setup**, choose **Issuer lifecycle**. Integration managers can add mu
 
 Trustspan joins issuer records to signed client and inventory observations using the certificate SHA-256 fingerprint. It shows expiration, revocation, reported compromise, and client rejection separately. A last-seen fingerprint can help investigate a rejected connection if that connection could not report its peer. It remains labeled as historical evidence. A DigiCert renewed order can still be serving its prior certificate and remains visible as such. A Vault revocation reason for key or CA compromise is an issuer report.
 
-For a certificate with a current monitored path, issuer findings generate owner-routed notifications through the target’s existing destinations. Incomplete or stale provider inventory is visible. Each Vault or DigiCert collection reads up to 500 certificates per provider. Vault and DigiCert support independently approved replacement and individual leaf revocation. AD CS supports inventory collection.
+For a certificate with a current monitored path, issuer findings generate owner-routed notifications through the target’s existing destinations. Incomplete or stale provider inventory is visible. Each Vault or DigiCert collection reads up to 500 certificates per provider. Vault and DigiCert support independently approved replacement and individual leaf revocation. AD CS supports signed inventory and independently approved delegated issuance and renewal.
 
 #### Approve and verify Vault certificate changes
 
@@ -125,6 +125,23 @@ pwsh -File src/trust-windows-store.ps1 |
 ~~~
 
 This collector reads public certificates from `LocalMachine\My` and `LocalMachine\Root`. The map tracks freshness for each enrolled host, links fingerprints to the associated service, and uses them to identify potential workflow exposure. Installation, issuer status and a client-observed certificate are distinct evidence sources.
+
+### Delegate AD CS issuance and renewal
+
+Under the CA in **Issuer lifecycle**, refresh the signed inventory. In **Delegated AD CS enrollment**, select a published version 2 or later template. Pin its directory OID and the issuing CA certificate. Set the allowed DNS suffix, maximum lifetime and an enrolled action runner signing key. The domain-joined runner uses a Windows identity with enrollment rights for the selected template. Configure the template for server authentication with digital signature and optional key encipherment. Use the CA and template ACLs to enforce where the Windows identity may submit. [Microsoft template extension](https://learn.microsoft.com/en-us/windows/win32/api/certenroll/nn-certenroll-ix509extensiontemplate)
+
+The requesting operator supplies a signed PKCS #10 CSR with DNS SANs and the issuance reason. Generate the key at the destination where it will be held. Each name on a new certificate needs a monitored workflow DNS policy. Renewal also takes the current public leaf, matches an issued predecessor from the same template, preserves the approved subject and DNS names, and requires a new key. The console lists the affected workflow owners and observer locations.
+
+An independent approver downloads the request, signs it with `node src/trust-adcs-approve.mjs adcs-proposal.json approver-key.pem`, and uploads the result. The requesting operator queues the approved request. Copy the Windows runner configuration from the console, provide the target verification JSON and delegated action key, and set the target-scoped **collector** bearer named in the configuration. Restrict the runner state directory to the runner identity. The runner checks the coordinator signature, approval and CA signing certificate before submitting. [Microsoft Certificate Services request interface](https://learn.microsoft.com/en-us/windows/win32/api/certcli/nf-certcli-icertrequest-submit) · [Microsoft CA signing certificate lookup](https://learn.microsoft.com/en-us/windows/win32/api/certcli/nf-certcli-icertrequest-getcacertificate)
+
+~~~powershell
+node src/trust-adcs-runner.mjs submit C:\trustspan\adcs-runner.json '<action-id>'
+node src/trust-adcs-runner.mjs retrieve C:\trustspan\adcs-runner.json '<action-id>' '<ca-request-id>'
+~~~
+
+The submission is claimable once. If AD CS returns pending or the response is lost, use the existing CA request ID from the runner receipt or CA records for read-only retrieval. The runner keeps its signed dispatch and result records locally. A retrieved leaf must match the CSR key, exact subject and SANs, template OID, approved usage and validity, and pinned CA. Deploy the public leaf using the application’s existing installation process. Trustspan verifies the result when every affected location observes that exact leaf and the monitored workflow passes.
+
+Download the signed action report and run `node src/trust-verify.mjs adcs-action-report report.json verification.json`. Run `node test/control/adcs-actions.mjs` to exercise simulated CA dispositions, real X.509 issuance and loopback TLS. Set `TRUSTSPAN_ADCS_ACTION_EVIDENCE` to retain the signed reports. Live deployment against a Windows domain and template permissions remain to be qualified.
 
 ### Monitor DNS on a workflow path
 
@@ -456,6 +473,6 @@ Set `TRUSTSPAN_CBOM_EVIDENCE` to write the synthetic CycloneDX export. If Chrome
 
 Use owned staging for the change scenario. Resolve ownership, confirm business success criteria, and exercise ingress and internal identity from separate networks. Break trust on one required path, deliver the incident to the configured test receiver, hold the next wave, verify recovery, then resume. Prove the retired identity is rejected and verify the final signed evidence offline. Rehearse an emergency hold through the same operational flow. Run with real Dynatrace and ServiceNow credentials and customer routing when a team opts in, then record the results and gaps through GitHub.
 
-Windows infrastructure qualification is deferred. A future evaluation in an isolated AD CS domain can verify delegated discovery and collection, fingerprint matching for a deployed leaf, and rotation and recovery from the domain client network. The self-serve fixture demonstrates issuer events, DNS failure and recovery, and response evidence locally.
+Windows infrastructure qualification is deferred. A future evaluation in an isolated AD CS domain can verify discovery, collection, delegated enrollment and renewal, fingerprint matching for a deployed leaf, and recovery from the domain client network. The self-serve fixtures demonstrate these coordinator and client workflows with simulated AD CS requests and real loopback TLS.
 
 Use the same scenario as the public launch story. Explain that AI agents, automated integrations, and partners increasingly act on customers’ behalf. Show the customer-visible failure, who responded, and how the team verified recovery. Keep the illustrative homepage scenario distinct from published, reproducible evidence. Ship the public site alongside the verified major release.

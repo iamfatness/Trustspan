@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { caRetirementPreview } from './ca-retirement.mjs';
-import { openSignedEnvelope, rsaRetirementProfile } from './operator-evidence.mjs';
+import { evidenceKeyId, openSignedEnvelope, rsaRetirementProfile } from './operator-evidence.mjs';
 import { reconcileArgo } from './release-argo.mjs';
 import { loadConfig } from './release-config.mjs';
 import { identityVerifier } from './release-identity.mjs';
@@ -23,6 +23,7 @@ import { ManagedKeys } from './trust-managed-keys.mjs';
 import { AwsKmsInventory } from './trust-aws-kms.mjs';
 import { DnsProviders } from './trust-dns-providers.mjs';
 import { DnsActions } from './trust-dns-actions.mjs';
+import { AdcsActions } from './trust-adcs-actions.mjs';
 import { ManagedKeyActions } from './trust-managed-key-actions.mjs';
 import { impactReport, impactSubjects } from './trust-impact.mjs';
 import { inventoryCbom } from './trust-cbom.mjs';
@@ -107,6 +108,7 @@ const discovery = discoveryWorker(trust, () => targets.keys(), target => setup.e
 const issuerLifecycle = new IssuerLifecycle(trust, setup, target => topology.map(target), writable);
 topology.issuerInventory = target => issuerLifecycle.snapshots(target);
 const issuerActions = new IssuerActions(trust, issuerLifecycle, setup, topology, writable);
+const adcsActions = new AdcsActions(trust, setup, issuerLifecycle, topology, writable);
 const managedKeys = new ManagedKeys(trust, setup, writable, fetch, new AwsKmsInventory(process.env.TRUSTSPAN_AWS_KMS_ROLES,
   undefined, process.env.TRUSTSPAN_AWS_KMS_WRITE_ROLES));
 const keyActions = new ManagedKeyActions(trust, setup, managedKeys, writable);
@@ -132,7 +134,8 @@ async function handle(req, res) {
   const principal = await authenticate(req.headers.authorization);
   if (!principal) problem(401, 'Supply an enrolled access token');
   const workflowRoute = /^\/api\/v1\/trust-workflows\/([a-z][a-z0-9-]{0,62})(?:\/([a-z][a-z0-9-]{0,62})(?:\/([a-z-]+))?)?$/.exec(path);
-  if (principal.role === 'collector' && !(req.method === 'POST' && ['telemetry', 'graph-source'].includes(workflowRoute?.[3]))) {
+  const adcsRunnerRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/adcs-runner$/.exec(path);
+  if (principal.role === 'collector' && !(req.method === 'POST' && (adcsRunnerRoute || ['telemetry', 'graph-source'].includes(workflowRoute?.[3])))) {
     problem(403, 'Collector access is limited to signed source submissions');
   }
   if (path === '/api/v1/session' && req.method === 'GET') return json(res, 200, { role: principal.role,
@@ -143,6 +146,19 @@ async function handle(req, res) {
       keyActions: ['operator', 'approver'].includes(principal.role) ? principal.role : null, principal: principal.id })) });
   if (path === '/api/v1/releases' && req.method === 'GET') {
     return json(res, 200, { releases: store.list().filter(item => principal.targets.includes(item.target)) });
+  }
+  if (adcsRunnerRoute && req.method === 'POST') {
+    const [, target] = adcsRunnerRoute;
+    allow(principal, target, 'collector');
+    if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+    const operation = url.searchParams.get('operation');
+    const input = await body(req);
+    if (operation === 'result') {
+      const record = adcsActions.observe(target, input);
+      return json(res, 200, { status: record.status, requestId: record.requestId });
+    }
+    if (['submit', 'retrieve'].includes(operation)) return json(res, 200, adcsActions.grant(target, operation, input));
+    problem(404, 'Unknown AD CS runner operation');
   }
   if (path === '/api/v1/inventory' && req.method === 'GET') {
     return json(res, 200, { targets: principal.targets.map(target => getInventory(store.db, targets.get(target))) });
@@ -186,7 +202,7 @@ async function handle(req, res) {
     if (req.method === 'GET') return json(res, 200, { workflows: trust.list(transitionsTarget).map(({ id, name, policy }) => ({ id, name, policy })) });
     return json(res, 200, transitionReport(trust, transitionsTarget, await body(req)));
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|windows-observation|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-write-access|dns-action)$/.exec(path);
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-observation|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-write-access|dns-action)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
@@ -217,6 +233,10 @@ async function handle(req, res) {
       if (action === 'issuers') {
         const canEdit = setup.can(principal, target, 'integrations');
         const providers = issuerLifecycle.state(target).map(source => {
+          if (source.kind === 'adcs') {
+            const access = adcsActions.access(target, source.id);
+            return access ? { ...source, adcsAccess: { ...access, active: access.providerRevision === source.revision } } : source;
+          }
           const access = issuerActions.access(target, source.id);
           if (!access || !['vault-pki', 'digicert'].includes(source.kind)) return source;
           const { revision, providerRevision, issuerFingerprint, role, ttlHours, allowRevoke, allowReissue, issuerCertificate, crlUrl } = access;
@@ -225,15 +245,17 @@ async function handle(req, res) {
             ...(canEdit && { issuerCertificate, crlUrl }) } };
         });
         return json(res, 200, { storageReady: Boolean(setup.key), targetSha256: setup.scope(target), issuers: providers,
-          actions: issuerActions.list(target) });
+          actions: issuerActions.list(target), adcsActions: adcsActions.list(target),
+          ...(canEdit && { adcsRunnerKeys: trust.scope(target).trust.evidenceKeys.map(evidenceKeyId) }) });
       }
       if (action === 'issuer-action') return json(res, 200, issuerActions.report(target, url.searchParams.get('id')));
+      if (action === 'adcs-action') return json(res, 200, adcsActions.report(target, url.searchParams.get('id')));
     }
     if (req.method === 'POST') {
       if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
       if (action === 'topology' && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
       if (['adcs-observation', 'windows-observation'].includes(action)) allow(principal, target, 'operator');
-      if (['issuers', 'refresh-issuer', 'issuer-write-access', 'managed-keys', 'refresh-key', 'managed-key-access', 'managed-key-discovery'].includes(action) &&
+      if (['issuers', 'refresh-issuer', 'issuer-write-access', 'adcs-action-access', 'managed-keys', 'refresh-key', 'managed-key-access', 'managed-key-discovery'].includes(action) &&
         !setup.can(principal, target, 'integrations')) {
         problem(403, 'Integration management access is required');
       }
@@ -241,6 +263,23 @@ async function handle(req, res) {
         problem(403, 'Integration management access is required');
       }
       const input = await body(req);
+      if (action === 'adcs-action-access') {
+        adcsActions.configure(target, principal.id, input);
+        return json(res, 200, { access: adcsActions.access(target, input.provider) });
+      }
+      if (action === 'adcs-action') {
+        const operation = url.searchParams.get('operation');
+        const id = url.searchParams.get('id');
+        if (operation === 'approve') {
+          allow(principal, target, 'approver');
+          return json(res, 200, adcsActions.approve(target, id, principal, input));
+        }
+        allow(principal, target, 'operator');
+        if (operation === 'propose') return json(res, 201, await adcsActions.propose(target, principal, input));
+        requireShape(input, []);
+        if (['queue', 'cancel'].includes(operation)) return json(res, 200, adcsActions.control(target, id, principal, operation));
+        problem(404, 'Unknown AD CS action');
+      }
       if (action === 'dns-write-access') {
         dnsActions.configure(target, principal.id, input);
         return json(res, 200, { actionAccess: dnsActions.access(target, dnsProviders.view(target).sources) });
