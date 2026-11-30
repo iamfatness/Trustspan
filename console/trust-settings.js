@@ -225,7 +225,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       return;
     }
     const form = node(block, 'form', '', 'trust-form');
-    const labels = { certificate: 'Certificate', credential: 'Verifier credential', dns: 'DNS hostname', service: 'Service' };
+    const labels = { certificate: 'Certificate', credential: 'Verifier credential', 'consumer-digest': 'Consumer trust material',
+      dns: 'DNS hostname', service: 'Service' };
     const kind = field(form, 'Dependency type', { choices: Object.entries(labels).filter(([id]) => subjects.some(item => item.kind === id)),
       value: subjects[0].kind });
     const subject = field(form, 'Dependency', { choices: [] });
@@ -234,7 +235,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     const message = node(form, 'p', '', 'meta');
     message.setAttribute('role', 'status');
     const output = node(block, 'div');
-    const display = item => ['certificate', 'credential'].includes(item.kind) ?
+    const fingerprintSubject = item => ['certificate', 'credential', 'consumer-digest'].includes(item.kind);
+    const display = item => fingerprintSubject(item) ?
       (item.name === item.id ? '' : item.name + ' · ') + item.id.slice(0, 16) + '…' : item.name;
     function updateChoices() {
       subject.replaceChildren();
@@ -258,29 +260,42 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         run.disabled = kind.disabled = subject.disabled = false;
         title.focus();
         message.textContent = '';
-        if (['certificate', 'credential'].includes(report.subject.kind)) node(output, 'code', report.subject.id, 'trust-fingerprint');
+        if (fingerprintSubject(report.subject)) node(output, 'code', report.subject.id, 'trust-fingerprint');
         for (const workflow of report.workflows) {
           const item = node(output, 'details', '', 'trust-draft');
           const observed = workflow.matches.filter(match => match.confidence === 'observed').length;
           const runtime = workflow.matches.filter(match => match.confidence === 'runtime-observed').length;
+          const consumer = workflow.matches.filter(match => match.confidence === 'consumer-observed').length;
           node(item, 'summary', [workflow.name, observed + ' observed', runtime ? runtime + ' observed at listener' : '',
-            (workflow.matches.length - observed - runtime) + ' potential'].filter(Boolean).join(' · '));
+            consumer ? consumer + ' observed at consumer' : '',
+            (workflow.matches.length - observed - runtime - consumer) + ' potential'].filter(Boolean).join(' · '));
           if (report.workflows.length === 1) item.open = true;
           const paths = node(item, 'ul', '', 'trust-paths');
           for (const match of workflow.matches) {
             const path = node(paths, 'li', '', 'trust-path');
             const chain = match.chain.edges.map(edge => edge.from.name).concat(match.path.from.name, match.path.to.name);
             node(path, 'strong', chain.join(' → '));
-            const confidence = { observed: 'Observed dependency', 'runtime-observed': 'Observed at mTLS listener', potential: 'Potential dependency' };
+            const confidence = { observed: 'Observed dependency', 'runtime-observed': 'Observed at mTLS listener',
+              'consumer-observed': 'Observed at trust consumer', potential: 'Potential dependency' };
             const status = words(match.status);
             node(path, 'p', [confidence[match.confidence],
-              match.vantage, match.confidence === 'runtime-observed' ? 'Workflow ' + status : status,
+              match.vantage, ['runtime-observed', 'consumer-observed'].includes(match.confidence) ? 'Workflow ' + status : status,
               match.owner?.name ?? 'Support group unresolved'].filter(Boolean).join(' · '), 'meta');
             node(path, 'p', 'Sources: ' + match.basis.join(', ').replaceAll('-', ' ') +
               (match.chain.fromEntry ? '' : ' · Connection to workflow entry is unverified'), 'meta');
             for (const proof of match.runtimeAssociations ?? []) {
               const role = proof.role === 'client' ? 'Client certificate' : 'Verified issuer';
               node(path, 'p', [role, proof.rule.source, words(proof.status), new Date(proof.observedAt).toLocaleString()].join(' · '), 'meta');
+            }
+            for (const link of match.consumerAssociations ?? []) {
+              const stageStatus = status => status === 'different-digest' ? 'differs from issued or distributed digest' : words(status);
+              node(path, 'p', [link.id, words(link.store), link.refresh === 'unknown' ? 'Refresh unknown' : words(link.refresh) + ' refresh',
+                link.declared ? 'Declared digest' : null].filter(Boolean).join(' · '), 'meta');
+              node(path, 'p', ['Load · ' + stageStatus(link.load), 'Use · ' + stageStatus(link.use)].join(' · '), 'meta');
+              for (const stage of link.matching) {
+                const detail = ['stale', 'expired'].includes(stage.status) ? words(stage.status) : null;
+                node(path, 'p', ['Selected digest ' + words(stage.stage), detail, new Date(stage.at).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+              }
             }
           }
         }

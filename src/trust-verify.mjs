@@ -8,7 +8,7 @@ import { pathChecks, summaryState, validateVantages, verifiedRetirement } from '
 import { matchOutcomeRule, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { evaluateDecision, matchDecisionRule, summarizeDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { verifyTransition } from './trust-transitions.mjs';
-import { verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
+import { consumerAssociation, verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
 import { compliantRotationLive, exceptionRequest, orderRequest, rotationExposures, verifyRotationAuthorization } from './trust-emergency.mjs';
 import { verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
 import { verifyGraphImpact, verifyTargetGraphImpact } from './trust-graph.mjs';
@@ -346,9 +346,37 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.match(payload.revision, /^[a-f0-9]{64}$/);
     let observed = 0;
     let runtimeObserved = 0;
-    for (const { workflow, version, matches } of payload.workflows) {
+    let consumerObserved = 0;
+    for (const { workflow, version, matches, consumerEvidence } of payload.workflows) {
+      const consumer = consumerEvidence ? openSignedEnvelope(consumerEvidence, 'trust-consumer-report', [scope.coordinator]).payload : null;
+      if (consumer) {
+        verifyConsumerReport(consumer, scope);
+        assert.equal(consumer.workflow, workflow);
+        assert.equal(consumer.version, version);
+        assert.equal(consumer.at, payload.at);
+      }
       for (const match of matches) {
-        assert.ok(['observed', 'runtime-observed', 'potential'].includes(match.confidence));
+        assert.ok(['observed', 'runtime-observed', 'consumer-observed', 'potential'].includes(match.confidence));
+        const links = match.consumerAssociations ?? [];
+        if (consumer || links.length) {
+          assert.ok(['certificate', 'consumer-digest'].includes(payload.subject.kind));
+          assert.ok(Array.isArray(links) && links.length <= 50);
+          if (consumer) {
+            const associations = consumer.consumers.filter(({ rule }) => rule.path === match.path.id &&
+              rule.vantage === (match.vantage ?? null) &&
+              payload.subject.kind === (rule.store === 'certificate-pin' ? 'certificate' : 'consumer-digest'))
+              .map(row => consumerAssociation(row, payload.subject.id, consumer)).filter(Boolean);
+            assert.deepEqual(links, associations, 'Consumer associations disagree with stage receipts');
+          } else {
+            assert.ok(links.every(link => link.declared && !link.observed && !link.matching.length &&
+              [link.load, link.use].every(status => ['missing', 'source-unenrolled'].includes(status))),
+              'Observed consumer stages require a signed report');
+          }
+        }
+        if (match.confidence === 'consumer-observed') {
+          assert.ok(consumer && match.consumerAssociations?.some(link => link.observed) && match.chain.fromEntry && match.evidence === null);
+          consumerObserved++;
+        }
         if (match.runtimeAssociations) {
           assert.equal(payload.subject.kind, 'certificate');
           assert.ok(Array.isArray(match.runtimeAssociations) && match.runtimeAssociations.length > 0 && match.runtimeAssociations.length <= 100);
@@ -400,7 +428,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       }
     }
     return { kind, subject: payload.subject, revision: payload.revision, workflows: payload.workflows.length,
-      observed, ...(runtimeObserved && { runtimeObserved }), gaps: payload.gaps.length, at: payload.at };
+      observed, ...(runtimeObserved && { runtimeObserved }), ...(consumerObserved && { consumerObserved }),
+      gaps: payload.gaps.length, at: payload.at };
   }
   if (kind === 'workflow-rehearsal') {
     assert.equal(payload.targetSha256, scope.selected.targetSha256);

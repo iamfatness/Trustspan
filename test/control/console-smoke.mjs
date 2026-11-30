@@ -1307,6 +1307,7 @@ try {
   await page.getByLabel('Enrolled observer location (optional)').fill('east-client');
   await page.getByLabel('Trust store', { exact: true }).selectOption('static-bundle');
   await page.getByLabel('Refresh method', { exact: true }).selectOption('manual');
+  await page.getByLabel('Declared dependency SHA-256 (optional)').fill(hash('fixture old bundle'));
   await page.getByLabel('Issuer signing key digest (optional)').fill(signer(issuingObserver.publicKey));
   await page.getByLabel('Distribution signing key digest (optional)').fill(signer(distributionObserver.publicKey));
   await page.getByLabel('Runtime signing key digest (optional)').fill(signer(runtimeObserver.publicKey));
@@ -1326,6 +1327,7 @@ try {
   const enrolled = await fetch(base + '/api/v1/trust-workflows/' + selected.targetId,
     { headers: { authorization: 'Bearer ' + roles.operator } }).then(response => response.json());
   assert.equal(enrolled.workflows[0].consumers[0].id, 'checkout-bundle');
+  assert.equal(enrolled.workflows[0].consumers[0].declaredDigest, hash('fixture old bundle'));
   assert.equal(enrolled.workflows[0].telemetry[0].source, 'edge-listener');
   const nextDigest = hash('fixture successor bundle');
   for (const [stage, digest, source] of [['issued', nextDigest, issuingObserver], ['distributed', nextDigest, distributionObserver],
@@ -1392,6 +1394,21 @@ try {
   await openView(page, 'Trust setup');
   await settingsView.selectOption('impact');
   await page.getByRole('heading', { name: 'Workflow impact' }).waitFor();
+  await page.getByLabel('Dependency type').selectOption('consumer-digest');
+  await page.getByLabel('Dependency', { exact: true }).selectOption(hash('fixture old bundle'));
+  await page.getByRole('button', { name: 'Assess impact' }).focus();
+  await page.keyboard.press('Enter');
+  const consumerMatch = page.getByText(/Observed at trust consumer · east-client · .* · Payments support/);
+  await consumerMatch.waitFor();
+  await page.getByText('checkout-bundle · static bundle · manual refresh · Declared digest', { exact: true }).waitFor();
+  await page.getByText('Load · differs from issued or distributed digest · Use · unknown', { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+      await consumerMatch.locator('..').screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-consumer-impact-' + width + '.png') });
+    }
+  }
   await page.getByLabel('Dependency type').selectOption('certificate');
   await page.getByLabel('Dependency', { exact: true }).selectOption(meshIssuer);
   await page.getByRole('button', { name: 'Assess impact' }).focus();

@@ -20,7 +20,8 @@ export function validateConsumerRules(value, paths, keys, vantages = {}, otherSi
   const consumers = new Set();
   const keyRoles = new Map();
   for (const rule of value) {
-    requireShape(rule, ['id', 'path', 'vantage', 'store', 'refresh', 'issuer', 'distribution', 'runtime']);
+    requireShape(rule, ['id', 'path', 'vantage', 'store', 'refresh', 'issuer', 'distribution', 'runtime',
+      ...(Object.hasOwn(rule, 'declaredDigest') ? ['declaredDigest'] : [])]);
     assert.match(rule.id, identifier, 'Use a lowercase consumer identifier');
     assert.ok(!consumers.has(rule.id), 'Consumer identifiers must be distinct across the workflow');
     assert.ok(pathsById.has(rule.path), 'Consumer is outside required paths');
@@ -28,6 +29,7 @@ export function validateConsumerRules(value, paths, keys, vantages = {}, otherSi
     assert.ok(locations ? locations.some(location => location.id === rule.vantage) : rule.vantage === null,
       'Choose an enrolled observer location for this consumer');
     assert.ok(stores.includes(rule.store) && refreshModes.includes(rule.refresh), 'Choose the store type and refresh mode');
+    if (Object.hasOwn(rule, 'declaredDigest')) assert.match(rule.declaredDigest, sha256, 'Use a SHA-256 digest for the declared consumer dependency');
     consumers.add(rule.id);
     for (const role of ['issuer', 'distribution', 'runtime']) {
       const signer = rule[role];
@@ -39,6 +41,25 @@ export function validateConsumerRules(value, paths, keys, vantages = {}, otherSi
     }
   }
   return [...value].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+export function consumerAssociation(row, digest, context) {
+  const { rule } = row;
+  const declared = rule.declaredDigest === digest;
+  const matching = stages.flatMap(stage => {
+    const { event, status } = row.stages[stage];
+    return event?.digest === digest ? [{ stage, status, at: event.observedAt }] : [];
+  });
+  if (!declared && !matching.length) return null;
+  const at = Date.parse(context.at);
+  const age = context.maxAgeSeconds * 1000;
+  const observed = matching.some(({ stage, at: seen }) => {
+    if (!['loaded', 'exercised'].includes(stage) || seen < context.since || Date.parse(seen) + age <= at) return false;
+    const used = row.stages[stage].event.stateAt;
+    return stage === 'loaded' || (used >= context.since && Date.parse(used) + age > at);
+  });
+  return { id: rule.id, store: rule.store, refresh: rule.refresh, declared, matching, observed,
+    load: row.stages.loaded.status, use: row.stages.exercised.status };
 }
 
 export function validateConsumerEvidence(event) {

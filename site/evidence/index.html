@@ -105,6 +105,11 @@
             <dd>A Linux checkout fixture receives a replacement trust bundle while the live process continues to accept the old client. The signed report distinguishes delivery, manual reload, and the first successful checkout with the replacement. The old client is rejected after reload.</dd>
             <dd class="report-actions"><a href="/evidence/process-consumer.json">Signed process trust report</a></dd>
           </div>
+          <div id="partner-consumer-impact">
+            <dt>Impact on pinned and external trust consumers</dt>
+            <dd>One trust bundle links the checkout verifier and a declared settlement partner to the same workflow. The fixture shows signed use of the old bundle at checkout and a separate potential dependency at the partner, whose runtime is unobserved. After checkout reloads, the partner remains in the impact report with its support group and evidence gap.</dd>
+            <dd class="report-actions"><a href="/evidence/partner-consumer-impact.json">Signed partner consumer impact report</a></dd>
+          </div>
           <div>
             <dt>Windows certificate monitoring and deployment</dt>
             <dd>Verify the certificate a listener serves, approve an exact WinRM change, and verify both deployment and rollback on the required endpoint.</dd>
