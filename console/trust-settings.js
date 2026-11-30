@@ -78,14 +78,19 @@ export function mountTrustSettings(request, downloadTrustRecord) {
 
   function renderCbom(parent, { coverage, rows, artifactReleases, bom }) {
     const block = section(parent, 'Cryptographic inventory');
-    node(block, 'p', `${coverage.covered} of ${coverage.required} required paths have current TLS metadata · ${coverage.inventoryCertificates} inventoried certificates`, 'meta');
+    node(block, 'p', `${coverage.covered} of ${coverage.tlsRequired ?? coverage.required} required paths have current TLS metadata · ${coverage.inventoryCertificates} inventoried certificates`, 'meta');
     const paths = node(block, 'ul', '', 'trust-paths');
+    if (coverage.sshRequired) node(block, 'p', coverage.sshHostVerified + ' of ' + coverage.sshRequired +
+      ' SSH host checks verified · ' + coverage.sshUserVerified + ' user certificates accepted', 'meta');
     if (coverage.verifierRequired) node(block, 'p',
       `${coverage.verifierObserved} of ${coverage.verifierRequired} required verifier decisions have current signed evidence`, 'meta');
-    for (const { workflow, from, to, vantage, transport, verifiers } of rows) {
+    for (const { workflow, from, to, vantage, transport, verifiers, ssh } of rows) {
       const path = node(paths, 'li', '', 'trust-path');
       node(path, 'strong', [workflow, from + ' → ' + to, vantage].filter(Boolean).join(' · '));
-      if (!transport) {
+      if (ssh) {
+        node(path, 'p', 'SSH host key · ' + words(ssh.hostTrust) + ' · User certificate · ' + words(ssh.userTrust), 'meta');
+        if (ssh.hostKey) node(path, 'p', 'Pinned key · ' + ssh.hostKey.algorithm + ' · ' + ssh.hostKey.bits + ' bits', 'meta');
+      } else if (!transport) {
         node(path, 'p', 'Current cryptographic use is unverified.', 'meta');
       } else {
         node(path, 'p', [transport.protocol, transport.cipher, transport.keyExchange ? 'Key establishment · ' + transport.keyExchange :

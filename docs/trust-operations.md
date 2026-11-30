@@ -285,6 +285,28 @@ The runner compares the approved fingerprints and active TLS ports with the host
 
 Recovery requires signed host read-back and fresh client checks for the exact approved certificate at every required endpoint. To restore the retained certificate, request a new independent approval against the installed replacement. The signed fixture verifies a stale Global Catalog listener and a rollback with missing client evidence. Live domain validation remains open. [Signed AD DS change and rollback fixture](../site/evidence/windows-adds-deployment.json)
 
+### Monitor SSH host and user certificate trust
+
+In **Trust health**, confirm a required path for SSH access. Expand **Observer locations**, enter the hostname and port as an SSH URL, and pin the host public key and user-signing CA. The console accepts OpenSSH SHA-256 fingerprint display format or hexadecimal. The watcher configuration uses 64 hexadecimal characters. Enroll a separate signing key per required client location.
+
+Use the existing workflow probe configuration and add the SSH fields below. Point each observer at the public host key and the locally held private key. Place its public user certificate alongside the key using OpenSSH’s conventional -cert.pub suffix. Use a dedicated restricted probe account. The OpenSSH client checks the pinned host and attempts user certificate authentication. It opens no shell, runs no remote command and sets up no forwarding. The client exports public fingerprints and the two decisions. [OpenSSH client options](https://man.openbsd.org/ssh_config.5)
+
+~~~json
+{
+  "url": "ssh://gateway.corp.example:22",
+  "operation": "ssh-user-certificate",
+  "vantage": "automation",
+  "user": "trust-observer",
+  "hostKeySha256": "<host public key fingerprint in hex>",
+  "userCaSha256": "<user-signing CA fingerprint in hex>",
+  "hostPublicKeyFile": "host.pub",
+  "userCertificateFile": "observer-key-cert.pub",
+  "identityFile": "observer-key"
+}
+~~~
+
+In **Trust setup → Cryptographic inventory**, review host verification and user certificate acceptance separately. A configured pin is visible before the first observation. Only fresh signed evidence creates a runtime dependency in the CycloneDX export. This profile pins a host public key and checks OpenSSH user certificates. [Signed workflow and inventory fixture](../site/evidence/ssh-workflow.json)
+
 ### Monitor DNS on a workflow path
 
 Under **Service and certificate map**, enroll a DNS policy for an existing required path. Choose the endpoint hostname, its zone, and an A or AAAA record. Enter expected IP addresses if the approved answer set is fixed. Copy the displayed `dns` configuration into that path’s probe and run it from the network that uses the workflow. The probe uses the local system resolver by default. For DNSSEC assertions, enter the HTTPS DNS-over-HTTPS endpoint of an approved validating recursive resolver and require authenticated answers. The DNSSEC indicator records that resolver’s Authenticated Data assertion. [DNS over HTTPS](https://www.rfc-editor.org/info/rfc8484/) · [DNSSEC protocol modifications](https://www.rfc-editor.org/info/rfc4035/)

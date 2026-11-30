@@ -157,6 +157,18 @@ for (const [name, local, client] of [['staleCatalog', 'unverified', 'unverified'
   assert.equal(receipt.payload.actionId, signed.proposal.id);
 }
 assert.equal(adDsChange('rollback').proposal.rollbackOf, adDsChange('deployment').proposal.id);
+assert.match(html, /href="\/evidence\/ssh-workflow\.json"/);
+const sshResponse = get('/evidence/ssh-workflow.json');
+assert.equal(sshResponse.status, 200);
+const ssh = await sshResponse.json();
+const sshScope = verificationScope(ssh.verification);
+for (const [name, status] of [['declared', 'unverified'], ['hostRejected', 'broken'], ['userRejected', 'broken'], ['recovered', 'healthy']]) {
+  assert.equal(verifyTrustExport(ssh[name].report, 'workflow-health', sshScope).status, status);
+}
+assert.equal(ssh.declared.cbom.dependencies.length, 0);
+assert.equal(ssh.hostRejected.cbom.dependencies.length, 0);
+assert.equal(ssh.userRejected.cbom.dependencies[0].dependsOn.some(ref => ref.includes('ssh-user-certificate')), false);
+assert.ok(ssh.recovered.cbom.dependencies[0].dependsOn.some(ref => ref.includes('ssh-user-certificate')));
 assert.match(html, /Compare Cloudflare, Route 53, and Azure DNS records with signed resolver checks/);
 assert.match(html, /href="\/evidence\/route53-checkout\.json"/);
 assert.match(html, /href="\/evidence\/azure-dns-checkout\.json"/);

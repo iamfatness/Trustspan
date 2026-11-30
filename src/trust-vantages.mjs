@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { evidenceKeyId } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { ldapsEndpoint } from './trust-ldaps.mjs';
+import { sshEndpoint, sshOperation } from './trust-ssh.mjs';
 
 export function validateVantages(value, paths, evidenceKeys) {
   assert.ok(value && typeof value === 'object' && !Array.isArray(value), 'Set locations by required path');
@@ -16,8 +17,11 @@ export function validateVantages(value, paths, evidenceKeys) {
     for (const item of locations) {
       requireShape(item, ['id', 'signer', ...(Object.hasOwn(item, 'endpoint') ? ['endpoint'] : [])]);
       if (Object.hasOwn(item, 'endpoint')) {
-        const { hostname, port } = item.endpoint;
-        assert.deepEqual(item.endpoint, ldapsEndpoint('ldaps://' + hostname + ':' + port), 'Use the exact enrolled LDAPS endpoint');
+        const { hostname, port, operation, hostKeySha256, userCaSha256 } = item.endpoint;
+        if (operation === sshOperation) {
+          assert.deepEqual(item.endpoint, sshEndpoint('ssh://' + hostname + ':' + port, hostKeySha256, userCaSha256),
+            'Use the exact enrolled SSH endpoint and fingerprints');
+        } else assert.deepEqual(item.endpoint, ldapsEndpoint('ldaps://' + hostname + ':' + port), 'Use the exact enrolled LDAPS endpoint');
       }
       assert.match(item.id, identifier, 'Use a lowercase observer location identifier');
       assert.match(item.signer, sha256, 'Pin the observer signing key digest');
@@ -30,7 +34,7 @@ export function validateVantages(value, paths, evidenceKeys) {
       keyLocations.set(item.signer, item.id);
     }
     assert.ok(locations.every(item => hash(item.endpoint ?? null) === hash(locations[0].endpoint ?? null)),
-      'Use the same LDAPS endpoint for every observer on this path');
+      'Use the same endpoint for every observer on this path');
     return [path, [...locations].sort((a, b) => a.id.localeCompare(b.id))];
   }));
 }

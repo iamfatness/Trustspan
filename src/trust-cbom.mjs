@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { hash } from './release-state.mjs';
 import { pathChecks } from './trust-vantages.mjs';
+import { sshOperation } from './trust-ssh.mjs';
 
 const property = (name, value) => ({ name: 'trustspan:' + name, value: String(value) });
 const asset = (name, reference, cryptoProperties, properties = []) =>
@@ -44,6 +45,35 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
     dependencies.set(reference, uses);
   }
 
+  function addSsh(app, endpoint, observation, observedAt) {
+    const hostRef = ref('ssh-host-key', endpoint.hostKeySha256);
+    const caRef = ref('ssh-user-ca', endpoint.userCaSha256);
+    const hostKey = observation?.hostKey;
+    const algorithmRef = hostKey ? addAlgorithm('ssh-host-public-key', hostKey.algorithm, { 'public-key-bits': hostKey.bits }) : null;
+    if (hostKey || !components.has(hostRef)) components.set(hostRef, asset('SSH host key ' + hostRef.slice(-12), hostRef,
+      { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key',
+        ...(algorithmRef && { algorithmRef, size: hostKey.bits }) } }));
+    if (!components.has(caRef)) components.set(caRef, asset('SSH user CA ' + caRef.slice(-12), caRef,
+      { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key' } }));
+    app.properties.push(property('ssh-host-key-pin', hostRef), property('ssh-user-ca-pin', caRef),
+      property('ssh-host-check', observation?.hostTrust ?? 'unverified'),
+      property('ssh-user-check', observation?.userTrust ?? 'unverified'));
+    if (!observation) return;
+    app.properties.push(property('ssh-check-observed-at', observedAt), property('ssh-source', 'signed-live-client-check'));
+    if (observation.hostTrust !== 'verified') return;
+    const protocol = ref('ssh-protocol', '2.0');
+    components.set(protocol, asset('SSH 2.0', protocol, { assetType: 'protocol', protocolProperties: { type: 'ssh', version: '2.0' } }));
+    addUses(app['bom-ref'], [protocol, hostRef, algorithmRef]);
+    const user = observation.userCertificate;
+    const userRef = ref('ssh-user-certificate', user.fingerprint);
+    const userKeyRef = addAlgorithm('ssh-user-public-key', user.algorithm, { 'public-key-bits': user.bits });
+    components.set(userRef, asset('SSH user certificate ' + userRef.slice(-12), userRef,
+      { assetType: 'certificate', certificateProperties: { certificateFormat: 'OpenSSH', ...(user.expiresAt && { notValidAfter: user.expiresAt }) } },
+      [property('ssh-issuing-key', caRef), property('ssh-subject-key-algorithm', userKeyRef)]));
+    app.properties.push(property('ssh-user-certificate-tested', userRef));
+    if (observation.userTrust === 'accepted') addUses(app['bom-ref'], [userRef, caRef, userKeyRef]);
+  }
+
   for (const item of inventory.certificates) addCertificate(item);
   for (const source of managedKeys) {
     const observation = source.observation;
@@ -74,11 +104,19 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
   for (const workflow of workflows) {
     const checks = workflow.health.paths.flatMap(item => pathChecks(item).map(check => ({ ...check, path: item.path })));
     for (const check of checks) {
-      const transport = Date.parse(check.expiresAt) > now ? check.transport : null;
+      const fresh = Date.parse(check.expiresAt) > now;
+      const transport = fresh ? check.transport : null;
+      const enrollment = workflow.vantages?.[check.path.id]?.find(item => item.id === check.vantage)?.endpoint;
+      const ssh = enrollment?.operation === sshOperation ? {
+        hostTrust: fresh ? (check.ssh?.hostTrust ?? 'unverified') : 'unverified',
+        userTrust: fresh ? (check.ssh?.userTrust ?? 'unverified') : 'unverified',
+        ...(fresh && check.ssh && { hostKey: check.ssh.hostKey, userCertificate: check.ssh.userCertificate }),
+      } : null;
       const verifiers = (check.decisions ?? []).map(({ decision, purpose, status, observedAt }) => ({ purpose, status, observedAt,
         ...(decision && { profile: decision.profile, credential: decision.credentialSha256, artifact: decision.artifactSha256 ?? null }) }));
       const row = { workflow: workflow.name, from: check.path.from.name, to: check.path.to.name,
-        status: check.status, observedAt: check.observedAt, transport, verifiers, ...(check.vantage && { vantage: check.vantage }) };
+        status: check.status, observedAt: check.observedAt, transport, verifiers, ...(ssh && { ssh }),
+        ...(check.vantage && { vantage: check.vantage }) };
       rows.push(row);
       const pathRef = ref('path', { workflow: workflow.id, path: check.path.id, ...(check.vantage && { vantage: check.vantage }) });
       const workflowPath = ref('workflow-path', { id: workflow.id, version: workflow.version, path: check.path.id });
@@ -86,6 +124,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       consumers.get(workflowPath).push(pathRef);
       const app = { name: 'Workflow path ' + pathRef.slice(-12), 'bom-ref': pathRef, properties: [] };
       services.push(app);
+      if (ssh) addSsh(app, enrollment, fresh ? check.ssh : null, check.observedAt);
       for (const item of verifiers) {
         app.properties.push(property('verifier-coverage', item.purpose + ':' + item.status));
         if (!item.credential) continue;
@@ -140,7 +179,10 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
   }
   const covered = rows.filter(item => item.transport).length;
   const verifierChecks = rows.flatMap(row => row.verifiers);
-  const coverage = { covered, required: rows.length, inventoryCertificates: inventory.certificates.length,
+  const sshRows = rows.filter(row => row.ssh);
+  const coverage = { covered, required: rows.length, tlsRequired: rows.length - sshRows.length,
+    sshRequired: sshRows.length, sshHostVerified: sshRows.filter(row => row.ssh.hostTrust === 'verified').length,
+    sshUserVerified: sshRows.filter(row => row.ssh.userTrust === 'accepted').length, inventoryCertificates: inventory.certificates.length,
     verifierRequired: verifierChecks.length,
     verifierObserved: verifierChecks.filter(item => ['accepted', 'denied', 'rejected', 'policy-violation'].includes(item.status)).length,
     releaseRecords: artifactReleases.length, releaseHistoryTruncated: artifactInventory.truncated,
@@ -149,6 +191,8 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
     specVersion: '1.6', serialNumber: 'urn:uuid:' + randomUUID(), version: 1,
     metadata: { timestamp: new Date(now).toISOString(), properties: [property('profile', 'tls-x509'), property('profile', 'signed-verifier'),
       property('profile', 'signed-artifact-release'), property('target', scope),
+      ...(coverage.sshRequired ? [property('profile', 'ssh-access'), property('ssh-required-paths', coverage.sshRequired),
+        property('ssh-host-verified', coverage.sshHostVerified), property('ssh-user-verified', coverage.sshUserVerified)] : []),
       property('runtime-covered-paths', covered), property('required-paths', rows.length),
       property('unobserved-paths', rows.length - covered), property('required-verifier-decisions', coverage.verifierRequired),
       property('observed-verifier-decisions', coverage.verifierObserved), property('artifact-release-records', coverage.releaseRecords),
