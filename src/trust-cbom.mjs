@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { hash } from './release-state.mjs';
+import { pathChecks } from './trust-vantages.mjs';
 
 const property = (name, value) => ({ name: 'trustspan:' + name, value: String(value) });
 const asset = (name, reference, cryptoProperties, properties = []) =>
@@ -37,10 +38,11 @@ export function inventoryCbom(trust, topology, target, now = Date.now()) {
 
   for (const item of inventory.certificates) addCertificate(item);
   for (const workflow of workflows) {
-    for (const check of workflow.health.paths) {
+    const checks = workflow.health.paths.flatMap(item => pathChecks(item).map(check => ({ ...check, path: item.path })));
+    for (const check of checks) {
       const transport = check.status === 'unverified' ? null : check.transport;
       const row = { workflow: workflow.name, from: check.path.from.name, to: check.path.to.name,
-        status: check.status, observedAt: check.observedAt, transport };
+        status: check.status, observedAt: check.observedAt, transport, ...(check.vantage && { vantage: check.vantage }) };
       rows.push(row);
       if (!transport || !check.identitySha256) continue;
       const certificateRef = ref('certificate', check.identitySha256);
@@ -53,7 +55,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now()) {
         protocolProperties: { type: 'tls', version: transport.protocol.slice(4) } }));
       if (signature) certificate.cryptoProperties.certificateProperties.signatureAlgorithmRef = signature;
       const uses = [certificateRef, cipher, signature, auth, exchange].filter(Boolean);
-      const pathRef = ref('path', { workflow: workflow.id, path: check.path.id });
+      const pathRef = ref('path', { workflow: workflow.id, path: check.path.id, ...(check.vantage && { vantage: check.vantage }) });
       const at = check.observedAt;
       services.push({ name: 'Workflow path ' + pathRef.slice(-12), 'bom-ref': pathRef,
         properties: [property('source', 'signed-live-client-check'), property('observed-at', at)] });

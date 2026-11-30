@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { seal } from './operator-evidence.mjs';
 import { hash, requireShape, sha256 } from './release-state.mjs';
+import { pathChecks } from './trust-vantages.mjs';
 
 const types = ['certificate', 'dns', 'service'];
 
@@ -51,7 +52,8 @@ export function assessImpact(map, confirmed, input) {
   const subject = impactSubjects(map).find(item => item.kind === input.kind && item.id === input.id);
   assert.ok(subject, 'Dependency is outside the current target inventory');
   const certificate = input.kind === 'certificate' ? map.certificates.find(item => item.sha256 === input.id) : null;
-  const links = new Map((certificate?.paths ?? []).map(item => [hash({ workflow: item.workflow, path: item.path }), item]));
+  const links = new Map((certificate?.paths ?? []).map(item => [hash({ workflow: item.workflow, path: item.path,
+    vantage: item.vantage ?? null }), item]));
   const serviceLinks = new Map();
   for (const link of certificate?.services ?? []) {
     if (link.suppressed) continue;
@@ -76,23 +78,26 @@ export function assessImpact(map, confirmed, input) {
     for (const edge of edges.values()) {
       const observation = paths.get(edge.id);
       const key = hash({ workflow: id, path: edge.id });
-      const pathLink = links.get(key);
       const serviceLink = serviceLinks.get(edge.to.id);
-      const basis = input.kind === 'certificate' ? [...new Set([
-        ...(pathLink ? [pathLink.source] : []), ...(serviceLink ?? []),
-      ])] : input.kind === 'dns' ? (dns.has(key) ? ['dns-policy'] : []) : edge.to.id === input.id ? edge.sources : [];
-      graph.push({ workflow: id, edge: edgeRecord(edge), required: Boolean(observation),
-        health: observation?.status ?? null, observedAt: observation?.observedAt ?? null, associations: basis });
-      if (!observation || observation.status === 'unverified') gaps.push({ workflow: id, name, path: edgeRecord(edge),
-        reason: observation ? 'Required path lacks current evidence' : 'Discovered path is outside confirmed monitoring' });
-      if (!basis.length) continue;
-      const chain = route(edge.from.id);
-      const evidence = observation?.status !== 'unverified' && observation?.evidence ? observation.evidence : null;
-      const direct = evidence && (input.kind === 'certificate' ? observation.identitySha256 === input.id && observation.trust === 'accepted' :
-        input.kind === 'dns' ? observation.dns?.name === input.id : edge.sources.includes('trace'));
-      matches.push({ path: edgeRecord(edge), chain, basis, confidence: direct && chain.fromEntry ? 'observed' : 'potential',
-        status: observation?.status ?? 'unmonitored', owner: observation?.owner ?? edge.to.ci?.support ?? null,
-        observedAt: observation?.observedAt ?? null, evidence: direct && chain.fromEntry ? evidence : null });
+      for (const check of observation ? pathChecks(observation) : [null]) {
+        const vantage = check?.vantage ? { vantage: check.vantage } : {};
+        const pathLink = links.get(hash({ workflow: id, path: edge.id, vantage: check?.vantage ?? null }));
+        const basis = input.kind === 'certificate' ? [...new Set([
+          ...(pathLink ? [pathLink.source] : []), ...(serviceLink ?? []),
+        ])] : input.kind === 'dns' ? (dns.has(key) ? ['dns-policy'] : []) : edge.to.id === input.id ? edge.sources : [];
+        graph.push({ workflow: id, edge: edgeRecord(edge), required: Boolean(check), ...vantage,
+          health: check?.status ?? null, observedAt: check?.observedAt ?? null, associations: basis });
+        if (!check || check.status === 'unverified') gaps.push({ workflow: id, name, path: edgeRecord(edge), ...vantage,
+          reason: check ? 'Required path lacks current evidence' : 'Discovered path is outside confirmed monitoring' });
+        if (!basis.length) continue;
+        const chain = route(edge.from.id);
+        const evidence = check?.status !== 'unverified' && check?.evidence ? check.evidence : null;
+        const direct = evidence && (input.kind === 'certificate' ? check.identitySha256 === input.id && check.trust === 'accepted' :
+          input.kind === 'dns' ? check.dns?.name === input.id : edge.sources.includes('trace'));
+        matches.push({ path: edgeRecord(edge), chain, basis, ...vantage, confidence: direct && chain.fromEntry ? 'observed' : 'potential',
+          status: check?.status ?? 'unmonitored', owner: observation?.owner ?? edge.to.ci?.support ?? null,
+          observedAt: check?.observedAt ?? null, evidence: direct && chain.fromEntry ? evidence : null });
+      }
     }
     if (matches.length) reports.push({ workflow: id, name, version: workflow?.version ?? null, matches });
   }

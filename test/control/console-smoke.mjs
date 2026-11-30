@@ -16,6 +16,7 @@ const dir = mkdtempSync(join(tmpdir(), 'trustspan-console-'));
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const observer = key();
+const partnerObserver = key();
 const reviewer = key();
 const coordinator = key();
 const roles = { operator: randomBytes(32).toString('hex'), approver: randomBytes(32).toString('hex'), admin: randomBytes(32).toString('hex') };
@@ -23,7 +24,7 @@ const manifest = { schemaVersion: 1, targetId: 'console-fixture', environment: '
   profile: 'gateway-tls', policySha256: 'a'.repeat(64) };
 const selected = target(manifest);
 const trust = { schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256,
-  evidenceKeys: [observer.publicKey], approvalKeys: [reviewer.publicKey], maxObservationAgeSeconds: 600, maxApprovalAgeSeconds: 1200 };
+  evidenceKeys: [observer.publicKey, partnerObserver.publicKey], approvalKeys: [reviewer.publicKey], maxObservationAgeSeconds: 600, maxApprovalAgeSeconds: 1200 };
 const verification = { manifest, trust, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey };
 function put(name, value) { const path = join(dir, name); writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value)); return path; }
 const config = put('config.json', { schemaVersion: 1, principals: Object.entries(roles).map(([role, token]) => ({
@@ -304,7 +305,23 @@ try {
   await page.getByText('checkout.corp.example · Checkout gateway', { exact: true }).click();
   await page.getByText('Windows store collector enrollment', { exact: true }).click();
   await page.getByText(/"enrollment": "[a-f0-9]{64}"/).waitFor();
-  console.log('Chrome verified approvals, issuer, DNS and Windows store settings, impact, CBOM download, incident response, and mobile layout.');
+  await page.getByRole('button', { name: 'Trust health' }).click();
+  await page.locator('summary').getByText('Checkout', { exact: true }).click();
+  await page.getByText('Observer locations for Checkout gateway', { exact: true }).click();
+  const signer = key => digest(createPublicKey(key).export({ type: 'spki', format: 'der' }));
+  await page.getByLabel('Location and signing key digest, one pair per line').filter({ visible: true }).fill(
+    'east-client=' + signer(observer.publicKey) + '\nwest-client=' + signer(partnerObserver.publicKey));
+  await page.getByRole('button', { name: 'Confirm required paths' }).click();
+  await page.getByText(/west-client · Unverified · Awaiting first check/).waitFor();
+  await page.getByText(/east-client · Unverified · Awaiting first check/).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+      await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-observer-locations-' + width + '.png'), fullPage: true });
+    }
+  }
+  console.log('Chrome verified approvals, issuer, DNS and Windows store settings, impact, CBOM, incident response, observer locations, and mobile layout.');
 } finally {
   await browser?.close();
   server.kill();

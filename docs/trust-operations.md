@@ -148,6 +148,14 @@ ServiceNow ownership uses the service instance's owned-by, support group, and ch
 
 ## Verify the workflow from the client side
 
+In **Trust Health**, open a discovered workflow and select its required paths. For each path that needs observations from several client networks, open its observer locations and enter one `location=signing-key-digest` line per required location. Register the corresponding public keys in the target evidence key list first, and use a distinct key for each location. For example, derive the digest from an enrolled public PEM file with Node.js.
+
+~~~powershell
+node -e "const c=require('node:crypto'); const f=require('node:fs'); console.log(c.createHash('sha256').update(c.createPublicKey(f.readFileSync(process.argv[1])).export({type:'spki',format:'der'})).digest('hex'))" .\observer-public.pem
+~~~
+
+Set `vantage` in each observer's probe JSON to its enrolled location ID and keep the matching signing key on that runner. Confirming a location change creates a new workflow revision and requires fresh checks. Paths with an empty observer-location list continue using their single existing check stream. Trust Health and signed exports show each required location, its last check, and its freshness deadline. A missing location holds promotion and retirement. Another location's passing result cannot clear an affected location's incident.
+
 1. Open **Trust health** and review discovered paths. Confirm the required paths, describe the successful business outcome, and set a maximum age for evidence.
 2. Enroll the observer's public key in the release target's existing evidence trust configuration. Run the observer from the client network with the same trust bundle and client identity where applicable. Store its private key on the observer.
 3. Give each check a workflow ID and version, path ID, target digest, policy digest, and lane. Use live for the actual deployed client and rehearsal for the isolated candidate. Trustspan keeps the two sets of evidence separate.

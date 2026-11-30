@@ -3,6 +3,7 @@ import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { validateDnsPolicy } from './trust-dns.mjs';
 import { freshness, openSignedEnvelope } from './operator-evidence.mjs';
 import { validateWindowsStores, windowsHostname } from './trust-windows-store.mjs';
+import { pathChecks } from './trust-vantages.mjs';
 
 const entityId = /^[a-zA-Z0-9:_./-]{1,180}$/;
 const ciId = /^[a-f0-9]{32}$/;
@@ -97,7 +98,8 @@ export class TrustTopology {
   map(target) {
     const snapshot = this.trust.snapshot(target);
     const current = this.trust.list(target).flatMap(workflow => this.trust.evaluate(target, workflow, workflow.policy,
-      Date.now(), workflow.monitoringSince).paths.map(item => ({ workflow: workflow.id, policy: workflow.policy, ...item })));
+      Date.now(), workflow.monitoringSince).paths.flatMap(item => pathChecks(item).map(check =>
+        ({ ...check, path: item.path, owner: item.owner, workflow: workflow.id, policy: workflow.policy }))));
     const inventory = this.readInventory(target);
     const certificates = new Map();
     function add(certificate, source, observedAt, coverage = null) {
@@ -130,15 +132,16 @@ export class TrustTopology {
         (certificate.issuers ??= []).push({ id: issuer.id, label: issuer.label, status: record.providerStatus, reason: record.reason });
       }
     }
-    for (const { path, workflow, policy, observedAt, identitySha256, status, trust, owner } of current) {
+    for (const { path, workflow, policy, vantage, observedAt, identitySha256, status, trust, owner } of current) {
       const prior = !identitySha256 && trust === 'rejected' && status === 'broken' ?
-        this.trust.history(target, workflow, policy, path.id).checks.find(item => item.identitySha256 && item.trust === 'accepted') : null;
+        this.trust.history(target, workflow, policy, path.id).checks.find(item =>
+          item.vantage === vantage && item.identitySha256 && item.trust === 'accepted') : null;
       const fingerprint = identitySha256 ?? prior?.identitySha256;
       if (!fingerprint) continue;
       const source = prior ? 'last-observed-before-rejection' : 'observed';
       const connection = { from: path.from.name, to: path.to.name };
       const served = add({ sha256: fingerprint }, 'signed-client-check', prior?.observedAt ?? observedAt, status);
-      const link = { workflow, path: path.id, source, observedAt, status, trust, owner, connection };
+      const link = { workflow, path: path.id, source, observedAt, status, trust, owner, connection, ...(vantage && { vantage }) };
       served.paths.push(link);
       served.services.push({ id: path.to.id, source });
       for (const issuer of chains.get(fingerprint) ?? []) {

@@ -129,6 +129,7 @@ function retiredControl(config, options) {
 export async function runTrustProbe(config, dependencies) {
   for (const field of ['targetSha256', 'version', 'path', 'policy']) assert.match(config[field], sha256);
   assert.match(config.workflow, identifier);
+  if (Object.hasOwn(config, 'vantage')) assert.match(config.vantage, identifier);
   assert.ok(['live', 'rehearsal'].includes(config.lane), 'Choose the check lane');
   assert.ok(Number.isInteger(config.expectedStatus) && config.expectedStatus >= 200 && config.expectedStatus < 300,
     'Configure the expected successful HTTP status');
@@ -146,7 +147,8 @@ export async function runTrustProbe(config, dependencies) {
   ]);
   return seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: config.targetSha256, workflow: config.workflow,
     version: config.version, path: config.path, policy: config.policy, lane: config.lane, observedAt: new Date().toISOString(),
-    ...result, ...(retirement && { retirement }), ...(dns && { dns }) }, readFileSync(config.signingKeyFile));
+    ...result, ...(retirement && { retirement }), ...(dns && { dns }),
+    ...(config.vantage && { vantage: config.vantage }) }, readFileSync(config.signingKeyFile));
 }
 
 async function submit(config) {

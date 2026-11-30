@@ -5,7 +5,7 @@ import { discoverWorkflows, fetchDiscovery } from '../src/trust-discovery.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { TrustRollouts } from '../src/trust-rollouts.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
-import { openSignedEnvelope, seal } from '../src/operator-evidence.mjs';
+import { digest, openSignedEnvelope, seal } from '../src/operator-evidence.mjs';
 import { hash } from '../src/release-state.mjs';
 
 const cmdbId = name => hash(name).slice(0, 32);
@@ -176,4 +176,76 @@ assert.ok(trust.view(target, now + 60040).workflows[0].incident.open);
 assert.equal(rollouts.view(rollouts.read(plan.id), false, now + 60040).status, 'complete');
 assert.deepEqual(rollouts.export(plan.id, principal, now + 60040), exported);
 db.close();
-console.log('Dynatrace and CMDB discovery, signed live and rehearsal evidence, incident delivery retry, rollout gates, and retirement verified.');
+
+const westObserver = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+const signer = key => digest(key.export({ type: 'spki', format: 'der' }));
+const locations = [{ id: 'east-client', signer: signer(observer.publicKey) }, { id: 'west-client', signer: signer(westObserver.publicKey) }];
+const locationScope = { ...scope, trust: { evidenceKeys: [observer.publicKey, westObserver.publicKey] } };
+const locatedDb = new DatabaseSync(':memory:');
+const located = new TrustOperations(locatedDb, new Map([[target, locationScope]]));
+located.discover(target, graph, now);
+const required = { [payment.id]: locations };
+assert.throws(() => located.confirm(target, 'checkout', 'operator', { ...input, vantages: { [payment.id]:
+  [locations[0], { ...locations[1], signer: locations[0].signer }] } }, now), /different observer keys/);
+const enrolled = located.confirm(target, 'checkout', 'operator', { ...input, vantages: required }, now);
+located.monitor(target, 'checkout', 'operator', { version: enrolled.version, policy }, now);
+function report(path, offset, { vantage, key = observer.privateKey, lane = 'live', failed = false, received = offset, retirement } = {}) {
+  return located.observe(target, 'checkout', seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: scope.selected.targetSha256,
+    workflow: 'checkout', version: enrolled.version, path, policy, lane, observedAt: time(offset),
+    identitySha256: hash('replacement'), trust: 'accepted', operation: failed ? 'failed' : 'passed', detail: 'Fixture business outcome',
+    ...(vantage && { vantage }), ...(retirement && { retirement }) }, key), now + received);
+}
+const eastCheck = { vantage: 'east-client' };
+const westCheck = { vantage: 'west-client', key: westObserver.privateKey };
+const healthAt = offset => located.view(target, now + offset).workflows[0];
+assert.throws(() => report(payment.id, 2, { vantage: 'west-client' }), /enrolled observer/);
+assert.throws(() => report(payment.id, 2), /enrolled observer/);
+for (const path of requiredPaths) report(path, 2, path === payment.id ? eastCheck : {});
+assert.equal(healthAt(3).health.state, 'unverified');
+report(payment.id, 2, westCheck);
+assert.equal(healthAt(3).health.state, 'healthy');
+for (const path of requiredPaths) report(path, 4, { lane: 'rehearsal', ...(path === payment.id && eastCheck) });
+const singleRelease = { timeline: [{ at: time(0) }], state: { releaseId: east, target, status: 'approved', proposalSha256: hash(east),
+  proposal: { candidateGit: 'b'.repeat(40) } } };
+const locatedRollout = new TrustRollouts({ db: locatedDb, read: () => singleRelease, export: () => ({ fixture: east }) }, located);
+const locatedPlan = locatedRollout.create(target, 'checkout', { id: 'operator', targets: [target] },
+  { version: enrolled.version, policy, since: time(0), waves: [east], retiredIdentity }, now + 5);
+assert.throws(() => locatedRollout.assertPromotion(singleRelease.state, now + 5), /fresh passing/);
+report(payment.id, 4, { ...westCheck, lane: 'rehearsal' });
+locatedRollout.assertPromotion(singleRelease.state, now + 6);
+const locatedRehearsal = located.rehearse(target, 'checkout', policy, time(0), now + 6);
+assert.equal(verifyTrustExport(locatedRehearsal, 'workflow-rehearsal', locationScope, new Map(), now + 6).status, 'healthy');
+const omitted = openSignedEnvelope(locatedRehearsal, 'workflow-rehearsal', [coordinator.publicKey]).payload;
+omitted.paths.find(item => item.path.id === payment.id).locations.pop();
+assert.throws(() => verifyTrustExport(seal(omitted, coordinator.privateKey), 'workflow-rehearsal', locationScope, new Map(), now + 6),
+  /every required observer location/);
+report(payment.id, 8, { ...westCheck, failed: true });
+report(payment.id, 10, { ...westCheck, failed: true });
+assert.deepEqual(healthAt(11).health.paths.find(item => item.path.id === payment.id).locations.map(check => check.status), ['healthy', 'broken']);
+assert.equal(healthAt(11).incident.findings[0].vantage, 'west-client');
+report(payment.id, 12, eastCheck);
+assert.ok(healthAt(13).incident.open);
+report(payment.id, 14, westCheck);
+const firstRecovery = healthAt(15).incident;
+assert.equal(firstRecovery.open, false);
+assert.equal(verifyTrustExport(located.exportIncident(target, 'checkout', firstRecovery.id, now + 15), 'trust-incident',
+  locationScope, new Map(), now + 15).recoveryVerified, true);
+for (const path of requiredPaths) report(path, 59990, path === payment.id ? eastCheck : {});
+located.tick(target, now + 60014);
+const stale = healthAt(60014).health.paths.find(item => item.path.id === payment.id).locations[1];
+assert.equal(stale.status, 'unverified');
+assert.equal(stale.expiresAt, time(60014));
+report(payment.id, 40000, { ...westCheck, received: 60015 });
+assert.ok(healthAt(60015).incident.open, 'Evidence preceding the unverified period cannot prove recovery');
+report(payment.id, 60016, westCheck);
+assert.equal(healthAt(60017).incident.open, false);
+singleRelease.state.status = 'verified';
+singleRelease.timeline.push({ at: time(60018) });
+const retire = { identitySha256: retiredIdentity, outcome: 'rejected' };
+for (const path of requiredPaths) report(path, 60019, { ...(path === payment.id && eastCheck), retirement: retire });
+report(payment.id, 60019, westCheck);
+assert.equal(locatedRollout.view(locatedPlan, false, now + 60020).status, 'awaiting-final-evidence');
+report(payment.id, 60021, { ...westCheck, retirement: retire });
+assert.equal(locatedRollout.view(locatedPlan, false, now + 60022).status, 'verified');
+locatedDb.close();
+console.log('Verified discovery, single-location compatibility, isolated observer locations, incident scope, rollout gates, and signed evidence.');

@@ -75,9 +75,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     const block = section(parent, 'Cryptographic inventory');
     node(block, 'p', `${coverage.covered} of ${coverage.required} required paths have current TLS metadata · ${coverage.inventoryCertificates} inventoried certificates`, 'meta');
     const paths = node(block, 'ul', '', 'trust-paths');
-    for (const { workflow, from, to, transport } of rows) {
+    for (const { workflow, from, to, vantage, transport } of rows) {
       const path = node(paths, 'li', '', 'trust-path');
-      node(path, 'strong', workflow + ' · ' + from + ' → ' + to);
+      node(path, 'strong', [workflow, from + ' → ' + to, vantage].filter(Boolean).join(' · '));
       if (!transport) {
         node(path, 'p', 'Current cryptographic use is unverified.', 'meta');
         continue;
@@ -144,7 +144,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             const chain = match.chain.edges.map(edge => edge.from.name).concat(match.path.from.name, match.path.to.name);
             node(path, 'strong', chain.join(' → '));
             node(path, 'p', [match.confidence === 'observed' ? 'Observed dependency' : 'Potential dependency',
-              match.status.replaceAll('-', ' '), match.owner?.name ?? 'Support group unresolved'].join(' · '), 'meta');
+              match.vantage, match.status.replaceAll('-', ' '), match.owner?.name ?? 'Support group unresolved'].filter(Boolean).join(' · '), 'meta');
             node(path, 'p', 'Sources: ' + match.basis.join(', ').replaceAll('-', ' ') +
               (match.chain.fromEntry ? '' : ' · Connection to workflow entry is unverified'), 'meta');
           }
@@ -153,7 +153,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           const coverage = node(output, 'details', '', 'trust-draft');
           node(coverage, 'summary', 'Coverage gaps · ' + report.gaps.length);
           const gaps = node(coverage, 'ul', '', 'trust-paths');
-          for (const gap of report.gaps) node(gaps, 'li', gap.name + ' · ' + gap.path.from.name + ' → ' + gap.path.to.name + ' · ' + gap.reason, 'trust-path');
+          for (const gap of report.gaps) node(gaps, 'li', [gap.name, gap.path.from.name + ' → ' + gap.path.to.name, gap.vantage, gap.reason]
+            .filter(Boolean).join(' · '), 'trust-path');
         }
         const download = node(output, 'button', 'Download signed impact report', 'plain');
         download.type = 'button';

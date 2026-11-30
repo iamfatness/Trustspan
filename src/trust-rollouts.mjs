@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { seal } from './operator-evidence.mjs';
 import { hash, releaseId, requireShape, sha256 } from './release-state.mjs';
+import { verifiedRetirement } from './trust-vantages.mjs';
 
 export class TrustRollouts {
   constructor(store, trust) {
@@ -134,7 +135,8 @@ export class TrustRollouts {
       const decision = seal({ schemaVersion: 1, kind: 'trust-wave-decision', rollout: plan.id, release: wave.id,
         workflow: plan.workflowId, version: plan.version, policy: plan.policy, targetSha256: plan.scope, lane, since,
         maxAgeSeconds: workflow.maxAgeSeconds, proposalSha256: wave.proposalSha256, position: membership.position,
-        at: new Date(now).toISOString(), paths: evidence.paths }, this.trust.scope(plan.target).privateKey);
+        at: new Date(now).toISOString(), paths: evidence.paths,
+        ...(evidence.requiredLocations && { requiredLocations: evidence.requiredLocations }) }, this.trust.scope(plan.target).privateKey);
       this.db.prepare('INSERT INTO trust_wave_decisions (release_id,document) VALUES (?,?)').run(wave.id, JSON.stringify(decision));
     }
   }
@@ -165,8 +167,7 @@ export class TrustRollouts {
         const workflow = this.workflow(plan);
         maxAgeSeconds = workflow.maxAgeSeconds;
         evidence = this.trust.evaluate(plan.target, workflow, plan.policy, now, last.at);
-        retired = plan.retiredIdentity !== null && evidence.paths.every(item =>
-          item.retirement?.identitySha256 === plan.retiredIdentity && item.retirement.outcome === 'rejected');
+        retired = plan.retiredIdentity !== null && verifiedRetirement(evidence.paths, plan.retiredIdentity);
         if (evidence.state === 'healthy' && (plan.retiredIdentity === null || retired)) status = 'verified';
       } catch (error) {
         if (error.code !== 'ERR_ASSERTION') throw error;

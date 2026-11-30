@@ -472,7 +472,7 @@ function paintIncident(parent, target, workflow) {
       put(line, 'p', time(item), 'meta');
       if (item.note) put(line, 'p', item.note);
       for (const finding of item.findings ?? []) put(line, 'p', [finding.from + ' → ' + finding.to,
-        finding.supportGroup.name, finding.detail ?? healthLabels[finding.status]].join(' · '), 'meta');
+        finding.vantage, finding.supportGroup.name, finding.detail ?? healthLabels[finding.status]].filter(Boolean).join(' · '), 'meta');
     }
     const delivery = report.deliveries.at(-1);
     if (delivery) put(content, 'p', delivery.deliveredAt ? 'Latest notification delivered ' + new Date(delivery.deliveredAt).toLocaleString() :
@@ -523,7 +523,13 @@ function paintDraft(parent, row, draft) {
       const check = put(name, 'input', '');
       check.type = 'checkbox';
       check.checked = confirmed ? confirmed.paths.some(path => path.id === edge.id) : edge.from.id === 'entry:' + draft.id;
-      required.push({ check, id: edge.id });
+      const locations = put(item, 'details', '', 'trust-draft');
+      put(locations, 'summary', 'Observer locations for ' + edge.to.name);
+      const list = put(put(locations, 'label', 'Location and signing key digest, one pair per line', 'trust-field'), 'textarea', '');
+      list.placeholder = 'location=observer-key-digest';
+      list.value = (confirmed?.vantages?.[edge.id] ?? []).map(observer => observer.id + '=' + observer.signer).join('\n');
+      locations.open = Boolean(list.value);
+      required.push({ check, id: edge.id, list });
     }
     name.append(document.createTextNode(edge.from.name + ' → ' + edge.to.name));
     const sources = edge.sources.map(source =>
@@ -538,9 +544,20 @@ function paintDraft(parent, row, draft) {
   const freshness = field(form, 'Check freshness (seconds)', 'number', confirmed?.maxAgeSeconds ?? 300);
   freshness.min = '60';
   freshness.max = '86400';
-  trustAction(form, 'Confirm required paths', credential => request('/' + row.target + '/' + draft.id + '/confirm', credential,
-    { snapshot: row.snapshotHash, requiredPaths: required.filter(item => item.check.checked).map(item => item.id),
-      successCriterion: criterion.value, maxAgeSeconds: Number(freshness.value) }, workflowRoute));
+  trustAction(form, 'Confirm required paths', credential => {
+    const included = required.filter(item => item.check.checked);
+    const vantages = Object.fromEntries(included.filter(item => item.list.value.trim()).map(item => {
+      const locations = item.list.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+        const [id, signer, ...extra] = line.split('=');
+        if (!id || !signer || extra.length) throw new Error('Enter each observer as a location followed by = and its signing key digest.');
+        return { id: id.trim(), signer: signer.trim() };
+      });
+      return [item.id, locations];
+    }));
+    return request('/' + row.target + '/' + draft.id + '/confirm', credential,
+      { snapshot: row.snapshotHash, requiredPaths: included.map(item => item.id),
+        successCriterion: criterion.value, maxAgeSeconds: Number(freshness.value), vantages }, workflowRoute);
+  });
 }
 
 function paintWorkflow(parent, row, workflow) {
@@ -554,7 +571,7 @@ function paintWorkflow(parent, row, workflow) {
   if (workflow.unreviewedPaths) put(article, 'p', workflow.unreviewedPaths + ' new paths need review before rollout.', 'meta');
   if (workflow.incident) paintIncident(article, row.target, workflow);
   const paths = put(article, 'ul', '', 'trust-paths');
-  for (const { path, status, observedAt, owner, ownerSource, detail, dns } of workflow.health.paths) {
+  for (const { path, status, observedAt, owner, ownerSource, detail, dns, locations } of workflow.health.paths) {
     const item = put(paths, 'li', '', 'trust-path');
     const line = put(item, 'div', '', 'trust-heading');
     put(line, 'strong', path.from.name + ' → ' + path.to.name);
@@ -563,6 +580,14 @@ function paintWorkflow(parent, row, workflow) {
     put(item, 'p', owner.name + (ownerSource === 'workflow-fallback' ? ' (workflow support)' : '') +
       (observedAt ? ' · ' + new Date(observedAt).toLocaleString() : ' · No current check'), 'meta');
     if (detail) put(item, 'p', detail, 'meta');
+    if (locations) {
+      const list = put(item, 'ul', '', 'trust-paths');
+      for (const check of locations) {
+        const freshness = check.observedAt ? 'Last check ' + new Date(check.observedAt).toLocaleString() : 'Awaiting first check';
+        const expiry = check.expiresAt ? 'Freshness deadline ' + new Date(check.expiresAt).toLocaleString() : null;
+        put(list, 'li', [check.vantage, healthLabels[check.status], freshness, expiry].filter(Boolean).join(' · '), 'meta');
+      }
+    }
     if (dns) put(item, 'p', 'DNS · ' + dns.zone + ' · ' + label(dns.status) +
       ' · ' + (dns.authenticated ? 'DNSSEC reported by resolver' : 'DNSSEC not reported') +
       (dns.addresses.length ? ' · ' + dns.addresses.join(', ') : ''), 'meta');
@@ -590,8 +615,8 @@ function paintWorkflow(parent, row, workflow) {
           result.textContent = data.checks.length ? '' : 'No live checks recorded.';
           const list = put(content, 'ol', '');
           for (const check of data.checks) {
-            put(list, 'li', new Date(check.observedAt).toLocaleString() + ' · ' + check.trust + ' · ' + check.operation +
-              ' · ' + check.detail, 'meta');
+            put(list, 'li', [new Date(check.observedAt).toLocaleString(), check.vantage, check.trust, check.operation, check.detail]
+              .filter(Boolean).join(' · '), 'meta');
           }
         } catch (error) {
           result.textContent = error.message;

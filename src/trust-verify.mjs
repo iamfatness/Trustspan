@@ -4,21 +4,29 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { hash } from './release-state.mjs';
+import { pathChecks, summaryState, validateVantages, verifiedRetirement } from './trust-vantages.mjs';
 
 function verifyPaths(paths, scope, expected) {
   assert.ok(paths.length && new Set(paths.map(item => item.path.id)).size === paths.length,
     'Export must contain distinct required paths');
-  for (const item of paths) {
-    assert.equal(item.path.id, hash({ from: item.path.from.id, to: item.path.to.id }), 'Required path identifier changed');
+  const vantages = expected.requiredLocations ? validateVantages(expected.requiredLocations, paths.map(item => item.path), scope.trust.evidenceKeys) : {};
+  function verifyCheck(item, path, location) {
+    assert.equal(item.vantage, location?.id, 'Location projection differs from the required location');
     if (!item.evidence) {
       assert.equal(item.status, 'unverified');
-      continue;
+      return;
     }
-    const { payload } = openSignedEnvelope(item.evidence, 'workflow-check', scope.trust.evidenceKeys);
+    const { payload, signer } = openSignedEnvelope(item.evidence, 'workflow-check', scope.trust.evidenceKeys);
     assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Probe targeted another environment');
     assert.equal(payload.workflow, expected.workflow);
     assert.equal(payload.version, expected.version);
-    assert.equal(payload.path, item.path.id);
+    assert.equal(payload.path, path.id);
+    assert.equal(payload.vantage, location?.id);
+    if (location) {
+      assert.equal(signer, location.signer, 'Probe signer differs from the location enrollment');
+      assert.equal(item.expiresAt, new Date(Date.parse(payload.observedAt) + expected.maxAgeSeconds * 1000).toISOString(),
+        'Probe freshness deadline differs from the workflow policy');
+    }
     assert.equal(payload.policy, expected.policy);
     assert.equal(payload.lane, expected.lane);
     assert.equal(payload.observedAt, item.observedAt);
@@ -36,6 +44,19 @@ function verifyPaths(paths, scope, expected) {
       assert.notEqual(payload.retirement?.outcome, 'accepted');
     }
   }
+  for (const item of paths) {
+    assert.equal(item.path.id, hash({ from: item.path.from.id, to: item.path.to.id }), 'Required path identifier changed');
+    const required = vantages[item.path.id];
+    if (!required) {
+      assert.equal(item.locations, undefined, 'Unexpected location projection without a signed requirement');
+      verifyCheck(item, item.path);
+      continue;
+    }
+    assert.deepEqual(item.locations?.map(check => check.vantage), required.map(location => location.id),
+      'Export must include every required observer location');
+    for (const [index, check] of item.locations.entries()) verifyCheck(check, item.path, required[index]);
+    assert.equal(item.status, summaryState(item.locations), 'Path summary disagrees with its observer locations');
+  }
 }
 
 export function verifyTrustExport(document, kind, scope, waveScopes = new Map(), now = Date.now()) {
@@ -47,17 +68,35 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.ok(payload.events.length > 0 && payload.events[0].open && payload.events.length === payload.checks.length,
       'Incident timeline is incomplete');
     let previous = '';
+    const affectedPairs = new Map();
+    const tracksIncidentScope = payload.events.filter(event => event.open).every(event => Array.isArray(event.affected));
     for (const [index, event] of payload.events.entries()) {
       assert.equal(event.id, payload.id);
       assert.equal(event.workflow, payload.workflow);
       assert.ok(event.at >= previous && event.at <= payload.at, 'Incident timeline is out of order');
       assert.ok(event.open || index === payload.events.length - 1, 'Incident was already closed');
       previous = event.at;
+      const eventPairs = new Set();
+      for (const affected of event.affected ?? []) {
+        const key = hash({ path: affected.path, vantage: affected.vantage ?? null });
+        assert.ok(!eventPairs.has(key), 'Incident repeats an affected path or location');
+        eventPairs.add(key);
+        if (event.open) affectedPairs.set(key, affected);
+        else if (tracksIncidentScope) assert.deepEqual(affected, affectedPairs.get(key), 'Recovery scope changed');
+      }
       const check = payload.checks[index];
       if (!check) continue;
       verifyPaths(check.paths, scope, { ...check, workflow: payload.workflow, lane: 'live', at: event.at });
-      if (!event.open) assert.ok(check.state === 'healthy' && check.paths.every(item => item.status === 'healthy'),
-        'Recovery requires fresh, passing live checks for every required path');
+      if (!event.open) {
+        assert.ok(check.state === 'healthy' && check.paths.every(item => item.status === 'healthy'),
+          'Recovery requires fresh, passing live checks for every required path');
+        if (tracksIncidentScope) assert.equal(event.affected.length, affectedPairs.size, 'Recovery omitted affected paths or locations');
+        for (const affected of event.affected ?? []) {
+          const path = check.paths.find(item => item.path.id === affected.path);
+          assert.ok(path && pathChecks(path).some(item => item.vantage === affected.vantage && item.observedAt > affected.since),
+            'Recovery evidence predates an affected location or path');
+        }
+      }
     }
     const closed = !payload.events.at(-1).open;
     return { kind, workflow: payload.workflow, incident: payload.id, status: closed ? 'recovered' : 'open',
@@ -77,6 +116,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         assert.equal(check.workflow, workflow);
         assert.equal(check.version, version);
         assert.equal(check.path, match.path.id);
+        assert.equal(check.vantage, match.vantage);
         assert.equal(check.lane, 'live');
         assert.equal(check.observedAt, match.observedAt);
         assert.ok(Date.parse(check.observedAt) <= Date.parse(payload.at) + 5000);
@@ -146,15 +186,15 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     verifyWave(wave, payload.recoveryDecisions[index], recovered);
   }
   if (payload.evidence) {
-    verifyPaths(payload.evidence.paths, scope, { ...payload, workflow: payload.workflowId, lane: 'live',
+    verifyPaths(payload.evidence.paths, scope, { ...payload, requiredLocations: payload.evidence.requiredLocations,
+      workflow: payload.workflowId, lane: 'live',
       since: released.at(-1).timeline.at(-1).at });
   }
   if (payload.status === 'verified') {
     assert.ok(released.every(release => release.status === 'verified') &&
       payload.evidence?.paths.every(path => path.status === 'healthy'), 'A required rollout check did not pass');
-    if (payload.retiredIdentity) assert.ok(payload.evidence.paths.every(path =>
-      path.retirement?.identitySha256 === payload.retiredIdentity && path.retirement.outcome === 'rejected'),
-    'Retirement was not verified on each required path');
+    if (payload.retiredIdentity) assert.ok(verifiedRetirement(payload.evidence.paths, payload.retiredIdentity),
+      'Retirement was not verified at each required observer location and path');
   }
   return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at };
 }
