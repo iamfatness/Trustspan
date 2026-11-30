@@ -40,7 +40,12 @@ jobs:
           name: trustspan-partner-outage
           path: ${{ runner.temp }}/partner-order-outage.json
           if-no-files-found: error
-      - run: node test/control/artifact-admission.mjs
+      - name: Reproduce signed artifact admission and recovery
+        env:
+          TRUSTSPAN_ARTIFACT_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/artifact-recovery.json
+        run: |
+          mkdir -p "$RUNNER_TEMP/recovery-scenarios"
+          node test/control/artifact-admission.mjs
       - run: node test/control/issuer-actions.mjs
       - run: node test/control/adcs-actions.mjs
       - run: node test/control/windows-fleet.mjs
@@ -53,7 +58,17 @@ jobs:
       - run: node test/control/azure-dns.mjs
       - run: node test/control/azure-dnssec.mjs
       - run: node test/control/windows-dns.mjs
-      - run: node test/control/emergency-rotation.mjs
+      - name: Reproduce and verify emergency rotation and artifact recovery
+        env:
+          TRUSTSPAN_ROTATION_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/emergency-rotation.json
+        run: |
+          node test/control/emergency-rotation.mjs
+          node test/control/verify-recovery-scenarios.mjs "$RUNNER_TEMP/recovery-scenarios" "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-recovery-scenarios
+          path: ${{ runner.temp }}/recovery-scenarios
+          if-no-files-found: error
       - run: node test/release-backup.mjs
       - name: Exercise the review console in Chrome
         run: |
@@ -80,10 +95,21 @@ jobs:
           java-version: '21'
       - name: Install observer and staging dependencies
         run: |
+          set -euo pipefail
           npm ci --ignore-scripts
           go install sigs.k8s.io/kind@v0.33.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-          mvn -B -ntp -f java/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.9.0:copy-dependencies
+          maven_log="$RUNNER_TEMP/trustspan-maven.log"
+          for attempt in 1 2 3; do
+            if mvn -B -ntp -U -f java/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.9.0:copy-dependencies |& tee "$maven_log"; then
+              break
+            fi
+            maven_output=$(< "$maven_log")
+            if [[ "$attempt" == 3 || ( "$maven_output" != *'status code: 429'* && "$maven_output" != *'Too Many Requests'* ) ]]; then
+              exit 1
+            fi
+            sleep "$((attempt * 15))"
+          done
           echo "TRUSTSPAN_BC_CLASSPATH=$PWD/java/target/dependency/*" >> "$GITHUB_ENV"
           echo "TRUSTSPAN_HTTPS_GATE=$RUNNER_TEMP/trustspan-release/build/https-gate" >> "$GITHUB_ENV"
       - name: Provision two independently configured staging environments

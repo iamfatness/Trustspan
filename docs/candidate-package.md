@@ -24,3 +24,11 @@ Candidate builds include `partner-order-outage.json` in `trustspan-release-evide
 ```sh
 node test/control/verify-partner-outage.mjs /path/to/partner-order-outage.json "$(cat /path/to/SOURCE_COMMIT)"
 ```
+
+## Verify emergency rotation and supply-chain recovery
+
+The candidate evidence archive also includes `emergency-rotation.json` and `artifact-recovery.json`. An independent install runner reproduces both scenarios from the extracted CLI and verifies the installed and packaged reports against the source commit. The emergency drill uses two isolated target fixtures, and artifact recovery uses local HTTPS and a file-backed deployment. The signed reports carry the hold, the affected paths and consumer state, the manual response, and the recovery evidence.
+
+```sh
+node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(cat /path/to/SOURCE_COMMIT)"
+```

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { approvalFor, evidenceKeyId, measurement, nonce, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
@@ -8,6 +8,7 @@ import { ReleaseStore } from '../../src/release-store.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { signRotationAuthorization } from '../../src/trust-emergency.mjs';
 import { inventoryCbom } from '../../src/trust-cbom.mjs';
+import { TrustGraph } from '../../src/trust-graph.mjs';
 import { impactReport } from '../../src/trust-impact.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { TrustRollouts } from '../../src/trust-rollouts.mjs';
@@ -40,12 +41,13 @@ const store = new ReleaseStore(':memory:', targets);
 const trust = new TrustOperations(store.db, targets);
 const rollouts = new TrustRollouts(store, trust);
 const topology = new TrustTopology(trust, () => null);
+const graph = new TrustGraph(trust, topology, store);
 store.checkWorkflowPromotion = (...args) => rollouts.assertPromotion(...args);
 const operator = { id: 'rotation-operator', role: 'operator', targets: [...targets.keys()] };
 const approver = { id: 'rotation-reviewer', role: 'approver', targets: operator.targets, approvalKeyId: evidenceKeyId(east.reviewer.publicKey) };
 let now = Date.now() - 12_000;
 const at = (offset = 0) => new Date(now + offset).toISOString();
-const source = 'c'.repeat(40);
+const source = process.env.GITHUB_SHA ?? 'c'.repeat(40);
 const previousGit = 'a'.repeat(40);
 const nextGit = 'b'.repeat(40);
 const previousRevision = hash(previousGit);
@@ -68,8 +70,8 @@ function prepare(ctx, names) {
   const snapshot = trust.discover(ctx.id, { workflows: [{ id: 'checkout', name: 'Checkout', entry: to,
     edges: [{ id: ctx.path, from, to, sources: ['configured-entry'] }] }], services: [from, to] }, now);
   ctx.names = names;
-  const consumers = names.map((id, index) => ({ id, path: ctx.path, vantage: null, store: index ? 'static-bundle' : 'certificate-pin',
-    refresh: index ? 'manual' : 'automatic', issuer: evidenceKeyId(ctx.issuer.publicKey),
+  const consumers = names.map(id => ({ id, path: ctx.path, vantage: null, store: id === 'pinned-verifier' ? 'certificate-pin' : 'static-bundle',
+    refresh: id === 'west-runtime' ? 'automatic' : 'manual', issuer: evidenceKeyId(ctx.issuer.publicKey),
     distribution: evidenceKeyId(ctx.delivery.publicKey), runtime: evidenceKeyId(ctx.runtime.publicKey) }));
   ctx.workflow = trust.confirm(ctx.id, 'checkout', operator.id, { snapshot: hash(snapshot), requiredPaths: [ctx.path],
     successCriterion: 'Authorize and settle a payment', maxAgeSeconds: 60, consumers }, now);
@@ -117,9 +119,16 @@ function apply(ctx) {
 }
 
 try {
-  prepare(east, ['pinned-verifier', 'partner-bundle']);
+  prepare(east, ['pinned-verifier', 'reload-process', 'partner-bundle']);
   prepare(west, ['west-runtime']);
   for (const ctx of fixture) probe(ctx, 'live', 'unverified', 'X25519');
+  const externalPartner = { kind: 'partner', ref: 'checkout-settlement-partner', name: 'External settlement partner' };
+  graph.configure(east.id, 'checkout', operator.id, { version: east.workflow.version, revision: null, sources: [], declared: [
+    { from: { kind: 'service', ref: east.id + '-api', name: 'Checkout API' }, to: externalPartner, relation: 'calls' },
+  ] }, now);
+  const preflightGraph = graph.view(east.id, 'checkout', now);
+  const graphProof = graph.report(east.id, 'checkout', { revision: preflightGraph.revision, subject: preflightGraph.root,
+    direction: 'dependencies', action: 'rotate' }, now).evidence;
   const before = fixture.map(ctx => ({ target: ctx.id, cbom: inventoryCbom(trust, topology, ctx.id, now).bom,
     impact: impactReport(trust, topology, ctx.id, { kind: 'certificate', id: ctx.retired }, now).evidence }));
   const plan = rollouts.create(east.id, 'checkout', operator, { version: east.workflow.version, policy: east.policy, since: at(),
@@ -134,18 +143,19 @@ try {
   assert.throws(() => rollouts.rotationRequest(plan.id, approver, 'exception', now), /passing shadow/);
   probe(east, 'rehearsal');
   stages(east, 'rehearsal', east.names[0], east.retired);
-  stages(east, 'rehearsal', east.names[1], null);
+  stages(east, 'rehearsal', east.names[1], east.retired);
+  stages(east, 'rehearsal', east.names[2], null);
   probe(west, 'rehearsal');
   stages(west, 'rehearsal', west.names[0]);
   const held = rollouts.export(plan.id, operator, now);
   assert.equal(verifyTrustExport(held, 'trust-rollout', east.scope, scopes, now).status, 'held');
   const request = rollouts.rotationRequest(plan.id, approver, 'exception', now);
-  assert.deepEqual(request.exposures.map(item => item.status), ['loaded-unknown', 'loaded-different-digest']);
+  assert.deepEqual(request.exposures.map(item => item.status), ['loaded-unknown', 'loaded-different-digest', 'loaded-different-digest']);
   assert.throws(() => authorize(request, 'Too long for this exposure', 16 * 60_000), /permitted window/);
-  rollouts.authorizeRotation(plan.id, approver, authorize(request, 'Short rehearsal permission for the two named gaps', 1000), now);
+  rollouts.authorizeRotation(plan.id, approver, authorize(request, 'Short rehearsal permission for the three named gaps', 1000), now);
   now += 1000;
-  assert.throws(() => submit(east, 'promote', {}), /partner-bundle.*pinned-verifier/);
-  const approved = authorize(request, 'Allow east corrective wave while the pinned verifier and partner are serviced', 30_000);
+  assert.throws(() => submit(east, 'promote', {}), /partner-bundle.*pinned-verifier.*reload-process/);
+  const approved = authorize(request, 'Allow east corrective wave while the verifier, process and partner are serviced', 30_000);
   rollouts.authorizeRotation(plan.id, approver, approved, now);
   stages(east, 'rehearsal', east.names[0], hash('unexpected older version'));
   assert.throws(() => submit(east, 'promote', {}), /pinned-verifier/);
@@ -155,14 +165,22 @@ try {
   apply(east);
   probe(east, 'live');
   stages(east, 'live', east.names[0], east.retired);
-  stages(east, 'live', east.names[1], null);
+  stages(east, 'live', east.names[1], east.retired);
+  stages(east, 'live', east.names[2], null);
   assert.throws(() => submit(west, 'promote', {}), /rotation-east needs current live replacement/);
   const interveningHold = rollouts.export(plan.id, operator, now);
   assert.equal(verifyTrustExport(interveningHold, 'trust-rollout', east.scope, scopes, now).retired, false);
   for (const consumer of east.names) stages(east, 'live', consumer);
   probe(east, 'live', 'accepted');
   assert.throws(() => submit(west, 'promote', {}), /retired-identity rejection/);
+  const incident = trust.view(east.id, now).workflows[0].incident;
+  assert.ok(incident.open);
+  trust.respond(east.id, 'checkout', operator.id, { incident: incident.id, request: randomUUID(), type: 'acknowledged', note: '' }, ++now);
+  trust.respond(east.id, 'checkout', operator.id, { incident: incident.id, request: randomUUID(), type: 'mitigation',
+    note: 'Updated the pinned verifier, reloaded the process, and confirmed the partner bundle before rechecking the retired identity.' }, ++now);
   probe(east, 'live');
+  const response = trust.exportIncident(east.id, 'checkout', incident.id, now);
+  assert.equal(verifyTrustExport(response, 'trust-incident', east.scope, scopes, now).recoveryVerified, true);
   submit(west, 'promote', {});
   apply(west);
   assert.throws(() => rollouts.complete(plan.id, operator, now), /Fresh post-cutover/);
@@ -183,8 +201,14 @@ try {
   [current.rotationLive[0], current.rotationLive[1]] = [current.rotationLive[1], current.rotationLive[0]];
   assert.throws(() => verifyTrustExport(seal(current, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now), /rotation-east/);
   if (process.env.TRUSTSPAN_ROTATION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ROTATION_EVIDENCE, JSON.stringify({
-    scope: 'Two isolated coordinator target fixtures with distinct signed workflow observations and release journals',
-    verification: fixture.map(ctx => ctx.config), before, held, interveningHold, completed, after,
+    schemaVersion: 1, scenario: 'emergency-rotation', sourceRevision: source,
+    environment: 'Two isolated coordinator target fixtures with distinct signed workflow observations and release journals',
+    manifest: { workflow: 'checkout', targets: fixture.map(ctx => ctx.id), externalPartner: externalPartner.ref,
+      consumers: { pinned: east.names[0], reload: east.names[1], external: east.names[2] },
+      faults: ['Pinned predecessor', 'Missed process reload', 'Unavailable partner runtime evidence', 'Retired identity still accepted'],
+      expected: 'Hold the next wave until required paths verify replacement use and reject the retired identity.',
+      verifier: 'node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit]' },
+    verification: fixture.map(ctx => ctx.config), before, graphProof, held, interveningHold, response, completed, after,
   }, null, 2) + '\n');
   console.log('Emergency rotation verified scoped and expiring approval, changing exposure, independent target gates, hard holds, and offline retirement.');
 } finally {
