@@ -74,6 +74,12 @@ Leave the certificate names blank for discovery, or enroll specific names. The c
 
 Issuer-side revocation and compromise require separate evidence. Run `node test/control/azure-key-vault.mjs` to reproduce the local OAuth and vault fixture. Live Azure tenant qualification remains open.
 
+### Approve retirement of a Key Vault certificate version
+
+Under **Issuer lifecycle**, open **Enable Key Vault version retirement**. Enroll a separate Entra application in the same tenant with certificate update access to the intended Key Vault certificates. Pin the issuing CA certificate. Refresh the source, open the earlier version, and request a disable action against its current replacement. Trustspan includes known enrolled paths that previously used the old leaf or still have a matching topology association. Each affected location must pass a fresh signed workflow check with the exact replacement version's public certificate before dispatch. [Azure Key Vault certificate version updates](https://learn.microsoft.com/en-us/rest/api/keyvault/certificates/update-certificate/update-certificate)
+
+Independent approval covers the old version and fingerprint, the replacement, the affected paths, and the reason for the change. Trustspan updates the approved certificate object's enabled attribute and reads it back with the inventory credential. If the write response is lost, use **Check Key Vault version status** to reconcile it. A fresh signed check at each affected location confirms the replacement still works after read-back. Key and secret versions, copies already deployed to clients, and CA revocation have their own controls. Live tenant qualification remains open.
+
 ### Approve an ACM renewal
 
 Register a separate role for the same AWS account with `TRUSTSPAN_AWS_ACM_WRITE_ROLES` or Helm `trustIntegrations.awsAcmWriteRoles`. Scope `acm:RenewCertificate` to the enrolled certificate ARNs. In **Issuer lifecycle**, enable ACM renewal actions, select that role, and pin the issuing CA certificate. ACM requires a previously exported certificate for forced renewal. It charges a fee for forced renewal of exportable public certificates. [ACM authorization reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_acm.html) · [Force certificate renewal](https://docs.aws.amazon.com/acm/latest/userguide/force-certificate-renewal.html)

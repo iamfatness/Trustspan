@@ -12,7 +12,9 @@ const knownProviders = ['vault-pki', 'digicert', 'adcs', 'aws-acm', 'azure-key-v
 const day = 86400000;
 const azureApiVersion = '2025-07-01';
 const azureVaultOrigin = /^https:\/\/[a-z][a-z0-9-]{1,22}[a-z0-9]\.vault\.azure\.net$/;
-const azureCertificateName = /^[a-z0-9-]{1,127}$/;
+export const azureCertificateName = /^[a-z0-9-]{1,127}$/;
+export const azureCertificateVersion = /^[0-9a-f]{32}$/;
+export { azureVaultOrigin };
 
 async function get(fetcher, origin, path, headers, pem = false, body, method = 'POST') {
   const response = await fetcher(new URL(path, origin), { headers, redirect: 'error', signal: AbortSignal.timeout(15000),
@@ -95,9 +97,50 @@ function azureCertificateId(value, origin, kind) {
   const fields = url.pathname.toLowerCase().split('/');
   assert.ok(url.origin === origin && !url.username && !url.password && !url.search && !url.hash && fields[1] === 'certificates' &&
     azureCertificateName.test(fields[2]) && (kind === 'catalog' ? fields.length === 3 || fields.length === 4 && fields[3] === 'pending' :
-      fields.length === 4 && (kind === 'pending' ? fields[3] === 'pending' : /^[0-9a-f]{32}$/.test(fields[3]))),
+      fields.length === 4 && (kind === 'pending' ? fields[3] === 'pending' : azureCertificateVersion.test(fields[3]))),
   'Key Vault returned a certificate outside the enrolled vault or invalid version');
   return { name: fields[2], version: fields[3] };
+}
+
+export function azureVaultToken(provider, secret, fetcher, clientId = provider.azure.clientId) {
+  return azureBearer({ tenantId: provider.azure.tenantId, clientId }, secret, 'https://vault.azure.net/.default', fetcher);
+}
+
+function azureVaultLeaf(provider, payload, name, version = null) {
+  const identity = azureCertificateId(payload?.id, provider.origin, 'version');
+  assert.ok(identity.name === name && (!version || identity.version === version),
+    'Key Vault returned a different certificate name or version');
+  assert.ok(typeof payload.cer === 'string' && /^[a-z0-9+/_-]+={0,2}$/i.test(payload.cer) &&
+    typeof payload.attributes?.enabled === 'boolean', 'Key Vault did not return a public certificate and enabled status');
+  const leaf = new X509Certificate(Buffer.from(payload.cer, 'base64'));
+  if (payload.x5t !== undefined) assert.equal(Buffer.from(payload.x5t, 'base64url').toString('hex'),
+    leaf.fingerprint.replaceAll(':', '').toLowerCase(), 'Key Vault certificate thumbprint differs from the public leaf');
+  return { leaf, version: identity.version, enabled: payload.attributes.enabled };
+}
+
+export async function azureVaultCertificate(provider, token, fetcher, name, version = null) {
+  assert.ok(provider.kind === 'azure-key-vault' && azureVaultOrigin.test(provider.origin));
+  assert.match(name, azureCertificateName);
+  if (version !== null) assert.match(version, azureCertificateVersion);
+  assert.ok(!provider.azure.certificates.length || provider.azure.certificates.includes(name),
+    'Choose a certificate in the enrolled Key Vault scope');
+  const headers = { authorization: 'Bearer ' + token, accept: 'application/json' };
+  const payload = await get(fetcher, provider.origin, '/certificates/' + name + '/' + (version ?? '') + '?api-version=' + azureApiVersion, headers);
+  return azureVaultLeaf(provider, payload, name, version);
+}
+
+export async function disableAzureVaultCertificate(provider, token, fetcher, name, version) {
+  assert.ok(provider.kind === 'azure-key-vault' && azureVaultOrigin.test(provider.origin));
+  assert.match(name, azureCertificateName);
+  assert.match(version, azureCertificateVersion);
+  assert.ok(!provider.azure.certificates.length || provider.azure.certificates.includes(name),
+    'Choose a certificate in the enrolled Key Vault scope');
+  const headers = { authorization: 'Bearer ' + token, accept: 'application/json', 'content-type': 'application/json' };
+  const payload = await get(fetcher, provider.origin, '/certificates/' + name + '/' + version + '?api-version=' + azureApiVersion,
+    headers, false, { attributes: { enabled: false } }, 'PATCH');
+  const result = azureVaultLeaf(provider, payload, name, version);
+  assert.equal(result.enabled, false, 'Key Vault has not confirmed the version was disabled');
+  return result;
 }
 
 async function azureOperation(provider, fetcher, headers, name) {
@@ -117,7 +160,7 @@ async function azureOperation(provider, fetcher, headers, name) {
 
 async function readAzureVault(provider, secret, fetcher, previous) {
   const { certificates: enrolled } = provider.azure;
-  const token = await azureBearer(provider.azure, secret, 'https://vault.azure.net/.default', fetcher);
+  const token = await azureVaultToken(provider, secret, fetcher);
   const headers = { authorization: 'Bearer ' + token, accept: 'application/json' };
   const names = new Set(enrolled);
   const pages = new Set();
@@ -135,22 +178,15 @@ async function readAzureVault(provider, secret, fetcher, previous) {
   }
   const { certificates: rows } = await inBatches([...names].slice(0, maxRecords), async name => {
     const [payload, operation] = await Promise.all([
-      get(fetcher, provider.origin, '/certificates/' + name + '/?api-version=' + azureApiVersion, headers)
+      azureVaultCertificate(provider, token, fetcher, name)
         .catch(error => { if ([404, 410].includes(error.status)) return null; throw error; }),
       azureOperation(provider, fetcher, headers, name),
     ]);
     if (!payload) {
       return { operation, leaf: null, missing: !operation || ['completed', 'unverified'].includes(operation.status) };
     }
-    const identity = azureCertificateId(payload.id, provider.origin, 'version');
-    assert.equal(identity.name, name, 'Key Vault returned a different certificate name');
-    assert.ok(typeof payload.cer === 'string' && /^[a-z0-9+/_-]+={0,2}$/i.test(payload.cer) &&
-      typeof payload.attributes?.enabled === 'boolean', 'Key Vault did not return a public certificate and enabled status');
-    const cert = new X509Certificate(Buffer.from(payload.cer, 'base64'));
-    if (payload.x5t !== undefined) assert.equal(Buffer.from(payload.x5t, 'base64url').toString('hex'),
-      cert.fingerprint.replaceAll(':', '').toLowerCase(), 'Key Vault certificate thumbprint differs from the public leaf');
-    return { operation, leaf: certificateMetadata(cert, { externalId: name, azureVersion: identity.version,
-      providerStatus: payload.attributes.enabled ? 'issued' : 'disabled', reason: null, revokedAt: null }) };
+    return { operation, leaf: certificateMetadata(payload.leaf, { externalId: name, azureVersion: payload.version,
+      providerStatus: payload.enabled ? 'issued' : 'disabled', reason: null, revokedAt: null }) };
   });
   const leaves = rows.flatMap(row => row.leaf ? [row.leaf] : []);
   const operations = rows.flatMap(row => row.operation ? [row.operation] : []);
@@ -165,8 +201,19 @@ async function readAzureVault(provider, secret, fetcher, previous) {
       azureUnverified: !latest, ...(latest && { azureSuperseded: true }) });
     history.set(certificate.externalId, records);
   }
-  return { certificates: [...leaves, ...[...history.values()].flat()], operations, skipped, total: names.size,
-    complete: !next && names.size <= maxRecords && !skipped && operations.every(operation => operation.status !== 'unverified') };
+  const { certificates: historical } = await inBatches([...history.values()].flat(), async row => {
+    if (row.azureUnverified || !row.azureVersion) return row;
+    try {
+      const { leaf, enabled } = await azureVaultCertificate(provider, token, fetcher, row.externalId, row.azureVersion);
+      if (leaf.fingerprint256.replaceAll(':', '').toLowerCase() !== row.fingerprint) return { ...row, azureUnverified: true };
+      return { ...row, providerStatus: enabled ? 'issued' : 'disabled' };
+    } catch {
+      return { ...row, azureUnverified: true };
+    }
+  });
+  return { certificates: [...leaves, ...historical], operations, skipped, total: names.size,
+    complete: !next && names.size <= maxRecords && !skipped && !historical.some(row => row.azureUnverified) &&
+      operations.every(operation => operation.status !== 'unverified') };
 }
 
 export async function readIssuer(provider, token, fetcher = fetch, previous = null) {

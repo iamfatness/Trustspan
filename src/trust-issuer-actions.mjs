@@ -5,7 +5,9 @@ import { isIP } from 'node:net';
 import { digest, freshness, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { assessImpact } from './trust-impact.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { acmRenewable, certificateMetadata, digiCertRequest, digiId, vaultRequest } from './trust-issuers.mjs';
+import { acmRenewable, azureCertificateName, azureCertificateVersion, azureVaultCertificate, azureVaultOrigin, azureVaultToken,
+  certificateMetadata, digiCertRequest, digiId, disableAzureVaultCertificate, vaultRequest } from './trust-issuers.mjs';
+import { azureGuid } from './trust-azure-auth.mjs';
 import { digiCrlEvidence, eligibleDigiOrder, fetchDigiCrl, issuerCrlEvidence, readDigiOrder, readDigiRequest, sendDigiAction, validateCrlUrl } from './trust-digicert-actions.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { restoreSchema } from './restore-guard.mjs';
@@ -116,11 +118,19 @@ function checkAcmReplacement(cert, original, issuer, proposal, dispatchedAt, now
     cert.validToDate.getTime() > now, 'ACM replacement validity does not match this renewal');
 }
 
+function checkAzureCertificatePair(original, replacement, issuer, now) {
+  expectedLeaf(original, issuer);
+  expectedLeaf(replacement, issuer);
+  assert.notEqual(fingerprint(original), fingerprint(replacement), 'The Key Vault replacement must be a different certificate');
+  assert.ok(replacement.validFromDate.getTime() <= now && replacement.validToDate.getTime() > now,
+    'Use a currently valid Key Vault replacement certificate');
+}
+
 export function issuerApproval(proposal, at) {
   const { id, ...body } = proposal;
   assert.equal(hash(body), id, 'The issuer proposal digest does not match');
   assert.match(body.targetSha256, sha256);
-  assert.ok(['renew', 'revoke'].includes(body.action));
+  assert.ok(['renew', 'revoke'].includes(body.action) || body.action === 'disable-version' && body.providerKind === 'azure-key-vault');
   return { schemaVersion: 1, kind: 'issuer-action-approval', action: body.action, actionId: id, targetSha256: body.targetSha256,
     proposalSha256: hash(proposal), at };
 }
@@ -162,7 +172,8 @@ export class IssuerActions {
 
   provider(target, id) {
     const item = this.issuers.providers(target).find(source => source.id === id);
-    assert.ok(['vault-pki', 'digicert', 'aws-acm'].includes(item?.config.kind), 'Managed actions require a Vault PKI, DigiCert or ACM connection');
+    assert.ok(['vault-pki', 'digicert', 'aws-acm', 'azure-key-vault'].includes(item?.config.kind),
+      'Managed actions require a Vault PKI, DigiCert, ACM or Key Vault connection');
     return item;
   }
 
@@ -192,6 +203,21 @@ export class IssuerActions {
       const scope = this.setup.scope(target);
       if (input.configuration === null) {
         this.db.prepare('DELETE FROM trust_issuer_writes WHERE scope=? AND provider=?').run(scope, provider.id);
+      } else if (provider.config.kind === 'azure-key-vault') {
+        requireShape(input.configuration, ['clientId', 'issuerCertificate']);
+        assert.match(input.configuration.clientId, azureGuid, 'Enter the Key Vault action application ID');
+        const clientId = input.configuration.clientId.toLowerCase();
+        assert.notEqual(clientId, provider.config.azure.clientId, 'Use a separate Key Vault action application');
+        assert.ok(typeof input.token === 'string' && input.token.length <= 4096 && !/[\s\0]/.test(input.token), 'Enter the Key Vault action application secret');
+        assert.ok(input.token || existing?.providerRevision === provider.revision && existing.clientId === clientId,
+          'Enter the secret for this Key Vault action application');
+        const currentToken = input.token || this.setup.open(target, existing.secret).token;
+        assert.notEqual(currentToken, this.setup.open(target, provider.secret).token, 'Use separate inventory and action credentials');
+        const secret = input.token ? this.setup.secretBox(target, { token: currentToken }) : existing.secret;
+        const issuer = certificate(input.configuration.issuerCertificate);
+        assert.ok(issuer.ca, 'Pin the issuing CA certificate');
+        this.#saveAccess(scope, provider, { providerRevision: provider.revision, clientId, issuerCertificate: issuer.toString(),
+          issuerFingerprint: fingerprint(issuer) }, secret, existing);
       } else if (provider.config.kind === 'aws-acm') {
         requireShape(input.configuration, ['awsRole', 'issuerCertificate', ...(Object.hasOwn(input.configuration, 'privateCa') ? ['privateCa'] : [])]);
         const { awsRole, issuerCertificate, privateCa } = input.configuration;
@@ -311,6 +337,82 @@ export class IssuerActions {
     return this.db.prepare('SELECT hold_id FROM restore_guard WHERE singleton=1').get()?.hold_id ?? null;
   }
 
+  #azureImpact(target, previous, now) {
+    const previousIdentity = fingerprint(previous);
+    const affected = new Set(this.#impact(target, previousIdentity, now).map(row => row.workflow + ':' + row.path));
+    const scope = this.trust.scope(target);
+    const history = this.db.prepare('SELECT document FROM trust_checks WHERE scope=? AND observed_at>=? AND observed_at<=?');
+    for (const row of history.iterate(scope.selected.targetSha256, previous.validFromDate.toISOString(), date(now))) {
+      const document = JSON.parse(row.document);
+      const recorded = JSON.parse(Buffer.from(document.payload, 'base64url'));
+      if (recorded.lane !== 'live' || recorded.identitySha256 !== previousIdentity) continue;
+      if (affected.has(recorded.workflow + ':' + recorded.path)) continue;
+      const { payload } = openSignedEnvelope(document, 'workflow-check', scope.trust.evidenceKeys);
+      affected.add(payload.workflow + ':' + payload.path);
+    }
+    const impact = this.trust.view(target, now).workflows.flatMap(workflow => workflow.health.paths
+      .filter(path => affected.has(workflow.id + ':' + path.path.id))
+      .flatMap(path => pathChecks(path).map(check => ({ workflow: workflow.id, version: workflow.version,
+        policy: workflow.policy, path: path.path.id, vantage: check.vantage ?? null, owner: path.owner?.id ?? null,
+        monitored: Boolean(workflow.policy) }))));
+    assert.ok(impact.length && impact.length <= 64 && impact.every(row => row.owner && row.monitored),
+      'Link the older Key Vault certificate to an owned and monitored workflow');
+    return impact.sort((a, b) => hash(a).localeCompare(hash(b)));
+  }
+
+  #azurePreparation(target, proposal, now) {
+    const observations = this.#workflowProof(target, proposal, now);
+    assert.ok(!observations.unresolved.length && azureVersionClients(proposal, observations.proofs, date(now)),
+      'Verify the exact Key Vault replacement at every affected location before disabling the predecessor');
+    return observations.proofs;
+  }
+
+  async #checkAzureVersions(target, provider, access, proposal, enabled) {
+    const token = await azureVaultToken(provider.config, this.setup.open(target, provider.secret).token, this.fetcher);
+    const [original, replacement] = await Promise.all([
+      azureVaultCertificate(provider.config, token, this.fetcher, proposal.certificateName, proposal.certificateVersion),
+      azureVaultCertificate(provider.config, token, this.fetcher, proposal.certificateName),
+    ]);
+    assert.equal(original.enabled, enabled, enabled ? 'The selected Key Vault certificate version is already disabled' :
+      'Key Vault has not confirmed the exact version was disabled');
+    assert.ok(replacement.enabled && replacement.version !== original.version, 'Keep an enabled current Key Vault replacement');
+    checkAzureCertificatePair(original.leaf, replacement.leaf, certificate(access.issuerCertificate), Date.now());
+    assert.deepEqual(leafNames(replacement.leaf, true), leafNames(original.leaf, true), 'The Key Vault replacement certificate names changed');
+    assert.deepEqual(usage(replacement.leaf), usage(original.leaf), 'The Key Vault replacement key usages changed');
+    if (proposal.fingerprint) assert.equal(fingerprint(original.leaf), proposal.fingerprint, 'Key Vault predecessor identity changed');
+    if (proposal.replacementFingerprint) {
+      assert.ok(replacement.version === proposal.replacementVersion && fingerprint(replacement.leaf) === proposal.replacementFingerprint,
+        'The current Key Vault replacement differs from the approved version');
+    }
+    return { original, replacement };
+  }
+
+  async #proposeAzureVersion(target, principal, input, provider, access) {
+    requireShape(input, ['provider', 'fingerprint', 'action', 'reason', 'certificateName', 'certificateVersion',
+      'replacementVersion', 'replacementFingerprint']);
+    assert.equal(input.action, 'disable-version', 'Choose a Key Vault certificate version to disable');
+    assert.match(input.certificateName, azureCertificateName);
+    assert.match(input.certificateVersion, azureCertificateVersion);
+    assert.match(input.replacementVersion, azureCertificateVersion);
+    assert.match(input.replacementFingerprint, sha256);
+    const { original, replacement } = await this.#checkAzureVersions(target, provider, access, input, true);
+    return this.trust.transaction(() => {
+      const now = Date.now();
+      const current = this.#connection(target, provider.id);
+      assert.equal(current.provider.revision, provider.revision, 'Issuer connection changed');
+      assert.equal(current.access.revision, access.revision, 'Issuer action settings changed');
+      const body = { targetSha256: this.setup.scope(target), provider: provider.id, providerRevision: provider.revision,
+        accessRevision: access.revision, issuerFingerprint: access.issuerFingerprint, action: input.action,
+        providerKind: 'azure-key-vault', certificateName: input.certificateName, certificateVersion: original.version,
+        vaultOrigin: provider.config.origin, fingerprint: input.fingerprint, serial: original.leaf.serialNumber,
+        replacementVersion: replacement.version, replacementFingerprint: fingerprint(replacement.leaf),
+        operator: principal.id, reason: input.reason.trim(), at: date(now), generation: this.#generation(),
+        impact: this.#azureImpact(target, original.leaf, now) };
+      this.#azurePreparation(target, body, now);
+      return this.#insertAction(target, body, null);
+    });
+  }
+
   #insertAction(target, body, csr) {
     const proposal = { ...body, id: hash(body) };
     const current = this.db.prepare('SELECT id FROM trust_issuer_actions WHERE scope=? AND provider=? AND fingerprint=? AND action=?' +
@@ -387,6 +489,7 @@ export class IssuerActions {
     assert.match(input.fingerprint, sha256);
     assert.ok(typeof input.reason === 'string' && input.reason.trim().length >= 10 && input.reason.length <= 1200, 'Record the certificate change reason');
     const { provider, access } = this.#connection(target, input.provider);
+    if (provider.config.kind === 'azure-key-vault') return this.#proposeAzureVersion(target, principal, input, provider, access);
     const acm = provider.config.kind === 'aws-acm';
     if (acm && input.action === 'revoke') return this.#proposePca(target, principal, input, provider, access);
     requireShape(input, ['provider', 'fingerprint', 'action', 'reason', 'csr', ...(acm ? ['certificateArn'] : [])]);
@@ -480,6 +583,7 @@ export class IssuerActions {
     assert.equal(record.status, 'approved', 'Independent approval is required');
     const { access, provider } = this.#checkedConnection(target, proposal);
     if (proposal.providerKind === 'aws-pca') return this.#executePca(target, record, provider, access);
+    if (proposal.providerKind === 'azure-key-vault') return this.#executeAzureVersion(target, record, provider, access);
     const acm = proposal.providerKind === 'aws-acm';
     const previous = await this.#read(target, provider, proposal.certificateArn ?? proposal.certificateId ?? proposal.serial);
     assert.equal(fingerprint(previous.leaf), proposal.fingerprint, 'The target serial no longer matches the approved leaf');
@@ -570,6 +674,10 @@ export class IssuerActions {
       assert.equal(serial, null, 'ACM renewal is reconciled on the approved certificate ARN');
       return this.#reconcileAcm(target, id);
     }
+    if (record.proposal.providerKind === 'azure-key-vault') {
+      assert.equal(serial, null, 'Key Vault read-back uses the approved certificate version');
+      return this.#reconcileAzureVersion(target, id);
+    }
     const { provider } = this.#checkedConnection(target, record.proposal);
     return this.#reconcile(target, id, provider, record.proposal.action === 'revoke' ? record.proposal.serial : serial);
   }
@@ -596,9 +704,65 @@ export class IssuerActions {
       return true;
     });
     if (!claimed) return this.read(target, proposal.id);
-    return this.#submitAwsIssuer(target, proposal.id, () => this.issuers.acm.revoke(target, provider.config.aws,
+    return this.#submitProviderAction(target, proposal.id, () => this.issuers.acm.revoke(target, provider.config.aws,
       access.awsRole, proposal.certificateArn, proposal.privateCa.authority, proposal.serial, proposal.revocationReason),
     () => this.#reconcilePca(target, proposal.id), 'AWS Private CA revocation');
+  }
+
+  async #executeAzureVersion(target, record, provider, access) {
+    const { proposal } = record;
+    const token = await azureVaultToken(provider.config, this.setup.open(target, access.secret).token, this.fetcher, access.clientId);
+    const { original, replacement } = await this.#checkAzureVersions(target, provider, access, proposal, true);
+    const claimed = this.trust.transaction(() => {
+      const current = this.read(target, proposal.id);
+      if (current.status !== 'approved') return false;
+      assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+      assert.equal(this.#generation(), proposal.generation, 'Request new approval after coordinator restoration');
+      this.#checkedConnection(target, proposal);
+      assert.deepEqual(this.#azureImpact(target, original.leaf, Date.now()), proposal.impact,
+        'The affected Key Vault workflow scope changed; review a new request');
+      const now = Date.now();
+      validatedApproval(current.approval.document, proposal, this.trust.scope(target), now);
+      const preparation = this.#azurePreparation(target, proposal, now);
+      const busy = this.db.prepare("SELECT 1 FROM trust_issuer_actions WHERE id!=? AND status IN ('dispatching','uncertain','provider-pending') AND" +
+        " json_extract(document,'$.proposal.vaultOrigin')=? AND json_extract(document,'$.proposal.certificateName')=?")
+        .get(proposal.id, proposal.vaultOrigin, proposal.certificateName);
+      assert.ok(!busy, 'Another action on this Key Vault certificate is awaiting provider confirmation');
+      this.#save({ ...current, status: 'dispatching', dispatchedAt: date(now), preparation,
+        dispatchedReplacement: replacement.leaf.toString() });
+      return true;
+    });
+    if (!claimed) return this.read(target, proposal.id);
+    return this.#submitProviderAction(target, proposal.id, async () => {
+      const disabled = await disableAzureVaultCertificate(provider.config, token, this.fetcher, proposal.certificateName, proposal.certificateVersion);
+      assert.equal(fingerprint(disabled.leaf), proposal.fingerprint, 'Key Vault returned a different certificate after dispatch');
+    }, () => this.#reconcileAzureVersion(target, proposal.id), 'Key Vault version disable', error => [400, 401, 403, 404].includes(error.status));
+  }
+
+  async #reconcileAzureVersion(target, id) {
+    const record = this.read(target, id);
+    if (['provider-applied', 'provider-rejected'].includes(record.status)) return record;
+    assert.ok(this.writable() && ['dispatching', 'provider-pending', 'uncertain'].includes(record.status),
+      'No Key Vault write is awaiting read-back');
+    const { proposal } = record;
+    const { provider, access } = this.#checkedConnection(target, proposal);
+    const token = await azureVaultToken(provider.config, this.setup.open(target, provider.secret).token, this.fetcher);
+    const previous = await azureVaultCertificate(provider.config, token, this.fetcher, proposal.certificateName, proposal.certificateVersion);
+    assert.ok(!previous.enabled && fingerprint(previous.leaf) === proposal.fingerprint,
+      'Key Vault has not confirmed the approved version is disabled');
+    const issuer = certificate(access.issuerCertificate);
+    expectedLeaf(previous.leaf, issuer);
+    const now = Date.now();
+    return this.trust.transaction(() => {
+      const current = this.read(target, id);
+      if (['provider-applied', 'provider-rejected'].includes(current.status)) return current;
+      assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+      this.#checkedConnection(target, proposal);
+      const { dispatchedReplacement, diagnostic, ...evidence } = current;
+      return this.#save({ ...evidence, status: 'provider-applied', providerResult: { at: date(now), enabled: false,
+        certificateVersion: previous.version, serial: previous.leaf.serialNumber, fingerprint: fingerprint(previous.leaf),
+        issuerCertificate: issuer.toString(), originalCertificate: previous.leaf.toString(), replacementCertificate: dispatchedReplacement } });
+    });
   }
 
   #assertAcmAvailable(proposal) {
@@ -638,15 +802,16 @@ export class IssuerActions {
 
   async #submitAcm(target, id, provider, access) {
     const { proposal } = this.read(target, id);
-    return this.#submitAwsIssuer(target, id, () => this.issuers.acm.renew(target, provider.config.aws, access.awsRole, proposal.certificateArn),
+    return this.#submitProviderAction(target, id, () => this.issuers.acm.renew(target, provider.config.aws, access.awsRole, proposal.certificateArn),
       () => this.#reconcileAcm(target, id), 'ACM renewal');
   }
 
-  async #submitAwsIssuer(target, id, dispatch, reconcile, operation) {
+  async #submitProviderAction(target, id, dispatch, reconcile, operation,
+    wasRejected = error => ['AccessDeniedException', 'InvalidArnException', 'ResourceNotFoundException', 'ValidationException'].includes(error.name)) {
     try {
       await dispatch();
     } catch (error) {
-      const rejected = ['AccessDeniedException', 'InvalidArnException', 'ResourceNotFoundException', 'ValidationException'].includes(error.name);
+      const rejected = wasRejected(error);
       return this.trust.transaction(() => {
         const current = this.read(target, id);
         if (current.status !== 'dispatching') return current;
@@ -768,8 +933,8 @@ export class IssuerActions {
     this.nextPollAt = now + 60_000;
     const configured = new Map([...targets].map(target => [this.setup.scope(target), target]));
     const query = this.db.prepare("SELECT id,scope,rowid AS sequence,json_extract(document,'$.proposal.providerKind') AS kind FROM trust_issuer_actions WHERE rowid>? AND" +
-      " ((status IN ('provider-pending','uncertain') AND json_extract(document,'$.proposal.providerKind') IN ('digicert','aws-acm','aws-pca')) OR" +
-      " (status='dispatching' AND json_extract(document,'$.proposal.providerKind') IN ('aws-acm','aws-pca') AND json_extract(document,'$.dispatchedAt')<=?))" +
+      " ((status IN ('provider-pending','uncertain') AND json_extract(document,'$.proposal.providerKind') IN ('digicert','aws-acm','aws-pca','azure-key-vault')) OR" +
+      " (status='dispatching' AND json_extract(document,'$.proposal.providerKind') IN ('aws-acm','aws-pca','azure-key-vault') AND json_extract(document,'$.dispatchedAt')<=?))" +
       ' ORDER BY rowid LIMIT 16');
     const candidates = query.all(this.pollCursor, date(now - 60_000));
     if (!candidates.length) this.pollCursor = 0;
@@ -780,7 +945,7 @@ export class IssuerActions {
       this.polling.add(id);
       const target = configured.get(scope);
       const result = kind === 'aws-pca' ? this.#reconcilePca(target, id) : kind === 'aws-acm' ?
-        this.#reconcileAcm(target, id) : this.#reconcileDigi(target, id);
+        this.#reconcileAcm(target, id) : kind === 'azure-key-vault' ? this.#reconcileAzureVersion(target, id) : this.#reconcileDigi(target, id);
       void result.catch(() => {}).finally(() => this.polling.delete(id));
     }
   }
@@ -832,7 +997,7 @@ export class IssuerActions {
     const scope = this.setup.scope(target);
     return this.db.prepare('SELECT document FROM trust_issuer_actions WHERE scope=? ORDER BY rowid DESC LIMIT 30').all(scope)
       .map(row => {
-        const { dispatchedCertificate, replacementProof, ...record } = JSON.parse(row.document);
+        const { dispatchedCertificate, dispatchedReplacement, replacementProof, preparation, ...record } = JSON.parse(row.document);
         if (record.providerResult?.crlPem) {
           const { crlPem, ...providerResult } = record.providerResult;
           return { ...record, providerResult };
@@ -841,34 +1006,54 @@ export class IssuerActions {
       });
   }
 
+  #workflowProof(target, proposal, now, cutoff = '') {
+    const proofs = [];
+    const unresolved = [];
+    const ids = [...new Set(proposal.impact.map(item => item.workflow))];
+    const enrolled = new Map(this.trust.list(target).map(workflow => [workflow.id, workflow]));
+    for (const id of ids) {
+      const checks = proposal.impact.filter(item => item.workflow === id);
+      const workflow = enrolled.get(id);
+      if (!workflow?.policy || checks.some(item => !item.monitored || item.version !== workflow.version ||
+          item.policy && item.policy !== workflow.policy)) {
+        unresolved.push(...checks);
+        continue;
+      }
+      const since = [workflow.monitoringSince, cutoff].sort().at(-1);
+      proofs.push({ workflow: id, version: workflow.version, policy: workflow.policy, maxAgeSeconds: workflow.maxAgeSeconds,
+        lane: 'live', since, at: date(now), ...this.trust.evaluate(target, workflow, workflow.policy, now, since) });
+    }
+    return { proofs, unresolved };
+  }
+
   report(target, id, now = Date.now()) {
     const record = this.read(target, id);
     const scope = this.trust.scope(target);
-    const observations = [];
-    const unresolved = [];
-    if (record.status === 'provider-applied') {
-      const ids = [...new Set(record.proposal.impact.map(item => item.workflow))];
-      const enrolled = new Map(this.trust.list(target).map(workflow => [workflow.id, workflow]));
-      for (const id of ids) {
-        const checks = record.proposal.impact.filter(item => item.workflow === id);
-        const workflow = enrolled.get(id);
-        if (!workflow?.policy || checks.some(item => !item.monitored || item.version !== workflow.version)) {
-          unresolved.push(...checks);
-          continue;
-        }
-        const since = [workflow.monitoringSince, record.providerResult.at].sort().at(-1);
-        observations.push({ workflow: id, version: workflow.version, policy: workflow.policy, maxAgeSeconds: workflow.maxAgeSeconds,
-          lane: 'live', since, at: date(now), ...this.trust.evaluate(target, workflow, workflow.policy, now, since) });
-      }
-    }
+    const { proofs: observations, unresolved } = record.status === 'provider-applied' ?
+      this.#workflowProof(target, record.proposal, now, record.providerResult.at) : { proofs: [], unresolved: [] };
     const client = issuerClientState(record, observations, unresolved);
     const report = { schemaVersion: 1, kind: 'issuer-action-report', at: date(now), ...record, observations, unresolved, client };
     return { ...report, evidence: seal(report, scope.privateKey) };
   }
 }
 
+export function azureVersionClients(proposal, observations, at, cutoff = '') {
+  return proposal.impact.length > 0 && proposal.impact.every(item => {
+    const proof = observations.find(row => row.workflow === item.workflow && row.version === item.version && row.policy === item.policy);
+    const path = proof?.paths.find(row => row.path.id === item.path);
+    const check = path && pathChecks(path).find(row => (row.vantage ?? null) === item.vantage);
+    return proof?.at === at && path?.owner?.id === item.owner && check?.evidence && check.status === 'healthy' &&
+      check.identitySha256 === proposal.replacementFingerprint && check.observedAt > cutoff && check.observedAt <= at &&
+      check.expiresAt > at && (!check.outcome || check.outcome.observedAt > cutoff) &&
+      !check.decisions?.some(decision => decision.observedAt <= cutoff);
+  });
+}
+
 export function issuerClientState(record, observations, unresolved) {
   if (record.status !== 'provider-applied' || unresolved.length || !record.proposal.impact.length) return 'unverified';
+  if (record.proposal.providerKind === 'azure-key-vault') {
+    return azureVersionClients(record.proposal, observations, record.at ?? observations[0]?.at, record.providerResult.at) ? 'verified' : 'unverified';
+  }
   return record.proposal.impact.every(item => {
     const matching = observations.find(proof => proof.workflow === item.workflow && proof.version === item.version);
     const path = matching?.paths.find(row => row.path.id === item.path);
@@ -886,6 +1071,17 @@ export function verifyIssuerApproval(record, scope) {
   const { proposal, approval, dispatchedAt } = record;
   issuerApproval(proposal, proposal.at);
   assert.equal(proposal.targetSha256, scope.selected.targetSha256);
+  if (proposal.providerKind === 'azure-key-vault') {
+    assert.equal(proposal.action, 'disable-version');
+    assert.match(proposal.vaultOrigin, azureVaultOrigin);
+    assert.match(proposal.certificateName, azureCertificateName);
+    assert.match(proposal.certificateVersion, azureCertificateVersion);
+    assert.match(proposal.replacementVersion, azureCertificateVersion);
+    assert.match(proposal.replacementFingerprint, sha256);
+    assert.notEqual(proposal.certificateVersion, proposal.replacementVersion);
+    assert.notEqual(proposal.fingerprint, proposal.replacementFingerprint);
+    assert.ok(proposal.impact.length && proposal.impact.every(row => row.monitored && row.owner && sha256.test(row.policy)));
+  }
   if (proposal.providerKind === 'aws-acm') {
     assert.ok(proposal.action === 'renew' && ['PRIVATE', 'AMAZON_ISSUED'].includes(proposal.certificateType) &&
       proposal.replacement && proposal.signingRole === null && proposal.ttlHours === null && proposal.impact.length &&
@@ -927,7 +1123,16 @@ export function verifyIssuerApproval(record, scope) {
     assert.equal(fingerprint(issuer), proposal.issuerFingerprint);
     assert.equal(fingerprint(original), proposal.fingerprint);
     assert.equal(rawSerial(original.serialNumber), rawSerial(proposal.serial));
-    if (proposal.action === 'renew') {
+    if (proposal.action === 'disable-version') {
+      const result = record.providerResult;
+      assert.equal(result.enabled, false);
+      assert.equal(result.certificateVersion, proposal.certificateVersion);
+      assert.equal(result.fingerprint, proposal.fingerprint);
+      assert.equal(rawSerial(result.serial), rawSerial(proposal.serial));
+      const replacement = certificate(result.replacementCertificate);
+      assert.equal(fingerprint(replacement), proposal.replacementFingerprint);
+      checkAzureCertificatePair(original, replacement, issuer, Date.parse(dispatchedAt));
+    } else if (proposal.action === 'renew') {
       const cert = certificate(record.providerResult.certificate);
       assert.equal(fingerprint(cert), record.providerResult.fingerprint);
       assert.equal(rawSerial(cert.serialNumber), rawSerial(record.providerResult.serial));

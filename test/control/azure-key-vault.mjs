@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, X509Certificate } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { seal, target as enrollment } from '../../src/operator-evidence.mjs';
+import { evidenceKeyId, seal, target as enrollment } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { IssuerLifecycle, readIssuer } from '../../src/trust-issuers.mjs';
+import { IssuerActions, issuerApproval } from '../../src/trust-issuer-actions.mjs';
+import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { TrustSetup } from '../../src/trust-setup.mjs';
 import { TrustTopology } from '../../src/trust-topology.mjs';
@@ -17,11 +19,20 @@ import { TrustTopology } from '../../src/trust-topology.mjs';
 const dir = mkdtempSync(join(tmpdir(), 'trustspan-key-vault-'));
 const db = new DatabaseSync(':memory:');
 try {
+  const ca = join(dir, 'fixture-ca.pem');
+  const caKey = join(dir, 'fixture-ca.key');
+  const extensions = join(dir, 'fixture-ext.conf');
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc',
+    '-days', '90', '-subj', '/CN=Fixture Key Vault CA', '-addext', 'basicConstraints=critical,CA:TRUE',
+    '-out', ca, '-keyout', caKey], { stdio: 'ignore' });
+  writeFileSync(extensions, 'basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:checkout.fixture\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\n');
   const leaf = serial => {
     const file = join(dir, serial + '.pem');
-    execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc',
-      '-days', '60', '-set_serial', serial, '-subj', '/CN=checkout.fixture', '-addext', 'subjectAltName=DNS:checkout.fixture',
-      '-out', file, '-keyout', join(dir, serial + '.key')], { stdio: 'ignore' });
+    const csr = join(dir, serial + '.csr');
+    execFileSync('openssl', ['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc',
+      '-subj', '/CN=checkout.fixture', '-out', csr, '-keyout', join(dir, serial + '.key')], { stdio: 'ignore' });
+    execFileSync('openssl', ['x509', '-req', '-in', csr, '-CA', ca, '-CAkey', caKey, '-extfile', extensions,
+      '-days', '60', '-set_serial', serial, '-out', file], { stdio: 'ignore' });
     const cert = new X509Certificate(readFileSync(file));
     return { fingerprint: cert.fingerprint256.replaceAll(':', '').toLowerCase(), der: cert.raw.toString('base64'),
       thumbprint: Buffer.from(cert.fingerprint.replaceAll(':', ''), 'hex').toString('base64url') };
@@ -33,6 +44,9 @@ try {
   const clientId = '22222222-3333-4444-5555-666666666666';
   const secret = 'fixture-only-entra-secret';
   const bearer = 'fixture.access.token';
+  const writeBearer = 'fixture.action.token';
+  const writer = '33333333-4444-5555-6666-777777777777';
+  const writerSecret = 'fixture-only-action-secret';
   const currentVersion = 'b'.repeat(32);
   const firstVersion = 'a'.repeat(32);
   const config = { id: 'azure-checkout', revision: null, token: secret, provider: { kind: 'azure-key-vault', label: 'Checkout Key Vault',
@@ -46,6 +60,9 @@ try {
   let operationUnavailable = false;
   let pendingOnly = false;
   let mismatchedOperation = false;
+  let previousEnabled = true;
+  let loseReply = false;
+  let writes = 0;
   const calls = [];
   const fetcher = async (url, options) => {
     assert.equal(options.redirect, 'error');
@@ -53,12 +70,24 @@ try {
     if (url.hostname === 'login.microsoftonline.com') {
       assert.equal(url.pathname, '/' + tenantId + '/oauth2/v2.0/token');
       assert.equal(options.method, 'POST');
-      assert.deepEqual(Object.fromEntries(options.body), { client_id: clientId, client_secret: secret, grant_type: 'client_credentials',
+      const writing = options.body.get('client_id') === writer;
+      assert.deepEqual(Object.fromEntries(options.body), { client_id: writing ? writer : clientId,
+        client_secret: writing ? writerSecret : secret, grant_type: 'client_credentials',
         scope: 'https://vault.azure.net/.default' });
       assert.equal(options.headers.authorization, undefined);
-      return Response.json({ token_type: 'Bearer', access_token: bearer });
+      return Response.json({ token_type: 'Bearer', access_token: writing ? writeBearer : bearer });
     }
     assert.equal(url.origin, origin);
+    if (options.method === 'PATCH') {
+      assert.equal(url.pathname, '/certificates/checkout/' + firstVersion);
+      assert.equal(options.headers.authorization, 'Bearer ' + writeBearer);
+      assert.deepEqual(JSON.parse(options.body), { attributes: { enabled: false } });
+      assert.equal(url.searchParams.get('api-version'), '2025-07-01');
+      previousEnabled = false;
+      writes += 1;
+      if (loseReply) throw new Error('Fixture lost the response after the Key Vault write');
+      return Response.json({ id: origin + url.pathname, cer: prior.der, attributes: { enabled: false } });
+    }
     assert.equal(options.method, undefined);
     assert.equal(options.headers.authorization, 'Bearer ' + bearer);
     assert.equal(url.searchParams.get('api-version'), '2025-07-01');
@@ -80,6 +109,9 @@ try {
       return Response.json({ id: origin + '/certificates/new-checkout/pending', status: 'failed', request_id: 'first-issuance' });
     }
     if (url.pathname === '/certificates/new-checkout/' && pendingOnly) return new Response(null, { status: 404 });
+    if (url.pathname === '/certificates/checkout/' + firstVersion) {
+      return Response.json({ id: origin + url.pathname, cer: prior.der, attributes: { enabled: previousEnabled } });
+    }
     assert.equal(url.pathname, '/certificates/checkout/');
     if (missing) return new Response(null, { status: 404 });
     const version = active === prior ? firstVersion : currentVersion;
@@ -88,13 +120,14 @@ try {
       sid: origin + '/secrets/checkout/' + version, tags: { private: 'fixture-private-tag' } });
   };
   const target = 'azure-stage';
-  const [coordinator, observer, approver] = Array.from({ length: 3 }, () => generateKeyPairSync('ed25519',
+  const [coordinator, observer, west, approver] = Array.from({ length: 4 }, () => generateKeyPairSync('ed25519',
     { privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } }));
   const manifest = { schemaVersion: 1, targetId: target, environment: 'stage', topology: 'operator-runner',
     profile: 'gateway-tls', policySha256: hash('Key Vault fixture') };
   const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey,
     trust: { schemaVersion: 1, environment: 'stage', targetSha256: enrollment(manifest).targetSha256,
-      maxObservationAgeSeconds: 120, maxApprovalAgeSeconds: 120, evidenceKeys: [observer.publicKey], approvalKeys: [approver.publicKey] } };
+      maxObservationAgeSeconds: 120, maxApprovalAgeSeconds: 120, evidenceKeys: [observer.publicKey, west.publicKey],
+      approvalKeys: [approver.publicKey] } };
   const scope = { ...verificationScope(verification), privateKey: coordinator.privateKey };
   const targets = new Map([[target, scope]]);
   const trust = new TrustOperations(db, targets);
@@ -102,6 +135,7 @@ try {
   trust.topology = topology;
   const setup = new TrustSetup(db, targets, new Map(), { storageKey: 'aa'.repeat(32), allowedOrigins: origin + ',https://not-a-vault.example' });
   const issuers = new IssuerLifecycle(trust, setup, id => topology.map(id), () => true);
+  const actions = new IssuerActions(trust, issuers, setup, topology, () => true, fetcher);
   topology.issuerInventory = id => issuers.snapshots(id);
   const owner = { id: 'payments', name: 'Payments' };
   const from = { id: 'entry:checkout', name: 'Checkout' };
@@ -109,16 +143,20 @@ try {
   const path = { id: hash({ from: from.id, to: to.id }), from, to, sources: ['configured-entry'] };
   trust.discover(target, { workflows: [{ id: 'checkout', name: 'Checkout', entry: to, edges: [path] }], unmatched: [] });
   const { version } = trust.confirm(target, 'checkout', 'operator', { snapshot: hash(trust.snapshot(target)), requiredPaths: [path.id],
-    successCriterion: 'Complete payment', maxAgeSeconds: 100 });
+    successCriterion: 'Complete payment', maxAgeSeconds: 100, vantages: { [path.id]: [
+      { id: 'east', signer: evidenceKeyId(observer.publicKey) }, { id: 'west', signer: evidenceKeyId(west.publicKey) },
+    ] } });
   const policy = hash('Key Vault checkout policy');
   trust.monitor(target, 'checkout', 'operator', { version, policy });
-  const observe = async certificate => {
-    await sleep(5);
-    const now = Date.now();
-    trust.observe(target, 'checkout', seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: scope.selected.targetSha256,
-      workflow: 'checkout', version, path: path.id, policy, lane: 'live', observedAt: new Date(now).toISOString(),
-      identitySha256: certificate.fingerprint, trust: 'accepted', operation: 'passed', detail: 'Fixture checkout completed' },
-    observer.privateKey), now);
+  const observe = async (certificate, location) => {
+    for (const vantage of location ? [location] : ['east', 'west']) {
+      await sleep(5);
+      const now = Date.now();
+      trust.observe(target, 'checkout', seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: scope.selected.targetSha256,
+        workflow: 'checkout', version, path: path.id, policy, lane: 'live', vantage, observedAt: new Date(now).toISOString(),
+        identitySha256: certificate.fingerprint, trust: 'accepted', operation: 'passed', detail: 'Fixture checkout completed' },
+      vantage === 'east' ? observer.privateKey : west.privateKey), now);
+    }
   };
   const source = () => issuers.state(target)[0];
   const refresh = () => issuers.refresh(target, config.id, fetcher);
@@ -186,8 +224,55 @@ try {
   assert.ok(source().inventory.certificates[1].findings.includes('key-vault-prior-leaf-observed'));
   assert.ok(notifications().some(message => message.kind === 'issuer-certificate-key-vault-prior-leaf-observed' &&
     message.fingerprint === prior.fingerprint && message.recipients.includes(owner.id)));
-  await observe(successor);
+  const operator = { id: 'key-vault-operator', role: 'operator' };
+  const reviewer = { id: 'reviewer', role: 'approver', approvalKeyId: evidenceKeyId(approver.publicKey) };
+  const access = { provider: config.id, providerRevision: source().revision, revision: null,
+    configuration: { clientId: writer, issuerCertificate: readFileSync(ca, 'utf8') }, token: writerSecret };
+  assert.throws(() => actions.configure(target, 'admin', { ...access, configuration: { ...access.configuration, clientId } }), /separate Key Vault/);
+  actions.configure(target, 'admin', access);
+  const request = { provider: config.id, fingerprint: prior.fingerprint, action: 'disable-version',
+    certificateName: 'checkout', certificateVersion: firstVersion, replacementVersion: currentVersion,
+    replacementFingerprint: successor.fingerprint, reason: 'Retire the previous checkout certificate' };
+  await assert.rejects(actions.propose(target, operator, { ...request, replacementVersion: 'c'.repeat(32) }),
+    /differs from the approved version/);
+  await observe(successor, 'east');
+  await assert.rejects(actions.propose(target, operator, request), /every affected location/);
+  await observe(successor, 'west');
   assert.ok(!source().inventory.certificates[1].findings.includes('key-vault-prior-leaf-observed'));
+  const { proposal } = await actions.propose(target, operator, request);
+  assert.equal(proposal.replacementVersion, currentVersion);
+  assert.deepEqual(proposal.impact.map(row => row.vantage).sort(), ['east', 'west']);
+  await assert.rejects(actions.execute(target, proposal.id, operator), /Independent approval/);
+  const signature = seal(issuerApproval(proposal, new Date().toISOString()), approver.privateKey);
+  assert.throws(() => actions.approve(target, proposal.id, { ...reviewer, id: operator.id }, signature), /independent/);
+  actions.approve(target, proposal.id, reviewer, signature);
+  active = prior;
+  await assert.rejects(actions.execute(target, proposal.id, operator), /enabled current Key Vault replacement/);
+  active = successor;
+  await observe(prior, 'west');
+  await assert.rejects(actions.execute(target, proposal.id, operator), /every affected location/);
+  assert.equal(writes, 0);
+  await observe(successor, 'west');
+  loseReply = true;
+  assert.equal((await actions.execute(target, proposal.id, operator)).status, 'uncertain');
+  assert.equal((await actions.reconcile(target, proposal.id, operator, null)).status, 'provider-applied');
+  const providerObserved = actions.report(target, proposal.id);
+  const verify = report => verifyTrustExport(report.evidence, 'issuer-action-report', scope);
+  assert.equal(verify(providerObserved).client, 'unverified');
+  await observe(successor, 'east');
+  assert.equal(verify(actions.report(target, proposal.id)).client, 'unverified');
+  await observe(successor, 'west');
+  const clientVerified = actions.report(target, proposal.id);
+  assert.equal(verify(clientVerified).client, 'verified');
+  assert.equal((await actions.execute(target, proposal.id, operator)).status, 'provider-applied');
+  assert.equal(writes, 1);
+  assert.doesNotMatch(JSON.stringify(clientVerified), /fixture-only|fixture\.(access|action)|fixture-private|\/secrets\//);
+  await refresh();
+  assert.equal(source().inventory.certificates.find(row => row.azureVersion === firstVersion).providerStatus, 'disabled');
+  if (process.env.TRUSTSPAN_KEY_VAULT_RETIREMENT_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_KEY_VAULT_RETIREMENT_EVIDENCE, JSON.stringify({
+    source: 'Simulated Azure Key Vault with signed checkout checks at two locations',
+    verification, providerObserved: providerObserved.evidence, clientVerified: clientVerified.evidence,
+  }, null, 2) + '\n');
   enabled = false;
   await refresh();
   const disabled = source().inventory.certificates[0];
@@ -210,6 +295,7 @@ try {
   assert.equal(source().inventory.certificates[0].fingerprint, successor.fingerprint);
   assert.equal(calls.length, 3, 'Named scope reads only the chosen certificate and its operation');
   console.log('Verified Key Vault discovery, named scope, credential boundaries, predecessor tracking, disabled versions, and owner-routed per-request issuance failures.');
+  console.log('Verified scoped Key Vault version disable, independent approval, read-back without replay, and signed replacement evidence.');
 } finally {
   db.close();
   rmSync(dir, { recursive: true, force: true });

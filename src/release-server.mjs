@@ -292,6 +292,11 @@ async function handle(req, res) {
               ...(canEdit && { awsRole: access.awsRole, issuerCertificate: access.issuerCertificate, privateCa: access.privateCa }),
             } }) };
           }
+          if (source.kind === 'azure-key-vault') return !access ? source : { ...source, actionAccess: {
+            revision: access.revision, active: access.providerRevision === source.revision,
+            issuerFingerprint: access.issuerFingerprint,
+            ...(canEdit && { clientId: access.clientId, issuerCertificate: access.issuerCertificate }),
+          } };
           if (!access || !['vault-pki', 'digicert'].includes(source.kind)) return source;
           const { revision, providerRevision, issuerFingerprint, role, ttlHours, allowRevoke, allowReissue, issuerCertificate, crlUrl } = access;
           return { ...source, actionAccess: { revision, active: providerRevision === source.revision,

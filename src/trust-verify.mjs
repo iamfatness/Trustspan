@@ -12,7 +12,7 @@ import { verifyConsumerProof } from './trust-consumers.mjs';
 import { compliantRotationLive, exceptionRequest, orderRequest, rotationExposures, verifyRotationAuthorization } from './trust-emergency.mjs';
 import { verifyRuntimeReport } from './trust-telemetry.mjs';
 import { verifyGraphImpact, verifyTargetGraphImpact } from './trust-graph.mjs';
-import { issuerClientState, verifyIssuerApproval } from './trust-issuer-actions.mjs';
+import { azureVersionClients, issuerClientState, verifyIssuerApproval } from './trust-issuer-actions.mjs';
 import { keyPreparationSince, managedKeyClient, readyToRetire, retiresKey, verifyManagedKeyAction } from './trust-managed-key-actions.mjs';
 import { dnsChangeClient, verifyDnsChangeRecord } from './trust-dns-actions.mjs';
 import { adcsClient, verifyAdcsAction } from './trust-adcs-actions.mjs';
@@ -246,6 +246,18 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   }
   if (kind === 'issuer-action-report') {
     verifyIssuerApproval(payload, scope);
+    if (payload.proposal.providerKind === 'azure-key-vault' && payload.dispatchedAt) {
+      const approved = new Set();
+      for (const proof of payload.preparation ?? []) {
+        assert.ok(proof.at === payload.dispatchedAt && proof.lane === 'live' && !approved.has(proof.workflow) &&
+          payload.proposal.impact.some(row => row.workflow === proof.workflow && row.version === proof.version && row.policy === proof.policy),
+        'Key Vault preparation contains an unapproved workflow or observation period');
+        approved.add(proof.workflow);
+        verifyPaths(proof.paths, scope, proof);
+      }
+      assert.ok(azureVersionClients(payload.proposal, payload.preparation ?? [], payload.dispatchedAt),
+        'Key Vault dispatch lacks fresh, signed replacement evidence');
+    }
     if (payload.proposal.providerKind === 'aws-pca' && payload.dispatchedAt) {
       assert.equal(verifyTrustExport(payload.replacementProof, 'issuer-action-report', scope, waveScopes, now).client, 'verified',
         'The Private CA predecessor has no independently verified replacement');
