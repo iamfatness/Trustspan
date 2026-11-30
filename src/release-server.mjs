@@ -42,6 +42,10 @@ const consoleFiles = {
   '/incidents': ['../console/index.html', 'text/html; charset=utf-8'],
   '/console.css': ['../console/style.css', 'text/css; charset=utf-8'],
   '/console.js': ['../console/app.js', 'text/javascript; charset=utf-8'],
+  '/console-brand/trustspan-logo-dark.svg': ['../console/brand/trustspan-logo-dark.svg', 'image/svg+xml'],
+  '/console-brand/mark.svg': ['../console/brand/mark.svg', 'image/svg+xml'],
+  '/console-brand/dm-sans-latin.woff2': ['../console/brand/dm-sans-latin.woff2', 'font/woff2'],
+  '/console-brand/space-grotesk-latin.woff2': ['../console/brand/space-grotesk-latin.woff2', 'font/woff2'],
   '/trust-settings.js': ['../console/trust-settings.js', 'text/javascript; charset=utf-8'],
 };
 const headers = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
