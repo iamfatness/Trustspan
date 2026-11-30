@@ -26,13 +26,13 @@ try {
     '-days', '90', '-subj', '/CN=Fixture Key Vault CA', '-addext', 'basicConstraints=critical,CA:TRUE',
     '-out', ca, '-keyout', caKey], { stdio: 'ignore' });
   writeFileSync(extensions, 'basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:checkout.fixture\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\n');
-  const leaf = serial => {
+  const leaf = (serial, days = '60') => {
     const file = join(dir, serial + '.pem');
     const csr = join(dir, serial + '.csr');
     execFileSync('openssl', ['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc',
       '-subj', '/CN=checkout.fixture', '-out', csr, '-keyout', join(dir, serial + '.key')], { stdio: 'ignore' });
     execFileSync('openssl', ['x509', '-req', '-in', csr, '-CA', ca, '-CAkey', caKey, '-extfile', extensions,
-      '-days', '60', '-set_serial', serial, '-out', file], { stdio: 'ignore' });
+      '-days', days, '-set_serial', serial, '-out', file], { stdio: 'ignore' });
     const cert = new X509Certificate(readFileSync(file));
     return { fingerprint: cert.fingerprint256.replaceAll(':', '').toLowerCase(), der: cert.raw.toString('base64'),
       thumbprint: Buffer.from(cert.fingerprint.replaceAll(':', ''), 'hex').toString('base64url') };
@@ -63,6 +63,15 @@ try {
   let previousEnabled = true;
   let loseReply = false;
   let writes = 0;
+  const renewalVersion = 'c'.repeat(32);
+  let renewalLeaf;
+  let renewalTag;
+  let publishedTag;
+  let renewalWrites = 0;
+  const tags = { private: 'fixture-private-tag' };
+  const issuancePolicy = { issuer: { name: 'integrated-issuer' }, key_props: { kty: 'EC', crv: 'P-256', reuse_key: false },
+    x509_props: { subject: 'CN=checkout.fixture', sans: { dns_names: ['checkout.fixture'] }, validity_months: 3 },
+    attributes: { enabled: true } };
   const calls = [];
   const fetcher = async (url, options) => {
     assert.equal(options.redirect, 'error');
@@ -78,6 +87,19 @@ try {
       return Response.json({ token_type: 'Bearer', access_token: writing ? writeBearer : bearer });
     }
     assert.equal(url.origin, origin);
+    if (options.method === 'POST') {
+      assert.equal(url.pathname, '/certificates/checkout/create');
+      assert.equal(url.searchParams.get('api-version'), '2025-07-01');
+      assert.equal(options.headers.authorization, 'Bearer ' + writeBearer);
+      const request = JSON.parse(options.body);
+      renewalTag = request.tags['trustspan-request'];
+      assert.match(renewalTag, /^[a-f0-9]{64}$/);
+      assert.deepEqual(request, { policy: issuancePolicy, tags: { ...tags, 'trustspan-request': renewalTag } });
+      renewalWrites += 1;
+      operation = { status: 'InProgress', request_id: renewalWrites === 1 ? 'approved-issuance' : 'second-issuance' };
+      if (loseReply) return Promise.reject(new Error('Fixture lost the renewal response'));
+      return Response.json({ id: origin + '/certificates/checkout/pending', ...operation }, { status: 202 });
+    }
     if (options.method === 'PATCH') {
       assert.equal(url.pathname, '/certificates/checkout/' + firstVersion);
       assert.equal(options.headers.authorization, 'Bearer ' + writeBearer);
@@ -91,6 +113,9 @@ try {
     assert.equal(options.method, undefined);
     assert.equal(options.headers.authorization, 'Bearer ' + bearer);
     assert.equal(url.searchParams.get('api-version'), '2025-07-01');
+    if (url.pathname === '/certificates/checkout/policy') {
+      return Response.json({ ...issuancePolicy, id: origin + url.pathname, attributes: { ...issuancePolicy.attributes, created: 1 } });
+    }
     if (url.pathname === '/certificates') {
       if (url.searchParams.has('$skiptoken')) return Response.json({ value: [] });
       const nextLink = (invalidContinuation ? 'https://other.vault.azure.net' : origin) +
@@ -114,10 +139,10 @@ try {
     }
     assert.equal(url.pathname, '/certificates/checkout/');
     if (missing) return new Response(null, { status: 404 });
-    const version = active === prior ? firstVersion : currentVersion;
+    const version = active === prior ? firstVersion : active === renewalLeaf ? renewalVersion : currentVersion;
     return Response.json({ id: origin + '/certificates/' + (otherLeaf ? 'other' : 'checkout') + '/' + version,
       cer: active.der, x5t: active.thumbprint, attributes: { enabled },
-      sid: origin + '/secrets/checkout/' + version, tags: { private: 'fixture-private-tag' } });
+      sid: origin + '/secrets/checkout/' + version, tags: { ...tags, ...(publishedTag && { 'trustspan-request': publishedTag }) } });
   };
   const target = 'azure-stage';
   const [coordinator, observer, west, approver] = Array.from({ length: 4 }, () => generateKeyPairSync('ed25519',
@@ -273,6 +298,61 @@ try {
     source: 'Simulated Azure Key Vault with signed checkout checks at two locations',
     verification, providerObserved: providerObserved.evidence, clientVerified: clientVerified.evidence,
   }, null, 2) + '\n');
+
+  const renewable = { provider: config.id, fingerprint: successor.fingerprint, action: 'renew', certificateName: 'checkout',
+    certificateVersion: currentVersion, reason: 'Renew the checkout certificate using its integrated issuer' };
+  await assert.rejects(actions.propose(target, operator, { ...renewable, certificateVersion: firstVersion }), /enabled current Key Vault version/);
+  operation.status = 'inProgress';
+  await assert.rejects(actions.propose(target, operator, renewable), /operation is pending/);
+  operation.status = 'completed';
+  const { proposal: renewal } = await actions.propose(target, operator, renewable);
+  assert.equal(renewal.azureRenewal.issuer, issuancePolicy.issuer.name);
+  assert.equal(renewal.azureRenewal.policySha256, hash(issuancePolicy));
+  await assert.rejects(actions.execute(target, renewal.id, operator), /Independent approval/);
+  actions.approve(target, renewal.id, reviewer, seal(issuerApproval(renewal, new Date().toISOString()), approver.privateKey));
+  issuancePolicy.x509_props.validity_months = 4;
+  await assert.rejects(actions.execute(target, renewal.id, operator), /policy, tags or operation changed/);
+  issuancePolicy.x509_props.validity_months = 3;
+  assert.equal(renewalWrites, 0);
+  assert.equal((await actions.execute(target, renewal.id, operator)).status, 'uncertain');
+  assert.equal(renewalTag, renewal.id);
+  await assert.rejects(actions.reconcile(target, renewal.id, operator, null), /Awaiting completion/);
+  renewalLeaf = leaf('0x1236', '80');
+  active = renewalLeaf;
+  operation = { status: 'completed', request_id: 'approved-issuance', target: origin + '/certificates/checkout/' + renewalVersion };
+  await assert.rejects(actions.reconcile(target, renewal.id, operator, null), /has not returned the current version/);
+  publishedTag = renewalTag;
+  assert.equal((await actions.reconcile(target, renewal.id, operator, null)).status, 'provider-applied');
+  const renewalIssued = actions.report(target, renewal.id);
+  assert.equal(renewalIssued.providerResult.certificateVersion, renewalVersion);
+  assert.equal(verify(renewalIssued).client, 'unverified');
+  await observe(renewalLeaf, 'east');
+  assert.equal(verify(actions.report(target, renewal.id)).client, 'unverified');
+  await observe(renewalLeaf, 'west');
+  const renewalVerified = actions.report(target, renewal.id);
+  assert.equal(verify(renewalVerified).client, 'verified');
+  assert.equal((await actions.execute(target, renewal.id, operator)).status, 'provider-applied');
+  assert.equal(renewalWrites, 1);
+  assert.doesNotMatch(JSON.stringify(renewalVerified), /fixture-only|fixture\.(access|action)|fixture-private|\/secrets\//);
+  if (process.env.TRUSTSPAN_KEY_VAULT_RENEWAL_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_KEY_VAULT_RENEWAL_EVIDENCE, JSON.stringify({
+    source: 'Simulated Azure Key Vault with signed checkout checks at two locations',
+    verification, providerObserved: renewalIssued.evidence, clientVerified: renewalVerified.evidence,
+  }, null, 2) + '\n');
+  loseReply = false;
+  const { proposal: retry } = await actions.propose(target, operator, { ...renewable, certificateVersion: renewalVersion,
+    fingerprint: renewalLeaf.fingerprint, reason: 'Check explicit rejection of a new authorized renewal' });
+  actions.approve(target, retry.id, reviewer, seal(issuerApproval(retry, new Date().toISOString()), approver.privateKey));
+  assert.equal((await actions.execute(target, retry.id, operator)).status, 'provider-pending');
+  operation = { status: 'failed', request_id: 'unrelated-issuance' };
+  await assert.rejects(actions.reconcile(target, retry.id, operator, null), /Awaiting completion/);
+  operation.request_id = 'second-issuance';
+  assert.equal((await actions.reconcile(target, retry.id, operator, null)).status, 'provider-rejected');
+  assert.equal(verify(actions.report(target, retry.id)).issuer, 'provider-rejected');
+  assert.equal(renewalWrites, 2);
+  active = successor;
+  publishedTag = undefined;
+  operation = { status: 'completed', request_id: 'b'.repeat(32) };
+  await observe(successor);
   enabled = false;
   await refresh();
   const disabled = source().inventory.certificates[0];
@@ -296,6 +376,7 @@ try {
   assert.equal(calls.length, 3, 'Named scope reads only the chosen certificate and its operation');
   console.log('Verified Key Vault discovery, named scope, credential boundaries, predecessor tracking, disabled versions, and owner-routed per-request issuance failures.');
   console.log('Verified scoped Key Vault version disable, independent approval, read-back without replay, and signed replacement evidence.');
+  console.log('Verified Key Vault renewal, policy drift checks, approval, correlated issuance, and two-location signed client evidence.');
 } finally {
   db.close();
   rmSync(dir, { recursive: true, force: true });

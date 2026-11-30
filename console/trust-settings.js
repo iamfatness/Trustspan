@@ -752,19 +752,19 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         if (!target.integrations || !view.storageReady) return;
         const saved = source.actionAccess;
         const details = node(parent, 'details', '', 'trust-draft');
-        node(details, 'summary', saved?.active ? 'Edit Key Vault retirement access' : 'Enable Key Vault version retirement');
+        node(details, 'summary', saved?.active ? 'Edit Key Vault action access' : 'Enable Key Vault certificate actions');
         const form = node(details, 'form', '', 'trust-form');
         const clientId = field(form, 'Key Vault action application ID', { value: saved?.clientId });
         const secret = field(form, 'Key Vault action application secret', { type: 'password', optional: Boolean(saved?.active),
-          hint: 'Use a separate Entra application with certificate update access.' });
+          hint: 'Use a separate Entra application with certificate create permission for renewal or update permission for retirement.' });
         const issuer = field(form, 'Key Vault issuing CA certificate (PEM)', { type: 'textarea', value: saved?.issuerCertificate });
         const binding = { provider: source.id, providerRevision: source.revision, revision: saved?.revision ?? null };
-        perform(form, 'Save Key Vault retirement access', async () => {
+        perform(form, 'Save Key Vault action access', async () => {
           await api('issuer-write-access', { ...binding, token: secret.value,
             configuration: { clientId: clientId.value.trim(), issuerCertificate: issuer.value.trim() } });
           await render();
         });
-        if (saved) perform(node(details, 'form', '', 'trust-form'), 'Remove Key Vault retirement access', async () => {
+        if (saved) perform(node(details, 'form', '', 'trust-form'), 'Remove Key Vault action access', async () => {
           await api('issuer-write-access', { ...binding, token: '', configuration: null });
           await render();
         });
@@ -846,10 +846,26 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       if (target.issuerActions !== 'operator' || !access?.active || !['current', 'partial'].includes(source.coverage) ||
         !['issued', 'revoked'].includes(certificate.providerStatus)) return;
       if (source.kind === 'azure-key-vault') {
+        if (certificate.azureUnverified || certificate.providerStatus !== 'issued' || !certificate.azureVersion) return;
+        if (!certificate.historical) {
+          const details = node(parent, 'details', '', 'trust-draft');
+          node(details, 'summary', 'Request Key Vault renewal');
+          const form = node(details, 'form', '', 'trust-form');
+          node(form, 'p', 'Key Vault creates a new version using the saved policy for an integrated certificate authority.', 'meta');
+          const reason = field(form, 'Key Vault renewal reason', { type: 'textarea' });
+          reason.minLength = 10;
+          reason.maxLength = 1200;
+          perform(form, 'Request Key Vault renewal approval', async () => {
+            await api('issuer-action?operation=propose', { provider: source.id, fingerprint: certificate.fingerprint,
+              certificateName: certificate.externalId, certificateVersion: certificate.azureVersion,
+              action: 'renew', reason: reason.value.trim() });
+            await render();
+          });
+          return;
+        }
         const successor = source.inventory.certificates.find(row => !row.historical && !row.azureUnverified &&
           row.externalId === certificate.externalId && row.providerStatus === 'issued');
-        if (!certificate.historical || certificate.azureUnverified || certificate.providerStatus !== 'issued' || !certificate.azureVersion ||
-            !successor || successor.fingerprint === certificate.fingerprint) return;
+        if (!successor || successor.fingerprint === certificate.fingerprint) return;
         const details = node(parent, 'details', '', 'trust-draft');
         node(details, 'summary', 'Request Key Vault version disable');
         const form = node(details, 'form', '', 'trust-form');
@@ -913,15 +929,17 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const acm = proposal.providerKind === 'aws-acm';
         const pca = proposal.providerKind === 'aws-pca';
         const azure = proposal.providerKind === 'azure-key-vault';
+        const azureRenewal = azure && proposal.action === 'renew';
+        const azureLabel = azureRenewal ? 'Key Vault renewal' : 'Key Vault version retirement';
         const query = 'issuer-action?id=' + proposal.id;
         const item = node(block, 'details', '', 'trust-draft');
         const statusLabel = { pending: 'Awaiting approval', approved: 'Approved', dispatching: 'Request sent to issuer',
-          uncertain: 'Issuer result unconfirmed', 'provider-pending': azure ? 'Awaiting Key Vault read-back' : pca ? 'Awaiting signed Private CA CRL' : acm ? 'ACM renewal pending' :
+          uncertain: 'Issuer result unconfirmed', 'provider-pending': azureRenewal ? 'Awaiting Key Vault issuance' : azure ? 'Awaiting Key Vault read-back' : pca ? 'Awaiting signed Private CA CRL' : acm ? 'ACM renewal pending' :
             record.providerRequest?.status === 'approved' ? 'Awaiting issuer evidence' : 'CertCentral request pending',
           'provider-rejected': azure ? 'Key Vault declined the change' : pca ? 'Private CA revocation unsuccessful' :
             acm ? 'ACM renewal unsuccessful' : 'Rejected by CertCentral',
-          'provider-applied': azure ? 'Key Vault version disabled' : 'Issuer confirmed', cancelled: 'Withdrawn' };
-        node(item, 'summary', [azure ? 'Key Vault version retirement' : pca ? 'AWS Private CA revocation' :
+          'provider-applied': azureRenewal ? 'Key Vault certificate issued' : azure ? 'Key Vault version disabled' : 'Issuer confirmed', cancelled: 'Withdrawn' };
+        node(item, 'summary', [azure ? azureLabel : pca ? 'AWS Private CA revocation' :
           acm ? 'ACM renewal' : proposal.action === 'renew' ? 'Replacement' : 'Revocation',
           proposal.provider, proposal.fingerprint.slice(0, 12) + '…', statusLabel[record.status] ?? words(record.status)].join(' · '));
         node(item, 'p', proposal.reason);
@@ -939,8 +957,13 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         }
         if (azure) {
           node(item, 'p', 'Certificate · ' + proposal.certificateName, 'meta');
-          node(item, 'p', 'Version to disable · ' + proposal.certificateVersion, 'meta trust-fingerprint');
-          node(item, 'p', 'Verified replacement version · ' + proposal.replacementVersion, 'meta trust-fingerprint');
+          node(item, 'p', (azureRenewal ? 'Version at approval' : 'Version to disable') + ' · ' + proposal.certificateVersion, 'meta trust-fingerprint');
+          if (azureRenewal) {
+            node(item, 'p', 'Integrated issuer · ' + proposal.azureRenewal.issuer, 'meta');
+            node(item, 'p', 'Approved policy SHA-256 · ' + proposal.azureRenewal.policySha256, 'meta trust-fingerprint');
+            if (record.providerRequestId) node(item, 'p', 'Key Vault request · ' + record.providerRequestId, 'meta trust-fingerprint');
+            if (record.providerResult) node(item, 'p', 'Issued version · ' + record.providerResult.certificateVersion, 'meta trust-fingerprint');
+          } else node(item, 'p', 'Verified replacement version · ' + proposal.replacementVersion, 'meta trust-fingerprint');
         }
         if (proposal.orderId) node(item, 'p', 'CertCentral order ' + proposal.orderId + ' · Certificate ' + proposal.certificateId, 'meta');
         if (record.providerRequest) node(item, 'p', 'CertCentral request ' + record.providerRequest.id + ' · ' + record.providerRequest.status, 'meta');
@@ -967,7 +990,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         }
         if (target.issuerActions === 'operator' && proposal.operator === target.principal) {
           if (record.status === 'approved') perform(node(item, 'form', '', 'trust-form'),
-            azure ? 'Disable approved Key Vault version' : pca ? 'Submit approved revocation to Private CA' : acm ? 'Submit approved renewal to ACM' : proposal.providerKind === 'digicert' ?
+            azureRenewal ? 'Submit approved renewal to Key Vault' : azure ? 'Disable approved Key Vault version' : pca ? 'Submit approved revocation to Private CA' : acm ? 'Submit approved renewal to ACM' : proposal.providerKind === 'digicert' ?
               'Submit to CertCentral' : 'Execute approved ' + proposal.action, async () => {
             await api(query + '&operation=execute', {});
             await render();
@@ -978,8 +1001,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           });
           if (['uncertain', 'dispatching', 'provider-pending'].includes(record.status)) {
             const form = node(item, 'form', '', 'trust-form');
-            const serial = !acm && proposal.action === 'renew' && proposal.providerKind !== 'digicert' ? field(form, 'Replacement serial from Vault') : null;
-            perform(form, azure ? 'Check Key Vault version status' : pca ? 'Check Private CA CRL' : acm ? 'Check ACM renewal status' : proposal.providerKind === 'digicert' ?
+            const serial = proposal.providerKind === 'vault-pki' && proposal.action === 'renew' ? field(form, 'Replacement serial from Vault') : null;
+            perform(form, azureRenewal ? 'Check Key Vault issuance status' : azure ? 'Check Key Vault version status' : pca ? 'Check Private CA CRL' : acm ? 'Check ACM renewal status' : proposal.providerKind === 'digicert' ?
               'Check CertCentral status' : 'Reconcile issuer result', async () => {
               await api(query + '&operation=reconcile', { serial: serial?.value.trim() ?? null });
               await render();

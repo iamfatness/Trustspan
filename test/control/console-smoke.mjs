@@ -536,6 +536,7 @@ try {
     fingerprint: hash('Azure replacement leaf'), azureVersion: 'b'.repeat(32), findings: [] };
   let azureSource;
   let azureRetirement;
+  let azureRenewal;
   await page.route('**' + acmWriteAPI, async route => {
     assert.deepEqual(route.request().postDataJSON(), { provider: azureSource.id, providerRevision: azureSource.revision, revision: null,
       token: 'fixture-azure-issuer-action-secret', configuration: { clientId: azureWriterId, issuerCertificate: 'fixture CA' } });
@@ -543,14 +544,32 @@ try {
     await route.fulfill({ json: { configured: true } });
   });
   await page.route('**' + acmActionAPI + '?*', async route => {
-    const operation = new URL(route.request().url()).searchParams.get('operation');
+    const parameters = new URL(route.request().url()).searchParams;
+    const operation = parameters.get('operation');
     if (operation === 'propose') {
       const body = route.request().postDataJSON();
+      if (body.action === 'renew') {
+        assert.deepEqual(body, { provider: azureSource.id, action: 'renew', reason: 'Renew checkout with the integrated CA',
+          certificateName: 'checkout', certificateVersion: azureSuccessor.azureVersion, fingerprint: azureSuccessor.fingerprint });
+        azureRenewal = { status: 'pending', proposal: { ...body, id: hash('Key Vault renewal'), providerKind: 'azure-key-vault',
+          operator: 'operator-console', impact: [{ workflow: 'checkout', owner: 'payments', monitored: true }],
+          azureRenewal: { issuer: 'integrated-checkout-ca', policySha256: hash('policy'), tagsSha256: hash('tags') } } };
+        return route.fulfill({ json: azureRenewal });
+      }
       assert.deepEqual(body, { provider: azureSource.id, action: 'disable-version', reason: 'Retire checkout predecessor after client cutover',
         certificateName: 'checkout', certificateVersion: azurePrior.azureVersion, fingerprint: azurePrior.fingerprint,
         replacementVersion: azureSuccessor.azureVersion, replacementFingerprint: azureSuccessor.fingerprint });
       azureRetirement = { status: 'pending', proposal: { ...body, id: hash('Key Vault version retirement'),
         providerKind: 'azure-key-vault', operator: 'operator-console', impact: [{ workflow: 'checkout', owner: 'payments', monitored: true }] } };
+    } else if (parameters.get('id') === azureRenewal?.proposal.id) {
+      if (operation === 'approve') azureRenewal.status = 'approved';
+      if (operation === 'execute') azureRenewal.status = 'provider-pending';
+      if (operation === 'reconcile') {
+        assert.deepEqual(route.request().postDataJSON(), { serial: null });
+        azureRenewal.status = 'provider-applied';
+        azureRenewal.providerResult = { at: new Date().toISOString(), certificateVersion: 'c'.repeat(32) };
+      }
+      return route.fulfill({ json: { ...azureRenewal, client: 'unverified' } });
     } else if (operation === 'approve') azureRetirement.status = 'approved';
     else if (operation === 'execute') azureRetirement.status = 'uncertain';
     else if (operation === 'reconcile') {
@@ -573,7 +592,7 @@ try {
           certificates: [azurePrior, azureSuccessor] } };
     }
     await route.fulfill({ json: { ...initialIssuers, storageReady: true, issuers: azureSource ? [azureSource] : [],
-      actions: azureRetirement ? [azureRetirement] : [] } });
+      actions: [azureRetirement, azureRenewal].filter(Boolean) } });
   });
   await settingsView.selectOption('topology');
   await settingsView.selectOption('issuers');
@@ -590,12 +609,12 @@ try {
   await page.getByText('Key Vault version changed · prior certificate still observed', { exact: true }).waitFor();
   await page.getByText('Key Vault issuance · new-checkout · Failed', { exact: true }).click();
   await page.getByText('Awaiting a verified public certificate.', { exact: true }).waitFor();
-  await page.getByText('Enable Key Vault version retirement', { exact: true }).press('Enter');
+  await page.getByText('Enable Key Vault certificate actions', { exact: true }).press('Enter');
   await page.getByLabel('Key Vault action application ID').fill(azureWriterId);
   await page.getByLabel('Key Vault action application secret').fill('fixture-azure-issuer-action-secret');
   await page.getByLabel('Key Vault issuing CA certificate (PEM)').fill('fixture CA');
-  await page.getByRole('button', { name: 'Save Key Vault retirement access' }).click();
-  await page.getByText('Edit Key Vault retirement access', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Save Key Vault action access' }).click();
+  await page.getByText('Edit Key Vault action access', { exact: true }).waitFor();
   await page.getByText('checkout prior version · issued · Prior leaf', { exact: true }).click();
   const azureRetirementForm = page.getByText('Request Key Vault version disable', { exact: true });
   await azureRetirementForm.press('Enter');
@@ -629,6 +648,41 @@ try {
   await page.getByRole('button', { name: 'Check Key Vault version status' }).click();
   await page.getByText(/^Key Vault version retirement · checkout-vault · .* · Key Vault version disabled$/).waitFor();
   await page.getByText('checkout prior version · disabled · Prior leaf', { exact: true }).waitFor();
+  await page.getByText('checkout replacement · issued', { exact: true }).click();
+  const azureRenewalForm = page.getByText('Request Key Vault renewal', { exact: true });
+  await azureRenewalForm.press('Enter');
+  await page.getByLabel('Key Vault renewal reason').fill('Renew checkout with the integrated CA');
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await azureRenewalForm.locator('..').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-key-vault-renewal-' + width + '.png'),
+    });
+  }
+  await page.getByRole('button', { name: 'Request Key Vault renewal approval' }).click();
+  const keyVaultRenewalPending = page.getByText(/^Key Vault renewal · checkout-vault · .* · Awaiting approval$/);
+  await keyVaultRenewalPending.waitFor();
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await keyVaultRenewalPending.click();
+  const keyVaultReview = keyVaultRenewalPending.locator('..');
+  await keyVaultReview.getByText('Integrated issuer · integrated-checkout-ca', { exact: true }).waitFor();
+  await keyVaultReview.getByLabel('Signed issuer approval').setInputFiles({
+    name: 'key-vault-renewal-approval.json', mimeType: 'application/json', buffer: Buffer.from('{}'),
+  });
+  await keyVaultReview.getByRole('button', { name: 'Submit issuer approval' }).click();
+  const keyVaultRenewalApproved = page.getByText(/^Key Vault renewal · checkout-vault · .* · Approved$/);
+  await keyVaultRenewalApproved.waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Submit approved renewal to Key Vault', includeHidden: true }).waitFor({ state: 'attached' });
+  await keyVaultRenewalApproved.click();
+  await page.getByRole('button', { name: 'Submit approved renewal to Key Vault' }).click();
+  await page.getByText(/^Key Vault renewal · checkout-vault · .* · Awaiting Key Vault issuance$/).click();
+  await page.getByRole('button', { name: 'Check Key Vault issuance status' }).click();
+  const keyVaultRenewalIssued = page.getByText(/^Key Vault renewal · checkout-vault · .* · Key Vault certificate issued$/);
+  await keyVaultRenewalIssued.click();
+  await keyVaultRenewalIssued.locator('..').getByText('Issued version · ' + 'c'.repeat(32), { exact: true }).waitFor();
   await page.unroute('**' + acmWriteAPI);
   await page.unroute('**' + acmActionAPI + '?*');
   await page.unroute(issuersPath);
