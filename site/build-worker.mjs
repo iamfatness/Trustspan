@@ -15,6 +15,7 @@ const files = {
   '/evidence/https-pilot-v1.json': ['evidence/https-pilot-v1.json', 'application/json; charset=utf-8'],
   '/evidence/trust-operations-checkout.json': ['evidence/trust-operations-checkout.json', 'application/json; charset=utf-8'],
   '/evidence/windows-fleet-checkout.json': ['evidence/windows-fleet-checkout.json', 'application/json; charset=utf-8'],
+  '/evidence/windows-winrm-checkout.json': ['evidence/windows-winrm-checkout.json', 'application/json; charset=utf-8'],
   '/evidence/route53-checkout.json': ['evidence/route53-checkout.json', 'application/json; charset=utf-8'],
   '/evidence/dnssec-retirement.json': ['evidence/dnssec-retirement.json', 'application/json; charset=utf-8'],
   '/evidence/acm-renewal.json': ['evidence/acm-renewal.json', 'application/json; charset=utf-8'],

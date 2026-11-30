@@ -4,6 +4,8 @@ param(
 
     [switch] $InspectIis,
     [switch] $ProbeIis,
+    [switch] $InspectWinRm,
+    [switch] $ProbeWinRm,
 
     [ValidateRange(1, 64)]
     [int] $MaximumListeners = 32,
@@ -21,15 +23,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
-function Read-IisListeners {
-    $assembly = Join-Path $env:windir 'System32\inetsrv\Microsoft.Web.Administration.dll'
-    if (-not (Test-Path -LiteralPath $assembly)) { return @{ state = 'unavailable'; bindings = @() } }
-    $manager = $null
-    try {
-        Add-Type -Path $assembly
-        $manager = [Microsoft.Web.Administration.ServerManager]::new()
-        if ($ProbeIis -and -not ('Trustspan.LocalTlsObservation' -as [type])) {
-            Add-Type -TypeDefinition @'
+function Initialize-LocalTlsObservation {
+    if (-not ('Trustspan.LocalTlsObservation' -as [type])) {
+        Add-Type -TypeDefinition @'
 using System;
 using System.Linq;
 using System.Net;
@@ -48,7 +44,7 @@ namespace Trustspan {
             using (var client = new TcpClient(ip.AddressFamily)) {
                 try {
                     client.ConnectAsync(ip, port, timeout.Token).AsTask().GetAwaiter().GetResult();
-                    // Record the leaf presented by IIS without evaluating client trust.
+                    // Record the leaf presented by the local listener without evaluating client trust.
                     using (var stream = new SslStream(client.GetStream(), false, (sender, cert, chain, errors) => true)) {
                         stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = serverName },
                             timeout.Token).GetAwaiter().GetResult();
@@ -63,7 +59,17 @@ namespace Trustspan {
     }
 }
 '@
-        }
+    }
+}
+
+function Read-IisListeners {
+    $assembly = Join-Path $env:windir 'System32\inetsrv\Microsoft.Web.Administration.dll'
+    if (-not (Test-Path -LiteralPath $assembly)) { return @{ state = 'unavailable'; bindings = @() } }
+    $manager = $null
+    try {
+        Add-Type -Path $assembly
+        $manager = [Microsoft.Web.Administration.ServerManager]::new()
+        if ($ProbeIis) { Initialize-LocalTlsObservation }
         $rows = [System.Collections.Generic.List[object]]::new()
         $state = if ($IisSite -or $IisHostname) { 'partial' } else { 'current' }
         $probed = 0
@@ -137,6 +143,77 @@ namespace Trustspan {
         if ($manager) { $manager.Dispose() }
     }
 }
+function Read-WinRmListeners {
+    if (-not (Get-Command Get-WSManInstance -ErrorAction SilentlyContinue)) {
+        return @{ state = 'unavailable'; bindings = @() }
+    }
+    try {
+        $listeners = @(Get-WSManInstance -ResourceURI 'winrm/config/listener' -Enumerate)
+        if ($ProbeWinRm) { Initialize-LocalTlsObservation }
+        $rows = [System.Collections.Generic.List[object]]::new()
+        $state = 'current'
+        $probed = 0
+        foreach ($listener in $listeners) {
+            if ([string]$listener.Transport -ne 'HTTPS') { continue }
+            if ($rows.Count -ge $MaximumListeners) { return @{ state = 'partial'; bindings = $rows.ToArray() } }
+            $address = ([string]$listener.Address) -replace '^IP:', ''
+            $ip = $null
+            if ($address -ne '*') {
+                if ($address.Contains('%') -or -not [Net.IPAddress]::TryParse($address, [ref]$ip)) { $state = 'partial'; continue }
+                $address = $ip.ToString()
+            }
+            $port = 0
+            $enabled = $false
+            $hostname = ([string]$listener.Hostname).TrimEnd('.').ToLowerInvariant()
+            if (-not [int]::TryParse([string]$listener.Port, [ref]$port) -or $port -lt 1 -or $port -gt 65535 -or
+                -not [bool]::TryParse([string]$listener.Enabled, [ref]$enabled) -or
+                ($hostname -and ($hostname.Length -gt 253 -or $hostname -notmatch '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'))) {
+                $state = 'partial'
+                continue
+            }
+            $configured = $null
+            $thumbprint = ([string]$listener.CertificateThumbprint).Trim()
+            if ($thumbprint -match '^[a-fA-F0-9]{40}$') {
+                try {
+                    $cert = Get-Item -LiteralPath "Cert:\LocalMachine\My\$thumbprint"
+                    $configured = [Convert]::ToBase64String($cert.RawData)
+                } catch {
+                    $state = 'partial'
+                }
+            } elseif ($enabled) {
+                $state = 'partial'
+            }
+            $local = $null
+            $probeAddress = $null
+            if ($ProbeWinRm -and $enabled) {
+                $reported = foreach ($value in @($listener.ListeningOn)) {
+                    $parsed = $null
+                    $candidate = [string]$value
+                    if (-not $candidate.Contains('%') -and [Net.IPAddress]::TryParse($candidate, [ref]$parsed)) {
+                        $normalized = $parsed.ToString()
+                        if ($address -eq '*' -or $address -eq $normalized) { $normalized }
+                    }
+                }
+                $addresses = @($reported | Sort-Object -Unique -Property @{ Expression = { $_ -notin @('127.0.0.1', '::1') } }, @{ Expression = { $_ } })
+                foreach ($candidate in $addresses) {
+                    if ($probed -ge $MaximumProbes) { break }
+                    $probed++
+                    $serverName = if ($hostname) { $hostname } else { $candidate }
+                    $local = [Trustspan.LocalTlsObservation]::Read($candidate, $port, $serverName)
+                    if ($local) { $probeAddress = $candidate; break }
+                }
+                if (-not $local) { $state = 'partial' }
+            }
+            $rows.Add([pscustomobject]@{ site = 'WinRM HTTPS'; ip = $address; port = $port; hostname = $hostname; enabled = $enabled;
+                mode = 'ip'; store = 'My'; configured = $configured; local = $local; probeAddress = $probeAddress })
+        }
+        return @{ state = $state; bindings = $rows.ToArray() }
+    } catch {
+        Write-Verbose 'WinRM HTTPS listener configuration or local TLS could not be inspected.'
+        return @{ state = 'unverified'; bindings = @() }
+    }
+}
+
 $network = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
 $machine = $network.HostName.TrimEnd('.').ToLowerInvariant()
 $suffix = $network.DomainName.Trim('.').ToLowerInvariant()
@@ -154,4 +231,5 @@ $stores = foreach ($name in @('My', 'Root')) {
 
 $inventory = [ordered]@{ host = $machine; stores = @($stores) }
 if ($InspectIis -or $ProbeIis) { $inventory.Add('iis', (Read-IisListeners)) }
+if ($InspectWinRm -or $ProbeWinRm) { $inventory.Add('winrm', (Read-WinRmListeners)) }
 [pscustomobject]$inventory | ConvertTo-Json -Depth 7 -Compress

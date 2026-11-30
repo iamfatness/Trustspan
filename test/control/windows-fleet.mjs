@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { connect, createServer } from 'node:tls';
 import { evidenceKeyId, openSignedEnvelope, seal, target as scopeTarget } from '../../src/operator-evidence.mjs';
@@ -59,12 +60,52 @@ function makeCertificate(name) {
   return { sha256: cert.fingerprint256.replaceAll(':', '').toLowerCase(), raw: cert.raw.toString('base64') };
 }
 
-async function localLeaf(name, expected) {
+async function localLeaf(name, expected, winrmCertificate = null) {
   const server = createServer({ cert: read(name + '.pem'), key: read(name + '.key') });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const port = server.address().port;
   try {
+    if (winrmCertificate && process.env.TRUSTSPAN_TEST_WINDOWS_TLS_HELPER === '1') {
+      const collector = fileURLToPath(new URL('../../src/trust-windows-store.ps1', import.meta.url));
+      const fixture = write('winrm-observation.ps1', `
+        param($Collector, $Port, $PublicLeaf, $FixtureHost)
+        $ErrorActionPreference = 'Stop'
+        function Get-WSManInstance {
+          param($ResourceURI, [switch]$Enumerate)
+          if ($ResourceURI -ne 'winrm/config/listener' -or -not $Enumerate) { throw 'Expected local WSMan enumeration' }
+          [pscustomobject]@{ Address = 'IP:127.0.0.1'; Transport = 'HTTPS'; Port = $Port; Hostname = $FixtureHost;
+            CertificateThumbprint = 'a' * 40; Enabled = 'true'; ListeningOn = @('127.0.0.1', '192.0.2.1') }
+          [pscustomobject]@{ Address = '*'; Transport = 'HTTPS'; Port = 5986; Hostname = ''; Enabled = 'false';
+            CertificateThumbprint = ''; ListeningOn = @('127.0.0.1') }
+          [pscustomobject]@{ Address = '*'; Transport = 'HTTP'; Port = 5985; Hostname = ''; Enabled = 'true';
+            CertificateThumbprint = ''; ListeningOn = @('127.0.0.1') }
+        }
+        function Get-Item {
+          param($LiteralPath)
+          if ($LiteralPath -ne ('Cert:\\LocalMachine\\My\\' + ('a' * 40))) { throw 'Unexpected store lookup' }
+          [pscustomobject]@{ RawData = [Convert]::FromBase64String($PublicLeaf) }
+        }
+        & $Collector -ProbeWinRm -MaximumProbes 1
+      `);
+      const child = spawn('pwsh', ['-NoProfile', '-NonInteractive', '-File', fixture, '-Collector', collector, '-Port', String(port),
+        '-PublicLeaf', winrmCertificate, '-FixtureHost', hostA], { windowsHide: true });
+      let output = '';
+      let errors = '';
+      child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
+      child.stderr.setEncoding('utf8').on('data', chunk => { errors += chunk; });
+      const [status] = await once(child, 'close');
+      assert.equal(status, 0, errors);
+      const result = JSON.parse(output).winrm;
+      assert.equal(result.state, 'current');
+      assert.equal(result.bindings.length, 2, 'Disabled HTTPS is retained and HTTP is excluded');
+      assert.equal(result.bindings[0].configured, winrmCertificate);
+      assert.equal(result.bindings[0].local, expected);
+      assert.equal(result.bindings[0].probeAddress, '127.0.0.1');
+      assert.equal(result.bindings[1].enabled, false);
+      assert.equal(result.bindings[1].local, null);
+      return result;
+    }
     if (process.env.TRUSTSPAN_TEST_WINDOWS_TLS_HELPER === '1') {
       const script = readFileSync(new URL('../../src/trust-windows-store.ps1', import.meta.url), 'utf8');
       const source = script.match(/Add-Type -TypeDefinition @'\r?\n([\s\S]+?)\r?\n'@/)[1];
@@ -87,6 +128,8 @@ async function localLeaf(name, expected) {
     const result = client.getPeerCertificate().raw.toString('base64');
     client.end();
     assert.equal(result, expected);
+    if (winrmCertificate) return { state: 'current', bindings: [{ site: 'WinRM HTTPS', ip: '127.0.0.1', port, hostname: hostA,
+      mode: 'ip', store: 'My', enabled: true, configured: winrmCertificate, probeAddress: '127.0.0.1', local: result }] };
     return result;
   } finally {
     await new Promise(resolve => server.close(resolve));
@@ -127,10 +170,10 @@ try {
   fleet.enroll(target, 'operator', enrollment);
   assert.equal(view().enrolled.length, 2);
   const rows = new Map(view().enrolled.map(row => [row.host, row]));
-  const hostReceipt = (host, key, served, includeIis = true) => {
+  const hostReceipt = (host, key, served, includeIis = true, winrm = null) => {
     const row = rows.get(host);
     return signWindowsStores({ targetSha256: scope.selected.targetSha256, enrollment: row.id, revision: row.revision },
-      { host, stores: [{ state: 'current', name: 'My', certificates: [old.raw, successor.raw] }, { state: 'current', name: 'Root', certificates: [] }],
+      { host, ...(winrm && { winrm }), stores: [{ state: 'current', name: 'My', certificates: [old.raw, successor.raw] }, { state: 'current', name: 'Root', certificates: [] }],
         ...(includeIis && { iis: { state: 'current', bindings: [{ site: 'Checkout', ip: '*', port: 443, hostname: hostA, mode: 'sni',
           store: 'My', configured: successor.raw, local: served }] } }) }, key.privateKey);
   };
@@ -166,7 +209,35 @@ try {
     verification, directory: signedDirectory, missingHost: beforeSecondHost.evidence, oldLeafStillServed: oldEvidence.evidence,
     afterLocalCutover: updated.evidence,
   }, null, 2) + '\n');
-  console.log('Verified Windows directory scope, reviewed batch enrollment, per-host keys, signed IIS and loopback TLS evidence, and stale coverage.');
+  const winrm = await localLeaf('old', old.raw, successor.raw);
+  assert.throws(() => hostReceipt(hostA, hostAKey, null, false, { ...winrm,
+    bindings: [{ ...winrm.bindings[0], enabled: false }] }), /enabled listener address/);
+  assert.throws(() => hostReceipt(hostA, hostAKey, null, false, { ...winrm,
+    bindings: [{ ...winrm.bindings[0], probeAddress: '192.0.2.1' }] }), /enabled listener address/);
+  const receipt = hostReceipt(hostA, hostAKey, nextServed, true, winrm);
+  assert.throws(() => topology.publishWindowsStores(target, hostReceipt(hostA, hostBKey, null, false, winrm)), /pinned Windows signing key/);
+  topology.publishWindowsStores(target, receipt);
+  const winrmBefore = fleet.report(target, old.sha256);
+  const firstHost = winrmBefore.findings.find(row => row.host === hostA);
+  assert.equal(firstHost.listeners.length, winrm.bindings.length + 1);
+  const [binding] = firstHost.listeners.filter(item => item.site === 'WinRM HTTPS');
+  assert.equal(binding.configured, 'other-certificate');
+  assert.equal(binding.local, 'match');
+  assert.equal(independently(winrmBefore.evidence).matchingLocalListeners, 1);
+  assert.equal(view().enrolled.find(row => row.host === hostA).winrm.state, 'current');
+  assert.ok(assessImpact(topology.map(target), trust.view(target).workflows, { kind: 'certificate', id: old.sha256 })
+    .workflows[0].matches.some(row => row.confidence === 'potential' && row.basis.includes('windows-winrm-local-tls')));
+  const winrmStale = fleet.report(target, old.sha256, Date.now() + 3600_001);
+  assert.equal(verifyTrustExport(winrmStale.evidence, 'windows-fleet-report', scope, new Map(), Date.now() + 3600_001).matchingLocalListeners, 0);
+  const winrmUpdated = await localLeaf('successor', successor.raw, successor.raw);
+  topology.publishWindowsStores(target, hostReceipt(hostA, hostAKey, nextServed, true, winrmUpdated));
+  const winrmAfter = fleet.report(target, old.sha256);
+  assert.equal(independently(winrmAfter.evidence).matchingLocalListeners, 0);
+  if (process.env.TRUSTSPAN_WINDOWS_WINRM_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_WINDOWS_WINRM_EVIDENCE, JSON.stringify({
+    source: 'Signed Windows fleet fixture with simulated WinRM configuration and real loopback TLS',
+    verification, oldLeafStillServed: winrmBefore.evidence, afterLocalCutover: winrmAfter.evidence,
+  }, null, 2) + '\n');
+  console.log('Verified pinned Windows fleet evidence for IIS and WinRM listeners, local TLS, and stale coverage.');
 } finally {
   db.close();
 }
