@@ -868,11 +868,13 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const key = field(form, 'Google CA action JSON key', { type: 'file', optional: Boolean(saved?.active) });
         key.accept = '.json,application/json';
         const issuer = field(form, 'Google issuing CA certificate (PEM)', { type: 'textarea', value: saved?.issuerCertificate });
+        const issuance = field(form, 'Allow Google CA replacement issuance', { type: 'checkbox', value: saved?.allowIssue });
         const binding = { provider: source.id, providerRevision: source.revision, revision: saved?.revision ?? null };
         perform(form, 'Save Google CA revocation access', async () => {
           if (key.files[0]?.size > 16384) throw new Error('The Google service account JSON key must be under 16 KiB.');
           await api('issuer-write-access', { ...binding, token: key.files[0] ? await key.files[0].text() : '',
-            configuration: { serviceAccount: account.value.trim(), issuerCertificate: issuer.value.trim() } });
+            configuration: { serviceAccount: account.value.trim(), issuerCertificate: issuer.value.trim(),
+              ...(issuance.checked && { allowIssue: true }) } });
           await render();
         });
         if (saved) perform(node(details, 'form', '', 'trust-form'), 'Remove Google CA revocation access', async () => {
@@ -998,6 +1000,26 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const access = source.actionAccess;
       if (target.issuerActions !== 'operator' || !access?.active || !['current', 'partial'].includes(source.coverage) ||
         !['issued', 'revoked', 'published'].includes(certificate.providerStatus)) return;
+      if (source.kind === 'google-ca' && access.allowIssue && certificate.providerStatus !== 'published' && !certificate.historical) {
+        const details = node(parent, 'details', '', 'trust-draft');
+        node(details, 'summary', 'Request Google CA replacement');
+        const form = node(details, 'form', '', 'trust-form');
+        const csr = field(form, 'Google CA replacement CSR (PEM)', { type: 'file' });
+        csr.accept = '.pem,.csr';
+        const lifetime = field(form, 'Google CA replacement lifetime in hours', { type: 'number', value: 720 });
+        lifetime.min = '24';
+        lifetime.max = '2160';
+        const note = field(form, 'Google CA replacement reason', { type: 'textarea' });
+        note.minLength = 10;
+        note.maxLength = 1200;
+        perform(form, 'Request Google CA issuance approval', async () => {
+          if (csr.files[0].size > 16384) throw new Error('Upload a PEM CSR under 16 KiB.');
+          await api('issuer-action?operation=propose', { provider: source.id, fingerprint: certificate.fingerprint,
+            certificateId: certificate.externalId, action: 'renew', reason: note.value.trim(),
+            csr: await csr.files[0].text(), ttlHours: lifetime.valueAsNumber });
+          await render();
+        });
+      }
       if (['acme', 'google-ca'].includes(source.kind)) {
         const google = source.kind === 'google-ca';
         const issuer = google ? 'Google CA' : 'ACME';
@@ -1140,6 +1162,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const publicAcm = proposal.providerKind === 'aws-acm-public';
         const acme = proposal.providerKind === 'acme';
         const google = proposal.providerKind === 'google-ca';
+        const googleIssue = proposal.providerKind === 'google-ca-issue';
         const azure = proposal.providerKind === 'azure-key-vault';
         const azureRenewal = azure && proposal.action === 'renew';
         const azureExternal = azureRenewal && /^unknown$/i.test(proposal.azureRenewal.issuer);
@@ -1152,14 +1175,16 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             record.mergeProposal ? 'Awaiting certificate approval' : 'Awaiting signed certificate' : azureRenewal ? 'Awaiting Key Vault issuance' :
             azure ? 'Awaiting Key Vault read-back' : pca ? 'Awaiting signed Private CA CRL' :
             publicAcm ? 'Awaiting ACM status and signed issuer CRL' : google ? 'Awaiting Google CA status and signed issuer CRL' :
+            googleIssue ? 'Awaiting Google CA issuance' :
             acme ? 'Awaiting signed issuer CRL' : acm ? 'ACM renewal pending' :
             record.providerRequest?.status === 'approved' ? 'Awaiting issuer evidence' : 'CertCentral request pending',
           'provider-rejected': azure ? 'Key Vault declined the change' : pca ? 'Private CA revocation unsuccessful' :
             publicAcm ? 'Public ACM revocation unsuccessful' : google ? 'Google CA revocation unsuccessful' :
+              googleIssue ? 'Google CA issuance unsuccessful' :
               acme ? 'ACME revocation unsuccessful' : acm ? 'ACM renewal unsuccessful' : 'Rejected by CertCentral',
           'provider-applied': azureRenewal ? 'Key Vault certificate issued' : azure ? 'Key Vault version disabled' : 'Issuer confirmed', cancelled: 'Withdrawn' };
         node(item, 'summary', [azure ? azureLabel : pca ? 'AWS Private CA revocation' : publicAcm ? 'Public ACM revocation' : acme ? 'ACME revocation' :
-          google ? 'Google CA revocation' : acm ? 'ACM renewal' : proposal.action === 'renew' ? 'Replacement' : 'Revocation',
+          google ? 'Google CA revocation' : googleIssue ? 'Google CA replacement' : acm ? 'ACM renewal' : proposal.action === 'renew' ? 'Replacement' : 'Revocation',
           proposal.provider, proposal.fingerprint.slice(0, 12) + '…', statusLabel[record.status] ?? words(record.status)].join(' · '));
         node(item, 'p', proposal.reason);
         node(item, 'p', 'Requested by ' + proposal.operator + (record.approval ? ' · Approved by ' + record.approval.actor : ''), 'meta');
@@ -1188,6 +1213,11 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           node(item, 'p', 'Certificate resource · ' + proposal.certificateId, 'meta trust-fingerprint');
           node(item, 'p', 'Replacement resource · ' + proposal.replacementId, 'meta trust-fingerprint');
           node(item, 'p', 'Approved serial · ' + proposal.serial + ' · ' + words(proposal.revocationReason), 'meta');
+        }
+        if (googleIssue) {
+          node(item, 'p', 'Replacement resource · ' + proposal.replacementId, 'meta trust-fingerprint');
+          if (proposal.template) node(item, 'p', 'Approved template · ' + proposal.template, 'meta trust-fingerprint');
+          if (proposal.replacement.csrSha256) node(item, 'p', 'Approved CSR SHA-256 · ' + proposal.replacement.csrSha256, 'meta trust-fingerprint');
         }
         if (azure) {
           node(item, 'p', 'Certificate · ' + proposal.certificateName, 'meta');
@@ -1254,7 +1284,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           if (record.status === 'approved') perform(node(item, 'form', '', 'trust-form'),
             azureRenewal ? 'Submit approved renewal to Key Vault' : azure ? 'Disable approved Key Vault version' : pca ? 'Submit approved revocation to Private CA' :
               publicAcm ? 'Submit approved revocation to ACM' : google ? 'Submit approved Google CA revocation' : acme ? 'Submit approved ACME revocation' :
-              acm ? 'Submit approved renewal to ACM' : proposal.providerKind === 'digicert' ?
+              googleIssue ? 'Issue approved Google CA replacement' : acm ? 'Submit approved renewal to ACM' : proposal.providerKind === 'digicert' ?
               'Submit to CertCentral' : 'Execute approved ' + proposal.action, async () => {
             await api(query + '&operation=execute', {});
             await render();
@@ -1268,7 +1298,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             const serial = proposal.providerKind === 'vault-pki' && proposal.action === 'renew' ? field(form, 'Replacement serial from Vault') : null;
             perform(form, azureRenewal ? 'Check Key Vault issuance status' : azure ? 'Check Key Vault version status' : pca ? 'Check Private CA CRL' :
               publicAcm ? 'Check ACM revocation evidence' : google ? 'Check Google CA revocation evidence' : acme ? 'Check ACME issuer CRL' :
-              acm ? 'Check ACM renewal status' : proposal.providerKind === 'digicert' ?
+              googleIssue ? 'Check Google CA issuance evidence' : acm ? 'Check ACM renewal status' : proposal.providerKind === 'digicert' ?
               'Check CertCentral status' : 'Reconcile issuer result', async () => {
               await api(query + '&operation=reconcile', { serial: serial?.value.trim() ?? null });
               await render();
@@ -1295,6 +1325,18 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             const cert = node(item, 'details', '', 'trust-draft');
             node(cert, 'summary', 'Issued certificate (PEM)');
             node(cert, 'pre', record.providerResult.certificate, 'trust-collector-config');
+            if (googleIssue) {
+              const download = node(cert, 'button', 'Download issued Google CA certificate', 'plain');
+              download.type = 'button';
+              download.addEventListener('click', () => {
+                const url = URL.createObjectURL(new Blob([record.providerResult.certificate], { type: 'application/x-pem-file' }));
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = proposal.replacementId.split('/').at(-1) + '.pem';
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              });
+            }
           }
           if (acm && proposal.certificateType === 'PRIVATE' && target.issuerActions === 'operator' &&
             view.issuers.some(source => source.id === proposal.provider && source.actionAccess?.active && source.actionAccess.privateCaEnabled)) {

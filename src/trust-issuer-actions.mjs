@@ -7,14 +7,14 @@ import { assessImpact } from './trust-impact.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { acmRenewable, azureCertificateName, azureCertificateVersion, azureVaultCertificate, azureVaultOperation, azureVaultOrigin,
   azureVaultPolicy, azureVaultToken, certificateMetadata, digiCertRequest, digiId, disableAzureVaultCertificate,
-  googleCaCertificate, googleCaToken, mergeAzureVaultCertificate,
-  renewAzureVaultCertificate, vaultRequest } from './trust-issuers.mjs';
+  createGoogleCaCertificate, googleCaCertificate, googleCaTemplateDigest, googleCaToken, mergeAzureVaultCertificate,
+  renewAzureVaultCertificate, requireGoogleEnterprise, vaultRequest } from './trust-issuers.mjs';
 import { azureGuid } from './trust-azure-auth.mjs';
 import { digiCrlEvidence, eligibleDigiOrder, fetchDigiCrl, issuerCrlEvidence, readDigiOrder, readDigiRequest, sendDigiAction, validateCrlUrl } from './trust-digicert-actions.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { restoreSchema } from './restore-guard.mjs';
 import { acmeInventoryPolicy, readEnrolledAcmeLeaf, revokeAcmeLeaf } from './trust-acme.mjs';
-import { googleCaAuthorityName, googleCaCertificateName, googleCaKey, googleCaParent, googleCaPolicy } from './trust-google-ca.mjs';
+import { googleCaAuthorityName, googleCaCertificateName, googleCaKey, googleCaParent, googleCaPolicy, googleCaTemplateName } from './trust-google-ca.mjs';
 
 const serialPattern = /^(?:[0-9a-f]{2}[:-]){1,31}[0-9a-f]{2}$/i;
 const domain = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
@@ -29,6 +29,7 @@ const pem = (text, label) => typeof text === 'string' && text.length <= 16384 &&
 const reads = ['pending', 'approved', 'dispatching', 'uncertain', 'provider-pending', 'provider-applied'];
 const privateCaReasons = ['KEY_COMPROMISE', 'SUPERSEDED', 'CESSATION_OF_OPERATION'];
 const leafRetirementProviders = ['aws-acm-public', 'acme', 'google-ca'];
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const acmCertificateArn = /^arn:(aws|aws-cn|aws-us-gov):acm:[a-z0-9-]+:[0-9]{12}:certificate\/[0-9a-f-]{36}$/;
 const require = createRequire(import.meta.url);
 
@@ -137,6 +138,18 @@ function checkReplacement(cert, previous, issuer, proposal, now) {
     now + proposal.ttlHours * 3600000 + 5000;
   assert.ok(Date.parse(cert.validFromDate) <= now + 5000 && Date.parse(cert.validToDate) > now &&
     Date.parse(cert.validToDate) <= limit, 'Replacement validity is outside the approved window');
+}
+
+function checkGoogleIssuedLeaf(cert, original, issuer, proposal, result, dispatchedAt, now) {
+  assert.equal(result.replacementId, proposal.replacementId);
+  assert.equal(result.issuerResource, proposal.issuerResource);
+  assert.equal(result.template, proposal.template);
+  assert.ok(Date.parse(result.createdAt) >= Date.parse(dispatchedAt) - 1000 && Date.parse(result.createdAt) <= now + 5000,
+    'Google CA creation time is outside the approved dispatch');
+  assert.notEqual(rawSerial(cert.serialNumber), rawSerial(original.serialNumber), 'The Google CA replacement must have a separate serial');
+  assert.ok(cert.validToDate.getTime() - cert.validFromDate.getTime() <= proposal.ttlHours * 3600000 + 1000,
+    'Google CA replacement duration exceeds the approved lifetime');
+  checkReplacement(cert, original, issuer, proposal, now);
 }
 
 function checkAcmReplacement(cert, original, issuer, proposal, dispatchedAt, now) {
@@ -253,7 +266,10 @@ export class IssuerActions {
       if (input.configuration === null) {
         this.db.prepare('DELETE FROM trust_issuer_writes WHERE scope=? AND provider=?').run(scope, provider.id);
       } else if (provider.config.kind === 'google-ca') {
-        requireShape(input.configuration, ['serviceAccount', 'issuerCertificate']);
+        requireShape(input.configuration, ['serviceAccount', 'issuerCertificate',
+          ...(Object.hasOwn(input.configuration, 'allowIssue') ? ['allowIssue'] : [])]);
+        const { allowIssue = false } = input.configuration;
+        assert.equal(typeof allowIssue, 'boolean', 'Choose whether to authorize Google CA replacement issuance');
         const { serviceAccount } = googleCaPolicy({ ...provider.config.gcp, serviceAccount: input.configuration.serviceAccount });
         assert.notEqual(serviceAccount, provider.config.gcp.serviceAccount, 'Use a separate Google CA action service account');
         assert.equal(typeof input.token, 'string', 'Upload the Google CA action service account key');
@@ -268,7 +284,7 @@ export class IssuerActions {
         assert.ok(issuer.ca, 'Pin the Google issuing CA certificate');
         const secret = input.token ? this.setup.secretBox(target, { token: credential }) : existing.secret;
         this.#saveAccess(scope, provider, { providerRevision: provider.revision, serviceAccount, issuerCertificate: issuer.toString(),
-          issuerFingerprint: fingerprint(issuer) }, secret, existing);
+          issuerFingerprint: fingerprint(issuer), ...(allowIssue && { allowIssue }) }, secret, existing);
       } else if (provider.config.kind === 'acme') {
         requireShape(input.configuration, ['issuerCertificate']);
         assert.equal(input.token, '', 'Use the existing enrolled ACME account');
@@ -374,11 +390,17 @@ export class IssuerActions {
 
   #managedHistory(target, provider, revision) {
     const rows = this.db.prepare("SELECT document FROM trust_issuer_actions WHERE scope=? AND provider=? AND status='provider-applied'" +
-      " AND json_extract(document,'$.proposal.providerKind') IN ('digicert','aws-pca','aws-acm-public','acme','google-ca') AND json_extract(document,'$.proposal.providerRevision')=?" +
+      " AND json_extract(document,'$.proposal.providerKind') IN ('digicert','aws-pca','aws-acm-public','acme','google-ca','google-ca-issue') AND json_extract(document,'$.proposal.providerRevision')=?" +
       ' ORDER BY rowid DESC LIMIT 500').all(this.setup.scope(target), provider, revision);
     const leaves = new Map();
     for (const row of rows) {
       const { proposal, providerResult } = JSON.parse(row.document);
+      if (proposal.providerKind === 'google-ca-issue') {
+        if (!leaves.has(providerResult.fingerprint)) leaves.set(providerResult.fingerprint, certificateMetadata(providerResult.certificate, {
+          externalId: proposal.replacementId, issuerResource: proposal.issuerResource, providerStatus: 'issued', reason: null, revokedAt: null,
+        }));
+        continue;
+      }
       if (leaves.has(proposal.fingerprint)) continue;
       leaves.set(proposal.fingerprint, certificateMetadata(providerResult.originalCertificate, {
         externalId: proposal.certificateArn ?? proposal.certificateId, ...(proposal.orderId && { orderId: proposal.orderId }),
@@ -726,6 +748,40 @@ export class IssuerActions {
     });
   }
 
+  async #googleIssuanceContext(target, provider, access, request) {
+    const config = provider.config.gcp;
+    const token = await googleCaToken(config.serviceAccount, this.setup.open(target, provider.secret).token, this.fetcher);
+    const [previous, poolPolicy] = await Promise.all([
+      googleCaCertificate(config, token, request.certificateId, this.fetcher),
+      requireGoogleEnterprise(config, token, this.fetcher),
+    ]);
+    assert.equal(fingerprint(previous.leaf), request.fingerprint, 'The approved Google CA predecessor leaf changed');
+    expectedLeaf(previous.leaf, certificate(access.issuerCertificate));
+    const templatePolicy = await googleCaTemplateDigest(config, token, previous.template, this.fetcher);
+    return { previous, poolPolicy, templatePolicy };
+  }
+
+  async #proposeGoogleIssuance(target, principal, input, provider, access) {
+    requireShape(input, ['provider', 'fingerprint', 'action', 'reason', 'certificateId', 'csr', 'ttlHours']);
+    assert.ok(access.allowIssue, 'Enable Google CA replacement issuance for this connection');
+    assert.ok(Number.isSafeInteger(input.ttlHours) && input.ttlHours >= 24 && input.ttlHours <= 2160, 'Choose a 24–2160 hour replacement lifetime');
+    const { previous, poolPolicy, templatePolicy } = await this.#googleIssuanceContext(target, provider, access, input);
+    const replacement = await requestedLeaf(input.csr, previous.leaf);
+    return this.trust.transaction(() => {
+      const now = Date.now();
+      assert.equal(this.#connection(target, provider.id).access.revision, access.revision, 'Issuer action settings changed');
+      const requestId = randomUUID();
+      const body = { targetSha256: this.setup.scope(target), provider: provider.id, providerRevision: provider.revision, accessRevision: access.revision,
+        issuerFingerprint: access.issuerFingerprint, action: 'renew', fingerprint: input.fingerprint, serial: previous.leaf.serialNumber,
+        operator: principal.id, reason: input.reason.trim(), at: date(now), replacement, ttlHours: input.ttlHours, signingRole: null,
+        impact: this.#retirementImpact(target, previous.leaf, now), providerKind: 'google-ca-issue', certificateId: input.certificateId,
+        gcp: provider.config.gcp, writerServiceAccount: access.serviceAccount, issuerResource: previous.issuerResource,
+        replacementId: googleCaParent(provider.config.gcp) + '/certificates/trustspan-' + requestId,
+        template: previous.template, poolPolicy, templatePolicy, requestId, generation: this.#generation() };
+      return this.#insertAction(target, body, input.csr);
+    });
+  }
+
   async propose(target, principal, input, now = Date.now()) {
     assert.equal(principal.role, 'operator', 'Operator access is required');
     assert.ok(input && typeof input === 'object', 'Enter an issuer action request');
@@ -733,7 +789,8 @@ export class IssuerActions {
     assert.match(input.fingerprint, sha256);
     assert.ok(typeof input.reason === 'string' && input.reason.trim().length >= 10 && input.reason.length <= 1200, 'Record the certificate change reason');
     const { provider, access } = this.#connection(target, input.provider);
-    if (provider.config.kind === 'google-ca') return this.#proposeGoogleCa(target, principal, input, provider, access);
+    if (provider.config.kind === 'google-ca') return input.action === 'renew' ?
+      this.#proposeGoogleIssuance(target, principal, input, provider, access) : this.#proposeGoogleCa(target, principal, input, provider, access);
     if (provider.config.kind === 'acme') return this.#proposeAcme(target, principal, input, provider, access);
     if (provider.config.kind === 'azure-key-vault') return input.action === 'renew' ?
       this.#proposeAzureRenewal(target, principal, input, provider, access) : this.#proposeAzureVersion(target, principal, input, provider, access);
@@ -836,6 +893,7 @@ export class IssuerActions {
     if (['dispatching', 'uncertain', 'provider-pending', 'provider-rejected', 'provider-applied'].includes(record.status)) return this.read(target, id);
     assert.equal(record.status, 'approved', 'Independent approval is required');
     const { access, provider } = this.#checkedConnection(target, proposal);
+    if (proposal.providerKind === 'google-ca-issue') return this.#executeGoogleIssuance(target, record, provider, access);
     if (proposal.providerKind === 'aws-pca') return this.#executePca(target, record, provider, access);
     if (leafRetirementProviders.includes(proposal.providerKind)) return this.#executeLeafRetirement(target, record, provider, access);
     if (proposal.providerKind === 'azure-key-vault') return proposal.action === 'renew' ?
@@ -921,6 +979,10 @@ export class IssuerActions {
     assert.ok(principal.role === 'operator' && principal.id === record.proposal.operator, 'Only the requesting operator can reconcile this issuer action');
     if (['provider-applied', 'provider-rejected'].includes(record.status)) return record;
     assert.ok(['dispatching', 'uncertain', 'provider-pending'].includes(record.status), 'No issuer call is awaiting reconciliation');
+    if (record.proposal.providerKind === 'google-ca-issue') {
+      assert.equal(serial, null, 'Google CA issuance uses the approved replacement resource');
+      return this.#reconcileGoogleIssuance(target, id);
+    }
     if (record.proposal.providerKind === 'digicert') return this.#reconcileDigi(target, id);
     if (record.proposal.providerKind === 'aws-pca') {
       assert.equal(serial, null, 'AWS Private CA revocation is reconciled against the approved serial');
@@ -944,6 +1006,67 @@ export class IssuerActions {
     }
     const { provider } = this.#checkedConnection(target, record.proposal);
     return this.#reconcile(target, id, provider, record.proposal.action === 'revoke' ? record.proposal.serial : serial);
+  }
+
+  async #executeGoogleIssuance(target, record, provider, access) {
+    const { proposal } = record;
+    assert.ok(access.allowIssue, 'Google CA replacement issuance is disabled');
+    const { previous, poolPolicy, templatePolicy } = await this.#googleIssuanceContext(target, provider, access, proposal);
+    assert.equal(previous.issuerResource, proposal.issuerResource, 'The Google issuing CA changed');
+    assert.equal(previous.template, proposal.template, 'The predecessor template changed');
+    assert.equal(poolPolicy, proposal.poolPolicy, 'The Google CA pool policy changed after approval');
+    assert.equal(templatePolicy, proposal.templatePolicy, 'The Google CA template changed after approval');
+    assert.deepEqual(await requestedLeaf(record.csr, previous.leaf), proposal.replacement, 'The stored CSR differs from the approved request');
+    const token = await googleCaToken(access.serviceAccount, this.setup.open(target, access.secret).token, this.fetcher);
+    const claimed = this.trust.transaction(() => {
+      const current = this.read(target, proposal.id);
+      if (current.status !== 'approved') return false;
+      assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+      assert.equal(this.#generation(), proposal.generation, 'Request new approval after coordinator restoration');
+      this.#checkedConnection(target, proposal);
+      const now = Date.now();
+      assert.deepEqual(this.#retirementImpact(target, previous.leaf, now), proposal.impact, 'The affected workflow scope changed');
+      validatedApproval(current.approval.document, proposal, this.trust.scope(target), now);
+      this.#save({ ...current, status: 'dispatching', dispatchedAt: date(now), dispatchedCertificate: previous.leaf.toString() });
+      return true;
+    });
+    if (!claimed) return this.read(target, proposal.id);
+    return this.#submitProviderAction(target, proposal.id, () =>
+      createGoogleCaCertificate(provider.config.gcp, token, proposal, record.csr, this.fetcher),
+    () => this.#reconcileGoogleIssuance(target, proposal.id), 'Google CA replacement issuance',
+    error => [400, 401, 403, 404].includes(error.status));
+  }
+
+  async #reconcileGoogleIssuance(target, id) {
+    const record = this.read(target, id);
+    if (['provider-applied', 'provider-rejected'].includes(record.status)) return record;
+    const { proposal, dispatchedAt } = record;
+    const { provider, access } = this.#checkedConnection(target, proposal);
+    const config = provider.config.gcp;
+    const token = await googleCaToken(config.serviceAccount, this.setup.open(target, provider.secret).token, this.fetcher);
+    let issued;
+    try {
+      issued = await googleCaCertificate(config, token, proposal.replacementId, this.fetcher);
+    } catch (error) {
+      if (error.status === 404) return this.read(target, id);
+      throw error;
+    }
+    assert.equal(issued.providerStatus, 'issued', 'The Google CA replacement is revoked');
+    const now = Date.now();
+    const original = certificate(record.dispatchedCertificate);
+    const issuer = certificate(access.issuerCertificate);
+    const result = { at: date(now), serial: issued.leaf.serialNumber, fingerprint: fingerprint(issued.leaf),
+      replacementId: issued.externalId, createdAt: issued.createdAt, issuerResource: issued.issuerResource, template: issued.template,
+      issuerCertificate: issuer.toString(), originalCertificate: original.toString(), certificate: issued.leaf.toString(), revokedAt: null };
+    checkGoogleIssuedLeaf(issued.leaf, original, issuer, proposal, result, dispatchedAt, now);
+    return this.trust.transaction(() => {
+      const latest = this.read(target, id);
+      if (!['dispatching', 'uncertain', 'provider-pending'].includes(latest.status)) return latest;
+      assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+      this.#checkedConnection(target, proposal);
+      const { dispatchedCertificate, diagnostic, ...evidence } = latest;
+      return this.#save({ ...evidence, status: 'provider-applied', providerResult: result });
+    });
   }
 
   async #executePca(target, record, provider, access) {
@@ -1456,8 +1579,8 @@ export class IssuerActions {
     this.nextPollAt = now + 60_000;
     const configured = new Map([...targets].map(target => [this.setup.scope(target), target]));
     const query = this.db.prepare("SELECT id,scope,rowid AS sequence,json_extract(document,'$.proposal.providerKind') AS kind FROM trust_issuer_actions WHERE rowid>? AND" +
-      " ((status IN ('provider-pending','uncertain') AND json_extract(document,'$.proposal.providerKind') IN ('digicert','aws-acm','aws-pca','aws-acm-public','azure-key-vault','acme','google-ca')) OR" +
-      " (status='dispatching' AND json_extract(document,'$.proposal.providerKind') IN ('aws-acm','aws-pca','aws-acm-public','azure-key-vault','acme','google-ca') AND json_extract(document,'$.dispatchedAt')<=?))" +
+      " ((status IN ('provider-pending','uncertain') AND json_extract(document,'$.proposal.providerKind') IN ('digicert','aws-acm','aws-pca','aws-acm-public','azure-key-vault','acme','google-ca','google-ca-issue')) OR" +
+      " (status='dispatching' AND json_extract(document,'$.proposal.providerKind') IN ('aws-acm','aws-pca','aws-acm-public','azure-key-vault','acme','google-ca','google-ca-issue') AND json_extract(document,'$.dispatchedAt')<=?))" +
       ' ORDER BY rowid LIMIT 16');
     const candidates = query.all(this.pollCursor, date(now - 60_000));
     if (!candidates.length) this.pollCursor = 0;
@@ -1467,7 +1590,8 @@ export class IssuerActions {
       if (this.polling.has(id) || !configured.has(scope)) continue;
       this.polling.add(id);
       const target = configured.get(scope);
-      const result = kind === 'aws-pca' ? this.#reconcilePca(target, id) : leafRetirementProviders.includes(kind) ?
+      const result = kind === 'google-ca-issue' ? this.#reconcileGoogleIssuance(target, id) :
+        kind === 'aws-pca' ? this.#reconcilePca(target, id) : leafRetirementProviders.includes(kind) ?
         this.#reconcileLeafRetirement(target, id) : kind === 'aws-acm' ?
         this.#reconcileAcm(target, id) : kind === 'azure-key-vault' ? this.#reconcileAzure(target, id) : this.#reconcileDigi(target, id);
       void result.catch(() => {}).finally(() => this.polling.delete(id));
@@ -1597,6 +1721,26 @@ export function verifyIssuerApproval(record, scope) {
   const { proposal, approval, dispatchedAt } = record;
   issuerApproval(proposal, proposal.at);
   assert.equal(proposal.targetSha256, scope.selected.targetSha256);
+  if (proposal.providerKind === 'google-ca-issue') {
+    const config = googleCaPolicy(proposal.gcp);
+    const parent = googleCaParent(config);
+    googleCaPolicy({ ...config, serviceAccount: proposal.writerServiceAccount });
+    assert.notEqual(proposal.writerServiceAccount, config.serviceAccount);
+    assert.match(proposal.requestId, uuid);
+    assert.ok(proposal.action === 'renew' && googleCaCertificateName(parent, proposal.certificateId) &&
+      googleCaAuthorityName(parent, proposal.issuerResource) && proposal.replacementId === parent + '/certificates/trustspan-' + proposal.requestId &&
+      proposal.certificateId !== proposal.replacementId && Number.isSafeInteger(proposal.ttlHours) &&
+      proposal.ttlHours >= 24 && proposal.ttlHours <= 2160 && proposal.impact.length &&
+      proposal.impact.every(row => row.monitored && row.owner && row.policy));
+    assert.match(proposal.poolPolicy, sha256);
+    assert.match(proposal.replacement.csrSha256, sha256);
+    assert.match(proposal.replacement.publicKeySha256, sha256);
+    if (proposal.template === null) assert.equal(proposal.templatePolicy, null);
+    else {
+      assert.ok(googleCaTemplateName(config, proposal.template));
+      assert.match(proposal.templatePolicy, sha256);
+    }
+  }
   if (proposal.providerKind === 'azure-key-vault') {
     assert.ok(['renew', 'disable-version'].includes(proposal.action));
     assert.match(proposal.vaultOrigin, azureVaultOrigin);
@@ -1739,6 +1883,8 @@ export function verifyIssuerApproval(record, scope) {
           assert.equal(cert.validToDate.toISOString(), record.mergeProposal.expiresAt);
           checkAzureExternalValidity(cert, proposal.azureRenewal.validityMonths);
         }
+      } else if (proposal.providerKind === 'google-ca-issue') {
+        checkGoogleIssuedLeaf(cert, original, issuer, proposal, record.providerResult, dispatchedAt, Date.parse(record.providerResult.at));
       } else checkReplacement(cert, original, issuer, proposal, Date.parse(record.providerResult.at));
       assert.equal(record.providerResult.revokedAt, null);
     } else {

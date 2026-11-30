@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { X509Certificate } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from '../src/operator-evidence.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
@@ -14,6 +15,14 @@ const get = path => site.fetch(new Request('https://trustspan.app' + path));
 const evidence = get('/evidence/');
 assert.equal(evidence.status, 200);
 const html = await evidence.text();
+const evidenceDirectory = new URL('../site/evidence/', import.meta.url);
+for (const filename of readdirSync(evidenceDirectory).filter(name => name.endsWith('.json'))) {
+  const route = '/evidence/' + filename;
+  const response = get(route);
+  assert.equal(response.status, 200, route);
+  assert.equal(response.headers.get('content-type'), 'application/json; charset=utf-8', route);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), readFileSync(new URL(filename, evidenceDirectory)), route);
+}
 assert.match(html, /href="\/evidence\/partner-order-outage\.json"/);
 const partnerOutageResponse = get('/evidence/partner-order-outage.json');
 assert.equal(partnerOutageResponse.status, 200);
@@ -352,6 +361,23 @@ assert.equal(googleAfterClient.providerResult.googleRevocationCode, googleAfterC
 assert.equal(googleBeforeClient.client, 'unverified');
 assert.equal(googleAfterClient.client, 'verified');
 assert.equal(googleAfterClient.proposal.impact.length, 2);
+const googleIssuancePath = '/evidence/google-ca-issuance.json';
+assert.ok(html.includes('href="' + googleIssuancePath + '"'));
+const googleIssuanceResponse = get(googleIssuancePath);
+assert.equal(googleIssuanceResponse.status, 200);
+const googleIssuance = await googleIssuanceResponse.json();
+const googleIssuanceScope = verificationScope(googleIssuance.verification);
+const googleIssuanceAt = document => openSignedEnvelope(document, 'issuer-action-report', [googleIssuanceScope.coordinator]).payload;
+const googleIssued = googleIssuanceAt(googleIssuance.report);
+const { payload: googleIssuanceApproval } = openSignedEnvelope(googleIssued.approval.document, 'issuer-action-approval',
+  googleIssuanceScope.trust.approvalKeys);
+assert.deepEqual(googleIssuanceApproval, issuerApproval(googleIssued.proposal, googleIssuanceApproval.at));
+assert.equal(googleIssued.proposal.providerKind, 'google-ca-issue');
+assert.equal(googleIssued.providerResult.replacementId, googleIssued.proposal.replacementId);
+assert.equal(googleIssued.providerResult.template, googleIssued.proposal.template);
+assert.equal(googleIssuanceAt(googleIssuance.pendingClient).client, 'unverified');
+assert.equal(googleIssued.client, 'verified');
+assert.equal(googleIssued.proposal.impact.length, 2);
 assert.ok(html.includes('href="' + ctPath + '"'));
 const ctResponse = get(ctPath);
 assert.equal(ctResponse.status, 200);

@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 
 const files = {
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -48,6 +49,7 @@ const files = {
   '/evidence/acme-retirement.json': ['evidence/acme-retirement.json', 'application/json; charset=utf-8'],
   '/evidence/google-ca-checkout.json': ['evidence/google-ca-checkout.json', 'application/json; charset=utf-8'],
   '/evidence/google-ca-retirement.json': ['evidence/google-ca-retirement.json', 'application/json; charset=utf-8'],
+  '/evidence/google-ca-issuance.json': ['evidence/google-ca-issuance.json', 'application/json; charset=utf-8'],
   '/evidence/certificate-transparency.json': ['evidence/certificate-transparency.json', 'application/json; charset=utf-8'],
   '/evidence/data-retry-v1.json': ['evidence/data-retry-v1.json', 'application/json; charset=utf-8'],
   '/evidence/v0.2-baseline.json': ['evidence/v0.2-baseline.json', 'application/json; charset=utf-8'],
@@ -55,10 +57,13 @@ const files = {
   '/bridge.webp': ['bridge.webp', 'image/webp', true],
 };
 
-const assets = Object.fromEntries(Object.entries(files).map(([route, [name, mime, binary = false]]) => [
-  route,
-  { mime, binary, content: readFileSync(new URL(name, import.meta.url), binary ? 'base64' : 'utf8') },
-]));
+const assets = Object.fromEntries(Object.entries(files).map(([route, [name, mime, binary = false]]) => {
+  const source = readFileSync(new URL(name, import.meta.url));
+  if (mime.startsWith('application/json')) {
+    return [route, { mime, encoding: 'gzip', content: gzipSync(source).toString('base64') }];
+  }
+  return [route, { mime, encoding: binary ? 'base64' : 'utf8', content: source.toString(binary ? 'base64' : 'utf8') }];
+}));
 const template = readFileSync(new URL('worker.template.js', import.meta.url), 'utf8');
 if (!process.argv[2]) throw new Error('Usage: node site/build-worker.mjs <output.mjs>');
 writeFileSync(process.argv[2], template.replace('__TRUSTSPAN_ASSETS__', () => JSON.stringify(assets)));

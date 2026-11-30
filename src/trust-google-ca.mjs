@@ -79,6 +79,23 @@ export function googleCaAuthorityName(parent, name) {
   return typeof name === 'string' && name.startsWith(prefix) && resourceId.test(name.slice(prefix.length));
 }
 
+export function googleCaTemplateName(config, value) {
+  const prefix = 'projects/' + config.project + '/locations/' + config.location + '/certificateTemplates/';
+  return typeof value === 'string' && value.startsWith(prefix) && resourceId.test(value.slice(prefix.length));
+}
+
+export function googleCaCreateRequest(config, proposal, csr) {
+  const parent = googleCaParent(config);
+  assert.ok(googleCaAuthorityName(parent, proposal.issuerResource) && googleCaCertificateName(parent, proposal.replacementId),
+    'Google CA issuance is outside the approved CA pool');
+  assert.ok(Number.isSafeInteger(proposal.ttlHours) && proposal.ttlHours >= 24 && proposal.ttlHours <= 2160);
+  if (proposal.template !== null) assert.ok(googleCaTemplateName(config, proposal.template), 'Use a template in the enrolled project and location');
+  const params = new URLSearchParams({ certificateId: proposal.replacementId.split('/').at(-1), requestId: proposal.requestId,
+    issuingCertificateAuthorityId: proposal.issuerResource.split('/').at(-1) });
+  return { path: '/v1/' + parent + '/certificates?' + params, body: { pemCsr: csr, lifetime: String(proposal.ttlHours * 3600) + 's',
+    ...(proposal.template && { certificateTemplate: proposal.template }) } };
+}
+
 export function verifyGoogleCaReport(report, scope) {
   assert.equal(report.targetSha256, scope.selected.targetSha256);
   assert.match(report.source, identifier);

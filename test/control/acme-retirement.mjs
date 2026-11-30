@@ -19,6 +19,7 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { googleCaOrigin, googleCaParent, googleTokenUrl } from '../../src/trust-google-ca.mjs';
 
 const google = process.argv.includes('--google-ca');
+const issuance = google && process.argv.includes('--issue');
 const providerName = google ? 'Google CA' : 'ACME';
 const root = mkdtempSync(join(tmpdir(), 'trustspan-leaf-retirement-'));
 const db = new DatabaseSync(':memory:');
@@ -42,7 +43,9 @@ const gcp = { project: 'trustspan-fixture', location: 'us-central1', pool: 'chec
   serviceAccount: 'read-ca@trustspan-fixture.iam.gserviceaccount.com' };
 const writer = 'write-ca@trustspan-fixture.iam.gserviceaccount.com';
 const googleParent = googleCaParent(gcp);
-const [oldResource, newResource] = ['old', 'next'].map(name => googleParent + '/certificates/' + name);
+const oldResource = googleParent + '/certificates/old';
+let newResource = googleParent + '/certificates/next';
+const template = 'projects/' + gcp.project + '/locations/' + gcp.location + '/certificateTemplates/checkout-web';
 function googleIdentity(email, kid) {
   const signing = generateKeyPairSync('rsa', { modulusLength: 2048 });
   return { email, signing, secret: JSON.stringify({ type: 'service_account', client_email: email, token_uri: googleTokenUrl,
@@ -59,7 +62,8 @@ const scope = { ...verificationScope(verification), privateKey: coordinator.priv
 const targets = new Map([[target, scope]]);
 const leaf = (name, serial) => {
   openssl('req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc', '-subj', '/CN=' + hostname,
-    '-addext', 'subjectAltName=DNS:' + hostname, '-addext', 'crlDistributionPoints=URI:http://crl.example.com/acme.crl',
+    '-addext', 'subjectAltName=DNS:' + hostname,
+    ...(issuance && name === 'next' ? [] : ['-addext', 'crlDistributionPoints=URI:http://crl.example.com/acme.crl']),
     '-keyout', name + '.key', '-out', name + '.csr');
   openssl('x509', '-req', '-in', name + '.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-copy_extensions', 'copy',
     '-set_serial', serial, '-days', '30', '-out', name + '.pem');
@@ -95,6 +99,7 @@ try {
   openssl('ca', '-batch', '-config', 'fixture.cnf', '-gencrl', '-out', 'before.crl');
   const old = leaf('old', '0x1234');
   const next = leaf('next', '0x1235');
+  const wrong = issuance ? leaf('wrong', '0x1236') : null;
   let oldResponse = old.pem;
   let crl = read('before.crl');
   let nonce = 0;
@@ -102,6 +107,13 @@ try {
   let revokedAt;
   let googleReadback = false;
   let googleRequestId;
+  let issuanceTime;
+  let issuanceProposal;
+  let issueRequests = 0;
+  let poolVersion = 1;
+  let templateVersion = 1;
+  let exposeIssued = false;
+  let wrongIssuedLeaf = false;
   const used = new Set();
   const fetcher = async (url, options) => {
     assert.equal(options.redirect, 'error');
@@ -117,10 +129,19 @@ try {
       assert.equal(url.origin, googleCaOrigin);
       const resource = (name, pem, includeRevocation) => ({ name, pemCertificate: pem,
         issuerCertificateAuthority: googleParent + '/certificateAuthorities/checkout-issuer',
+        ...(issuance && { certificateTemplate: template }), ...(issuance && issuanceTime && name === newResource && { createTime: issuanceTime }),
         ...(includeRevocation && { revocationDetails: { revocationState: 'KEY_COMPROMISE', revocationTime: revokedAt } }) });
       const oldCertificate = resource(oldResource, oldResponse, googleReadback);
-      const successor = resource(newResource, next.pem, false);
+      const successor = resource(newResource, wrongIssuedLeaf ? wrong.pem : next.pem, false);
       switch (url.pathname) {
+        case '/v1/' + googleParent: {
+          assert.equal(options.headers.authorization, 'Bearer inventory-fixture');
+          return Response.json({ name: googleParent, tier: 'ENTERPRISE', issuancePolicy: { maximumLifetime: String(poolVersion * 2592000) + 's' } });
+        }
+        case '/v1/' + template: {
+          assert.equal(options.headers.authorization, 'Bearer inventory-fixture');
+          return Response.json({ name: template, updateTime: 'fixture-v' + templateVersion });
+        }
         case '/v1/' + oldResource + ':revoke': {
           assert.equal(options.headers.authorization, 'Bearer writer-fixture');
           assert.equal(options.method, 'POST');
@@ -138,12 +159,24 @@ try {
         }
         case '/v1/' + newResource: {
           assert.equal(options.headers.authorization, 'Bearer inventory-fixture');
+          if (issuance && !exposeIssued) return new Response(null, { status: 404 });
           return Response.json(successor);
         }
         default: {
-          assert.equal(options.headers.authorization, 'Bearer inventory-fixture');
           assert.equal(url.pathname, '/v1/' + googleParent + '/certificates');
-          return Response.json({ certificates: [oldCertificate, successor] });
+          if (options.method === 'POST') {
+            assert.ok(issuance && issuanceProposal);
+            assert.equal(options.headers.authorization, 'Bearer writer-fixture');
+            assert.equal(url.searchParams.get('certificateId'), newResource.split('/').at(-1));
+            assert.equal(url.searchParams.get('requestId'), issuanceProposal.requestId);
+            assert.equal(url.searchParams.get('issuingCertificateAuthorityId'), 'checkout-issuer');
+            assert.deepEqual(JSON.parse(options.body), { pemCsr: read('next.csr'), lifetime: '2592000s', certificateTemplate: template });
+            issuanceTime = date();
+            issueRequests++;
+            throw new Error('Fixture lost the Google CA issuance receipt');
+          }
+          assert.equal(options.headers.authorization, 'Bearer inventory-fixture');
+          return Response.json({ certificates: issuance && !exposeIssued ? [oldCertificate] : [oldCertificate, successor] });
         }
       }
     }
@@ -206,10 +239,10 @@ try {
   assert.doesNotMatch(JSON.stringify(state()), /PRIVATE KEY/);
   const operator = { role: 'operator', id: 'operator' };
   const approver = { role: 'approver', id: 'reviewer', approvalKeyId: evidenceKeyId(reviewer.publicKey) };
-  const request = { provider: source, action: 'revoke', reason: 'Retire the exact ' + providerName + ' checkout predecessor',
+  const retirement = () => ({ provider: source, action: 'revoke', reason: 'Retire the exact ' + providerName + ' checkout predecessor',
     certificateId: google ? oldResource : oldUrl, ...(google ? { replacementId: newResource } : { replacementUrl: nextUrl }),
-    fingerprint: old.fingerprint, replacementFingerprint: next.fingerprint, revocationReason: 'KEY_COMPROMISE', crlUrl };
-  await assert.rejects(actions.propose(target, operator, request), /Enroll action access/);
+    fingerprint: old.fingerprint, replacementFingerprint: next.fingerprint, revocationReason: 'KEY_COMPROMISE', crlUrl });
+  await assert.rejects(actions.propose(target, operator, retirement()), /Enroll action access/);
   if (google) assert.throws(() => actions.configure(target, 'admin', { provider: source, providerRevision: state().revision,
     revision: null, token: identities[0].secret, configuration: { serviceAccount: gcp.serviceAccount, issuerCertificate: read('ca.pem') } }),
   /separate Google CA action service account/);
@@ -220,6 +253,53 @@ try {
     configuration: { issuerCertificate: read('ca.pem'), ...(google && { serviceAccount: writer }) } });
   await observe('east', old);
   await observe('west', old);
+  if (issuance) {
+    const issue = { provider: source, action: 'renew', reason: 'Replace the Checkout certificate',
+      certificateId: oldResource, fingerprint: old.fingerprint, csr: read('next.csr'), ttlHours: 720 };
+    await assert.rejects(actions.propose(target, operator, issue), /Enable Google CA replacement issuance/);
+    const { revision } = actions.access(target, source);
+    actions.configure(target, 'admin', { provider: source, providerRevision: state().revision, revision, token: '',
+      configuration: { issuerCertificate: read('ca.pem'), serviceAccount: writer, allowIssue: true } });
+    const { proposal } = await actions.propose(target, operator, issue);
+    issuanceProposal = proposal;
+    newResource = proposal.replacementId;
+    await assert.rejects(actions.execute(target, proposal.id, operator), /Independent approval/);
+    actions.approve(target, proposal.id, approver, seal(issuerApproval(proposal, date()), reviewer.privateKey));
+    poolVersion++;
+    await assert.rejects(actions.execute(target, proposal.id, operator), /pool policy changed/);
+    poolVersion--;
+    templateVersion++;
+    await assert.rejects(actions.execute(target, proposal.id, operator), /template changed/);
+    templateVersion--;
+    assert.equal(issueRequests, 0);
+    assert.equal((await actions.execute(target, proposal.id, operator)).status, 'uncertain');
+    assert.equal((await actions.reconcile(target, proposal.id, operator, null)).status, 'uncertain');
+    exposeIssued = true;
+    wrongIssuedLeaf = true;
+    await assert.rejects(actions.reconcile(target, proposal.id, operator, null), /public key differs from the approved CSR/);
+    wrongIssuedLeaf = false;
+    assert.equal((await actions.reconcile(target, proposal.id, operator, null)).status, 'provider-applied');
+    const report = () => actions.report(target, proposal.id).evidence;
+    const check = evidence => verifyTrustExport(evidence, 'issuer-action-report', scope);
+    const pendingClient = report();
+    assert.equal(check(pendingClient).client, 'unverified');
+    assert.deepEqual(await checkout('next', crl), { status: 200, body: 'Payment completed' });
+    await observe('east', next);
+    assert.equal(check(report()).client, 'unverified');
+    await observe('west', next);
+    const verified = report();
+    assert.equal(check(verified).client, 'verified');
+    assert.ok(state().inventory.certificates.some(row => row.externalId === newResource && row.fingerprint === next.fingerprint));
+    assert.equal(issueRequests, 1);
+    assert.equal(revocations, 0, 'Issuance does not retire the existing certificate');
+    if (process.env.TRUSTSPAN_GOOGLE_ISSUANCE_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_GOOGLE_ISSUANCE_EVIDENCE, JSON.stringify({
+      scope: 'Isolated Google CA issuance API fixture with real loopback TLS and two signed checkout observations',
+      verification, pendingClient, report: verified,
+    }, null, 2) + '\n');
+    await observe('east', old);
+    await observe('west', old);
+  }
+  const request = retirement();
   await observe('east', next);
   await assert.rejects(actions.propose(target, operator, request), /Verify the exact (ACME|Google CA) replacement/);
   await observe('west', next);
