@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { backup, DatabaseSync } from 'node:sqlite';
-import { closeSync, createReadStream, fsyncSync, linkSync, mkdtempSync, openSync, rmSync, rmdirSync, statSync } from 'node:fs';
+import { closeSync, copyFileSync, createReadStream, fsyncSync, linkSync, mkdtempSync, openSync, rmSync, rmdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { finished } from './release-state.mjs';
+import { restoreSchema } from './restore-guard.mjs';
 
 async function fileDigest(path) {
   const hash = createHash('sha256');
@@ -41,18 +42,14 @@ export async function verifySnapshot(path, expected) {
   }
 }
 
-export async function snapshotDatabase(database, output) {
-  const source = new DatabaseSync(database, { readOnly: true });
+async function publishDatabase(output, prepare) {
   const destination = resolve(output);
-  let temporary;
+  const temporary = mkdtempSync(join(dirname(destination), '.trustspan-snapshot-'));
   try {
-    temporary = mkdtempSync(join(dirname(destination), '.trustspan-snapshot-'));
     const file = join(temporary, 'release.sqlite');
     const handle = openSync(file, 'wx', 0o600);
     closeSync(handle);
-    await backup(source, file);
-    const digest = await fileDigest(file);
-    const summary = await verifySnapshot(file, digest);
+    const summary = await prepare(file);
     const verified = openSync(file, 'r+');
     try {
       fsyncSync(verified);
@@ -62,14 +59,42 @@ export async function snapshotDatabase(database, output) {
     linkSync(file, destination);
     return summary;
   } finally {
-    source.close();
-    if (temporary) {
-      for (const file of ['release.sqlite', 'release.sqlite-wal', 'release.sqlite-shm', 'release.sqlite-journal']) {
-        rmSync(join(temporary, file), { force: true });
-      }
-      rmdirSync(temporary);
+    for (const file of ['release.sqlite', 'release.sqlite-wal', 'release.sqlite-shm', 'release.sqlite-journal']) {
+      rmSync(join(temporary, file), { force: true });
     }
+    rmdirSync(temporary);
   }
+}
+
+export async function snapshotDatabase(database, output) {
+  const source = new DatabaseSync(database, { readOnly: true });
+  try {
+    return await publishDatabase(output, async file => {
+      await backup(source, file);
+      return verifySnapshot(file, await fileDigest(file));
+    });
+  } finally {
+    source.close();
+  }
+}
+
+export async function restoreDatabase(snapshot, expected, output) {
+  return publishDatabase(output, async file => {
+    copyFileSync(snapshot, file);
+    const summary = await verifySnapshot(file, expected);
+    const db = new DatabaseSync(file);
+    const restoredAt = new Date().toISOString();
+    const holdId = randomBytes(16).toString('hex');
+    try {
+      db.exec(restoreSchema);
+      db.prepare(`INSERT INTO restore_guard (singleton, snapshot_sha, hold_id, restored_at) VALUES (1, ?, ?, ?)
+        ON CONFLICT(singleton) DO UPDATE SET snapshot_sha=excluded.snapshot_sha, hold_id=excluded.hold_id,
+          restored_at=excluded.restored_at, reconciled_at=NULL, evidence=NULL`).run(expected, holdId, restoredAt);
+    } finally {
+      db.close();
+    }
+    return { ...summary, restoredAt, holdId, status: 'reconcile-only' };
+  });
 }
 
 export async function backupCLI(argv) {
@@ -79,5 +104,6 @@ export async function backupCLI(argv) {
   } });
   if (command === 'snapshot' && values.database && values.output) return snapshotDatabase(values.database, values.output);
   if (command === 'verify' && values.snapshot && values.sha256) return verifySnapshot(values.snapshot, values.sha256);
-  throw new Error('Choose snapshot --database FILE --output FILE or verify --snapshot FILE --sha256 DIGEST');
+  if (command === 'restore' && values.snapshot && values.sha256 && values.output) return restoreDatabase(values.snapshot, values.sha256, values.output);
+  throw new Error('Choose snapshot --database FILE --output FILE, verify --snapshot FILE --sha256 DIGEST, or restore --snapshot FILE --sha256 DIGEST --output FILE');
 }

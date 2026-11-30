@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { nonce, rsaRetirementProfile, seal } from './operator-evidence.mjs';
 import { finished, hash, reduceRelease, sha256 } from './release-state.mjs';
 import { checkpoint, replay, summary, verificationScope } from './release-journal.mjs';
+import { restoreGuard, restoreSchema } from './restore-guard.mjs';
 
 export class ReleaseStore {
   constructor(path, targets) {
@@ -16,6 +17,11 @@ export class ReleaseStore {
       ' idempotency TEXT NOT NULL UNIQUE, request_hash TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY (release_id, sequence));' +
       'CREATE TABLE IF NOT EXISTS observations (target TEXT NOT NULL, challenge TEXT NOT NULL, PRIMARY KEY (target, challenge));'
     );
+    this.db.exec(restoreSchema);
+  }
+
+  restoration() {
+    return restoreGuard(this.db);
   }
 
   close() {
@@ -36,6 +42,8 @@ export class ReleaseStore {
   }
 
   pending() {
+    const guard = this.restoration();
+    if (guard && !guard.reconciled_at) return [];
     return this.db.prepare("SELECT id FROM releases WHERE status='deploying' ORDER BY rowid").all()
       .map(({ id }) => this.read(id)).filter(item => {
         const current = this.targets.get(item.state.target);
@@ -50,6 +58,8 @@ export class ReleaseStore {
     const requestHash = hash({ id, target, actor, action, data });
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      const guard = this.restoration();
+      assert.ok(!guard || guard.reconciled_at, 'Restored coordinator is in reconcile-only mode');
       const prior = this.db.prepare('SELECT release_id, request_hash FROM events WHERE idempotency=?').get(idempotency);
       if (prior) {
         assert.equal(prior.request_hash, requestHash, 'Idempotency key was reused for a different request');

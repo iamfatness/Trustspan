@@ -53,8 +53,8 @@ async function until(label, check, timeout = 80000) {
   throw new Error('Timed out waiting for ' + label);
 }
 
-async function startCoordinator() {
-  coordinator = child(process.execPath, ['src/release-server.mjs', join(location, 'coordinator.json'), join(location, 'release.sqlite')], true,
+async function startCoordinator(database = 'release.sqlite') {
+  coordinator = child(process.execPath, ['src/release-server.mjs', join(location, 'coordinator.json'), join(location, database)], true,
     { ...process.env, KUBECONFIG: join(location, 'coordinator-kubeconfig') });
   await until('the release coordinator', async () => {
     const response = await fetch(service + '/health', { signal: AbortSignal.timeout(1200) }).catch(() => null);
@@ -312,6 +312,42 @@ async function rsaGateway(target) {
   console.log(target + ' recovered to a separately qualified Git revision with no observed RSA dependency');
 }
 
+async function restoreRehearsal() {
+  const cli = async (script, args, env = process.env) => {
+    const { stdout } = await run(process.execPath, ['src/' + script + '.mjs', ...args], { env, timeout: 30000 });
+    return JSON.parse(stdout);
+  };
+  const snapshot = join(location, 'restore-proof.sqlite');
+  const restored = join(location, 'restored.sqlite');
+  const { sha256 } = await cli('backup', ['snapshot', '--database', join(location, 'release.sqlite'), '--output', snapshot]);
+  await stop(coordinator);
+  await cli('backup', ['restore', '--snapshot', snapshot, '--sha256', sha256, '--output', restored]);
+  await startCoordinator('restored.sqlite');
+  const health = await (await fetch(service + '/health')).json();
+  assert.equal(health.status, 'reconcile-only');
+  const shared = ['--config', join(location, 'coordinator.json'), '--database', restored];
+  const env = { ...process.env, KUBECONFIG: join(location, 'coordinator-kubeconfig') };
+  const evidence = [];
+  for (const target of ['stage-east', 'stage-west']) {
+    const observation = await gatewayObserve(target, 'gateway', 'recovery', 'rollback');
+    expectPassingObservation(observation, target + ' after restore');
+    const observationFile = join(location, target + '-restore-observation.json');
+    const requestFile = join(location, target + '-restore-request.json');
+    writeFileSync(observationFile, JSON.stringify(observation), { mode: 0o600 });
+    const record = await cli('restore', ['request', ...shared, '--target', target, '--observation', observationFile], env);
+    writeFileSync(requestFile, JSON.stringify(record), { mode: 0o600 });
+    const approval = await cli('restore', ['sign', '--key', stored(target, 'approver.key'), '--request', requestFile]);
+    evidence.push({ target, observation, approval });
+  }
+  const evidenceFile = join(location, 'restoration-confirmations.json');
+  writeFileSync(evidenceFile, JSON.stringify(evidence), { mode: 0o600 });
+  const result = await cli('restore', ['resume', ...shared, '--evidence', evidenceFile], env);
+  assert.deepEqual(result.targets, ['stage-east', 'stage-west']);
+  assert.equal(result.status, 'ready');
+  assert.equal((await (await fetch(service + '/health')).json()).status, 'ready');
+  console.log('The restored coordinator resumed after both live Argo operations and independent confirmations matched.');
+}
+
 function expectPassingObservation(document, scope) {
   const observed = payload(document);
   const diagnostic = observed.checks.filter(item => item.verdict !== 'pass').map(item => item.id + ':' + item.reason).join(', ');
@@ -351,6 +387,10 @@ try {
   if (mode === 'all') {
     await native('upload-staging', 'policies/upload-rotation.v1.json', 'retired-credential-accepted');
     await native('payment-staging', 'policies/payment-signing-cutover.v1.json', 'retired-key-accepted');
+  }
+  if (process.env.TRUSTSPAN_RESTORE_DRILL === 'true') {
+    assert.ok(mode === 'rsa' && !selectedTarget, 'Restore rehearsal needs both settled test targets');
+    await restoreRehearsal();
   }
   const version = async (command, args) => (await run(command, args)).stdout.trim();
   const java = mode === 'rsa' ? null : await run('java', ['-version']);
