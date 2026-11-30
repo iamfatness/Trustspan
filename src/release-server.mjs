@@ -29,7 +29,7 @@ import { AdcsActions } from './trust-adcs-actions.mjs';
 import { WindowsFleet } from './trust-windows-fleet.mjs';
 import { IisDeployments } from './trust-iis-deployment.mjs';
 import { ManagedKeyActions } from './trust-managed-key-actions.mjs';
-import { impactReport, impactSubjects } from './trust-impact.mjs';
+import { currentImpactSubjects, impactReport } from './trust-impact.mjs';
 import { inventoryCbom } from './trust-cbom.mjs';
 import { transitionReport } from './trust-transitions.mjs';
 
@@ -234,7 +234,7 @@ async function handle(req, res) {
   const impactTarget = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/impact$/.exec(path)?.[1];
   if (impactTarget && (req.method === 'GET' || req.method === 'POST')) {
     allow(principal, impactTarget);
-    if (req.method === 'GET') return json(res, 200, { subjects: impactSubjects(topology.map(impactTarget), trust.view(impactTarget).workflows) });
+    if (req.method === 'GET') return json(res, 200, { subjects: currentImpactSubjects(trust, topology, impactTarget) });
     return json(res, 200, impactReport(trust, topology, impactTarget, await body(req)));
   }
   const graphRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(graph|graph-impact)$/.exec(path);

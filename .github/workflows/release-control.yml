@@ -52,7 +52,7 @@ jobs:
       - run: node test/trust-outcomes.mjs
       - run: node test/trust-decisions.mjs
       - run: node test/trust-federated-access.mjs
-      - run: node test/trust-telemetry.mjs
+      - run: node test/trust-telemetry.mjs --envoy
       - run: node test/trust-graph.mjs
       - run: node test/trust-probe.mjs
       - run: node test/trust-dns.mjs

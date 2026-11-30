@@ -252,6 +252,26 @@ assert.notEqual(acmeAfter.proposal.certificateId, acmeAfter.proposal.replacement
 assert.equal(acmeAfter.proposal.id, acmeBefore.proposal.id);
 assert.equal(acmeBefore.client, 'unverified');
 assert.equal(acmeAfter.client, 'verified');
+const meshPath = '/evidence/envoy-mtls-impact.json';
+assert.ok(html.includes('href="' + meshPath + '"'));
+const meshResponse = get(meshPath);
+assert.equal(meshResponse.status, 200);
+const mesh = await meshResponse.json();
+const meshScope = verificationScope(mesh.verification);
+for (const [document, role] of [[mesh.leafImpact, 'client'], [mesh.issuerImpact, 'verified-issuer']]) {
+  const impact = verifyTrustExport(document, 'trust-impact', meshScope);
+  assert.equal(impact.observed, 0);
+  assert.equal(impact.runtimeObserved, 1);
+  const { payload } = openSignedEnvelope(document, 'trust-impact', [meshScope.coordinator]);
+  assert.equal(payload.workflows[0].workflow, 'checkout');
+  const match = payload.workflows[0].matches[0];
+  assert.equal(match.owner.id, 'payments-support');
+  assert.equal(match.vantage, 'storefront');
+  const proof = match.runtimeAssociations[0];
+  assert.equal(proof.role, role);
+  const batch = openSignedEnvelope(proof.receipt, 'workflow-telemetry', meshScope.trust.evidenceKeys).payload;
+  assert.ok(batch.events.some(item => item.reason === 'handshake-rejected' && !item.tlsPeer));
+}
 const ctPath = '/evidence/certificate-transparency.json';
 assert.ok(html.includes('href="' + ctPath + '"'));
 const ctResponse = get(ctPath);

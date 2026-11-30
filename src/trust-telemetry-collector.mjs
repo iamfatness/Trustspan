@@ -15,26 +15,30 @@ function token(name, env) {
   return value;
 }
 
-function envoy(row, binding) {
+function envoy(row, binding, requirePeer = false) {
   assert.ok(typeof row.id === 'string' && row.id.length >= 1 && row.id.length <= 200, 'Envoy projection requires a durable event ID');
   const failed = typeof row.transportFailure === 'string' && row.transportFailure.trim() && row.transportFailure !== '-';
   const protocol = /^TLSv1(?:\.[0-3])?$/.test(row.tlsVersion ?? '') ? row.tlsVersion.toLowerCase() : null;
-  const result = failed ? ['failed', 'handshake-rejected'] : protocol ? ['passed', 'accepted'] : ['unknown', 'unobserved'];
+  const fingerprint = typeof row.peerFingerprint === 'string' ? row.peerFingerprint.toLowerCase() : null;
+  const issuer = typeof row.verifiedIssuerFingerprint === 'string' ? row.verifiedIssuerFingerprint.toLowerCase() : null;
+  const peer = requirePeer && !failed && protocol && sha256.test(fingerprint ?? '') && sha256.test(issuer ?? '') ?
+    { certificateSha256: fingerprint, verifiedIssuerSha256: issuer } : null;
+  const result = failed ? ['failed', 'handshake-rejected'] : protocol && (!requirePeer || peer) ? ['passed', 'accepted'] : ['unknown', 'unobserved'];
   return { id: hash({ binding, record: row.id }), at: new Date(row.at).toISOString(), algorithm: protocol,
     outcome: result[0], reason: result[1], lifetimeSeconds: null,
-    operationSha256: sha256.test(row.operationSha256 ?? '') ? row.operationSha256 : null };
+    operationSha256: sha256.test(row.operationSha256 ?? '') ? row.operationSha256 : null, ...(peer && { tlsPeer: peer }) };
 }
 
 export function telemetryBatch(binding, input, format, observedAt, sourceCoverage = 'complete') {
   requireShape(binding, ['targetSha256', 'workflow', 'version', 'path', 'vantage', 'policy', 'lane', 'source', 'profile']);
-  assert.ok(['envoy', 'normalized'].includes(format), 'Select Envoy or normalized telemetry');
-  if (format === 'envoy') assert.equal(binding.profile, 'tls', 'Envoy access logs use the TLS profile');
+  assert.ok(['envoy', 'envoy-mtls', 'normalized'].includes(format), 'Select Envoy, Envoy mTLS or normalized telemetry');
+  if (format !== 'normalized') assert.equal(binding.profile, 'tls', 'Envoy access logs use the TLS profile');
   assert.ok(Array.isArray(input), 'Source must provide an array of records');
   const coverage = input.length > maximum ? 'partial' : sourceCoverage;
   let partial = coverage === 'partial';
   const normalized = new Map();
   for (const row of input.slice(0, maximum)) {
-    const item = format === 'envoy' ? envoy(row, binding) : row;
+    const item = format === 'normalized' ? row : envoy(row, binding, format === 'envoy-mtls');
     const previous = normalized.get(item.id);
     if (previous && hash(previous) !== hash(item)) assert.fail('Conflicting telemetry rows with the same event ID');
     if (!previous) normalized.set(item.id, item);

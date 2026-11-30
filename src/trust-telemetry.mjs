@@ -57,7 +57,8 @@ export function validateTelemetry(event) {
     'Submit up to 250 events per available batch');
   const seen = new Set();
   for (const item of event.events) {
-    requireShape(item, ['id', 'at', 'outcome', 'reason', 'algorithm', 'lifetimeSeconds', 'operationSha256']);
+    requireShape(item, ['id', 'at', 'outcome', 'reason', 'algorithm', 'lifetimeSeconds', 'operationSha256',
+      ...(Object.hasOwn(item, 'tlsPeer') ? ['tlsPeer'] : [])]);
     assert.match(item.id, sha256);
     assert.ok(!seen.has(item.id), 'Telemetry batch repeats an event ID');
     seen.add(item.id);
@@ -66,6 +67,12 @@ export function validateTelemetry(event) {
     if (item.operationSha256 !== null) assert.match(item.operationSha256, sha256);
     if (item.algorithm !== null) assert.match(item.algorithm, algorithm, 'Use a normalized algorithm or protocol identifier');
     if (item.lifetimeSeconds !== null) assert.ok(['token', 'federation'].includes(event.profile) && bounded(item.lifetimeSeconds, 0, 31_536_000));
+    if (Object.hasOwn(item, 'tlsPeer')) {
+      requireShape(item.tlsPeer, ['certificateSha256', 'verifiedIssuerSha256']);
+      assert.ok(event.profile === 'tls' && item.outcome === 'passed' && /^tlsv1(?:\.[0-3])?$/.test(item.algorithm ?? ''),
+        'A verified TLS peer requires an accepted TLS event');
+      for (const value of Object.values(item.tlsPeer)) assert.match(value, sha256);
+    }
     assert.ok(item.outcome === 'passed' && item.reason === 'accepted' || item.outcome === 'unknown' && item.reason === 'unobserved' ||
       item.outcome === 'failed' && failures[event.profile].includes(item.reason), 'Use a normalized result for the enrolled telemetry profile');
   }
@@ -96,12 +103,15 @@ export class TrustTelemetry {
       ' document TEXT NOT NULL,PRIMARY KEY(scope,workflow,source,batch),UNIQUE(scope,workflow,version,source,stream,observed_at));' +
       'CREATE TABLE IF NOT EXISTS trust_runtime_events (scope TEXT NOT NULL,workflow TEXT NOT NULL,version TEXT NOT NULL,source TEXT NOT NULL,' +
       ' stream TEXT NOT NULL,occurred_at TEXT NOT NULL,received_at TEXT NOT NULL,event TEXT NOT NULL,result TEXT NOT NULL,reason TEXT NOT NULL,' +
-      ' document TEXT NOT NULL,PRIMARY KEY(scope,workflow,source,event));' +
+      ' document TEXT NOT NULL,batch TEXT,PRIMARY KEY(scope,workflow,source,event));' +
       'CREATE INDEX IF NOT EXISTS trust_runtime_queries ON trust_runtime_events(scope,workflow,version,source,stream,occurred_at);' +
       'CREATE INDEX IF NOT EXISTS trust_runtime_expiry ON trust_runtime_events(scope,received_at);' +
       'CREATE INDEX IF NOT EXISTS trust_runtime_batch_expiry ON trust_runtime_batches(scope,received_at);' +
       'CREATE TABLE IF NOT EXISTS trust_runtime_status (scope TEXT NOT NULL,workflow TEXT NOT NULL,version TEXT NOT NULL,' +
       ' source TEXT NOT NULL,stream TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(scope,workflow,version,source,stream));');
+    if (!db.prepare('PRAGMA table_info(trust_runtime_events)').all().some(column => column.name === 'batch')) {
+      db.exec('ALTER TABLE trust_runtime_events ADD COLUMN batch TEXT');
+    }
   }
 
   record(event, document, rule, now) {
@@ -117,12 +127,12 @@ export class TrustTelemetry {
     const batch = this.db.prepare('INSERT OR IGNORE INTO trust_runtime_batches VALUES (?,?,?,?,?,?,?,?,?,?)')
       .run(...base, event.observedAt, date(now), event.batchSha256, event.coverage, JSON.stringify(document));
     assert.equal(batch.changes, 1, 'Conflicting telemetry heartbeat at the same time');
-    const insert = this.db.prepare('INSERT OR IGNORE INTO trust_runtime_events VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+    const insert = this.db.prepare('INSERT OR IGNORE INTO trust_runtime_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
     const lookup = this.db.prepare('SELECT document,version,stream FROM trust_runtime_events WHERE scope=? AND workflow=? AND source=? AND event=?');
     let accepted = 0;
     for (const item of event.events) {
       const { result, reason } = classification(rule, item);
-      if (insert.run(...base, item.at, date(now), item.id, result, reason, JSON.stringify(item)).changes) accepted++;
+      if (insert.run(...base, item.at, date(now), item.id, result, reason, JSON.stringify(item), event.batchSha256).changes) accepted++;
       else {
         const prior = lookup.get(scope, workflow, source, item.id);
         assert.equal(prior.version, version, 'Telemetry event ID was already used in another workflow revision');
@@ -169,6 +179,42 @@ export class TrustTelemetry {
     });
   }
 
+  peerSources(workflow, scope, now) {
+    return (workflow.runtimeStatus ?? []).filter(({ rule, status }) =>
+      rule.profile === 'tls' && !['stale', 'unavailable', 'awaiting-source'].includes(status)).map(({ rule, status }) => ({
+      rule, status, keys: [scope, workflow.id, workflow.version, rule.source, checkStream(workflow.policy, 'live', rule.vantage),
+        date(Math.max(Date.parse(workflow.monitoringSince), now - rule.heartbeatSeconds * 1000 + 1)), date(now), date(now)],
+    }));
+  }
+
+  verifiedPeers(workflow, scope, now) {
+    const query = this.db.prepare(`SELECT json_extract(document,'$.tlsPeer.certificateSha256') AS certificateSha256,
+      json_extract(document,'$.tlsPeer.verifiedIssuerSha256') AS verifiedIssuerSha256,
+      max(occurred_at) AS observedAt FROM trust_runtime_events
+      WHERE scope=? AND workflow=? AND version=? AND source=? AND stream=? AND occurred_at>=?
+        AND occurred_at<=? AND received_at<=? AND result='passed' AND json_type(document,'$.tlsPeer')='object'
+      GROUP BY certificateSha256,verifiedIssuerSha256 ORDER BY observedAt DESC, certificateSha256, verifiedIssuerSha256 LIMIT 21`);
+    return this.peerSources(workflow, scope, now).flatMap(({ rule, status, keys }) => {
+      const rows = query.all(...keys);
+      return rows.length ? [{ path: rule.path, vantage: rule.vantage, source: rule.source, status,
+        truncated: rows.length > 20, peers: rows.slice(0, 20).map(row => ({ ...row })) }] : [];
+    });
+  }
+
+  peerReceipts(workflow, scope, now, fingerprint) {
+    const query = this.db.prepare(`SELECT e.event, e.occurred_at AS observedAt, b.document AS batch
+      FROM trust_runtime_events e JOIN trust_runtime_batches b
+      ON b.scope=e.scope AND b.workflow=e.workflow AND b.source=e.source AND b.batch=e.batch
+      WHERE e.scope=? AND e.workflow=? AND e.version=? AND e.source=? AND e.stream=? AND e.occurred_at>=?
+        AND e.occurred_at<=? AND e.received_at<=? AND e.result='passed' AND b.observed_at<=? AND json_extract(e.document,?)=?
+      ORDER BY e.occurred_at DESC,e.event LIMIT 1`);
+    return this.peerSources(workflow, scope, now).flatMap(({ rule, status, keys }) =>
+      [['client', 'certificateSha256'], ['verified-issuer', 'verifiedIssuerSha256']].flatMap(([role, field]) => {
+        const row = query.get(...keys, date(now), '$.tlsPeer.' + field, fingerprint);
+        return row ? [{ rule, status, role, event: row.event, observedAt: row.observedAt, receipt: JSON.parse(row.batch) }] : [];
+      }));
+  }
+
   correlate(rule, event, workflow, scope, policy, lane, decisions, outcomes, now, since) {
     if (!event.operationSha256) return null;
     const keys = [scope.selected.targetSha256, workflow.id, workflow.version, rule.path, checkStream(policy, lane, rule.vantage), event.operationSha256];
@@ -202,6 +248,26 @@ export class TrustTelemetry {
     this.db.prepare('DELETE FROM trust_runtime_events WHERE scope=? AND received_at<?').run(scope, older);
     this.db.prepare('DELETE FROM trust_runtime_batches WHERE scope=? AND received_at<?').run(scope, older);
   }
+}
+
+export function verifyPeerAssociation(proof, binding, subject, scope, at) {
+  const { payload: batch, signer } = openSignedEnvelope(proof.receipt, 'workflow-telemetry', scope.trust.evidenceKeys);
+  validateTelemetry(batch);
+  const { rule, role, observedAt } = proof;
+  assert.equal(rule.profile, 'tls');
+  assert.equal(signer, rule.signer);
+  for (const [key, value] of Object.entries({ ...binding, lane: 'live', profile: rule.profile, source: rule.source })) {
+    assert.equal(batch[key], value, 'mTLS source receipt is outside the impact scope');
+  }
+  assert.equal(rule.path, binding.path);
+  assert.equal(rule.vantage, binding.vantage);
+  assert.ok(bounded(rule.heartbeatSeconds, 30, 3600));
+  assert.ok(validTime(at) && validTime(observedAt) && batch.observedAt <= at && observedAt <= batch.observedAt &&
+    Date.parse(at) - Date.parse(observedAt) < rule.heartbeatSeconds * 1000);
+  const event = batch.events.find(item => item.id === proof.event);
+  assert.ok(event?.tlsPeer && event.at === observedAt && classification(rule, event).result === 'passed');
+  assert.ok(['client', 'verified-issuer'].includes(role));
+  assert.equal(role === 'client' ? event.tlsPeer.certificateSha256 : event.tlsPeer.verifiedIssuerSha256, subject);
 }
 
 export function verifyRuntimeReport(report, scope) {
