@@ -56,3 +56,13 @@ curl --fail --request POST --header "Authorization: Bearer $TRUSTSPAN_OPERATOR_T
 ```
 
 The certificate inventory view shows only targets assigned to the signed-in principal. It distinguishes unobserved targets and stale evidence using each enrollment's freshness window. It displays the cert-manager issued leaf and trust bundle alongside the live hybrid and classical paths. A mismatch remains visible even if issuance succeeded.
+
+## Preview CA retirement
+
+Open **CA retirement** in the console and choose a CA from recent signed observations, or enter its exact SHA-256 certificate fingerprint. The preview uses the same authenticated target scope as inventory. An API client can request `GET /api/v1/retirement-preview?anchor=<fingerprint>` with an enrolled bearer token. Both the UI and API read stored observations. Use the inventory collector to publish a fresh observation before refreshing the preview.
+
+- **Uses this CA** means a fresh sampled path chains to the selected trust anchor.
+- **Needs evidence** covers stale or unverified observations, incomplete hybrid or classical paths, and a CA still published in an observed trust bundle without a sampled dependency.
+- **Clear in samples** means both sampled paths reached verified anchors with different fingerprints and the available published trust evidence showed no match. It gives coverage only for those paths.
+
+The preview compares certificate fingerprints. A reissued CA certificate with the same public key has its own fingerprint. Evaluate each relevant certificate and client trust store before changing trust policy.

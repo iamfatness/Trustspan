@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
+import { caRetirementPreview } from './ca-retirement.mjs';
 import { openSignedEnvelope, rsaRetirementProfile } from './operator-evidence.mjs';
 import { reconcileArgo } from './release-argo.mjs';
 import { loadConfig } from './release-config.mjs';
@@ -74,7 +75,8 @@ const port = Number(process.env.TRUSTSPAN_PORT ?? 8788);
 assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid listener port');
 
 async function handle(req, res) {
-  const path = new URL(req.url, 'http://localhost').pathname;
+  const url = new URL(req.url, 'http://localhost');
+  const path = url.pathname;
   if (req.method === 'GET' && Object.hasOwn(consoleFiles, path)) {
     const [file, type] = consoleFiles[path];
     res.writeHead(200, { ...headers, 'content-type': type });
@@ -94,6 +96,12 @@ async function handle(req, res) {
   }
   if (path === '/api/v1/inventory' && req.method === 'GET') {
     return json(res, 200, { targets: principal.targets.map(target => getInventory(store.db, targets.get(target))) });
+  }
+  if (path === '/api/v1/retirement-preview' && req.method === 'GET') {
+    const fingerprints = url.searchParams.getAll('anchor');
+    if (fingerprints.length > 1) problem(400, 'Choose one CA fingerprint');
+    const inventory = principal.targets.map(target => getInventory(store.db, targets.get(target)));
+    return json(res, 200, caRetirementPreview(inventory, fingerprints[0]));
   }
   const inventoryTarget = /^\/api\/v1\/inventory\/([a-z][a-z0-9-]{0,62})$/.exec(path)?.[1];
   if (inventoryTarget && req.method === 'POST') {

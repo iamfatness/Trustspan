@@ -6,6 +6,8 @@ let releases = [];
 let role = '';
 let approval = null;
 let view = 'releases';
+let retirementGeneration = 0;
+let retirementAnchor = null;
 
 async function request(path, credential = token, body, route = '/releases') {
   const headers = { authorization: 'Bearer ' + credential };
@@ -91,11 +93,109 @@ function paintInventory(targets) {
 }
 
 function showView(next) {
+  if (next !== 'retirement') retirementGeneration++;
   view = next;
   byId('release-view').hidden = next !== 'releases';
   byId('inventory').hidden = next !== 'inventory';
+  byId('retirement').hidden = next !== 'retirement';
   byId('show-releases').setAttribute('aria-pressed', String(next === 'releases'));
   byId('show-inventory').setAttribute('aria-pressed', String(next === 'inventory'));
+  byId('show-retirement').setAttribute('aria-pressed', String(next === 'retirement'));
+  byId('notice').hidden = next === 'retirement';
+}
+
+const retirementLabel = { blocked: 'Uses this CA', 'needs-evidence': 'Needs evidence',
+  'clear-in-samples': 'Clear in samples' };
+
+function shortFingerprint(value) {
+  return value.slice(0, 12);
+}
+
+function paintRetirement(data) {
+  const select = byId('retirement-anchor');
+  select.replaceChildren();
+  for (const anchor of data.anchors) {
+    const name = (anchor.keyType ?? 'CA').toUpperCase() + (anchor.rsaBits ? ' ' + anchor.rsaBits : '');
+    put(select, 'option', name + ' · ' + shortFingerprint(anchor.sha256) + ' · ' + anchor.environments.join(', ')).value =
+      anchor.sha256;
+  }
+  put(select, 'option', 'Enter a fingerprint').value = 'custom';
+  const custom = !data.anchors.some(anchor => anchor.sha256 === data.selected);
+  select.value = custom ? 'custom' : data.selected;
+  byId('retirement-custom').hidden = !custom;
+  byId('retirement-fingerprint').value = custom ? data.selected ?? '' : '';
+  byId('retirement-fingerprint-details').hidden = !data.selected;
+  byId('retirement-selected').textContent = data.selected ?? '';
+  byId('retirement-results').hidden = !data.selected;
+  if (!data.selected) {
+    byId('retirement-notice').textContent = 'No CA has been observed yet. Enter a fingerprint to check the enrolled targets.';
+    return;
+  }
+  byId('retirement-outcome').textContent = {
+    blocked: 'Retirement is blocked', 'needs-evidence': 'More evidence is needed', 'clear-in-samples': 'Clear in sampled paths',
+  }[data.outcome];
+  byId('retirement-outcome').dataset.outcome = data.outcome;
+  const count = outcome => data.targets.filter(row => row.outcome === outcome).length;
+  byId('retirement-counts').textContent =
+    count('blocked') + ' using this CA · ' + count('needs-evidence') + ' with missing evidence · ' +
+    count('clear-in-samples') + ' clear in samples';
+  const results = byId('retirement-targets');
+  results.replaceChildren();
+  const ordered = data.targets.toSorted((left, right) =>
+    Number(right.outcome === 'blocked') - Number(left.outcome === 'blocked'));
+  const environments = Map.groupBy(ordered, row => row.environment);
+  for (const [environment, targets] of environments) {
+    const section = put(results, 'section', '', 'retirement-environment');
+    put(section, 'h3', environment);
+    for (const row of targets) {
+      const article = put(section, 'article', '', 'retirement-row');
+      const identity = put(article, 'div', '', 'retirement-identity');
+      put(identity, 'h4', row.target);
+      if (row.owner) put(identity, 'p', row.owner);
+      if (row.observedAt) put(identity, 'p', 'Observed ' + new Date(row.observedAt).toLocaleString());
+      const evidence = put(article, 'div', '', 'retirement-evidence');
+      if (row.coverage !== 'current') {
+        put(evidence, 'p', { stale: 'Signed evidence is stale', unverified: 'Signature or enrollment could not be verified',
+          unobserved: 'No signed observations' }[row.coverage]);
+      } else {
+        for (const path of row.paths) {
+          const line = put(evidence, 'p', '');
+          put(line, 'strong', path.mode === 'hybrid' ? 'Hybrid' : 'Classical');
+          const detail = { 'uses-anchor': 'Uses the selected CA', 'other-anchor': 'Uses a different CA',
+            unknown: 'Trust path unverified' }[path.state];
+          put(line, 'span', detail);
+          if (path.anchor && path.state === 'other-anchor') {
+            const fingerprint = put(line, 'code', shortFingerprint(path.anchor));
+            fingerprint.title = path.anchor;
+          }
+        }
+        if (row.bundle === 'contains-anchor') put(evidence, 'p', 'Published bundle still contains this CA.');
+      }
+      const decision = put(article, 'p', retirementLabel[row.outcome], 'retirement-decision');
+      decision.dataset.outcome = row.outcome;
+    }
+  }
+}
+
+async function refreshRetirement(fingerprint = retirementAnchor) {
+  const version = ++retirementGeneration;
+  const select = byId('retirement-anchor');
+  const notice = byId('retirement-notice');
+  byId('retirement-results').hidden = true;
+  byId('retirement-fingerprint-details').hidden = true;
+  notice.textContent = 'Checking signed observations…';
+  try {
+    const params = fingerprint ? '?' + new URLSearchParams({ anchor: fingerprint }) : '';
+    const data = await request(params, token, undefined, '/retirement-preview');
+    if (version !== retirementGeneration) return;
+    retirementAnchor = data.selected;
+    notice.textContent = '';
+    paintRetirement(data);
+  } catch (error) {
+    if (version === retirementGeneration) notice.textContent = error.message;
+  } finally {
+    if (version === retirementGeneration) select.disabled = select.options.length === 0;
+  }
 }
 
 async function show(id) {
@@ -140,9 +240,17 @@ function displayError(error) {
 async function refresh(credential) {
   const version = ++generation;
   if (credential !== token) {
+    retirementGeneration++;
+    retirementAnchor = null;
     byId('details').hidden = true;
     byId('workspace').hidden = true;
     byId('inventory').hidden = true;
+    byId('retirement').hidden = true;
+    byId('retirement-results').hidden = true;
+    byId('retirement-fingerprint-details').hidden = true;
+    byId('retirement-custom').hidden = true;
+    byId('retirement-anchor').replaceChildren();
+    byId('retirement-anchor').disabled = true;
     byId('console-views').hidden = true;
     byId('refresh').disabled = true;
     selected = '';
@@ -162,6 +270,7 @@ async function refresh(credential) {
   paintInventory(inventory.targets);
   byId('console-views').hidden = false;
   showView(view);
+  if (view === 'retirement') await refreshRetirement();
   if (releases.length) await show(releases.find(record => record.releaseId === selected)?.releaseId ?? releases[0].releaseId);
 }
 
@@ -178,6 +287,30 @@ byId('refresh').addEventListener('click', () => refresh(token).catch(displayErro
 byId('show-releases').addEventListener('click', () => showView('releases'));
 byId('show-inventory').addEventListener('click', () => showView('inventory'));
 byId('refresh-inventory').addEventListener('click', () => refresh(token).catch(displayError));
+byId('show-retirement').addEventListener('click', () => {
+  showView('retirement');
+  void refreshRetirement();
+});
+byId('refresh-retirement').addEventListener('click', () => void refreshRetirement());
+byId('retirement-anchor').addEventListener('change', event => {
+  const value = event.target.value;
+  if (value === 'custom') {
+    byId('retirement-results').hidden = true;
+    byId('retirement-fingerprint-details').hidden = true;
+    byId('retirement-custom').hidden = false;
+    byId('retirement-notice').textContent = '';
+    byId('retirement-fingerprint').value = '';
+    byId('retirement-fingerprint').focus();
+  } else {
+    byId('retirement-custom').hidden = true;
+    void refreshRetirement(value);
+  }
+});
+byId('retirement-custom').addEventListener('submit', event => {
+  event.preventDefault();
+  const value = byId('retirement-fingerprint').value.trim();
+  if (value) void refreshRetirement(value);
+});
 byId('export').addEventListener('click', async () => {
   try {
     const id = selected;
