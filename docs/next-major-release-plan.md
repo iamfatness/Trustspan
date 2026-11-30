@@ -1,49 +1,39 @@
-# Trustspan next major release plan
+# Trustspan next major release strategy
 
-## Release objective
+## North Star
 
-Make Trustspan the place a platform security team can find out what breaks when trust changes, get the right owners involved, and prove recovery or retirement across the workflows customers rely on.
+**Trustspan tells an enterprise which customer-critical workflows depend on digital trust, when that trust has broken, who must respond, and whether the business recovered. It also lets teams rehearse and safely execute changes to what those workflows trust.**
 
-The first audience is a platform security team coordinating a CA or issuer migration across service teams. The first release covers public TLS and internal workload identity using one discovery, monitoring, rehearsal, and rollout workflow.
+A critical workflow is the unit of the product. It has a business outcome, an accountable owner, required paths, and a repeatable way to verify that those paths work. The workflow connects discovery, live monitoring, incident response, rehearsals, rollout, and evidence.
 
-The primary measure is elapsed time from an approved retirement decision to verified removal across every required path. Keep the clock running while a required path is unverified. During the pilot, also record time to detect the break, time to reach the responsible team, and which required paths lacked evidence at the start. Use the pilot to establish baselines before committing to targets.
+The release must work across public TLS and internal workload identity, across more than one environment, and across organizational boundaries such as a partner or batch workflow. A shared CA retirement is one acceptance scenario. An unexpected trust break is a separate launch scenario. The North Star covers both.
 
-## Current position
+## Requirements and exit evidence
 
-**Local implementation and verification are complete. Live pilot preparation is the current phase.**
+| Workstream | What the release must deliver | Evidence required to call it ready |
+| --- | --- | --- |
+| Continuous workflow discovery | Make discovery a platform feature. Start from a business service, propose critical paths from Dynatrace service topology, distributed traces, and available synthetic workflows. Include declared dependencies from ServiceNow and let owners confirm outcomes and required paths. Keep trace-observed links, declared dependencies, and gaps visible. Surface new or changed paths for review. | Discover an ingress-to-service path from live Dynatrace data and surface a separate partner or batch dependency with no recent trace. Review and verify a newly discovered dependency. |
+| Accountable ownership | Link services and dependencies to the ServiceNow CMDB. Reuse stable Dynatrace-to-CI bindings where available and expose missing or ambiguous matches. Show the business owner, support group, and change group, then use them in incident and rollout workflows. | Resolve a real mapping, change ownership in the source of record, and verify that the next incident reaches the correct team. |
+| Live trust health and notifications | Monitor required client paths continuously. Distinguish failed trust, a working connection that still accepts retired trust, and missing or stale evidence. Show the affected workflow, last good check, failing path, and its owner. Deliver an incident notification with evidence and a verified recovery update through the configured Slack or webhook route. | Detect a controlled customer-facing break, deliver the notification to the assigned destination, and verify recovery. Also detect an old trust path that still works and an overdue probe. |
+| Rehearsals and change execution | Test what happens under a future policy or emergency revocation in an isolated environment. Exercise the business outcome as well as TLS or identity resolution. Gate independently approved rollout waves on fresh observations, pause on a failed or unverified required path, and support recovery and resumption. | Rehearse a planned trust change across ingress and internal identity in two environments. Catch a stale client, hold the next wave, recover, and resume. Run a separate unexpected-break or emergency-hold drill. |
+| Proof of outcome | Export signed evidence of the approved revision, actions taken, checks performed, restored workflows, and any unresolved gaps. When a change retires a trust path, verify both that the replacement works and that the retired identity is rejected on required paths. | An independent reviewer verifies the evidence offline and can tell which customer-critical operations recovered, when they did, and which required paths remain unverified. |
+| Website and launch story | Explain why trust operations are urgent as AI agents, automated systems, and partners act on customers’ behalf. Show what a customer experiences when an invisible trust dependency fails. Explain how quickly the business detects impact, reaches the right team, restores the workflow, and proves recovery. Make the incident walkthrough, release evidence, and pilot entry point easy to find. | Review the story with a platform or security lead, verify desktop and mobile, validate the links and calls to action, and match every public launch claim to releasable evidence. |
 
-- The Trust Operations implementation is on `release/trust-operations` at `27f68b5`. The branch includes the CA retirement preview.
-- Local checks exercised discovery and ownership with fixtures, alert routing logic, TLS and mTLS probes, rollout gating and recovery, signed evidence, browser behavior, and a clean Kubernetes install.
-- The homepage update is ready for launch review. It uses an illustrative checkout incident to show why detection, response, and proof matter when AI agents and partner systems act on customers’ behalf.
-- Live tenant behavior, real incident delivery, and the end-to-end pilot acceptance scenario remain unverified. No pilot service, named owner, launch date, or version tag has been confirmed.
+## Execution strategy
 
-## Execution sequence
+1. **Confirm the release brief and get the pilot ready.** Agree on the customer-critical outcome and the business workflows that represent ingress, internal identity, and partner or batch traffic. Identify the pilot sponsor, ServiceNow and Dynatrace owners, service support group, deployment operator, independent reviewer, release owner, and website owner. Secure scoped tenant access and a notification destination through the existing deployment secret workflow. These are proposed roles until people are named.
+2. **Run three tracks in parallel.** Engineering exercises discovery, monitoring, and rollout against staged and pilot data. Pilot operations reconcile ownership, set up synthetic probes and notification routing, and establish the healthy baseline. Website work builds the customer narrative, incident walkthrough, evidence pages, and pilot intake while the product scenarios are being verified.
+3. **Run both acceptance scenarios.** In the first, a trust break disrupts a business workflow. Use the platform to detect it, identify customer impact, notify the responsible team, coordinate the response, and prove the workflow recovered. In the second, plan an issuer or CA retirement. Rehearse it, catch a stale dependency, hold and resume the rollout, and prove every required client accepts the replacement and rejects the retired trust. Record exceptions and unresolved evidence explicitly.
+4. **Make a go/no-go decision.** Review each workstream’s exit evidence and resolve material gaps. Name the approved release commit, version, and launch date. Package and verify the release from that commit. Use approved evidence for the website claims, publish the site and release together, and verify the public experience and install path.
 
-| Phase | Status | Work and exit criteria | Proposed owner |
-| --- | --- | --- | --- |
-| 1. Build and verify locally | Complete | Discovery, ownership review, monitoring, rehearsals, rollout controls, and signed evidence pass local verification. The homepage renders and the incident walkthrough works on desktop and mobile. | Trustspan engineering |
-| 2. Enroll the pilot | Ready to start once access is available | Select one business-critical service with public ingress, an internal identity dependency, and a batch or partner path. Identify the service owner, support group, deployment operator, and independent reviewer. Provision read-scoped Dynatrace and ServiceNow credentials in the deployment secret store and choose a test notification destination. Confirm the environments and rollout authority. | Pilot sponsor and integration owners |
-| 3. Establish the baseline | Pending | Connect both tenants. Reconcile Dynatrace services to ServiceNow records. Confirm which paths are required, including one with no recent trace evidence. Enroll client-side probes and record a healthy baseline and the initial coverage gaps. | Service owner and Trustspan engineering |
-| 4. Run the acceptance drill | Pending | Rehearse a shared CA retirement. Introduce a controlled client trust failure, deliver the alert to the actual support group, and show that the next wave halts. Verify recovery, resume with the approved revision, confirm rejection of the old identity on every required path, and verify the signed record offline. Run an emergency-hold drill using the same ownership and approval paths. | Deployment operator and independent reviewer |
-| 5. Prepare the release and launch together | Pending | Review the pilot evidence, close release-blocking defects, and agree on the version and launch date. Build and verify the release artifacts from the approved commit. Review the website claims against the evidence, publish the website with the release, and smoke-test the public site, install path, and evidence links. | Release owner and website owner |
+## How we measure it
 
-## What ships
+Measure coverage as the share of required paths for critical workflows that have an accountable owner and fresh evidence. Measure incident response from the first failed observation to a routed notification and to verified business recovery. For planned changes, measure the time from approval to verified retirement on every required path. Establish the baseline in the pilot before setting targets.
 
-- Workflow discovery using Dynatrace calls and traces, with ServiceNow ownership and declared dependencies. The owner reviews which paths are required and where evidence is missing.
-- Continuous client-side TLS and mTLS checks, an incident view, and owner-routed Slack or webhook notifications for trust breaks, policy violations, and stale evidence.
-- Isolated rehearsals, rollout waves gated by signed evidence, a recovery path, and independently verifiable exports.
-- The updated homepage, the operator pilot guide, and a walkthrough that pairs the customer impact story with reproducible evidence.
+## Current status
 
-Software signing and cloud KMS changes are follow-on use cases. Their release scope can be decided after the pilot shows how well the workflow generalizes.
+- **Built and verified locally.** The Trust Operations branch at `27f68b5` has discovery and ownership review, monitoring and notification logic, rehearsals, rollout controls, signed evidence, and the new homepage. Local verification used connector fixtures, TLS and mTLS probes, a clean Kubernetes install, and desktop and mobile Chrome.
+- **Pending live evidence.** Dynatrace and ServiceNow behavior in the pilot tenants, actual notification delivery, ownership changes, both end-to-end acceptance scenarios, and the final launch review still need verification.
+- **Open decisions.** Pilot workflow and sponsor, tenant access, notification destination, named workstream owners, version, and launch date.
 
-## Launch decision
-
-The release owner and independent reviewer should review the same evidence package. Launch requires confirmed ownership, a delivered alert, a blocked and resumed rollout, successful recovery, and fresh evidence that each required client rejects the retired trust. A missing check, an unowned required path, or a failed evidence verification holds launch. Use the existing emergency hold and signed recovery procedure if a release regression appears.
-
-The website launch uses the public promise **Know when trust breaks. Prove it’s restored.** The checkout walkthrough stays labeled as illustrative. Published pilot claims should link to evidence approved for public release.
-
-## Next decision
-
-Name the pilot service and owner, select the Dynatrace and ServiceNow environments, and choose the incident test destination. Those decisions let engineering begin the live baseline and turn the execution sequence into a dated release schedule.
-
-[Operator setup and technical acceptance](trust-operations.md)
+[Operator setup and technical acceptance](trust-operations.md) · [Website source](../site/index.html)
