@@ -572,6 +572,12 @@ Use opaque digests and the normalized reason codes. The signed contract is for a
 
 Open the incident in **Trust Health** to see checks, affected paths, support ownership and notification delivery. An enrolled operator can acknowledge the open incident and add mitigation notes. A note records what the operator did. Fresh successful live checks close the incident automatically. Download the signed incident to review detection, response and recovery offline. An export flags older events where a check snapshot was unavailable.
 
+Choose **Download live workflow evidence** to export the current policy, enrolled locations, signed checks, and any open incident reference. The snapshot can show an accepted TLS connection while its application acknowledgment is still missing. Verify it with the target's verification file.
+
+```sh
+node src/trust-verify.mjs workflow-health checkout-live-health.json verification.json
+```
+
 ~~~powershell
 node src/trust-verify.mjs trust-incident checkout-incident.json verification.json
 ~~~
@@ -616,6 +622,8 @@ node test/control/trust-connected.mjs
 ~~~
 
 The optional output includes the signed rehearsal and its public verification scope. It uses fixture data. The signed rehearsal supports offline review of candidate checks. The scenario’s incident delivery is asserted by the test against its local webhook receiver.
+
+Set `TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE=partner-order-outage.json` to capture the partner order scenario as well. The fixture rejects one partner's TLS connection and revoked credential while an enrolled control partner continues. The support group receives the incident. A fresh signed acknowledgment for the restored attempt closes it. The test stops refreshing the internal observer and shows its evidence expiring while partner orders continue. Verify the full sequence with `node test/control/verify-partner-outage.mjs partner-order-outage.json`.
 
 Set `TRUSTSPAN_CBOM_EVIDENCE` to write the synthetic CycloneDX export. If Chrome and Playwright are installed, set `TRUSTSPAN_PLAYWRIGHT` to Playwright’s `index.mjs` and `TRUSTSPAN_DEMO_SCREENSHOTS` to an output directory to capture the recovered incident, dependency assessment, and inventory from the fixture console. The connected evidence file also includes the signed impact and incident records.
 

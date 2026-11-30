@@ -4,12 +4,18 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from '../src/operator-evidence.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
+import { verifyPartnerOutage } from './control/verify-partner-outage.mjs';
 
 const { default: site } = await import(pathToFileURL(process.argv[2]).href);
 const get = path => site.fetch(new Request('https://trustspan.app' + path));
 const evidence = get('/evidence/');
 assert.equal(evidence.status, 200);
 const html = await evidence.text();
+assert.match(html, /href="\/evidence\/partner-order-outage\.json"/);
+const partnerOutageResponse = get('/evidence/partner-order-outage.json');
+assert.equal(partnerOutageResponse.status, 200);
+assert.deepEqual(verifyPartnerOutage(await partnerOutageResponse.json()),
+  { workflow: 'partner-orders', recoveryVerified: true, observerGapVerified: true });
 assert.match(html, /href="\/evidence\/v0\.2-baseline\.json"/);
 assert.match(html, /href="\/evidence\/v0\.2-regression\.json"/);
 const baseline = await get('/evidence/v0.2-baseline.json').json();

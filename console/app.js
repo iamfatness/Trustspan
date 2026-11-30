@@ -994,6 +994,13 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
       });
     }
   }
+  if (workflow.policy) {
+    const exportForm = put(article, 'form', '', 'trust-form');
+    trustAction(exportForm, 'Download live workflow evidence', async credential => {
+      const evidence = await request('/' + row.target + '/' + workflow.id + '/health-export', credential, undefined, workflowRoute);
+      if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-live-health', evidence);
+    }, false);
+  }
   if (role !== 'operator') return;
   const settings = put(article, 'details', '', 'trust-draft');
   put(settings, 'summary', 'Monitoring and rehearsal');

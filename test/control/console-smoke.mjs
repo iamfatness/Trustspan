@@ -245,6 +245,21 @@ try {
   await page.locator('.trust-workflow').getByText('Customer browser → Checkout gateway', { exact: true }).waitFor();
   assert.match(await page.locator('#trust-health-targets').innerText(), /Healthy[\s\S]*Payments support/);
   assert.equal(await page.getByRole('button', { name: 'Confirm required paths' }).count(), 0);
+  const healthButton = page.getByRole('button', { name: 'Download live workflow evidence' });
+  await healthButton.focus();
+  const healthDownload = page.waitForEvent('download');
+  await healthButton.press('Enter');
+  const healthFile = await healthDownload;
+  assert.equal(healthFile.suggestedFilename(), 'checkout-live-health.json');
+  assert.equal(verifyTrustExport(JSON.parse(readFileSync(await healthFile.path(), 'utf8')), 'workflow-health',
+    verificationScope(verification)).status, 'healthy');
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await page.locator('.trust-workflow').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-workflow-evidence-' + width + '.png'),
+    });
+  }
   await page.setViewportSize({ width: 390, height: 840 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.setViewportSize({ width: 1440, height: 980 });

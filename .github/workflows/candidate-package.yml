@@ -42,6 +42,10 @@ jobs:
         with:
           name: trustspan-rsa-stage-west
           path: rsa/stage-west
+      - uses: actions/download-artifact@v4
+        with:
+          name: trustspan-partner-outage
+          path: rehearsal
       - name: Build distributable assets and bind verified evidence
         run: |
           set -euo pipefail
@@ -52,7 +56,8 @@ jobs:
           docker save "$image" | gzip -n > "dist/trustspan-coordinator-$RELEASE_VERSION-linux-amd64.tar.gz"
           helm package deploy/chart --version "$RELEASE_VERSION" --app-version "$RELEASE_VERSION" --destination dist
           git archive "$GITHUB_SHA" LICENSE THIRD_PARTY_NOTICES.md README.md console docs fixtures policies schemas src package.json package-lock.json \
-            test/control/trust-connected.mjs test/control/artifact-admission.mjs test/control/issuer-actions.mjs test/control/adcs-actions.mjs test/control/windows-fleet.mjs \
+            test/control/trust-connected.mjs test/control/verify-partner-outage.mjs test/control/artifact-admission.mjs \
+            test/control/issuer-actions.mjs test/control/adcs-actions.mjs test/control/windows-fleet.mjs \
             test/control/managed-keys.mjs test/control/aws-kms.mjs test/control/aws-acm.mjs test/control/azure-key-vault.mjs test/control/dns-providers.mjs test/control/route53.mjs \
             test/control/azure-dns.mjs test/control/azure-dnssec.mjs test/control/dnssec-proof.mjs test/control/windows-dns.mjs test/trust-dns.mjs \
             | tar -xf - -C "$RUNNER_TEMP/cli"
@@ -64,7 +69,8 @@ jobs:
           )
           node test/control/verify-matrix.mjs rehearsal "$GITHUB_SHA"
           node test/control/verify-rsa-matrix.mjs rsa "$GITHUB_SHA"
-          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3)
+          node test/control/verify-partner-outage.mjs rehearsal/partner-order-outage.json "$GITHUB_SHA"
+          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json)
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
           printf '%s\n' "$GITHUB_SHA" > dist/SOURCE_COMMIT
           (cd dist && sha256sum SOURCE_COMMIT *.tar.gz *.tgz *.zip *.spdx.json > SHA256SUMS)
@@ -125,6 +131,9 @@ jobs:
           node --check "$RUNNER_TEMP/cli/src/release-cli.mjs"
           (
             cd "$RUNNER_TEMP/cli"
+            TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE="$RUNNER_TEMP/installed-partner-outage.json" node test/control/trust-connected.mjs
+            node test/control/verify-partner-outage.mjs "$RUNNER_TEMP/installed-partner-outage.json" "$GITHUB_SHA"
+            node test/control/verify-partner-outage.mjs "$RUNNER_TEMP/evidence/partner-order-outage.json" "$GITHUB_SHA"
             node test/control/issuer-actions.mjs
             node test/control/adcs-actions.mjs
             node test/control/windows-fleet.mjs
