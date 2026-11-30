@@ -136,6 +136,15 @@ node src/trust-verify.mjs trust-rollout rollout.json east-verification.json west
 
 See the [next major release plan](next-major-release-plan.md) for the release objective, execution sequence, and launch decision.
 
-Connect a real Dynatrace and ServiceNow pilot. Demonstrate discovery of both a traced checkout path and a declared batch or partner path with no recent trace evidence. Resolve ownership, confirm business success criteria, and exercise ingress and internal identity from separate networks. Break trust on one required path, deliver the incident to the responsible group, hold the next wave, verify recovery, then resume. Prove the retired identity is rejected and verify the final signed evidence offline. Rehearse an emergency hold through the same operational flow.
+Run the connected checkout rehearsal with Node 24 and OpenSSL. It starts a disposable coordinator, HTTPS connector fixtures, and a webhook receiver. It exercises discovery, updated CMDB ownership, a TLS failure, incident delivery, verified recovery, and a signed candidate rehearsal.
+
+~~~powershell
+$env:TRUSTSPAN_CONNECTED_EVIDENCE = 'checkout-rehearsal.json'
+node test/control/trust-connected.mjs
+~~~
+
+The optional output includes the signed rehearsal and its public verification scope. It uses fixture data. The signed rehearsal supports offline review of candidate checks. The scenario’s incident delivery is asserted by the test against its local webhook receiver.
+
+Use owned staging for the change scenario. Resolve ownership, confirm business success criteria, and exercise ingress and internal identity from separate networks. Break trust on one required path, deliver the incident to the configured test receiver, hold the next wave, verify recovery, then resume. Prove the retired identity is rejected and verify the final signed evidence offline. Rehearse an emergency hold through the same operational flow. Run with real Dynatrace and ServiceNow credentials and customer routing when a team opts in, then record the results and gaps through GitHub.
 
 Use the same scenario as the public launch story. Explain that AI agents, automated integrations, and partners increasingly act on customers’ behalf. Show the customer-visible failure, who responded, and how the team verified recovery. Keep the illustrative homepage scenario distinct from published, reproducible evidence. Ship the public site alongside the verified major release.

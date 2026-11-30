@@ -13,6 +13,7 @@ const files = {
   '/evidence/': ['evidence/index.html', 'text/html; charset=utf-8'],
   '/evidence/cutover-demo.en.vtt': ['evidence/cutover-demo.en.vtt', 'text/vtt; charset=utf-8'],
   '/evidence/https-pilot-v1.json': ['evidence/https-pilot-v1.json', 'application/json; charset=utf-8'],
+  '/evidence/trust-operations-checkout.json': ['evidence/trust-operations-checkout.json', 'application/json; charset=utf-8'],
   '/evidence/data-retry-v1.json': ['evidence/data-retry-v1.json', 'application/json; charset=utf-8'],
   '/evidence/v0.2-baseline.json': ['evidence/v0.2-baseline.json', 'application/json; charset=utf-8'],
   '/evidence/v0.2-regression.json': ['evidence/v0.2-regression.json', 'application/json; charset=utf-8'],

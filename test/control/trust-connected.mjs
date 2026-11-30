@@ -1,0 +1,242 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:https';
+import { createServer as createPortReservation } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { digest, target } from '../../src/operator-evidence.mjs';
+import { hash } from '../../src/release-state.mjs';
+import { verificationScope } from '../../src/release-journal.mjs';
+import { runTrustProbe } from '../../src/trust-probe.mjs';
+import { verifyTrustExport } from '../../src/trust-verify.mjs';
+
+const dir = mkdtempSync(join(tmpdir(), 'trustspan-connected-'));
+const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  publicKeyEncoding: { type: 'spki', format: 'pem' } });
+const coordinator = key();
+const observer = key();
+const approver = key();
+const access = randomBytes(32).toString('hex');
+const manifest = { schemaVersion: 1, targetId: 'checkout-stage', environment: 'staging', topology: 'operator-runner',
+  profile: 'gateway-tls', policySha256: hash('live-checkout-policy') };
+const selected = target(manifest);
+const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey,
+  trust: { schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256,
+    evidenceKeys: [observer.publicKey], approvalKeys: [approver.publicKey], maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60 } };
+const files = (name, value) => {
+  const path = join(dir, name);
+  if (value !== undefined) writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value));
+  return path;
+};
+const fixtureCert = name => {
+  const cert = files(name + '.pem');
+  const privateKey = files(name + '.key');
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc',
+    '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-keyout', privateKey, '-out', cert],
+  { stdio: 'ignore' });
+  return { cert, key: readFileSync(privateKey) };
+};
+const ciId = name => hash(name).slice(0, 32);
+const reference = name => ({ value: ciId(name), display_value: name });
+const ci = (name, external, group) => ({ sys_id: ciId(name), name, correlation_id: external,
+  owned_by: reference(name + ' owner'), support_group: reference(group) });
+const body = async request => {
+  const parts = [];
+  for await (const chunk of request) parts.push(chunk);
+  return Buffer.concat(parts).toString();
+};
+const workflowResponse = 'Checkout authorized and settlement queued';
+const expectedBodySha256 = createHash('sha256').update(workflowResponse).digest('hex');
+let paymentsSupport = 'payments operations';
+const receipts = [];
+const fixtureErrors = [];
+let fixture;
+let outsider;
+let child;
+let childExit;
+let stderr = '';
+
+async function listen(server, host) {
+  server.listen(0, host);
+  await once(server, 'listening');
+  return server.address().port;
+}
+
+async function until(description, fn) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (child && child.exitCode !== null) throw new Error('Coordinator exited: ' + stderr);
+    const value = await fn();
+    if (value) return value;
+    await delay(120);
+  }
+  throw new Error('Timed out waiting for ' + description + (fixtureErrors.length ? ': ' + fixtureErrors.join(', ') : ''));
+}
+
+try {
+  const trusted = fixtureCert('trusted');
+  const outsidePolicy = fixtureCert('outside-policy');
+  fixture = createServer({ cert: readFileSync(trusted.cert), key: trusted.key }, async (req, res) => {
+    try {
+      const url = new URL(req.url, 'https://localhost');
+      const send = value => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
+      if (url.pathname === '/checkout') return res.end(workflowResponse);
+      if (['/sso/oauth2/token', '/oauth_token.do'].includes(url.pathname)) {
+        assert.equal(req.method, 'POST');
+        const input = new URLSearchParams(await body(req));
+        assert.equal(input.get('grant_type'), 'client_credentials');
+        assert.equal(input.get('client_secret'), 'fixture-only');
+        const dynatrace = url.pathname.startsWith('/sso/');
+        assert.equal(input.get('client_id'), dynatrace ? 'fixture-dt' : 'fixture-sn');
+        return send({ access_token: dynatrace ? 'dt-access' : 'sn-access' });
+      }
+      if (url.pathname.endsWith('/query:execute')) {
+        assert.equal(req.headers.authorization, 'Bearer dt-access');
+        const { query } = JSON.parse(await body(req));
+        return send({ state: 'SUCCEEDED', requestToken: query });
+      }
+      if (url.pathname.endsWith('/query:poll')) {
+        assert.equal(req.headers.authorization, 'Bearer dt-access');
+        const query = url.searchParams.get('request-token');
+        const at = new Date().toISOString();
+        const tables = {
+          topology: [{ from: 'SERVICE-checkout', to: 'SERVICE-payments', fromName: 'Checkout gateway', toName: 'Payments API' }],
+          traces: [{ trace: 'request-1', span: 'checkout-span', entity: 'SERVICE-checkout', route: '/checkout', at },
+            { trace: 'request-1', span: 'payments-span', parent: 'checkout-span', entity: 'SERVICE-payments', at }],
+        };
+        assert.ok(Object.hasOwn(tables, query));
+        return send({ state: 'SUCCEEDED', result: { records: tables[query] } });
+      }
+      if (url.pathname.startsWith('/api/now/table/')) {
+        assert.equal(req.headers.authorization, 'Bearer sn-access');
+        const records = url.pathname.endsWith('/cmdb_rel_ci') ?
+          [{ parent: reference('payments'), child: reference('settlement'), type: reference('depends') }] :
+          [ci('checkout', 'SERVICE-checkout', 'checkout operations'),
+            ci('payments', 'SERVICE-payments', paymentsSupport), ci('settlement', '', 'settlement operations')];
+        return send({ result: records });
+      }
+      if (url.pathname === '/incident') {
+        assert.equal(req.method, 'POST');
+        assert.equal(req.headers.authorization, 'Bearer fixture-webhook');
+        assert.match(req.headers['idempotency-key'], /^[a-f0-9]{64}$/);
+        receipts.push(JSON.parse(await body(req)));
+        return res.writeHead(204).end();
+      }
+      res.writeHead(404).end();
+    } catch (error) {
+      fixtureErrors.push(error.message);
+      res.writeHead(500).end();
+    }
+  });
+  outsider = createServer({ cert: readFileSync(outsidePolicy.cert), key: outsidePolicy.key }, (_, res) => res.end(workflowResponse));
+  const origin = 'https://localhost:' + await listen(fixture, 'localhost');
+  const badOrigin = 'https://localhost:' + await listen(outsider, 'localhost');
+  const reservation = createPortReservation();
+  const port = await listen(reservation, '127.0.0.1');
+  await new Promise(resolve => reservation.close(resolve));
+  const base = 'http://127.0.0.1:' + port;
+  const config = files('coordinator.json', { schemaVersion: 1, targets: [{ verification, argo: null,
+    coordinatorKeyPath: files('coordinator.pem', coordinator.privateKey) }],
+  principals: [{ id: 'operator', role: 'operator', targets: [manifest.targetId], approvalKeyId: null, tokenSha256: digest(access) }] });
+  const integrations = files('integrations.json', { schemaVersion: 1, targets: { [manifest.targetId]: {
+    entries: [{ id: 'checkout', name: 'Checkout', entity: 'SERVICE-checkout', route: '/checkout' }],
+    dynatrace: { origin, topologyQuery: 'topology', traceQuery: 'traces',
+      oauth: { origin, clientIdEnv: 'FIXTURE_DT_ID', clientSecretEnv: 'FIXTURE_SECRET' } },
+    serviceNow: { origin, ciIds: ['checkout', 'payments', 'settlement'].map(ciId),
+      oauth: { clientIdEnv: 'FIXTURE_SN_ID', clientSecretEnv: 'FIXTURE_SECRET' } },
+    notifications: { webhook: { url: origin + '/incident', tokenEnv: 'FIXTURE_WEBHOOK_TOKEN' } },
+  } } });
+  child = spawn(process.execPath, ['src/release-server.mjs', config, files('state.sqlite')], {
+    windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, TRUSTSPAN_INTEGRATIONS_CONFIG: integrations, TRUSTSPAN_PORT: String(port),
+      TRUSTSPAN_HOST: '127.0.0.1', TRUSTSPAN_TLS_CERT: '', TRUSTSPAN_TLS_KEY: '', NODE_EXTRA_CA_CERTS: trusted.cert,
+      FIXTURE_DT_ID: 'fixture-dt', FIXTURE_SN_ID: 'fixture-sn', FIXTURE_SECRET: 'fixture-only', FIXTURE_WEBHOOK_TOKEN: 'fixture-webhook' },
+  });
+  childExit = once(child, 'exit');
+  child.stderr.on('data', value => { stderr += value; });
+  await until('coordinator', async () => (await fetch(base + '/health').catch(() => null))?.ok);
+  const root = '/api/v1/trust-workflows/' + manifest.targetId;
+  async function api(path, data) {
+    const options = { headers: { authorization: 'Bearer ' + access } };
+    if (data !== undefined) {
+      options.method = 'POST';
+      options.body = JSON.stringify(data);
+      options.headers['content-type'] = 'application/json';
+    }
+    const response = await fetch(base + root + path, options);
+    const result = await response.json();
+    assert.ok(response.ok, result.error ?? String(response.status));
+    return result;
+  }
+  const initial = await until('discovery snapshot', async () => {
+    const view = await api('');
+    return view.snapshot ? view : null;
+  });
+  const discovered = initial.snapshot.workflows[0];
+  const payments = discovered.edges.find(path => path.to.id === 'SERVICE-payments');
+  const settlement = discovered.edges.find(path => path.to.ci?.name === 'settlement');
+  assert.ok(payments.sources.includes('trace'));
+  assert.deepEqual(settlement.sources, ['cmdb']);
+  assert.equal(settlement.lastSeen, null);
+  const workflow = await api('/checkout/confirm', { snapshot: initial.snapshotHash,
+    requiredPaths: discovered.edges.map(path => path.id), successCriterion: workflowResponse, maxAgeSeconds: 90 });
+  const oldPolicy = hash('live-checkout-policy');
+  await api('/checkout/monitor', { version: workflow.version, policy: oldPolicy });
+
+  paymentsSupport = 'payments on-call';
+  await api('/discover', {});
+  const updated = await until('new CMDB owner', async () => {
+    const view = await api('');
+    return view.workflows[0].health.paths.find(path => path.path.id === payments.id)?.owner.name === paymentsSupport ? view : null;
+  });
+  assert.notEqual(initial.snapshotHash, updated.snapshotHash);
+
+  const signingKeyFile = files('observer.pem', observer.privateKey);
+  const postProbe = async (path, { url = origin, lane = 'live', policy = oldPolicy } = {}) => {
+    const evidence = await runTrustProbe({ workflow: workflow.id, version: workflow.version, targetSha256: selected.targetSha256,
+      path, policy, lane, url: url + '/checkout', expectedStatus: 200, expectedBodySha256, disallowedIdentities: [],
+      caFile: trusted.cert, signingKeyFile });
+    return api('/checkout/check', evidence);
+  };
+  for (const path of workflow.paths) await postProbe(path.id);
+  assert.equal((await api('')).workflows[0].health.state, 'healthy');
+  for (let i = 0; i < 2; i++) {
+    await delay(5);
+    const broken = await postProbe(payments.id, { url: badOrigin });
+    assert.equal(broken.trust, 'rejected');
+  }
+  const opened = await until('incident on the webhook', () => receipts.find(item => item.kind === 'trust-incident-opened'));
+  assert.equal(opened.findings[0].path, payments.id);
+  assert.deepEqual(opened.recipients, [ciId(paymentsSupport)]);
+  assert.equal((await api('')).workflows[0].health.state, 'broken');
+
+  await postProbe(payments.id);
+  const recovered = await until('recovery on the webhook', () => receipts.find(item => item.kind === 'trust-incident-recovered'));
+  assert.equal(recovered.id, opened.id);
+  assert.equal((await api('')).workflows[0].health.state, 'healthy');
+
+  const policy = hash('candidate-checkout-policy');
+  const since = new Date().toISOString();
+  for (const path of workflow.paths) await postProbe(path.id, { policy, lane: 'rehearsal' });
+  const evidence = await api('/checkout/rehearse', { policy, since });
+  const verified = verifyTrustExport(evidence, 'workflow-rehearsal', verificationScope(verification));
+  assert.equal(verified.status, 'healthy');
+  assert.deepEqual(fixtureErrors, []);
+  if (process.env.TRUSTSPAN_CONNECTED_EVIDENCE) {
+    writeFileSync(process.env.TRUSTSPAN_CONNECTED_EVIDENCE, JSON.stringify({
+      schemaVersion: 1, scenario: 'connected-checkout-fixture', scope: 'Local HTTPS connector fixtures and webhook receiver',
+      outcomes: { tracedPaymentPath: true, declaredSettlementPath: true, updatedSupportGroup: true,
+        liveTlsFailure: true, incidentDelivered: true, recoveryDelivered: true, candidateRehearsalVerifiedOffline: true },
+      verification, rehearsal: evidence,
+    }, null, 2) + '\n');
+  }
+  console.log('Connected checkout verified discovery, CMDB ownership refresh, TLS failure, incident delivery, recovery, and signed rehearsal.');
+} finally {
+  if (child && child.exitCode === null && child.signalCode === null) child.kill();
+  await childExit;
+  await Promise.all([fixture, outsider].filter(Boolean).map(server => new Promise(resolve => server.close(resolve))));
+  rmSync(dir, { recursive: true, force: true });
+}

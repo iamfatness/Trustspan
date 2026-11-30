@@ -3,7 +3,7 @@ import { createHash, X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { request } from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
-import { connect } from 'node:tls';
+import { checkServerIdentity, connect } from 'node:tls';
 import { pathToFileURL } from 'node:url';
 import { seal } from './operator-evidence.mjs';
 import { hash, identifier, sha256 } from './release-state.mjs';
@@ -91,14 +91,18 @@ function retiredControl(config, options) {
     };
     socket.once('timeout', () => finish('unverified'));
     socket.once('error', () => finish('unverified'));
+    socket.once('close', () => resolve({ identitySha256: config.identitySha256, outcome: 'unverified' }));
     socket.once('secureConnect', () => {
       if (!chain(socket).includes(config.identitySha256)) return finish('unverified');
       if (socket.authorized) return finish('accepted');
-      const hostnameValid = socket.authorizationError !== 'ERR_TLS_CERT_ALTNAME_INVALID';
+      const peer = socket.getPeerCertificate(true);
+      const certificate = new X509Certificate(peer.raw);
+      const now = Date.now();
+      if (checkServerIdentity(url.hostname, peer) || now < certificate.validFromDate.getTime() ||
+        now > certificate.validToDate.getTime()) return finish('unverified');
       const caRejected = new Set(['SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_GET_ISSUER_CERT',
         'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CERT_UNTRUSTED', 'INVALID_CA']);
-      // A failed identity, expired certificate, or timeout does not demonstrate removal of a trust anchor.
-      return finish(hostnameValid && caRejected.has(socket.authorizationError) ? 'rejected' : 'unverified');
+      return finish(caRejected.has(socket.authorizationError) ? 'rejected' : 'unverified');
     });
   });
 }

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
+import { verificationScope } from '../src/release-journal.mjs';
+import { verifyTrustExport } from '../src/trust-verify.mjs';
 
 const { default: site } = await import(pathToFileURL(process.argv[2]).href);
 const get = path => site.fetch(new Request('https://trustspan.app' + path));
@@ -23,6 +25,18 @@ const home = await get('/').text();
 assert.match(home, /Know when trust breaks\. <em>Prove it.s restored\./);
 assert.match(home, /Dynatrace.*ServiceNow/);
 assert.match(home, /Illustrative scenario/);
+assert.match(home, /shapes how clients see you/);
+assert.match(home, /Decide if a change is ready\. Verify rollback\./);
+assert.match(home, /href="\/evidence\/#trust-operations"/);
+assert.match(html, /id="trust-operations"/);
+assert.match(html, /Live Dynatrace and ServiceNow tenants and customer notification destinations still need validation/);
+assert.match(html, /href="\/evidence\/trust-operations-checkout\.json"/);
+const report = get('/evidence/trust-operations-checkout.json');
+assert.equal(report.status, 200);
+const checkout = await report.json();
+assert.equal(checkout.outcomes.incidentDelivered, true);
+assert.equal(checkout.outcomes.recoveryDelivered, true);
+assert.equal(verifyTrustExport(checkout.rehearsal, 'workflow-rehearsal', verificationScope(checkout.verification)).status, 'healthy');
 assert.match(home, /href="\/evidence\/#cutover"/);
 assert.match(html, /id="cutover"/);
 assert.match(html, /tabindex="0".*Trust-chain cutover baseline/);
@@ -58,7 +72,7 @@ assert.match(html, /\/releases\/download\/v0\.5\.0\/trustspan-v0\.5\.0-evidence\
 assert.match(html, /verified rollback/);
 console.log('The v0.5 install guide and signed evidence are linked.');
 
-assert.match(home, /href="\/evidence\/#release-control"/);
+assert.match(html, /href="#release-control"/);
 assert.match(html, /id="release-control"/);
 assert.match(html, /\/blob\/v0\.6\.0\/docs\/release-v0\.6\.md/);
 assert.match(html, /\/blob\/v0\.6\.0\/docs\/partner-kit-v0\.6\.md/);

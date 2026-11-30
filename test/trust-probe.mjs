@@ -15,11 +15,11 @@ const servers = [];
 const fixture = 'transaction completed';
 let retiredCalls = 0;
 
-async function serve(name, handle, options = {}) {
+async function serve(name, handle, options = {}, hostname = 'localhost') {
   const key = join(directory, name + '.key');
   const cert = join(directory, name + '.pem');
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-noenc', '-days', '1',
-    '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-keyout', key, '-out', cert], { stdio: 'ignore' });
+    '-subj', '/CN=' + hostname, '-addext', 'subjectAltName=DNS:' + hostname, '-keyout', key, '-out', cert], { stdio: 'ignore' });
   const pem = readFileSync(cert);
   const identity = new X509Certificate(pem).fingerprint256.replaceAll(':', '').toLowerCase();
   const server = createServer({ key: readFileSync(key), cert: pem, ...options }, handle);
@@ -51,6 +51,9 @@ try {
   assert.equal((await run({ ...config, url: retired.url, retiredChallenge: null })).trust, 'rejected');
   assert.equal((await run({ ...config, retiredChallenge: { ...config.retiredChallenge, identitySha256: hash('wrong') } }))
     .retirement.outcome, 'unverified');
+  const wrongHost = await serve('wrong-host', (_, response) => response.end(fixture), {}, 'other.example');
+  assert.equal((await run({ ...config, retiredChallenge: { url: wrongHost.url, identitySha256: wrongHost.identity } }))
+    .retirement.outcome, 'unverified', 'The wrong hostname cannot prove that a trust anchor was retired');
   assert.equal(retiredCalls, 0, 'Negative control only performs a TLS handshake');
   const internal = await serve('internal', (request, response) => {
     assert.ok(request.socket.authorized, 'Internal workload required the client identity');
