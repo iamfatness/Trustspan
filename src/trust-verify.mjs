@@ -10,7 +10,7 @@ import { evaluateDecision, matchDecisionRule, summarizeDecisions, validateDecisi
 import { verifyTransition } from './trust-transitions.mjs';
 import { verifyConsumerProof } from './trust-consumers.mjs';
 import { compliantRotationLive, exceptionRequest, orderRequest, rotationExposures, verifyRotationAuthorization } from './trust-emergency.mjs';
-import { verifyRuntimeReport } from './trust-telemetry.mjs';
+import { verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
 import { verifyGraphImpact, verifyTargetGraphImpact } from './trust-graph.mjs';
 import { azureVersionClients, issuerClientState, verifyIssuerApproval } from './trust-issuer-actions.mjs';
 import { verifyCertificateTransparencyReport } from './trust-certificate-transparency.mjs';
@@ -344,10 +344,25 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.equal(payload.targetSha256, scope.selected.targetSha256);
     assert.match(payload.revision, /^[a-f0-9]{64}$/);
     let observed = 0;
+    let runtimeObserved = 0;
     for (const { workflow, version, matches } of payload.workflows) {
       for (const match of matches) {
-        assert.ok(['observed', 'potential'].includes(match.confidence));
-        if (match.confidence === 'potential') continue;
+        assert.ok(['observed', 'runtime-observed', 'potential'].includes(match.confidence));
+        if (match.runtimeAssociations) {
+          assert.equal(payload.subject.kind, 'certificate');
+          assert.ok(Array.isArray(match.runtimeAssociations) && match.runtimeAssociations.length > 0 && match.runtimeAssociations.length <= 100);
+          assert.match(match.runtimePolicy, /^[a-f0-9]{64}$/);
+          for (const proof of match.runtimeAssociations) {
+            verifyPeerAssociation(proof, { targetSha256: payload.targetSha256, workflow, version, path: match.path.id,
+              policy: match.runtimePolicy, vantage: match.vantage ?? null }, payload.subject.id, scope, payload.at);
+            assert.ok(match.basis.includes('mtls-' + proof.role));
+          }
+        }
+        if (match.confidence === 'runtime-observed') {
+          assert.ok(match.runtimeAssociations?.length && match.chain.fromEntry && match.evidence === null);
+          runtimeObserved++;
+        }
+        if (match.confidence !== 'observed') continue;
         const { payload: check, signer: probeSigner } = openSignedEnvelope(match.evidence, 'workflow-check', scope.trust.evidenceKeys);
         assert.equal(check.targetSha256, payload.targetSha256);
         assert.equal(check.workflow, workflow);
@@ -384,7 +399,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       }
     }
     return { kind, subject: payload.subject, revision: payload.revision, workflows: payload.workflows.length,
-      observed, gaps: payload.gaps.length, at: payload.at };
+      observed, ...(runtimeObserved && { runtimeObserved }), gaps: payload.gaps.length, at: payload.at };
   }
   if (kind === 'workflow-rehearsal') {
     assert.equal(payload.targetSha256, scope.selected.targetSha256);

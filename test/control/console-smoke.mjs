@@ -1338,10 +1338,15 @@ try {
     assert.equal((await send('operator', 'consumer', observation)).status, 200);
   }
   const telemetryTime = new Date().toISOString();
+  const meshClient = hash('fixture mesh client certificate');
+  const meshIssuer = hash('fixture mesh verified issuer');
   const telemetry = signTelemetry({ targetSha256: selected.targetSha256, workflow: 'checkout', version: enrolled.workflows[0].version,
     path: edges[0].id, policy, lane: 'live', vantage: 'east-client', source: 'edge-listener', batchSha256: hash('fixture runtime batch'),
     profile: 'tls', observedAt: telemetryTime, coverage: 'complete', events: [{ id: hash('fixture TLS rejection'), at: telemetryTime,
-      outcome: 'failed', reason: 'handshake-rejected', operationSha256: null, algorithm: null, lifetimeSeconds: null }] }, telemetryObserver.privateKey);
+      outcome: 'failed', reason: 'handshake-rejected', operationSha256: null, algorithm: null, lifetimeSeconds: null },
+    { id: hash('fixture mesh TLS acceptance'), at: telemetryTime, outcome: 'passed', reason: 'accepted',
+      operationSha256: null, algorithm: 'tlsv1.3', lifetimeSeconds: null,
+      tlsPeer: { certificateSha256: meshClient, verifiedIssuerSha256: meshIssuer } }] }, telemetryObserver.privateKey);
   assert.equal((await send('approver', 'telemetry', telemetry)).status, 403);
   assert.equal((await send('collector', 'monitor', { version: enrolled.workflows[0].version, policy })).status, 403);
   assert.equal((await fetch(base + '/api/v1/releases', { headers: { authorization: 'Bearer ' + roles.collector } })).status, 403);
@@ -1369,6 +1374,40 @@ try {
     }
   }
   await openView(page, 'Trust setup');
+  await settingsView.selectOption('impact');
+  await page.getByRole('heading', { name: 'Workflow impact' }).waitFor();
+  await page.getByLabel('Dependency type').selectOption('certificate');
+  await page.getByLabel('Dependency', { exact: true }).selectOption(meshIssuer);
+  await page.getByRole('button', { name: 'Assess impact' }).focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('heading', { name: 'Workflows with this dependency' }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Workflows with this dependency');
+  const meshMatch = page.getByText(/Observed at mTLS listener · east-client · .* · Payments support/);
+  await meshMatch.waitFor();
+  await page.getByText(/Verified issuer · edge-listener/).waitFor();
+  const meshExport = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed impact report' }).click();
+  assert.match((await meshExport).suggestedFilename(), /^trust-impact-[0-9a-f]{12}\.json$/);
+  for (const width of [390, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+      await meshMatch.locator('..').screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-mtls-impact-' + width + '.png') });
+    }
+  }
+  await settingsView.selectOption('cbom');
+  const meshDetails = page.getByText(/Verified mTLS client certificates · edge-listener/);
+  await meshDetails.focus();
+  await page.keyboard.press('Enter');
+  await page.getByText(meshClient, { exact: true }).waitFor();
+  await page.getByText(meshIssuer, { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+      await meshDetails.locator('..').screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-mtls-cbom-' + width + '.png') });
+    }
+  }
   await settingsView.selectOption('graph');
   await page.getByRole('heading', { name: 'Directed trust graph' }).waitFor();
   const sources = page.getByText('Graph sources and declared relationships', { exact: true });

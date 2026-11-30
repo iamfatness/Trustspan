@@ -12,6 +12,8 @@ import { signTelemetry, telemetryProfiles } from '../src/trust-telemetry.mjs';
 import { telemetryBatch, readTelemetrySource } from '../src/trust-telemetry-collector.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
 import { inventoryCbom } from '../src/trust-cbom.mjs';
+import { currentImpactSubjects, impactReport } from '../src/trust-impact.mjs';
+import { runEnvoyMtls } from './control/envoy-mtls.mjs';
 
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const [observer, adapter, verifier, business, coordinator] = Array.from({ length: 5 }, key);
@@ -153,6 +155,49 @@ assert.ok(peerComponents.every(item => currentInventory.bom.dependencies.some(ed
 assert.doesNotMatch(JSON.stringify(currentInventory), new RegExp(rehearsalCertificate));
 assert.equal(inventoryAt(30_030).rows.some(row => row.peerEvidence), false, 'Exclude evidence received after export time');
 assert.equal(inventoryAt(60_032).rows.some(row => row.peerEvidence), false, 'Exclude stale evidence');
+const topology = { map: () => ({ revision: hash('mesh fixture topology'), certificates: [], corrections: [], services: [], workflows: graph.workflows }) };
+const subject = id => ({ kind: 'certificate', id });
+const impactAt = (id, now) => impactReport(trust, topology, target, subject(id), now);
+const assertImpact = (id, role, now) => {
+  const result = impactAt(id, now);
+  const match = result.workflows[0].matches[0];
+  assert.equal(match.confidence, 'runtime-observed');
+  assert.equal(match.owner.id, group.id);
+  assert.equal(match.vantage, 'storefront');
+  assert.equal(match.runtimeAssociations[0].role, role);
+  const checked = verifyTrustExport(result.evidence, 'trust-impact', scope);
+  assert.equal(checked.observed, 0);
+  assert.equal(checked.runtimeObserved, 1);
+  return result;
+};
+assert.deepEqual(currentImpactSubjects(trust, topology, target, start + 30_032).filter(item => item.kind === 'certificate').map(item => item.id).sort(),
+  [certificateSha256, verifiedIssuerSha256].sort());
+const fixtureImpact = assertImpact(certificateSha256, 'client', start + 30_032);
+assertImpact(verifiedIssuerSha256, 'verified-issuer', start + 30_032);
+assert.throws(() => impactAt(rehearsalCertificate, start + 30_032), /outside the current target inventory/);
+assert.throws(() => impactAt(certificateSha256, start + 60_032), /outside the current target inventory/);
+const modifiedImpact = openSignedEnvelope(fixtureImpact.evidence, 'trust-impact', [coordinator.publicKey]).payload;
+modifiedImpact.workflows[0].matches[0].vantage = 'other-location';
+assert.throws(() => verifyTrustExport(seal(modifiedImpact, coordinator.privateKey), 'trust-impact', scope), /outside the impact scope/);
+
+if (process.argv.includes('--envoy')) {
+  const { version, image, accepted, rejected } = await runEnvoyMtls();
+  const now = Date.now();
+  const observed = telemetryBatch(config('tls'), [accepted, rejected].map(row => ({
+    ...row, id: hash({ fixture: 'envoy-mtls', startedAt: row.at, connectionId: row.id }),
+  })), 'envoy-mtls', new Date(now).toISOString());
+  const receipt = signTelemetry(observed, adapter.privateKey);
+  assert.equal(trust.observeTelemetry(target, workflow.id, receipt, now).accepted, 2);
+  assert.equal(observed.events.find(item => item.outcome === 'failed').reason, 'handshake-rejected');
+  assert.equal(observed.events.find(item => item.outcome === 'failed').tlsPeer, undefined);
+  const leaf = assertImpact(accepted.peerFingerprint, 'client', now);
+  const issuer = assertImpact(accepted.verifiedIssuerFingerprint, 'verified-issuer', now);
+  if (process.env.TRUSTSPAN_MTLS_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_MTLS_EVIDENCE, JSON.stringify({
+    scope: 'Disposable loopback Envoy listener with fixture certificates and a scoped checkout workflow',
+    envoy: { version, image }, verification, leafImpact: leaf.evidence, issuerImpact: issuer.evidence,
+  }, null, 2) + '\n');
+  console.log('Verified live Envoy client and issuer fingerprints, reported handshake rejection, and signed workflow ownership.');
+}
 
 const read = await readTelemetrySource({ type: 'grail', origin: 'https://tenant.apps.dynatrace.com',
   tokenEnv: 'GRAIL_FIXTURE_TOKEN', query: 'fetch logs | fields id', format: 'envoy' }, {

@@ -108,7 +108,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           node(details, 'code', peer.certificateSha256, 'trust-fingerprint');
           node(details, 'p', 'Verified issuer SHA-256', 'meta');
           node(details, 'code', peer.verifiedIssuerSha256, 'trust-fingerprint');
-          node(details, 'p', peer.observedAt, 'meta');
+          node(details, 'p', 'Observed ' + new Date(peer.observedAt).toLocaleString(), 'meta');
         }
         if (source.truncated) node(details, 'p', 'Showing the 20 most recently observed certificate and issuer pairs.', 'meta');
       }
@@ -262,17 +262,26 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         for (const workflow of report.workflows) {
           const item = node(output, 'details', '', 'trust-draft');
           const observed = workflow.matches.filter(match => match.confidence === 'observed').length;
-          node(item, 'summary', workflow.name + ' · ' + observed + ' observed · ' + (workflow.matches.length - observed) + ' potential');
+          const runtime = workflow.matches.filter(match => match.confidence === 'runtime-observed').length;
+          node(item, 'summary', [workflow.name, observed + ' observed', runtime ? runtime + ' observed at listener' : '',
+            (workflow.matches.length - observed - runtime) + ' potential'].filter(Boolean).join(' · '));
           if (report.workflows.length === 1) item.open = true;
           const paths = node(item, 'ul', '', 'trust-paths');
           for (const match of workflow.matches) {
             const path = node(paths, 'li', '', 'trust-path');
             const chain = match.chain.edges.map(edge => edge.from.name).concat(match.path.from.name, match.path.to.name);
             node(path, 'strong', chain.join(' → '));
-            node(path, 'p', [match.confidence === 'observed' ? 'Observed dependency' : 'Potential dependency',
-              match.vantage, match.status.replaceAll('-', ' '), match.owner?.name ?? 'Support group unresolved'].filter(Boolean).join(' · '), 'meta');
+            const confidence = { observed: 'Observed dependency', 'runtime-observed': 'Observed at mTLS listener', potential: 'Potential dependency' };
+            const status = words(match.status);
+            node(path, 'p', [confidence[match.confidence],
+              match.vantage, match.confidence === 'runtime-observed' ? 'Workflow ' + status : status,
+              match.owner?.name ?? 'Support group unresolved'].filter(Boolean).join(' · '), 'meta');
             node(path, 'p', 'Sources: ' + match.basis.join(', ').replaceAll('-', ' ') +
               (match.chain.fromEntry ? '' : ' · Connection to workflow entry is unverified'), 'meta');
+            for (const proof of match.runtimeAssociations ?? []) {
+              const role = proof.role === 'client' ? 'Client certificate' : 'Verified issuer';
+              node(path, 'p', [role, proof.rule.source, words(proof.status), new Date(proof.observedAt).toLocaleString()].join(' · '), 'meta');
+            }
           }
         }
         if (report.gaps.length) {
