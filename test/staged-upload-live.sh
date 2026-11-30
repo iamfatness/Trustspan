@@ -83,18 +83,32 @@ trap stop_forward EXIT
 
 probe() {
   "${kube[@]}" rollout status deployment/upload --timeout=120s
-  "${kube[@]}" port-forward --address 127.0.0.1 deployment/upload 28446:8443 > "$state/port-forward.log" 2>&1 &
+  local pod role
+  role=a
+  [[ "$1" != rotated ]] || role=b
+  pod="$("${kube[@]}" get pods -l app=upload -o json | jq -er '
+    [.items[] | select(.metadata.deletionTimestamp == null and any(.status.conditions[]; .type == "Ready" and .status == "True"))]
+    | select(length == 1) | .[0].metadata.name')"
+  "${kube[@]}" port-forward --address 127.0.0.1 "pod/$pod" 28446:8443 > "$state/port-forward.log" 2>&1 &
   forward=$!
   for _ in {1..30}; do
     if grep -q 'Forwarding from 127.0.0.1:28446' "$state/port-forward.log"; then
-      node test/staged-upload-client.mjs "$1" "$state"
-      stop_forward
-      return
+      if node test/staged-upload-client.mjs "ready-$role" "$state" > "$state/readiness.log" 2>&1; then
+        if ! node test/staged-upload-client.mjs "$1" "$state"; then
+          cat "$state/port-forward.log" >&2
+          "${kube[@]}" logs "$pod" --tail=30 >&2
+          return 1
+        fi
+        stop_forward
+        return
+      fi
     fi
     kill -0 "$forward"
     sleep 1
   done
   cat "$state/port-forward.log" >&2
+  cat "$state/readiness.log" >&2 || true
+  "${kube[@]}" logs "$pod" --tail=30 >&2
   return 1
 }
 policy() {

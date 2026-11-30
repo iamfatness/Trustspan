@@ -52,7 +52,12 @@ async function request(role, method = 'GET', url = address, { interrupt, attempt
   })).then(row => row.verdictCode);
 }
 
-if (command === 'interruption') {
+if (['ready-a', 'ready-b'].includes(command)) {
+  const role = command.at(-1);
+  const observer = await request(role);
+  assert.ok([200, 404].includes(observer.status));
+  assert.equal(observer.revision, JSON.parse(readFileSync(file(role + '.json'))).revision);
+} else if (command === 'interruption') {
   assert.equal((await request('a', 'PUT', address, { interrupt: true, attemptId: attempt })).status, null);
   assert.equal((await request('a')).status, 404);
   let observation;
