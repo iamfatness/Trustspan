@@ -49,3 +49,8 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .approval { margin-bottom: 1.5rem; }
 .approval-actions { display: flex; gap: .65rem; align-items: center; flex-wrap: wrap; }
 .approval-actions input { max-width: 100%; }
+
+.console-views { display: flex; flex-wrap: wrap; gap: .65rem; margin-bottom: 1.2rem; }
+.console-views [aria-pressed="true"] { background: #dfefe8; color: #134d40; }
+.inventory-targets { display: grid; gap: 1rem; margin-top: 1rem; }
+.inventory-targets dl { grid-template-columns: minmax(7rem, .65fr) minmax(0, 2fr); margin-bottom: 0; }
