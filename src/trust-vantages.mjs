@@ -17,9 +17,9 @@ export function validateVantages(value, paths, evidenceKeys) {
     for (const item of locations) {
       requireShape(item, ['id', 'signer', ...(Object.hasOwn(item, 'endpoint') ? ['endpoint'] : [])]);
       if (Object.hasOwn(item, 'endpoint')) {
-        const { hostname, port, operation, hostKeySha256, userCaSha256 } = item.endpoint;
+        const { hostname, port, operation, hostKeySha256, userCaSha256, hostCaSha256 } = item.endpoint;
         if (operation === sshOperation) {
-          assert.deepEqual(item.endpoint, sshEndpoint('ssh://' + hostname + ':' + port, hostKeySha256, userCaSha256),
+          assert.deepEqual(item.endpoint, sshEndpoint('ssh://' + hostname + ':' + port, hostKeySha256, userCaSha256, hostCaSha256),
             'Use the exact enrolled SSH endpoint and fingerprints');
         } else assert.deepEqual(item.endpoint, ldapsEndpoint('ldaps://' + hostname + ':' + port), 'Use the exact enrolled LDAPS endpoint');
       }

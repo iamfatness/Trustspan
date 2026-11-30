@@ -88,7 +88,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const path = node(paths, 'li', '', 'trust-path');
       node(path, 'strong', [workflow, from + ' → ' + to, vantage].filter(Boolean).join(' · '));
       if (ssh) {
-        node(path, 'p', 'SSH host key · ' + words(ssh.hostTrust) + ' · User certificate · ' + words(ssh.userTrust), 'meta');
+        node(path, 'p', (ssh.hostAuthority ? 'SSH host certificate' : 'SSH host key') + ' · ' + words(ssh.hostTrust) +
+          ' · User certificate · ' + words(ssh.userTrust), 'meta');
         if (ssh.hostKey) node(path, 'p', 'Pinned key · ' + ssh.hostKey.algorithm + ' · ' + ssh.hostKey.bits + ' bits', 'meta');
       } else if (!transport) {
         node(path, 'p', 'Current cryptographic use is unverified.', 'meta');

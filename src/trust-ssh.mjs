@@ -15,16 +15,17 @@ const algorithms = new Map([
 const fingerprint = blob => createHash('sha256').update(blob).digest('hex');
 const date = value => Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 
-export function sshEndpoint(url, hostKeySha256, userCaSha256) {
+export function sshEndpoint(url, hostKeySha256, userCaSha256, hostCaSha256) {
   const parsed = new URL(url);
   const hostname = parsed.hostname.toLowerCase();
   const port = Number(parsed.port || 22);
   assert.ok(parsed.protocol === 'ssh:' && !parsed.username && !parsed.password && !parsed.search && !parsed.hash &&
     ['', '/'].includes(parsed.pathname) && windowsHostname.test(hostname) &&
     Number.isInteger(port) && port >= 1 && port <= 65535, 'Use the exact SSH hostname and port');
-  assert.match(hostKeySha256, sha256, 'Pin the public SSH host key SHA-256 fingerprint');
+  assert.ok((hostKeySha256 === undefined) !== (hostCaSha256 === undefined), 'Pin one SSH host key or host CA');
+  assert.match(hostKeySha256 ?? hostCaSha256, sha256, 'Pin the SSH host trust SHA-256 fingerprint');
   assert.match(userCaSha256, sha256, 'Pin the SSH user CA SHA-256 fingerprint');
-  return { hostname, port, operation: sshOperation, hostKeySha256, userCaSha256 };
+  return { hostname, port, operation: sshOperation, ...(hostCaSha256 ? { hostCaSha256 } : { hostKeySha256 }), userCaSha256 };
 }
 
 function reader(buffer) {
@@ -132,18 +133,32 @@ function matchesKey(key) {
 
 export function validateSshObservation(check) {
   const { ssh, endpoint } = check;
-  requireShape(ssh, ['hostKey', 'hostTrust', 'userCertificate', 'userTrust']);
-  requireShape(ssh.hostKey, ['fingerprint', 'algorithm', 'bits']);
+  const authority = Boolean(endpoint.hostCaSha256);
+  requireShape(ssh, [authority ? 'hostCertificate' : 'hostKey', 'hostTrust', 'userCertificate', 'userTrust']);
+  if (authority) {
+    if (ssh.hostTrust === 'verified') {
+      const certificate = ssh.hostCertificate;
+      requireShape(certificate, ['publicKeyFingerprint', 'algorithm', 'serial', 'caFingerprint']);
+      assert.match(certificate.publicKeyFingerprint, sha256);
+      assert.ok(algorithms.has(certificate.algorithm), 'Unknown SSH host certificate public key algorithm');
+      assert.ok(typeof certificate.serial === 'string' && /^\d{1,20}$/.test(certificate.serial) &&
+        BigInt(certificate.serial) < (1n << 64n), 'Invalid SSH host certificate serial');
+      assert.equal(certificate.caFingerprint, endpoint.hostCaSha256, 'Observed host certificate belongs to another CA');
+    } else assert.equal(ssh.hostCertificate, null, 'Host certificate evidence requires verification by the enrolled CA');
+  } else {
+    requireShape(ssh.hostKey, ['fingerprint', 'algorithm', 'bits']);
+    matchesKey(ssh.hostKey);
+    assert.equal(ssh.hostKey.fingerprint, endpoint.hostKeySha256);
+  }
   requireShape(ssh.userCertificate, ['fingerprint', 'algorithm', 'bits', 'caFingerprint', 'expiresAt']);
-  matchesKey(ssh.hostKey);
   matchesKey(ssh.userCertificate);
-  assert.equal(ssh.hostKey.fingerprint, endpoint.hostKeySha256);
   assert.equal(ssh.userCertificate.caFingerprint, endpoint.userCaSha256);
   assert.ok(ssh.userCertificate.expiresAt === null || date(ssh.userCertificate.expiresAt));
   assert.ok(['verified', 'rejected', 'unverified'].includes(ssh.hostTrust));
   assert.ok(['accepted', 'rejected', 'unverified'].includes(ssh.userTrust));
   assert.ok(ssh.hostTrust === 'verified' || ssh.userTrust === 'unverified', 'User evidence requires a verified SSH host');
-  assert.equal(check.identitySha256, ssh.hostTrust === 'verified' ? ssh.hostKey.fingerprint : null);
+  assert.equal(check.identitySha256, ssh.hostTrust === 'verified' ?
+    (authority ? ssh.hostCertificate.publicKeyFingerprint : ssh.hostKey.fingerprint) : null);
   assert.equal(check.trust, { verified: 'accepted', rejected: 'rejected', unverified: 'unknown' }[ssh.hostTrust]);
   assert.equal(check.operation, { accepted: 'passed', rejected: 'failed', unverified: 'unverified' }[ssh.userTrust]);
 }
@@ -158,15 +173,38 @@ export function readSshOutcome(log, fingerprint) {
   return [host ? 'verified' : 'unverified', 'unverified'];
 }
 
+export function readSshCaOutcome(log, fingerprint, hostname) {
+  if (/^(?:error: )?(?:Host key verification failed\.|Certificate invalid: [^\r\n]+|No [^\r\n]+ host key is known for [^\r\n]+ strict checking\.)\r?$/m.test(log) ||
+      /^Unable to negotiate with [^\r\n]+: no matching host key type found\./m.test(log)) return ['rejected', 'unverified', null];
+  const offered = /^debug1: Server host certificate: ([a-z0-9.-]+)-cert-v01@openssh\.com SHA256:([A-Za-z0-9+/]{43}), serial (\d{1,20}) ID "[^\r\n]*" CA [a-z0-9.-]+ SHA256:([A-Za-z0-9+/]{43}) valid [^\r\n]+\r?$/m.exec(log);
+  if (offered && Buffer.from(offered[4], 'base64').toString('hex') !== fingerprint) return ['rejected', 'unverified', null];
+  const matching = log.split(/\r?\n/).some(line => line.startsWith("debug1: Host '" + hostname.slice(0, 200) + "' is known and matches the ") &&
+    line.endsWith(' host certificate.'));
+  // OpenSSH logs the CA match before it verifies the host principal and validity.
+  const completed = /^debug[12]: SSH2_MSG_SERVICE_ACCEPT received\r?$/m.test(log) ||
+    /^Authenticated to [^\r\n]+ using "publickey"\.\r?$/m.test(log) ||
+    /^[^\r\n]+: Permission denied \(publickey[^)]*\)\.\r?$/m.test(log);
+  if (!offered || !matching || !completed || !algorithms.has(offered[1])) return ['unverified', 'unverified', null];
+  const certificate = { publicKeyFingerprint: Buffer.from(offered[2], 'base64').toString('hex'),
+    algorithm: offered[1], serial: offered[3], caFingerprint: fingerprint };
+  if (/^Authenticated to [^\r\n]+ using "publickey"\.\r?$/m.test(log)) return ['verified', 'accepted', certificate];
+  if (/^[^\r\n]+: Permission denied \(publickey[^)]*\)\.\r?$/m.test(log)) return ['verified', 'rejected', certificate];
+  return ['verified', 'unverified', certificate];
+}
+
 async function authenticate(config, endpoint, host, user) {
   const dir = mkdtempSync(join(tmpdir(), 'trustspan-ssh-'));
   try {
     const knownHosts = join(dir, 'known-hosts');
     const log = join(dir, 'client.log');
-    const alias = 'trustspan-probe';
-    writeFileSync(knownHosts, [alias, host.type, host.blob.toString('base64')].join(' ') + '\n', { mode: 0o600, flag: 'wx' });
+    const authority = Boolean(endpoint.hostCaSha256);
+    const alias = authority ? endpoint.hostname : 'trustspan-probe';
+    writeFileSync(knownHosts, [...(authority ? ['@cert-authority'] : []), alias, host.type, host.blob.toString('base64')].join(' ') + '\n',
+      { mode: 0o600, flag: 'wx' });
     writeFileSync(log, '', { mode: 0o600, flag: 'wx' });
-    const hostAlgorithms = host.type === 'ssh-rsa' ? 'rsa-sha2-512,rsa-sha2-256' : host.type;
+    const hostAlgorithms = authority ? [...algorithms.keys()].flatMap(type =>
+      type === 'ssh-rsa' ? ['rsa-sha2-512' + suffix, 'rsa-sha2-256' + suffix] : [type + suffix]).join(',') :
+      host.type === 'ssh-rsa' ? 'rsa-sha2-512,rsa-sha2-256' : host.type;
     const userAlgorithms = user.certificate.algorithm === 'ssh-rsa' ? 'rsa-sha2-512' + suffix + ',rsa-sha2-256' + suffix : user.type;
     const options = ['BatchMode=yes', 'IdentitiesOnly=yes', 'IdentityAgent=none', 'PreferredAuthentications=publickey', 'ClearAllForwardings=yes',
       'StrictHostKeyChecking=yes', 'UpdateHostKeys=no', 'CheckHostIP=no', 'GlobalKnownHostsFile=none', 'HostKeyAlias=' + alias,
@@ -176,12 +214,13 @@ async function authenticate(config, endpoint, host, user) {
       '-p', String(endpoint.port), '-l', config.user, ...options.flatMap(option => ['-o', option]), '--', endpoint.hostname];
     return await new Promise(resolve => {
       const child = spawn('ssh', args, { stdio: 'ignore', windowsHide: true });
-      let outcome = ['unverified', 'unverified'];
+      let outcome = ['unverified', 'unverified', null];
       function collect() {
         try {
           const stat = lstatSync(log);
           if (stat.size > 131072) return child.kill();
-          outcome = readSshOutcome(readFileSync(log, 'utf8'), host.key.fingerprint);
+          const diagnostic = readFileSync(log, 'utf8');
+          outcome = authority ? readSshCaOutcome(diagnostic, host.key.fingerprint, alias) : readSshOutcome(diagnostic, host.key.fingerprint);
         } catch {
           return child.kill();
         }
@@ -208,18 +247,19 @@ export async function probeSsh(config, endpoint, connection = authenticate) {
   const certificatePath = filePath(config.userCertificateFile);
   assert.equal(certificatePath, identity + '-cert.pub', 'Use the OpenSSH certificate beside its private key with the -cert.pub suffix');
   assert.ok(!existsSync(identity + '-cert'), 'Remove the alternate certificate filename from the dedicated SSH identity');
-  const host = hostMaterial(config.hostPublicKeyFile);
+  const authority = Boolean(endpoint.hostCaSha256);
+  const host = hostMaterial(authority ? config.hostCaPublicKeyFile : config.hostPublicKeyFile);
   const user = userMaterial(certificatePath);
-  assert.equal(host.key.fingerprint, endpoint.hostKeySha256, 'Host key file differs from the enrolled fingerprint');
+  assert.equal(host.key.fingerprint, endpoint.hostCaSha256 ?? endpoint.hostKeySha256, 'SSH host trust key differs from the enrolled fingerprint');
   assert.equal(user.certificate.caFingerprint, endpoint.userCaSha256, 'User certificate differs from the enrolled issuing CA');
-  const [hostTrust, userTrust] = await connection(config, endpoint, host, user);
+  const [hostTrust, userTrust, hostCertificate = null] = await connection(config, endpoint, host, user);
   assert.ok(!existsSync(identity + '-cert') && userMaterial(certificatePath).certificate.fingerprint === user.certificate.fingerprint,
     'The SSH user certificate changed during collection');
   return { trust: { verified: 'accepted', rejected: 'rejected', unverified: 'unknown' }[hostTrust],
     operation: { accepted: 'passed', rejected: 'failed', unverified: 'unverified' }[userTrust],
-    identitySha256: hostTrust === 'verified' ? host.key.fingerprint : null,
-    detail: userTrust === 'accepted' ? 'Pinned SSH host and user certificate authenticated' :
+    identitySha256: hostTrust === 'verified' ? (authority ? hostCertificate.publicKeyFingerprint : host.key.fingerprint) : null,
+    detail: userTrust === 'accepted' ? 'Pinned SSH host trust and user certificate authenticated' :
       userTrust === 'rejected' ? 'SSH server rejected user certificate authentication' :
-        hostTrust === 'rejected' ? 'SSH host key verification failed' : 'SSH authentication evidence is incomplete',
-    ssh: { hostKey: host.key, hostTrust, userCertificate: user.certificate, userTrust } };
+        hostTrust === 'rejected' ? 'SSH host trust verification failed' : 'SSH authentication evidence is incomplete',
+    ssh: { ...(authority ? { hostCertificate } : { hostKey: host.key }), hostTrust, userCertificate: user.certificate, userTrust } };
 }

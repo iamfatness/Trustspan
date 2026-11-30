@@ -21,6 +21,7 @@ jobs:
         env:
           TRUSTSPAN_TEST_SSHD: '1'
           TRUSTSPAN_SSH_EVIDENCE: ${{ runner.temp }}/ssh-workflow.json
+          TRUSTSPAN_SSH_HOST_CA_EVIDENCE: ${{ runner.temp }}/ssh-host-ca.json
         run: |
           if [[ ! -x /usr/sbin/sshd ]]; then
             sudo apt-get update
@@ -30,7 +31,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-ssh-workflow
-          path: ${{ runner.temp }}/ssh-workflow.json
+          path: |
+            ${{ runner.temp }}/ssh-workflow.json
+            ${{ runner.temp }}/ssh-host-ca.json
           if-no-files-found: error
   control:
     runs-on: ubuntu-26.04
