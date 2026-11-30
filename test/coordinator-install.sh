@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+state="$(realpath -m "$1")"
+mkdir -p "$state"
+name=trustspan-package
+ns=trustspan-install
+kind create cluster --name "$name" --wait 120s
+context="kind-$name"
+kube=(kubectl --context "$context" -n "$ns")
+kubectl --context "$context" create namespace "$ns"
+docker build -t trustspan-coordinator:package-test -f deploy/coordinator.Dockerfile .
+kind load docker-image trustspan-coordinator:package-test --name "$name"
+
+openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -days 2 \
+  -subj '/CN=Trustspan fixture CA' -addext 'basicConstraints=critical,CA:TRUE' \
+  -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout "$state/ca.key" -out "$state/ca.pem"
+issuer="issuer.$ns.svc.cluster.local"
+for credential in issuer coordinator; do
+  identity="$issuer"
+  if [[ "$credential" == coordinator ]]; then identity=localhost; fi
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -subj "/CN=$identity" \
+    -keyout "$state/$credential.key" -out "$state/$credential.csr"
+  printf '%s\n' "subjectAltName=DNS:$identity" 'basicConstraints=critical,CA:FALSE' \
+    'keyUsage=critical,digitalSignature' 'extendedKeyUsage=serverAuth' > "$state/$credential.ext"
+  openssl x509 -req -in "$state/$credential.csr" -CA "$state/ca.pem" -CAkey "$state/ca.key" -CAcreateserial \
+    -days 2 -extfile "$state/$credential.ext" -out "$state/$credential.pem"
+  "${kube[@]}" create secret tls "$credential-tls" --cert "$state/$credential.pem" --key "$state/$credential.key"
+done
+
+TRUSTSPAN_FIXTURE="$state" TRUSTSPAN_ISSUER="https://$issuer" node --input-type=module <<'JS'
+import { generateKeyPairSync } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { digest, target } from './src/operator-evidence.mjs';
+
+const state = process.env.TRUSTSPAN_FIXTURE;
+const issuer = process.env.TRUSTSPAN_ISSUER;
+const write = (name, content) => writeFileSync(join(state, name), content, { mode: 0o600 });
+const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  publicKeyEncoding: { type: 'spki', format: 'pem' } });
+const coordinator = key();
+const observer = key();
+const signer = key();
+const manifest = { schemaVersion: 1, environment: 'staging', targetId: 'fixture', topology: 'operator-runner',
+  profile: 'upload-rotation', policySha256: digest('package-fixture-policy') };
+write('coordinator-signing.key', coordinator.privateKey);
+write('config.json', JSON.stringify({ schemaVersion: 1, principals: [{ id: 'reviewer', subject: 'fixture-reviewer',
+  role: 'reviewer', targets: ['fixture'], approvalKeyId: null }],
+  oidc: { issuer, audience: 'trustspan-fixture', jwksURL: issuer + '/jwks.json', algorithm: 'ES256' },
+  targets: [{ coordinatorKeyPath: '/etc/trustspan/config/coordinator-signing.key', argo: null,
+    verification: { manifest, trust: { schemaVersion: 1, environment: manifest.environment,
+      targetSha256: target(manifest).targetSha256, maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60,
+      evidenceKeys: [observer.publicKey], approvalKeys: [signer.publicKey] }, mode: 'report', coordinatorKey: coordinator.publicKey,
+    deploymentBinding: null } }] }));
+const jwt = await generateKeyPair('ES256', { extractable: true });
+write('jwks.json', JSON.stringify({ keys: [{ ...await exportJWK(jwt.publicKey), kid: 'fixture' }] }));
+for (const subject of ['fixture-reviewer', 'unassigned']) {
+  write(subject + '.token', await new SignJWT({}).setProtectedHeader({ alg: 'ES256', kid: 'fixture', typ: 'at+jwt' })
+    .setIssuer(issuer).setAudience('trustspan-fixture').setSubject(subject).setIssuedAt().setExpirationTime('10m').sign(jwt.privateKey));
+}
+JS
+"${kube[@]}" create configmap issuer-ca --from-file="ca.pem=$state/ca.pem"
+"${kube[@]}" create configmap issuer-jwks --from-file="jwks.json=$state/jwks.json"
+"${kube[@]}" create secret generic coordinator-config --from-file="$state/config.json" --from-file="$state/coordinator-signing.key"
+"${kube[@]}" apply -f - <<'YAML'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: issuer
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: issuer}
+  template:
+    metadata:
+      labels: {app: issuer}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: issuer
+          image: trustspan-coordinator:package-test
+          imagePullPolicy: IfNotPresent
+          command: ["node", "-e"]
+          args:
+            - |
+              const { readFileSync } = require('node:fs');
+              require('node:https').createServer({
+                cert: readFileSync('/tls/tls.crt'),
+                key: readFileSync('/tls/tls.key')
+              }, (req, res) => {
+                if (req.url !== '/jwks.json') return res.writeHead(404).end();
+                res.writeHead(200, {'content-type': 'application/json'}).end(readFileSync('/issuer/jwks.json'));
+              }).listen(8443, '0.0.0.0');
+          ports: [{containerPort: 8443}]
+          readinessProbe:
+            tcpSocket: {port: 8443}
+            periodSeconds: 2
+          volumeMounts:
+            - {name: keys, mountPath: /issuer, readOnly: true}
+            - {name: tls, mountPath: /tls, readOnly: true}
+      volumes:
+        - {name: keys, configMap: {name: issuer-jwks}}
+        - {name: tls, secret: {secretName: issuer-tls}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: issuer
+spec:
+  selector: {app: issuer}
+  ports: [{port: 443, targetPort: 8443}]
+YAML
+
+chart=(--set image=trustspan-coordinator:package-test --set configSecret=coordinator-config --set tlsSecret=coordinator-tls --set issuerCAConfigMap=issuer-ca)
+helm lint deploy/chart "${chart[@]}"
+"${kube[@]}" rollout status deployment/issuer --timeout=120s
+helm upgrade --install coordinator deploy/chart --kube-context "$context" --namespace "$ns" "${chart[@]}"
+"${kube[@]}" rollout status deployment/coordinator --timeout=120s
+"${kube[@]}" get pvc coordinator -o json | jq -e '.status.phase == "Bound"'
+if "${kube[@]}" auth can-i --quiet --as="system:serviceaccount:$ns:coordinator" get secrets; then
+  echo 'Report-only coordinator service account can read Secrets' >&2
+  exit 1
+fi
+
+"${kube[@]}" port-forward --address 127.0.0.1 deployment/coordinator 28788:8788 > "$state/forward.log" 2>&1 &
+forward=$!
+trap 'kill "$forward" 2>/dev/null || true; wait "$forward" 2>/dev/null || true' EXIT
+curl_options=(--silent --show-error --max-time 10 --cacert "$state/ca.pem")
+curl "${curl_options[@]}" --fail --retry 8 --retry-delay 1 --retry-connrefused https://localhost:28788/health | jq -e '.status == "ready"'
+for subject in fixture-reviewer unassigned; do
+  printf 'Authorization: Bearer %s\n' "$(cat "$state/$subject.token")" > "$state/auth-header"
+  status="$(curl "${curl_options[@]}" -H "@$state/auth-header" -o "$state/session.json" -w '%{http_code}' https://localhost:28788/api/v1/session)"
+  if [[ "$subject" == fixture-reviewer ]]; then
+    [[ "$status" == 200 ]]
+    jq -e '.role == "reviewer"' "$state/session.json"
+  else
+    [[ "$status" == 401 ]]
+  fi
+done
+echo 'The packaged coordinator started on Kubernetes with a persistent database and enforced the enrolled HTTPS identity.'

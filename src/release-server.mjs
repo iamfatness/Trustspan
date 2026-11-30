@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { digest, openSignedEnvelope, rsaRetirementProfile } from './operator-evidence.mjs';
+import { createServer as createHttpsServer } from 'node:https';
+import { openSignedEnvelope, rsaRetirementProfile } from './operator-evidence.mjs';
 import { reconcileArgo } from './release-argo.mjs';
 import { loadConfig } from './release-config.mjs';
+import { identityVerifier } from './release-identity.mjs';
 import { summary } from './release-journal.mjs';
 import { assertIncidentDispatch, hash, releaseId, requireShape } from './release-state.mjs';
 import { ReleaseStore } from './release-store.mjs';
@@ -30,15 +31,6 @@ class RequestError extends Error {
 }
 
 const problem = (status, message) => { throw new RequestError(status, message); };
-
-function authenticate(req, principals) {
-  const token = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization ?? '')?.[1];
-  if (!token) problem(401, 'A role token is required');
-  const actual = Buffer.from(digest(token), 'hex');
-  const principal = principals.find(item => timingSafeEqual(actual, Buffer.from(item.tokenSha256, 'hex')));
-  if (!principal) problem(401, 'Unknown role token');
-  return principal;
-}
 
 function allow(principal, target, role) {
   if (!principal.targets.includes(target) || (role && role !== principal.role)) problem(403, 'Role lacks access to this target or operation');
@@ -67,7 +59,14 @@ async function body(req) {
 
 const [configPath, dbPath] = process.argv.slice(2);
 if (!configPath || !dbPath) throw new Error('Usage: node src/release-server.mjs config.json release.sqlite');
-const { principals, targets } = loadConfig(configPath);
+const { principals, targets, oidc } = loadConfig(configPath);
+const authenticate = await identityVerifier(principals, oidc);
+const host = process.env.TRUSTSPAN_HOST ?? '127.0.0.1';
+assert.ok(['127.0.0.1', '0.0.0.0'].includes(host), 'Expected a loopback or IPv4 container listener');
+const certFile = process.env.TRUSTSPAN_TLS_CERT;
+const keyFile = process.env.TRUSTSPAN_TLS_KEY;
+assert.equal(Boolean(certFile), Boolean(keyFile), 'Supply both TLS credential files');
+assert.ok(host === '127.0.0.1' || (oidc && certFile), 'Container ingress requires an OIDC configuration and TLS');
 const store = new ReleaseStore(dbPath, targets);
 const port = Number(process.env.TRUSTSPAN_PORT ?? 8788);
 assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid listener port');
@@ -85,7 +84,8 @@ async function handle(req, res) {
     return json(res, 200, { status: guard && !guard.reconciled_at ? 'reconcile-only' : 'ready' });
   }
   if (!path.startsWith('/api/v1/')) problem(404, 'Unknown endpoint');
-  const principal = authenticate(req, principals);
+  const principal = await authenticate(req.headers.authorization);
+  if (!principal) problem(401, 'Supply an enrolled access token');
   if (path === '/api/v1/session' && req.method === 'GET') return json(res, 200, { role: principal.role });
   if (path === '/api/v1/releases' && req.method === 'GET') {
     return json(res, 200, { releases: store.list().filter(item => principal.targets.includes(item.target)) });
@@ -152,7 +152,11 @@ async function reconcile() {
   }
 }
 
-const server = createServer({ requestTimeout: 20000 }, async (req, res) => {
+const options = { requestTimeout: 20000 };
+const server = certFile
+  ? createHttpsServer({ ...options, cert: readFileSync(certFile), key: readFileSync(keyFile), minVersion: 'TLSv1.3' })
+  : createServer(options);
+server.on('request', async (req, res) => {
   try {
     await handle(req, res);
   } catch (error) {
@@ -162,7 +166,7 @@ const server = createServer({ requestTimeout: 20000 }, async (req, res) => {
     json(res, error.status ?? (expected ? 409 : 500), { error: expected ? error.message.split('\n')[0] : 'Internal coordinator error' });
   }
 });
-server.listen(port, '127.0.0.1', () => process.stdout.write('Trustspan release coordinator listening on loopback port ' + port + '\n'));
+server.listen(port, host, () => process.stdout.write('Trustspan release coordinator listening on port ' + port + '\n'));
 const interval = setInterval(() => {
   reconcile().catch(() => process.stderr.write('Release reconciliation deferred\n'));
 }, 1000);
