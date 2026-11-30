@@ -13,6 +13,11 @@ import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 
 const date = time => new Date(time).toISOString();
 const parsed = row => row ? JSON.parse(row.document) : null;
+const passesAfter = (check, since) => check.status === 'healthy' && check.observedAt > since &&
+  (!check.outcome || check.outcome.observedAt > since) &&
+  (check.decisions ?? []).every(item => item.observedAt > since);
+const incidentScope = event => event.affected ?? event.findings.map(item =>
+  ({ path: item.path, ...(item.vantage && { vantage: item.vantage }), since: event.at }));
 
 export class TrustOperations {
   constructor(db, targets) {
@@ -37,7 +42,8 @@ export class TrustOperations {
       ' PRIMARY KEY(scope,incident,action));' +
       'CREATE TABLE IF NOT EXISTS trust_notifications (id TEXT PRIMARY KEY,scope TEXT NOT NULL,next_attempt INTEGER NOT NULL,' +
       ' attempts INTEGER NOT NULL DEFAULT 0, sent_at TEXT,document TEXT NOT NULL);' +
-      'CREATE TABLE IF NOT EXISTS trust_notification_deliveries (id TEXT PRIMARY KEY,sent_at TEXT NOT NULL);'
+      'CREATE TABLE IF NOT EXISTS trust_notification_deliveries (id TEXT PRIMARY KEY,sent_at TEXT NOT NULL);' +
+      'CREATE TABLE IF NOT EXISTS trust_notification_failures (id TEXT PRIMARY KEY, reason TEXT NOT NULL);'
     );
   }
 
@@ -538,8 +544,7 @@ export class TrustOperations {
       (check.status === 'unverified' && Date.parse(expiry(check)) <= now));
     if (!findings.length && health.state !== 'healthy') return;
     if (!findings.length && !prior?.open) return;
-    const previousScope = !prior?.open ? [] : prior.affected ?? prior.findings.map(item =>
-      ({ path: item.path, ...(item.vantage && { vantage: item.vantage }), since: prior.at }));
+    const previousScope = prior?.open ? incidentScope(prior) : [];
     const pairKey = item => hash({ path: item.path, vantage: item.vantage ?? null });
     const affected = new Map(previousScope.map(item => [pairKey(item), item]));
     for (const item of findings) {
@@ -552,9 +557,7 @@ export class TrustOperations {
       if (!affected.has(key) || affected.get(key).since < since) affected.set(key, entry);
     }
     if (!findings.length && [...affected.values()].some(entry => !pairs.some(check => check.path.id === entry.path &&
-      check.vantage === entry.vantage && check.status === 'healthy' && check.observedAt > entry.since &&
-      (!check.outcome || check.outcome.observedAt > entry.since) &&
-      (check.decisions ?? []).every(item => item.observedAt > entry.since)))) return;
+      check.vantage === entry.vantage && passesAfter(check, entry.since)))) return;
     const incident = { id: prior?.open ? prior.id : hash({ scope, workflow: workflow.id, openedAt: date(now) }),
       workflow: workflow.id, name: workflow.name, open: Boolean(findings.length), at: date(now),
       findings: findings.map(item => ({ path: item.path.id, from: item.path.from.name, to: item.path.to.name,
@@ -591,6 +594,43 @@ export class TrustOperations {
       " WHERE scope=? AND json_extract(document,'$.id')=? ORDER BY rowid").all(scope, id)
       .map(({ id, attempts, sent_at, kind }) => ({ id, attempts, deliveredAt: sent_at, kind }));
     return { id, events, actions, deliveries };
+  }
+
+  incidentResponse(target, id, incidentId, now = Date.now()) {
+    const report = this.incident(target, id, incidentId);
+    const latest = report.events.at(-1);
+    const lastOpen = report.events.findLast(event => event.open);
+    const scope = this.scope(target).selected.targetSha256;
+    const workflow = this.workflow(target, id);
+    const stored = parsed(this.db.prepare('SELECT document FROM trust_incident_checks WHERE scope=? AND event=?')
+      .get(scope, hash(latest)));
+    const health = latest.open
+      ? this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince)
+      : stored;
+    const affected = incidentScope(lastOpen ?? latest);
+    const requirements = affected.map(({ path, vantage, since }) => {
+      const group = health?.paths.find(item => item.path.id === path);
+      const check = group && pathChecks(group).find(item => item.vantage === vantage);
+      const previous = lastOpen?.findings.find(item => item.path === path && item.vantage === vantage);
+      return { path, vantage: vantage ?? null, since,
+        from: group?.path.from.name ?? previous?.from ?? path, to: group?.path.to.name ?? previous?.to ?? '',
+        status: !check ? 'missing' : passesAfter(check, since) ? 'verified' :
+          check.status === 'healthy' ? 'needs-new-observation' : check.status,
+        detail: check?.detail ?? previous?.detail ?? null,
+        supportGroup: group?.owner?.name ?? previous?.supportGroup?.name ?? null,
+        outcome: health?.requiredOutcomes?.[path]?.assertion ?? null,
+        verifyDecision: Boolean(health?.requiredDecisions?.[path]),
+        rejectRetired: Boolean(health?.requiredDecisions?.[path]?.retiredCredentialSha256) };
+    });
+    const sent = report.deliveries.at(-1);
+    const failure = sent && !sent.deliveredAt && this.db.prepare('SELECT reason FROM trust_notification_failures WHERE id=?').get(sent.id);
+    return { ...report, response: {
+      successCriterion: stored?.successCriterion ?? workflow.successCriterion,
+      currentWorkflowState: health?.state ?? 'unverified', requirements,
+      notification: { status: !sent ? 'not-recorded' : sent.deliveredAt ? 'delivered' :
+        failure?.reason ?? (sent.attempts ? 'retrying' : 'queued'),
+      attempts: sent?.attempts ?? 0, deliveredAt: sent?.deliveredAt ?? null },
+    } };
   }
 
   incidentInbox(targets, { target, state, owner, search, offset }) {
@@ -800,10 +840,17 @@ export class TrustOperations {
           db.prepare('INSERT OR IGNORE INTO trust_notification_deliveries VALUES (?,?)').run(deliveryId, date(now));
         }));
         assert.ok(results.every(result => result.status === 'fulfilled'), 'A notification route was unavailable');
-        db.prepare('UPDATE trust_notifications SET sent_at=? WHERE id=?').run(date(now), item.id);
+        this.transaction(() => {
+          db.prepare('UPDATE trust_notifications SET sent_at=? WHERE id=?').run(date(now), item.id);
+          db.prepare('DELETE FROM trust_notification_failures WHERE id=?').run(item.id);
+        });
       } catch {
         const wait = Math.min(3600000, 30000 * 2 ** Math.min(item.attempts, 8));
-        db.prepare('UPDATE trust_notifications SET next_attempt=? WHERE id=?').run(now + wait, item.id);
+        this.transaction(() => {
+          db.prepare('UPDATE trust_notifications SET next_attempt=? WHERE id=?').run(now + wait, item.id);
+          db.prepare('INSERT INTO trust_notification_failures VALUES (?,?) ON CONFLICT(id) DO UPDATE SET reason=excluded.reason')
+            .run(item.id, destinations.length ? 'retrying' : 'unrouted');
+        });
       }
     }
   }

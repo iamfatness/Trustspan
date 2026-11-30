@@ -604,7 +604,7 @@ async function handle(req, res) {
       const workflow = trust.workflow(target, id);
       return json(res, 200, trust.history(target, id, workflow.policy, url.searchParams.get('path')));
     }
-    if (req.method === 'GET' && action === 'incident') return json(res, 200, trust.incident(target, id, url.searchParams.get('id')));
+    if (req.method === 'GET' && action === 'incident') return json(res, 200, trust.incidentResponse(target, id, url.searchParams.get('id')));
     if (req.method === 'GET' && action === 'incident-export') return json(res, 200, trust.exportIncident(target, id, url.searchParams.get('id')));
     if (req.method === 'GET' && action === 'health-export') return json(res, 200, trust.healthReport(target, id));
     if (req.method === 'GET' && action === 'runtime-report') return json(res, 200, trust.runtimeReport(target, id));

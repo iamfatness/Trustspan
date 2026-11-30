@@ -20,7 +20,7 @@ Open **Service and certificate map** to review workflow dependencies, service ow
 
 Open **Incidents** in the console or go straight to `/incidents` on your coordinator. The inbox lists incidents across the targets your role can access. Filter by workflow, support group, target, and open or recovered state. Confirmed failures appear before observation gaps, with the most recently updated issues first within each group. The coordinator returns 25 at a time and loads an incident's full history when you open it.
 
-The incident shows the enrolled business operation, who to call, the affected client checks, and the next step to investigate or confirm recovery. Operators can acknowledge the incident or record a mitigation from the same view. Acknowledgment and notes do not change the workflow's health. Fresh qualifying checks determine recovery, and readers can download the signed incident report.
+The incident shows the enrolled business operation, who to call, affected client checks, notification delivery, and the next safe action. A queued or retrying notification remains visible. When a delivery attempt finds no matching route, the console directs the operator to contact the team and have an integration administrator check the route. The recovery checklist lists each affected path and location, including enrolled business assertions and retired credential rejection. A check is verified only when the same location provides qualifying evidence collected after the break. Every required workflow path must pass before the incident can close. Operators acknowledge the incident and record mitigation in the same view. Readers can download the signed incident report.
 
 ### Connect a certificate issuer
 

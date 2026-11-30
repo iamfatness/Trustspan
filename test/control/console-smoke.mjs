@@ -1305,9 +1305,19 @@ try {
   await inbox.getByRole('button', { name: /Checkout.*Trust failure.*Payments support/ }).click();
   await inbox.getByText('Who to call', { exact: true }).waitFor();
   await inbox.getByText('Fixture checkout rejected the server certificate', { exact: false }).first().waitFor();
+  await inbox.getByText('Next safe action', { exact: true }).waitFor();
+  await inbox.getByText('Notification', { exact: true }).waitFor();
+  await inbox.getByRole('heading', { name: 'Recovery checklist' }).waitFor();
+  await inbox.getByText('0 of 1 affected checks verified. Every required workflow path must pass.', { exact: true }).waitFor();
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await inbox.locator('#incident-detail').screenshot({
+    path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-incident-recovery-390.png'),
+  });
   assert.ok(await inbox.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await inbox.getByRole('button', { name: 'Acknowledge incident' }).click();
   await inbox.getByText('Acknowledged by operator-console', { exact: true }).waitFor();
+  await inbox.getByLabel('Mitigation note').fill('Restored the approved checkout certificate and started client verification.');
+  await inbox.getByRole('button', { name: 'Add mitigation note' }).click();
+  await inbox.getByText('Mitigation by operator-console', { exact: true }).waitFor();
   await inbox.getByRole('button', { name: 'Back to incidents' }).click();
   await inbox.getByRole('button', { name: /Checkout.*Trust failure/ }).focus();
   await inbox.setViewportSize({ width: 1440, height: 980 });
@@ -1332,8 +1342,6 @@ try {
   await openView(page, 'Trust health');
   await page.getByText('Open incident · 1 affected paths', { exact: true }).click();
   await page.getByText('Acknowledged by operator-console', { exact: true }).waitFor();
-  await page.getByLabel('Mitigation note').fill('Restored the approved checkout certificate and started client verification.');
-  await page.getByRole('button', { name: 'Add mitigation note' }).click();
   await page.getByText('Mitigation by operator-console', { exact: true }).waitFor();
   const incidentDownload = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download signed incident' }).click();

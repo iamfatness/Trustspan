@@ -314,6 +314,12 @@ try {
   assert.equal(opened.findings[0].path, payments.id);
   assert.deepEqual(opened.recipients, [ciId(paymentsSupport)]);
   assert.equal((await api('')).workflows[0].health.state, 'broken');
+  const readResponse = id => api('/checkout/incident?id=' + id);
+  const routedResponse = await until('incident delivery visible in triage', async () => {
+    const report = await readResponse(opened.id);
+    return report.response.notification.status === 'delivered' ? report.response : null;
+  });
+  assert.deepEqual(routedResponse.requirements.map(item => [item.path, item.status]), [[payments.id, 'broken']]);
 
   await postProbe(payments.id);
   const recovered = await until('recovery on the webhook', () => receipts.find(item => item.kind === 'trust-incident-recovered'));
@@ -562,6 +568,9 @@ try {
   assert.equal((await api('')).workflows[0].health.state, 'broken');
   const outcomeIncident = (await api('')).workflows[0].incident.id;
   assert.ok(outcomeIncident);
+  const [failedRequirement] = (await readResponse(outcomeIncident)).response.requirements;
+  assert.equal(failedRequirement.outcome, 'settlement-acknowledged');
+  assert.equal(failedRequirement.status, 'broken');
   await until('Teams receiver got application failure', () => teamsReceipts.slice(beforeApplicationIncident).some(card =>
     card.attachments[0].content.body.some(block => block.text?.includes('Application assertion failed: settlement-acknowledged'))));
   await assert.rejects(api('/checkout/outcome', signOutcome(failedProbe.operationSha256, 'passed')), /terminal application outcome/);
@@ -575,6 +584,7 @@ try {
   await api('/checkout/outcome', unrelated);
   assert.ok((await api('')).workflows[0].incident.open);
   assert.equal((await api('')).workflows[0].health.state, 'unverified');
+  assert.equal((await readResponse(outcomeIncident)).response.requirements[0].status, 'unverified');
   const verifying = verificationScope(verification);
   const check = openSignedEnvelope(restoredProbe, 'workflow-check', verifying.trust.evidenceKeys).payload;
   await assert.rejects(api('/checkout/check', seal({ ...check, observedAt: new Date(Date.parse(check.observedAt) + 1).toISOString() },
@@ -587,6 +597,9 @@ try {
   await api('/checkout/outcome', cliOutcome);
   await until('Teams receiver got application recovery', () => teamsReceipts.slice(beforeApplicationIncident).some(card =>
     card.attachments[0].content.body[0].text.includes('trust-incident-recovered')));
+  const recoveredResponse = await readResponse(outcomeIncident);
+  assert.equal(recoveredResponse.events.at(-1).open, false);
+  assert.equal(recoveredResponse.response.requirements[0].status, 'verified');
   const recoveredOutcomeIncident = await api('/checkout/incident-export?id=' + outcomeIncident);
   assert.equal(verifyTrustExport(recoveredOutcomeIncident, 'trust-incident', verifying).recoveryVerified, true);
   const tampered = openSignedEnvelope(recoveredOutcomeIncident, 'trust-incident', [verifying.coordinator]).payload;
