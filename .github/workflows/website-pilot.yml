@@ -12,7 +12,7 @@ concurrency:
 jobs:
   website-pilot:
     if: (github.event_name == 'workflow_dispatch' && github.ref_name == 'main') || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'website-pilot')
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: write
@@ -31,7 +31,7 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm install --prefix "$RUNNER_TEMP/trustspan-browsers" --ignore-scripts playwright@1.60.0
-          "$RUNNER_TEMP/trustspan-browsers/node_modules/.bin/playwright" install --with-deps firefox
+          "$RUNNER_TEMP/trustspan-browsers/node_modules/.bin/playwright" install firefox
           google-chrome --version
           curl --fail --silent --show-error --location --retry 3 \
             'https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-linux-amd64' \
