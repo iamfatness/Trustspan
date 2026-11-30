@@ -202,6 +202,17 @@ Use the same pinned host signing key and Windows store collector. Pass `-Inspect
 
 In **Windows fleet**, look up the certificate fingerprint to see which WinRM HTTPS listeners are configured for it or still present it. The signed report shows the probe address when the handshake succeeds. A disabled listener skips the handshake. Unreadable certificates and unreachable or unsupported listener addresses appear as coverage gaps. The workflow's client probes still verify end-to-end trust. Replay the simulated WinRM configuration and real local TLS fixture with `TRUSTSPAN_TEST_WINDOWS_TLS_HELPER=1` and `node test/control/windows-fleet.mjs`. Live Windows domain validation remains open.
 
+### Inspect AD DS LDAPS and Global Catalog certificates
+
+On an enrolled Windows domain controller, add **ProbeAdDs** to the host collector. It opens the NTDS Personal store read-only and samples the certificates served on local LDAPS and Global Catalog TLS. It records ports 636 and 3269 independently. An unavailable port, including 3269 on a domain controller without a local Global Catalog listener, appears as unverified. [Microsoft AD DS certificate selection](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/configure-ldap-signing-certificates)
+
+~~~powershell
+pwsh -File src/trust-windows-store.ps1 -ProbeAdDs |
+  node src/trust-windows-store.mjs C:\trustspan\windows-host.json
+~~~
+
+In **Windows fleet**, search by SHA-256 fingerprint to see which enrolled controllers still hold or serve the certificate. The signed report includes the NTDS store and the certificate presented on each observed local endpoint. Use separate client evidence to assess client trust. The collector makes no certificate changes. [Signed fixture report](../site/evidence/windows-ldaps-checkout.json)
+
 ### Delegate AD CS issuance and renewal
 
 Under the CA in **Issuer lifecycle**, refresh the signed inventory. In **Delegated AD CS enrollment**, select a published version 2 or later template. Pin its directory OID and the issuing CA certificate. Set the allowed DNS suffix, maximum lifetime and an enrolled action runner signing key. The domain-joined runner uses a Windows identity with enrollment rights for the selected template. Configure the template for server authentication with digital signature and optional key encipherment. Use the CA and template ACLs to enforce where the Windows identity may submit. [Microsoft template extension](https://learn.microsoft.com/en-us/windows/win32/api/certenroll/nn-certenroll-ix509extensiontemplate)

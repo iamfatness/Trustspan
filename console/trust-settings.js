@@ -2435,7 +2435,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         for (const binding of row.listeners) {
           const item = node(details, 'div', '', 'trust-path');
           node(item, 'strong', [binding.site, binding.hostname || binding.ip, 'Port ' + binding.port].join(' · '));
-          node(item, 'p', ['Configured · ' + labels[binding.configured], 'Local TLS · ' + labels[binding.local],
+          node(item, 'p', [binding.listener === 'ldaps' ? '' : 'Configured · ' + labels[binding.configured], 'Local TLS · ' + labels[binding.local],
             binding.enabled === false ? 'Listener disabled' : '', binding.probeAddress ? 'Probed ' + binding.probeAddress : '',
             words(binding.state)].filter(Boolean).join(' · '), 'meta');
         }
@@ -2562,8 +2562,10 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       node(details, 'p', row.observedAt ? 'Last collected ' + new Date(row.observedAt).toLocaleString() : 'Awaiting signed collection', 'meta');
       if (row.iis) node(details, 'p', 'IIS coverage · ' + words(row.iis.state) + ' · ' + row.iis.count + ' bindings', 'meta');
       if (row.winrm) node(details, 'p', 'WinRM HTTPS coverage · ' + words(row.winrm.state) + ' · ' + row.winrm.count + ' listeners', 'meta');
+      if (row.ldaps) node(details, 'p', 'AD DS TLS coverage · ' + words(row.ldaps.state), 'meta');
       const config = node(details, 'details', '', 'trust-draft');
       node(config, 'summary', 'Host collector configuration');
+      node(config, 'p', 'On a domain controller, add -ProbeAdDs when running the Windows store collector for LDAPS, Global Catalog, and NTDS Personal store evidence.', 'meta');
       node(config, 'pre', JSON.stringify(collector({ enrollment: row.id, revision: row.revision },
         row.signer ? 'TRUSTSPAN_COLLECTOR_TOKEN' : 'TRUSTSPAN_OPERATOR_TOKEN'), null, 2), 'trust-collector-config');
       if (!target.topology) continue;

@@ -6,6 +6,7 @@ param(
     [switch] $ProbeIis,
     [switch] $InspectWinRm,
     [switch] $ProbeWinRm,
+    [switch] $ProbeAdDs,
 
     [ValidateRange(1, 64)]
     [int] $MaximumListeners = 32,
@@ -60,6 +61,87 @@ namespace Trustspan {
 }
 '@
     }
+}
+
+function Read-NtdsPersonalStore {
+    if (-not ('Trustspan.NtdsPersonalStore' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography.X509Certificates;
+
+namespace Trustspan {
+    public static class NtdsPersonalStore {
+        private static readonly IntPtr SystemProvider = new IntPtr(10);
+        private const uint Services = 0x00050000;
+        private const uint OpenExisting = 0x00004000;
+        private const uint ReadOnly = 0x00008000;
+        private const int CryptNotFound = unchecked((int)0x80092004);
+
+        [DllImport("crypt32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern IntPtr CertOpenStore(IntPtr provider, uint encoding, IntPtr cryptProvider, uint flags, string store);
+        [DllImport("crypt32.dll", ExactSpelling = true, SetLastError = true)]
+        private static extern IntPtr CertEnumCertificatesInStore(IntPtr store, IntPtr previous);
+        [DllImport("crypt32.dll", ExactSpelling = true)]
+        private static extern bool CertFreeCertificateContext(IntPtr certificate);
+        [DllImport("crypt32.dll", ExactSpelling = true)]
+        private static extern bool CertCloseStore(IntPtr store, uint flags);
+
+        public static string[] Read(int limit) {
+            IntPtr store = CertOpenStore(SystemProvider, 0, IntPtr.Zero, Services | OpenExisting | ReadOnly, @"NTDS\My");
+            if (store == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastPInvokeError());
+            IntPtr current = IntPtr.Zero;
+            var certificates = new List<string>();
+            try {
+                while (certificates.Count < limit) {
+                    current = CertEnumCertificatesInStore(store, current);
+                    if (current == IntPtr.Zero) {
+                        int error = Marshal.GetLastPInvokeError();
+                        if (error != CryptNotFound) throw new Win32Exception(error);
+                        break;
+                    }
+                    using (var certificate = new X509Certificate2(current)) {
+                        certificates.Add(Convert.ToBase64String(certificate.RawData));
+                    }
+                }
+                return certificates.ToArray();
+            } finally {
+                if (current != IntPtr.Zero) CertFreeCertificateContext(current);
+                CertCloseStore(store, 0);
+            }
+        }
+    }
+}
+'@
+    }
+    try {
+        $certificates = @([Trustspan.NtdsPersonalStore]::Read($MaximumPerStore + 1))
+        return @{ name = 'NTDS-My'; state = $(if ($certificates.Count -gt $MaximumPerStore) { 'partial' } else { 'current' });
+            certificates = @($certificates | Select-Object -First $MaximumPerStore) }
+    } catch {
+        Write-Verbose 'The NTDS Personal certificate store could not be read.'
+        return @{ name = 'NTDS-My'; state = 'unverified'; certificates = @() }
+    }
+}
+
+function Read-AdDsTls {
+    param([string] $Hostname, [bool] $Running)
+    Initialize-LocalTlsObservation
+    $rows = foreach ($endpoint in @(@{ site = 'AD DS LDAPS'; port = 636 }, @{ site = 'AD DS Global Catalog'; port = 3269 })) {
+        $local = $null
+        $probeAddress = $null
+        if ($Running) {
+            foreach ($address in @('127.0.0.1', '::1')) {
+                $local = [Trustspan.LocalTlsObservation]::Read($address, $endpoint.port, $Hostname)
+                if ($local) { $probeAddress = $address; break }
+            }
+        }
+        [pscustomobject]@{ site = $endpoint.site; ip = '*'; port = $endpoint.port; hostname = $Hostname; mode = 'ip';
+            store = $null; configured = $null; local = $local; probeAddress = $probeAddress }
+    }
+    return @{ state = $(if ($rows[0].local -and $rows[1].local) { 'current' } else { 'partial' }); bindings = @($rows) }
 }
 
 function Read-IisListeners {
@@ -232,4 +314,16 @@ $stores = foreach ($name in @('My', 'Root')) {
 $inventory = [ordered]@{ host = $machine; stores = @($stores) }
 if ($InspectIis -or $ProbeIis) { $inventory.Add('iis', (Read-IisListeners)) }
 if ($InspectWinRm -or $ProbeWinRm) { $inventory.Add('winrm', (Read-WinRmListeners)) }
+if ($ProbeAdDs) {
+    $ntds = Get-Service -Name NTDS -ErrorAction SilentlyContinue
+    $ldaps = @{ state = 'unavailable'; bindings = @() }
+    $store = @{ name = 'NTDS-My'; state = 'unverified'; certificates = @() }
+    if ($ntds) {
+        $store = Read-NtdsPersonalStore
+        $ldaps = if ($machine.Contains('.')) { Read-AdDsTls -Hostname $machine -Running ($ntds.Status -eq 'Running') }
+            else { @{ state = 'unverified'; bindings = @() } }
+    }
+    $inventory.stores += $store
+    $inventory.Add('ldaps', $ldaps)
+}
 [pscustomobject]$inventory | ConvertTo-Json -Depth 7 -Compress
