@@ -9,13 +9,15 @@ on:
 permissions:
   contents: read
 env:
-  RELEASE_VERSION: 1.0.0-rc.1
+  RELEASE_VERSION: 1.0.0-rc.2
 jobs:
   control:
     uses: ./.github/workflows/release-control.yml
+  rsa:
+    uses: ./.github/workflows/rsa-cutover.yml
   build:
     runs-on: ubuntu-26.04
-    needs: control
+    needs: [control, rsa]
     timeout-minutes: 12
     permissions:
       contents: read
@@ -32,6 +34,14 @@ jobs:
         with:
           name: trustspan-release-rehearsals
           path: rehearsal
+      - uses: actions/download-artifact@v4
+        with:
+          name: trustspan-rsa-stage-east
+          path: rsa/stage-east
+      - uses: actions/download-artifact@v4
+        with:
+          name: trustspan-rsa-stage-west
+          path: rsa/stage-west
       - name: Build distributable assets and bind verified evidence
         run: |
           set -euo pipefail
@@ -49,7 +59,9 @@ jobs:
             zip -Xqr "$GITHUB_WORKSPACE/dist/trustspan-cli-$RELEASE_VERSION.zip" .
           )
           node test/control/verify-matrix.mjs rehearsal "$GITHUB_SHA"
+          node test/control/verify-rsa-matrix.mjs rsa "$GITHUB_SHA"
           (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3)
+          (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
           printf '%s\n' "$GITHUB_SHA" > dist/SOURCE_COMMIT
           (cd dist && sha256sum SOURCE_COMMIT *.tar.gz *.tgz *.zip *.spdx.json > SHA256SUMS)
       - uses: actions/attest@v4
@@ -101,12 +113,14 @@ jobs:
           (cd dist && sha256sum --strict -c SHA256SUMS)
           test "$(cat dist/SOURCE_COMMIT)" = "$GITHUB_SHA"
           unzip -q dist/trustspan-release-evidence.zip -d "$RUNNER_TEMP/evidence"
+          unzip -q dist/trustspan-rsa-evidence.zip -d "$RUNNER_TEMP/rsa-evidence"
           unzip -q "dist/trustspan-cli-$RELEASE_VERSION.zip" -d "$RUNNER_TEMP/cli"
           jq -e --arg version "$RELEASE_VERSION" '.version == $version' "$RUNNER_TEMP/cli/package.json"
           jq -e '.spdxVersion | startswith("SPDX-")' dist/trustspan-cli.spdx.json
           npm ci --ignore-scripts --prefix "$RUNNER_TEMP/cli"
           node --check "$RUNNER_TEMP/cli/src/release-cli.mjs"
           node test/control/verify-matrix.mjs "$RUNNER_TEMP/evidence" "$GITHUB_SHA"
+          node test/control/verify-rsa-matrix.mjs "$RUNNER_TEMP/rsa-evidence" "$GITHUB_SHA"
           go install sigs.k8s.io/kind@v0.33.0
           export PATH="$(go env GOPATH)/bin:$PATH"
           npm ci --ignore-scripts

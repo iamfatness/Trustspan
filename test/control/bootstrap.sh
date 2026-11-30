@@ -191,7 +191,13 @@ operation:
 EOF
 done
 for env in stage-east stage-west; do
-  "${kube[@]}" -n argocd wait application "$env" --for=jsonpath='{.status.operationState.phase}'=Succeeded --timeout=150s
+  if ! "${kube[@]}" -n argocd wait application "$env" --for=jsonpath='{.status.operationState.phase}'=Succeeded --timeout=150s; then
+    "${kube[@]}" -n argocd get application "$env" -o json |
+      jq '.status | {conditions, health, sync, operationState}' >&2 || true
+    "${kube[@]}" -n argocd logs statefulset/argocd-application-controller --tail=80 >&2 || true
+    "${kube[@]}" -n argocd logs deployment/argocd-repo-server --tail=80 >&2 || true
+    exit 1
+  fi
   "${kube[@]}" -n "$env" rollout status deployment/gateway --timeout=90s
 done
 "${kube[@]}" -n argocd apply -f - <<'EOF'
