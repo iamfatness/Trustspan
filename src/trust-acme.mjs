@@ -25,6 +25,25 @@ export function acmeAccount(input, allowed) {
   return { directory: directory.href, account: account.href, keySha256: input.keySha256 };
 }
 
+export function acmeInventoryPolicy(input, allowed) {
+  requireShape(input, ['directory', 'account', 'keySha256', 'certificateUrls']);
+  const { certificateUrls, ...account } = input;
+  const config = acmeAccount(account, allowed);
+  assert.ok(Array.isArray(certificateUrls) && certificateUrls.length >= 1 && certificateUrls.length <= 16,
+    'Enroll one to sixteen ACME certificate URLs');
+  const origin = new URL(config.directory).origin;
+  const certificates = certificateUrls.map(value => acmeUrl(value, origin).href);
+  assert.ok(new Set(certificates).size === certificates.length &&
+    certificates.every(value => value !== config.directory && value !== config.account), 'Use distinct, exact ACME certificate URLs');
+  return { ...config, certificateUrls: certificates.sort() };
+}
+
+export function acmeAccountKey(config, accountKey) {
+  const key = createPrivateKey(accountKey);
+  assert.equal(digest(createPublicKey(key).export({ type: 'spki', format: 'der' })), config.keySha256, 'Use the pinned ACME account key');
+  return key;
+}
+
 async function readAcmeBody(response) {
   assert.ok(response.body, 'ACME returned an empty response');
   const chunks = [];
@@ -49,9 +68,7 @@ function acmeJws(account, key, url, nonce, content) {
 
 async function sendAcme(config, accountKey, allowed, fetcher, certificateUrl, content) {
   const account = acmeAccount(config, allowed);
-  const privateKey = createPrivateKey(accountKey);
-  assert.equal(digest(createPublicKey(privateKey).export({ type: 'spki', format: 'der' })), account.keySha256,
-    'Use the pinned ACME account key');
+  const privateKey = acmeAccountKey(account, accountKey);
   const origin = new URL(account.directory).origin;
   const resource = certificateUrl === null ? null : acmeUrl(certificateUrl, origin);
   const signal = AbortSignal.timeout(20_000);
@@ -95,6 +112,12 @@ export async function readAcmeLeaf(config, accountKey, certificateUrl, allowed, 
   const leaf = new X509Certificate(pem);
   assert.ok(!leaf.ca, 'ACME must return a leaf certificate first');
   return leaf;
+}
+
+export function readEnrolledAcmeLeaf(input, accountKey, certificateUrl, allowed, fetcher = fetch) {
+  const { certificateUrls, ...config } = acmeInventoryPolicy(input, allowed);
+  assert.ok(certificateUrls.includes(certificateUrl), 'Choose a certificate URL enrolled in the ACME source');
+  return readAcmeLeaf(config, accountKey, certificateUrl, allowed, fetcher);
 }
 
 export async function revokeAcmeLeaf(config, accountKey, leafPem, fingerprint, reason, allowed, fetcher = fetch) {

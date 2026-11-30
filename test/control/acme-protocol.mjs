@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { digest } from '../../src/operator-evidence.mjs';
-import { readAcmeLeaf, revokeAcmeLeaf } from '../../src/trust-acme.mjs';
+import { acmeInventoryPolicy, readAcmeLeaf, readEnrolledAcmeLeaf, revokeAcmeLeaf } from '../../src/trust-acme.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'trustspan-acme-protocol-'));
 try {
@@ -67,6 +67,10 @@ try {
   const certificate = await readAcmeLeaf(config, key, origin + '/certificate/42', allowed, fetcher);
   assert.equal(digest(certificate.raw), fingerprint);
   await assert.rejects(readAcmeLeaf(config, key, 'https://elsewhere.example/certificate/42', allowed, fetcher), /enrolled origin/);
+  const inventory = { ...config, certificateUrls: [origin + '/certificate/42'] };
+  assert.deepEqual(acmeInventoryPolicy(inventory, allowed), inventory);
+  assert.equal(digest((await readEnrolledAcmeLeaf(inventory, key, inventory.certificateUrls[0], allowed, fetcher)).raw), fingerprint);
+  assert.throws(() => readEnrolledAcmeLeaf(inventory, key, origin + '/certificate/43', allowed, fetcher), /enrolled in the ACME source/);
   console.log('Verified signed ACME protocol requests, nonce retry, enrolled origin, and no replay after an ambiguous submission.');
 } finally {
   rmSync(root, { recursive: true, force: true });
