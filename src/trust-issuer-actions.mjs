@@ -118,12 +118,10 @@ function checkAcmReplacement(cert, original, issuer, proposal, dispatchedAt, now
     cert.validToDate.getTime() > now, 'ACM replacement validity does not match this renewal');
 }
 
-function checkAzureReplacement(original, replacement, issuer, now) {
+function checkAzureCertificatePair(original, replacement, issuer, now) {
   expectedLeaf(original, issuer);
   expectedLeaf(replacement, issuer);
   assert.notEqual(fingerprint(original), fingerprint(replacement), 'The Key Vault replacement must be a different certificate');
-  assert.deepEqual(leafNames(replacement, true), leafNames(original, true), 'The Key Vault replacement certificate names changed');
-  assert.deepEqual(usage(replacement), usage(original), 'The Key Vault replacement key usages changed');
   assert.ok(replacement.validFromDate.getTime() <= now && replacement.validToDate.getTime() > now,
     'Use a currently valid Key Vault replacement certificate');
 }
@@ -378,7 +376,9 @@ export class IssuerActions {
     assert.equal(original.enabled, enabled, enabled ? 'The selected Key Vault certificate version is already disabled' :
       'Key Vault has not confirmed the exact version was disabled');
     assert.ok(replacement.enabled && replacement.version !== original.version, 'Keep an enabled current Key Vault replacement');
-    checkAzureReplacement(original.leaf, replacement.leaf, certificate(access.issuerCertificate), Date.now());
+    checkAzureCertificatePair(original.leaf, replacement.leaf, certificate(access.issuerCertificate), Date.now());
+    assert.deepEqual(leafNames(replacement.leaf, true), leafNames(original.leaf, true), 'The Key Vault replacement certificate names changed');
+    assert.deepEqual(usage(replacement.leaf), usage(original.leaf), 'The Key Vault replacement key usages changed');
     if (proposal.fingerprint) assert.equal(fingerprint(original.leaf), proposal.fingerprint, 'Key Vault predecessor identity changed');
     if (proposal.replacementFingerprint) {
       assert.ok(replacement.version === proposal.replacementVersion && fingerprint(replacement.leaf) === proposal.replacementFingerprint,
@@ -1131,7 +1131,7 @@ export function verifyIssuerApproval(record, scope) {
       assert.equal(rawSerial(result.serial), rawSerial(proposal.serial));
       const replacement = certificate(result.replacementCertificate);
       assert.equal(fingerprint(replacement), proposal.replacementFingerprint);
-      checkAzureReplacement(original, replacement, issuer, Date.parse(dispatchedAt));
+      checkAzureCertificatePair(original, replacement, issuer, Date.parse(dispatchedAt));
     } else if (proposal.action === 'renew') {
       const cert = certificate(record.providerResult.certificate);
       assert.equal(fingerprint(cert), record.providerResult.fingerprint);
