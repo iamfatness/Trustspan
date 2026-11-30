@@ -20,6 +20,7 @@ import { TrustGraph } from './trust-graph.mjs';
 import { IssuerLifecycle } from './trust-issuers.mjs';
 import { IssuerActions } from './trust-issuer-actions.mjs';
 import { ManagedKeys } from './trust-managed-keys.mjs';
+import { ManagedKeyActions } from './trust-managed-key-actions.mjs';
 import { impactReport, impactSubjects } from './trust-impact.mjs';
 import { inventoryCbom } from './trust-cbom.mjs';
 import { transitionReport } from './trust-transitions.mjs';
@@ -104,6 +105,7 @@ const issuerLifecycle = new IssuerLifecycle(trust, setup, target => topology.map
 topology.issuerInventory = target => issuerLifecycle.snapshots(target);
 const issuerActions = new IssuerActions(trust, issuerLifecycle, setup, topology, writable);
 const managedKeys = new ManagedKeys(trust, setup, writable);
+const keyActions = new ManagedKeyActions(trust, setup, managedKeys, writable);
 const port = Number(process.env.TRUSTSPAN_PORT ?? 8788);
 assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid listener port');
 
@@ -130,7 +132,8 @@ async function handle(req, res) {
   if (path === '/api/v1/session' && req.method === 'GET') return json(res, 200, { role: principal.role,
     targets: principal.targets.map(target => ({ id: target, integrations: setup.can(principal, target, 'integrations'),
       topology: setup.can(principal, target, 'topology'), access: principal.role === 'admin',
-      issuerActions: ['operator', 'approver'].includes(principal.role) ? principal.role : null, principal: principal.id })) });
+      issuerActions: ['operator', 'approver'].includes(principal.role) ? principal.role : null,
+      keyActions: ['operator', 'approver'].includes(principal.role) ? principal.role : null, principal: principal.id })) });
   if (path === '/api/v1/releases' && req.method === 'GET') {
     return json(res, 200, { releases: store.list().filter(item => principal.targets.includes(item.target)) });
   }
@@ -176,7 +179,7 @@ async function handle(req, res) {
     if (req.method === 'GET') return json(res, 200, { workflows: trust.list(transitionsTarget).map(({ id, name, policy }) => ({ id, name, policy })) });
     return json(res, 200, transitionReport(trust, transitionsTarget, await body(req)));
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|windows-observation|cbom|managed-keys|refresh-key)$/.exec(path);
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|windows-observation|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
@@ -188,7 +191,8 @@ async function handle(req, res) {
       if (action === 'integrations') return json(res, 200, { ...setup.view(target), discovery: discovery.status(target) });
       if (action === 'access') return json(res, 200, { principals: setup.access(target, principals) });
       if (action === 'topology') return json(res, 200, topology.map(target));
-      if (action === 'managed-keys') return json(res, 200, managedKeys.view(target));
+      if (action === 'managed-keys') return json(res, 200, { ...managedKeys.view(target), actionAccess: keyActions.access(target), actions: keyActions.list(target) });
+      if (action === 'managed-key-action') return json(res, 200, keyActions.report(target, url.searchParams.get('id')));
       if (action === 'cbom') {
         const now = Date.now();
         return json(res, 200, inventoryCbom(trust, topology, target, now, store.artifactInventory(target, now), managedKeys.view(target, now).sources));
@@ -212,11 +216,33 @@ async function handle(req, res) {
       if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
       if (action === 'topology' && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
       if (['adcs-observation', 'windows-observation'].includes(action)) allow(principal, target, 'operator');
-      if (['issuers', 'refresh-issuer', 'issuer-write-access', 'managed-keys', 'refresh-key'].includes(action) &&
+      if (['issuers', 'refresh-issuer', 'issuer-write-access', 'managed-keys', 'refresh-key', 'managed-key-access'].includes(action) &&
         !setup.can(principal, target, 'integrations')) {
         problem(403, 'Integration management access is required');
       }
       const input = await body(req);
+      if (action === 'managed-key-access') {
+        keyActions.configure(target, principal.id, input);
+        return json(res, 200, { actionAccess: keyActions.access(target) });
+      }
+      if (action === 'managed-key-action') {
+        const operation = url.searchParams.get('operation');
+        const id = url.searchParams.get('id');
+        if (operation === 'propose') {
+          allow(principal, target, 'operator');
+          return json(res, 201, await keyActions.propose(target, principal, input));
+        }
+        if (operation === 'approve') {
+          allow(principal, target, 'approver');
+          return json(res, 200, keyActions.approve(target, id, principal, input));
+        }
+        allow(principal, target, 'operator');
+        requireShape(input, []);
+        if (operation === 'execute') return json(res, 200, await keyActions.execute(target, id, principal));
+        if (operation === 'reconcile') return json(res, 200, await keyActions.reconcile(target, id, principal));
+        if (operation === 'cancel') return json(res, 200, keyActions.cancel(target, id, principal));
+        problem(404, 'Unknown managed key action');
+      }
       if (action === 'managed-keys') {
         managedKeys.configure(target, principal.id, input);
         if (input.configuration) void managedKeys.refresh(target, input.id).catch(() => {});
@@ -464,6 +490,7 @@ const interval = setInterval(() => {
   issuerLifecycle.tick(targets.keys());
   issuerActions.tick(targets.keys());
   managedKeys.tick(targets.keys());
+  keyActions.tick(targets.keys());
 }, 1000);
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {

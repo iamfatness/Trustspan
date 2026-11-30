@@ -101,6 +101,16 @@ try {
   const initialInventory = await (await keyRequest('approver', keyAPI)).json();
   assert.equal(initialInventory.sources[0].id, initialKey.id);
   assert.doesNotMatch(JSON.stringify(initialInventory), /fixture-key-token/);
+  const keyAccessAPI = keyAPI.replace(/managed-keys$/, 'managed-key-access');
+  const keyActionAPI = keyAPI.replace(/managed-keys$/, 'managed-key-action');
+  const keyWriteAccess = { source: initialKey.id, sourceRevision: initialInventory.sources[0].revision,
+    revision: null, token: 'fixture-action-token', configuration: { rotate: true, retire: true } };
+  assert.equal((await keyRequest('operator', keyAccessAPI, keyWriteAccess)).status, 403);
+  assert.equal((await keyRequest('approver', keyAccessAPI, keyWriteAccess)).status, 403);
+  assert.equal((await keyRequest('admin', keyAccessAPI, keyWriteAccess)).status, 200);
+  assert.equal((await keyRequest('admin', keyActionAPI + '?operation=propose', { source: initialKey.id, action: 'rotate', reason: 'Testing enrolled role' })).status, 403);
+  assert.equal((await keyRequest('operator', keyActionAPI + '?operation=approve', { payload: 'denied' })).status, 403);
+  assert.doesNotMatch(JSON.stringify(await (await keyRequest('operator', keyAPI)).json()), /fixture-action-token/);
   assert.equal((await keyRequest('admin', keyAPI, { id: initialKey.id, revision: initialInventory.sources[0].revision,
     configuration: null, token: '' })).status, 200);
   const confirm = { snapshot: discovery.snapshotHash, requiredPaths: [edges[0].id], successCriterion: 'Payment is authorized', maxAgeSeconds: 180 };
@@ -618,9 +628,14 @@ try {
   const keyItems = [{ id: 'payment-events', revision: hash('payment key connection'), label: 'Payment event signing', origin: 'https://vault.fixture.invalid',
     namespace: 'payments', scope: 'transit', name: 'checkout', intervalMinutes: 5, bindings: [], coverage: 'current',
     observation: { observedAt: new Date().toISOString(), algorithm: 'ed25519', latest: 2, minVerify: 2, supportsSigning: true,
+      publicSigning: true, autoRotate: 0,
       versions: [{ version: 2, fingerprint: keyIdentity }, { version: 1, fingerprint: hash('prior payment key'), retained: true }] },
     matches: [{ name: 'Checkout', from: 'Webhook', to: 'Gateway', owner: { name: 'Payments support' },
       basis: 'signed-verifier', version: 2, client: 'accepted' }] }];
+  let keyRecord = null;
+  const keyProposal = { id: hash('key rotation request'), source: keyItems[0].id, operator: 'operator-console', action: 'rotate',
+    reason: 'Rotate payment webhook signing key', before: { latest: 2, previous: { fingerprint: keyIdentity, version: 2 } },
+    impact: [{ workflow: 'checkout', owner: 'Payments support' }] };
   await page.route('**' + keyAPI, async route => {
     if (route.request().method() === 'POST') {
       const input = route.request().postDataJSON();
@@ -630,8 +645,26 @@ try {
       keyItems[0] = { ...keyItems[0], bindings: input.configuration.bindings,
         matches: [{ ...keyItems[0].matches[0], basis: 'declared' }] };
     }
-    await route.fulfill({ json: { storageReady: true, sources: keyItems,
+    await route.fulfill({ json: { storageReady: true, sources: keyItems, actions: keyRecord ? [keyRecord] : [],
+      actionAccess: { [keyItems[0].id]: { revision: hash('key access'), active: true, rotate: true, retire: true } },
       paths: [{ workflow: 'checkout', path: keyPath, name: 'Checkout', from: 'Webhook', to: 'Gateway' }] } });
+  });
+  await page.route('**' + keyActionAPI + '?*', async route => {
+    const operation = new URL(route.request().url()).searchParams.get('operation');
+    if (operation === 'propose') {
+      assert.deepEqual(route.request().postDataJSON(), { source: keyProposal.source, action: 'rotate', reason: keyProposal.reason });
+      keyRecord = { proposal: keyProposal, status: 'pending' };
+    } else if (operation === 'approve') {
+      assert.deepEqual(route.request().postDataJSON(), { payload: 'fixture key approval for browser' });
+      keyRecord = { ...keyRecord, status: 'approved', approval: { actor: 'approver-console' } };
+    } else if (operation === 'execute') {
+      assert.deepEqual(route.request().postDataJSON(), {});
+      keyRecord = { ...keyRecord, status: 'uncertain' };
+    } else if (operation === 'reconcile') {
+      assert.deepEqual(route.request().postDataJSON(), {});
+      keyRecord = { ...keyRecord, status: 'provider-observed', acknowledged: false, result: { latest: 3, minVerify: 2 } };
+    }
+    await route.fulfill({ json: { ...keyRecord, client: 'unverified' } });
   });
   await settingsView.selectOption('managed-keys');
   await page.getByText('Payments support · Signed verifier · version 2 · accepted', { exact: true }).waitFor();
@@ -644,12 +677,40 @@ try {
   await keyEditor.getByRole('button', { name: 'Save managed key connection' }).click();
   const matchedKey = page.getByText('Payments support · Manually linked · client evidence unverified', { exact: true });
   await matchedKey.waitFor();
+  await page.getByText('Request a managed key change', { exact: true }).click();
+  await page.getByLabel('Key change reason').fill(keyProposal.reason);
+  await page.getByRole('button', { name: 'Request key approval' }).click();
+  const pendingKey = page.getByText(/Rotation · payment-events · Awaiting approval/);
+  await pendingKey.waitFor();
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Download key approval request', includeHidden: true }).waitFor({ state: 'attached' });
+  await pendingKey.click();
+  const keyDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download key approval request' }).click();
+  assert.match((await keyDownload).suggestedFilename(), /^key-approval-[a-f0-9]{12}\.json$/);
+  await page.getByLabel('Signed key approval').setInputFiles({ name: 'key-approval.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ payload: 'fixture key approval for browser' })) });
+  await page.getByRole('button', { name: 'Submit key approval' }).click();
+  const approvedKey = page.getByText('Rotation · payment-events · Approved', { exact: true });
+  await approvedKey.waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Execute approved key change', includeHidden: true }).waitFor({ state: 'attached' });
+  await approvedKey.click();
+  await page.getByRole('button', { name: 'Execute approved key change' }).click();
+  await page.getByText(/Rotation · payment-events · Waiting for Vault read-back/).click();
+  await page.getByRole('button', { name: 'Check Vault status' }).click();
+  await page.getByText(/Rotation · payment-events · Vault state observed/).click();
+  await page.getByText('Key client evidence', { exact: true }).click();
+  const keyClientPending = page.getByText('Awaiting fresh evidence from affected verifiers', { exact: true });
+  await keyClientPending.waitFor();
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 980 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
-      await matchedKey.scrollIntoViewIfNeeded();
-      await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-managed-keys-' + width + '.png') });
+      await keyClientPending.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-managed-key-actions-' + width + '.png') });
     }
   }
   const westTarget = 'west-fixture';

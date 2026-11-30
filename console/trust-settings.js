@@ -1084,6 +1084,109 @@ export function mountTrustSettings(request, downloadTrustRecord) {
 
   function renderManagedKeys(parent, view, target) {
     const editable = target.integrations && view.storageReady;
+    function actionEditor(container, source, access) {
+      const details = node(container, 'details', '', 'trust-draft');
+      node(details, 'summary', access?.active ? 'Edit key action access' : 'Enroll key action access');
+      const form = node(details, 'form', '', 'trust-form');
+      const token = field(form, 'Separate Vault action token', { type: 'password', optional: Boolean(access?.active),
+        hint: 'Scope the token to rotate or update verification policy for this named signing key.' });
+      const rotate = field(form, 'Allow signing-key rotation', { type: 'checkbox', value: access?.rotate });
+      const retire = field(form, 'Allow retirement of the oldest enabled signing version', { type: 'checkbox', value: access?.retire });
+      const binding = { source: source.id, sourceRevision: source.revision, revision: access?.revision ?? null };
+      perform(form, 'Save managed key action access', async () => {
+        await api('managed-key-access', { ...binding, token: token.value, configuration: { rotate: rotate.checked, retire: retire.checked } });
+        await render();
+      });
+      if (access) perform(node(details, 'form', '', 'trust-form'), 'Remove key action access', async () => {
+        await api('managed-key-access', { ...binding, token: '', configuration: null });
+        await render();
+      });
+    }
+
+    function requestAction(container, source, access) {
+      const current = source.observation;
+      if (target.keyActions !== 'operator' || !access?.active || source.coverage !== 'current' || !current?.publicSigning ||
+          current.supportsEncryption || current.exportable || current.imported || current.autoRotate !== 0) return;
+      const choices = [...(access.rotate ? [['rotate', 'Rotate signing key']] : []),
+        ...(access.retire && current.minVerify < current.latest ? [['retire', 'Retire signing version ' + current.minVerify]] : [])];
+      if (!choices.length) return;
+      const details = node(container, 'details', '', 'trust-draft');
+      node(details, 'summary', 'Request a managed key change');
+      const form = node(details, 'form', '', 'trust-form');
+      const action = field(form, 'Key action', { choices, value: choices[0][0] });
+      const reason = field(form, 'Key change reason', { type: 'textarea' });
+      reason.minLength = 10;
+      reason.maxLength = 1200;
+      perform(form, 'Request key approval', async () => {
+        await api('managed-key-action?operation=propose', { source: source.id, action: action.value, reason: reason.value.trim() });
+        await render();
+      });
+    }
+
+    function actionReviews() {
+      if (!view.actions?.length) return;
+      const block = section(parent, 'Managed key requests');
+      const captions = { pending: 'Awaiting approval', approved: 'Approved', cancelled: 'Withdrawn', dispatching: 'Sent to Vault',
+        uncertain: 'Waiting for Vault read-back', 'provider-observed': 'Vault state observed', 'provider-rejected': 'Vault denied the write' };
+      for (const record of view.actions) {
+        const { proposal } = record;
+        const query = 'managed-key-action?id=' + proposal.id;
+        const item = node(block, 'details', '', 'trust-draft');
+        const title = proposal.action === 'rotate' ? 'Rotation' : 'Retirement';
+        node(item, 'summary', [title, proposal.source, captions[record.status] ?? words(record.status)].join(' · '));
+        node(item, 'p', proposal.reason);
+        node(item, 'p', 'Requested by ' + proposal.operator + (record.approval ? ' · Approved by ' + record.approval.actor : ''), 'meta');
+        node(item, 'p', proposal.action === 'rotate' ? 'Current version ' + proposal.before.latest :
+          'Retire version ' + proposal.before.previous.version + ' · Successor version ' + proposal.before.successor.version, 'meta');
+        node(item, 'code', proposal.before.previous.fingerprint, 'trust-fingerprint');
+        const paths = node(item, 'ul', '', 'trust-paths');
+        for (const path of proposal.impact) node(paths, 'li', [path.workflow, path.vantage, path.owner].filter(Boolean).join(' · '), 'trust-path');
+        const open = ['pending', 'approved'].includes(record.status);
+        if (open && target.keyActions === 'approver') {
+          const download = node(item, 'button', 'Download key approval request', 'plain');
+          download.type = 'button';
+          download.addEventListener('click', () => downloadTrustRecord('key-approval-' + proposal.id.slice(0, 12), proposal));
+          const form = node(item, 'form', '', 'trust-form');
+          const signed = field(form, 'Signed key approval', { type: 'file' });
+          signed.accept = '.json,application/json';
+          perform(form, 'Submit key approval', async () => {
+            if (signed.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
+            await api(query + '&operation=approve', JSON.parse(await signed.files[0].text()));
+            await render();
+          });
+        }
+        if (target.keyActions === 'operator' && proposal.operator === target.principal) {
+          const buttons = [...(open ? [['cancel', 'Withdraw key request']] : []),
+            ...(record.status === 'approved' ? [['execute', 'Execute approved key change']] : []),
+            ...(['uncertain', 'dispatching'].includes(record.status) ? [['reconcile', 'Check Vault status']] : [])];
+          for (const [operation, label] of buttons) perform(node(item, 'form', '', 'trust-form'), label, async () => {
+            await api(query + '&operation=' + operation, {});
+            await render();
+          });
+        }
+        if (record.result) {
+          node(item, 'p', 'Active version ' + record.result.latest + ' · Verification floor ' + record.result.minVerify, 'meta');
+          node(item, 'p', record.acknowledged ? 'Vault acknowledged the write.' : 'Vault returned the expected state. The write response remains unconfirmed.', 'meta');
+          const checks = node(item, 'details', '', 'trust-draft');
+          node(checks, 'summary', 'Key client evidence');
+          const status = node(checks, 'p', '', 'meta');
+          status.setAttribute('role', 'status');
+          checks.addEventListener('toggle', async () => {
+            if (!checks.open) return;
+            status.textContent = 'Checking current evidence…';
+            try {
+              const report = await api(query);
+              status.textContent = report.client === 'verified' ? 'Affected verifier paths verified' : 'Awaiting fresh evidence from affected verifiers';
+            } catch (error) { status.textContent = error.message; }
+          });
+        }
+        perform(node(item, 'form', '', 'trust-form'), 'Download signed key action report', async () => {
+          const report = await api(query);
+          downloadTrustRecord('managed-key-action-' + proposal.id.slice(0, 12), report.evidence);
+        }, { pending: 'Reading evidence…', success: '' });
+      }
+    }
+
     function editor(container, source) {
       const form = node(container, 'form', '', 'trust-settings-form');
       const id = field(form, 'Connection ID', { value: source?.id ?? '' });
@@ -1122,6 +1225,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     if (!view.sources.length) node(parent, 'p', 'No managed keys are enrolled for this target.');
     for (const source of view.sources) {
       const block = section(parent, source.label);
+      const access = view.actionAccess?.[source.id];
       node(block, 'p', ['Vault Transit', source.coverage, source.observation && 'Observed ' + new Date(source.observation.observedAt).toLocaleString()]
         .filter(Boolean).join(' · '), 'meta');
       if (source.error) node(block, 'p', source.error, 'meta');
@@ -1149,6 +1253,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
               'Manually linked · client evidence unverified'].filter(Boolean).join(' · '), 'meta');
         }
       } else node(block, 'p', 'No signed verifier matches or manual workflow links.', 'meta');
+      requestAction(block, source, access);
       if (editable) {
         perform(node(block, 'form', '', 'trust-form'), 'Refresh key inventory', async () => {
           await api('refresh-key', { id: source.id });
@@ -1157,6 +1262,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const edit = node(block, 'details', '', 'trust-draft');
         node(edit, 'summary', 'Edit managed key connection');
         editor(edit, source);
+        actionEditor(block, source, access);
         const disconnect = node(block, 'details', '', 'trust-draft');
         node(disconnect, 'summary', 'Remove this connection');
         perform(node(disconnect, 'form', '', 'trust-form'), 'Remove managed key connection', async () => {
@@ -1171,6 +1277,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       add.open = !view.sources.length;
       editor(add);
     }
+    actionReviews();
   }
 
   async function render() {

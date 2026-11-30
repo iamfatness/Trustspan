@@ -13,6 +13,7 @@ import { compliantRotationLive, exceptionRequest, orderRequest, rotationExposure
 import { verifyRuntimeReport } from './trust-telemetry.mjs';
 import { verifyGraphImpact, verifyTargetGraphImpact } from './trust-graph.mjs';
 import { issuerClientState, verifyIssuerApproval } from './trust-issuer-actions.mjs';
+import { managedKeyClient, readyToRetire, verifyManagedKeyAction } from './trust-managed-key-actions.mjs';
 
 function verifyDecisions(item, probe, rule, scope, expected) {
   if (!rule) {
@@ -148,7 +149,7 @@ function verifyPaths(paths, scope, expected) {
 
 export function verifyTrustExport(document, kind, scope, waveScopes = new Map(), now = Date.now()) {
   assert.ok(['workflow-rehearsal', 'trust-rollout', 'trust-impact', 'trust-incident', 'trust-transition', 'trust-runtime-report',
-    'trust-graph-impact', 'trust-target-graph-impact', 'issuer-action-report'].includes(kind),
+    'trust-graph-impact', 'trust-target-graph-impact', 'issuer-action-report', 'managed-key-action-report'].includes(kind),
     'Unknown trust export kind');
   const { payload } = openSignedEnvelope(document, kind, [scope.coordinator]);
   assert.ok(Number.isFinite(Date.parse(payload.at)) && Date.parse(payload.at) <= now + 5000, 'Export time is invalid');
@@ -156,6 +157,26 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   if (kind === 'trust-runtime-report') return verifyRuntimeReport(payload, scope);
   if (kind === 'trust-graph-impact') return verifyGraphImpact(payload, scope);
   if (kind === 'trust-target-graph-impact') return verifyTargetGraphImpact(payload, scope);
+  if (kind === 'managed-key-action-report') {
+    verifyManagedKeyAction(payload, scope);
+    function verifyKeyPaths(proofs, since, at) {
+      const seen = new Set();
+      for (const proof of proofs) {
+        assert.ok(at && proof.at === at && proof.since >= since && proof.lane === 'live', 'Key action evidence is outside its observation window');
+        assert.ok(!seen.has(proof.workflow) && payload.proposal.impact.some(item =>
+          item.workflow === proof.workflow && item.version === proof.version && item.policy === proof.policy), 'Unexpected key action evidence scope');
+        seen.add(proof.workflow);
+        verifyPaths(proof.paths, scope, proof);
+      }
+    }
+    verifyKeyPaths(payload.preparation ?? [], payload.proposal.before.successor?.createdAt, payload.dispatchedAt);
+    if (payload.dispatchedAt && payload.proposal.action === 'retire') {
+      assert.ok(readyToRetire(payload.proposal, payload.preparation, scope), 'Retirement lacks fresh successor admission proof');
+    }
+    verifyKeyPaths(payload.observations, payload.result?.at, payload.result ? payload.at : null);
+    assert.equal(payload.client, managedKeyClient(payload, payload.observations, scope), 'Managed key client result differs from signed workflow evidence');
+    return { kind, action: payload.proposal.action, provider: payload.status, client: payload.client, at: payload.at };
+  }
   if (kind === 'issuer-action-report') {
     verifyIssuerApproval(payload, scope);
     const seen = new Set();

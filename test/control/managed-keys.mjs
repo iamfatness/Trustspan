@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, sign, verify } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { calculateJwkThumbprint } from 'jose';
-import { digest, evidenceKeyId, seal, target as enrollment } from '../../src/operator-evidence.mjs';
+import { digest, evidenceKeyId, openSignedEnvelope, seal, target as enrollment } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { inventoryCbom } from '../../src/trust-cbom.mjs';
 import { signDecision } from '../../src/trust-decisions.mjs';
 import { ManagedKeys } from '../../src/trust-managed-keys.mjs';
+import { ManagedKeyActions, managedKeyApproval } from '../../src/trust-managed-key-actions.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { TrustSetup } from '../../src/trust-setup.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
@@ -16,7 +21,7 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 const pair = () => generateKeyPairSync('ed25519');
 const pem = key => key.export({ format: 'pem', type: 'spki' });
 const secret = key => key.export({ format: 'pem', type: 'pkcs8' });
-const [coordinator, observer, verifier, approver, oldKey, newKey] = Array.from({ length: 6 }, pair);
+const [coordinator, observer, westObserver, verifier, approver, oldKey, newKey] = Array.from({ length: 7 }, pair);
 const fingerprint = key => digest(key.export({ format: 'der', type: 'spki' }));
 const vaultEd25519 = key => Buffer.from(key.export({ format: 'jwk' }).x, 'base64url').toString('base64');
 const thumbprint = async key => Buffer.from(await calculateJwkThumbprint(key.export({ format: 'jwk' })), 'base64url').toString('hex');
@@ -25,7 +30,7 @@ const manifest = { schemaVersion: 1, targetId: 'key-stage', environment: 'stage'
 const target = manifest.targetId;
 const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: pem(coordinator.publicKey), trust: {
   schemaVersion: 1, environment: manifest.environment, targetSha256: enrollment(manifest).targetSha256, maxObservationAgeSeconds: 120,
-  maxApprovalAgeSeconds: 120, approvalKeys: [pem(approver.publicKey)], evidenceKeys: [pem(observer.publicKey), pem(verifier.publicKey)],
+  maxApprovalAgeSeconds: 120, approvalKeys: [pem(approver.publicKey)], evidenceKeys: [pem(observer.publicKey), pem(westObserver.publicKey), pem(verifier.publicKey)],
 } };
 const scope = { ...verificationScope(verification), privateKey: secret(coordinator.privateKey) };
 const targets = new Map([[target, scope]]);
@@ -46,7 +51,9 @@ try {
   const oldFingerprint = fingerprint(oldKey.publicKey);
   const successorThumbprint = await thumbprint(newKey.publicKey);
   const workflow = trust.confirm(target, workflowId, 'operator', { snapshot: hash(trust.snapshot(target)), requiredPaths: [path.id],
-    successCriterion: 'Accept a signed payment event', maxAgeSeconds: 100, decisions: { [path.id]: {
+    successCriterion: 'Accept a signed payment event', maxAgeSeconds: 100,
+    vantages: { [path.id]: [{ id: 'east', signer: evidenceKeyId(pem(observer.publicKey)) },
+      { id: 'west', signer: evidenceKeyId(pem(westObserver.publicKey)) }] }, decisions: { [path.id]: {
       profile: 'signed-webhook', action: 'accept-payment', source: 'payments-verifier', signer: evidenceKeyId(pem(verifier.publicKey)),
       issuerSha256, audienceSha256, retiredCredentialSha256: oldFingerprint,
     } } });
@@ -57,21 +64,53 @@ try {
   let rebound = false;
   let wrongKeyName = false;
   let calls = 0;
-  const collector = new ManagedKeys(trust, setup, () => true, async (url, request) => {
+  let rotateCalls = 0;
+  let retireCalls = 0;
+  let signFloor = 0;
+  let pauseReadback = false;
+  let denyAction = false;
+  const born = new Date(Date.now() - 10_000).toISOString();
+  let rotatedAt;
+  const fetcher = async (url, request) => {
     calls++;
-    assert.equal(url.href, origin + '/v1/keys-transit/keys/payments');
-    assert.equal(request.headers['x-vault-token'], 'read-payments');
     assert.equal(request.headers['x-vault-namespace'], 'production/payments');
     assert.equal(request.redirect, 'error');
+    const base = origin + '/v1/keys-transit/keys/payments';
+    if (request.method === 'POST') {
+      assert.equal(request.headers['x-vault-token'], 'write-payments');
+      if (denyAction) return new Response(null, { status: 403 });
+      if (url.href === base + '/rotate') {
+        assert.deepEqual(JSON.parse(request.body), {});
+        rotateCalls++;
+        latest = 2;
+        rotatedAt = new Date().toISOString();
+        pauseReadback = true;
+        throw new Error('Fixture disconnect after Vault created a version');
+      }
+      assert.equal(url.href, base + '/config');
+      assert.deepEqual(JSON.parse(request.body), { min_decryption_version: 2, min_encryption_version: 2 });
+      retireCalls++;
+      minimum = 2;
+      signFloor = 2;
+      return new Response(null, { status: 204 });
+    }
+    assert.equal(url.href, base);
+    assert.equal(request.headers['x-vault-token'], 'read-payments');
     assert.equal(request.method ?? 'GET', 'GET');
+    if (pauseReadback) {
+      pauseReadback = false;
+      return new Response(null, { status: 503 });
+    }
     if (unavailable) return new Response(null, { status: 403 });
     return Response.json({ data: { name: wrongKeyName ? 'other' : 'payments', type: 'ed25519', supports_signing: true,
-      supports_encryption: false, min_available_version: 0, min_decryption_version: minimum, min_encryption_version: 0,
-      latest_version: latest, deletion_allowed: false, derived: false,
-      keys: { ...(minimum === 1 && { 1: { public_key: vaultEd25519(rebound ? newKey.publicKey : oldKey.publicKey) } }),
-        ...(latest === 2 && { 2: { public_key: vaultEd25519(newKey.publicKey) } }) },
+      supports_encryption: false, min_available_version: 0, min_decryption_version: minimum, min_encryption_version: signFloor,
+      latest_version: latest, deletion_allowed: false, derived: false, auto_rotate_period: 0,
+      keys: { ...(minimum === 1 && { 1: { public_key: vaultEd25519(rebound ? newKey.publicKey : oldKey.publicKey), creation_time: born } }),
+        ...(latest === 2 && { 2: { public_key: vaultEd25519(newKey.publicKey), creation_time: rotatedAt } }) },
     }, auth: { client_token: 'private-response-token' } });
-  });
+  };
+  const collector = new ManagedKeys(trust, setup, () => true, fetcher);
+  const actions = new ManagedKeyActions(trust, setup, collector, () => true, fetcher);
   const configuration = { label: 'Payment event signing', origin, namespace: 'production/payments', scope: 'keys-transit',
     name: 'payments', intervalMinutes: 1, bindings: [{ workflow: workflowId, path: path.id }] };
   const connection = { id: 'payment-events', revision: null, token: 'read-payments', configuration };
@@ -92,17 +131,17 @@ try {
 
   const base = { targetSha256: scope.selected.targetSha256, workflow: workflowId, version: workflow.version,
     path: path.id, policy, lane: 'live' };
-  const webhook = (event, signingKey, trustedKey, credentialSha256, purpose, now) => {
+  const webhook = (event, signingKey, trustedKey, credentialSha256, purpose, now, vantage = 'east') => {
     const message = Buffer.from(JSON.stringify(event));
     const signature = sign(null, message, signingKey.privateKey);
     assert.equal(verify(null, message, signingKey.publicKey, signature), true);
     const accepted = verify(null, message, trustedKey.publicKey, signature);
     const operationSha256 = hash(event);
-    if (purpose === 'operation') trust.observe(target, workflowId, seal({ ...base, schemaVersion: 1, kind: 'workflow-check',
+    if (purpose === 'operation') trust.observe(target, workflowId, seal({ ...base, schemaVersion: 1, kind: 'workflow-check', vantage,
       observedAt: new Date(now).toISOString(), operationSha256, identitySha256: hash('TLS checkout'), trust: 'accepted',
-      operation: 'passed', detail: 'Checkout gateway received a signed webhook' }, secret(observer.privateKey)), now);
-    trust.observeDecision(target, workflowId, signDecision({ ...base, observedAt: new Date(now).toISOString(), operationSha256,
-      eventSha256: hash({ event, purpose }), profile: 'signed-webhook', action: 'accept-payment', source: 'payments-verifier', purpose,
+      operation: 'passed', detail: 'Checkout gateway received a signed webhook' }, secret((vantage === 'west' ? westObserver : observer).privateKey)), now);
+    trust.observeDecision(target, workflowId, signDecision({ ...base, vantage, observedAt: new Date(now).toISOString(), operationSha256,
+      eventSha256: hash({ event, purpose, vantage }), profile: 'signed-webhook', action: 'accept-payment', source: 'payments-verifier', purpose,
       result: accepted ? 'accepted' : 'denied', reason: accepted ? 'authorized' : purpose === 'retirement' ? 'retired-credential' : 'invalid-signature',
       credentialSha256, issuerSha256, audienceSha256 }, secret(verifier.privateKey)), now);
     return accepted;
@@ -110,29 +149,120 @@ try {
   const first = Date.now() + 10;
   const oldEvent = { payment: 'first' };
   assert.equal(webhook(oldEvent, oldKey, oldKey, oldFingerprint, 'operation', first), true);
+  assert.equal(webhook(oldEvent, oldKey, oldKey, oldFingerprint, 'operation', first, 'west'), true);
   assert.equal(inventory(first).matches[0].basis, 'signed-verifier');
   assert.equal(inventory(first).matches[0].version, 1);
   assert.equal(inventory(first).matches[0].client, 'policy-violation');
   const incident = trust.view(target, first).workflows[0].incident;
   assert.equal(incident.open, true);
-  latest = 2;
+  const access = { source: connection.id, sourceRevision: inventory().revision, revision: null,
+    token: 'write-payments', configuration: { rotate: true, retire: true } };
+  const operator = { id: 'key-operator', role: 'operator' };
+  const independent = { id: 'key-reviewer', role: 'approver', approvalKeyId: evidenceKeyId(pem(approver.publicKey)) };
+  const signed = request => seal(managedKeyApproval(request.proposal, new Date().toISOString()), secret(approver.privateKey));
+  const rotation = { source: connection.id, action: 'rotate', reason: 'Rotate the checkout webhook signing key' };
+  const retirement = { source: connection.id, action: 'retire', reason: 'Retire the previously approved checkout key version' };
+  await assert.rejects(actions.propose(target, operator, rotation), /Enroll action access/);
+  assert.throws(() => actions.configure(target, 'admin', { ...access, token: 'read-payments' }), /separate Vault/);
+  actions.configure(target, 'admin', access);
+  const rotateRequest = await actions.propose(target, operator, rotation);
+  const rotationId = rotateRequest.proposal.id;
+  assert.deepEqual(rotateRequest.proposal.impact.map(item => item.vantage).sort(), ['east', 'west']);
+  await assert.rejects(actions.propose(target, operator, { ...rotation, reason: 'A second request while one is open' }), /open action/);
+  await assert.rejects(actions.execute(target, rotationId, operator), /Independent approval/);
+  assert.throws(() => actions.approve(target, rotationId, { ...independent, id: operator.id }, signed(rotateRequest)), /independent/);
+  const approvalDir = mkdtempSync(join(tmpdir(), 'trustspan-key-review-'));
+  const proposalFile = join(approvalDir, 'proposal.json');
+  const keyFile = join(approvalDir, 'approver.pem');
+  writeFileSync(proposalFile, JSON.stringify(rotateRequest.proposal));
+  writeFileSync(keyFile, secret(approver.privateKey));
+  try {
+    const approval = execFileSync(process.execPath, ['src/trust-key-approve.mjs', proposalFile, keyFile], { encoding: 'utf8' });
+    actions.approve(target, rotationId, independent, JSON.parse(approval));
+  } finally {
+    unlinkSync(proposalFile);
+    unlinkSync(keyFile);
+    rmdirSync(approvalDir);
+  }
+  rebound = true;
+  await assert.rejects(actions.execute(target, rotationId, operator), /versions changed/);
+  rebound = false;
+  const otherGroup = { id: 'other-team', name: 'Other team' };
+  const moved = { ...to, ci: { ...to.ci, support: otherGroup } };
+  const rediscover = entry => trust.discover(target, { workflows: [{ id: workflowId, name: 'Checkout', entry, edges: [{ ...path, to: entry }] }], unmatched: [] });
+  rediscover(moved);
+  await assert.rejects(actions.execute(target, rotationId, operator), /owners changed/);
+  assert.equal(rotateCalls, 0);
+  rediscover(to);
+  const attempts = await Promise.allSettled([actions.execute(target, rotationId, operator), actions.execute(target, rotationId, operator)]);
+  assert.ok(attempts.some(item => item.status === 'fulfilled' && item.value.status === 'uncertain'));
+  assert.equal(rotateCalls, 1);
+  assert.equal((await actions.execute(target, rotationId, operator)).status, 'uncertain');
+  const unconfirmed = actions.report(target, rotationId);
+  assert.equal(verifyTrustExport(unconfirmed.evidence, 'managed-key-action-report', scope).client, 'unverified');
+  const readback = await actions.reconcile(target, rotationId, operator);
+  assert.equal(readback.status, 'provider-observed');
+  assert.equal(readback.acknowledged, false);
+  assert.equal(actions.report(target, rotationId).client, 'unverified');
   await collector.refresh(target, connection.id);
-  assert.equal(inventory(first).observation.latest, 2);
-  assert.equal(inventory(first).matches[0].version, 1);
-  const rotatedWithOldClient = inventory(first);
-  minimum = 2;
+  const rotatedWithOldClient = inventory(Math.max(first, Date.now()));
+  assert.equal(rotatedWithOldClient.observation.latest, 2);
+  assert.equal(rotatedWithOldClient.matches[0].version, 1);
+  await assert.rejects(actions.propose(target, operator, retirement), /fresh successful operation/);
+  await delay(15);
+  const preparedAt = Date.now();
+  const preparedEvent = { payment: 'successor-rehearsed-live' };
+  assert.equal(webhook(preparedEvent, newKey, newKey, successorThumbprint, 'operation', preparedAt), true);
+  assert.equal(actions.report(target, rotationId).client, 'unverified');
+  await assert.rejects(actions.propose(target, operator, retirement), /Every affected verifier/);
+  assert.equal(webhook(preparedEvent, newKey, newKey, successorThumbprint, 'operation', preparedAt, 'west'), true);
+  assert.equal(actions.report(target, rotationId).client, 'verified');
+  const retireRequest = await actions.propose(target, operator, retirement);
+  const retirementId = retireRequest.proposal.id;
+  assert.throws(() => actions.approve(target, retirementId, independent, signed(rotateRequest)), /another managed key action/);
+  actions.approve(target, retirementId, independent, signed(retireRequest));
+  await delay(5);
+  assert.equal(webhook({ payment: 'stale-client-regression' }, oldKey, oldKey, oldFingerprint, 'operation', Date.now()), true);
+  await assert.rejects(actions.execute(target, retirementId, operator), /proof changed/);
+  assert.equal(retireCalls, 0);
+  await delay(5);
+  assert.equal(webhook({ payment: 'successor-restored-before-write' }, newKey, newKey, successorThumbprint, 'operation', Date.now()), true);
+  assert.equal((await actions.execute(target, retirementId, operator)).status, 'provider-observed');
+  assert.equal(retireCalls, 1);
+  assert.equal(actions.report(target, retirementId).client, 'unverified');
   await collector.refresh(target, connection.id);
-  assert.ok(inventory(first).observation.versions.some(item => item.fingerprint === oldFingerprint && item.retained));
-  const second = first + 10;
+  assert.ok(inventory().observation.versions.some(item => item.fingerprint === oldFingerprint && item.retained));
+  await delay(5);
+  const second = Date.now();
   const newEvent = { payment: 'successor' };
   assert.equal(webhook(newEvent, newKey, newKey, successorThumbprint, 'operation', second), true);
   assert.equal(webhook(newEvent, oldKey, newKey, oldFingerprint, 'retirement', second), false);
+  assert.equal(webhook(newEvent, newKey, newKey, successorThumbprint, 'operation', second, 'west'), true);
+  assert.equal(actions.report(target, retirementId, second).client, 'unverified');
+  assert.equal(webhook(newEvent, oldKey, newKey, oldFingerprint, 'retirement', second, 'west'), false);
   assert.equal(inventory(second).matches[0].version, 2);
   assert.equal(inventory(second).matches[0].client, 'accepted');
   assert.equal(trust.view(target, second).workflows[0].health.state, 'healthy');
   const recovered = inventory(second);
   const recoveryReport = trust.exportIncident(target, workflowId, incident.id, second);
   assert.equal(verifyTrustExport(recoveryReport, 'trust-incident', scope, new Map(), second).recoveryVerified, true);
+  const rotationReport = actions.report(target, rotationId, second);
+  const retirementReport = actions.report(target, retirementId, second);
+  for (const report of [rotationReport, retirementReport]) {
+    assert.equal(report.client, 'verified');
+    assert.equal(verifyTrustExport(report.evidence, 'managed-key-action-report', scope, new Map(), second).client, 'verified');
+  }
+  const altered = openSignedEnvelope(retirementReport.evidence, 'managed-key-action-report', [scope.coordinator]).payload;
+  altered.preparation = [];
+  assert.throws(() => verifyTrustExport(seal(altered, scope.privateKey), 'managed-key-action-report', scope), /admission proof/);
+  assert.doesNotMatch(JSON.stringify([rotationReport, retirementReport]), /write-payments|read-payments|private-response-token|PRIVATE KEY/);
+  denyAction = true;
+  const denied = await actions.propose(target, operator, { ...rotation, reason: 'Prove that an authorization denial yields no change' });
+  actions.approve(target, denied.proposal.id, independent, signed(denied));
+  assert.equal((await actions.execute(target, denied.proposal.id, operator)).status, 'provider-rejected');
+  assert.equal((await actions.execute(target, denied.proposal.id, operator)).status, 'provider-rejected');
+  assert.equal(verifyTrustExport(actions.report(target, denied.proposal.id).evidence, 'managed-key-action-report', scope).client, 'unverified');
+  assert.equal(rotateCalls, 1);
   const portable = now => inventoryCbom(trust, { map: () => ({ certificates: [] }) }, target, now, undefined, collector.view(target, now).sources);
   const inventoryExport = portable(second);
   const keys = inventoryExport.bom.components.filter(item => item['bom-ref'].includes(':managed-key:'));
@@ -189,7 +319,11 @@ try {
     source: 'Synthetic Vault and Teams responses, real Ed25519 webhook signature verification', verification,
     rotatedWithOldClient, recovered, recoveryReport, notifications: notices, bom: inventoryExport.bom,
   }, null, 2) + '\n');
-  console.log('Verified scoped Transit key collection, exact-key verifier links, manual corrections, retired version retention, and owner-routed changes.');
+  if (process.env.TRUSTSPAN_MANAGED_KEY_ACTION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_MANAGED_KEY_ACTION_EVIDENCE, JSON.stringify({
+    source: 'Synthetic Vault and Teams responses, real Ed25519 webhook signature verification', verification,
+    responseLost: unconfirmed.evidence, rotation: rotationReport.evidence, retirement: retirementReport.evidence,
+  }, null, 2) + '\n');
+  console.log('Verified Transit collection, independent rotation and retirement approval, read-back with one write, successor admission and exact-key negative control.');
 } finally {
   db.close();
 }

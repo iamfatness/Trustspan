@@ -58,11 +58,29 @@ Set `TRUSTSPAN_DIGICERT_ACTION_EVIDENCE` before running `node test/control/issue
 
 ### Monitor Vault Transit keys
 
-In **Trust setup**, choose **Managed keys**. An integration manager enrolls a named key with an allowlisted Vault HTTPS origin, the Transit mount, and its optional namespace. Use a token with `read` access to the named key's metadata at `<mount>/keys/<key-name>`. Set the refresh interval or use **Refresh key inventory**. Trustspan reads versions, supported operations, and the provider's minimum verification or decryption version. The first connector supports metadata collection. [HashiCorp Vault Transit API](https://developer.hashicorp.com/vault/api-docs/secret/transit)
+In **Trust setup**, choose **Managed keys**. An integration manager enrolls a named key with an allowlisted Vault HTTPS origin, the Transit mount, and its optional namespace. Use a token with `read` access to the named key's metadata at `<mount>/keys/<key-name>`. Set the refresh interval or use **Refresh key inventory**. Trustspan reads versions, supported operations, and the provider's minimum verification or decryption version. [HashiCorp Vault Transit API](https://developer.hashicorp.com/vault/api-docs/secret/transit)
 
 For supported asymmetric signing keys, Trustspan calculates SHA-256 over the DER-encoded public SubjectPublicKeyInfo and the RFC 7638 JWK thumbprint. An enrolled signed-webhook, federation, or artifact verifier can report either identifier as lowercase hexadecimal in `credentialSha256`. The console links current verifier evidence to the observed key version and the current workflow owner. Integration managers can link or remove verifier paths manually. Those links help route provider changes while client evidence remains unverified. [RFC 7638](https://www.rfc-editor.org/rfc/rfc7638)
 
 Changes to the latest version, verification floor, or provider coverage route to the owners of linked workflow paths. When Vault stops returning a previously observed version, Trustspan retains its fingerprint with a historical label. A provider floor change and a rejected customer request are separate observations. The CycloneDX export includes portable public-key references, collection coverage and dependencies tied to accepted signed verifier decisions. Replay the local signing and Teams fixture with `node test/control/managed-keys.mjs`. Set `TRUSTSPAN_MANAGED_KEY_EVIDENCE` to retain the snapshots, portable inventory and independently verifiable recovery report.
+
+#### Approve signing-key rotation and retirement
+
+Enroll a dedicated, non-exportable Ed25519 or ECDSA Vault-managed signing key with automatic rotation disabled. Coordinate its writes through Trustspan. Under **Managed keys**, an integration manager can enable rotation or retirement with a separate write token. Grant `update` on the named key's `/rotate` endpoint only if rotation is enabled. If retirement is enabled, grant `update` on the named key's `/config` endpoint and require and allow only `min_decryption_version` and `min_encryption_version` on that policy path. In Transit these parameters set the verification and signing floors for signing-only keys. [Vault Transit endpoints](https://developer.hashicorp.com/vault/api-docs/secret/transit) · [Vault ACL parameter constraints](https://developer.hashicorp.com/vault/docs/concepts/policies#parameter-constraints)
+
+The operator requests the change. The proposal pins the exact provider connection, key versions, workflow policies, required observer locations and the current owners. An independent approver signs the exported proposal. Before the provider write, the coordinator rechecks the last approved version, current scope and approval freshness.
+
+~~~powershell
+node src/trust-key-approve.mjs key-approval-request.json approver.pem > signed-key-approval.json
+~~~
+
+Rotation creates the next version and preserves the existing floors. Retirement disables signing and verification for the oldest enabled version inside Vault. Every affected location needs a fresh successful operation authenticated by the exact successor and an enrolled negative control for the old key. A lost or ambiguous response leaves the action in read-back. Vault has no per-request compare-and-swap on these endpoints. Use the dedicated write policy and pause other writers for keys managed through Trustspan.
+
+The console records the provider's observed state separately from external verifier evidence. After retirement read-back, every affected location must show a fresh successful successor operation and rejection of the exact old key. Set `TRUSTSPAN_MANAGED_KEY_ACTION_EVIDENCE` when replaying the managed-key fixture to retain those signed reports.
+
+~~~powershell
+node src/trust-verify.mjs managed-key-action-report key-action.json verification.json
+~~~
 
 ### Run the Windows certificate collector
 

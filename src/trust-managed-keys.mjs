@@ -55,7 +55,8 @@ export async function readVaultKey(config, token, fetcher = fetch) {
   if (publicSigning) assert.ok(versions.some(item => item.version === latest && item.fingerprint), 'Vault did not return the latest public signing version');
   return { algorithm: data.type, latest, minAvailable: Math.max(1, minAvailable), minVerify, minSign,
     publicSigning, supportsSigning: data.supports_signing, supportsEncryption: data.supports_encryption,
-    exportable: data.exportable === true, imported: data.imported === true, versions, partial: values.length > maxVersions };
+    exportable: data.exportable === true, imported: data.imported === true, autoRotate: data.auto_rotate_period ?? null,
+    versions, partial: values.length > maxVersions };
 }
 
 function preserveVersions(current, prior) {
@@ -87,6 +88,10 @@ export class ManagedKeys {
   sources(target) {
     return this.db.prepare('SELECT id,revision,config,secret FROM trust_key_connections WHERE scope=? ORDER BY id').all(this.setup.scope(target))
       .map(row => ({ ...row, config: JSON.parse(row.config) }));
+  }
+
+  readSource(target, source) {
+    return readVaultKey(source.config, this.setup.open(target, source.secret).token, this.fetcher);
   }
 
   configure(target, actor, input) {
@@ -172,6 +177,22 @@ export class ManagedKeys {
     }));
   }
 
+  affected(source, observation, workflows) {
+    const linked = new Set(this.#matches(source, observation, workflows).map(item => hash([item.workflow, item.path])));
+    for (const item of source.config.bindings) linked.add(hash([item.workflow, item.path]));
+    const covered = new Set();
+    const result = workflows.flatMap(workflow => workflow.health.paths.flatMap(path => {
+      const key = hash([workflow.id, path.path.id]);
+      if (!linked.has(key) || !operationProfiles.includes(workflow.decisions?.[path.path.id]?.profile)) return [];
+      covered.add(key);
+      return pathChecks(path).map(check => ({ workflow: workflow.id, version: workflow.version, policy: workflow.policy,
+        path: path.path.id, vantage: check.vantage ?? null, owner: path.owner?.id ?? null }));
+    }));
+    assert.ok(linked.size === covered.size && result.length && result.every(item => item.policy && item.owner),
+      'Resolve ownership and enroll live monitoring for every linked verifier path');
+    return result.sort((a, b) => hash(a).localeCompare(hash(b)));
+  }
+
   view(target, now = Date.now()) {
     const workflows = this.trust.view(target, now).workflows;
     return { storageReady: Boolean(this.setup.key), paths: this.#paths(this.trust.list(target)),
@@ -197,7 +218,7 @@ export class ManagedKeys {
       let current;
       let error;
       try {
-        const collected = await readVaultKey(source.config, this.setup.open(target, source.secret).token, this.fetcher);
+        const collected = await this.readSource(target, source);
         current = { ...preserveVersions(collected, previous.observation), observedAt: date(Date.now()) };
       } catch (cause) {
         error = cause.status ? 'Vault returned HTTP ' + cause.status + '.' : 'Could not read the enrolled Transit key.';
