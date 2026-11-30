@@ -646,7 +646,8 @@ export class IssuerActions {
   #leafRetirementPreparation(target, proposal, now) {
     const observations = this.#workflowProof(target, proposal, now);
     assert.ok(!observations.unresolved.length && azureVersionClients(proposal, observations.proofs, date(now)),
-      'Verify the exact replacement at every affected location before revoking the predecessor');
+      'Verify the exact ' + ({ acme: 'ACME', 'google-ca': 'Google CA' }[proposal.providerKind] ?? 'ACM') +
+        ' replacement at every affected location before revoking the predecessor');
     return observations.proofs;
   }
 
