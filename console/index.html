@@ -3,28 +3,46 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Releases · Trustspan</title>
+  <title>Trust Observability · Trustspan</title>
+  <link rel="icon" href="/console-brand/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/console.css">
   <script type="module" src="/console.js"></script>
 </head>
 <body>
+  <a class="skip-link" href="#console-main">Skip to workspace</a>
   <header class="masthead">
-    <div class="wordmark">Trustspan <span>Staging</span></div>
+    <div class="wordmark">
+      <img src="/console-brand/trustspan-logo-dark.svg" width="165" height="44" alt="Trustspan">
+      <span>Trust Observability</span>
+    </div>
+    <button id="mobile-navigation" class="plain" type="button" aria-expanded="false" aria-controls="console-views" hidden>
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12"/></svg> <span>Menu</span>
+    </button>
     <div class="session">
       <label for="token">Role token</label>
       <input id="token" type="password" spellcheck="false" autocomplete="off">
       <button id="connect" type="button">Connect</button>
     </div>
   </header>
-  <main>
-    <nav id="console-views" class="console-views" aria-label="Trustspan views" hidden>
-      <button id="show-incidents" type="button" class="plain" aria-pressed="false">Incidents</button>
-      <button id="show-releases" type="button" class="plain" aria-pressed="true">Releases</button>
-      <button id="show-inventory" type="button" class="plain" aria-pressed="false">Certificate inventory</button>
-      <button id="show-retirement" type="button" class="plain" aria-pressed="false">CA retirement</button>
-      <button id="show-trust-health" type="button" class="plain" aria-pressed="false">Trust health</button>
-      <button id="show-trust-settings" type="button" class="plain" aria-pressed="false">Trust setup</button>
+  <div class="console-shell">
+    <nav id="console-views" class="console-views" aria-label="Trustspan workspace" hidden>
+      <div class="nav-group" role="group" aria-labelledby="nav-monitor">
+        <p id="nav-monitor">Monitor</p>
+        <button id="show-incidents" type="button" aria-pressed="false">Incidents</button>
+        <button id="show-trust-health" type="button" aria-pressed="false">Trust health</button>
+      </div>
+      <div class="nav-group" role="group" aria-labelledby="nav-change">
+        <p id="nav-change">Manage changes</p>
+        <button id="show-releases" type="button" aria-pressed="true">Releases</button>
+        <button id="show-inventory" type="button" aria-pressed="false">Certificate inventory</button>
+        <button id="show-retirement" type="button" aria-pressed="false">CA retirement</button>
+      </div>
+      <div class="nav-group" role="group" aria-labelledby="nav-configure">
+        <p id="nav-configure">Configure</p>
+        <button id="show-trust-settings" type="button" aria-pressed="false">Trust setup</button>
+      </div>
     </nav>
+  <main id="console-main" tabindex="-1">
     <p id="notice" class="notice" role="status">Enter a role token to view your staging releases.</p>
     <section id="release-view" aria-labelledby="list-title">
       <div class="title-row">
@@ -107,7 +125,7 @@
       </div>
       <form id="incident-filters" class="incident-filters">
         <label class="trust-field">Workflow <input name="search" type="search" maxlength="160"></label>
-        <label class="trust-field">Target <select name="target"><option value="">All accessible targets</option></select></label>
+        <label class="trust-field">Target <select name="target"><option value="">All targets</option></select></label>
         <label class="trust-field">Support group <input name="owner" type="search" maxlength="120"></label>
         <label class="trust-field">State <select name="state"><option value="open">Open</option><option value="recovered">Recovered</option></select></label>
         <button type="submit">Apply filters</button>
@@ -146,5 +164,6 @@
       <div id="trust-settings-content"></div>
     </section>
   </main>
+  </div>
 </body>
 </html>

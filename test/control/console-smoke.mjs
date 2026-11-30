@@ -83,6 +83,18 @@ const until = async fn => {
   }
   throw new Error('Timed out in console smoke test');
 };
+async function openView(page, name) {
+  const menu = page.getByRole('button', { name: 'Menu', exact: true });
+  if (await menu.isVisible()) await menu.click();
+  await page.getByRole('navigation', { name: 'Trustspan workspace' }).getByRole('button', { name, exact: true }).click();
+}
+
+for (const asset of ['trustspan-logo-dark.svg', 'mark.svg', 'fonts/dm-sans-latin.woff2', 'fonts/space-grotesk-latin.woff2']) {
+  assert.deepEqual(readFileSync('site/' + asset), readFileSync('console/brand/' + asset.split('/').at(-1)), 'Console brand copy differs for ' + asset);
+}
+const licenseText = file => readFileSync(file, 'utf8').replace(/[^\S\r\n]+(?=\r?$)/gm, '').replaceAll('\r\n', '\n');
+assert.equal(licenseText('console/brand/licenses.txt'), licenseText('site/fonts/licenses.txt'));
+
 let browser;
 try {
   await until(async () => (await fetch(base + '/health').catch(() => null))?.ok);
@@ -246,11 +258,11 @@ try {
   if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
     await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-artifact-review-mobile.png'), fullPage: true });
   }
-  await page.getByRole('button', { name: 'Certificate inventory' }).click();
+  await openView(page, 'Certificate inventory');
   await page.locator('#inventory-targets').getByText('platform-team', { exact: false }).first().waitFor();
   assert.match(await page.locator('#inventory-targets').innerText(), /platform-team/);
   assert.match(await page.locator('#inventory-targets').innerText(), /hybrid served leaf\s+different/);
-  await page.getByRole('button', { name: 'Trust health' }).click();
+  await openView(page, 'Trust health');
   await page.locator('.trust-workflow').getByText('Customer browser → Checkout gateway', { exact: true }).waitFor();
   assert.match(await page.locator('#trust-health-targets').innerText(), /Healthy[\s\S]*Payments support/);
   assert.equal(await page.getByRole('button', { name: 'Confirm required paths' }).count(), 0);
@@ -273,7 +285,7 @@ try {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.setViewportSize({ width: 1440, height: 980 });
   if (process.env.TRUSTSPAN_TRUST_HEALTH_SCREENSHOT) await page.screenshot({ path: process.env.TRUSTSPAN_TRUST_HEALTH_SCREENSHOT });
-  await page.getByRole('button', { name: 'Releases' }).click();
+  await openView(page, 'Releases');
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download request' }).click();
   assert.match((await download).suggestedFilename(), /approval-request\.json$/);
@@ -291,7 +303,7 @@ try {
   assert.equal(JSON.parse(verified).status, 'report-verified');
   assert.throws(() => execFileSync(process.execPath, [...check, 'f'.repeat(40)], { stdio: 'pipe' }),
     error => error.status === 2 && /different source commit/.test(error.stderr.toString()));
-  await page.getByRole('button', { name: 'Trust setup' }).click();
+  await openView(page, 'Trust setup');
   await page.getByRole('heading', { name: 'Services and ownership' }).waitFor();
   const settingsView = page.locator('#trust-settings-view');
   assert.equal(await settingsView.locator('option[value=integrations]').count(), 0);
@@ -1045,6 +1057,31 @@ try {
   await inbox.getByLabel('Role token').fill(roles.operator);
   await inbox.getByRole('button', { name: 'Connect' }).click();
   await inbox.getByRole('button', { name: /Checkout.*Trust failure/ }).waitFor();
+  const mobileMenu = inbox.getByRole('button', { name: 'Menu', exact: true });
+  const workspace = inbox.getByRole('navigation', { name: 'Trustspan workspace' });
+  await mobileMenu.waitFor();
+  assert.equal(await workspace.isVisible(), false);
+  await mobileMenu.press('Enter');
+  assert.equal(await inbox.getByRole('button', { name: 'Close menu' }).getAttribute('aria-expanded'), 'true');
+  assert.equal(await workspace.evaluate(node => getComputedStyle(node).animationName), 'workspace-enter');
+  assert.equal(await workspace.getByRole('button', { name: 'Incidents' }).getAttribute('aria-current'), 'page');
+  if (process.env.TRUSTSPAN_MENU_SCREENSHOT) await inbox.screenshot({ path: process.env.TRUSTSPAN_MENU_SCREENSHOT, animations: 'disabled' });
+  await workspace.getByRole('button', { name: 'Incidents' }).focus();
+  await inbox.keyboard.press('Escape');
+  assert.equal(await mobileMenu.getAttribute('aria-expanded'), 'false');
+  assert.equal(await mobileMenu.evaluate(button => document.activeElement === button), true);
+  await inbox.emulateMedia({ reducedMotion: 'reduce' });
+  await mobileMenu.press('Space');
+  assert.equal(await workspace.evaluate(node => getComputedStyle(node).animationName), 'none');
+  await workspace.getByRole('button', { name: 'Incidents' }).press('Enter');
+  await inbox.getByRole('button', { name: /Checkout.*Trust failure/ }).waitFor();
+  assert.equal(await inbox.getByRole('heading', { name: 'Trust incidents' }).evaluate(node => document.activeElement === node), true);
+  await inbox.setViewportSize({ width: 768, height: 900 });
+  assert.ok(await mobileMenu.isVisible());
+  await mobileMenu.press('Enter');
+  assert.ok(await inbox.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await inbox.keyboard.press('Escape');
+  await inbox.setViewportSize({ width: 390, height: 840 });
   assert.ok(!requested.some(path => ['/api/v1/trust-workflows', '/api/v1/inventory', '/api/v1/releases'].includes(path)),
     'Opening the incident inbox must not fetch entire inventories or workflow and release lists');
   await inbox.getByLabel('Support group').fill('not-a-known-group');
@@ -1064,13 +1101,22 @@ try {
   await inbox.getByRole('button', { name: /Checkout.*Trust failure/ }).press('Enter');
   await inbox.getByText('Who to call', { exact: true }).waitFor();
   assert.ok(await inbox.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.equal(await workspace.isVisible(), true);
+  assert.equal(await inbox.locator('#incident-detail').evaluate(node => getComputedStyle(node).animationName), 'none');
+  assert.ok(await inbox.evaluate(async () => {
+    await document.fonts.ready;
+    const heading = [...document.fonts].find(font => font.family === 'Space Grotesk');
+    const body = [...document.fonts].find(font => font.family === 'DM Sans');
+    const logo = document.querySelector('.wordmark img');
+    return heading?.status === 'loaded' && body?.status === 'loaded' && logo.complete && logo.naturalWidth > 0;
+  }));
   if (process.env.TRUSTSPAN_INBOX_SCREENSHOT) await inbox.screenshot({ path: process.env.TRUSTSPAN_INBOX_SCREENSHOT });
   const restrictedInbox = await fetch(new URL('/api/v1/trust-incidents?target=restricted', base), {
     headers: { authorization: 'Bearer ' + roles.operator },
   });
   assert.equal(restrictedInbox.status, 403);
   await inbox.close();
-  await page.getByRole('button', { name: 'Trust health' }).click();
+  await openView(page, 'Trust health');
   await page.getByText('Open incident · 1 affected paths', { exact: true }).click();
   await page.getByText('Acknowledged by operator-console', { exact: true }).waitFor();
   await page.getByLabel('Mitigation note').fill('Restored the approved checkout certificate and started client verification.');
@@ -1085,7 +1131,7 @@ try {
     await page.setViewportSize({ width: 1440, height: 980 });
     await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-incident-desktop.png'), fullPage: true });
   }
-  await page.getByRole('button', { name: 'Trust setup' }).click();
+  await openView(page, 'Trust setup');
   await settingsView.selectOption('topology');
   await page.getByText('Set a workflow DNS policy', { exact: true }).click();
   await page.getByLabel('Workflow hostname', { exact: true }).fill('checkout.corp.example');
@@ -1118,7 +1164,7 @@ try {
   const checkoutWindowsSettings = checkoutHost.locator('..');
   await checkoutWindowsSettings.getByText('Windows store collector enrollment', { exact: true }).click();
   await checkoutWindowsSettings.getByText(/"enrollment": "[a-f0-9]{64}"/).waitFor();
-  await page.getByRole('button', { name: 'Trust health' }).click();
+  await openView(page, 'Trust health');
   await page.locator('summary').getByText('Checkout', { exact: true }).click();
   await page.getByText('Observer locations for Checkout gateway', { exact: true }).click();
   const signer = key => digest(createPublicKey(key).export({ type: 'spki', format: 'der' }));
@@ -1232,7 +1278,7 @@ try {
   assert.equal((await send('collector', 'monitor', { version: enrolled.workflows[0].version, policy })).status, 403);
   assert.equal((await fetch(base + '/api/v1/releases', { headers: { authorization: 'Bearer ' + roles.collector } })).status, 403);
   assert.equal((await send('collector', 'telemetry', telemetry)).status, 200);
-  await page.getByRole('button', { name: 'Trust health' }).click();
+  await openView(page, 'Trust health');
   const consumerStatus = page.getByText('checkout-bundle · east-client · loaded different digest', { exact: true });
   await consumerStatus.click();
   await page.getByText('loaded · different digest', { exact: true }).waitFor();
@@ -1254,7 +1300,7 @@ try {
       await runtimeDetails.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-runtime-' + width + '.png') });
     }
   }
-  await page.getByRole('button', { name: 'Trust setup' }).click();
+  await openView(page, 'Trust setup');
   await settingsView.selectOption('graph');
   await page.getByRole('heading', { name: 'Directed trust graph' }).waitFor();
   const sources = page.getByText('Graph sources and declared relationships', { exact: true });
@@ -2266,7 +2312,7 @@ try {
       await route.fulfill({ json: emergencyPlan });
     }
   });
-  await page.getByRole('button', { name: 'Trust health' }).click();
+  await openView(page, 'Trust health');
   const planner = page.locator('details').filter({ has: page.locator('summary').getByText('Emergency rotation', { exact: true }) }).first();
   await planner.locator('summary').click();
   await planner.getByLabel('Shadow checks started').fill('2026-11-29T18:00');
