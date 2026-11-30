@@ -3,7 +3,7 @@ import { randomInt } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { isIP, SocketAddress } from 'node:net';
 import { hash, requireShape } from './release-state.mjs';
-import { dnskeySigners, dnskeyType, rrsigType } from './trust-dnssec.mjs';
+import { dnsAnswerAlgorithms, dnskeySigners, dnskeyType, rrsigType } from './trust-dnssec.mjs';
 
 const types = { A: 1, AAAA: 28, NS: 2, SOA: 6, DS: 43, DNSKEY: dnskeyType, CAA: 257 };
 const dnsName = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
@@ -80,7 +80,7 @@ function readValue(packet, type, offset, end) {
   return caa;
 }
 
-function readAnswers(packet, query, name, type, followCaa) {
+function readAnswers(packet, query, name, type, followCaa, signingZone) {
   assert.ok(packet.length >= 12 && packet.readUInt16BE() === query.readUInt16BE(), 'Unexpected DNS response');
   const flags = packet.readUInt16BE(2);
   assert.ok((flags & 0xfb00) === 0x8100 && packet.readUInt16BE(4) === 1, 'Invalid DNS response flags');
@@ -97,6 +97,8 @@ function readAnswers(packet, query, name, type, followCaa) {
   const records = new Map();
   const aliases = new Map();
   const signatures = [];
+  const addressRecords = [];
+  let hasDname = false;
   for (let i = 0; i < answers; i++) {
     const entry = readName(packet, pos);
     const head = entry.next;
@@ -114,15 +116,22 @@ function readAnswers(packet, query, name, type, followCaa) {
       assert.ok(dnsName.test(alias.name) && (!aliases.has(entry.name) || aliases.get(entry.name) === alias.name),
         'Ambiguous CNAME response');
       aliases.set(entry.name, alias.name);
-    } else if (type === 'DNSKEY' && number === rrsigType && entry.name === name) {
-      assert.ok(length >= 20 && length <= 1296, 'Invalid DNSKEY signature');
-      const signer = readName(packet, offset + 18);
-      if (packet.readUInt16BE(offset) === dnskeyType && signer.name === name && signer.next < pos) {
-        signatures.push(Buffer.concat([packet.subarray(offset, offset + 18), packet.subarray(signer.next, pos)]).toString('base64url'));
+    } else if (number === 39) {
+      hasDname = true;
+    } else if ((type === 'DNSKEY' || signingZone) && number === rrsigType && entry.name === name) {
+      if (length < 20 || length > 1296 || packet.readUInt16BE(offset) !== types[type]) continue;
+      try {
+        const signer = readName(packet, offset + 18);
+        if (signer.name === (signingZone ?? name) && signer.next < pos) {
+          signatures.push(Buffer.concat([packet.subarray(offset, offset + 18), packet.subarray(signer.next, pos)]).toString('base64url'));
+        }
+      } catch (error) {
+        if (type === 'DNSKEY') throw error;
       }
     } else if (number === types[type]) {
       if (!records.has(entry.name)) records.set(entry.name, []);
       records.get(entry.name).push(type === 'DNSKEY' ? packet.subarray(offset, pos).toString('base64url') : readValue(packet, type, offset, pos));
+      if (signingZone && entry.name === name) addressRecords.push(packet.subarray(offset, pos).toString('base64url'));
     }
   }
   const visited = new Set();
@@ -134,10 +143,12 @@ function readAnswers(packet, query, name, type, followCaa) {
   }
   const values = ['A', 'AAAA'].includes(type) || followCaa || canonical === name ? records.get(canonical) ?? [] : [];
   return { values, authenticated: Boolean(flags & 0x20), missing: values.length === 0, canonical,
-    ...(type === 'DNSKEY' && { signatures }) };
+    ...(type === 'DNSKEY' && { signatures }),
+    ...(signingZone && !hasDname && aliases.size === 0 && addressRecords.length && signatures.length &&
+      { answerProof: { records: unique(addressRecords), signatures: unique(signatures) } }) };
 }
 
-async function doh(config, name, type, fetcher, followCaa = false, budget) {
+async function doh(config, name, type, fetcher, followCaa = false, budget, signingZone) {
   const url = new URL(config.resolverUrl);
   assert.ok(url.protocol === 'https:' && !url.username && !url.password && !url.hash, 'Choose an HTTPS DNS resolver');
   const query = writeQuery(name, type);
@@ -153,7 +164,7 @@ async function doh(config, name, type, fetcher, followCaa = false, budget) {
     assert.ok(size <= 65535, 'DNS response is too large');
     parts.push(part);
   }
-  return readAnswers(Buffer.concat(parts), query, name, type, followCaa);
+  return readAnswers(Buffer.concat(parts), query, name, type, followCaa, signingZone);
 }
 
 function normalize(address) {
@@ -242,9 +253,9 @@ async function checkEffectiveCaa(config, rule, hostname, fetcher) {
   return { status: classifyEffective(rule, steps, config.requireDnssec), steps };
 }
 
-export function validateZoneAudit(audit, zone, observedAt) {
+export function validateZoneAudit(audit, zone, observedAt, dns) {
   requireShape(audit, ['status', 'queries', 'soa', 'nameservers', 'caa', 'delegation',
-    ...(Object.hasOwn(audit, 'dnskey') ? ['dnskey'] : [])]);
+    ...(Object.hasOwn(audit, 'dnskey') ? ['dnskey'] : []), ...(Object.hasOwn(audit, 'answerSignatures') ? ['answerSignatures'] : [])]);
   assert.ok(['current', 'mismatch', 'unverified'].includes(audit.status));
   requireShape(audit.queries, ['SOA', 'NS', 'CAA', 'DS']);
   assert.ok(Object.values(audit.queries).every(state => ['answered', 'authenticated', 'unverified'].includes(state)));
@@ -271,6 +282,26 @@ export function validateZoneAudit(audit, zone, observedAt) {
     assert.ok(proof === null || audit.queries.DS === 'authenticated', 'DNSKEY proof requires an authenticated DS response');
     assert.deepEqual(signers, verified, 'DNSKEY signers differ from the verified signatures');
   }
+  if (Object.hasOwn(audit, 'answerSignatures')) {
+    const evidence = audit.answerSignatures;
+    requireShape(evidence, ['proof', 'algorithms']);
+    assert.ok(audit.dnskey && dns?.authenticated && dnsName.test(dns.name), 'Answer signature proof requires validated workflow DNS');
+    const verified = verifyAnswerProof(evidence.proof, audit, zone, dns);
+    assert.deepEqual(evidence.algorithms, verified, 'Answer algorithms differ from the verified signatures');
+  }
+}
+
+function verifyAnswerProof(proof, audit, zone, dns) {
+  if (proof === null) return [];
+  assert.ok(audit.dnskey.proof, 'Answer signature proof requires the DNSKEY set');
+  const algorithms = dnsAnswerAlgorithms(proof, audit.dnskey.proof, dns.name, types[dns.type], zone,
+    audit.delegation, audit.dnskey.collectedAt);
+  const addresses = proof.records.map(record => {
+    const rdata = Buffer.from(record, 'base64url');
+    return normalize(readValue(rdata, dns.type, 0, rdata.length));
+  });
+  assert.deepEqual(unique(addresses), unique(dns.addresses.map(normalize)), 'Signed addresses differ from the workflow answer');
+  return algorithms;
 }
 
 function classifyZone(rule, audit, requireDnssec) {
@@ -391,7 +422,7 @@ export async function checkWorkflowDns(config, hostname, { fetcher = fetch, netw
   const { name, zone, type, family, resolver, expected, resolverSha256, policySha256, zoneChecks, effectiveCaa } = dnsPolicy(config, hostname);
   let result;
   try {
-    if (resolver === 'doh') result = await doh(config, name, type, fetcher);
+    if (resolver === 'doh') result = await doh(config, name, type, fetcher, false, undefined, zoneChecks?.proveDnskey ? zone : undefined);
     else {
       const answer = await networkLookup(name, { family, all: true, order: 'verbatim' });
       result = { values: answer.map(item => item.address), authenticated: false, missing: !answer.length };
@@ -414,6 +445,19 @@ export async function checkWorkflowDns(config, hostname, { fetcher = fetch, netw
   if (status !== 'resolved' || !(zoneChecks || effectiveCaa)) return observation;
   const [zoneAudit, caaAudit] = await Promise.all([zoneChecks && checkZone(config, zoneChecks, zone, fetcher),
     effectiveCaa && checkEffectiveCaa(config, effectiveCaa, name, fetcher)]);
+  if (zoneAudit?.dnskey) {
+    let proof = null;
+    let algorithms = [];
+    if (zoneAudit.dnskey.proof && result.answerProof) {
+      try {
+        algorithms = verifyAnswerProof(result.answerProof, zoneAudit, zone, observation);
+        proof = result.answerProof;
+      } catch {
+        // An unusable address signature is separate from DNS resolution and DNSKEY validation.
+      }
+    }
+    zoneAudit.answerSignatures = { proof, algorithms };
+  }
   const blocking = ['mismatch', 'unverified'].find(state => state === zoneAudit?.status || state === caaAudit?.status);
   return { ...observation, ...(zoneAudit && { zoneAudit }), ...(caaAudit && { effectiveCaa: caaAudit }),
     ...(blocking && { status: blocking, detail: blocking === 'mismatch' ? 'DNS records differ from the enrolled trust policy' : 'Required DNS record evidence is unverified' }) };

@@ -1153,6 +1153,11 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
         if (!signers.length) put(zone, 'p', 'DNSKEY signing proof unverified', 'meta');
         else for (const { keyTag, digest } of signers) put(zone, 'p', 'Verified DNSKEY signer · Key tag ' + keyTag + ' · DS digest ' + digest, 'meta');
       }
+      if (audit.answerSignatures) {
+        const { algorithms } = audit.answerSignatures;
+        put(zone, 'p', algorithms.length ? 'Verified address record signing algorithms · ' + algorithms.join(', ') :
+          'Address record signing proof unavailable', 'meta');
+      }
     }
     if (!locations) paintEffectiveCaa(item, dns?.effectiveCaa);
     if (workflow.policy) {

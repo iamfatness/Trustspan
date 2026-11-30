@@ -1453,7 +1453,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         hint: 'Enter one record per line as flags, tag, and value. A blank set expects zero CAA records at the zone apex.' });
       const requireDs = field(zoneOptions, 'Require authenticated DNSSEC delegation', { type: 'checkbox' });
       const proveDnskey = field(zoneOptions, 'Verify DNSKEY signatures against published DS records', { type: 'checkbox',
-        hint: 'Requires resolver DNSSEC validation and authenticated delegation. Supports ECDSA P-256 and P-384.' });
+        hint: 'Requires authenticated delegation. Also verifies direct A and AAAA signatures when the resolver returns them. Supports ECDSA P-256 and P-384.' });
       const collectEffective = field(zoneOptions, 'Check effective CAA for the workflow hostname', { type: 'checkbox' });
       const compareEffective = field(zoneOptions, 'Compare effective CAA to an exact set', { type: 'checkbox' });
       const effectiveCaa = field(zoneOptions, 'Expected effective CAA records', { type: 'textarea', optional: true,
@@ -2343,6 +2343,11 @@ export function mountTrustSettings(request, downloadTrustRecord) {
               const signers = path.resolver.zoneAudit.dnskey.signers;
               if (!signers.length) node(story, 'p', 'DNSKEY signing proof unverified', 'meta');
               else for (const { keyTag, digest } of signers) node(story, 'p', 'Verified DNSKEY signer · Key tag ' + keyTag + ' · DS digest ' + digest, 'meta');
+            }
+            if (path.resolver.zoneAudit?.answerSignatures) {
+              const { algorithms } = path.resolver.zoneAudit.answerSignatures;
+              node(story, 'p', algorithms.length ? 'Verified address record signing algorithms · ' + algorithms.join(', ') :
+                'Address record signing proof unavailable', 'meta');
             }
           }
         }

@@ -113,6 +113,7 @@
           <div>
             <dt>DNS changes and DNSSEC retirement</dt>
             <dd>Verify the client sees the intended record set. Check the successor signature before removing the old delegation record and verify resolution afterward. The Azure fixture blocks retirement if either of two client locations can authenticate only the predecessor and restarts the cache wait if the parent record changes.</dd>
+            <dd>Signed workflow evidence shows which ECDSA algorithms verified the direct A or AAAA answer. In the DNSSEC fixture, both algorithms verify the DNSKEY set while only one verifies the address records. A second check verifies both algorithms on the address records. Approved DS retirement supports same-algorithm rollovers.</dd>
             <dd class="report-actions"><a href="/evidence/route53-checkout.json">Route 53 report</a><a href="/evidence/dnssec-retirement.json">Cloudflare DNSSEC report</a><a href="/evidence/azure-dnssec-retirement.json">Azure DNSSEC report</a></dd>
           </div>
           <div>
