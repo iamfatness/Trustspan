@@ -20,7 +20,7 @@ assert.equal(delta.current.observed.commits, 1);
 console.log('Public baseline and regression are linked and refer to the same comparison.');
 
 const home = await get('/').text();
-assert.match(home, /Change cryptography <em>with proof\./);
+assert.match(home, /Decide if it’s ready to ship\. <em>Verify rollback\./);
 assert.match(home, /href="\/evidence\/#cutover"/);
 assert.match(html, /id="cutover"/);
 assert.match(html, /tabindex="0".*Trust-chain cutover baseline/);
@@ -62,7 +62,18 @@ assert.match(html, /\/blob\/v0\.6\.0\/docs\/release-v0\.6\.md/);
 assert.match(html, /\/blob\/v0\.6\.0\/docs\/partner-kit-v0\.6\.md/);
 assert.match(html, /\/download\/v0\.6\.0\/trustspan-v0\.6\.0-evidence\.zip/);
 assert.match(html, /Argo CD staging targets/);
+assert.ok(html.includes('/releases/download/v0.6.0/SHA256SUMS'));
 console.log('The v0.6 release, install guide, partner kit and offline evidence are linked.');
+
+assert.match(home, /href="\/evidence\/#release-candidate"/);
+assert.match(html, /href="#release-candidate"/);
+const candidate = html.match(/<section id="release-candidate"[^>]*>([\s\S]*?)<\/section>/)?.[1];
+assert.ok(candidate, 'Missing release candidate section');
+assert.match(candidate, /1\.0\.0-rc\.1/);
+assert.match(candidate, /\/actions\/runs\/\d+/);
+assert.match(candidate, /\/blob\/[a-f0-9]{40}\/docs\/candidate-package\.md/);
+assert.doesNotMatch(candidate, /\/releases\/download\//);
+console.log('The 1.0 candidate links to its build and source-pinned instructions.');
 
 assert.match(home, /href="\/rsa-readiness\/"/);
 const readiness = get('/rsa-readiness/');
@@ -85,7 +96,15 @@ for (const [method, path] of [['GET', '/'], ['HEAD', '/evidence/?case=rollback']
 const nested = site.fetch(new Request('https://trustspan.iamfatness.us//elsewhere.example/path'));
 assert.equal(nested.headers.get('Location'), 'https://trustspan.app//elsewhere.example/path');
 assert.equal(site.fetch(new Request('https://trustspan.iamfatness.us/', { method: 'POST' })).status, 405);
-console.log('Canonical URLs and legacy redirects preserve the approved hostname and path.');
+for (const host of ['trustspan.app', 'trustspan.iamfatness.us']) {
+  for (const method of ['GET', 'HEAD']) {
+    const response = site.fetch(new Request('http://' + host + '/evidence/?source=release', { method }));
+    assert.equal(response.status, 308);
+    assert.equal(response.headers.get('Location'), 'https://trustspan.app/evidence/?source=release');
+    assert.equal(await response.text(), '');
+  }
+}
+console.log('Canonical URLs and HTTP and legacy redirects preserve the approved hostname and path.');
 
 for (const pathname of ['/', '/evidence/', '/rsa-readiness/']) {
   const response = get(pathname);
@@ -107,7 +126,7 @@ for (const pathname of ['/', '/evidence/', '/rsa-readiness/']) {
   assert.equal(await head.text(), '');
 }
 
-const css = await get('/style.css?v=site-refresh').text();
+const css = await get('/style.css?v=release-polish').text();
 assert.doesNotMatch(css, /@import|url\(['"]?https?:/i);
 for (const font of ['space-grotesk-latin.woff2', 'dm-sans-latin.woff2']) {
   assert.ok(css.includes('/fonts/' + font));

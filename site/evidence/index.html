@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#0a1220">
   <link rel="canonical" href="https://trustspan.app/evidence/">
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css?v=site-refresh">
+  <link rel="stylesheet" href="/style.css?v=release-polish">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -33,6 +33,7 @@
           <a class="button secondary" href="https://github.com/iamfatness/Trustspan/blob/v0.6.0/docs/release-v0.6.md">Verification guide</a>
         </div>
         <nav class="report-jump" aria-label="Evidence by release">
+          <a href="#release-candidate">1.0 release candidate</a>
           <a href="#release-control">v0.6 release control</a>
           <a href="#operator-staging">v0.5 operator staging</a>
           <a href="#staging-release">v0.4 release gate</a>
@@ -42,6 +43,16 @@
       </div>
     </section>
     <div class="wrap report-body report-section">
+
+      <section id="release-candidate" aria-labelledby="candidate-title">
+        <h2 id="candidate-title">Trustspan 1.0 release candidate</h2>
+        <p>The <code>1.0.0-rc.1</code> package includes a Linux amd64 coordinator image, a Helm chart, a CLI archive, a dependency inventory, and signed staging histories tied to the same source commit.</p>
+        <p>A separate CI runner verified the package provenance and installed the packaged image and chart on a clean Kubernetes cluster. The 1.0 release still requires production canary evidence and release authorization.</p>
+        <div class="report-actions">
+          <a href="https://github.com/iamfatness/Trustspan/actions/runs/46343295448">View the verified candidate build</a>
+          <a href="https://github.com/iamfatness/Trustspan/blob/96647b0510063d5e5be764d6b66ec0e1bc45e4cd/docs/candidate-package.md">Verify and install the candidate</a>
+        </div>
+      </section>
 
       <section id="release-control" aria-labelledby="release-control-title">
         <h2 id="release-control-title">v0.6 release control plane</h2>
@@ -61,6 +72,7 @@
           <a href="https://github.com/iamfatness/Trustspan/blob/v0.6.0/docs/release-v0.6.md">Install and verify v0.6</a>
           <a href="https://github.com/iamfatness/Trustspan/blob/v0.6.0/docs/partner-kit-v0.6.md">Use the staging partner kit</a>
           <a href="https://github.com/iamfatness/Trustspan/releases/download/v0.6.0/trustspan-v0.6.0-evidence.zip">Download signed histories</a>
+          <a href="https://github.com/iamfatness/Trustspan/releases/download/v0.6.0/SHA256SUMS">Download v0.6 SHA-256 checksums</a>
           <a href="https://github.com/iamfatness/Trustspan/releases/tag/v0.6.0">View the tagged release and clean runs</a>
         </div>
       </section>

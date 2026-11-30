@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Trustspan | Release control for cryptographic changes</title>
-  <meta name="description" content="Trustspan is a self-hosted release control plane for certificate, trust-bundle, and signing-key changes. Rehearse the rollout and verify the result in staging.">
+  <title>Trustspan | Release decisions and verified rollback</title>
+  <meta name="description" content="Use signed staging evidence to approve or block certificate, trust-bundle, and signing-key changes. Verify that rollback restores the workload.">
   <meta name="theme-color" content="#0a1220">
-  <meta property="og:title" content="Trustspan | Release control for cryptographic changes">
-  <meta property="og:description" content="Rehearse certificate and trust changes, verify the rollout and recovery, and share signed staging evidence.">
+  <meta property="og:title" content="Trustspan | Release decisions and verified rollback">
+  <meta property="og:description" content="Decide whether a cryptographic change is ready to ship and verify that rollback restores the workload.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://trustspan.app/">
   <meta property="og:image" content="https://trustspan.app/bridge.webp">
   <link rel="canonical" href="https://trustspan.app/">
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css?v=site-refresh">
+  <link rel="stylesheet" href="/style.css?v=release-polish">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -33,13 +33,14 @@
     <section class="hero hero-home" aria-labelledby="headline">
       <div class="wrap hero-inner">
         <div class="hero-copy">
-          <p class="eyebrow">Self-hosted cryptographic release control</p>
-          <h1 id="headline">Change cryptography <em>with proof.</em></h1>
-          <p class="lead">Stage certificate, trust-bundle, and signing-key changes. Approve the exact revision, verify what reached the workload, and prove recovery.</p>
+          <p class="eyebrow">Release control for cryptographic changes</p>
+          <h1 id="headline">Decide if it’s ready to ship. <em>Verify rollback.</em></h1>
+          <p class="lead">Use signed staging evidence to approve or block certificate, trust-bundle, and signing-key changes. Confirm the approved revision is running and that rollback restores the workload.</p>
           <div class="actions">
-            <a class="button primary" href="/evidence/#release-control">Explore the evidence</a>
+            <a class="button primary" href="/evidence/#release-control">Review the staging evidence</a>
             <a class="button secondary" href="https://github.com/iamfatness/Trustspan/blob/v0.6.0/docs/release-v0.6.md">Run a staging rehearsal</a>
           </div>
+          <p class="hero-note report-actions"><a href="/evidence/#release-candidate">Review the Trustspan 1.0 release candidate</a></p>
         </div>
 
         <section class="decision" aria-labelledby="decision-title">

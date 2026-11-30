@@ -91,7 +91,7 @@ a:hover { color: var(--mint); }
 .repo { border: 1px solid var(--line); border-radius: .5rem; padding-inline: .875rem; }
 .repo:hover { border-color: #66819b; }
 
-.hero { background: radial-gradient(ellipse at 95% 0%, #173040, transparent 65%), var(--ink); }
+.hero { background: #0e1928; }
 
 .hero-home {
   position: relative;
@@ -110,7 +110,7 @@ a:hover { color: var(--mint); }
     url('/bridge.webp') center 54% / cover no-repeat;
 }
 
-.hero-inner { padding-block: clamp(3rem, 7vw, 6.25rem); }
+.hero-inner { padding-block: clamp(2.5rem, 5.5vw, 4.75rem); }
 
 .hero-home .hero-inner {
   display: grid;
@@ -130,16 +130,15 @@ a:hover { color: var(--mint); }
 }
 
 h1, h2, h3 { font-family: var(--heading); margin: 0; }
-h1, h2 { line-height: 1.04; letter-spacing: -.06em; text-wrap: balance; }
-h1 { font-size: clamp(3.15rem, 6.35vw, 6rem); }
+h1, h2 { line-height: 1.1; letter-spacing: -.04em; text-wrap: balance; }
+h1 { font-size: clamp(2.125rem, 4.4vw, 3.5rem); }
 h1 em { color: var(--mint); font-style: normal; display: block; }
-h2 { font-size: clamp(2.05rem, 4.25vw, 3.625rem); }
+h2 { font-size: clamp(1.75rem, 3.2vw, 2.75rem); }
 h3 { font-size: 1.28rem; line-height: 1.22; letter-spacing: -.025em; }
-.hero-copy h1, .hero-page h1 { text-wrap: wrap; }
 
 .lead {
   color: #dae6f3;
-  font-size: clamp(1.0625rem, 1.6vw, 1.25rem);
+  font-size: clamp(1.0625rem, 1.35vw, 1.125rem);
   max-width: 37rem;
   margin: 1.25rem 0 1.75rem;
 }
@@ -169,11 +168,10 @@ h3 { font-size: 1.28rem; line-height: 1.22; letter-spacing: -.025em; }
   border: 1px solid #47647d;
   border-radius: .875rem;
   background: #0c1727;
-  box-shadow: 0 1.5rem 4.5rem #030a1575;
 }
 
 .decision-header { padding: clamp(1.125rem, 2.5vw, 1.75rem); }
-.decision-header h2 { font-size: clamp(1.65rem, 2.7vw, 2.5rem); letter-spacing: -.04em; text-wrap: wrap; }
+.decision-header h2 { font-size: clamp(1.5rem, 2.25vw, 2rem); text-wrap: wrap; }
 .decision-header p { margin: .5rem 0 0; color: var(--muted); }
 .decision-header .eyebrow { margin: 0 0 .6rem; color: var(--mint); }
 
@@ -233,7 +231,7 @@ details summary:focus-visible { outline-offset: -3px; }
 .proof-items dt { color: var(--muted); font-size: .875rem; }
 .proof-items dd { margin: .15rem 0 0; font-weight: 650; }
 
-.section { padding-block: clamp(3.25rem, 7vw, 6.25rem); }
+.section { padding-block: clamp(2.75rem, 5.25vw, 4.75rem); }
 .section-heading { margin-bottom: 1.9rem; }
 .section-heading h2 { max-width: 45rem; text-wrap: wrap; }
 .section-intro { max-width: 43rem; margin: .8rem 0 0; }
@@ -301,8 +299,7 @@ details summary:focus-visible { outline-offset: -3px; }
   @keyframes reveal { from { opacity: .68; } to { opacity: 1; } }
 }
 
-.hero-page h1 { font-size: clamp(2.75rem, 6.1vw, 5rem); }
-.hero-page .hero-inner { padding-block: clamp(2.75rem, 6vw, 5rem); }
+.hero-page h1 { font-size: clamp(2rem, 3.6vw, 3rem); text-wrap: wrap; }
 .hero-page .lead:last-child { margin-bottom: 0; }
 .hero-note { margin: 1rem 0 0; color: var(--muted); }
 
@@ -310,7 +307,7 @@ details summary:focus-visible { outline-offset: -3px; }
 .report-body { width: min(68rem, calc(100% - 2 * clamp(1.125rem, 4.3vw, 3.5rem))); }
 .report-body > section + section { border-top: 1px solid var(--line); margin-top: 2.75rem; padding-top: 2.75rem; }
 .report-body section, .section[id] { scroll-margin-top: 1rem; }
-.report-body h2 { font-size: clamp(1.8rem, 3.5vw, 2.75rem); text-wrap: wrap; }
+.report-body h2 { font-size: clamp(1.625rem, 2.8vw, 2.25rem); text-wrap: wrap; }
 .report-body p { color: var(--muted); max-width: 53rem; }
 .report-body ul { padding-inline-start: 1.35rem; color: var(--muted); }
 
@@ -382,7 +379,6 @@ footer { background: #09121f; }
   .proof-items, .workflow-grid, .detail { grid-template-columns: minmax(0, 1fr); }
   .proof-items div { padding: .65rem 0; border: 0; border-block-start: 1px solid var(--line); }
   .decision-rows summary { gap: .5rem; }
-  .hero-copy h1 { font-size: clamp(2.6rem, 12vw, 4rem); }
 }
 
 .readiness-steps { margin-top: 1.25rem; }

@@ -7,7 +7,9 @@ export default {
     if (!['GET', 'HEAD'].includes(request.method)) {
       return new Response('Method not allowed', { status: 405, headers: { Allow: 'GET, HEAD' } });
     }
-    if (url.hostname === 'trustspan.iamfatness.us') {
+    const isLegacyHost = url.hostname === 'trustspan.iamfatness.us';
+    const isInsecureCanonical = url.hostname === 'trustspan.app' && url.protocol === 'http:';
+    if (isLegacyHost || isInsecureCanonical) {
       url.protocol = 'https:';
       url.hostname = 'trustspan.app';
       url.port = '';
