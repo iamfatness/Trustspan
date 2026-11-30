@@ -1324,15 +1324,16 @@ try {
       actionAccess: dnsWriteAccess, actions: [dnsChange, dsRetirement, dsPublication].filter(Boolean) } });
   });
   await settingsView.selectOption('dns-providers');
-  await page.getByLabel('DNS connection ID').fill(discoveryRequest.id);
-  await page.getByLabel('DNS connection name').fill('Checkout DNS');
+  const cloudflareEditor = page.getByText('Add Cloudflare DNS connection', { exact: true }).locator('..');
+  await cloudflareEditor.getByLabel('DNS connection ID').fill(discoveryRequest.id);
+  await cloudflareEditor.getByLabel('DNS connection name').fill('Checkout DNS');
   await page.getByLabel('Cloudflare account ID').fill(dnsAccount);
   await page.getByLabel('Cloudflare DNS read token').fill(discoveryRequest.token);
   await page.getByText('Find Cloudflare zones', { exact: true }).click();
   await page.getByRole('button', { name: 'Discover DNS zones' }).click();
   await page.getByText('1 zone found', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Add selected DNS zone' }).click();
-  await page.getByText('Enter a zone manually', { exact: true }).click();
+  await cloudflareEditor.getByText('Enter a zone manually', { exact: true }).click();
   await page.getByLabel('Cloudflare zone name', { exact: true }).fill(manualZone.name);
   await page.getByLabel('Cloudflare zone ID', { exact: true }).fill(manualZone.id);
   await page.getByRole('button', { name: 'Add manual DNS zone' }).click();
@@ -1480,9 +1481,11 @@ try {
   });
   await settingsView.selectOption('topology');
   await settingsView.selectOption('dns-providers');
-  await page.getByText('Add Route 53 DNS connection', { exact: true }).click();
-  await page.getByLabel('DNS connection ID').fill('route53-dns');
-  await page.getByLabel('DNS connection name').fill('Checkout Route 53');
+  const routeHeading = page.getByText('Add Route 53 DNS connection', { exact: true });
+  await routeHeading.click();
+  const routeEditor = routeHeading.locator('..');
+  await routeEditor.getByLabel('DNS connection ID').fill('route53-dns');
+  await routeEditor.getByLabel('DNS connection name').fill('Checkout Route 53');
   await page.getByLabel('Route 53 inventory role').selectOption(routeReadRole);
   await page.getByText('Find Route 53 zones', { exact: true }).click();
   await page.getByRole('button', { name: 'Discover DNS zones' }).click();
@@ -1532,6 +1535,68 @@ try {
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-route53-change-' + width + '.png'),
     });
   }
+  await page.unroute('**' + dnsAPI);
+  await page.unroute('**' + dnsDiscoveryAPI);
+  await page.unroute('**' + dnsAssociationAPI);
+  const azureDnsConfig = { tenantId: '11111111-1111-1111-1111-111111111111', clientId: '22222222-2222-2222-2222-222222222222',
+    subscriptionId: '33333333-3333-3333-3333-333333333333' };
+  const arm = '/subscriptions/' + azureDnsConfig.subscriptionId + '/resourcegroups/checkout/providers/microsoft.network/';
+  const azurePublic = { id: arm + 'dnszones/corp.example', name: 'corp.example', visibility: 'public' };
+  const azurePrivate = { id: arm + 'privatednszones/corp.example', name: 'corp.example', visibility: 'private' };
+  const azurePolicy = { ...routePolicy, association: null };
+  let azureDnsSource = null;
+  const azureConnection = { id: 'checkout-azure-dns', revision: null, token: 'fixture-azure-dns-secret' };
+  await page.route('**' + dnsDiscoveryAPI, async route => {
+    assert.deepEqual(route.request().postDataJSON(), { ...azureConnection, kind: 'azure-dns', azure: azureDnsConfig });
+    await route.fulfill({ json: { zones: [azurePublic, azurePrivate], partial: false } });
+  });
+  await page.route('**' + dnsAPI, async route => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON();
+      assert.deepEqual(body, { ...azureConnection, configuration: { kind: 'azure-dns',
+        label: 'Checkout Azure DNS', azure: azureDnsConfig, intervalMinutes: 5, zones: [azurePublic, azurePrivate] } });
+      azureDnsSource = { id: body.id, revision: hash('azure-dns-source'), ...body.configuration };
+    }
+    const sources = azureDnsSource ? [{ ...azureDnsSource, zones: azureDnsSource.zones.map(zone => ({ ...zone, coverage: 'current',
+      observation: { status: 'active', recordsCount: 1, nameservers: [], observedAt: new Date().toISOString(),
+        dnssec: { status: zone.visibility === 'private' ? 'not-applicable' : 'active' } }, paths: [],
+    })) }] : [];
+    await route.fulfill({ json: { storageReady: true, sources, policies: [azurePolicy], actionAccess: {}, actions: [] } });
+  });
+  await page.route('**' + dnsAssociationAPI, async route => {
+    const body = route.request().postDataJSON();
+    assert.deepEqual(body, { workflow: 'checkout', path: edges[0].id, association: { source: azureConnection.id, zone: azurePrivate.id } });
+    azurePolicy.association = body.association;
+    await route.fulfill({ json: { saved: true } });
+  });
+  await settingsView.selectOption('topology');
+  await settingsView.selectOption('dns-providers');
+  const azureHeading = page.getByText('Add Azure DNS connection', { exact: true });
+  await azureHeading.click();
+  const azureEditor = azureHeading.locator('..');
+  await azureEditor.getByLabel('DNS connection ID').fill(azureConnection.id);
+  await azureEditor.getByLabel('DNS connection name').fill('Checkout Azure DNS');
+  await azureEditor.getByLabel('Azure DNS tenant ID').fill(azureDnsConfig.tenantId);
+  await azureEditor.getByLabel('Azure DNS application ID').fill(azureDnsConfig.clientId);
+  await azureEditor.getByLabel('Azure DNS subscription ID').fill(azureDnsConfig.subscriptionId);
+  await azureEditor.getByLabel('Azure DNS application secret').fill(azureConnection.token);
+  await azureEditor.getByText('Find Azure DNS zones', { exact: true }).click();
+  await azureEditor.getByRole('button', { name: 'Discover DNS zones' }).click();
+  await azureEditor.getByLabel('Discovered DNS zone').selectOption(azurePublic.id);
+  await azureEditor.getByRole('button', { name: 'Add selected DNS zone' }).click();
+  await azureEditor.getByText('Enter a zone manually', { exact: true }).click();
+  await azureEditor.getByLabel('Azure DNS zone name').fill(azurePrivate.name);
+  await azureEditor.getByLabel('Azure DNS zone ID').fill(azurePrivate.id);
+  await azureEditor.getByLabel('Azure DNS zone visibility').selectOption('private');
+  await azureEditor.getByRole('button', { name: 'Add manual DNS zone' }).click();
+  await azureEditor.getByRole('button', { name: 'Save DNS provider connection' }).click();
+  const privateAzureZone = page.getByText('corp.example · private · current · active', { exact: true });
+  await privateAzureZone.waitFor();
+  await page.getByText('Checkout · ' + routeHost, { exact: true }).click();
+  await page.getByLabel('Provider zone for ' + routeHost).selectOption(azureConnection.id + '|' + azurePrivate.id);
+  await page.getByRole('button', { name: 'Save workflow DNS zone' }).click();
+  await privateAzureZone.click();
+  assert.equal(await page.getByText(/DNS write access/).count(), 0);
   const westTarget = 'west-fixture';
   const westVersion = hash('west workflow');
   const eastRelease = 'a'.repeat(32);

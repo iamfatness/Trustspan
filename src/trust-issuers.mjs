@@ -3,6 +3,7 @@ import { X509Certificate } from 'node:crypto';
 import { hash, identifier, requireShape } from './release-state.mjs';
 import { caConfigName, validateAdcsInventory } from './trust-adcs.mjs';
 import { freshness, openSignedEnvelope } from './operator-evidence.mjs';
+import { azureBearer, azureGuid } from './trust-azure-auth.mjs';
 
 const certSerial = /^[a-f0-9]{2}(?:[:-][a-f0-9]{2}){1,63}$/i;
 export const digiId = /^[1-9][0-9]{0,14}$/;
@@ -12,7 +13,6 @@ const day = 86400000;
 const azureApiVersion = '2025-07-01';
 const azureVaultOrigin = /^https:\/\/[a-z][a-z0-9-]{1,22}[a-z0-9]\.vault\.azure\.net$/;
 const azureCertificateName = /^[a-z0-9-]{1,127}$/;
-const azureId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 async function get(fetcher, origin, path, headers, pem = false, body, method = 'POST') {
   const response = await fetcher(new URL(path, origin), { headers, redirect: 'error', signal: AbortSignal.timeout(15000),
@@ -116,18 +116,9 @@ async function azureOperation(provider, fetcher, headers, name) {
 }
 
 async function readAzureVault(provider, secret, fetcher, previous) {
-  const { tenantId, clientId, certificates: enrolled } = provider.azure;
-  const response = await fetcher(new URL('/' + tenantId + '/oauth2/v2.0/token', 'https://login.microsoftonline.com'), {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
-    headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-    body: new URLSearchParams({ grant_type: 'client_credentials', client_id: clientId, client_secret: secret,
-      scope: 'https://vault.azure.net/.default' }),
-  });
-  const auth = await issuerResponse(response);
-  assert.ok(typeof auth?.token_type === 'string' && auth.token_type.toLowerCase() === 'bearer' &&
-    typeof auth.access_token === 'string' && /^[a-z0-9._~+/=-]{1,16384}$/i.test(auth.access_token),
-  'Microsoft Entra did not issue a Key Vault bearer token');
-  const headers = { authorization: 'Bearer ' + auth.access_token, accept: 'application/json' };
+  const { certificates: enrolled } = provider.azure;
+  const token = await azureBearer(provider.azure, secret, 'https://vault.azure.net/.default', fetcher);
+  const headers = { authorization: 'Bearer ' + token, accept: 'application/json' };
   const names = new Set(enrolled);
   const pages = new Set();
   let next = enrolled.length ? null : '/certificates?api-version=' + azureApiVersion + '&maxresults=25&includePending=true';
@@ -352,8 +343,8 @@ export class IssuerLifecycle {
           assert.ok(azureVaultOrigin.test(origin) && scope === '' && namespace === '', 'Use a public Azure Key Vault HTTPS origin and an Entra application');
           requireShape(input.provider.azure, ['tenantId', 'clientId', 'certificates']);
           const { tenantId, clientId, certificates } = input.provider.azure;
-          assert.match(tenantId, azureId, 'Enter the Microsoft Entra tenant ID');
-          assert.match(clientId, azureId, 'Enter the Microsoft Entra application ID');
+          assert.match(tenantId, azureGuid, 'Enter the Microsoft Entra tenant ID');
+          assert.match(clientId, azureGuid, 'Enter the Microsoft Entra application ID');
           assert.ok(Array.isArray(certificates) && certificates.length <= 100 &&
             certificates.every(name => typeof name === 'string' && azureCertificateName.test(name.toLowerCase())),
           'Enter up to 100 Key Vault certificate names');

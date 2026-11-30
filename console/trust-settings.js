@@ -1738,29 +1738,35 @@ export function mountTrustSettings(request, downloadTrustRecord) {
 
   function renderDnsProviders(parent, view, target) {
     const editable = target.integrations && view.storageReady;
-    const providerName = kind => kind === 'route53' ? 'Route 53' : 'Cloudflare';
+    const providerName = kind => ({ route53: 'Route 53', 'azure-dns': 'Azure DNS', cloudflare: 'Cloudflare' }[kind] ?? 'Cloudflare');
     const recordText = row => row.type === 'DS' ?
       [row.content.keyTag, row.content.algorithm, row.content.digestType, row.content.digest].join(' ') : row.content;
-    const ttlText = (ttl, provider) => ttl === 1 && provider !== 'route53' ? 'Auto TTL' : ttl + ' s';
+    const ttlText = (ttl, provider) => ttl === 1 && (!provider || provider === 'cloudflare') ? 'Auto TTL' : ttl + ' s';
     function editor(container, source, kind = source?.kind ?? 'cloudflare') {
       const route = kind === 'route53';
+      const azure = kind === 'azure-dns';
+      const scoped = route || azure;
       const provider = providerName(kind);
       const form = node(container, 'form', '', 'trust-settings-form');
       const id = field(form, 'DNS connection ID', { value: source?.id ?? '' });
       id.pattern = '[a-z][a-z0-9-]{0,62}';
       id.readOnly = Boolean(source);
       const name = field(form, 'DNS connection name', { value: source?.label });
-      const account = route ? null : field(form, 'Cloudflare account ID', { value: source?.accountId });
+      const account = scoped ? null : field(form, 'Cloudflare account ID', { value: source?.accountId });
+      const tenant = azure ? field(form, 'Azure DNS tenant ID', { value: source?.azure?.tenantId }) : null;
+      const application = azure ? field(form, 'Azure DNS application ID', { value: source?.azure?.clientId }) : null;
+      const subscription = azure ? field(form, 'Azure DNS subscription ID', { value: source?.azure?.subscriptionId }) : null;
+      const azureSettings = () => ({ tenantId: tenant.value.trim(), clientId: application.value.trim(), subscriptionId: subscription.value.trim() });
       if (account) account.pattern = '[a-f0-9]{32}';
       const role = route ? field(form, 'Route 53 inventory role', { value: source?.readRole,
         choices: [['', 'Choose an approved role'], ...(view.route53Roles ?? []).map(arn => [arn, arn])] }) : null;
       const interval = field(form, 'DNS refresh interval in minutes', { type: 'number', value: source?.intervalMinutes ?? 5 });
       interval.min = '1';
       interval.max = '1440';
-      const token = route ? null : field(form, 'Cloudflare DNS read token', { type: 'password', optional: Boolean(source),
-        hint: 'Use Zone Read and DNS Read on the selected zones.' });
+      const token = route ? null : field(form, azure ? 'Azure DNS application secret' : 'Cloudflare DNS read token',
+        { type: 'password', optional: Boolean(source), hint: azure ? 'Use an Entra application with DNS read access.' : 'Use Zone Read and DNS Read on the selected zones.' });
       const chosen = new Map((source?.zones ?? []).map(zone =>
-        [zone.id, { id: zone.id, name: zone.name, ...(route && { visibility: zone.visibility }) }]));
+        [zone.id, { id: zone.id, name: zone.name, ...(scoped && { visibility: zone.visibility }) }]));
       const selected = node(form, 'div');
       const selectedStatus = node(form, 'p', '', 'meta');
       selectedStatus.setAttribute('role', 'status');
@@ -1768,7 +1774,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         selected.replaceChildren();
         for (const zone of chosen.values()) {
           const row = node(selected, 'div', '', 'trust-heading');
-          node(row, 'span', [zone.name, zone.visibility, ...(route ? [zone.id] : [])].filter(Boolean).join(' · '));
+          node(row, 'span', [zone.name, zone.visibility, ...(scoped ? [zone.id] : [])].filter(Boolean).join(' · '));
           const remove = node(row, 'button', 'Remove ' + zone.name, 'plain');
           remove.type = 'button';
           remove.addEventListener('click', () => { chosen.delete(zone.id); showSelected(); });
@@ -1793,27 +1799,30 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const results = node(discover, 'div');
       const resetDiscovery = () => { results.replaceChildren(); lookupStatus.textContent = ''; };
       account?.addEventListener('input', resetDiscovery);
+      for (const field of [tenant, application, subscription]) field?.addEventListener('input', resetDiscovery);
       token?.addEventListener('input', resetDiscovery);
       role?.addEventListener('change', resetDiscovery);
       lookup.addEventListener('click', async () => {
         const draft = { id: id.value.trim(), revision: source?.revision ?? null,
-          ...(route ? { kind, readRole: role.value } : { accountId: account.value.trim(), token: token.value.trim() }) };
+          ...(route ? { kind, readRole: role.value } : azure ? { kind, azure: azureSettings(), token: token.value.trim() } :
+            { accountId: account.value.trim(), token: token.value.trim() }) };
         lookup.disabled = true;
         resetDiscovery();
         lookupStatus.textContent = 'Reading account zones…';
         try {
           const data = await api('dns-provider-discovery', draft);
-          if (route ? draft.readRole !== role.value : draft.accountId !== account.value.trim() || draft.token !== token.value.trim()) return;
+          if (route ? draft.readRole !== role.value : draft.token !== token.value.trim() ||
+            (azure ? JSON.stringify(draft.azure) !== JSON.stringify(azureSettings()) : draft.accountId !== account.value.trim())) return;
           lookupStatus.textContent = (data.zones.length ? data.zones.length + (data.zones.length === 1 ? ' zone found' : ' zones found') :
-            'No zones found in this account') + (data.partial ? ' · Partial coverage' : '');
+            'No zones found') + (data.partial ? ' · Partial coverage' : '');
           if (!data.zones.length) return;
           const choice = field(results, 'Discovered DNS zone', { value: data.zones[0].id,
-            choices: data.zones.map(zone => [zone.id, [zone.name, zone.visibility, ...(route ? [zone.id] : [])].filter(Boolean).join(' · ')]) });
+            choices: data.zones.map(zone => [zone.id, [zone.name, zone.visibility, ...(scoped ? [zone.id] : [])].filter(Boolean).join(' · ')]) });
           const add = node(results, 'button', 'Add selected DNS zone', 'plain');
           add.type = 'button';
           add.addEventListener('click', () => {
             const zone = data.zones.find(item => item.id === choice.value);
-            if (zone) addZone({ id: zone.id, name: zone.name, ...(route && { visibility: zone.visibility }) });
+            if (zone) addZone({ id: zone.id, name: zone.name, ...(scoped && { visibility: zone.visibility }) });
           });
         } catch (error) { lookupStatus.textContent = error.message; }
         finally { lookup.disabled = false; }
@@ -1822,17 +1831,18 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       node(manual, 'summary', 'Enter a zone manually');
       const manualName = field(manual, provider + ' zone name', { optional: true });
       const manualId = field(manual, provider + ' zone ID', { optional: true });
-      const visibility = route ? field(manual, 'Route 53 zone visibility', { choices: [['public', 'Public'], ['private', 'Private']], value: 'public' }) : null;
+      const visibility = scoped ? field(manual, provider + ' zone visibility', { choices: [['public', 'Public'], ['private', 'Private']], value: 'public' }) : null;
       const addManual = node(manual, 'button', 'Add manual DNS zone', 'plain');
       addManual.type = 'button';
       addManual.addEventListener('click', () => {
         const name = manualName.value.trim();
-        const id = manualId.value.trim();
-        if (!name || !(route ? /^Z[A-Z0-9]{1,31}$/ : /^[a-f0-9]{32}$/).test(id)) {
-          selectedStatus.textContent = route ? 'Enter a zone name and its Route 53 hosted zone ID.' : 'Enter the zone name and its 32-character Cloudflare ID.';
+        const id = azure ? manualId.value.trim().toLowerCase() : manualId.value.trim();
+        if (!name || !(route ? /^Z[A-Z0-9]{1,31}$/ : azure ? /^\/subscriptions\// : /^[a-f0-9]{32}$/).test(id)) {
+          selectedStatus.textContent = route ? 'Enter a zone name and its Route 53 hosted zone ID.' : azure ?
+            'Enter a zone name and its full Azure resource ID.' : 'Enter the zone name and its 32-character Cloudflare ID.';
           return;
         }
-        addZone({ name, id, ...(route && { visibility: visibility.value }) });
+        addZone({ name, id, ...(scoped && { visibility: visibility.value }) });
         manualName.value = '';
         manualId.value = '';
       });
@@ -1840,7 +1850,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         if (!chosen.size) throw new Error('Select at least one DNS zone.');
         await api('dns-providers', { id: id.value.trim(), revision: source?.revision ?? null, token: token?.value.trim() ?? '',
           configuration: { label: name.value.trim(), intervalMinutes: interval.valueAsNumber, zones: [...chosen.values()],
-            ...(route ? { kind, readRole: role.value } : { accountId: account.value.trim() }) } });
+            ...(route ? { kind, readRole: role.value } : azure ? { kind, azure: azureSettings() } : { accountId: account.value.trim() }) } });
         await render();
       });
     }
@@ -2079,8 +2089,10 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           if (provider.nameservers.length) node(detail, 'p', 'Provider nameservers · ' + provider.nameservers.join(', '), 'meta');
           recordList(detail, zone, source);
         }
-        writeAccess(detail, source, zone);
-        recordSetEditor(detail, source, zone);
+        if (source.kind !== 'azure-dns') {
+          writeAccess(detail, source, zone);
+          recordSetEditor(detail, source, zone);
+        }
         if (!zone.paths.length) node(detail, 'p', 'No monitored workflow DNS policy links this zone.', 'meta');
         for (const path of zone.paths) {
           const story = node(detail, 'div', '', 'trust-path');
@@ -2148,6 +2160,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       node(detail, 'summary', 'Add Cloudflare DNS connection');
       detail.open = view.sources.length === 0;
       editor(detail);
+      const azure = node(parent, 'details', '', 'trust-draft');
+      node(azure, 'summary', 'Add Azure DNS connection');
+      editor(azure, null, 'azure-dns');
     }
     if (target.integrations && view.route53Roles?.length) {
       const detail = node(parent, 'details', '', 'trust-draft');

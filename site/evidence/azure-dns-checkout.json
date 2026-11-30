@@ -1,0 +1,293 @@
+{
+  "source": "Azure ARM and Entra fixtures with signed checkout resolver observations",
+  "verification": {
+    "manifest": {
+      "schemaVersion": 1,
+      "targetId": "azure-dns-stage",
+      "environment": "stage",
+      "topology": "operator-runner",
+      "profile": "gateway-tls",
+      "policySha256": "e3ceaef688d8ad1db04b4bb21e3b9fc782be99659125d2b4baf72adc7359d2cd"
+    },
+    "mode": "report",
+    "deploymentBinding": null,
+    "coordinatorKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAk1YDDvCiS/cVpIyEf7oVQLpKlwHcYgsHdunR8J17qEE=\n-----END PUBLIC KEY-----\n",
+    "trust": {
+      "schemaVersion": 1,
+      "environment": "stage",
+      "targetSha256": "23bfd4758f421749400b3689cb3d802c096b1d1c389620c8c7a66559c422bec5",
+      "maxObservationAgeSeconds": 120,
+      "maxApprovalAgeSeconds": 120,
+      "evidenceKeys": [
+        "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEArSuMvdpZt4zPOqMeQwySA3AUkt0BBdP1pY/VKtPGVTE=\n-----END PUBLIC KEY-----\n"
+      ],
+      "approvalKeys": [
+        "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAP51EpJ2Y84VGokViuQ0LKD8DsGCQpXkZxnZWXPwACYA=\n-----END PUBLIC KEY-----\n"
+      ]
+    }
+  },
+  "privateCheck": {
+    "protected": "eyJhbGciOiJFZERTQSIsInR5cCI6InRydXN0c3Bhbi13b3JrZmxvdy1jaGVjaytqd3MiLCJraWQiOiJmZjU1YzA5YzM4NWRkZmFkOGJmNzY0MjUwZjE5M2M2NTVlMGMyNDhmZjU0N2JkOWM2ZjRiYjM2OGU2MGQ5MGVjIn0",
+    "payload": "eyJkZXRhaWwiOiJGaXh0dXJlIGNoZWNrb3V0IHN1Y2NlZWRlZCIsImRucyI6eyJhZGRyZXNzZXMiOlsiMTAuNDAuMC43Il0sImF1dGhlbnRpY2F0ZWQiOmZhbHNlLCJkZXRhaWwiOiJGaXh0dXJlIHJlc29sdmVyIiwibmFtZSI6InBheS5jaGVja291dC5leGFtcGxlIiwicG9saWN5U2hhMjU2IjoiOTI1MTI2YmI5N2Y5MjNkZjQzZjIzOWIyNDdhYWY2ZDM2N2ZhMWEzNjIwNWQxYTE1NjM1OWMzODM5Y2M1MGZhZSIsInJlc29sdmVyIjoic3lzdGVtIiwicmVzb2x2ZXJTaGEyNTYiOm51bGwsInN0YXR1cyI6InJlc29sdmVkIiwidHlwZSI6IkEiLCJ6b25lIjoiY2hlY2tvdXQuZXhhbXBsZSJ9LCJpZGVudGl0eVNoYTI1NiI6IjFiZGYxYmQxZmMyZmJiNGE0YjIzNDNmZjUzYWNlOTBmZmE0MmZjZWE5NDI1M2FhNGExZjM1ZGI0MjkyMjA5MzEiLCJraW5kIjoid29ya2Zsb3ctY2hlY2siLCJsYW5lIjoibGl2ZSIsIm9ic2VydmVkQXQiOiIyMDI2LTExLTMwVDE1OjQ3OjIzLjkyNloiLCJvcGVyYXRpb24iOiJwYXNzZWQiLCJwYXRoIjoiMjZlZTgyM2FjOTI0YWRlZmUwMjE0NTQwYTU2MzQ0YWZkMzUyYjA2ZWUxYjZjYjA4M2MzMWI3OWYyOGEyNjAzYiIsInBvbGljeSI6ImUwYTBkOTIwNmIwMDFlOGMwMjc0YWQ0MTIwM2U4M2MwN2VjMDRiNDE1YzUzNzI3OTIwMTc2MWQ5ODZiYThkY2UiLCJzY2hlbWFWZXJzaW9uIjoxLCJ0YXJnZXRTaGEyNTYiOiIyM2JmZDQ3NThmNDIxNzQ5NDAwYjM2ODljYjNkODAyYzA5NmIxZDFjMzg5NjIwYzhjN2E2NjU1OWM0MjJiZWM1IiwidHJ1c3QiOiJhY2NlcHRlZCIsInZlcnNpb24iOiI1ODhlMDQ1M2U0N2YwYzhkNmNlMzdkMTE5MzQwZGUyNjFjMmQyMWUzNzkwOTY3NWEyZGVkMjI4ODVlZDE1ZjFlIiwid29ya2Zsb3ciOiJjaGVja291dCJ9",
+    "signature": "dTk3Cj10E9rSohdcd2gl-zSDhKHUj9koEyOitVVIghWWSuIF1FUGFDUgvzwMoBsJfznLP9uDJs3W0JTAMqIGCg"
+  },
+  "afterPrivateCheck": {
+    "protected": "eyJhbGciOiJFZERTQSIsInR5cCI6InRydXN0c3Bhbi13b3JrZmxvdy1jaGVjaytqd3MiLCJraWQiOiJmZjU1YzA5YzM4NWRkZmFkOGJmNzY0MjUwZjE5M2M2NTVlMGMyNDhmZjU0N2JkOWM2ZjRiYjM2OGU2MGQ5MGVjIn0",
+    "payload": "eyJkZXRhaWwiOiJGaXh0dXJlIGNoZWNrb3V0IHN1Y2NlZWRlZCIsImRucyI6eyJhZGRyZXNzZXMiOlsiMTAuNDAuMC44Il0sImF1dGhlbnRpY2F0ZWQiOmZhbHNlLCJkZXRhaWwiOiJGaXh0dXJlIHJlc29sdmVyIiwibmFtZSI6InBheS5jaGVja291dC5leGFtcGxlIiwicG9saWN5U2hhMjU2IjoiOTI1MTI2YmI5N2Y5MjNkZjQzZjIzOWIyNDdhYWY2ZDM2N2ZhMWEzNjIwNWQxYTE1NjM1OWMzODM5Y2M1MGZhZSIsInJlc29sdmVyIjoic3lzdGVtIiwicmVzb2x2ZXJTaGEyNTYiOm51bGwsInN0YXR1cyI6InJlc29sdmVkIiwidHlwZSI6IkEiLCJ6b25lIjoiY2hlY2tvdXQuZXhhbXBsZSJ9LCJpZGVudGl0eVNoYTI1NiI6IjFiZGYxYmQxZmMyZmJiNGE0YjIzNDNmZjUzYWNlOTBmZmE0MmZjZWE5NDI1M2FhNGExZjM1ZGI0MjkyMjA5MzEiLCJraW5kIjoid29ya2Zsb3ctY2hlY2siLCJsYW5lIjoibGl2ZSIsIm9ic2VydmVkQXQiOiIyMDI2LTExLTMwVDE1OjQ3OjIzLjk0MVoiLCJvcGVyYXRpb24iOiJwYXNzZWQiLCJwYXRoIjoiMjZlZTgyM2FjOTI0YWRlZmUwMjE0NTQwYTU2MzQ0YWZkMzUyYjA2ZWUxYjZjYjA4M2MzMWI3OWYyOGEyNjAzYiIsInBvbGljeSI6ImUwYTBkOTIwNmIwMDFlOGMwMjc0YWQ0MTIwM2U4M2MwN2VjMDRiNDE1YzUzNzI3OTIwMTc2MWQ5ODZiYThkY2UiLCJzY2hlbWFWZXJzaW9uIjoxLCJ0YXJnZXRTaGEyNTYiOiIyM2JmZDQ3NThmNDIxNzQ5NDAwYjM2ODljYjNkODAyYzA5NmIxZDFjMzg5NjIwYzhjN2E2NjU1OWM0MjJiZWM1IiwidHJ1c3QiOiJhY2NlcHRlZCIsInZlcnNpb24iOiI1ODhlMDQ1M2U0N2YwYzhkNmNlMzdkMTE5MzQwZGUyNjFjMmQyMWUzNzkwOTY3NWEyZGVkMjI4ODVlZDE1ZjFlIiwid29ya2Zsb3ciOiJjaGVja291dCJ9",
+    "signature": "ybl_vVQq3qIvX_XEsO7vcPM8p503R_IxItxlmwB-1piwOzgcsmpeEhwC9sxpthZIsoFKnOYKyTffRSNNKL9kBg"
+  },
+  "publicCheck": {
+    "protected": "eyJhbGciOiJFZERTQSIsInR5cCI6InRydXN0c3Bhbi13b3JrZmxvdy1jaGVjaytqd3MiLCJraWQiOiJmZjU1YzA5YzM4NWRkZmFkOGJmNzY0MjUwZjE5M2M2NTVlMGMyNDhmZjU0N2JkOWM2ZjRiYjM2OGU2MGQ5MGVjIn0",
+    "payload": "eyJkZXRhaWwiOiJGaXh0dXJlIGNoZWNrb3V0IHN1Y2NlZWRlZCIsImRucyI6eyJhZGRyZXNzZXMiOlsiMTkyLjAuMi4yMSJdLCJhdXRoZW50aWNhdGVkIjpmYWxzZSwiZGV0YWlsIjoiRml4dHVyZSByZXNvbHZlciIsIm5hbWUiOiJwYXkuY2hlY2tvdXQuZXhhbXBsZSIsInBvbGljeVNoYTI1NiI6IjkyNTEyNmJiOTdmOTIzZGY0M2YyMzliMjQ3YWFmNmQzNjdmYTFhMzYyMDVkMWExNTYzNTljMzgzOWNjNTBmYWUiLCJyZXNvbHZlciI6InN5c3RlbSIsInJlc29sdmVyU2hhMjU2IjpudWxsLCJzdGF0dXMiOiJyZXNvbHZlZCIsInR5cGUiOiJBIiwiem9uZSI6ImNoZWNrb3V0LmV4YW1wbGUifSwiaWRlbnRpdHlTaGEyNTYiOiIxYmRmMWJkMWZjMmZiYjRhNGIyMzQzZmY1M2FjZTkwZmZhNDJmY2VhOTQyNTNhYTRhMWYzNWRiNDI5MjIwOTMxIiwia2luZCI6IndvcmtmbG93LWNoZWNrIiwibGFuZSI6ImxpdmUiLCJvYnNlcnZlZEF0IjoiMjAyNi0xMS0zMFQxNTo0NzoyMy45NTFaIiwib3BlcmF0aW9uIjoicGFzc2VkIiwicGF0aCI6IjI2ZWU4MjNhYzkyNGFkZWZlMDIxNDU0MGE1NjM0NGFmZDM1MmIwNmVlMWI2Y2IwODNjMzFiNzlmMjhhMjYwM2IiLCJwb2xpY3kiOiJlMGEwZDkyMDZiMDAxZThjMDI3NGFkNDEyMDNlODNjMDdlYzA0YjQxNWM1MzcyNzkyMDE3NjFkOTg2YmE4ZGNlIiwic2NoZW1hVmVyc2lvbiI6MSwidGFyZ2V0U2hhMjU2IjoiMjNiZmQ0NzU4ZjQyMTc0OTQwMGIzNjg5Y2IzZDgwMmMwOTZiMWQxYzM4OTYyMGM4YzdhNjY1NTljNDIyYmVjNSIsInRydXN0IjoiYWNjZXB0ZWQiLCJ2ZXJzaW9uIjoiNTg4ZTA0NTNlNDdmMGM4ZDZjZTM3ZDExOTM0MGRlMjYxYzJkMjFlMzc5MDk2NzVhMmRlZDIyODg1ZWQxNWYxZSIsIndvcmtmbG93IjoiY2hlY2tvdXQifQ",
+    "signature": "ahNwepYn7VELe0chwrhh53okHRKkR-ZskSL50pCrKaGHchVp94-sDEc0-3wP4m1SiLQn4g6BIVhu5xkYm1SBAQ"
+  },
+  "privateView": {
+    "id": "/subscriptions/33333333-4444-5555-6666-777777777777/resourcegroups/fixtures/providers/microsoft.network/privatednszones/checkout.example",
+    "name": "checkout.example",
+    "visibility": "private",
+    "observation": {
+      "id": "/subscriptions/33333333-4444-5555-6666-777777777777/resourcegroups/fixtures/providers/microsoft.network/privatednszones/checkout.example",
+      "name": "checkout.example",
+      "visibility": "private",
+      "status": "active",
+      "nameservers": [],
+      "recordsComplete": true,
+      "scanned": 1,
+      "dnssec": {
+        "status": "not applicable",
+        "expectedDsRecords": []
+      },
+      "partial": false,
+      "observedAt": "2026-11-30T15:47:23.918Z",
+      "recordsCount": 1
+    },
+    "coverage": "current",
+    "error": null,
+    "checkedAt": "2026-11-30T15:47:23.918Z",
+    "paths": [
+      {
+        "workflow": "checkout",
+        "name": "Checkout",
+        "path": "26ee823ac924adefe0214540a56344afd352b06ee1b6cb083c31b79f28a2603b",
+        "from": "Checkout",
+        "to": "Payment API",
+        "owner": {
+          "id": "payments",
+          "name": "Payments support"
+        },
+        "vantage": null,
+        "hostname": "pay.checkout.example",
+        "observedAt": "2026-11-30T15:47:23.926Z",
+        "resolver": {
+          "addresses": [
+            "10.40.0.7"
+          ],
+          "authenticated": false,
+          "detail": "Fixture resolver",
+          "name": "pay.checkout.example",
+          "policySha256": "925126bb97f923df43f239b247aaf6d367fa1a36205d1a156359c3839cc50fae",
+          "resolver": "system",
+          "resolverSha256": null,
+          "status": "resolved",
+          "type": "A",
+          "zone": "checkout.example"
+        },
+        "relations": {
+          "address": "match",
+          "nameservers": "unverified",
+          "caa": "unverified",
+          "delegation": "unverified"
+        }
+      }
+    ]
+  },
+  "beforePrivateRecovery": {
+    "id": "/subscriptions/33333333-4444-5555-6666-777777777777/resourcegroups/fixtures/providers/microsoft.network/privatednszones/checkout.example",
+    "name": "checkout.example",
+    "visibility": "private",
+    "observation": {
+      "id": "/subscriptions/33333333-4444-5555-6666-777777777777/resourcegroups/fixtures/providers/microsoft.network/privatednszones/checkout.example",
+      "name": "checkout.example",
+      "visibility": "private",
+      "status": "active",
+      "nameservers": [],
+      "recordsComplete": true,
+      "scanned": 1,
+      "dnssec": {
+        "status": "not applicable",
+        "expectedDsRecords": []
+      },
+      "partial": false,
+      "observedAt": "2026-11-30T15:47:23.933Z",
+      "recordsCount": 1
+    },
+    "coverage": "current",
+    "error": null,
+    "checkedAt": "2026-11-30T15:47:23.933Z",
+    "paths": [
+      {
+        "workflow": "checkout",
+        "name": "Checkout",
+        "path": "26ee823ac924adefe0214540a56344afd352b06ee1b6cb083c31b79f28a2603b",
+        "from": "Checkout",
+        "to": "Payment API",
+        "owner": {
+          "id": "payments",
+          "name": "Payments support"
+        },
+        "vantage": null,
+        "hostname": "pay.checkout.example",
+        "observedAt": "2026-11-30T15:47:23.926Z",
+        "resolver": {
+          "addresses": [
+            "10.40.0.7"
+          ],
+          "authenticated": false,
+          "detail": "Fixture resolver",
+          "name": "pay.checkout.example",
+          "policySha256": "925126bb97f923df43f239b247aaf6d367fa1a36205d1a156359c3839cc50fae",
+          "resolver": "system",
+          "resolverSha256": null,
+          "status": "resolved",
+          "type": "A",
+          "zone": "checkout.example"
+        },
+        "relations": {
+          "address": "different",
+          "nameservers": "unverified",
+          "caa": "unverified",
+          "delegation": "unverified"
+        }
+      }
+    ]
+  },
+  "afterPrivateRecovery": {
+    "id": "/subscriptions/33333333-4444-5555-6666-777777777777/resourcegroups/fixtures/providers/microsoft.network/privatednszones/checkout.example",
+    "name": "checkout.example",
+    "visibility": "private",
+    "observation": {
+      "id": "/subscriptions/33333333-4444-5555-6666-777777777777/resourcegroups/fixtures/providers/microsoft.network/privatednszones/checkout.example",
+      "name": "checkout.example",
+      "visibility": "private",
+      "status": "active",
+      "nameservers": [],
+      "recordsComplete": true,
+      "scanned": 1,
+      "dnssec": {
+        "status": "not applicable",
+        "expectedDsRecords": []
+      },
+      "partial": false,
+      "observedAt": "2026-11-30T15:47:23.933Z",
+      "recordsCount": 1
+    },
+    "coverage": "current",
+    "error": null,
+    "checkedAt": "2026-11-30T15:47:23.933Z",
+    "paths": [
+      {
+        "workflow": "checkout",
+        "name": "Checkout",
+        "path": "26ee823ac924adefe0214540a56344afd352b06ee1b6cb083c31b79f28a2603b",
+        "from": "Checkout",
+        "to": "Payment API",
+        "owner": {
+          "id": "payments",
+          "name": "Payments support"
+        },
+        "vantage": null,
+        "hostname": "pay.checkout.example",
+        "observedAt": "2026-11-30T15:47:23.941Z",
+        "resolver": {
+          "addresses": [
+            "10.40.0.8"
+          ],
+          "authenticated": false,
+          "detail": "Fixture resolver",
+          "name": "pay.checkout.example",
+          "policySha256": "925126bb97f923df43f239b247aaf6d367fa1a36205d1a156359c3839cc50fae",
+          "resolver": "system",
+          "resolverSha256": null,
+          "status": "resolved",
+          "type": "A",
+          "zone": "checkout.example"
+        },
+        "relations": {
+          "address": "match",
+          "nameservers": "unverified",
+          "caa": "unverified",
+          "delegation": "unverified"
+        }
+      }
+    ]
+  },
+  "publicView": {
+    "id": "/subscriptions/33333333-4444-5555-6666-777777777777/resourcegroups/fixtures/providers/microsoft.network/dnszones/checkout.example",
+    "name": "checkout.example",
+    "visibility": "public",
+    "observation": {
+      "id": "/subscriptions/33333333-4444-5555-6666-777777777777/resourcegroups/fixtures/providers/microsoft.network/dnszones/checkout.example",
+      "name": "checkout.example",
+      "visibility": "public",
+      "status": "active",
+      "nameservers": [
+        "ns1.example"
+      ],
+      "recordsComplete": true,
+      "scanned": 5,
+      "dnssec": {
+        "status": "active",
+        "expectedDsRecords": [
+          {
+            "keyTag": 1847,
+            "algorithm": 13,
+            "digestType": 2,
+            "digest": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+          }
+        ]
+      },
+      "partial": false,
+      "observedAt": "2026-11-30T15:47:23.946Z",
+      "recordsCount": 4
+    },
+    "coverage": "current",
+    "error": null,
+    "checkedAt": "2026-11-30T15:47:23.946Z",
+    "paths": [
+      {
+        "workflow": "checkout",
+        "name": "Checkout",
+        "path": "26ee823ac924adefe0214540a56344afd352b06ee1b6cb083c31b79f28a2603b",
+        "from": "Checkout",
+        "to": "Payment API",
+        "owner": {
+          "id": "payments",
+          "name": "Payments support"
+        },
+        "vantage": null,
+        "hostname": "pay.checkout.example",
+        "observedAt": "2026-11-30T15:47:23.951Z",
+        "resolver": {
+          "addresses": [
+            "192.0.2.21"
+          ],
+          "authenticated": false,
+          "detail": "Fixture resolver",
+          "name": "pay.checkout.example",
+          "policySha256": "925126bb97f923df43f239b247aaf6d367fa1a36205d1a156359c3839cc50fae",
+          "resolver": "system",
+          "resolverSha256": null,
+          "status": "resolved",
+          "type": "A",
+          "zone": "checkout.example"
+        },
+        "relations": {
+          "address": "match",
+          "nameservers": "unverified",
+          "caa": "unverified",
+          "delegation": "unverified"
+        }
+      }
+    ]
+  }
+}
