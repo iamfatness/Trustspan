@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import { X509Certificate } from 'node:crypto';
 import { hash, identifier, requireShape } from './release-state.mjs';
 import { caConfigName, validateAdcsInventory } from './trust-adcs.mjs';
-import { freshness, openSignedEnvelope } from './operator-evidence.mjs';
+import { freshness, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { azureBearer, azureGuid } from './trust-azure-auth.mjs';
+import { ctFinding, ctOrigin, ctPolicy, isPublicCtHostname, readCertificateTransparency } from './trust-certificate-transparency.mjs';
+import { pathChecks } from './trust-vantages.mjs';
 
 const certSerial = /^[a-f0-9]{2}(?:[:-][a-f0-9]{2}){1,63}$/i;
 export const digiId = /^[1-9][0-9]{0,14}$/;
 const maxRecords = 500;
-const knownProviders = ['vault-pki', 'digicert', 'adcs', 'aws-acm', 'azure-key-vault'];
+const knownProviders = ['vault-pki', 'digicert', 'adcs', 'aws-acm', 'azure-key-vault', 'certificate-transparency'];
 const day = 86400000;
 const azureApiVersion = '2025-07-01';
 const azureVaultOrigin = /^https:\/\/[a-z][a-z0-9-]{1,22}[a-z0-9]\.vault\.azure\.net$/;
@@ -404,6 +406,19 @@ export class IssuerLifecycle {
     });
   }
 
+  ctBindings(target, now = Date.now()) {
+    const enrollment = new Map(this.readTopology(target).corrections?.filter(row => row.kind === 'dns')
+      .map(({ value }) => [value.workflow + ':' + value.path, value.config.name]) ?? []);
+    return this.trust.view(target, now).workflows.flatMap(workflow => workflow.health.paths.flatMap(path => {
+      const domain = enrollment.get(workflow.id + ':' + path.path.id);
+      if (!workflow.policy || !path.owner?.id || !isPublicCtHostname(domain)) return [];
+      return [{ domain, workflow: workflow.id, version: workflow.version, path: path.path.id, owner: path.owner,
+        name: workflow.name, from: path.path.from.name, to: path.path.to.name,
+        knownFingerprints: [...new Set(pathChecks(path).filter(check => check.evidence && check.status === 'healthy' && !check.ssh &&
+          check.identitySha256 && Date.parse(check.expiresAt) > now).map(check => check.identitySha256))].sort() }];
+    }));
+  }
+
   configure(target, actor, input) {
     requireShape(input, ['id', 'revision', 'provider', 'token']);
     assert.match(input.id, identifier);
@@ -419,7 +434,9 @@ export class IssuerLifecycle {
       }
       const isAcm = input.provider.kind === 'aws-acm';
       const isAzure = input.provider.kind === 'azure-key-vault';
-      requireShape(input.provider, ['kind', 'label', 'origin', 'scope', 'namespace', 'intervalMinutes', 'renewalDays', ...(isAcm ? ['aws'] : []), ...(isAzure ? ['azure'] : [])]);
+      const isCt = input.provider.kind === 'certificate-transparency';
+      requireShape(input.provider, ['kind', 'label', 'origin', 'scope', 'namespace', 'intervalMinutes', 'renewalDays',
+        ...(isAcm ? ['aws'] : []), ...(isAzure ? ['azure'] : []), ...(isCt ? ['ct'] : [])]);
       const { kind, label, scope, namespace, intervalMinutes, renewalDays } = input.provider;
       assert.ok(knownProviders.includes(kind), 'Choose a supported provider');
       assert.ok(typeof label === 'string' && label.trim() && label.length <= 160, 'Enter a provider label');
@@ -429,12 +446,23 @@ export class IssuerLifecycle {
       let secret = '';
       let aws;
       let azure;
+      let ct;
       if (isAcm) {
         assert.ok(this.acm && !input.provider.origin && !input.token && !namespace && !scope, 'ACM uses a scoped AWS role and Region');
         aws = this.acm.validate(target, input.provider.aws);
       } else if (kind === 'adcs') {
         assert.match(scope, caConfigName, 'Enter the AD CS machine\\CA name');
         assert.ok(!input.provider.origin && !input.token && !namespace, 'AD CS uses a signed collector and its Windows identity');
+      } else if (isCt) {
+        assert.ok(!input.provider.origin && !scope && !namespace, 'Certificate transparency uses the fixed CT Search endpoint');
+        ct = ctPolicy(input.provider.ct);
+        assert.ok(this.ctBindings(target).some(row => row.domain === ct.domain), 'Choose an enrolled public DNS name on an owned monitored workflow');
+        assert.ok(!this.providers(target).some(row => row.id !== input.id && row.config.ct?.domain === ct.domain),
+          'This public hostname already has a certificate transparency source');
+        assert.ok(typeof input.token === 'string' && input.token.length <= 4096 && !/[\s\0]/.test(input.token), 'Enter a valid CT Search API key');
+        assert.ok(input.token || prior?.config.kind === kind, 'Enter the CT Search API key');
+        origin = ctOrigin;
+        secret = input.token ? this.setup.secretBox(target, { token: input.token }) : prior.secret;
       } else {
         let url;
         try {
@@ -470,11 +498,15 @@ export class IssuerLifecycle {
         secret = input.token ? this.setup.secretBox(target, { token: input.token }) : prior.secret;
       }
       const config = { kind, label: label.trim(), origin, scope, namespace: namespace || '', intervalMinutes, renewalDays, ...(aws && { aws }),
-        ...(azure && { azure }) };
+        ...(azure && { azure }), ...(ct && { ct }) };
       const revision = hash({ config, secret, prior: prior?.revision ?? null });
       this.db.prepare('INSERT INTO trust_issuers VALUES (?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET' +
         ' revision=excluded.revision,config=excluded.config,secret=excluded.secret')
         .run(this.scope(target), input.id, revision, JSON.stringify(config), secret);
+      if (ct && prior?.config.ct?.domain === ct.domain) {
+        this.db.prepare('UPDATE trust_issuer_snapshots SET revision=? WHERE scope=? AND id=? AND revision=?')
+          .run(revision, this.scope(target), input.id, prior.revision);
+      }
       this.setup.audit(target, actor, 'save-issuer', input.id);
     });
   }
@@ -518,6 +550,12 @@ export class IssuerLifecycle {
       const azureOperations = new Map((current?.operations ?? []).map(operation => [operation.name, operation]));
       const coverage = !current ? 'unverified' : source.error || now - Date.parse(current.observedAt) > source.intervalMinutes * 120000 ?
         'stale' : current.complete ? 'current' : 'partial';
+      if (source.kind === 'certificate-transparency') {
+        const paths = this.ctBindings(target, now).filter(row => row.domain === source.ct.domain);
+        const issuances = (current?.issuances ?? []).map(row => ({ ...row, finding: ctFinding(source.ct, row, paths) }));
+        const { cursor, ...inventory } = current ?? {};
+        return { ...source, coverage, coverageLinked: paths.length > 0, paths, inventory: current ? { ...inventory, issuances } : null };
+      }
       const inventoryKey = certificate => ['aws-acm', 'azure-key-vault'].includes(source.kind) ? certificate.externalId + ':' + certificate.fingerprint : certificate.fingerprint;
       const inventory = new Map((current?.certificates ?? []).map(certificate => [inventoryKey(certificate), certificate]));
       for (const record of this.managedHistory?.(target, source.id, source.revision) ?? []) {
@@ -556,6 +594,41 @@ export class IssuerLifecycle {
       });
       return { ...source, coverage, inventory: current ? { ...current, certificates } : null };
     });
+  }
+
+  ctReport(target, id, now = Date.now()) {
+    const source = this.state(target, now).find(item => item.id === id && item.ct);
+    assert.ok(source, 'Choose a certificate transparency source');
+    const paths = source.paths.map(({ workflow, version, path, owner, knownFingerprints }) =>
+      ({ workflow, version, path, owner: owner.id, knownFingerprints }));
+    const payload = { schemaVersion: 1, kind: 'certificate-transparency-report', targetSha256: this.scope(target),
+      source: id, revision: source.revision, policy: source.ct, at: new Date(now).toISOString(),
+      observedAt: source.inventory?.observedAt ?? null, complete: source.inventory?.complete ?? false, error: Boolean(source.error),
+      intervalMinutes: source.intervalMinutes, coverage: source.coverage, paths, issuances: source.inventory?.issuances ?? [] };
+    return { evidence: seal(payload, this.trust.scope(target).privateKey) };
+  }
+
+  #notifyCt(target, provider, at, prior) {
+    const source = this.state(target, at).find(item => item.id === provider.id);
+    const groups = Map.groupBy(source.paths, row => row.workflow);
+    const signals = source.coverage === 'current' || source.coverage === 'partial' ?
+      source.inventory.issuances.filter(row => row.finding.status === 'unexpected-issuance' && Date.parse(row.expiresAt) > at)
+        .map(row => ({ signal: row.finding.observed ? 'unexpected-issuance-observed' : 'unexpected-issuance', key: row.issuance, fingerprint: row.fingerprint })) : [];
+    if (source.error && !prior?.error && prior?.inventory) signals.push({ signal: 'coverage-lost', key: prior.checkedAt });
+    if (!source.error && prior?.error && source.inventory) signals.push({ signal: 'coverage-restored', key: prior.checkedAt });
+    const scope = this.scope(target);
+    const insert = this.db.prepare('INSERT OR IGNORE INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)');
+    for (const [workflow, paths] of groups) {
+      const recipients = [...new Set(paths.map(item => item.owner.id))].sort();
+      for (const { signal, key, fingerprint } of signals) {
+        const id = hash({ scope, source: source.id, domain: source.ct.domain, workflow, signal, key, recipients });
+        const detail = fingerprint ? 'CT entry ' + fingerprint.slice(0, 12) + ' for ' + source.ct.domain : 'CT Search coverage for ' + source.ct.domain;
+        const message = { id, kind: 'certificate-transparency-' + signal, target, workflow, name: paths[0].name, recipients,
+          at: new Date(at).toISOString(), ...(fingerprint && { fingerprint }),
+          findings: paths.map(path => ({ from: path.from, to: path.to, status: signal, detail, supportGroup: path.owner })) };
+        insert.run(id, scope, at, JSON.stringify(message));
+      }
+    }
   }
 
   notify(target, id, at, retirement = null) {
@@ -603,13 +676,17 @@ export class IssuerLifecycle {
     assert.ok(provider, 'Unknown issuer connection');
     assert.notEqual(provider.config.kind, 'adcs', 'Run the Windows AD CS collector to refresh this source');
     assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+    const prior = provider.config.ct ? this.snapshots(target).find(source => source.id === id) : null;
     const run = (async () => {
       let result;
       let error;
       try {
         const previous = ['aws-acm', 'azure-key-vault'].includes(provider.config.kind) ?
           this.snapshots(target).find(source => source.id === id)?.inventory : null;
-        if (provider.config.kind === 'aws-acm') {
+        if (provider.config.ct) {
+          assert.ok(this.ctBindings(target).some(row => row.domain === provider.config.ct.domain), 'The CT hostname is outside enrolled workflows');
+          result = await readCertificateTransparency(provider.config.ct, this.setup.open(target, provider.secret).token, fetcher, prior.inventory);
+        } else if (provider.config.kind === 'aws-acm') {
           result = acmInventory(await this.acm.read(target, provider.config.aws), previous);
         } else result = await readIssuer(provider.config, this.setup.open(target, provider.secret).token, fetcher, previous);
       } catch (cause) {
@@ -617,12 +694,19 @@ export class IssuerLifecycle {
       }
       if (!this.writable() || !this.providers(target).some(row => row.id === id && row.revision === provider.revision)) return;
       const at = Date.now();
-      this.db.prepare('INSERT INTO trust_issuer_snapshots VALUES (?,?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET' +
+      const persist = () => this.db.prepare('INSERT INTO trust_issuer_snapshots VALUES (?,?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET' +
         ' revision=excluded.revision,checked_at=excluded.checked_at,error=excluded.error,document=' +
         ' CASE WHEN trust_issuer_snapshots.revision=excluded.revision THEN COALESCE(excluded.document,trust_issuer_snapshots.document)' +
         ' ELSE excluded.document END')
         .run(this.scope(target), id, provider.revision, at, error ?? null, result ? JSON.stringify({ ...result, observedAt: new Date(at).toISOString() }) : null);
-      if (result) this.notify(target, id, at);
+      if (provider.config.ct) this.trust.transaction(() => {
+        persist();
+        this.#notifyCt(target, provider, at, prior);
+      });
+      else {
+        persist();
+        if (result) this.notify(target, id, at);
+      }
     })();
     this.running.set(key, run);
     try {

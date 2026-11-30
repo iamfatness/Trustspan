@@ -745,7 +745,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
 
   function renderIssuers(parent, view, target) {
     const labels = { 'vault-pki': 'HashiCorp Vault PKI', digicert: 'DigiCert CertCentral', adcs: 'Active Directory Certificate Services',
-      'aws-acm': 'AWS Certificate Manager', 'azure-key-vault': 'Azure Key Vault' };
+      'aws-acm': 'AWS Certificate Manager', 'azure-key-vault': 'Azure Key Vault', 'certificate-transparency': 'Certificate transparency' };
     const findings = { 'compromise-reported': 'Compromise reported by issuer', revoked: 'Revoked by issuer', expired: 'Expired',
       'renewal-window': 'Renewal window', 'client-rejected': 'Client rejected trust',
       'renewed-order-prior-certificate-observed': 'Renewed order · prior certificate still observed',
@@ -753,6 +753,58 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       'key-vault-certificate-disabled': 'Certificate version disabled in Azure Key Vault',
       'key-vault-issuance-failed': 'Azure Key Vault certificate issuance failed',
       'key-vault-prior-leaf-observed': 'Key Vault version changed · prior certificate still observed' };
+    const saveCt = (id, source, token, label, intervalMinutes, ct) => api('issuers', {
+      id, revision: source?.revision ?? null, token, provider: { kind: 'certificate-transparency', label, origin: '',
+        scope: '', namespace: '', intervalMinutes, renewalDays: 30, ct },
+    });
+    function ctEditor(container, source) {
+      const form = node(container, 'form', '', 'trust-settings-form');
+      const id = field(form, 'CT source ID', { value: source?.id ?? '' });
+      id.pattern = '[a-z][a-z0-9-]{0,62}';
+      id.readOnly = Boolean(source);
+      const label = field(form, 'CT source name', { value: source?.label ?? '' });
+      const choices = [...new Set([...(view.ctDomains ?? []), source?.ct.domain].filter(Boolean))].sort();
+      const domain = field(form, 'Public workflow hostname', { choices: [['', 'Choose a public workflow hostname'], ...choices.map(name => [name, name])],
+        value: source?.ct.domain ?? '' });
+      const key = field(form, 'CT Search API key', { type: 'password', optional: Boolean(source) });
+      const expectedKeys = field(form, 'Expected public key digests', { type: 'textarea', optional: true,
+        value: source?.ct.expectedKeys.join('\n') ?? '', hint: 'Use one hexadecimal SHA-256 digest of the public key per line.' });
+      const expectedIssuances = field(form, 'Expected issuance digests', { type: 'textarea', optional: true,
+        value: source?.ct.expectedIssuances.join('\n') ?? '', hint: 'Use one Certificate Transparency TBSCertificate digest per line.' });
+      const interval = field(form, 'CT refresh interval in minutes', { type: 'number', value: source?.intervalMinutes ?? 15 });
+      interval.min = '5';
+      interval.max = '1440';
+      const values = input => input.value.split(/\s+/).filter(Boolean).map(value => value.toLowerCase());
+      perform(form, 'Save certificate transparency source', async () => {
+        await saveCt(id.value.trim(), source, key.value, label.value, interval.valueAsNumber,
+          { domain: domain.value, expectedKeys: values(expectedKeys), expectedIssuances: values(expectedIssuances) });
+        await render();
+      });
+    }
+    function renderCt(block, source) {
+      node(block, 'p', source.ct.domain + (source.coverageLinked ? '' : ' · Awaiting an owned workflow binding'), 'meta');
+      for (const path of source.paths) node(block, 'p', path.name + ' · ' + path.from + ' → ' + path.to + ' · ' + path.owner.name, 'meta');
+      for (const row of source.inventory?.issuances ?? []) {
+        const details = node(block, 'details', '', 'trust-draft');
+        const unexpected = row.finding.status === 'unexpected-issuance';
+        node(details, 'summary', (unexpected ? 'Unexpected issuance' : 'Expected issuance') + ' · ' + row.matchedName +
+          (row.finding.observed ? ' · Observed on a workflow' : ''));
+        node(details, 'p', 'Discovered ' + new Date(row.seenAt).toLocaleString(), 'meta');
+        node(details, 'p', 'Issuance digest · ' + row.issuance, 'meta trust-fingerprint');
+        node(details, 'p', 'Public key digest · ' + row.key, 'meta trust-fingerprint');
+        if (target.integrations && unexpected && source.ct.expectedIssuances.length < 100) {
+          perform(node(details, 'form', '', 'trust-form'), 'Record as expected issuance', async () => {
+            await saveCt(source.id, source, '', source.label, source.intervalMinutes, { ...source.ct,
+              expectedIssuances: [...source.ct.expectedIssuances, row.issuance] });
+            await render();
+          });
+        }
+      }
+      perform(node(block, 'form', '', 'trust-form'), 'Download signed certificate transparency report', async () => {
+        const { evidence } = await api('certificate-transparency-report?source=' + encodeURIComponent(source.id));
+        downloadTrustRecord('certificate-transparency-' + source.id, evidence);
+      }, { pending: 'Reading evidence…', success: '' });
+    }
     function actionAccess(parent, source) {
       if (source.kind === 'azure-key-vault') {
         if (!target.integrations || !view.storageReady) return;
@@ -1278,13 +1330,18 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       if (target.integrations) {
         const settings = node(block, 'details', '', 'trust-draft');
         node(settings, 'summary', 'Edit issuer connection');
-        editor(settings, source);
+        if (source.ct) ctEditor(settings, source);
+        else editor(settings, source);
         const disconnect = node(settings, 'details', '', 'trust-draft');
         node(disconnect, 'summary', 'Remove this issuer connection');
         perform(node(disconnect, 'form', '', 'trust-form'), 'Confirm removal', async () => {
           await api('issuers', { id: source.id, revision: source.revision, token: '', provider: null });
           await render();
         });
+      }
+      if (source.ct) {
+        renderCt(block, source);
+        continue;
       }
       actionAccess(block, source);
       if (!source.inventory) continue;
@@ -1333,6 +1390,11 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       node(add, 'summary', 'Add issuer connection');
       add.open = view.issuers.length === 0;
       editor(add);
+      if (view.ctDomains?.length) {
+        const ct = node(parent, 'details', '', 'trust-draft');
+        node(ct, 'summary', 'Watch certificate transparency');
+        ctEditor(ct);
+      }
       if (view.acmRoles?.length) {
         const addAcm = node(parent, 'details', '', 'trust-draft');
         node(addAcm, 'summary', 'Add AWS Certificate Manager connection');

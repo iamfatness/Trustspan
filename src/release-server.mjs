@@ -256,7 +256,7 @@ async function handle(req, res) {
     if (req.method === 'GET') return json(res, 200, { workflows: trust.list(transitionsTarget).map(({ id, name, policy }) => ({ id, name, policy })) });
     return json(res, 200, transitionReport(trust, transitionsTarget, await body(req)));
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|acm-discovery|issuer-action|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-enroll|windows-fleet-report|windows-dns-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-provider-association|dns-write-access|dns-action)$/.exec(path);
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|certificate-transparency-report|acm-discovery|issuer-action|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-enroll|windows-fleet-report|windows-dns-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-provider-association|dns-write-access|dns-action)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
@@ -325,8 +325,10 @@ async function handle(req, res) {
         });
         return json(res, 200, { storageReady: Boolean(setup.key), targetSha256: setup.scope(target), issuers: providers,
           actions: issuerActions.list(target), adcsActions: adcsActions.list(target),
-          ...(canEdit && { adcsRunnerKeys: trust.scope(target).trust.evidenceKeys.map(evidenceKeyId), acmRoles: acmInventory.roles(target) }) });
+          ...(canEdit && { adcsRunnerKeys: trust.scope(target).trust.evidenceKeys.map(evidenceKeyId), acmRoles: acmInventory.roles(target),
+            ctDomains: [...new Set(issuerLifecycle.ctBindings(target).map(row => row.domain))].sort() }) });
       }
+      if (action === 'certificate-transparency-report') return json(res, 200, issuerLifecycle.ctReport(target, url.searchParams.get('source')));
       if (action === 'issuer-action') return json(res, 200, issuerActions.report(target, url.searchParams.get('id')));
       if (action === 'adcs-action') return json(res, 200, adcsActions.report(target, url.searchParams.get('id')));
     }

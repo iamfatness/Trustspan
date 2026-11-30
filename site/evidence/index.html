@@ -134,6 +134,11 @@
             <dd>For a previously exported public ACM certificate, approve revocation of the exact certificate after clients verify the replacement on a separate ARN. The AWS fixture confirms revocation through ACM and a signed issuer CRL. A loopback TLS client rejects the revoked leaf and completes checkout with the replacement.</dd>
             <dd class="report-actions"><a href="/evidence/acm-renewal.json">ACM renewal report</a><a href="/evidence/aws-private-ca-revocation.json">AWS Private CA revocation report</a><a href="/evidence/public-acm-revocation.json">Public ACM revocation report</a><a href="/evidence/azure-key-vault-renewal.json">Azure Key Vault renewal report</a><a href="/evidence/azure-key-vault-external-ca.json">Azure Key Vault external CA report</a><a href="/evidence/azure-key-vault-retirement.json">Azure Key Vault retirement report</a></dd>
           </div>
+          <div>
+            <dt>Unexpected public certificate issuance</dt>
+            <dd>Watch certificate transparency for a hostname already linked to a monitored workflow. In the fixture, an unexpected wildcard issuance reaches the checkout owner while checkout still passes. A later observation shows that the workflow is serving that certificate. A feed outage leaves the previous evidence visible with stale coverage.</dd>
+            <dd class="report-actions"><a href="/evidence/certificate-transparency.json">Signed certificate transparency report</a></dd>
+          </div>
         </dl>
       </section>
 

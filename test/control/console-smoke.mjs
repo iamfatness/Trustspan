@@ -446,6 +446,38 @@ try {
   await page.unroute(issuersPath);
   await page.unroute('**' + adcsAccessAPI);
   await page.unroute('**' + adcsActionAPI + '?*');
+  const ctDomain = 'checkout.example.com';
+  const ctKey = hash('browser CT approved key');
+  const ctIssuance = hash('browser CT unexpected issuance');
+  let ctSource = null;
+  await page.route(issuersPath, async route => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON();
+      const editing = Boolean(ctSource);
+      assert.deepEqual(body, { id: 'checkout-ct', revision: ctSource?.revision ?? null, token: editing ? '' : 'ct-browser-fixture',
+        provider: { kind: 'certificate-transparency', label: 'Checkout transparency', origin: '', scope: '', namespace: '',
+          intervalMinutes: 15, renewalDays: 30, ct: { domain: ctDomain, expectedKeys: [ctKey], expectedIssuances: editing ? [ctIssuance] : [] } } });
+      ctSource = { id: body.id, revision: hash(body), ...body.provider, coverage: 'current', coverageLinked: true,
+        paths: [{ name: 'Checkout', from: 'Customer', to: 'Payments', owner: { id: 'payments', name: 'Payments support' } }],
+        inventory: { issuances: [{ issuance: ctIssuance, key: hash('browser CT unexpected key'), matchedName: '*.example.com',
+          seenAt: new Date().toISOString(), finding: { status: editing ? 'expected' : 'unexpected-issuance', observed: true } }] } };
+    }
+    await route.fulfill({ json: { ...initialIssuers, ctDomains: [ctDomain], issuers: ctSource ? [ctSource] : [] } });
+  });
+  await settingsView.selectOption('topology');
+  await settingsView.selectOption('issuers');
+  await page.getByText('Watch certificate transparency', { exact: true }).click();
+  await page.getByLabel('CT source ID').fill('checkout-ct');
+  await page.getByLabel('CT source name').fill('Checkout transparency');
+  await page.getByLabel('Public workflow hostname', { exact: true }).selectOption(ctDomain);
+  await page.getByLabel('CT Search API key').fill('ct-browser-fixture');
+  await page.getByLabel('Expected public key digests').fill(ctKey);
+  await page.getByRole('button', { name: 'Save certificate transparency source' }).click();
+  await page.getByText('Checkout · Customer → Payments · Payments support', { exact: true }).waitFor();
+  await page.getByText('Unexpected issuance · *.example.com · Observed on a workflow', { exact: true }).click();
+  await page.getByRole('button', { name: 'Record as expected issuance' }).click();
+  await page.getByText('Expected issuance · *.example.com · Observed on a workflow', { exact: true }).waitFor();
+  await page.unroute(issuersPath);
   const acmRole = 'arn:aws:iam::123456789012:role/acm-browser-inventory';
   const acmWriteRole = 'arn:aws:iam::123456789012:role/acm-browser-renewal';
   const acmArn = 'arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012';
