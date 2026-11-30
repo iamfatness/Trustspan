@@ -121,12 +121,10 @@ async function main() {
   assert.match(config.coordinator.target, identifier);
   const credential = process.env[config.coordinator.tokenEnv];
   assert.ok(typeof credential === 'string' && credential.length > 0, 'Coordinator token is unavailable');
-  const route = '/api/v1/trust-workflows/' + config.coordinator.target + '/' + config.binding.workflow + '/consumer';
-  for (const document of documents) {
-    const response = await fetch(new URL(route, base), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
-      headers: { authorization: 'Bearer ' + credential, 'content-type': 'application/json' }, body: JSON.stringify(document) });
-    assert.ok(response.ok, 'Coordinator rejected the consumer observation with HTTP ' + response.status);
-  }
+  const route = '/api/v1/trust-workflows/' + config.coordinator.target + '/' + config.binding.workflow + '/consumer-runtime';
+  const response = await fetch(new URL(route, base), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
+    headers: { authorization: 'Bearer ' + credential, 'content-type': 'application/json' }, body: JSON.stringify(documents) });
+  assert.ok(response.ok, 'Coordinator rejected the process observations with HTTP ' + response.status);
   process.stdout.write('Submitted process load and use observations\n');
 }
 

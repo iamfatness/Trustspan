@@ -342,19 +342,42 @@ export class TrustOperations {
   }
 
   observeConsumer(target, id, document, now = Date.now()) {
+    return this.recordConsumers(target, id, [document], now, false)[0];
+  }
+
+  observeConsumerRuntime(target, id, documents, now = Date.now()) {
+    assert.ok(Array.isArray(documents) && documents.length === 2, 'Submit one signed load and one signed use observation');
+    return this.recordConsumers(target, id, documents, now, true);
+  }
+
+  recordConsumers(target, id, documents, now, runtimeOnly) {
     const scope = this.scope(target);
-    const { payload, signer } = openSignedEnvelope(document, 'workflow-consumer', scope.trust.evidenceKeys);
-    validateConsumerEvidence(payload);
-    assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Consumer observation is for a different target');
-    assert.equal(payload.workflow, id, 'Consumer observation is for a different workflow');
-    const observed = Date.parse(payload.observedAt);
-    assert.ok(observed <= now && observed >= now - 86400000, 'Consumer observation is outside the receipt window');
+    const observations = documents.map(document => {
+      const { payload, signer } = openSignedEnvelope(document, 'workflow-consumer', scope.trust.evidenceKeys);
+      validateConsumerEvidence(payload);
+      assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Consumer observation is for a different target');
+      assert.equal(payload.workflow, id, 'Consumer observation is for a different workflow');
+      const observed = Date.parse(payload.observedAt);
+      assert.ok(observed <= now && observed >= now - 86400000, 'Consumer observation is outside the receipt window');
+      return { payload, signer, document };
+    });
+    if (runtimeOnly) {
+      const [load, use] = observations;
+      assert.ok(load.payload.stage === 'loaded' && use.payload.stage === 'exercised',
+        'A process collector can submit only load and use observations');
+      assert.equal(load.signer, use.signer, 'Use the same runtime signer for both observations');
+      for (const field of ['consumer', 'version', 'path', 'vantage', 'policy', 'lane', 'observedAt']) {
+        assert.equal(load.payload[field], use.payload[field], 'Process observations must share one enrollment and receipt time');
+      }
+    }
     return this.transaction(() => {
       const workflow = this.workflow(target, id);
-      assert.equal(payload.version, workflow.version, 'Workflow changed since this consumer observation was issued');
-      matchConsumer(payload, signer, workflow.consumers?.find(rule => rule.id === payload.consumer));
-      this.consumers.record(payload, document, now);
-      return payload;
+      return observations.map(({ payload, signer, document }) => {
+        assert.equal(payload.version, workflow.version, 'Workflow changed since this consumer observation was issued');
+        matchConsumer(payload, signer, workflow.consumers?.find(rule => rule.id === payload.consumer));
+        this.consumers.record(payload, document, now);
+        return payload;
+      });
     });
   }
 

@@ -11,7 +11,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { evidenceKeyId } from '../../src/operator-evidence.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { collectRuntimeConsumer, processConsumerResponder } from '../../src/trust-consumer-collector.mjs';
-import { signConsumerEvidence, TrustConsumers } from '../../src/trust-consumers.mjs';
+import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
+import { TrustOperations } from '../../src/trust-operations.mjs';
 
 const pemDirectory = mkdtempSync(join(tmpdir(), 'trustspan-process-'));
 const socketPath = join(pemDirectory, 'state.sock');
@@ -37,19 +38,33 @@ const makeKey = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { typ
 const [issuer, distribution, runtime] = [makeKey(), makeKey(), makeKey()];
 const rule = { id: binding.consumer, path: binding.path, vantage: binding.vantage, store: 'static-bundle', refresh: 'manual',
   issuer: evidenceKeyId(issuer.publicKey), distribution: evidenceKeyId(distribution.publicKey), runtime: evidenceKeyId(runtime.publicKey) };
-const scope = { selected: { targetSha256: binding.targetSha256 }, trust: { evidenceKeys: [issuer, distribution, runtime].map(key => key.publicKey) } };
+const observer = makeKey();
+const scope = { selected: { targetSha256: binding.targetSha256 },
+  trust: { evidenceKeys: [issuer, distribution, runtime, observer].map(key => key.publicKey) } };
 const database = new DatabaseSync(':memory:');
-const store = new TrustConsumers(database);
-const workflow = { id: binding.workflow, version: binding.version, maxAgeSeconds: 120, consumers: [rule] };
+const target = 'process-fixture';
+const trust = new TrustOperations(database, new Map([[target, scope]]));
 const servers = [];
 const start = stamp();
+const group = { id: 'payments-support', name: 'Payments support' };
+const from = { id: 'entry:checkout', name: 'Storefront' };
+const entry = { id: 'checkout', name: 'Payment verifier', ci: { id: 'checkout', support: group, owner: group } };
+binding.path = rule.path = hash({ from: from.id, to: entry.id });
+const graph = trust.discover(target, { workflows: [{ id: binding.workflow, name: 'Checkout', entry,
+  edges: [{ id: binding.path, from, to: entry, sources: ['configured-entry'] }] }] }, Date.parse(start));
+const workflow = trust.confirm(target, binding.workflow, 'fixture-operator', { snapshot: hash(graph),
+  requiredPaths: [binding.path], successCriterion: 'Checkout accepted', maxAgeSeconds: 120, consumers: [rule],
+  vantages: { [binding.path]: [{ id: binding.vantage, signer: evidenceKeyId(observer.publicKey) }] } }, Date.parse(start));
+binding.version = workflow.version;
+trust.monitor(target, binding.workflow, 'fixture-operator', { version: workflow.version, policy: binding.policy }, Date.parse(start));
 let loaded;
 let exercised = null;
-const record = (event, key) => store.record(event, signConsumerEvidence(event, key.privateKey), Date.now());
-const assess = expected => store.assess(workflow, scope, binding.policy, 'live', Date.now(), start, { [rule.id]: expected }, true)[0];
+const signed = (event, key = runtime) => signConsumerEvidence(event, key.privateKey);
+const record = (event, key) => trust.observeConsumer(target, binding.workflow, signed(event, key));
+const assess = expected => trust.consumers.assess(workflow, scope, binding.policy, 'live', Date.now(), start, { [rule.id]: expected }, true)[0];
 const collect = async () => {
   const events = await collectRuntimeConsumer(binding, socketPath);
-  for (const event of events) record(event, runtime);
+  trust.observeConsumerRuntime(target, binding.workflow, events.map(event => signed(event)));
   return events;
 };
 try {
@@ -122,6 +137,10 @@ try {
   assert.equal(assess(newDigest).status, 'ready');
   const missing = await collectRuntimeConsumer(binding, join(pemDirectory, 'missing.sock'));
   assert.ok(missing.every(event => event.digest === null && event.stateAt === null));
+  assert.throws(() => trust.observeConsumerRuntime(target, binding.workflow, missing.map(event => signed(event, issuer))), /enrolled/);
+  assert.throws(() => trust.observeConsumerRuntime(target, binding.workflow, missing.map((event, index) =>
+    signed(index ? { ...event, vantage: 'other-location' } : event))), /share one enrollment/);
+  assert.equal(assess(newDigest).status, 'ready');
   console.log('Verified file delivery, manual TLS process reload, independent use, and unknown state when the collector is unavailable.');
 } finally {
   for (const server of servers) await new Promise(resolve => server.close(resolve));

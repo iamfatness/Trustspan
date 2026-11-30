@@ -1337,6 +1337,19 @@ try {
     assert.equal((await send('approver', 'consumer', observation)).status, 403);
     assert.equal((await send('operator', 'consumer', observation)).status, 200);
   }
+  const observedProcess = new Date().toISOString();
+  const runtimeEvent = { targetSha256: selected.targetSha256, workflow: 'checkout', version: enrolled.workflows[0].version,
+    path: edges[0].id, policy, lane: 'live', vantage: 'east-client', consumer: 'checkout-bundle',
+    observedAt: observedProcess, validUntil: null };
+  const processLoad = signConsumerEvidence({ ...runtimeEvent, stage: 'loaded', digest: hash('fixture old bundle'),
+    stateAt: observedProcess }, runtimeObserver.privateKey);
+  const processUse = signConsumerEvidence({ ...runtimeEvent, stage: 'exercised', digest: null, stateAt: null }, runtimeObserver.privateKey);
+  assert.equal((await send('collector', 'consumer', processLoad)).status, 403);
+  assert.equal((await send('approver', 'consumer-runtime', [processLoad, processUse])).status, 403);
+  const swappedProcessStages = await send('collector', 'consumer-runtime', [processUse, processLoad]);
+  assert.equal(swappedProcessStages.status, 409);
+  assert.match(await swappedProcessStages.text(), /only load and use observations/);
+  assert.equal((await send('collector', 'consumer-runtime', [processLoad, processUse])).status, 200);
   const telemetryTime = new Date().toISOString();
   const meshClient = hash('fixture mesh client certificate');
   const meshIssuer = hash('fixture mesh verified issuer');
@@ -1355,7 +1368,7 @@ try {
   const consumerStatus = page.getByText('checkout-bundle · east-client · loaded different digest', { exact: true });
   await consumerStatus.click();
   await page.getByText('loaded · different digest', { exact: true }).waitFor();
-  await page.getByText('exercised · missing', { exact: true }).waitFor();
+  await page.getByText('exercised · unknown', { exact: true }).waitFor();
   const runtimeDetails = page.locator('details').filter({ has: page.locator('summary').getByText('Runtime telemetry', { exact: true }) });
   await runtimeDetails.locator('summary').click();
   await runtimeDetails.getByText('edge-listener · east-client · degraded').waitFor();
