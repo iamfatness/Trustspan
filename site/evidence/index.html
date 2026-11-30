@@ -115,6 +115,11 @@
             <dd>Start with one CA certificate and trace it through the exact bundle to the checkout verifier and an enrolled settlement partner. The Linux fixture signs the CA fingerprints from the live bundle. After the verifier reloads and checkout succeeds with the replacement, the old CA remains visible through the partner’s declared bundle.</dd>
             <dd class="report-actions"><a href="/evidence/ca-bundle-impact.json">Signed CA bundle impact report</a></dd>
           </div>
+          <div id="google-ca">
+            <dt>Google Cloud CA Service monitoring</dt>
+            <dd>The isolated provider fixture matches a revoked certificate to Checkout and alerts its support group. Another revoked certificate stays outside that workflow. The signed report shows partial coverage when a provider page is incomplete and stale coverage when a refresh fails.</dd>
+            <dd class="report-actions"><a href="/evidence/google-ca-checkout.json">Signed Google CA monitoring report</a></dd>
+          </div>
           <div>
             <dt>Windows certificate monitoring and deployment</dt>
             <dd>Verify the certificate a listener serves, approve an exact WinRM change, and verify both deployment and rollback on the required endpoint.</dd>

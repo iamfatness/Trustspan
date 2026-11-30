@@ -796,6 +796,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
   function renderIssuers(parent, view, target) {
     const labels = { 'vault-pki': 'HashiCorp Vault PKI', digicert: 'DigiCert CertCentral', adcs: 'Active Directory Certificate Services',
       'aws-acm': 'AWS Certificate Manager', 'azure-key-vault': 'Azure Key Vault', 'certificate-transparency': 'Certificate transparency',
+      'google-ca': 'Google Cloud Certificate Authority Service',
       acme: 'ACME issuer' };
     const findings = { 'compromise-reported': 'Compromise reported by issuer', revoked: 'Revoked by issuer', expired: 'Expired',
       'renewal-window': 'Renewal window', 'client-rejected': 'Client rejected trust',
@@ -1309,6 +1310,34 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         await render();
       });
     }
+    function googleCaEditor(container, current) {
+      const form = node(container, 'form', '', 'trust-settings-form');
+      const id = field(form, 'Google CA connection ID', { value: current?.id ?? '' });
+      id.pattern = '[a-z][a-z0-9-]{0,62}';
+      id.readOnly = Boolean(current);
+      const label = field(form, 'Google CA connection name', { value: current?.label ?? '' });
+      const project = field(form, 'Google Cloud project ID', { value: current?.gcp.project ?? '' });
+      const location = field(form, 'Google CA location', { value: current?.gcp.location ?? '' });
+      const pool = field(form, 'Google CA pool ID', { value: current?.gcp.pool ?? '' });
+      const account = field(form, 'Google service account email', { type: 'email', value: current?.gcp.serviceAccount ?? '' });
+      const key = field(form, 'Google service account JSON key', { type: 'file', optional: Boolean(current),
+        hint: 'Use a service account with certificate listing access on the enrolled pool.' });
+      key.accept = '.json,application/json';
+      const interval = field(form, 'Google CA refresh interval in minutes', { type: 'number', value: current?.intervalMinutes ?? 15 });
+      interval.min = '5';
+      interval.max = '1440';
+      const renewal = field(form, 'Google CA renewal warning in days', { type: 'number', value: current?.renewalDays ?? 30 });
+      renewal.min = '1';
+      renewal.max = '90';
+      perform(form, 'Save Google CA connection', async () => {
+        if (key.files[0]?.size > 16384) throw new Error('The Google service account JSON key must be under 16 KiB.');
+        await api('issuers', { id: id.value.trim(), revision: current?.revision ?? null, token: key.files[0] ? await key.files[0].text() : '',
+          provider: { kind: 'google-ca', label: label.value.trim(), origin: '', scope: '', namespace: '', intervalMinutes: interval.valueAsNumber,
+            renewalDays: renewal.valueAsNumber, gcp: { project: project.value.trim(), location: location.value.trim(),
+              pool: pool.value.trim(), serviceAccount: account.value.trim() } } });
+        await render();
+      });
+    }
     function acmEditor(container, current) {
       const form = node(container, 'form', '', 'trust-settings-form');
       const id = field(form, 'ACM connection ID', { value: current?.id ?? '' });
@@ -1376,7 +1405,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       id.pattern = '[a-z][a-z0-9-]{0,62}';
       id.readOnly = Boolean(current);
       const label = field(form, 'Connection name', { value: current?.label ?? '' });
-      const choices = Object.entries(labels).filter(([id]) => !['aws-acm', 'acme', 'certificate-transparency'].includes(id) &&
+      const choices = Object.entries(labels).filter(([id]) => !['aws-acm', 'acme', 'certificate-transparency', 'google-ca'].includes(id) &&
         (view.storageReady || id === 'adcs' || id === current?.kind));
       const kind = field(form, 'Issuer provider', { choices, value: current?.kind ?? choices[0][0] });
       const origin = field(form, 'Issuer URL', { type: 'url', value: current?.origin ?? '', optional: true });
@@ -1427,6 +1456,14 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       node(block, 'p', [labels[source.kind], source.refreshing ? 'Refreshing inventory' : source.coverage,
         source.checkedAt ? new Date(source.checkedAt).toLocaleString() : 'Waiting for first sync'].join(' · '), 'meta');
       if (source.error) node(block, 'p', source.error, 'meta');
+      if (source.gcp) {
+        node(block, 'p', [source.gcp.project, source.gcp.location, source.gcp.pool].join(' · '), 'meta');
+        const exportForm = node(block, 'form', '', 'trust-settings-form');
+        perform(exportForm, 'Download signed Google CA report', async () => {
+          const { evidence } = await api('google-ca-report?source=' + encodeURIComponent(source.id));
+          downloadTrustRecord('google-ca-' + source.id, evidence);
+        });
+      }
       if (source.kind === 'adcs') {
         node(block, 'p', 'Run the Windows read-only collector against ' + source.scope + '.', 'meta');
         const config = node(block, 'details', '', 'trust-draft');
@@ -1460,6 +1497,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         node(settings, 'summary', 'Edit issuer connection');
         if (source.ct) ctEditor(settings, source);
         else if (source.acme) acmeEditor(settings, source);
+        else if (source.gcp) googleCaEditor(settings, source);
         else editor(settings, source);
         const disconnect = node(settings, 'details', '', 'trust-draft');
         node(disconnect, 'summary', 'Remove this issuer connection');
@@ -1504,6 +1542,10 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           (certificate.acmUnverified || certificate.azureUnverified ? ' · Last verified leaf' : certificate.historical ? ' · Prior leaf' : ''));
         node(item, 'p', 'Expires ' + new Date(certificate.expiresAt).toLocaleDateString(), 'meta');
         if (certificate.azureVersion) node(item, 'p', 'Key Vault · ' + certificate.externalId + ' · ' + certificate.azureVersion, 'meta');
+        if (source.gcp && certificate.issuerResource) {
+          node(item, 'p', 'Issuing CA · ' + certificate.issuerResource.split('/').at(-1), 'meta');
+          if (certificate.revokedAt) node(item, 'p', 'Provider reported revocation ' + new Date(certificate.revokedAt).toLocaleString(), 'meta');
+        }
         if (certificate.template) node(item, 'p', 'Template · ' + certificate.template, 'meta');
         node(item, 'code', certificate.fingerprint, 'trust-fingerprint');
         for (const finding of certificate.findings) node(item, 'p', findings[finding], 'meta');
@@ -1523,6 +1565,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const addAcme = node(parent, 'details', '', 'trust-draft');
         node(addAcme, 'summary', 'Add ACME issuer connection');
         acmeEditor(addAcme);
+        const addGoogleCa = node(parent, 'details', '', 'trust-draft');
+        node(addGoogleCa, 'summary', 'Add Google CA issuer connection');
+        googleCaEditor(addGoogleCa);
       }
       if (view.ctDomains?.length) {
         const ct = node(parent, 'details', '', 'trust-draft');

@@ -558,6 +558,59 @@ try {
   await page.getByText('Replacement URL · ' + acmeSuccessor, { exact: true }).waitFor();
   await page.unroute(issuersPath);
   await page.unroute('**' + acmeAccessApi);
+  let googleSource;
+  const googlePool = { project: 'trustspan-fixture', location: 'us-central1', pool: 'payments-pki',
+    serviceAccount: 'payments-auditor@trustspan-fixture.iam.gserviceaccount.com' };
+  await page.route(issuersPath, async route => {
+    if (route.request().method() === 'POST') {
+      const { id, revision, provider, token } = route.request().postDataJSON();
+      assert.equal(id, 'checkout-google');
+      assert.equal(revision, null);
+      assert.equal(token, 'fixture-google-json');
+      assert.deepEqual(provider, { kind: 'google-ca', label: 'Checkout Google CA', origin: '', scope: '', namespace: '',
+        intervalMinutes: 15, renewalDays: 30, gcp: googlePool });
+      googleSource = { ...provider, id, revision: hash('Google issuer revision'), coverage: 'partial', inventory: {
+        certificates: [{ subject: 'Checkout Google leaf', providerStatus: 'revoked', expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+          issuerResource: 'projects/trustspan-fixture/locations/us-central1/caPools/payments-pki/certificateAuthorities/payments-root',
+          revokedAt: new Date().toISOString(), fingerprint: hash('Google issuer leaf'), findings: ['compromise-reported'], paths: [] }],
+      } };
+      await route.fulfill({ json: { configured: true } });
+      return;
+    }
+    await route.fulfill({ json: { ...initialIssuers, storageReady: true, issuers: googleSource ? [googleSource] : [] } });
+  });
+  await page.route('**/google-ca-report?source=checkout-google', route => route.fulfill({ json: { evidence: { fixture: 'signed-report' } } }));
+  await settingsView.selectOption('topology');
+  await settingsView.selectOption('issuers');
+  await page.getByText('Add Google CA issuer connection', { exact: true }).click();
+  await page.getByLabel('Google CA connection ID').fill('checkout-google');
+  await page.getByLabel('Google CA connection name').fill('Checkout Google CA');
+  await page.getByLabel('Google Cloud project ID').fill(googlePool.project);
+  await page.getByLabel('Google CA location').fill(googlePool.location);
+  await page.getByLabel('Google CA pool ID').fill(googlePool.pool);
+  await page.getByLabel('Google service account email').fill(googlePool.serviceAccount);
+  await page.getByLabel('Google service account JSON key').setInputFiles({
+    name: 'account.json', mimeType: 'application/json', buffer: Buffer.from('fixture-google-json'),
+  });
+  await page.getByRole('button', { name: 'Save Google CA connection' }).click();
+  await page.getByText('Checkout Google leaf · revoked', { exact: true }).waitFor();
+  await page.getByText('Checkout Google leaf · revoked', { exact: true }).click();
+  await page.getByText('Issuing CA · payments-root', { exact: true }).waitFor();
+  await page.getByText(/^Provider reported revocation /).waitFor();
+  const googleExport = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed Google CA report' }).click();
+  assert.equal((await googleExport).suggestedFilename(), 'google-ca-checkout-google.json');
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+      await page.getByText('Checkout Google leaf · revoked', { exact: true }).locator('..').screenshot({
+        path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-google-ca-' + width + '.png'),
+      });
+    }
+  }
+  await page.unroute(issuersPath);
+  await page.unroute('**/google-ca-report?source=checkout-google');
   await page.unroute('**' + acmeActionApi + '?*');
   const acmRole = 'arn:aws:iam::123456789012:role/acm-browser-inventory';
   const acmWriteRole = 'arn:aws:iam::123456789012:role/acm-browser-renewal';
