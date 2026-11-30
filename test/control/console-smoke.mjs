@@ -601,7 +601,9 @@ try {
       replacementId: googleResource + '/certificates/next', replacementFingerprint: hash('Google next'), action: 'revoke',
       reason: 'Retire the old Google checkout leaf', revocationReason: 'SUPERSEDED', crlUrl: 'https://crl.example.com/checkout.crl' });
     googleAction = { status: 'pending', proposal: { ...body, id: hash(body), operator: 'operator-console', providerKind: 'google-ca',
-      impact: [], replacement: null, serial: '1234' } };
+      impact: ['east-client', 'west-client'].map(vantage => ({
+        workflow: 'checkout', vantage, owner: 'payments-support', monitored: true,
+      })), replacement: null, serial: '1234' } };
     await route.fulfill({ json: googleAction });
   });
   await page.route('**/google-ca-report?source=checkout-google', route => route.fulfill({ json: { evidence: { fixture: 'signed-report' } } }));
@@ -654,6 +656,7 @@ try {
   const googleRetirement = page.getByText(/^Google CA revocation · checkout-google · .* · Awaiting approval$/);
   await googleRetirement.click();
   await page.getByText('Replacement resource · ' + googleResource + '/certificates/next', { exact: true }).waitFor();
+  await googleRetirement.locator('..').getByText('checkout · west-client · payments-support · Monitored path', { exact: true }).waitFor();
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
