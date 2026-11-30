@@ -157,14 +157,21 @@ function azureOperationResult(provider, name, payload) {
     ...(target && { targetVersion: target.version }) };
 }
 
-async function azureOperation(provider, fetcher, headers, name) {
+async function azureOperation(provider, fetcher, headers, name, includeCsr = false) {
   let payload;
   try {
     payload = await get(fetcher, provider.origin, '/certificates/' + name + '/pending?api-version=' + azureApiVersion, headers);
   } catch (error) {
     return error.status === 404 ? null : { name, status: 'unverified' };
   }
-  return azureOperationResult(provider, name, payload);
+  const operation = azureOperationResult(provider, name, payload);
+  if (includeCsr && operation.status === 'in-progress') {
+    assert.ok(typeof payload.csr === 'string' && payload.csr.length <= 20_000 && /^[a-z0-9+/]+={0,2}$/i.test(payload.csr),
+      'Key Vault did not return a valid CSR');
+    return { ...operation, csr: '-----BEGIN CERTIFICATE REQUEST-----\n' + payload.csr.match(/.{1,64}/g).join('\n') +
+      '\n-----END CERTIFICATE REQUEST-----\n' };
+  }
+  return operation;
 }
 
 function azureRenewalHeaders(provider, token, name) {
@@ -175,8 +182,8 @@ function azureRenewalHeaders(provider, token, name) {
   return { authorization: 'Bearer ' + token, accept: 'application/json', 'content-type': 'application/json' };
 }
 
-export function azureVaultOperation(provider, token, fetcher, name) {
-  return azureOperation(provider, fetcher, azureRenewalHeaders(provider, token, name), name);
+export function azureVaultOperation(provider, token, fetcher, name, includeCsr = false) {
+  return azureOperation(provider, fetcher, azureRenewalHeaders(provider, token, name), name, includeCsr);
 }
 
 export async function azureVaultPolicy(provider, token, fetcher, name) {
@@ -187,7 +194,7 @@ export async function azureVaultPolicy(provider, token, fetcher, name) {
   assert.ok(url.origin === provider.origin && url.pathname.toLowerCase() === path && !url.username && !url.password && !url.search && !url.hash,
     'Key Vault returned a policy outside the approved certificate');
   assert.ok(typeof policy.issuer?.name === 'string' && /^[a-z0-9-]{1,127}$/i.test(policy.issuer.name) &&
-    !/^(self|unknown)$/i.test(policy.issuer.name), 'Configure an integrated Key Vault certificate issuer before requesting renewal');
+    !/^self$/i.test(policy.issuer.name), 'Configure an integrated or external Key Vault certificate issuer before requesting renewal');
   assert.notEqual(attributes?.enabled, false, 'The Key Vault issuance policy is disabled');
   return { ...policy, ...(attributes?.enabled === true && { attributes: { enabled: true } }) };
 }
@@ -198,6 +205,14 @@ export async function renewAzureVaultCertificate(provider, token, fetcher, name,
   const payload = await get(fetcher, provider.origin, path, azureRenewalHeaders(provider, token, name), false,
     { policy, tags: { ...tags, 'trustspan-request': requestTag } }, 'POST');
   return azureOperationResult(provider, name, payload);
+}
+
+export async function mergeAzureVaultCertificate(provider, token, fetcher, name, certificates, tags, requestTag) {
+  assert.match(requestTag, /^[a-f0-9]{64}$/);
+  const path = '/certificates/' + name + '/pending/merge?api-version=' + azureApiVersion;
+  const payload = await get(fetcher, provider.origin, path, azureRenewalHeaders(provider, token, name), false,
+    { x5c: certificates.map(cert => cert.raw.toString('base64')), tags: { ...tags, 'trustspan-request': requestTag } }, 'POST');
+  return azureVaultLeaf(provider, payload, name);
 }
 
 async function readAzureVault(provider, secret, fetcher, previous) {

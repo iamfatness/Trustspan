@@ -756,7 +756,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const form = node(details, 'form', '', 'trust-form');
         const clientId = field(form, 'Key Vault action application ID', { value: saved?.clientId });
         const secret = field(form, 'Key Vault action application secret', { type: 'password', optional: Boolean(saved?.active),
-          hint: 'Use a separate Entra application with certificate create permission for renewal or update permission for retirement.' });
+          hint: 'Use a separate Entra application with certificate create permission for renewal and merge or update permission for retirement.' });
         const issuer = field(form, 'Key Vault issuing CA certificate (PEM)', { type: 'textarea', value: saved?.issuerCertificate });
         const binding = { provider: source.id, providerRevision: source.revision, revision: saved?.revision ?? null };
         perform(form, 'Save Key Vault action access', async () => {
@@ -851,7 +851,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           const details = node(parent, 'details', '', 'trust-draft');
           node(details, 'summary', 'Request Key Vault renewal');
           const form = node(details, 'form', '', 'trust-form');
-          node(form, 'p', 'Key Vault creates a new version using the saved policy for an integrated certificate authority.', 'meta');
+          node(form, 'p', 'Key Vault uses the saved issuance policy. For an external CA, you can download the CSR after approval.', 'meta');
           const reason = field(form, 'Key Vault renewal reason', { type: 'textarea' });
           reason.minLength = 10;
           reason.maxLength = 1200;
@@ -930,11 +930,15 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const pca = proposal.providerKind === 'aws-pca';
         const azure = proposal.providerKind === 'azure-key-vault';
         const azureRenewal = azure && proposal.action === 'renew';
+        const azureExternal = azureRenewal && /^unknown$/i.test(proposal.azureRenewal.issuer);
+        const azureSigning = azureExternal && record.status === 'provider-pending' && record.providerRequestId && !record.mergeDispatchedAt;
         const azureLabel = azureRenewal ? 'Key Vault renewal' : 'Key Vault version retirement';
         const query = 'issuer-action?id=' + proposal.id;
         const item = node(block, 'details', '', 'trust-draft');
         const statusLabel = { pending: 'Awaiting approval', approved: 'Approved', dispatching: 'Request sent to issuer',
-          uncertain: 'Issuer result unconfirmed', 'provider-pending': azureRenewal ? 'Awaiting Key Vault issuance' : azure ? 'Awaiting Key Vault read-back' : pca ? 'Awaiting signed Private CA CRL' : acm ? 'ACM renewal pending' :
+          uncertain: 'Issuer result unconfirmed', 'provider-pending': azureSigning ? record.mergeApproval ? 'Certificate merge approved' :
+            record.mergeProposal ? 'Awaiting certificate approval' : 'Awaiting signed certificate' : azureRenewal ? 'Awaiting Key Vault issuance' :
+            azure ? 'Awaiting Key Vault read-back' : pca ? 'Awaiting signed Private CA CRL' : acm ? 'ACM renewal pending' :
             record.providerRequest?.status === 'approved' ? 'Awaiting issuer evidence' : 'CertCentral request pending',
           'provider-rejected': azure ? 'Key Vault declined the change' : pca ? 'Private CA revocation unsuccessful' :
             acm ? 'ACM renewal unsuccessful' : 'Rejected by CertCentral',
@@ -959,9 +963,13 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           node(item, 'p', 'Certificate · ' + proposal.certificateName, 'meta');
           node(item, 'p', (azureRenewal ? 'Version at approval' : 'Version to disable') + ' · ' + proposal.certificateVersion, 'meta trust-fingerprint');
           if (azureRenewal) {
-            node(item, 'p', 'Integrated issuer · ' + proposal.azureRenewal.issuer, 'meta');
+            node(item, 'p', azureExternal ? 'External certificate authority' : 'Integrated issuer · ' + proposal.azureRenewal.issuer, 'meta');
             node(item, 'p', 'Approved policy SHA-256 · ' + proposal.azureRenewal.policySha256, 'meta trust-fingerprint');
             if (record.providerRequestId) node(item, 'p', 'Key Vault request · ' + record.providerRequestId, 'meta trust-fingerprint');
+            if (record.mergeProposal) {
+              node(item, 'p', 'External certificate SHA-256 · ' + record.mergeProposal.fingerprint, 'meta trust-fingerprint');
+              node(item, 'p', 'External certificate expires ' + record.mergeProposal.expiresAt, 'meta');
+            }
             if (record.providerResult) node(item, 'p', 'Issued version · ' + record.providerResult.certificateVersion, 'meta trust-fingerprint');
           } else node(item, 'p', 'Verified replacement version · ' + proposal.replacementVersion, 'meta trust-fingerprint');
         }
@@ -975,10 +983,11 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         }
         if (record.diagnostic) node(item, 'p', record.diagnostic, 'meta');
         const unfinished = ['pending', 'approved'].includes(record.status);
-        if (unfinished && target.issuerActions === 'approver') {
-          const download = node(item, 'button', 'Download issuer approval request', 'plain');
+        const approvalRequest = unfinished ? proposal : azureSigning ? record.mergeProposal : null;
+        if (approvalRequest && target.issuerActions === 'approver') {
+          const download = node(item, 'button', azureSigning ? 'Download certificate merge approval request' : 'Download issuer approval request', 'plain');
           download.type = 'button';
-          download.addEventListener('click', () => downloadTrustRecord('issuer-approval-' + proposal.id.slice(0, 12), proposal));
+          download.addEventListener('click', () => downloadTrustRecord('issuer-approval-' + approvalRequest.id.slice(0, 12), approvalRequest));
           const upload = node(item, 'form', '', 'trust-form');
           const signed = field(upload, 'Signed issuer approval', { type: 'file' });
           signed.accept = '.json,application/json';
@@ -989,6 +998,29 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           });
         }
         if (target.issuerActions === 'operator' && proposal.operator === target.principal) {
+          if (azureSigning) {
+            perform(node(item, 'form', '', 'trust-form'), 'Download Key Vault CSR', async () => {
+              const { csr } = await api(query + '&operation=download-azure-csr', {});
+              const url = URL.createObjectURL(new Blob([csr], { type: 'application/pkcs10' }));
+              const link = document.createElement('a');
+              link.href = url;
+              link.download = proposal.certificateName + '.csr';
+              link.click();
+              setTimeout(() => URL.revokeObjectURL(url), 1000);
+            });
+            if (record.mergeApproval) perform(node(item, 'form', '', 'trust-form'), 'Merge approved certificate into Key Vault', async () => {
+              await api(query + '&operation=execute-azure-merge', {});
+              await render();
+            });
+            const upload = node(item, 'form', '', 'trust-form');
+            const signed = field(upload, 'CA-signed certificate (PEM)', { type: 'file' });
+            signed.accept = '.pem,.crt,.cer';
+            perform(upload, 'Request certificate merge approval', async () => {
+              if (signed.files[0].size > 16 * 1024) throw new Error('Choose one PEM certificate no larger than 16 KB.');
+              await api(query + '&operation=prepare-azure-merge', { certificate: await signed.files[0].text() });
+              await render();
+            });
+          }
           if (record.status === 'approved') perform(node(item, 'form', '', 'trust-form'),
             azureRenewal ? 'Submit approved renewal to Key Vault' : azure ? 'Disable approved Key Vault version' : pca ? 'Submit approved revocation to Private CA' : acm ? 'Submit approved renewal to ACM' : proposal.providerKind === 'digicert' ?
               'Submit to CertCentral' : 'Execute approved ' + proposal.action, async () => {

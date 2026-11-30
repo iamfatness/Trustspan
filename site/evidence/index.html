@@ -86,7 +86,8 @@
             <dt>Certificate renewal, revocation, and issuance signals</dt>
             <dd>Verify that clients receive the renewed certificate and reject the revoked one. Track Azure Key Vault certificate versions and failed certificate requests, including first issuance before a public leaf exists. Live Azure tenant qualification remains open.</dd>
             <dd>With an integrated certificate authority, approve a Key Vault renewal using the current issuance policy. Read back the new version and verify checkout with signed checks from both enrolled locations. A separate fixture verifies that both locations use a replacement before and after an older version is disabled.</dd>
-            <dd class="report-actions"><a href="/evidence/acm-renewal.json">ACM renewal report</a><a href="/evidence/aws-private-ca-revocation.json">AWS Private CA revocation report</a><a href="/evidence/azure-key-vault-renewal.json">Azure Key Vault renewal report</a><a href="/evidence/azure-key-vault-retirement.json">Azure Key Vault retirement report</a></dd>
+            <dd>For an external CA, the fixture downloads a Key Vault CSR, approves the exact signed certificate, and reads it back after a lost merge response. Signed checks confirm checkout at both enrolled locations.</dd>
+            <dd class="report-actions"><a href="/evidence/acm-renewal.json">ACM renewal report</a><a href="/evidence/aws-private-ca-revocation.json">AWS Private CA revocation report</a><a href="/evidence/azure-key-vault-renewal.json">Azure Key Vault renewal report</a><a href="/evidence/azure-key-vault-external-ca.json">Azure Key Vault external CA report</a><a href="/evidence/azure-key-vault-retirement.json">Azure Key Vault retirement report</a></dd>
           </div>
         </dl>
       </section>
