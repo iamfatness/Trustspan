@@ -6,7 +6,7 @@ import { digest, freshness, openSignedEnvelope, seal } from './operator-evidence
 import { assessImpact } from './trust-impact.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { acmRenewable, azureCertificateName, azureCertificateVersion, azureVaultCertificate, azureVaultOperation, azureVaultOrigin,
-  azureVaultPolicy, azureVaultToken, certificateMetadata, digiCertRequest, digiId, disableAzureVaultCertificate,
+  azureVaultPolicy, azureVaultToken, certificateMetadata, digiCertRequest, digiId, disableAzureVaultCertificate, mergeAzureVaultCertificate,
   renewAzureVaultCertificate, vaultRequest } from './trust-issuers.mjs';
 import { azureGuid } from './trust-azure-auth.mjs';
 import { digiCrlEvidence, eligibleDigiOrder, fetchDigiCrl, issuerCrlEvidence, readDigiOrder, readDigiRequest, sendDigiAction, validateCrlUrl } from './trust-digicert-actions.mjs';
@@ -58,7 +58,7 @@ export function leafNames(cert, wildcards = false) {
   return names(new CertificateDetails(cert.raw), wildcards);
 }
 
-export async function requestedLeaf(csrPem, previous) {
+export async function requestedLeaf(csrPem, previous, azure = false) {
   const { Pkcs10CertificateRequest } = x509();
   assert.ok(pem(csrPem, 'CERTIFICATE REQUEST'), 'Supply one PEM certificate signing request');
   let csr;
@@ -68,10 +68,19 @@ export async function requestedLeaf(csrPem, previous) {
   } catch {
     assert.fail('The CSR could not be parsed and verified');
   }
-  assert.ok(csr.attributes.length === 1 && csr.attributes[0].type === '1.2.840.113549.1.9.14' && csr.attributes[0].values.length === 1 &&
-    csr.extensions.length === 1 && csr.extensions[0].type === '2.5.29.17', 'The renewal CSR may only request DNS SANs');
-  const details = names(csr);
-  if (previous) assert.deepEqual(details, leafNames(previous), 'Renewal cannot change the certificate subject or DNS names');
+  assert.ok(csr.attributes.length === 1 && csr.attributes[0].type === '1.2.840.113549.1.9.14' && csr.attributes[0].values.length === 1,
+    'Use one certificate extension request in the CSR');
+  if (azure) {
+    const allowed = ['2.5.29.17', '2.5.29.15', '2.5.29.37', '2.5.29.19'];
+    const types = csr.extensions.map(extension => extension.type);
+    assert.ok(new Set(types).size === types.length && types.every(type => allowed.includes(type)) &&
+      !csr.getExtension('2.5.29.19')?.ca, 'The Key Vault CSR may only request approved leaf extensions');
+    const previousUsage = usage(previous);
+    if (types.includes('2.5.29.15')) assert.equal(csr.getExtension('2.5.29.15').usages, previousUsage.key);
+    if (types.includes('2.5.29.37')) assert.deepEqual([...csr.getExtension('2.5.29.37').usages].sort(), previousUsage.extended);
+  } else assert.ok(csr.extensions.length === 1 && csr.extensions[0].type === '2.5.29.17', 'The renewal CSR may only request DNS SANs');
+  const details = names(csr, azure);
+  if (previous) assert.deepEqual(details, leafNames(previous, azure), 'Renewal cannot change the certificate subject or DNS names');
   const key = createPublicKey({ key: Buffer.from(csr.publicKey.rawData), type: 'spki', format: 'der' });
   assert.ok((key.asymmetricKeyType === 'rsa' && key.asymmetricKeyDetails.modulusLength >= 2048) ||
     (key.asymmetricKeyType === 'ec' && ['prime256v1', 'secp384r1', 'secp521r1'].includes(key.asymmetricKeyDetails.namedCurve)) ||
@@ -134,6 +143,14 @@ function checkAzureRenewalPair(original, replacement, issuer, dispatchedAt, now)
   assert.equal(replacement.subjectAltName, original.subjectAltName, 'The Key Vault replacement alternative names changed');
   assert.ok(replacement.validFromDate.getTime() >= Date.parse(dispatchedAt) - revocationWindow &&
     replacement.validToDate > original.validToDate, 'The Key Vault replacement validity does not match this renewal');
+}
+
+function checkAzureExternalValidity(leaf, months) {
+  const limit = leaf.validFromDate;
+  const day = limit.getUTCDate();
+  limit.setUTCMonth(limit.getUTCMonth() + months + 1, 0);
+  limit.setUTCDate(Math.min(day, limit.getUTCDate()));
+  assert.ok(leaf.validToDate <= limit, 'The signed certificate exceeds the approved Key Vault validity period');
 }
 
 export function issuerApproval(proposal, at) {
@@ -423,22 +440,30 @@ export class IssuerActions {
     });
   }
 
-  async #checkAzureRenewal(target, provider, access, request) {
+  async #checkAzureRenewal(target, provider, access, request, pending = false) {
     const token = await azureVaultToken(provider.config, this.setup.open(target, provider.secret).token, this.fetcher);
     const name = request.certificateName;
     const [original, policy, operation] = await Promise.all([
       azureVaultCertificate(provider.config, token, this.fetcher, name),
       azureVaultPolicy(provider.config, token, this.fetcher, name),
-      azureVaultOperation(provider.config, token, this.fetcher, name),
+      azureVaultOperation(provider.config, token, this.fetcher, name, pending),
     ]);
     assert.ok(original.enabled && original.version === request.certificateVersion && fingerprint(original.leaf) === request.fingerprint,
       'The selected certificate is no longer the enabled current Key Vault version');
     expectedLeaf(original.leaf, certificate(access.issuerCertificate));
-    assert.ok(!operation || operation.requestId && ['completed', 'failed', 'canceled'].includes(operation.status),
+    if (!pending) assert.ok(!operation || operation.requestId && ['completed', 'failed', 'canceled'].includes(operation.status),
       'A Key Vault issuance operation is pending or its status could not be verified');
+    const external = /^unknown$/i.test(policy.issuer.name);
+    const validityMonths = policy.x509_props?.validity_months;
+    if (external) {
+      assert.equal(policy.key_props?.reuse_key, false, 'Disable reuse of the original key before requesting external CA renewal');
+      assert.ok(Number.isSafeInteger(validityMonths) && validityMonths >= 1 && validityMonths <= 120,
+        'Set a validity period in the Key Vault certificate policy');
+    }
     const review = { issuer: policy.issuer.name, policySha256: hash(policy), tagsSha256: hash(original.tags),
-      previousRequestId: operation?.requestId ?? null };
-    return { original, policy, review };
+      previousRequestId: pending ? request.azureRenewal.previousRequestId : operation?.requestId ?? null,
+      ...(external && { validityMonths }) };
+    return { original, policy, review, operation };
   }
 
   async #proposeAzureRenewal(target, principal, input, provider, access) {
@@ -609,6 +634,12 @@ export class IssuerActions {
     return this.trust.transaction(() => {
       const record = this.read(target, id);
       assert.ok(principal.role === 'approver' && principal.id !== record.proposal.operator, 'Use an independent issuer action approver');
+      if (record.mergeProposal && !record.mergeDispatchedAt) {
+        assert.equal(record.status, 'provider-pending', 'The certificate merge is no longer pending approval');
+        const signer = validatedApproval(document, record.mergeProposal, this.trust.scope(target), now);
+        assert.equal(signer, principal.approvalKeyId, 'Issuer action was signed by another approver');
+        return this.#save({ ...record, mergeApproval: { actor: principal.id, at: date(now), document } });
+      }
       const signer = validatedApproval(document, record.proposal, this.trust.scope(target), now);
       assert.equal(signer, principal.approvalKeyId, 'Issuer action was signed by another approver');
       assert.ok(['pending', 'approved'].includes(record.status), 'Issuer action is no longer pending approval');
@@ -825,6 +856,83 @@ export class IssuerActions {
     return this.read(target, id).proposal.action === 'renew' ? this.#reconcileAzureRenewal(target, id) : this.#reconcileAzureVersion(target, id);
   }
 
+  async #azureExternalPending(target, record, principal) {
+    const { proposal } = record;
+    assert.ok(principal.role === 'operator' && principal.id === proposal.operator, 'Only the requesting operator can manage this renewal');
+    assert.ok(proposal.providerKind === 'azure-key-vault' && proposal.action === 'renew' && /^unknown$/i.test(proposal.azureRenewal.issuer) &&
+      record.status === 'provider-pending' && record.providerRequestId && !record.mergeDispatchedAt, 'No confirmed Key Vault CSR is awaiting a certificate');
+    const { provider, access } = this.#checkedConnection(target, proposal);
+    const { original, review, operation } = await this.#checkAzureRenewal(target, provider, access, proposal, true);
+    assert.deepEqual(review, proposal.azureRenewal, 'Key Vault policy or tags changed after approval');
+    assert.ok(operation?.status === 'in-progress' && operation.requestId === record.providerRequestId && operation.csr,
+      'Key Vault no longer has the approved pending request');
+    const csr = await requestedLeaf(operation.csr, original.leaf, true);
+    return { provider, access, original, operation, csr };
+  }
+
+  async azureCsr(target, id, principal) {
+    const { operation } = await this.#azureExternalPending(target, this.read(target, id), principal);
+    return { csr: operation.csr };
+  }
+
+  async prepareAzureMerge(target, id, principal, pem) {
+    const record = this.read(target, id);
+    const leaf = certificate(pem);
+    const { access, original, csr } = await this.#azureExternalPending(target, record, principal);
+    checkAzureRenewalPair(original.leaf, leaf, certificate(access.issuerCertificate), record.dispatchedAt, Date.now());
+    assert.equal(keyHash(leaf), csr.publicKeySha256, 'The signed certificate does not match the pending Key Vault CSR');
+    assert.deepEqual(usage(leaf), usage(original.leaf), 'The signed certificate has different key usages');
+    checkAzureExternalValidity(leaf, record.proposal.azureRenewal.validityMonths);
+    return this.trust.transaction(() => {
+      const current = this.read(target, id);
+      assert.ok(current.status === 'provider-pending' && current.providerRequestId === record.providerRequestId && !current.mergeDispatchedAt,
+        'The pending Key Vault request changed');
+      this.#checkedConnection(target, current.proposal);
+      const { mergeApproval, ...rest } = current;
+      const body = { targetSha256: current.proposal.targetSha256, action: 'renew', providerKind: 'azure-key-vault', parent: id,
+        certificateName: current.proposal.certificateName, providerRequestId: current.providerRequestId, csrSha256: csr.csrSha256,
+        publicKeySha256: csr.publicKeySha256, fingerprint: fingerprint(leaf), expiresAt: leaf.validToDate.toISOString(), at: date(Date.now()) };
+      return this.#save({ ...rest, mergeProposal: { ...body, id: hash(body) }, mergeCertificate: leaf.toString() });
+    });
+  }
+
+  async executeAzureMerge(target, id, principal) {
+    const record = this.read(target, id);
+    assert.ok(principal.role === 'operator' && principal.id === record.proposal.operator, 'Only the requesting operator can run this issuer action');
+    if (record.mergeDispatchedAt) return record;
+    assert.ok(record.mergeApproval, 'Independent approval of the signed certificate is required');
+    const { proposal, mergeProposal } = record;
+    const { provider, access } = this.#checkedConnection(target, proposal);
+    const token = await azureVaultToken(provider.config, this.setup.open(target, access.secret).token, this.fetcher, access.clientId);
+    const { original, csr } = await this.#azureExternalPending(target, record, principal);
+    const issuer = certificate(access.issuerCertificate);
+    const leaf = certificate(record.mergeCertificate);
+    assert.equal(fingerprint(leaf), mergeProposal.fingerprint);
+    assert.equal(csr.csrSha256, mergeProposal.csrSha256, 'The pending Key Vault CSR changed after approval');
+    checkAzureRenewalPair(original.leaf, leaf, issuer, record.dispatchedAt, Date.now());
+    const claimed = this.trust.transaction(() => {
+      const current = this.read(target, id);
+      if (current.mergeDispatchedAt) return false;
+      assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+      assert.equal(this.#generation(), proposal.generation, 'Request new approval after coordinator restoration');
+      assert.equal(current.status, 'provider-pending');
+      assert.equal(current.mergeProposal?.id, mergeProposal.id, 'The signed certificate changed after approval');
+      this.#checkedConnection(target, proposal);
+      const now = Date.now();
+      validatedApproval(current.mergeApproval.document, mergeProposal, this.trust.scope(target), now);
+      assert.deepEqual(this.#azureImpact(target, original.leaf, now), proposal.impact, 'The affected Key Vault workflow scope changed');
+      this.#assertAzureAvailable(proposal);
+      this.#save({ ...current, status: 'dispatching', mergeDispatchedAt: date(now) });
+      return true;
+    });
+    if (!claimed) return this.read(target, id);
+    return this.#submitProviderAction(target, id, async () => {
+      const chain = issuer.checkIssued(issuer) && issuer.verify(issuer.publicKey) ? [leaf] : [leaf, issuer];
+      const merged = await mergeAzureVaultCertificate(provider.config, token, this.fetcher, proposal.certificateName, chain, original.tags, id);
+      assert.equal(fingerprint(merged.leaf), mergeProposal.fingerprint, 'Key Vault returned a different certificate after merge');
+    }, () => this.#reconcileAzureRenewal(target, id), 'Key Vault certificate merge', error => [400, 401, 403, 404].includes(error.status));
+  }
+
   async #reconcileAzureRenewal(target, id) {
     const record = this.read(target, id);
     if (['provider-applied', 'provider-rejected'].includes(record.status)) return record;
@@ -835,6 +943,8 @@ export class IssuerActions {
     const token = await azureVaultToken(provider.config, this.setup.open(target, provider.secret).token, this.fetcher);
     const operation = await azureVaultOperation(provider.config, token, this.fetcher, proposal.certificateName);
     const known = operation?.requestId && operation.requestId === record.providerRequestId;
+    const external = /^unknown$/i.test(proposal.azureRenewal.issuer);
+    if (external && known && operation.status === 'in-progress' && !record.mergeDispatchedAt) return record;
     let result;
     if (!(known && ['failed', 'canceled'].includes(operation.status))) {
       assert.ok(!operation || operation.status === 'completed', 'Awaiting completion of Key Vault issuance');
@@ -842,6 +952,8 @@ export class IssuerActions {
       assert.ok(latest.enabled && latest.version !== proposal.certificateVersion && latest.requestTag === id &&
         (!operation?.targetVersion || operation.targetVersion === latest.version) && (!record.providerRequestId || !operation || known),
       'Key Vault has not returned the current version created by this request');
+      if (external) assert.ok(record.mergeDispatchedAt && record.mergeApproval && fingerprint(latest.leaf) === record.mergeProposal.fingerprint,
+        'Key Vault did not issue the independently approved external certificate');
       const original = certificate(record.dispatchedCertificate);
       const issuer = certificate(access.issuerCertificate);
       const now = Date.now();
@@ -856,7 +968,7 @@ export class IssuerActions {
       if (['provider-applied', 'provider-rejected'].includes(current.status)) return current;
       assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
       this.#checkedConnection(target, proposal);
-      const { diagnostic, dispatchedCertificate, ...evidence } = current;
+      const { diagnostic, dispatchedCertificate, mergeCertificate, ...evidence } = current;
       if (!result) return this.#save({ ...evidence, status: 'provider-rejected', diagnostic: 'Key Vault reported that the approved issuance did not complete.',
         providerOperation: operation });
       return this.#save({ ...evidence, status: 'provider-applied', providerResult: result });
@@ -1121,7 +1233,7 @@ export class IssuerActions {
     const scope = this.setup.scope(target);
     return this.db.prepare('SELECT document FROM trust_issuer_actions WHERE scope=? ORDER BY rowid DESC LIMIT 30').all(scope)
       .map(row => {
-        const { dispatchedCertificate, dispatchedReplacement, replacementProof, preparation, ...record } = JSON.parse(row.document);
+        const { dispatchedCertificate, dispatchedReplacement, replacementProof, preparation, mergeCertificate, ...record } = JSON.parse(row.document);
         if (record.providerResult?.crlPem) {
           const { crlPem, ...providerResult } = record.providerResult;
           return { ...record, providerResult };
@@ -1212,6 +1324,24 @@ export function verifyIssuerApproval(record, scope) {
       assert.match(proposal.azureRenewal.issuer, /^[a-z0-9-]{1,127}$/i);
       if (record.providerOperation) assert.ok(record.status === 'provider-rejected' && record.dispatchedAt && record.providerRequestId &&
         record.providerOperation.requestId === record.providerRequestId && ['failed', 'canceled'].includes(record.providerOperation.status));
+      if (record.mergeProposal) {
+        const merge = record.mergeProposal;
+        assert.match(proposal.azureRenewal.issuer, /^unknown$/i);
+        assert.ok(Number.isSafeInteger(proposal.azureRenewal.validityMonths) && proposal.azureRenewal.validityMonths >= 1 &&
+          proposal.azureRenewal.validityMonths <= 120);
+        assert.ok(merge.parent === proposal.id && merge.targetSha256 === proposal.targetSha256 && merge.action === 'renew' &&
+          merge.providerKind === proposal.providerKind && merge.certificateName === proposal.certificateName &&
+          merge.providerRequestId === record.providerRequestId && merge.at >= dispatchedAt && merge.at <= record.at);
+        for (const digest of [merge.csrSha256, merge.publicKeySha256, merge.fingerprint]) assert.match(digest, sha256);
+        issuerApproval(merge, merge.at);
+        if (record.mergeApproval) {
+          assert.notEqual(record.mergeApproval.actor, proposal.operator);
+          const approvedAt = record.mergeDispatchedAt ?? record.mergeApproval.at;
+          assert.ok(record.mergeApproval.at >= merge.at && record.mergeApproval.at <= approvedAt && approvedAt <= record.at);
+          validatedApproval(record.mergeApproval.document, merge, scope, Date.parse(approvedAt));
+        }
+      }
+      if (record.mergeDispatchedAt) assert.ok(record.mergeApproval && record.mergeProposal);
     }
     assert.ok(proposal.impact.length && proposal.impact.every(row => row.monitored && row.owner && sha256.test(row.policy)));
   }
@@ -1278,6 +1408,13 @@ export function verifyIssuerApproval(record, scope) {
         assert.notEqual(record.providerResult.certificateVersion, proposal.certificateVersion);
         assert.equal(record.providerResult.requestTag, proposal.id);
         checkAzureRenewalPair(original, cert, issuer, dispatchedAt, Date.parse(record.providerResult.at));
+        if (/^unknown$/i.test(proposal.azureRenewal.issuer)) {
+          assert.ok(record.mergeDispatchedAt && record.mergeDispatchedAt <= record.providerResult.at);
+          assert.equal(fingerprint(cert), record.mergeProposal.fingerprint);
+          assert.equal(keyHash(cert), record.mergeProposal.publicKeySha256);
+          assert.equal(cert.validToDate.toISOString(), record.mergeProposal.expiresAt);
+          checkAzureExternalValidity(cert, proposal.azureRenewal.validityMonths);
+        }
       } else checkReplacement(cert, original, issuer, proposal, Date.parse(record.providerResult.at));
       assert.equal(record.providerResult.revokedAt, null);
     } else {

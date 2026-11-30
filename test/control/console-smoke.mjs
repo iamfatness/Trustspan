@@ -537,6 +537,7 @@ try {
   let azureSource;
   let azureRetirement;
   let azureRenewal;
+  let externalKeyVault = false;
   await page.route('**' + acmWriteAPI, async route => {
     assert.deepEqual(route.request().postDataJSON(), { provider: azureSource.id, providerRevision: azureSource.revision, revision: null,
       token: 'fixture-azure-issuer-action-secret', configuration: { clientId: azureWriterId, issuerCertificate: 'fixture CA' } });
@@ -549,11 +550,12 @@ try {
     if (operation === 'propose') {
       const body = route.request().postDataJSON();
       if (body.action === 'renew') {
-        assert.deepEqual(body, { provider: azureSource.id, action: 'renew', reason: 'Renew checkout with the integrated CA',
+        assert.deepEqual(body, { provider: azureSource.id, action: 'renew', reason: externalKeyVault ?
+          'Renew checkout with the external CA' : 'Renew checkout with the integrated CA',
           certificateName: 'checkout', certificateVersion: azureSuccessor.azureVersion, fingerprint: azureSuccessor.fingerprint });
         azureRenewal = { status: 'pending', proposal: { ...body, id: hash('Key Vault renewal'), providerKind: 'azure-key-vault',
           operator: 'operator-console', impact: [{ workflow: 'checkout', owner: 'payments', monitored: true }],
-          azureRenewal: { issuer: 'integrated-checkout-ca', policySha256: hash('policy'), tagsSha256: hash('tags') } } };
+          azureRenewal: { issuer: externalKeyVault ? 'Unknown' : 'integrated-checkout-ca', policySha256: hash('policy'), tagsSha256: hash('tags') } } };
         return route.fulfill({ json: azureRenewal });
       }
       assert.deepEqual(body, { provider: azureSource.id, action: 'disable-version', reason: 'Retire checkout predecessor after client cutover',
@@ -562,10 +564,22 @@ try {
       azureRetirement = { status: 'pending', proposal: { ...body, id: hash('Key Vault version retirement'),
         providerKind: 'azure-key-vault', operator: 'operator-console', impact: [{ workflow: 'checkout', owner: 'payments', monitored: true }] } };
     } else if (parameters.get('id') === azureRenewal?.proposal.id) {
-      if (operation === 'approve') azureRenewal.status = 'approved';
-      if (operation === 'execute') azureRenewal.status = 'provider-pending';
-      if (operation === 'reconcile') {
-        assert.deepEqual(route.request().postDataJSON(), { serial: null });
+      if (operation === 'approve') {
+        if (azureRenewal.mergeProposal) azureRenewal.mergeApproval = { actor: 'reviewer' };
+        else azureRenewal.status = 'approved';
+      }
+      if (operation === 'execute') {
+        azureRenewal.status = 'provider-pending';
+        if (externalKeyVault) azureRenewal.providerRequestId = 'external-key-vault-request';
+      }
+      if (operation === 'download-azure-csr') return route.fulfill({ json: { csr: 'fixture-pkcs10-pem' } });
+      if (operation === 'prepare-azure-merge') {
+        assert.deepEqual(route.request().postDataJSON(), { certificate: 'fixture-leaf-pem' });
+        azureRenewal.mergeProposal = { id: hash('external-key-vault-merge'), fingerprint: hash('signed leaf'), expiresAt: '2027-03-01T00:00:00.000Z' };
+      }
+      if (operation === 'execute-azure-merge') azureRenewal.mergeDispatchedAt = new Date().toISOString();
+      if (operation === 'reconcile' || operation === 'execute-azure-merge') {
+        assert.deepEqual(route.request().postDataJSON(), operation === 'reconcile' ? { serial: null } : {});
         azureRenewal.status = 'provider-applied';
         azureRenewal.providerResult = { at: new Date().toISOString(), certificateVersion: 'c'.repeat(32) };
       }
@@ -683,6 +697,60 @@ try {
   const keyVaultRenewalIssued = page.getByText(/^Key Vault renewal · checkout-vault · .* · Key Vault certificate issued$/);
   await keyVaultRenewalIssued.click();
   await keyVaultRenewalIssued.locator('..').getByText('Issued version · ' + 'c'.repeat(32), { exact: true }).waitFor();
+  externalKeyVault = true;
+  await page.getByText('checkout replacement · issued', { exact: true }).click();
+  await azureRenewalForm.press('Enter');
+  await page.getByLabel('Key Vault renewal reason').fill('Renew checkout with the external CA');
+  await page.getByRole('button', { name: 'Request Key Vault renewal approval' }).click();
+  await keyVaultRenewalPending.waitFor();
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await keyVaultRenewalPending.click();
+  await keyVaultReview.getByLabel('Signed issuer approval').setInputFiles({
+    name: 'first-approval.json', mimeType: 'application/json', buffer: Buffer.from('{}'),
+  });
+  await keyVaultReview.getByRole('button', { name: 'Submit issuer approval' }).click();
+  await keyVaultRenewalApproved.waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Submit approved renewal to Key Vault', includeHidden: true }).waitFor({ state: 'attached' });
+  await keyVaultRenewalApproved.click();
+  await page.getByRole('button', { name: 'Submit approved renewal to Key Vault' }).click();
+  const azureExternalPending = page.getByText(/^Key Vault renewal · checkout-vault · .* · Awaiting signed certificate$/);
+  await azureExternalPending.click();
+  const csrDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download Key Vault CSR' }).click();
+  assert.equal((await csrDownload).suggestedFilename(), 'checkout.csr');
+  await page.getByLabel('CA-signed certificate (PEM)').setInputFiles({
+    name: 'signed-leaf.pem', mimeType: 'application/x-pem-file', buffer: Buffer.from('fixture-leaf-pem'),
+  });
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await azureExternalPending.locator('..').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-key-vault-external-' + width + '.png'),
+    });
+  }
+  await page.getByRole('button', { name: 'Request certificate merge approval' }).click();
+  const mergePending = page.getByText(/^Key Vault renewal · checkout-vault · .* · Awaiting certificate approval$/);
+  await mergePending.waitFor();
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await mergePending.click();
+  const mergeReview = mergePending.locator('..');
+  await mergeReview.getByRole('button', { name: 'Download certificate merge approval request' }).waitFor();
+  await mergeReview.getByLabel('Signed issuer approval').setInputFiles({
+    name: 'merge-approval.json', mimeType: 'application/json', buffer: Buffer.from('{}'),
+  });
+  await mergeReview.getByRole('button', { name: 'Submit issuer approval' }).click();
+  const mergeApproved = page.getByText(/^Key Vault renewal · checkout-vault · .* · Certificate merge approved$/);
+  await mergeApproved.waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Merge approved certificate into Key Vault', includeHidden: true }).waitFor({ state: 'attached' });
+  await mergeApproved.click();
+  await page.getByRole('button', { name: 'Merge approved certificate into Key Vault' }).click();
+  await keyVaultRenewalIssued.waitFor();
   await page.unroute('**' + acmWriteAPI);
   await page.unroute('**' + acmActionAPI + '?*');
   await page.unroute(issuersPath);

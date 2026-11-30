@@ -464,6 +464,20 @@ async function handle(req, res) {
           return json(res, 200, issuerActions.approve(target, id, principal, input));
         }
         allow(principal, target, 'operator');
+        if (operation === 'download-azure-csr') {
+          requireShape(input, []);
+          return json(res, 200, await issuerActions.azureCsr(target, id, principal));
+        }
+        if (operation === 'prepare-azure-merge') {
+          requireShape(input, ['certificate']);
+          return json(res, 200, await issuerActions.prepareAzureMerge(target, id, principal, input.certificate));
+        }
+        if (operation === 'execute-azure-merge') {
+          requireShape(input, []);
+          const result = await issuerActions.executeAzureMerge(target, id, principal);
+          if (result.status === 'provider-applied') void issuerLifecycle.refresh(target, result.proposal.provider).catch(() => {});
+          return json(res, 200, result);
+        }
         if (operation === 'cancel') {
           requireShape(input, []);
           return json(res, 200, issuerActions.cancel(target, id, principal));
