@@ -9,8 +9,9 @@ const maxRecords = 500;
 const knownProviders = ['vault-pki', 'digicert', 'adcs'];
 const day = 86400000;
 
-async function get(fetcher, origin, path, headers, pem = false) {
-  const response = await fetcher(new URL(path, origin), { headers, redirect: 'error', signal: AbortSignal.timeout(15000) });
+async function get(fetcher, origin, path, headers, pem = false, body) {
+  const response = await fetcher(new URL(path, origin), { headers, redirect: 'error', signal: AbortSignal.timeout(15000),
+    ...(body !== undefined && { method: 'POST', body: JSON.stringify(body) }) });
   if (!response.ok) {
     const error = new Error('Provider returned HTTP ' + response.status);
     error.status = response.status;
@@ -25,6 +26,14 @@ async function get(fetcher, origin, path, headers, pem = false) {
   }
   const text = Buffer.concat(parts).toString('utf8');
   return pem ? text : JSON.parse(text);
+}
+
+export function vaultRequest(provider, token, path, fetcher, body) {
+  assert.equal(provider.kind, 'vault-pki');
+  const headers = { 'x-vault-token': token, accept: 'application/json',
+    ...(provider.namespace && { 'x-vault-namespace': provider.namespace }),
+    ...(body !== undefined && { 'content-type': 'application/json' }) };
+  return get(fetcher, provider.origin, '/v1/' + provider.scope + path, headers, false, body);
 }
 
 function metadata(encoded, fields) {

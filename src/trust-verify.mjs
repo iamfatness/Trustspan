@@ -12,6 +12,7 @@ import { verifyConsumerProof } from './trust-consumers.mjs';
 import { compliantRotationLive, exceptionRequest, orderRequest, rotationExposures, verifyRotationAuthorization } from './trust-emergency.mjs';
 import { verifyRuntimeReport } from './trust-telemetry.mjs';
 import { verifyGraphImpact, verifyTargetGraphImpact } from './trust-graph.mjs';
+import { issuerClientState, verifyIssuerApproval } from './trust-issuer-actions.mjs';
 
 function verifyDecisions(item, probe, rule, scope, expected) {
   if (!rule) {
@@ -147,7 +148,7 @@ function verifyPaths(paths, scope, expected) {
 
 export function verifyTrustExport(document, kind, scope, waveScopes = new Map(), now = Date.now()) {
   assert.ok(['workflow-rehearsal', 'trust-rollout', 'trust-impact', 'trust-incident', 'trust-transition', 'trust-runtime-report',
-    'trust-graph-impact', 'trust-target-graph-impact'].includes(kind),
+    'trust-graph-impact', 'trust-target-graph-impact', 'issuer-action-report'].includes(kind),
     'Unknown trust export kind');
   const { payload } = openSignedEnvelope(document, kind, [scope.coordinator]);
   assert.ok(Number.isFinite(Date.parse(payload.at)) && Date.parse(payload.at) <= now + 5000, 'Export time is invalid');
@@ -155,6 +156,19 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   if (kind === 'trust-runtime-report') return verifyRuntimeReport(payload, scope);
   if (kind === 'trust-graph-impact') return verifyGraphImpact(payload, scope);
   if (kind === 'trust-target-graph-impact') return verifyTargetGraphImpact(payload, scope);
+  if (kind === 'issuer-action-report') {
+    verifyIssuerApproval(payload, scope);
+    const seen = new Set();
+    for (const proof of payload.observations) {
+      assert.ok(payload.providerResult && proof.since >= payload.providerResult.at && proof.at === payload.at && proof.lane === 'live');
+      assert.ok(!seen.has(proof.workflow), 'Issuer evidence repeats a workflow');
+      seen.add(proof.workflow);
+      verifyPaths(proof.paths, scope, proof);
+    }
+    assert.equal(payload.client, issuerClientState(payload, payload.observations, payload.unresolved),
+      'Issuer client status differs from the signed workflow evidence');
+    return { kind, action: payload.proposal.action, issuer: payload.status, client: payload.client, at: payload.at };
+  }
   if (kind === 'trust-incident') {
     assert.equal(payload.targetSha256, scope.selected.targetSha256);
     assert.ok(payload.events.length > 0 && payload.events[0].open && payload.events.length === payload.checks.length,

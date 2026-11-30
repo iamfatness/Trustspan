@@ -24,7 +24,27 @@ In **Trust setup**, choose **Issuer lifecycle**. Integration managers can add mu
 
 Trustspan joins issuer records to signed client and inventory observations using the certificate SHA-256 fingerprint. It shows expiration, revocation, reported compromise, and client rejection separately. A last-seen fingerprint can help investigate a rejected connection if that connection could not report its peer. It remains labeled as historical evidence. A DigiCert renewed order can still be serving its prior certificate and remains visible as such. A Vault revocation reason for key or CA compromise is an issuer report.
 
-For a certificate with a current monitored path, issuer findings generate owner-routed notifications through the target’s existing destinations. Incomplete or stale provider inventory is visible. Vault and DigiCert collection reads up to 500 records per provider. Issuance, renewal, and revocation remain upstream operations. Validate the selected scope in a live tenant when it is available.
+For a certificate with a current monitored path, issuer findings generate owner-routed notifications through the target’s existing destinations. Incomplete or stale provider inventory is visible. Vault and DigiCert collection reads up to 500 records per provider. Vault also supports independently approved replacement and individual leaf revocation. DigiCert and AD CS collection remain read-only.
+
+#### Approve and verify Vault certificate changes
+
+Under **Issuer lifecycle**, enable issuer actions on the Vault connection. Pin the issuing CA's public certificate, choose a specific signing role and maximum certificate lifetime for replacements, and explicitly enable leaf revocation if needed. Store a separate action token with write access only to the chosen `sign/<role>` path and, if enabled, `revoke` on the enrolled mount. Keep the inventory token read-only. Use a role that stores signed certificates so Trustspan can verify the result by serial. [Vault PKI HTTP API](https://developer.hashicorp.com/vault/api-docs/secret/pki)
+
+Select a certificate and request a replacement or revocation. For replacement, supply a signed PEM CSR with the same subject and DNS SANs and a new key. The requester retains the private key. The proposal pins the issuer revision, fingerprint, serial, approved CSR key and names where applicable, and affected paths. An independent approver downloads the proposal, signs it with the enrolled approval key, and uploads the result for the requesting operator to execute.
+
+~~~powershell
+node src/trust-issuer-approve.mjs issuer-approval-request.json approver.pem > signed-issuer-approval.json
+~~~
+
+The coordinator rechecks the approved issuer, affected scope and approval freshness before the write. If the response is lost, Trustspan records the outcome as unconfirmed and requires issuer read-back to resume. Reconcile a revocation by reading the original serial. For a replacement, enter the issued serial from Vault so Trustspan can verify the certificate against the approved CSR and issuer.
+
+The issuer result and client result appear separately. Collect fresh live evidence from every affected monitored client after the read-back. A replacement needs the approved new fingerprint on a passing workflow. A revocation also needs the original fingerprint's negative control. For CRL-based testing, use the probe's `crlFile` with the issuing CA trust bundle. When a TLS client rejects the exact old leaf with `CERT_REVOKED`, the signed negative control records that result. [Node.js TLS certificate errors](https://nodejs.org/api/tls.html#x509-certificate-error-codes)
+
+~~~powershell
+node src/trust-verify.mjs issuer-action-report issuer-action.json verification.json
+~~~
+
+Install the locked Node dependencies with `npm ci --ignore-scripts` for CSR handling and replacement report verification. Replay with `node test/control/issuer-actions.mjs`. Set `TRUSTSPAN_ISSUER_ACTION_EVIDENCE` to retain the fixture's signed provider and client reports. It uses an isolated Vault API fixture, a disposable CA, and live loopback TLS with a generated CRL.
 
 ### Run the Windows certificate collector
 

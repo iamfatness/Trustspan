@@ -494,6 +494,67 @@ try {
   const targetRecord = await targetDownload;
   assert.equal(verifyTrustExport(JSON.parse(readFileSync(await targetRecord.path(), 'utf8')), 'trust-target-graph-impact',
     verificationScope(verification)).affectedWorkflows, 1);
+  const issuerFingerprint = hash('browser issuer leaf');
+  const issuerProposal = { id: hash('browser issuer approval'), operator: 'operator-console', action: 'revoke', provider: 'checkout-ca',
+    fingerprint: issuerFingerprint, reason: 'Withdraw the retired checkout leaf following deployment',
+    impact: [{ workflow: 'checkout', vantage: 'east-client', owner: 'Payments support', monitored: true }] };
+  let issuerRecord = null;
+  await page.route('**/api/v1/trust-settings/*/issuers', route => route.fulfill({ json: {
+    storageReady: true, targetSha256: selected.targetSha256, actions: issuerRecord ? [issuerRecord] : [], issuers: [{
+      id: issuerProposal.provider, label: 'Checkout issuer', kind: 'vault-pki', origin: 'https://vault.fixture.invalid', scope: 'checkout-pki',
+      coverage: 'current', checkedAt: new Date().toISOString(), actionAccess: { active: true, role: null, allowRevoke: true },
+      inventory: { certificates: [{ fingerprint: issuerFingerprint, subject: 'CN=checkout.fixture', expiresAt: new Date(Date.now() + 86400000).toISOString(),
+        remaining: 1, providerStatus: 'issued', findings: [], paths: [] }] },
+    }],
+  } }));
+  await page.route('**/api/v1/trust-settings/*/issuer-action?*', async route => {
+    const url = new URL(route.request().url());
+    const operation = url.searchParams.get('operation');
+    if (operation === 'propose') {
+      assert.deepEqual(route.request().postDataJSON(), { provider: issuerProposal.provider, fingerprint: issuerFingerprint,
+        reason: issuerProposal.reason, action: 'revoke', csr: null });
+      issuerRecord = { proposal: issuerProposal, status: 'pending' };
+    } else if (operation === 'approve') {
+      assert.deepEqual(route.request().postDataJSON(), { payload: 'fixture approval for browser' });
+      issuerRecord = { ...issuerRecord, status: 'approved', approval: { actor: 'approver-console' } };
+    } else if (operation === 'execute') {
+      assert.deepEqual(route.request().postDataJSON(), {});
+      issuerRecord = { ...issuerRecord, status: 'provider-applied', providerResult: { at: new Date().toISOString() } };
+    }
+    await route.fulfill({ json: { ...issuerRecord, client: 'unverified' } });
+  });
+  await settingsView.selectOption('issuers');
+  await page.getByText('CN=checkout.fixture · issued', { exact: true }).click();
+  await page.getByText('Request an issuer action', { exact: true }).click();
+  await page.getByLabel('Issuer change reason').fill(issuerProposal.reason);
+  await page.getByRole('button', { name: 'Request issuer approval' }).click();
+  await page.getByText(/Revocation · checkout-ca.*Awaiting approval/).waitFor();
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Download issuer approval request', includeHidden: true }).waitFor({ state: 'attached' });
+  await page.getByText(/Revocation · checkout-ca.*Awaiting approval/).click();
+  const downloadIssuer = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download issuer approval request' }).click();
+  assert.match((await downloadIssuer).suggestedFilename(), /^issuer-approval-[a-f0-9]{12}\.json$/);
+  await page.getByLabel('Signed issuer approval').setInputFiles({ name: 'approval.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ payload: 'fixture approval for browser' })) });
+  await page.getByRole('button', { name: 'Submit issuer approval' }).click();
+  await page.getByText(/Revocation · checkout-ca.*Approved/).waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Execute approved revoke', includeHidden: true }).waitFor({ state: 'attached' });
+  await page.getByText(/Revocation · checkout-ca.*Approved/).click();
+  await page.getByRole('button', { name: 'Execute approved revoke' }).click();
+  await page.getByText(/Revocation · checkout-ca.*Issuer confirmed/).click();
+  await page.getByText('Client evidence', { exact: true }).click();
+  await page.getByText('Awaiting fresh evidence for affected client paths', { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await page.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-issuer-action-' + width + '.png'), fullPage: true,
+    });
+  }
   const westTarget = 'west-fixture';
   const westVersion = hash('west workflow');
   const eastRelease = 'a'.repeat(32);
@@ -569,7 +630,7 @@ try {
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-emergency-review-' + width + '.png'),
     });
   }
-  console.log('Chrome verified trust and source enrollment, directed and target-wide graph queries, signed reports, and emergency approval.');
+  console.log('Chrome verified trust and source enrollment, graph queries, issuer actions, signed reports, and emergency approval.');
 } finally {
   await browser?.close();
   server.kill();

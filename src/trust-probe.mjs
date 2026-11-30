@@ -40,6 +40,7 @@ function tlsOptions(config) {
   return {
     minVersion: 'TLSv1.2',
     ...(config.caFile && { ca: readFileSync(config.caFile) }),
+    ...(config.crlFile && { crl: readFileSync(config.crlFile) }),
     ...(config.clientCertFile && { cert: readFileSync(config.clientCertFile), key: readFileSync(config.clientKeyFile) }),
   };
 }
@@ -104,9 +105,9 @@ function retiredControl(config, options) {
   return new Promise(resolve => {
     const socket = connect({ ...options, host: url.hostname, servername: url.hostname,
       port: Number(url.port || '443'), rejectUnauthorized: false, timeout: 8000 });
-    const finish = outcome => {
+    const finish = (outcome, reason) => {
       socket.destroy();
-      resolve({ identitySha256: config.identitySha256, outcome });
+      resolve({ identitySha256: config.identitySha256, outcome, ...(reason && { reason }) });
     };
     socket.once('timeout', () => finish('unverified'));
     socket.once('error', () => finish('unverified'));
@@ -119,6 +120,9 @@ function retiredControl(config, options) {
       const now = Date.now();
       if (checkServerIdentity(url.hostname, peer) || now < certificate.validFromDate.getTime() ||
         now > certificate.validToDate.getTime()) return finish('unverified');
+      if (socket.authorizationError === 'CERT_REVOKED') {
+        return fingerprint(peer) === config.identitySha256 ? finish('rejected', 'certificate-revoked') : finish('unverified');
+      }
       const caRejected = new Set(['SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_GET_ISSUER_CERT',
         'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CERT_UNTRUSTED', 'INVALID_CA']);
       return finish(caRejected.has(socket.authorizationError) ? 'rejected' : 'unverified');

@@ -625,6 +625,140 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     const findings = { 'compromise-reported': 'Compromise reported by issuer', revoked: 'Revoked by issuer', expired: 'Expired',
       'renewal-window': 'Renewal window', 'client-rejected': 'Client rejected trust',
       'renewed-order-prior-certificate-observed': 'Renewed order · prior certificate still observed' };
+    function actionAccess(parent, source) {
+      if (!target.integrations || !view.storageReady || source.kind !== 'vault-pki') return;
+      const details = node(parent, 'details', '', 'trust-draft');
+      node(details, 'summary', source.actionAccess?.active ? 'Edit issuer action access' : 'Enable issuer actions');
+      const saved = source.actionAccess;
+      const form = node(details, 'form', '', 'trust-form');
+      const role = field(form, 'Vault signing role (optional)', { value: saved?.role, optional: true });
+      const ttl = field(form, 'Maximum replacement lifetime in hours', { type: 'number', value: saved?.ttlHours ?? 720 });
+      ttl.min = '1';
+      ttl.max = '2160';
+      const issuer = field(form, 'Issuing CA certificate (PEM)', { type: 'textarea', value: saved?.issuerCertificate });
+      const token = field(form, 'Separate Vault action credential', { type: 'password', optional: Boolean(saved?.active),
+        hint: 'Limit this credential to the selected signing role or revocation endpoint.' });
+      const revoke = field(form, 'Allow approved leaf revocation', { type: 'checkbox', value: saved?.allowRevoke });
+      const binding = { provider: source.id, providerRevision: source.revision, revision: saved?.revision ?? null };
+      perform(form, 'Save issuer action access', async () => {
+        await api('issuer-write-access', { ...binding, token: token.value,
+          configuration: { role: role.value.trim() || null, ttlHours: ttl.valueAsNumber, issuerCertificate: issuer.value.trim(), allowRevoke: revoke.checked } });
+        await render();
+      });
+      if (saved) perform(node(details, 'form', '', 'trust-form'), 'Remove issuer action access', async () => {
+        await api('issuer-write-access', { ...binding, token: '', configuration: null });
+        await render();
+      });
+    }
+
+    function propose(parent, source, certificate) {
+      const access = source.actionAccess;
+      if (target.issuerActions !== 'operator' || !access?.active || !['current', 'partial'].includes(source.coverage) ||
+        !['issued', 'revoked'].includes(certificate.providerStatus)) return;
+      const choices = [...(access.role ? [['renew', 'Issue a replacement from a CSR']] : []),
+        ...(access.allowRevoke && certificate.providerStatus === 'issued' ? [['revoke', 'Revoke this leaf']] : [])];
+      if (!choices.length) return;
+      const details = node(parent, 'details', '', 'trust-draft');
+      node(details, 'summary', 'Request an issuer action');
+      const form = node(details, 'form', '', 'trust-form');
+      const action = field(form, 'Issuer action', { choices, value: choices[0][0] });
+      const csr = field(form, 'Certificate signing request (PEM)', { type: 'textarea', optional: true, hint: 'Use a new key and the same DNS names.' });
+      const setCsr = () => { csr.closest('label').style.display = action.value === 'renew' ? '' : 'none'; csr.required = action.value === 'renew'; };
+      action.addEventListener('change', setCsr);
+      setCsr();
+      const reason = field(form, 'Issuer change reason', { type: 'textarea' });
+      reason.minLength = 10;
+      reason.maxLength = 1200;
+      perform(form, 'Request issuer approval', async () => {
+        await api('issuer-action?operation=propose', { provider: source.id, fingerprint: certificate.fingerprint,
+          action: action.value, reason: reason.value.trim(), csr: action.value === 'renew' ? csr.value.trim() : null });
+        await render();
+      });
+    }
+
+    function actionReview(parent, records) {
+      if (!records.length) return;
+      const block = section(parent, 'Issuer action requests');
+      for (const record of records) {
+        const proposal = record.proposal;
+        const query = 'issuer-action?id=' + proposal.id;
+        const item = node(block, 'details', '', 'trust-draft');
+        const statusLabel = { pending: 'Awaiting approval', approved: 'Approved', dispatching: 'Request sent to issuer',
+          uncertain: 'Issuer result unconfirmed', 'provider-applied': 'Issuer confirmed', cancelled: 'Withdrawn' };
+        node(item, 'summary', [proposal.action === 'renew' ? 'Replacement' : 'Revocation',
+          proposal.provider, proposal.fingerprint.slice(0, 12) + '…', statusLabel[record.status] ?? words(record.status)].join(' · '));
+        node(item, 'p', proposal.reason);
+        node(item, 'p', 'Requested by ' + proposal.operator + (record.approval ? ' · Approved by ' + record.approval.actor : ''), 'meta');
+        node(item, 'code', proposal.fingerprint, 'trust-fingerprint');
+        if (proposal.replacement) node(item, 'p', 'Approved names · ' + proposal.replacement.dns.join(', ') + ' · ' + proposal.ttlHours + ' hours', 'meta');
+        if (!proposal.impact.length) node(item, 'p', 'No affected client paths are known.', 'meta');
+        else {
+          const paths = node(item, 'ul', '', 'trust-paths');
+          for (const path of proposal.impact) node(paths, 'li', [path.workflow, path.vantage, path.owner,
+            path.monitored ? 'Monitored path' : 'Unverified coverage'].filter(Boolean).join(' · '), 'trust-path');
+        }
+        if (record.diagnostic) node(item, 'p', record.diagnostic, 'meta');
+        const unfinished = ['pending', 'approved'].includes(record.status);
+        if (unfinished && target.issuerActions === 'approver') {
+          const download = node(item, 'button', 'Download issuer approval request', 'plain');
+          download.type = 'button';
+          download.addEventListener('click', () => downloadTrustRecord('issuer-approval-' + proposal.id.slice(0, 12), proposal));
+          const upload = node(item, 'form', '', 'trust-form');
+          const signed = field(upload, 'Signed issuer approval', { type: 'file' });
+          signed.accept = '.json,application/json';
+          perform(upload, 'Submit issuer approval', async () => {
+            if (signed.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
+            await api(query + '&operation=approve', JSON.parse(await signed.files[0].text()));
+            await render();
+          });
+        }
+        if (target.issuerActions === 'operator' && proposal.operator === target.principal) {
+          if (record.status === 'approved') perform(node(item, 'form', '', 'trust-form'), 'Execute approved ' + proposal.action, async () => {
+            await api(query + '&operation=execute', {});
+            await render();
+          });
+          if (unfinished) perform(node(item, 'form', '', 'trust-form'), 'Withdraw request', async () => {
+            await api(query + '&operation=cancel', {});
+            await render();
+          });
+          if (['uncertain', 'dispatching'].includes(record.status)) {
+            const form = node(item, 'form', '', 'trust-form');
+            const serial = proposal.action === 'renew' ? field(form, 'Replacement serial from Vault') : null;
+            perform(form, 'Reconcile issuer result', async () => {
+              await api(query + '&operation=reconcile', { serial: serial?.value.trim() ?? null });
+              await render();
+            });
+          }
+        }
+        if (record.status === 'provider-applied') {
+          node(item, 'p', 'Confirmed by issuer ' + new Date(record.providerResult.at).toLocaleString(), 'meta');
+          const details = node(item, 'details', '', 'trust-draft');
+          node(details, 'summary', 'Client evidence');
+          const status = node(details, 'p', '', 'meta');
+          status.setAttribute('role', 'status');
+          details.addEventListener('toggle', async () => {
+            if (!details.open) return;
+            status.textContent = 'Checking current evidence…';
+            try {
+              const report = await api(query);
+              status.textContent = report.client === 'verified' ? 'Affected client paths verified' : 'Awaiting fresh evidence for affected client paths';
+            } catch (error) {
+              status.textContent = error.message;
+            }
+          });
+          if (record.providerResult.certificate) {
+            const cert = node(item, 'details', '', 'trust-draft');
+            node(cert, 'summary', 'Issued certificate (PEM)');
+            node(cert, 'pre', record.providerResult.certificate, 'trust-collector-config');
+          }
+        }
+        const exportForm = node(item, 'form', '', 'trust-form');
+        perform(exportForm, 'Download signed issuer report', async () => {
+          const report = await api(query);
+          downloadTrustRecord('issuer-action-' + proposal.id.slice(0, 12), report.evidence);
+        }, { pending: 'Reading evidence…', success: '' });
+      }
+    }
     function editor(container, current) {
       const form = node(container, 'form', '', 'trust-settings-form');
       const id = field(form, 'Connection ID', { value: current?.id ?? '' });
@@ -704,6 +838,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           await render();
         });
       }
+      actionAccess(block, source);
       if (!source.inventory) continue;
       const entries = [...source.inventory.certificates].sort((a, b) => b.findings.length - a.findings.length || a.remaining - b.remaining);
       node(block, 'p', entries.length + ' certificates in the latest scan. ' + (source.inventory.skipped ?
@@ -719,6 +854,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           ' · ' + (path.source === 'last-observed-before-rejection' ? 'Last seen before rejection' : path.source) +
           (path.owner?.name ? ' · ' + path.owner.name : ''), 'meta');
         if (!certificate.paths.length) node(item, 'p', 'No matching client-path evidence yet.', 'meta');
+        propose(item, source, certificate);
       }
     }
     if (target.integrations) {
@@ -727,6 +863,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       add.open = view.issuers.length === 0;
       editor(add);
     } else if (!view.issuers.length) node(parent, 'p', 'An integration manager can add issuer connections.');
+    actionReview(parent, view.actions ?? []);
   }
 
   function renderTopology(parent, map, selected) {
