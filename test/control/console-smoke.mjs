@@ -90,6 +90,19 @@ try {
   }, body: JSON.stringify(value) });
   const discovery = await fetch(base + '/api/v1/trust-workflows/' + selected.targetId,
     { headers: { authorization: 'Bearer ' + roles.operator } }).then(response => response.json());
+  const keyAPI = '/api/v1/trust-settings/' + selected.targetId + '/managed-keys';
+  const keyRequest = (role, path, value) => fetch(base + path, { ...(value && { method: 'POST', body: JSON.stringify(value) }),
+    headers: { authorization: 'Bearer ' + roles[role], 'content-type': 'application/json' } });
+  const initialKey = { id: 'payments-test', revision: null, token: 'fixture-key-token', configuration: { label: 'Endpoint RBAC test',
+    origin: 'https://127.0.0.1:1', namespace: '', scope: 'transit', name: 'payments', intervalMinutes: 5, bindings: [] } };
+  assert.equal((await keyRequest('approver', keyAPI, initialKey)).status, 403);
+  assert.equal((await keyRequest('operator', keyAPI, initialKey)).status, 403);
+  assert.equal((await keyRequest('admin', keyAPI, initialKey)).status, 200);
+  const initialInventory = await (await keyRequest('approver', keyAPI)).json();
+  assert.equal(initialInventory.sources[0].id, initialKey.id);
+  assert.doesNotMatch(JSON.stringify(initialInventory), /fixture-key-token/);
+  assert.equal((await keyRequest('admin', keyAPI, { id: initialKey.id, revision: initialInventory.sources[0].revision,
+    configuration: null, token: '' })).status, 200);
   const confirm = { snapshot: discovery.snapshotHash, requiredPaths: [edges[0].id], successCriterion: 'Payment is authorized', maxAgeSeconds: 180 };
   assert.equal((await send('approver', 'confirm', confirm)).status, 403);
   const confirmed = await send('operator', 'confirm', confirm);
@@ -598,6 +611,45 @@ try {
     if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
       await crlPending.scrollIntoViewIfNeeded();
       await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-certcentral-pending-' + width + '.png') });
+    }
+  }
+  const keyPath = hash('payment webhook path');
+  const keyIdentity = hash('payment webhook signing key');
+  const keyItems = [{ id: 'payment-events', revision: hash('payment key connection'), label: 'Payment event signing', origin: 'https://vault.fixture.invalid',
+    namespace: 'payments', scope: 'transit', name: 'checkout', intervalMinutes: 5, bindings: [], coverage: 'current',
+    observation: { observedAt: new Date().toISOString(), algorithm: 'ed25519', latest: 2, minVerify: 2, supportsSigning: true,
+      versions: [{ version: 2, fingerprint: keyIdentity }, { version: 1, fingerprint: hash('prior payment key'), retained: true }] },
+    matches: [{ name: 'Checkout', from: 'Webhook', to: 'Gateway', owner: { name: 'Payments support' },
+      basis: 'signed-verifier', version: 2, client: 'accepted' }] }];
+  await page.route('**' + keyAPI, async route => {
+    if (route.request().method() === 'POST') {
+      const input = route.request().postDataJSON();
+      assert.equal(input.token, '');
+      assert.equal(input.revision, keyItems[0].revision);
+      assert.deepEqual(input.configuration.bindings, [{ workflow: 'checkout', path: keyPath }]);
+      keyItems[0] = { ...keyItems[0], bindings: input.configuration.bindings,
+        matches: [{ ...keyItems[0].matches[0], basis: 'declared' }] };
+    }
+    await route.fulfill({ json: { storageReady: true, sources: keyItems,
+      paths: [{ workflow: 'checkout', path: keyPath, name: 'Checkout', from: 'Webhook', to: 'Gateway' }] } });
+  });
+  await settingsView.selectOption('managed-keys');
+  await page.getByText('Payments support · Signed verifier · version 2 · accepted', { exact: true }).waitFor();
+  await page.getByText('Observed key versions', { exact: true }).click();
+  await page.getByText(keyIdentity, { exact: true }).waitFor();
+  await page.getByText('Edit managed key connection', { exact: true }).click();
+  const keyEditor = page.locator('details').filter({ has: page.getByText('Edit managed key connection', { exact: true }) });
+  await keyEditor.getByText('Link verifier paths manually', { exact: true }).click();
+  await keyEditor.getByLabel('Checkout · Webhook → Gateway').check();
+  await keyEditor.getByRole('button', { name: 'Save managed key connection' }).click();
+  const matchedKey = page.getByText('Payments support · Manually linked · client evidence unverified', { exact: true });
+  await matchedKey.waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+      await matchedKey.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-managed-keys-' + width + '.png') });
     }
   }
   const westTarget = 'west-fixture';

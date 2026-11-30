@@ -32,6 +32,7 @@ jobs:
       - run: node test/control/trust-connected.mjs
       - run: node test/control/artifact-admission.mjs
       - run: node test/control/issuer-actions.mjs
+      - run: node test/control/managed-keys.mjs
       - run: node test/control/emergency-rotation.mjs
       - run: node test/release-backup.mjs
       - name: Exercise the review console in Chrome

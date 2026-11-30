@@ -19,6 +19,7 @@ import { TrustTopology } from './trust-topology.mjs';
 import { TrustGraph } from './trust-graph.mjs';
 import { IssuerLifecycle } from './trust-issuers.mjs';
 import { IssuerActions } from './trust-issuer-actions.mjs';
+import { ManagedKeys } from './trust-managed-keys.mjs';
 import { impactReport, impactSubjects } from './trust-impact.mjs';
 import { inventoryCbom } from './trust-cbom.mjs';
 import { transitionReport } from './trust-transitions.mjs';
@@ -102,6 +103,7 @@ const discovery = discoveryWorker(trust, () => targets.keys(), target => setup.e
 const issuerLifecycle = new IssuerLifecycle(trust, setup, target => topology.map(target), writable);
 topology.issuerInventory = target => issuerLifecycle.snapshots(target);
 const issuerActions = new IssuerActions(trust, issuerLifecycle, setup, topology, writable);
+const managedKeys = new ManagedKeys(trust, setup, writable);
 const port = Number(process.env.TRUSTSPAN_PORT ?? 8788);
 assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid listener port');
 
@@ -174,7 +176,7 @@ async function handle(req, res) {
     if (req.method === 'GET') return json(res, 200, { workflows: trust.list(transitionsTarget).map(({ id, name, policy }) => ({ id, name, policy })) });
     return json(res, 200, transitionReport(trust, transitionsTarget, await body(req)));
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|windows-observation|cbom)$/.exec(path);
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|issuer-action|issuer-write-access|adcs-observation|windows-observation|cbom|managed-keys|refresh-key)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
@@ -186,9 +188,10 @@ async function handle(req, res) {
       if (action === 'integrations') return json(res, 200, { ...setup.view(target), discovery: discovery.status(target) });
       if (action === 'access') return json(res, 200, { principals: setup.access(target, principals) });
       if (action === 'topology') return json(res, 200, topology.map(target));
+      if (action === 'managed-keys') return json(res, 200, managedKeys.view(target));
       if (action === 'cbom') {
         const now = Date.now();
-        return json(res, 200, inventoryCbom(trust, topology, target, now, store.artifactInventory(target, now)));
+        return json(res, 200, inventoryCbom(trust, topology, target, now, store.artifactInventory(target, now), managedKeys.view(target, now).sources));
       }
       if (action === 'issuers') {
         const canEdit = setup.can(principal, target, 'integrations');
@@ -209,10 +212,21 @@ async function handle(req, res) {
       if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
       if (action === 'topology' && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
       if (['adcs-observation', 'windows-observation'].includes(action)) allow(principal, target, 'operator');
-      if (['issuers', 'refresh-issuer', 'issuer-write-access'].includes(action) && !setup.can(principal, target, 'integrations')) {
+      if (['issuers', 'refresh-issuer', 'issuer-write-access', 'managed-keys', 'refresh-key'].includes(action) &&
+        !setup.can(principal, target, 'integrations')) {
         problem(403, 'Integration management access is required');
       }
       const input = await body(req);
+      if (action === 'managed-keys') {
+        managedKeys.configure(target, principal.id, input);
+        if (input.configuration) void managedKeys.refresh(target, input.id).catch(() => {});
+        return json(res, 200, managedKeys.view(target));
+      }
+      if (action === 'refresh-key') {
+        requireShape(input, ['id']);
+        await managedKeys.refresh(target, input.id);
+        return json(res, 200, managedKeys.view(target));
+      }
       if (action === 'issuer-write-access') {
         issuerActions.configure(target, principal.id, input);
         return json(res, 200, { configured: input.configuration !== null });
@@ -449,6 +463,7 @@ const interval = setInterval(() => {
   discovery.tick().catch(() => process.stderr.write('Trust monitoring reconciliation deferred\n'));
   issuerLifecycle.tick(targets.keys());
   issuerActions.tick(targets.keys());
+  managedKeys.tick(targets.keys());
 }, 1000);
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {

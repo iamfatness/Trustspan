@@ -1082,6 +1082,97 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     }
   }
 
+  function renderManagedKeys(parent, view, target) {
+    const editable = target.integrations && view.storageReady;
+    function editor(container, source) {
+      const form = node(container, 'form', '', 'trust-settings-form');
+      const id = field(form, 'Connection ID', { value: source?.id ?? '' });
+      id.pattern = '[a-z][a-z0-9-]{0,62}';
+      id.readOnly = Boolean(source);
+      const label = field(form, 'Connection name', { value: source?.label });
+      const origin = field(form, 'Vault HTTPS origin', { type: 'url', value: source?.origin });
+      const namespace = field(form, 'Vault namespace', { value: source?.namespace, optional: true });
+      const scope = field(form, 'Transit mount', { value: source?.scope ?? 'transit' });
+      const name = field(form, 'Transit key name', { value: source?.name });
+      const interval = field(form, 'Refresh interval in minutes', { type: 'number', value: source?.intervalMinutes ?? 5 });
+      interval.min = '1';
+      interval.max = '1440';
+      const token = field(form, 'Vault Transit inventory token', { type: 'password', optional: Boolean(source),
+        hint: 'Grant read access to this named key’s metadata. Leave blank when keeping the current token and key.' });
+      const choices = node(form, 'details', '', 'trust-draft');
+      node(choices, 'summary', 'Link verifier paths manually');
+      const bindingKey = item => item.workflow + '/' + item.path;
+      const saved = new Set((source?.bindings ?? []).map(bindingKey));
+      const paths = view.paths.map(({ workflow, path, name, from, to }) => {
+        const binding = { workflow, path };
+        return { binding, control: field(choices, name + ' · ' + from + ' → ' + to,
+          { type: 'checkbox', value: saved.has(bindingKey(binding)) }) };
+      });
+      if (!paths.length) node(choices, 'p', 'Enroll a signed webhook, federation, or artifact verifier on a required workflow path.');
+      const orphaned = (source?.bindings ?? []).filter(binding => !paths.some(path => bindingKey(path.binding) === bindingKey(binding)));
+      if (orphaned.length) node(choices, 'p', 'Saving removes links to verifier paths that are no longer enrolled.', 'meta');
+      perform(form, 'Save managed key connection', async () => {
+        await api('managed-keys', { id: id.value.trim(), revision: source?.revision ?? null, token: token.value,
+          configuration: { label: label.value.trim(), origin: origin.value.trim(), namespace: namespace.value.trim(),
+            scope: scope.value.trim(), name: name.value.trim(), intervalMinutes: interval.valueAsNumber,
+            bindings: paths.filter(item => item.control.checked).map(item => item.binding) } });
+        await render();
+      });
+    }
+    if (!view.sources.length) node(parent, 'p', 'No managed keys are enrolled for this target.');
+    for (const source of view.sources) {
+      const block = section(parent, source.label);
+      node(block, 'p', ['Vault Transit', source.coverage, source.observation && 'Observed ' + new Date(source.observation.observedAt).toLocaleString()]
+        .filter(Boolean).join(' · '), 'meta');
+      if (source.error) node(block, 'p', source.error, 'meta');
+      if (source.observation) {
+        const snapshot = source.observation;
+        node(block, 'p', snapshot.algorithm + ' · Latest version ' + snapshot.latest);
+        const floor = snapshot.supportsSigning ? 'Vault verification floor' : 'Vault decryption floor';
+        node(block, 'p', floor + ' · version ' + snapshot.minVerify, 'meta');
+        if (snapshot.exportable) node(block, 'p', 'Vault reports that key export is enabled.', 'meta');
+        const versions = node(block, 'details', '', 'trust-draft');
+        node(versions, 'summary', 'Observed key versions');
+        for (const { version, fingerprint, retained } of snapshot.versions) {
+          node(versions, 'p', 'Version ' + version + (retained ? ' · Previously observed' : '') +
+            (version < snapshot.minVerify ? ' · Below Vault verification or decryption floor' : ''), 'meta');
+          if (fingerprint) node(versions, 'code', fingerprint, 'trust-fingerprint');
+        }
+      }
+      if (source.matches.length) {
+        const paths = node(block, 'ul', '', 'trust-paths');
+        for (const item of source.matches) {
+          const path = node(paths, 'li', '', 'trust-path');
+          node(path, 'strong', item.name + ' · ' + item.from + ' → ' + item.to);
+          node(path, 'div', [item.owner?.name ?? 'Owner unresolved', item.vantage,
+            item.basis === 'signed-verifier' ? 'Signed verifier · version ' + item.version + ' · ' + words(item.client) :
+              'Manually linked · client evidence unverified'].filter(Boolean).join(' · '), 'meta');
+        }
+      } else node(block, 'p', 'No signed verifier matches or manual workflow links.', 'meta');
+      if (editable) {
+        perform(node(block, 'form', '', 'trust-form'), 'Refresh key inventory', async () => {
+          await api('refresh-key', { id: source.id });
+          await render();
+        });
+        const edit = node(block, 'details', '', 'trust-draft');
+        node(edit, 'summary', 'Edit managed key connection');
+        editor(edit, source);
+        const disconnect = node(block, 'details', '', 'trust-draft');
+        node(disconnect, 'summary', 'Remove this connection');
+        perform(node(disconnect, 'form', '', 'trust-form'), 'Remove managed key connection', async () => {
+          await api('managed-keys', { id: source.id, revision: source.revision, configuration: null, token: '' });
+          await render();
+        });
+      }
+    }
+    if (editable) {
+      const add = node(parent, 'details', '', 'trust-draft');
+      node(add, 'summary', 'Add Vault Transit key');
+      add.open = !view.sources.length;
+      editor(add);
+    }
+  }
+
   async function render() {
     const current = ++generation;
     const selected = targets.find(target => target.id === select.value);
@@ -1091,7 +1182,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     if (!selected) return;
     const previous = menu.dataset.view || 'topology';
     const options = [['topology', 'Service and certificate map'], ['graph', 'Directed trust graph'], ['impact', 'Workflow impact'],
-      ['issuers', 'Issuer lifecycle'], ['cbom', 'Cryptographic inventory'], ['transitions', 'Cryptographic transitions']];
+      ['issuers', 'Issuer lifecycle'], ['managed-keys', 'Managed keys'], ['cbom', 'Cryptographic inventory'], ['transitions', 'Cryptographic transitions']];
     if (selected.integrations) options.push(['integrations', 'Integrations']);
     if (selected.access) options.push(['access', 'Access controls']);
     for (const [id, label] of options) node(menu, 'option', label).value = id;
@@ -1104,6 +1195,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       if (menu.value === 'integrations') renderIntegrations(root, data);
       else if (menu.value === 'access') renderAccess(root, data);
       else if (menu.value === 'issuers') renderIssuers(root, data, selected);
+      else if (menu.value === 'managed-keys') renderManagedKeys(root, data, selected);
       else if (menu.value === 'impact') renderImpact(root, data, current);
       else if (menu.value === 'graph') renderGraph(root, data, selected, current);
       else if (menu.value === 'cbom') renderCbom(root, data);

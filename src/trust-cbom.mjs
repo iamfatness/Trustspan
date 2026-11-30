@@ -6,7 +6,7 @@ const property = (name, value) => ({ name: 'trustspan:' + name, value: String(va
 const asset = (name, reference, cryptoProperties, properties = []) =>
   ({ type: 'cryptographic-asset', name, 'bom-ref': reference, cryptoProperties, ...(properties.length && { properties }) });
 
-export function inventoryCbom(trust, topology, target, now = Date.now(), artifactInventory = { releases: [], truncated: false }) {
+export function inventoryCbom(trust, topology, target, now = Date.now(), artifactInventory = { releases: [], truncated: false }, managedKeys = []) {
   const scope = trust.scope(target).selected.targetSha256;
   const inventory = topology.map(target);
   const workflows = trust.view(target, now).workflows;
@@ -16,6 +16,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
   const services = [];
   const rows = [];
   const consumers = new Map();
+  const managedVersions = new Map();
 
   function addCertificate(item) {
     const reference = ref('certificate', item.sha256);
@@ -44,6 +45,28 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
   }
 
   for (const item of inventory.certificates) addCertificate(item);
+  for (const source of managedKeys) {
+    const observation = source.observation;
+    if (!observation) continue;
+    for (const version of observation.versions) {
+      if (!version.fingerprint) continue;
+      const reference = ref('managed-key', { source: source.id, version: version.version, fingerprint: version.fingerprint });
+      const algorithmRef = addAlgorithm('managed-signing-key', observation.algorithm, {});
+      components.set(reference, asset('Managed public key ' + reference.slice(-12), reference,
+        { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key', algorithmRef } }, [
+          property('source', 'vault-transit:' + source.coverage), property('key-version', version.version),
+          property('vault-verification-floor', observation.minVerify), property('observed-at', observation.observedAt),
+          property('key-version-retained', Boolean(version.retained)),
+        ]));
+      if (['current', 'partial'].includes(source.coverage)) {
+        for (const identity of [version.fingerprint, version.jwkThumbprint]) {
+          const references = managedVersions.get(identity) ?? new Set();
+          references.add(reference);
+          managedVersions.set(identity, references);
+        }
+      }
+    }
+  }
   for (const workflow of workflows) {
     const checks = workflow.health.paths.flatMap(item => pathChecks(item).map(check => ({ ...check, path: item.path })));
     for (const check of checks) {
@@ -66,7 +89,9 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
         if (!components.has(credential)) components.set(credential, asset('Verifier credential ' + credential.slice(-12), credential,
           { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'credential' } }));
         app.properties.push(property('verifier-evidence', [item.profile, item.purpose, item.status, credential].join(':')));
-        if (item.purpose === 'operation' && item.status === 'accepted') addUses(pathRef, [credential]);
+        if (item.purpose === 'operation' && item.status === 'accepted') {
+          addUses(pathRef, [credential, ...(managedVersions.get(item.credential) ?? [])]);
+        }
       }
       if (!transport || !check.identitySha256) continue;
       const certificateRef = ref('certificate', check.identitySha256);
@@ -114,7 +139,8 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
   const coverage = { covered, required: rows.length, inventoryCertificates: inventory.certificates.length,
     verifierRequired: verifierChecks.length,
     verifierObserved: verifierChecks.filter(item => ['accepted', 'denied', 'rejected', 'policy-violation'].includes(item.status)).length,
-    releaseRecords: artifactReleases.length, releaseHistoryTruncated: artifactInventory.truncated };
+    releaseRecords: artifactReleases.length, releaseHistoryTruncated: artifactInventory.truncated,
+    managedKeySources: managedKeys.length, managedKeySourcesCurrent: managedKeys.filter(source => source.coverage === 'current').length };
   return { coverage, rows, artifactReleases, bom: { $schema: 'https://cyclonedx.org/schema/bom-1.6.schema.json', bomFormat: 'CycloneDX',
     specVersion: '1.6', serialNumber: 'urn:uuid:' + randomUUID(), version: 1,
     metadata: { timestamp: new Date(now).toISOString(), properties: [property('profile', 'tls-x509'), property('profile', 'signed-verifier'),
@@ -122,6 +148,8 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       property('runtime-covered-paths', covered), property('required-paths', rows.length),
       property('unobserved-paths', rows.length - covered), property('required-verifier-decisions', coverage.verifierRequired),
       property('observed-verifier-decisions', coverage.verifierObserved), property('artifact-release-records', coverage.releaseRecords),
-      property('artifact-release-history-truncated', coverage.releaseHistoryTruncated)] },
+      property('artifact-release-history-truncated', coverage.releaseHistoryTruncated),
+      property('managed-key-sources', coverage.managedKeySources),
+      property('current-managed-key-sources', coverage.managedKeySourcesCurrent)] },
     components: [...components.values()], services, dependencies: [...dependencies].map(([ref, values]) => ({ ref, dependsOn: [...values] })) } };
 }

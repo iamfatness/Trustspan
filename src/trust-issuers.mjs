@@ -46,6 +46,10 @@ export async function listDigiReissues(provider, token, orderId, fetcher) {
 
 export function vaultRequest(provider, token, path, fetcher, body) {
   assert.equal(provider.kind, 'vault-pki');
+  return vaultMountRequest(provider, token, path, fetcher, body);
+}
+
+export function vaultMountRequest(provider, token, path, fetcher, body) {
   const headers = { 'x-vault-token': token, accept: 'application/json',
     ...(provider.namespace && { 'x-vault-namespace': provider.namespace }),
     ...(body !== undefined && { 'content-type': 'application/json' }) };

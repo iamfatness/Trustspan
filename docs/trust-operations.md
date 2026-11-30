@@ -56,6 +56,14 @@ The console tracks the CertCentral request separately from issuer evidence and l
 
 Set `TRUSTSPAN_DIGICERT_ACTION_EVIDENCE` before running `node test/control/issuer-actions.mjs` to retain signed snapshots. The fixture uses simulated CertCentral responses and a disposable CA with actual HTTPS clients and CRL enforcement. Live CertCentral tenant qualification is open.
 
+### Monitor Vault Transit keys
+
+In **Trust setup**, choose **Managed keys**. An integration manager enrolls a named key with an allowlisted Vault HTTPS origin, the Transit mount, and its optional namespace. Use a token with `read` access to the named key's metadata at `<mount>/keys/<key-name>`. Set the refresh interval or use **Refresh key inventory**. Trustspan reads versions, supported operations, and the provider's minimum verification or decryption version. The first connector supports metadata collection. [HashiCorp Vault Transit API](https://developer.hashicorp.com/vault/api-docs/secret/transit)
+
+For supported asymmetric signing keys, Trustspan calculates SHA-256 over the DER-encoded public SubjectPublicKeyInfo and the RFC 7638 JWK thumbprint. An enrolled signed-webhook, federation, or artifact verifier can report either identifier as lowercase hexadecimal in `credentialSha256`. The console links current verifier evidence to the observed key version and the current workflow owner. Integration managers can link or remove verifier paths manually. Those links help route provider changes while client evidence remains unverified. [RFC 7638](https://www.rfc-editor.org/rfc/rfc7638)
+
+Changes to the latest version, verification floor, or provider coverage route to the owners of linked workflow paths. When Vault stops returning a previously observed version, Trustspan retains its fingerprint with a historical label. A provider floor change and a rejected customer request are separate observations. The CycloneDX export includes portable public-key references, collection coverage and dependencies tied to accepted signed verifier decisions. Replay the local signing and Teams fixture with `node test/control/managed-keys.mjs`. Set `TRUSTSPAN_MANAGED_KEY_EVIDENCE` to retain the snapshots, portable inventory and independently verifiable recovery report.
+
 ### Run the Windows certificate collector
 
 On a domain-connected Windows runner with PowerShell 7 and access to the CA query interface, use the runner’s approved Windows identity. Discover enterprise CAs and their published template names. [Microsoft enterprise CA directory configuration](https://learn.microsoft.com/en-us/troubleshoot/windows-server/certificates-and-public-key-infrastructure-pki/no-certificate-templates-be-found)
