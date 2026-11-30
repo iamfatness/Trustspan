@@ -82,14 +82,20 @@ async function fetcher(url, options) {
     assert.equal(selected, pub, 'A private zone never queries the public DNSSEC endpoint');
     if (signingDenied) return new Response(null, { status: 403 });
     return Response.json({ id: pub.id + '/dnssecConfigs/default', properties: { provisioningState: 'Succeeded',
-      signingKeys: [{ delegationSignerInfo: { record: ['1847', '13', '2', digest.toUpperCase()].join(' ') } }] } });
+      signingKeys: [{ delegationSignerInfo: [] },
+        { delegationSignerInfo: [{ record: ['1847', '13', '2', digest.toUpperCase()].join(' ') }] }] } });
+  }
+  if (route === pub.id + '/caa') {
+    assert.equal(url.searchParams.get('$skipToken'), 'records');
+    return Response.json({ value: [rr(pub, 'CAA', '@', { caaRecords: [{ flags: 0, tag: 'issue', value: 'example.net' }] })] });
   }
   assert.equal(route, selected.id + (selected === pub ? '/recordsets' : '/all'));
   return Response.json({ value: [rr(selected, 'A', 'pay', { ARecords: [{ ipv4Address: selected === pub ? publicAddress : privateAddress }] }),
     ...(selected === pub ? [rr(pub, 'A', 'alias', { targetResource: { id: '/fixture-private-alias' } }),
-      rr(pub, 'CAA', '@', { caaRecords: [{ flags: 0, tag: 'issue', value: 'example.net' }] }),
       rr(pub, 'DS', 'child', { DSRecords: [{ keyTag: 1847, algorithm: 13, digest: { algorithmType: 2, value: digest } }] }),
-      rr(pub, 'TXT', 'hidden', { TXTRecords: [{ value: ['fixture-private-txt'] }] })] : [])] });
+      rr(pub, 'TXT', 'hidden', { TXTRecords: [{ value: ['fixture-private-txt'] }] })] : [])],
+    ...(selected === pub && { nextLink: url.origin + pub.id + '/CAA?api-version=' + publicApi + '&$skipToken=records' }),
+  });
 }
 
 try {
@@ -144,6 +150,7 @@ try {
   assert.equal(get(pub).coverage, 'current');
   const publicRecords = providers.view(target, Date.now(), pub.id).records;
   assert.ok(publicRecords.some(row => row.alias && row.content === null));
+  assert.ok(publicRecords.some(row => row.type === 'CAA' && row.name === name));
   assert.ok(publicRecords.some(row => row.type === 'DS' && row.content.digest === digest));
   assert.doesNotMatch(JSON.stringify([publicRecords, source()]), /fixture-private-|fixture-only-azure-arm-secret|fixture.arm.access.token/);
   const bind = selected => providers.bind(target, 'admin', { workflow: 'checkout', path: path.id, association: { source: id, zone: selected.id } });

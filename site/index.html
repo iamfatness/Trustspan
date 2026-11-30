@@ -37,35 +37,34 @@
           <h1 id="headline">Know when trust breaks. <em>Prove it’s restored.</em></h1>
           <p class="lead">When AI agents and partner systems act for your customers, a broken trust relationship can stop their work. How quickly your business understands the break, responds, and proves recovery shapes how clients see you.</p>
           <div class="actions">
-            <a class="button primary" href="#incident">See how checkout recovers</a>
+            <a class="button primary" href="/platform/">Explore Trustspan</a>
             <a class="button secondary" href="/evidence/#trust-operations">See how we prove it</a>
           </div>
           <p class="hero-note report-actions"><a href="/evidence/#release-candidate">Download Trustspan 1.1.0 and verify the release</a></p>
         </div>
         <section class="decision incident-example" id="incident" aria-labelledby="decision-title">
           <header class="decision-header">
-            <h2 id="decision-title">A checkout trust incident</h2>
-            <p>Illustrative scenario · Gateway to payment service</p>
+            <h2 id="decision-title">What Trustspan does</h2>
           </header>
           <div class="decision-rows">
             <details name="cutover-decisions" open>
-              <summary><span>Find the break</span><span class="status blocked">Detected</span></summary>
-              <p>The storefront loads, but checkout fails. The payment client rejects the replacement certificate chain. Trustspan shows the failing connection and the workflow it affects.</p>
+              <summary><span>Find where trust broke</span></summary>
+              <p>Map the trust relationships behind a workflow. Monitor required client paths so you can see what failed and which customer operations may be affected.</p>
             </details>
             <details name="cutover-decisions">
-              <summary><span>Know who to call</span><span class="status">Routed</span></summary>
-              <p>Dynatrace traces connect checkout to the payment service. The ServiceNow CMDB identifies the team responsible for the payment service. Trustspan sends that team the failing path and the evidence they need to act.</p>
+              <summary><span>Know who to call</span></summary>
+              <p>Use Dynatrace service connections and ServiceNow CMDB ownership to tie the failing path to a team. Send the context through Slack, Microsoft Teams, or a webhook.</p>
             </details>
             <details name="cutover-decisions">
               <summary><span>Decide what to fix</span></summary>
-              <p>The client still uses the previous trust bundle. The team can update it and rehearse the change, or roll back to the approved chain while the client is updated.</p>
+              <p>Compare the provider’s state, what the service has loaded, and what clients actually accept. Test an update or rollback before continuing a rollout.</p>
             </details>
             <details name="cutover-decisions">
-              <summary><span>Verify the recovery</span><span class="status passed">Verified</span></summary>
-              <p>A checkout test completes using the approved trust chain. A separate check confirms the retired identity is rejected. The team can explain exactly what recovered and what still needs verification.</p>
+              <summary><span>Verify recovery</span></summary>
+              <p>Run fresh trust and workflow checks from the required client locations. Share a signed record showing what passed and what still needs verification.</p>
             </details>
           </div>
-          <a class="decision-link" href="/evidence/#trust-operations">See how checkout recovery was verified</a>
+          <a class="decision-link" href="/evidence/#trust-operations">See what Trustspan checks</a>
         </section>
       </div>
     </section>
@@ -92,15 +91,9 @@
       <div class="wrap">
         <header class="section-heading">
           <h2 id="why-title">See what broke, who to call, and how to fix it.</h2>
-          <p class="section-intro">Trust Observability connects certificates, keys, DNS, and service identities to the work customers depend on. When trust breaks, use the failing path and the last good check to decide what to change, then verify the customer operation actually works again.</p>
+          <p class="section-intro">Use the same workflow map to respond to a live incident or plan a certificate, key, or DNS change. The owners and checks that guide your response also tell you whether it’s safe to proceed and whether customers can complete the operation afterward.</p>
         </header>
-        <ol class="trust-capabilities">
-          <li><h3>Discover critical paths</h3><p>Connect Dynatrace service calls with ServiceNow business services and ownership. Confirm which paths matter and correct missing or mistaken service and certificate links in the console.</p></li>
-          <li><h3>Detect and route a break</h3><p>Monitor required paths and flag failures or missing checks. Route incident and recovery updates to the responsible team in Slack, Microsoft Teams, or a webhook.</p></li>
-          <li><h3>Choose and verify a fix</h3><p>Use the failing path and affected dependencies to decide whether to update a client, replace a credential, or roll back. Rehearse the fix, require independent approval for supported changes, and hold the rollout when a required check fails.</p></li>
-          <li><h3>Prove what recovered</h3><p>Record who responded and what they changed. Run the operation again after recovery or rollback, then export signed evidence of what passed and where coverage still needs work.</p></li>
-        </ol>
-        <div class="report-actions"><a href="/platform/">Explore the platform</a><a href="/evidence/#operator-controls">See supported integrations and change controls</a></div>
+        <div class="report-actions"><a href="/platform/">Explore the platform</a><a href="/evidence/#operator-controls">See supported integrations and controls</a></div>
       </div>
     </section>
 

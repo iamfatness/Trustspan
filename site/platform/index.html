@@ -27,48 +27,36 @@
     <section class="hero hero-page" aria-labelledby="platform-title">
       <div class="wrap hero-inner">
         <p class="eyebrow">Trust Observability</p>
-        <h1 id="platform-title">See what broke. Know who to call. Verify the fix.</h1>
-        <p class="lead">When an agent or partner system acts for a customer, a certificate, key, identity policy, or DNS change can stop the work. Trustspan connects the failure to the customer workflow, the team that owns it, and the checks that tell you what to fix.</p>
+        <h1 id="platform-title">Manage trust across your critical workflows.</h1>
+        <p class="lead">AI agents, services, and partners depend on digital trust to complete work for customers. Trustspan maps those dependencies, detects breaks, and gives the responsible team the context to fix them and verify recovery.</p>
         <div class="actions">
-          <a class="button primary" href="#start">Start with one workflow</a>
-          <a class="button secondary" href="/evidence/#trust-operations">See how we prove recovery</a>
+          <a class="button primary" href="#start">Get started</a>
+          <a class="button secondary" href="/evidence/#trust-operations">How we prove it</a>
         </div>
       </div>
     </section>
 
     <div class="wrap report-body report-section">
       <section aria-labelledby="response-title">
-        <h2 id="response-title">From first alert to a verified fix</h2>
+        <h2 id="response-title">How Trustspan works</h2>
         <ol class="trust-capabilities">
-          <li><h3>Map what customers rely on</h3><p>Start with an outcome like completing checkout. Use Dynatrace calls and ServiceNow CMDB relationships to find services, owners, and declared dependencies. Review and correct the map, including partner paths that recent traces haven’t covered.</p></li>
-          <li><h3>See the failing path and who owns it</h3><p>Check required paths from the client locations that use them. See what failed, the last good check, and where coverage is missing. Route the incident to the responsible team through Slack, Microsoft Teams, or a webhook.</p></li>
-          <li><h3>Decide what to change</h3><p>Compare what the provider reports, what the service has loaded, and what the client accepts. That tells you where to investigate a stale trust bundle, an unchanged listener, or a DNS mismatch. Review and approve supported changes, or roll back through the existing release workflow.</p></li>
-          <li><h3>Verify the customer can finish</h3><p>Rerun the required workflow checks to confirm the customer operation completes. For retirements, also check that the old credential is rejected where required. Export a signed record of what passed and which paths still need verification.</p></li>
+          <li><h3>Discover dependencies and owners</h3><p>Build a map of the services, certificates, keys, identities, and DNS records a workflow relies on. Connect Dynatrace service calls and ServiceNow CMDB ownership. Review discovered paths, add missing dependencies, and keep manual corrections across refreshes.</p></li>
+          <li><h3>Monitor trust and route incidents</h3><p>Run checks from the client locations that use each required path. See rejected trust, the last passing check, and missing or stale observations. Send the responsible team the affected workflow and failing path through Slack, Microsoft Teams, or a webhook.</p></li>
+          <li><h3>Decide what to fix</h3><p>Compare what the issuer or DNS provider reports, what the service has loaded, and what clients actually accept. Use that comparison to choose where to update a credential, correct a dependency, or roll back.</p></li>
+          <li><h3>Control changes and retirements</h3><p>Test the proposed change against required workflows before rollout. Require independent approval for supported actions and hold a rollout when a required check fails or goes stale. Verify a rollback against the same workflow checks.</p></li>
+          <li><h3>Prove recovery</h3><p>Confirm that the required clients accept the approved trust and complete the operation. When retiring a credential, also check that enrolled clients reject the old one. Export a signed record of what passed and where coverage still needs work.</p></li>
         </ol>
       </section>
 
-      <section aria-labelledby="use-title">
-        <h2 id="use-title">When you’d use Trustspan</h2>
-        <div class="product-grid">
-          <article>
-            <h3>Checkout works for some customers</h3>
-            <p>Find the failing payment path and the responsible support group. Confirm the fix from the affected client location before closing the incident.</p>
-          </article>
-          <article>
-            <h3>A service still presents the old certificate after renewal</h3>
-            <p>Compare the issuer, the Windows listener, and the client check. See where the correct certificate stopped making it through before changing another system.</p>
-          </article>
-          <article>
-            <h3>You’re ready to retire a key</h3>
-            <p>Find the workflows that use it, hold the change while required checks are missing or failing, and verify that clients accept the replacement and reject the old key.</p>
-          </article>
-        </div>
+      <section aria-labelledby="control-title">
+        <h2 id="control-title">Set up and manage it from the console</h2>
+        <p>Configure discovery, notifications, and supported certificate, key, and DNS providers in one place. Assign integration management, topology editing, and change approval to the people responsible for each target.</p>
         <div class="report-actions"><a href="/evidence/#operator-controls">See supported integrations and controls</a></div>
       </section>
 
       <section id="start" aria-labelledby="start-title">
-        <h2 id="start-title">Start with one workflow you can verify</h2>
-        <p>Install the self-hosted coordinator, choose a customer operation, assign an owner, and set up a check that shows the operation completed. Use a staging target and a test alert destination to verify the response before connecting production.</p>
+        <h2 id="start-title">Start with one critical workflow</h2>
+        <p>Install the self-hosted coordinator. Choose a customer operation, assign its owner, and configure a check that verifies the operation completes. Use staging to test the alert and recovery flow before connecting production.</p>
         <div class="actions">
           <a class="button primary" href="https://github.com/iamfatness/Trustspan/releases/tag/v1.1.0">Download Trustspan 1.1.0</a>
           <a class="button secondary" href="https://github.com/iamfatness/Trustspan/blob/main/docs/trust-operations.md">Read the operator guide</a>

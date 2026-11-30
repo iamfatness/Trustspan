@@ -37,14 +37,14 @@ function request(path, query, token, fetcher, deadline) {
     headers: { authorization: 'Bearer ' + token, accept: 'application/json' } });
 }
 
-async function pages(path, apiVersion, token, fetcher, signal, limit) {
+async function pages(path, apiVersion, token, fetcher, signal, limit, recordPaths = []) {
   const rows = [];
   const seen = new Set();
   let next = path + '?api-version=' + apiVersion + '&$top=100';
   while (next && seen.size < 10 && rows.length < limit) {
     const url = new URL(next, origin);
     assert.ok(url.origin === origin && !url.username && !url.password && !url.hash &&
-      url.pathname.toLowerCase() === path.toLowerCase() && url.href.length <= 8192 &&
+      [path.toLowerCase(), ...recordPaths].includes(url.pathname.toLowerCase()) && url.href.length <= 8192 &&
       url.searchParams.get('api-version') === apiVersion && !seen.has(url.href),
     'Azure returned a continuation outside the enrolled resource collection');
     seen.add(url.href);
@@ -145,12 +145,15 @@ async function security(current, token, fetcher, signal) {
   assert.equal(result.id?.toLowerCase(), path.toLowerCase(), 'Azure returned a DNSSEC configuration for another zone');
   const { provisioningState, signingKeys = [] } = result.properties;
   assert.ok(Array.isArray(signingKeys) && signingKeys.length <= 32);
-  const expectedDsRecords = signingKeys.flatMap(({ delegationSignerInfo }) => {
-    if (!delegationSignerInfo) return [];
-    assert.equal(typeof delegationSignerInfo.record, 'string');
-    const fields = delegationSignerInfo.record.trim().split(/\s+/);
+  const signerRecords = signingKeys.flatMap(({ delegationSignerInfo = [] }) => {
+    assert.ok(Array.isArray(delegationSignerInfo) && delegationSignerInfo.length <= 16);
+    return delegationSignerInfo;
+  });
+  const expectedDsRecords = signerRecords.map(({ record }) => {
+    assert.equal(typeof record, 'string');
+    const fields = record.trim().split(/\s+/);
     assert.ok(fields.length === 4 && fields.slice(0, 3).every(field => /^\d{1,5}$/.test(field)));
-    return [ds(Number(fields[0]), Number(fields[1]), Number(fields[2]), fields[3])];
+    return ds(Number(fields[0]), Number(fields[1]), Number(fields[2]), fields[3]);
   }).sort((a, b) => a.keyTag - b.keyTag || a.digest.localeCompare(b.digest));
   const state = provisioningState?.toLowerCase();
   const status = state === 'succeeded' && expectedDsRecords.length ? 'active' : state === 'failed' ? 'error' : 'pending';
@@ -164,8 +167,11 @@ export async function readAzureDnsZone(config, selected, token, fetcher = fetch)
   const current = zone(await request(selected.id, { 'api-version': apiVersion }, token, fetcher, signal),
     config.subscriptionId, selected.visibility);
   assert.equal(current.id, selected.id, 'Azure returned a different enrolled zone');
+  // ARM can place a record type in the continuation URL for a zone-wide list.
+  const recordPaths = current.visibility === 'public' ? [...recordTypes, 'MX', 'PTR', 'SOA', 'SRV', 'TXT', 'TLSA'].map(type =>
+    current.id + '/' + type.toLowerCase()) : [];
   const [inventory, dnssec] = await Promise.all([
-    pages(current.id + '/' + recordCollections[current.visibility], apiVersion, token, fetcher, signal, 500),
+    pages(current.id + '/' + recordCollections[current.visibility], apiVersion, token, fetcher, signal, 500, recordPaths),
     security(current, token, fetcher, signal),
   ]);
   return { ...current, records: records(inventory.rows, current), recordsComplete: !inventory.partial,

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>How We Prove It Works | Trustspan</title>
+  <title>How Trustspan Verifies Recovery | Trustspan</title>
   <meta name="description" content="See how Trustspan detects a trust failure, gets it to the right team, and verifies that the customer workflow works again.">
   <meta name="theme-color" content="#0a1220">
   <link rel="canonical" href="https://trustspan.app/evidence/">
@@ -26,72 +26,61 @@
   <main id="main" tabindex="-1">
     <section class="hero hero-page" aria-labelledby="evidence-title">
       <div class="wrap hero-inner">
-        <h1 id="evidence-title">How we prove it works</h1>
-        <p class="lead">A provider can report a successful change while customers still can’t check out. Trustspan checks what the client actually accepts and whether the customer’s operation completes. See the results and verify the signed reports yourself.</p>
+        <h1 id="evidence-title">How Trustspan verifies recovery</h1>
+        <p class="lead">Recovery means the required clients trust the approved identity and can complete the operation customers rely on. Trustspan records those results and shows which paths still need verification.</p>
         <div class="actions">
-          <a class="button primary" href="#trust-operations">See a checkout break and recover</a>
+          <a class="button primary" href="#trust-operations">See what Trustspan checks</a>
           <a class="button secondary" href="#release-candidate">Download and verify Trustspan</a>
         </div>
         <nav class="report-jump" aria-label="What you can review">
+          <a href="#more-verified-results">Signed test reports</a>
           <a href="#operator-controls">Supported integrations</a>
-          <a href="#more-verified-results">More test results</a>
-          <a href="#technical-results">Earlier releases and technical tests</a>
+          <a href="#technical-results">Earlier technical results</a>
         </nav>
       </div>
     </section>
     <div class="wrap report-body report-section">
       <section id="trust-operations" aria-labelledby="trust-operations-title">
-        <h2 id="trust-operations-title">A certificate change stopped checkout</h2>
-        <p>In a controlled test, a payment client rejected a certificate chain it didn’t trust. We checked whether Trustspan could find the impact, alert the current owner, and verify that checkout worked again.</p>
-        <div class="product-grid">
-          <article>
-            <h3>Find what broke</h3>
-            <p>Dynatrace and ServiceNow test data connected checkout to the payment service and surfaced a declared dependency that hadn’t appeared in the recent traces.</p>
-          </article>
-          <article>
-            <h3>Reach the team that can fix it</h3>
-            <p>The payment service changed support groups. The next alert went to the new owner and included the failing path.</p>
-          </article>
-          <article>
-            <h3>Confirm checkout worked again</h3>
-            <p>The recovery update followed a passing checkout check. The signed report can be verified offline.</p>
-          </article>
-        </div>
-        <p>These results use local connector and notification fixtures. Live Dynatrace and ServiceNow tenants and customer notification destinations still need validation.</p>
+        <h2 id="trust-operations-title">What Trustspan checks</h2>
+        <ol class="trust-capabilities">
+          <li><h3>What changed</h3><p>Record the approved action and check what the provider or local service reports afterward. The record shows which certificate, key, or DNS change was applied.</p></li>
+          <li><h3>What clients trust</h3><p>Run fresh checks from the required client locations. Verify the identity clients actually see and accept, and test rejection of the retired credential when the workflow requires it.</p></li>
+          <li><h3>What customers can do</h3><p>Check that the expected operation succeeds. Required checks that are failing, missing, or stale stay visible so the team knows what still needs attention.</p></li>
+        </ol>
+        <p>Export the signed record to review the change, the observations, and the recovery decision offline.</p>
         <div class="report-actions">
-          <a href="/evidence/trust-operations-checkout.json">Download the signed checkout report</a>
-          <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/trust-operations.md">See how to run a check on your workflow</a>
+          <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/trust-operations.md">Set up checks for your workflow</a>
         </div>
       </section>
 
       <section id="more-verified-results" aria-labelledby="verified-results-title">
-        <h2 id="verified-results-title">What else we verified</h2>
+        <h2 id="verified-results-title">Signed test reports</h2>
+        <p>These results come from controlled staging runs and provider fixtures. Live Dynatrace and ServiceNow tenants and customer notification destinations still need validation. The Windows tests used simulated configuration and runner writes with real loopback TLS. Live Windows domain validation remains open.</p>
         <dl class="product-results">
           <div>
-            <dt>Windows can serve a different certificate than the one configured</dt>
-            <dd>Both IIS and WinRM HTTPS tests exposed the old certificate still being presented after configuration pointed to its replacement. Fresh loopback TLS checks showed when the listener actually switched. These tests used simulated Windows configuration.</dd>
-            <dd>A separate change test required independent approvals for deployment and rollback. A passing check on a different port could not confirm the change. A fresh signed check on the approved WinRM endpoint verified the change and the rollback. The test used simulated runner writes and real loopback TLS. Live Windows domain validation remains open.</dd>
-            <dd class="report-actions"><a href="/evidence/windows-fleet-checkout.json">IIS test report</a><a href="/evidence/windows-winrm-checkout.json">WinRM test report</a><a href="/evidence/windows-winrm-deployment.json">WinRM change and rollback report</a></dd>
+            <dt>Workflow discovery, alert routing, and recovery</dt>
+            <dd>Discover a service path, detect a trust failure, notify the current owner, and verify the customer operation before sending a recovery update.</dd>
+            <dd class="report-actions"><a href="/evidence/trust-operations-checkout.json">Signed workflow report</a></dd>
           </div>
           <div>
-            <dt>A DNS change isn’t complete until clients see it</dt>
-            <dd>Route 53 recorded the approved change before the client resolved the new addresses. A fresh signed resolver check then confirmed the client was on the intended public or private view. A separate DNSSEC test verified the successor signature before removing the old delegation record and checked that clients still worked afterward.</dd>
-            <dd class="report-actions"><a href="/evidence/route53-checkout.json">Route 53 test report</a><a href="/evidence/dnssec-retirement.json">DNSSEC test report</a></dd>
+            <dt>Windows certificate monitoring and deployment</dt>
+            <dd>Verify the certificate a listener serves, approve an exact WinRM change, and verify both deployment and rollback on the required endpoint.</dd>
+            <dd class="report-actions"><a href="/evidence/windows-fleet-checkout.json">IIS report</a><a href="/evidence/windows-winrm-checkout.json">WinRM listener report</a><a href="/evidence/windows-winrm-deployment.json">WinRM change and rollback report</a></dd>
           </div>
           <div>
-            <dt>A private DNS change should reach the owner of the workflow it affects</dt>
-            <dd>The Azure DNS test discovers same-named public and private zones, then associates checkout with the private zone. A public address change leaves checkout alone. A private address change alerts its owner, and a fresh signed resolver check confirms the new address. The test uses simulated Azure responses. Live Azure tenant validation remains open.</dd>
-            <dd class="report-actions"><a href="/evidence/azure-dns-checkout.json">Azure DNS test report</a></dd>
+            <dt>DNS changes and DNSSEC retirement</dt>
+            <dd>Verify the client sees the intended record set. Check the successor signature before removing the old delegation record and verify resolution afterward.</dd>
+            <dd class="report-actions"><a href="/evidence/route53-checkout.json">Route 53 report</a><a href="/evidence/dnssec-retirement.json">DNSSEC report</a></dd>
           </div>
           <div>
-            <dt>A renewed certificate has to reach the client before the old one is retired</dt>
-            <dd>The AWS Certificate Manager test recovered after a lost provider response and confirmed the renewed certificate reached checkout. In a separate AWS Private CA test, a client accepted the replacement and rejected the exact revoked certificate. The provider APIs were simulated.</dd>
-            <dd class="report-actions"><a href="/evidence/acm-renewal.json">ACM renewal test report</a><a href="/evidence/aws-private-ca-revocation.json">Private CA revocation test report</a></dd>
+            <dt>Private DNS monitoring and owner alerts</dt>
+            <dd>Discover same-named Azure public and private zones. A change in the private zone alerts the checkout owner and a fresh signed resolver check confirms the new address. A public address change leaves checkout alone. The test uses simulated Azure responses. Live Azure tenant validation remains open.</dd>
+            <dd class="report-actions"><a href="/evidence/azure-dns-checkout.json">Azure DNS report</a></dd>
           </div>
           <div>
-            <dt>A failed certificate request should reach its owner before it becomes an outage</dt>
-            <dd>The Azure Key Vault fixture follows a provisioned certificate across versions and routes a finding when checkout still uses the old one. It also covers failed certificate requests, including first issuance before a public leaf exists. Live Azure tenant qualification remains open.</dd>
-            <dd class="report-actions"><a href="https://github.com/iamfatness/Trustspan/blob/main/test/control/azure-key-vault.mjs">Review the Azure Key Vault test</a></dd>
+            <dt>Certificate renewal, revocation, and issuance signals</dt>
+            <dd>Verify that clients receive the renewed certificate and reject the revoked one. Track Azure Key Vault certificate versions and failed certificate requests, including first issuance before a public leaf exists. Live Azure tenant qualification remains open.</dd>
+            <dd class="report-actions"><a href="/evidence/acm-renewal.json">ACM renewal report</a><a href="/evidence/aws-private-ca-revocation.json">AWS Private CA revocation report</a><a href="https://github.com/iamfatness/Trustspan/blob/main/test/control/azure-key-vault.mjs">Azure Key Vault test</a></dd>
           </div>
         </dl>
       </section>
