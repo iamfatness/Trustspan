@@ -48,8 +48,19 @@
       <section id="trust-operations" aria-labelledby="trust-operations-title">
         <h2 id="trust-operations-title">Trust Operations rehearsal</h2>
         <p>These rehearsals cover Trust Operations in the current source. The versioned 1.0 package and its verification guide are available below.</p>
+        <section id="operator-controls" aria-labelledby="operator-controls-title">
+          <h3 id="operator-controls-title">Supported integrations and change controls</h3>
+          <p>Connect Dynatrace, the ServiceNow CMDB, Slack, and Microsoft Teams in the console. Target admins grant integration management and topology editing separately. Operators review discovered paths and owners, preserve manual corrections across refreshes, and link certificates to the services that use them.</p>
+          <p>Monitor issuer inventory and revocation signals from Vault PKI, DigiCert CertCentral, and AWS Certificate Manager. Independently approve supported renewals and exact-leaf revocations. In Active Directory environments, discover Windows hosts and AD CS certificates, request approved issuance or renewal, and deploy or roll back an enrolled IIS SNI binding.</p>
+          <p>Compare Cloudflare and Route 53 records with signed resolver checks. For a same-algorithm ECDSA DNSSEC rollover, verify successor signatures before approving removal of predecessor delegation records.</p>
+          <div class="report-actions">
+            <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/trust-operations.md">Read the operator guide</a>
+            <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/next-major-release-plan.md#current-status">Review release scope and validation</a>
+          </div>
+        </section>
+        <h3>Verified scenarios</h3>
         <p>A local checkout rehearsal connected the coordinator to HTTPS fixtures for Dynatrace, the ServiceNow CMDB, and a webhook receiver. It discovered a traced payment path and a declared settlement dependency, then picked up a change in the payment service’s support group.</p>
-        <p>Two TLS checks failed against a certificate outside the client’s trust bundle. The test receiver received an incident for the new support group. After the client completed the workflow again, the same incident received a recovery notification. A separate candidate rehearsal produced signed evidence that verified offline.</p>
+        <p>Two TLS checks failed against a certificate outside the client’s trust bundle. The test receiver received an incident for the new support group and a recovery notification after checkout completed again. The fixture suite also exercises Slack webhook payloads and Microsoft Teams cards. A separate candidate rehearsal produced signed evidence that verified offline.</p>
         <p>This result covers the reproducible local scenario. Live Dynatrace and ServiceNow tenants and customer notification destinations still need validation. See the published release histories below for the staging rollout and rollback evidence.</p>
         <div class="report-actions">
           <a href="/evidence/trust-operations-checkout.json">Download the signed checkout rehearsal record</a>

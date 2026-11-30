@@ -87,14 +87,15 @@
       <div class="wrap">
         <header class="section-heading">
           <h2 id="why-title">Decide if a change is ready. Verify rollback.</h2>
-          <p class="section-intro">Trust Operations brings discovery, live trust checks, and change rehearsals to the workflows customers depend on. Explore the locally verified scope and the integrations that still need real tenant validation.</p>
+          <p class="section-intro">Trace a trust failure to the operation your customer was trying to complete. Give the responsible team evidence it can use to respond, then verify that the operation works again.</p>
         </header>
         <ol class="trust-capabilities">
-          <li><h3>Discover critical paths</h3><p>Connect Dynatrace service calls with ServiceNow business services and ownership. Find the connections you can observe and the partner or batch paths that still need a check.</p></li>
-          <li><h3>Detect and route a break</h3><p>See what changed in Cloudflare or Route 53, and compare AWS Certificate Manager renewals with the certificates clients actually see. Alert the responsible team with the affected path, whether the workflow still completes, and the evidence behind it.</p></li>
-          <li><h3>Rehearse the next change</h3><p>Find the workflows that depend on a certificate, signing key, DNS name, or service. Independently approve eligible AWS Certificate Manager renewals and verify what clients receive. For a verified private ACM renewal, approve revocation of the exact predecessor and track issuer confirmation and client rejection. In Cloudflare and Route 53, verify successor signatures and independently approve retirement of old delegation records during a same-algorithm ECDSA rollover. See when an enrolled Windows listener still serves the old certificate.</p></li>
+          <li><h3>Discover critical paths</h3><p>Connect Dynatrace service calls with ServiceNow business services and ownership. Confirm which paths matter and correct missing or mistaken service and certificate links in the console.</p></li>
+          <li><h3>Detect and route a break</h3><p>Monitor required paths and flag failures or missing checks. Route incident and recovery updates to the responsible team in Slack, Microsoft Teams, or a webhook.</p></li>
+          <li><h3>Rehearse the next change</h3><p>Find the workflows that depend on a certificate, signing key, DNS name, or service. Rehearse the change, require independent approval for supported actions, and hold the rollout when a required check fails.</p></li>
           <li><h3>Prove what recovered</h3><p>Record who responded and what they changed. Run the operation again after recovery or rollback, then export signed evidence of what passed and where coverage still needs work.</p></li>
         </ol>
+        <div class="report-actions"><a href="/evidence/#operator-controls">See supported integrations and change controls</a></div>
       </div>
     </section>
 
