@@ -17,7 +17,12 @@
     </div>
   </header>
   <main>
-    <section aria-labelledby="list-title">
+    <nav id="console-views" class="console-views" aria-label="Trustspan views" hidden>
+      <button id="show-releases" type="button" class="plain" aria-pressed="true">Releases</button>
+      <button id="show-inventory" type="button" class="plain" aria-pressed="false">Certificate inventory</button>
+    </nav>
+    <p id="notice" class="notice" role="status">Enter a role token to view your staging releases.</p>
+    <section id="release-view" aria-labelledby="list-title">
       <div class="title-row">
         <div>
           <p class="section-label">Release control</p>
@@ -25,7 +30,6 @@
         </div>
         <button id="refresh" class="plain" type="button" disabled>Refresh</button>
       </div>
-      <p id="notice" class="notice" role="status">Enter a role token to view your staging releases.</p>
       <div class="workbench" id="workspace" hidden>
         <div class="list" aria-label="Release list">
           <ul id="releases"></ul>
@@ -52,6 +56,13 @@
           </section>
         </article>
       </div>
+    </section>
+    <section id="inventory" aria-labelledby="inventory-title" hidden>
+      <div class="title-row">
+        <h1 id="inventory-title">Certificate inventory</h1>
+        <button id="refresh-inventory" type="button" class="plain">Refresh</button>
+      </div>
+      <div id="inventory-targets" class="inventory-targets"></div>
     </section>
   </main>
 </body>

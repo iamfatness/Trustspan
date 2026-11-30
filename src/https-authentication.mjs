@@ -35,6 +35,7 @@ export function serverAuthentication(peer, anchors) {
         keyType: publicKey.asymmetricKeyType,
         rsaBits: rsaKeyTypes.has(publicKey.asymmetricKeyType) ? publicKey.asymmetricKeyDetails?.modulusLength ?? null : null,
         signatureOid: cert.signatureAlgorithmOid ?? null,
+        expiresAt: cert.validToDate.toISOString(),
       });
       if (anchor) {
         complete = true;

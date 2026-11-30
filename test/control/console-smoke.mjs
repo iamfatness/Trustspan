@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { inventoryStatement } from '../../src/release-inventory.mjs';
 import { digest, measurement, nonce, seal, target } from '../../src/operator-evidence.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'trustspan-console-'));
@@ -51,6 +52,22 @@ try {
       checks: ['client-tls', 'upstream-tls', 'workload'].map(id => ({ id, verdict: 'pass' })) },
     selected, challenge, revision, new Date().toISOString(), source, phase), observer.privateKey);
   };
+  const blank = { transport: null, leafComparison: 'unknown', anchorComparison: 'unknown' };
+  const snapshot = { schemaVersion: 1, observedAt: new Date().toISOString(), targets: [{ id: selected.targetId,
+    environment: selected.environment, owner: 'platform-team', issuanceChange: 'changed',
+    issued: { status: 'ready', revision: 2, certificate: { sha256: 'e'.repeat(64), keyType: 'ec', rsaBits: null,
+      expiresAt: new Date(Date.now() + 86400000).toISOString() } },
+    trust: null, active: { hybrid: { ...blank, leafComparison: 'different' }, classical: blank } }] };
+  const inventory = inventoryStatement(snapshot, selected);
+  const publish = (role, statement, signer = observer) => fetch(base + '/api/v1/inventory/' + selected.targetId,
+    { method: 'POST', headers: { authorization: 'Bearer ' + roles[role], 'content-type': 'application/json' },
+      body: JSON.stringify(seal(statement, signer.privateKey)) });
+  assert.equal((await publish('approver', inventory)).status, 403);
+  assert.equal((await publish('operator', inventory, reviewer)).status, 409);
+  assert.equal((await publish('operator', { ...inventory, targetSha256: '9'.repeat(64) })).status, 409);
+  assert.equal((await publish('operator', inventory)).status, 200);
+  assert.equal((await publish('operator', inventory)).status, 200);
+  assert.equal((await publish('operator', { ...inventory, observedAt: new Date(Date.parse(inventory.observedAt) - 1000).toISOString() })).status, 409);
   const endpoint = base + '/api/v1/releases';
   const proposed = await fetch(endpoint, { method: 'POST', headers: { authorization: 'Bearer ' + roles.operator,
     'content-type': 'application/json', 'idempotency-key': digest(nonce()) },
@@ -68,6 +85,11 @@ try {
   await page.getByLabel('Role token').fill(roles.approver);
   await page.getByRole('button', { name: 'Connect' }).click();
   await page.getByRole('heading', { name: 'Approve this proposal' }).waitFor();
+  await page.getByRole('button', { name: 'Certificate inventory' }).click();
+  await page.getByRole('heading', { name: 'Certificate inventory' }).waitFor();
+  assert.match(await page.locator('#inventory-targets').innerText(), /platform-team/);
+  assert.match(await page.locator('#inventory-targets').innerText(), /hybrid served leaf\s+different/);
+  await page.getByRole('button', { name: 'Releases' }).click();
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download request' }).click();
   assert.match((await download).suggestedFilename(), /approval-request\.json$/);

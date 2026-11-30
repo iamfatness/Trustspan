@@ -42,3 +42,17 @@ A successful issuance can coexist with an older certificate still being served. 
 [cert-manager Certificate API](https://cert-manager.io/docs/reference/api-docs/#cert-manager.io/v1.Certificate) · [trust-manager](https://cert-manager.io/docs/trust/trust-manager/)
 
 The [certificate inventory workflow](https://github.com/iamfatness/Trustspan/actions/workflows/certificate-inventory.yml) stages an RSA-to-EC renewal and measures the serving discrepancy before a workload restart, using cert-manager v1.21.2 and trust-manager v0.26.0 in a disposable cluster.
+
+## Share an observation in the review console
+
+Generate the inventory JSON on the scoped observer. Sign the selected target's certificate metadata with its enrolled evidence key. The signer includes the target hash, observation time, owner, certificate metadata and observed transport and authentication paths. The signed statement excludes connection coordinates, PEM files and private key material.
+
+```sh
+node src/release-cli.mjs sign-inventory --config verification.json \
+  --report inventory.json --key observer.key --out inventory.signed.json
+curl --fail --request POST --header "Authorization: Bearer $TRUSTSPAN_OPERATOR_TOKEN" \
+  --header 'Content-Type: application/json' --data-binary @inventory.signed.json \
+  https://coordinator.example/api/v1/inventory/my-target
+```
+
+The certificate inventory view shows only targets assigned to the signed-in principal. It distinguishes unobserved targets and stale evidence using each enrollment's freshness window. It displays the cert-manager issued leaf and trust bundle alongside the live hybrid and classical paths. A mismatch remains visible even if issuance succeeded.
