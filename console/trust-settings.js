@@ -738,10 +738,12 @@ export function mountTrustSettings(request, downloadTrustRecord) {
   }
 
   function renderIssuers(parent, view, target) {
-    const labels = { 'vault-pki': 'HashiCorp Vault PKI', digicert: 'DigiCert CertCentral', adcs: 'Active Directory Certificate Services' };
+    const labels = { 'vault-pki': 'HashiCorp Vault PKI', digicert: 'DigiCert CertCentral', adcs: 'Active Directory Certificate Services',
+      'aws-acm': 'AWS Certificate Manager' };
     const findings = { 'compromise-reported': 'Compromise reported by issuer', revoked: 'Revoked by issuer', expired: 'Expired',
       'renewal-window': 'Renewal window', 'client-rejected': 'Client rejected trust',
-      'renewed-order-prior-certificate-observed': 'Renewed order · prior certificate still observed' };
+      'renewed-order-prior-certificate-observed': 'Renewed order · prior certificate still observed',
+      'acm-renewal-failed': 'ACM managed renewal failed', 'acm-replaced-leaf-observed': 'ACM leaf replaced · prior certificate still observed' };
     function actionAccess(parent, source) {
       if (!target.integrations || !view.storageReady || !['vault-pki', 'digicert'].includes(source.kind)) return;
       const digi = source.kind === 'digicert';
@@ -896,13 +898,74 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         }, { pending: 'Reading evidence…', success: '' });
       }
     }
+    function acmEditor(container, current) {
+      const form = node(container, 'form', '', 'trust-settings-form');
+      const id = field(form, 'ACM connection ID', { value: current?.id ?? '' });
+      id.pattern = '[a-z][a-z0-9-]{0,62}';
+      id.readOnly = Boolean(current);
+      const label = field(form, 'ACM connection name', { value: current?.label ?? '' });
+      const roles = view.acmRoles ?? [];
+      const role = field(form, 'ACM inventory role', { choices: [['', 'Choose an approved role'], ...roles.map(arn => [arn, arn])],
+        value: current?.aws.roleArn ?? '' });
+      const region = field(form, 'ACM AWS Region', { value: current?.aws.region ?? '' });
+      const certificates = field(form, 'Enrolled ACM certificate ARNs', { type: 'textarea', value: current?.aws.certificates.join('\n') ?? '',
+        hint: 'Enter up to sixteen certificate ARNs, one per line, or select discovered certificates.' });
+      const interval = field(form, 'ACM refresh interval in minutes', { type: 'number', value: current?.intervalMinutes ?? 15 });
+      interval.min = '5';
+      interval.max = '1440';
+      const renewal = field(form, 'ACM renewal warning in days', { type: 'number', value: current?.renewalDays ?? 30 });
+      renewal.min = '1';
+      renewal.max = '90';
+      const search = node(form, 'button', 'Find ACM certificates', 'plain');
+      search.type = 'button';
+      const status = node(form, 'p', '', 'meta');
+      status.setAttribute('role', 'status');
+      const results = node(form, 'div', '', 'trust-settings-form');
+      const selected = () => certificates.value.split(/\r?\n/).map(arn => arn.trim()).filter(Boolean);
+      const refreshChoices = () => results.querySelectorAll('input').forEach(input => { input.checked = selected().includes(input.value); });
+      for (const input of [role, region]) input.addEventListener('change', () => { results.replaceChildren(); status.textContent = ''; });
+      certificates.addEventListener('input', refreshChoices);
+      search.addEventListener('click', async () => {
+        if (!role.value || !region.value.trim()) { status.textContent = 'Choose an inventory role and enter its Region.'; return; }
+        search.disabled = true;
+        const requested = { roleArn: role.value, region: region.value.trim() };
+        try {
+          const found = await api('acm-discovery', requested);
+          if (requested.roleArn !== role.value || requested.region !== region.value.trim()) return;
+          results.replaceChildren();
+          for (const row of found.certificates) {
+            const choice = field(results, [row.domain, row.state, row.arn].filter(Boolean).join(' · '), { type: 'checkbox' });
+            choice.value = row.arn;
+            choice.addEventListener('change', () => {
+              const arns = new Set(selected());
+              if (choice.checked && arns.size >= 16) { choice.checked = false; status.textContent = 'Select up to sixteen certificates.'; return; }
+              if (choice.checked) arns.add(row.arn);
+              else arns.delete(row.arn);
+              certificates.value = [...arns].join('\n');
+              status.textContent = arns.size + ' certificates selected';
+            });
+          }
+          refreshChoices();
+          status.textContent = found.certificates.length + ' certificates found' + (found.partial ? ' · partial discovery' : '');
+        } catch (error) { status.textContent = error.message; }
+        finally { search.disabled = false; }
+      });
+      perform(form, 'Save ACM connection', async () => {
+        await api('issuers', { id: id.value.trim(), revision: current?.revision ?? null, token: '', provider: {
+          kind: 'aws-acm', label: label.value, origin: '', scope: '', namespace: '', intervalMinutes: interval.valueAsNumber,
+          renewalDays: renewal.valueAsNumber, aws: { roleArn: role.value, region: region.value.trim(), certificates: selected() },
+        } });
+        await render();
+      });
+    }
     function editor(container, current) {
+      if (current?.kind === 'aws-acm') return acmEditor(container, current);
       const form = node(container, 'form', '', 'trust-settings-form');
       const id = field(form, 'Connection ID', { value: current?.id ?? '' });
       id.pattern = '[a-z][a-z0-9-]{0,62}';
       id.readOnly = Boolean(current);
       const label = field(form, 'Connection name', { value: current?.label ?? '' });
-      const choices = Object.entries(labels).filter(([id]) => view.storageReady || id === 'adcs' || id === current?.kind);
+      const choices = Object.entries(labels).filter(([id]) => id !== 'aws-acm' && (view.storageReady || id === 'adcs' || id === current?.kind));
       const kind = field(form, 'Issuer provider', { choices, value: current?.kind ?? choices[0][0] });
       const origin = field(form, 'Issuer URL', { type: 'url', value: current?.origin ?? '', optional: true });
       const scope = field(form, 'PKI mount, DigiCert division ID, or machine\\CA name', { value: current?.scope ?? '' });
@@ -978,13 +1041,22 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       }
       actionAccess(block, source);
       if (!source.inventory) continue;
+      if (source.kind === 'aws-acm') for (const resource of source.inventory.resources) {
+        const details = node(block, 'details', '', 'trust-draft trust-path');
+        node(details, 'summary', [resource.domain || resource.arn, resource.state, resource.coverage === 'current' ? '' : 'Coverage ' + resource.coverage]
+          .filter(Boolean).join(' · '));
+        if (resource.domain) node(details, 'code', resource.arn, 'trust-fingerprint');
+        if (resource.renewalStatus) node(details, 'p', 'Managed renewal · ' + resource.renewalStatus, 'meta');
+        if (resource.renewalEligibility) node(details, 'p', 'Managed renewal eligibility · ' + resource.renewalEligibility, 'meta');
+        if (Number.isInteger(resource.inUse)) node(details, 'p', resource.inUse + ' AWS attachments reported', 'meta');
+      }
       const entries = [...source.inventory.certificates].sort((a, b) => b.findings.length - a.findings.length || a.remaining - b.remaining);
       node(block, 'p', entries.length + ' certificates in the latest scan. ' + (source.inventory.skipped ?
         source.inventory.skipped + ' certificates could not be read.' : ''), 'meta');
       for (const certificate of entries) {
         const item = node(block, 'details', '', 'trust-draft');
         node(item, 'summary', (certificate.subject || certificate.serial) + ' · ' + certificate.providerStatus +
-          (certificate.historical ? ' · Prior leaf' : ''));
+          (certificate.acmUnverified ? ' · Last verified leaf' : certificate.historical ? ' · Prior leaf' : ''));
         node(item, 'p', 'Expires ' + new Date(certificate.expiresAt).toLocaleDateString(), 'meta');
         if (certificate.template) node(item, 'p', 'Template · ' + certificate.template, 'meta');
         node(item, 'code', certificate.fingerprint, 'trust-fingerprint');
@@ -1001,6 +1073,11 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       node(add, 'summary', 'Add issuer connection');
       add.open = view.issuers.length === 0;
       editor(add);
+      if (view.acmRoles?.length) {
+        const addAcm = node(parent, 'details', '', 'trust-draft');
+        node(addAcm, 'summary', 'Add AWS Certificate Manager connection');
+        acmEditor(addAcm);
+      }
     } else if (!view.issuers.length) node(parent, 'p', 'An integration manager can add issuer connections.');
     actionReview(parent, view.actions ?? []);
     adcsHistory(parent, view.adcsActions, target);

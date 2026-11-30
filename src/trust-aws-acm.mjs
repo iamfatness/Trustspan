@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import { X509Certificate } from 'node:crypto';
+import { ACMClient, DescribeCertificateCommand, GetCertificateCommand, paginateListCertificates } from '@aws-sdk/client-acm';
+import { fromTemporaryCredentials } from '@aws-sdk/credential-providers';
+import { awsRoleContext, clientConfig, configuredRoles, partition } from './trust-aws-access.mjs';
+import { requireShape } from './release-state.mjs';
+
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const statuses = ['PENDING_VALIDATION', 'ISSUED', 'INACTIVE', 'EXPIRED', 'VALIDATION_TIMED_OUT', 'REVOKED', 'FAILED'];
+const leafStatuses = ['ISSUED', 'INACTIVE', 'EXPIRED', 'REVOKED'];
+const keyTypes = ['RSA_1024', 'RSA_2048', 'RSA_3072', 'RSA_4096', 'EC_prime256v1', 'EC_secp384r1', 'EC_secp521r1'];
+const renewalStatuses = ['PENDING_AUTO_RENEWAL', 'PENDING_VALIDATION', 'SUCCESS', 'FAILED'];
+const known = (values, value) => values.includes(value) ? value : null;
+const date = value => value instanceof Date && Number.isFinite(value.getTime()) ? value.toISOString() : null;
+const serial = value => typeof value === 'string' && /^[a-f0-9:]{2,128}$/i.test(value) ? value.replaceAll(':', '').toLowerCase().replace(/^0+(?=.)/, '') : null;
+const domain = value => typeof value === 'string' && /^(?=.{1,253}$)(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*$/i.test(value) ? value : null;
+const limit = 200;
+
+function sdkClient({ region, roleArn, externalId }) {
+  const credentials = fromTemporaryCredentials({
+    params: { RoleArn: roleArn, RoleSessionName: 'TrustspanAcmInventory', DurationSeconds: 900, ...(externalId && { ExternalId: externalId }) },
+    clientConfig: clientConfig('sts', region),
+  });
+  return new ACMClient({ ...clientConfig('acm', region), credentials });
+}
+
+function checkArn(arn, prefix) {
+  assert.ok(typeof arn === 'string' && arn.startsWith(prefix) && uuid.test(arn.slice(prefix.length)),
+    'Use a certificate ARN in the enrolled AWS account and Region');
+}
+
+async function readCertificate(client, arn, abortSignal) {
+  const { Certificate: details } = await client.send(new DescribeCertificateCommand({ CertificateArn: arn }), { abortSignal });
+  assert.ok(details?.CertificateArn === arn && statuses.includes(details.Status), 'ACM returned a different certificate or unknown status');
+  const resource = { arn, domain: domain(details.DomainName), state: details.Status, serial: serial(details.Serial),
+    validFrom: date(details.NotBefore), expiresAt: date(details.NotAfter),
+    renewalEligibility: known(['ELIGIBLE', 'INELIGIBLE'], details.RenewalEligibility),
+    renewalStatus: known(renewalStatuses, details.RenewalSummary?.RenewalStatus),
+    renewalUpdatedAt: date(details.RenewalSummary?.UpdatedAt), inUse: Array.isArray(details.InUseBy) ? details.InUseBy.length : null,
+    reason: details.Status === 'REVOKED' ? known(['KEY_COMPROMISE', 'CA_COMPROMISE', 'A_A_COMPROMISE'], details.RevocationReason) : null,
+    revokedAt: details.Status === 'REVOKED' ? date(details.RevokedAt) : null, coverage: 'current' };
+  if (!leafStatuses.includes(details.Status)) return { resource };
+  try {
+    const { Certificate: pem } = await client.send(new GetCertificateCommand({ CertificateArn: arn }), { abortSignal });
+    assert.ok(typeof pem === 'string' && pem.length <= 32768, 'ACM returned an invalid certificate');
+    const leaf = new X509Certificate(pem);
+    assert.ok(resource.serial && resource.serial === serial(leaf.serialNumber) && resource.validFrom === date(leaf.validFromDate) &&
+      resource.expiresAt === date(leaf.validToDate), 'ACM metadata and leaf differ. Retry after the certificate update settles');
+    return { resource, leaf };
+  } catch {
+    return { resource: { ...resource, coverage: 'leaf-unverified' } };
+  }
+}
+
+export class AwsAcmInventory {
+  constructor(encoded, makeClient = sdkClient) {
+    this.makeClient = makeClient;
+    this.clients = new Map();
+    this.targets = configuredRoles(encoded, 'AWS ACM');
+  }
+
+  roles(target) {
+    return [...(this.targets.get(target)?.keys() ?? [])];
+  }
+
+  #context(target, { roleArn, region }) {
+    const { account, externalId } = awsRoleContext(this.targets.get(target), roleArn, region);
+    return { prefix: 'arn:' + partition(region) + ':acm:' + region + ':' + account + ':certificate/', externalId };
+  }
+
+  validate(target, input) {
+    requireShape(input, ['roleArn', 'region', 'certificates']);
+    const { prefix } = this.#context(target, input);
+    assert.ok(Array.isArray(input.certificates) && input.certificates.length > 0 && input.certificates.length <= 16 &&
+      new Set(input.certificates).size === input.certificates.length, 'Enroll up to sixteen distinct ACM certificates');
+    for (const arn of input.certificates) checkArn(arn, prefix);
+    return { roleArn: input.roleArn, region: input.region, certificates: [...input.certificates].sort() };
+  }
+
+  #client(target, input) {
+    const { prefix, externalId } = this.#context(target, input);
+    const { roleArn, region } = input;
+    const key = JSON.stringify([target, roleArn, region]);
+    let client = this.clients.get(key);
+    if (!client) {
+      client = this.makeClient({ region, roleArn, externalId });
+      if (this.clients.size >= 64) this.clients.delete(this.clients.keys().next().value);
+      this.clients.set(key, client);
+    }
+    return { client, prefix };
+  }
+
+  async discover(target, input) {
+    requireShape(input, ['roleArn', 'region']);
+    const { client, prefix } = this.#client(target, input);
+    const certificates = new Map();
+    const tokens = new Set();
+    const abortSignal = AbortSignal.timeout(25_000);
+    let partial = false;
+    for await (const page of paginateListCertificates({ client, pageSize: 50, stopOnSameToken: true }, {
+      CertificateStatuses: statuses, CertificateKeyPairOrigins: ['AWS_MANAGED', 'ACME', 'CUSTOMER_PROVIDED'], Includes: { keyTypes },
+    }, { abortSignal })) {
+      assert.ok(Array.isArray(page.CertificateSummaryList) && page.CertificateSummaryList.length <= 50, 'ACM returned an invalid page');
+      for (const item of page.CertificateSummaryList) {
+        checkArn(item.CertificateArn, prefix);
+        assert.ok(!certificates.has(item.CertificateArn), 'ACM returned overlapping certificate pages');
+        if (certificates.size === limit) { partial = true; break; }
+        certificates.set(item.CertificateArn, { arn: item.CertificateArn, domain: domain(item.DomainName), state: known(statuses, item.Status) });
+      }
+      if (!page.NextToken) break;
+      assert.ok(!tokens.has(page.NextToken), 'ACM repeated a pagination token');
+      tokens.add(page.NextToken);
+      if (certificates.size === limit || tokens.size === 8) { partial = true; break; }
+    }
+    return { certificates: [...certificates.values()], partial };
+  }
+
+  async read(target, input) {
+    const { certificates } = this.validate(target, input);
+    const { client } = this.#client(target, input);
+    const abortSignal = AbortSignal.timeout(40_000);
+    const records = [];
+    for (let start = 0; start < certificates.length; start += 4) {
+      records.push(...await Promise.all(certificates.slice(start, start + 4).map(arn => readCertificate(client, arn, abortSignal)
+        .catch(() => ({ resource: { arn, coverage: 'unverified' } })))));
+    }
+    return records;
+  }
+}

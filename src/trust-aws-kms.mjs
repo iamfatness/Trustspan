@@ -4,10 +4,9 @@ import { DescribeKeyCommand, DisableKeyCommand, GetPublicKeyCommand, KMSClient, 
 import { fromTemporaryCredentials } from '@aws-sdk/credential-providers';
 import { calculateJwkThumbprint } from 'jose';
 import { digest } from './operator-evidence.mjs';
-import { identifier, requireShape } from './release-state.mjs';
+import { requireShape } from './release-state.mjs';
+import { awsRoleContext, clientConfig, configuredRoles, partition, rolePattern } from './trust-aws-access.mjs';
 
-const rolePattern = /^arn:(aws|aws-cn|aws-us-gov):iam::([0-9]{12}):role\/[A-Za-z0-9+=,.@_/-]{1,256}$/;
-const regionPattern = /^(?:af|ap|ca|cn|eu|il|me|mx|sa|us)-[a-z]+(?:-[a-z]+)?-[1-9][0-9]?$/;
 const keyId = /^(?:mrk-[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
 const alias = /^alias\/(?!aws(?:\/|$))[A-Za-z0-9/_-]{1,250}$/;
 const keyStates = new Set(['Creating', 'Enabled', 'Disabled', 'PendingDeletion', 'PendingImport', 'PendingReplicaDeletion', 'Unavailable', 'Updating']);
@@ -20,10 +19,6 @@ const keyTypes = new Map([
   ['ML_DSA_44', ['ml-dsa-44']], ['ML_DSA_65', ['ml-dsa-65']], ['ML_DSA_87', ['ml-dsa-87']],
 ]);
 
-const partition = region => region.startsWith('us-gov-') ? 'aws-us-gov' : region.startsWith('cn-') ? 'aws-cn' : 'aws';
-const hostname = (service, region) => 'https://' + service + '.' + region + '.amazonaws.com' + (partition(region) === 'aws-cn' ? '.cn' : '');
-const clientConfig = (service, region) => ({ region, endpoint: hostname(service, region), maxAttempts: 2,
-  requestHandler: { connectionTimeout: 4000, requestTimeout: 10_000, throwOnRequestTimeout: true } });
 const prefix = (region, account) => 'arn:' + partition(region) + ':kms:' + region + ':' + account + ':';
 const send = (client, command, abortSignal) => client.send(command, { abortSignal });
 
@@ -55,32 +50,12 @@ async function identity(value, spec) {
   return { fingerprint, jwkThumbprint };
 }
 
-function configuredRoles(encoded) {
-  const targets = new Map();
-  const configuration = encoded ? JSON.parse(encoded) : {};
-  assert.ok(configuration && typeof configuration === 'object' && !Array.isArray(configuration), 'Set AWS KMS roles by target');
-  for (const [target, roles] of Object.entries(configuration)) {
-    assert.match(target, identifier);
-    assert.ok(Array.isArray(roles) && roles.length <= 16, 'Choose up to sixteen AWS roles per target');
-    const allowed = new Map();
-    for (const entry of roles) {
-      requireShape(entry, ['roleArn', ...(entry && Object.hasOwn(entry, 'externalId') ? ['externalId'] : [])]);
-      assert.match(entry.roleArn, rolePattern, 'Expected the full IAM role ARN');
-      assert.ok(!allowed.has(entry.roleArn), 'Duplicate AWS KMS role on a target');
-      if (entry.externalId !== undefined) assert.match(entry.externalId, /^[A-Za-z0-9+=,.@:/_-]{2,1224}$/, 'Invalid STS external ID');
-      allowed.set(entry.roleArn, entry.externalId ?? null);
-    }
-    targets.set(target, allowed);
-  }
-  return targets;
-}
-
 export class AwsKmsInventory {
   constructor(encoded, makeClient = sdkClient, writeRoles) {
     this.makeClient = makeClient;
     this.clients = new Map();
-    this.targets = configuredRoles(encoded);
-    this.writers = configuredRoles(writeRoles);
+    this.targets = configuredRoles(encoded, 'AWS KMS');
+    this.writers = configuredRoles(writeRoles, 'AWS KMS');
     const readers = new Set([...this.targets.values()].flatMap(roles => [...roles.keys()]));
     for (const roles of this.writers.values()) {
       for (const role of roles.keys()) assert.ok(!readers.has(role), 'Use distinct AWS KMS inventory and action roles');
@@ -92,12 +67,9 @@ export class AwsKmsInventory {
   }
 
   #context(target, roleArn, region, write = false) {
-    const role = rolePattern.exec(roleArn);
     const entries = (write ? this.writers : this.targets).get(target);
-    assert.ok(role && entries?.has(roleArn), 'Choose an AWS role approved for this Trustspan target');
-    assert.ok(typeof region === 'string' && regionPattern.test(region) && role[1] === partition(region) && !/^us-iso/.test(region),
-      'Choose an AWS Region in the enrolled role’s partition');
-    return { scope: prefix(region, role[2]), externalId: entries.get(roleArn) };
+    const { account, externalId } = awsRoleContext(entries, roleArn, region);
+    return { scope: prefix(region, account), externalId };
   }
 
   validate(target, { roleArn, region, reference }) {

@@ -10,6 +10,7 @@ trustIntegrations:
   consoleSettingsSecret: ""
   allowedOrigins: ""
   awsKmsRoles: {}
+  awsAcmRoles: {}
   awsKmsWriteRoles: {}
   route53ReadRoles: {}
   route53WriteRoles: {}
