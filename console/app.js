@@ -510,6 +510,71 @@ function paintIncident(parent, target, workflow) {
   });
 }
 
+function consumerFields(parent, path, enrolled) {
+  const details = put(parent, 'details', '', 'trust-draft');
+  put(details, 'summary', 'Trust consumers for ' + path.to.name);
+  put(details, 'p', 'Use one entry per store or instance. Sources without a signing key remain unverified.', 'meta');
+  const entries = put(details, 'div', '');
+  const add = put(details, 'button', 'Add trust consumer', 'plain');
+  add.type = 'button';
+  const fields = new Map();
+  const options = (parent, title, choices, value) => {
+    const select = put(put(parent, 'label', title, 'trust-field'), 'select', '');
+    select.setAttribute('aria-label', title);
+    for (const choice of choices) put(select, 'option', label(choice)).value = choice;
+    select.value = value;
+    return select;
+  };
+  function append(rule) {
+    const item = put(entries, 'fieldset', '', 'trust-path');
+    put(item, 'legend', rule.id ?? 'Consumer');
+    const id = field(item, 'Consumer ID', 'text', rule.id);
+    id.pattern = '[a-z][a-z0-9-]{0,62}';
+    const vantage = field(item, 'Enrolled observer location (optional)', 'text', rule.vantage);
+    const store = options(item, 'Trust store', ['certificate-pin', 'public-key-pin', 'static-bundle', 'dynamic-source', 'unknown'], rule.store ?? 'unknown');
+    const refresh = options(item, 'Refresh method', ['automatic', 'manual', 'unknown'], rule.refresh ?? 'unknown');
+    const keys = Object.fromEntries([['issuer', 'Issuer'], ['distribution', 'Distribution'], ['runtime', 'Runtime']].map(([key, title]) => {
+      const input = field(item, title + ' signing key digest (optional)', 'text', rule[key]);
+      input.required = false;
+      input.pattern = '[a-f0-9]{64}';
+      return [key, input];
+    }));
+    const remove = put(item, 'button', 'Remove consumer', 'plain');
+    remove.type = 'button';
+    remove.addEventListener('click', () => { fields.delete(item); item.remove(); add.focus(); });
+    id.required = vantage.required = false;
+    fields.set(item, { id, vantage, store, refresh, keys });
+    return id;
+  }
+  for (const rule of enrolled) append(rule);
+  add.addEventListener('click', () => append({}).focus());
+  return () => [...fields.values()].map(({ id, vantage, store, refresh, keys }) => {
+    if (!id.value.trim()) { id.focus(); throw new Error('Enter an ID for each trust consumer, or remove its entry.'); }
+    return { id: id.value.trim(), path: path.id, vantage: vantage.value.trim() || null, store: store.value, refresh: refresh.value,
+      ...Object.fromEntries(Object.entries(keys).map(([key, input]) => [key, input.value.trim() || null])) };
+  });
+}
+
+function paintConsumer(parent, row) {
+  const { rule, stages, status, expected } = row;
+  const details = put(parent, 'details', '', 'trust-draft');
+  const progress = status === 'ready' ? (expected ? 'Replacement evidence ready' : 'Stage evidence current') : label(status);
+  put(details, 'summary', [rule.id, rule.vantage, progress].filter(Boolean).join(' · '));
+  put(details, 'p', label(rule.store) + ' · ' + label(rule.refresh) + ' refresh', 'meta');
+  if (expected) put(put(details, 'p', 'Expected digest ', 'meta'), 'code', expected, 'trust-fingerprint');
+  const list = put(details, 'ul', '', 'trust-paths');
+  for (const stage of ['issued', 'distributed', 'loaded', 'exercised']) {
+    const record = stages[stage];
+    const line = put(list, 'li', '', 'trust-path');
+    put(line, 'strong', label(stage) + ' · ' + label(record.status));
+    if (!record.event) continue;
+    if (record.event.digest) put(line, 'code', record.event.digest, 'trust-fingerprint');
+    put(line, 'p', ['Observed ' + new Date(record.event.observedAt).toLocaleString(),
+      record.event.stateAt && record.event.stateAt !== record.event.observedAt && 'Stage time ' + new Date(record.event.stateAt).toLocaleString(),
+      record.event.validUntil && 'Valid until ' + new Date(record.event.validUntil).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+  }
+}
+
 function paintDraft(parent, row, draft) {
   const edit = targetAccess.get(row.target)?.topology;
   const summary = put(parent, 'details', '', 'trust-draft');
@@ -566,8 +631,9 @@ function paintDraft(parent, row, draft) {
       profile.addEventListener('change', setVerifier);
       check.addEventListener('change', setVerifier);
       verifier.open = Boolean(decision);
+      const consumers = consumerFields(item, edge, (confirmed?.consumers ?? []).filter(rule => rule.path === edge.id));
       required.push({ check, id: edge.id, list, assertion, source, signer, provenance,
-        profile, action, verifierSource, verifierKey, issuer, audience, retired });
+        profile, action, verifierSource, verifierKey, issuer, audience, retired, consumers });
     }
     name.append(document.createTextNode(edge.from.name + ' → ' + edge.to.name));
     const sources = edge.sources.map(source =>
@@ -602,7 +668,8 @@ function paintDraft(parent, row, draft) {
     }]));
     return request('/' + row.target + '/' + draft.id + '/confirm', credential,
       { snapshot: row.snapshotHash, requiredPaths: included.map(item => item.id),
-        successCriterion: criterion.value, maxAgeSeconds: Number(freshness.value), vantages, outcomes, decisions }, workflowRoute);
+        successCriterion: criterion.value, maxAgeSeconds: Number(freshness.value), vantages, outcomes, decisions,
+        consumers: included.flatMap(item => item.consumers()) }, workflowRoute);
   });
 }
 
@@ -626,6 +693,7 @@ function paintWorkflow(parent, row, workflow) {
     put(item, 'p', owner.name + (ownerSource === 'workflow-fallback' ? ' (workflow support)' : '') +
       (observedAt ? ' · ' + new Date(observedAt).toLocaleString() : ' · No current check'), 'meta');
     if (detail && !['application', 'verifier'].includes(detailSource)) put(item, 'p', detail, 'meta');
+    for (const consumer of workflow.consumerState ?? []) if (consumer.rule.path === path.id) paintConsumer(item, consumer);
     const paintOutcome = (parent, outcome) => {
       if (!outcome) return;
       put(parent, 'p', [outcome.provenance === 'synthetic' ? 'Synthetic outcome' : 'Application outcome', label(outcome.status),
@@ -724,9 +792,19 @@ function paintWorkflow(parent, row, workflow) {
   const retired = field(rollout, 'Retired identity SHA-256 (optional)', 'text');
   retired.required = false;
   retired.pattern = '[a-f0-9]{64}';
+  const replacements = (workflow.consumers ?? []).map(rule => {
+    const input = field(rollout, 'Replacement digest for ' + rule.id, 'text');
+    input.pattern = '[a-f0-9]{64}';
+    input.required = false;
+    return [rule.id, input];
+  });
+  retired.addEventListener('input', () => {
+    for (const [, input] of replacements) input.required = Boolean(retired.value);
+  });
   trustAction(rollout, 'Create gated rollout', credential => request('/' + row.target + '/' + workflow.id + '/rollout', credential,
     { version: workflow.version, waves: waves.value.split(',').map(item => item.trim()), policy: rolloutPolicy.value,
-      since: new Date(rolloutSince.value).toISOString(), retiredIdentity: retired.value || null }, workflowRoute));
+      since: new Date(rolloutSince.value).toISOString(), retiredIdentity: retired.value || null,
+      ...(replacements.some(([, item]) => item.value) && { consumerTargets: Object.fromEntries(replacements.map(([id, item]) => [id, item.value])) }) }, workflowRoute));
 }
 
 function paintTrustHealth(targets, rollouts) {
@@ -773,6 +851,7 @@ function paintTrustHealth(targets, rollouts) {
     const card = put(listRollouts, 'article', '', 'details trust-workflow');
     put(card, 'h3', rollout.workflowId + ' · ' + label(rollout.status));
     if (rollout.blockedReason) put(card, 'p', rollout.blockedReason, 'meta');
+    for (const consumer of rollout.consumerReadiness ?? []) paintConsumer(card, consumer);
     const waves = put(card, 'ol', '');
     for (const wave of rollout.waves) put(waves, 'li', wave.target + ' · ' + label(wave.status));
     if (rollout.recoveries?.length) {

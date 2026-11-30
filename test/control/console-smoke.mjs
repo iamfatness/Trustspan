@@ -12,6 +12,7 @@ import { observeAdmission, signArtifactManifest } from '../../src/release-artifa
 import { verificationScope } from '../../src/release-journal.mjs';
 import { digest, measurement, nonce, seal, target } from '../../src/operator-evidence.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
+import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { hash } from '../../src/release-state.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'trustspan-console-'));
@@ -26,12 +27,16 @@ const coordinator = key();
 const publisher = key();
 const admissionObserver = key();
 const deploymentObserver = key();
+const runtimeObserver = key();
+const issuingObserver = key();
+const distributionObserver = key();
 const roles = { operator: randomBytes(32).toString('hex'), approver: randomBytes(32).toString('hex'), admin: randomBytes(32).toString('hex') };
 const manifest = { schemaVersion: 1, targetId: 'console-fixture', environment: 'staging-console', topology: 'operator-runner',
   profile: 'gateway-tls', policySha256: 'a'.repeat(64) };
 const selected = target(manifest);
 const trust = { schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256,
-  evidenceKeys: [observer.publicKey, partnerObserver.publicKey, outcomeObserver.publicKey, verifierObserver.publicKey], approvalKeys: [reviewer.publicKey],
+  evidenceKeys: [observer.publicKey, partnerObserver.publicKey, outcomeObserver.publicKey, verifierObserver.publicKey,
+    issuingObserver.publicKey, distributionObserver.publicKey, runtimeObserver.publicKey], approvalKeys: [reviewer.publicKey],
   maxObservationAgeSeconds: 600, maxApprovalAgeSeconds: 1200 };
 const verification = { manifest, trust, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey,
   artifactPolicy: { allowedKeys: [publisher.publicKey], retiredKeys: [], verifierKey: admissionObserver.publicKey,
@@ -359,6 +364,15 @@ try {
   await page.getByLabel('Verifier source ID').filter({ visible: true }).fill('checkout-verifier');
   await page.getByLabel('Verifier signing key digest').filter({ visible: true }).fill(signer(verifierObserver.publicKey));
   await page.getByLabel('Retired credential digest').filter({ visible: true }).fill(hash('fixture-retired-grant'));
+  await page.getByText('Trust consumers for Checkout gateway', { exact: true }).click();
+  await page.getByRole('button', { name: 'Add trust consumer' }).click();
+  await page.getByLabel('Consumer ID', { exact: true }).fill('checkout-bundle');
+  await page.getByLabel('Enrolled observer location (optional)').fill('east-client');
+  await page.getByLabel('Trust store', { exact: true }).selectOption('static-bundle');
+  await page.getByLabel('Refresh method', { exact: true }).selectOption('manual');
+  await page.getByLabel('Issuer signing key digest (optional)').fill(signer(issuingObserver.publicKey));
+  await page.getByLabel('Distribution signing key digest (optional)').fill(signer(distributionObserver.publicKey));
+  await page.getByLabel('Runtime signing key digest (optional)').fill(signer(runtimeObserver.publicKey));
   await page.getByRole('button', { name: 'Confirm required paths' }).click();
   await page.getByText(/west-client · Unverified · Awaiting first check/).waitFor();
   await page.getByText(/east-client · Unverified · Awaiting first check/).waitFor();
@@ -366,14 +380,33 @@ try {
   await page.getByText('Verifier decision · missing', { exact: true }).last().waitFor();
   await page.getByText('Retired credential check · missing', { exact: true }).last().click();
   await page.getByText('Awaiting a signed decision for this operation.', { exact: true }).filter({ visible: true }).waitFor();
+  const enrolled = await fetch(base + '/api/v1/trust-workflows/' + selected.targetId,
+    { headers: { authorization: 'Bearer ' + roles.operator } }).then(response => response.json());
+  assert.equal(enrolled.workflows[0].consumers[0].id, 'checkout-bundle');
+  const nextDigest = hash('fixture successor bundle');
+  for (const [stage, digest, source] of [['issued', nextDigest, issuingObserver], ['distributed', nextDigest, distributionObserver],
+    ['loaded', hash('fixture old bundle'), runtimeObserver]]) {
+    const at = new Date().toISOString();
+    const observation = signConsumerEvidence({ targetSha256: selected.targetSha256, workflow: 'checkout', version: enrolled.workflows[0].version,
+      path: edges[0].id, policy, lane: 'live', vantage: 'east-client', consumer: 'checkout-bundle',
+      stage, digest, stateAt: at, observedAt: at, validUntil: null }, source.privateKey);
+    assert.equal((await send('approver', 'consumer', observation)).status, 403);
+    assert.equal((await send('operator', 'consumer', observation)).status, 200);
+  }
+  await page.getByRole('button', { name: 'Trust health' }).click();
+  const consumerStatus = page.getByText('checkout-bundle · east-client · loaded different digest', { exact: true });
+  await consumerStatus.click();
+  await page.getByText('loaded · different digest', { exact: true }).waitFor();
+  await page.getByText('exercised · missing', { exact: true }).waitFor();
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 980 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
       await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-observer-locations-' + width + '.png'), fullPage: true });
+      await consumerStatus.locator('..').screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-consumer-' + width + '.png') });
     }
   }
-  console.log('Chrome verified artifact admission review and approval, trust enrollment, impact, CBOM, cryptographic transitions, incident response, and mobile layout.');
+  console.log('Chrome verified artifact review, trust and consumer enrollment, stale consumer status, impact, CBOM, transitions, and incident response.');
 } finally {
   await browser?.close();
   server.kill();

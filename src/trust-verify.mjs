@@ -8,6 +8,7 @@ import { pathChecks, summaryState, validateVantages, verifiedRetirement } from '
 import { matchOutcomeRule, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { evaluateDecision, matchDecisionRule, summarizeDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { verifyTransition } from './trust-transitions.mjs';
+import { verifyConsumerProof } from './trust-consumers.mjs';
 
 function verifyDecisions(item, probe, rule, scope, expected) {
   if (!rule) {
@@ -99,6 +100,8 @@ function verifyPaths(paths, scope, expected) {
     assert.equal(payload.operationSha256, item.operationSha256);
     assert.ok(!Object.values(outcomes).some(rule => rule.signer === signer), 'An outcome key signed the workflow probe');
     assert.ok(!Object.values(decisions).some(rule => rule.signer === signer), 'A verifier key signed the workflow probe');
+    assert.ok(!(expected.consumerProof ?? []).some(({ rule }) => [rule.issuer, rule.distribution, rule.runtime].includes(signer)),
+      'A consumer evidence key signed the workflow probe');
     assert.equal(payload.vantage, location?.id);
     if (location) {
       assert.equal(signer, location.signer, 'Probe signer differs from the location enrollment');
@@ -267,6 +270,10 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.equal(decision.at, promoted?.at);
     verifyPaths(decision.paths, scope, decision);
     assert.ok(decision.paths.every(path => path.status === 'healthy'), 'A required wave check did not pass');
+    if (payload.consumerTargets) {
+      verifyConsumerProof(decision.consumerProof, payload.consumerTargets, decision.paths, scope, decision);
+      assert.ok(decision.consumerProof.every(row => row.status === 'ready'), 'A required consumer did not verify the replacement');
+    }
   }
   const released = payload.waves.map((wave, index) => {
     const enrolled = waveScopes.get(wave.target);
@@ -293,17 +300,22 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     verifyWave(wave, payload.recoveryDecisions[index], recovered);
   }
   if (payload.evidence) {
-    verifyPaths(payload.evidence.paths, scope, { ...payload, requiredLocations: payload.evidence.requiredLocations,
+    const context = { ...payload, requiredLocations: payload.evidence.requiredLocations,
       requiredOutcomes: payload.evidence.requiredOutcomes, requiredDecisions: payload.evidence.requiredDecisions,
-      workflow: payload.workflowId, lane: 'live',
-      since: released.at(-1).timeline.at(-1).at });
+      workflow: payload.workflowId, lane: 'live', consumerProof: payload.consumerReadiness,
+      since: released.at(-1).timeline.at(-1).at };
+    verifyPaths(payload.evidence.paths, scope, context);
+    if (payload.consumerTargets) verifyConsumerProof(payload.consumerReadiness, payload.consumerTargets, payload.evidence.paths, scope, context);
   }
   if (payload.status === 'verified') {
     assert.ok(released.every(release => release.status === 'verified') &&
       payload.evidence?.paths.every(path => path.status === 'healthy'), 'A required rollout check did not pass');
     if (payload.retiredIdentity) assert.ok(verifiedRetirement(payload.evidence.paths, payload.retiredIdentity),
       'Retirement was not verified at each required observer location and path');
+    if (payload.consumerTargets) assert.ok(payload.consumerReadiness?.every(row => row.status === 'ready'),
+      'Required consumer retirement evidence is incomplete');
   }
+  if (payload.retired) assert.equal(payload.status, 'verified', 'Retirement requires a verified rollout');
   return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at };
 }
 

@@ -1,18 +1,19 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { measurement, nonce, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
+import { digest, evidenceKeyId, measurement, nonce, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
 import { argoConfig, argoStep } from '../../src/release-argo.mjs';
 import { digestArtifact, observeAdmission, observeDeployedArtifact, signArtifactManifest } from '../../src/release-artifacts.mjs';
 import { verificationScope, verifyReleaseExport } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { ReleaseStore } from '../../src/release-store.mjs';
 import { inventoryCbom } from '../../src/trust-cbom.mjs';
+import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { TrustRollouts } from '../../src/trust-rollouts.mjs';
@@ -32,13 +33,17 @@ const verifier = key();
 const deployer = key();
 const coordinator = key();
 const observer = key();
+const runtime = key();
+const issuingSource = key();
+const distributionSource = key();
 const reviewer = key();
 const manifest = { schemaVersion: 1, targetId: 'artifact-stage', environment: 'stage', topology: 'kubernetes-envoy',
   profile: 'gateway-tls', policySha256: hash('checkout-artifact') };
 const config = { manifest, mode: 'deploy', deploymentBinding: hash('artifact fixture deployment'), coordinatorKey: coordinator.publicKey,
   artifactPolicy: { allowedKeys: [publisher.publicKey], retiredKeys: [retired.publicKey], verifierKey: verifier.publicKey,
     deploymentKey: deployer.publicKey }, trust: { schemaVersion: 1, environment: manifest.environment,
-    targetSha256: target(manifest).targetSha256, evidenceKeys: [observer.publicKey], approvalKeys: [reviewer.publicKey],
+    targetSha256: target(manifest).targetSha256, evidenceKeys: [observer.publicKey, issuingSource.publicKey, distributionSource.publicKey, runtime.publicKey],
+    approvalKeys: [reviewer.publicKey],
     maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 90 } };
 const scope = verificationScope(config);
 const targets = new Map([[manifest.targetId, { ...scope, privateKey: coordinator.privateKey }]]);
@@ -70,14 +75,18 @@ const entry = { id: 'checkout-api', name: 'Checkout API', ci: { id: 'checkout-ci
 const from = { id: 'entry:checkout', name: 'Checkout customer' };
 const path = { id: hash({ from: from.id, to: entry.id }), from, to: entry, sources: ['configured-entry'] };
 const snapshot = trust.discover(targetId, { workflows: [{ id: 'checkout', name: 'Checkout', entry, edges: [path] }] });
+const consumers = ['checkout-process', 'partner-bundle'].map((id, index) => ({ id, path: path.id, vantage: null,
+  store: 'static-bundle', refresh: index ? 'manual' : 'automatic', issuer: evidenceKeyId(issuingSource.publicKey),
+  distribution: evidenceKeyId(distributionSource.publicKey), runtime: evidenceKeyId(runtime.publicKey) }));
 const workflow = trust.confirm(targetId, 'checkout', principal.id, { snapshot: hash(snapshot), requiredPaths: [path.id], maxAgeSeconds: 60,
-  successCriterion: 'Checkout returns the expected settled-order response' });
+  successCriterion: 'Checkout returns the expected settled-order response', consumers });
 trust.monitor(targetId, workflow.id, principal.id, { version: workflow.version, policy });
 const binding = { id: workflow.id, version: workflow.version, path: path.id };
 const baselineFile = put('baseline.bin', 'Order approved, baseline');
 const candidateFile = put('candidate.bin', 'Order approved, successor');
 const retiredFile = put('retired.bin', 'Order approved, retired signature');
 const deploymentFile = put('mounted.bin', readFileSync(baselineFile, 'utf8'));
+const loaded = new Map(consumers.map(rule => [rule.id, readFileSync(baselineFile)]));
 const configPath = put('verification.json', config);
 const observerPath = put('probe.pem', observer.privateKey);
 const reviewerPath = put('reviewer.pem', reviewer.privateKey);
@@ -90,26 +99,58 @@ const cli = (command, pairs, expected = 0) => {
   return JSON.parse(result.stdout);
 };
 let server;
+let retiredServer;
 
 try {
   const cert = join(root, 'fixture.pem');
   const certKey = join(root, 'fixture.key');
   execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc', '-days', '1',
     '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-keyout', certKey, '-out', cert], { stdio: 'ignore' });
-  server = createServer({ cert: readFileSync(cert), key: readFileSync(certKey) }, (req, res) =>
-    res.end(readFileSync(req.url === '/rehearse' ? candidateFile : deploymentFile)));
+  server = createServer({ cert: readFileSync(cert), key: readFileSync(certKey) }, (req, res) => {
+    const entry = loaded.get(req.url.slice(1));
+    res.end(entry ?? readFileSync(req.url === '/rehearse' ? candidateFile : deploymentFile));
+  });
   server.listen(0, 'localhost');
   await once(server, 'listening');
+  const retiredCert = join(root, 'retired-fixture.pem');
+  const retiredKey = join(root, 'retired-fixture.key');
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc', '-days', '1',
+    '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-keyout', retiredKey, '-out', retiredCert], { stdio: 'ignore' });
+  const retiredIdentity = digest(new X509Certificate(readFileSync(retiredCert)).raw);
+  retiredServer = createServer({ cert: readFileSync(retiredCert), key: readFileSync(retiredKey) });
+  retiredServer.listen(0, 'localhost');
+  await once(retiredServer, 'listening');
   const evidence = async (lane, endpoint) => trust.observe(targetId, workflow.id, await runTrustProbe({ workflow: workflow.id,
     version: workflow.version, path: path.id, targetSha256: scope.selected.targetSha256, url: `https://localhost:${server.address().port}/${endpoint}`,
     caFile: cert, signingKeyFile: observerPath, expectedStatus: 200, expectedBodySha256: await digestArtifact(candidateFile),
-    disallowedIdentities: [], lane, policy }));
+    disallowedIdentities: [retiredIdentity], lane, policy,
+    retiredChallenge: { url: `https://localhost:${retiredServer.address().port}/`, identitySha256: retiredIdentity } }));
 
   const historicManifest = await signArtifactManifest(baselineFile, baselineGit, 'fixture-build', publisher.privateKey);
   const retiredManifest = put('retired-manifest.json', await signArtifactManifest(retiredFile, deniedGit, 'retired-build', retired.privateKey));
   const badAdmission = cli('admit-artifact', { artifact: retiredFile, manifest: retiredManifest, git: deniedGit, key: verifierPath }, 1);
   const candidateManifest = cli('sign-artifact', { artifact: candidateFile, git: candidateGit,
     publisher: 'fixture-build', key: put('publisher.pem', publisher.privateKey) });
+  const successorDigest = await digestArtifact(candidateFile);
+  function consumerStage(rule, lane, stage, digest, key, at = new Date().toISOString()) {
+    return signConsumerEvidence({ targetSha256: scope.selected.targetSha256, workflow: workflow.id, version: workflow.version, path: rule.path,
+      policy, lane, consumer: rule.id, vantage: null, stage, digest, stateAt: digest ? at : null, observedAt: at, validUntil: null }, key.privateKey);
+  }
+  const capture = (rule, lane, stage, digest, key) => trust.observeConsumer(targetId, workflow.id, consumerStage(rule, lane, stage, digest, key));
+  function publishStages(lane, distributed) {
+    for (const rule of consumers) {
+      capture(rule, lane, 'issued', successorDigest, issuingSource);
+      capture(rule, lane, 'distributed', distributed, distributionSource);
+    }
+  }
+  async function captureRuntime(rule, lane) {
+    capture(rule, lane, 'loaded', digest(loaded.get(rule.id)), runtime);
+    const observed = await runTrustProbe({ workflow: workflow.id, version: workflow.version, path: path.id,
+      targetSha256: scope.selected.targetSha256, url: `https://localhost:${server.address().port}/${rule.id}`, caFile: cert,
+      signingKeyFile: observerPath, expectedStatus: 200, expectedBodySha256: digest(loaded.get(rule.id)), disallowedIdentities: [], lane, policy });
+    assert.equal(openSignedEnvelope(observed, 'workflow-check', scope.trust.evidenceKeys).payload.operation, 'passed');
+    capture(rule, lane, 'exercised', digest(loaded.get(rule.id)), runtime);
+  }
   const buildProposal = async (commit, admission, workflowBinding = binding) => ({
     baseline: observe('baseline', baselineRevision), candidate: observe('promotion', candidateRevision),
     baselineGit, candidateGit: commit, expectedRevision: candidateRevision, sourceCommit: source,
@@ -187,10 +228,22 @@ try {
   assert.equal(verifyReleaseExport(recoveryExport, scope).deployedArtifact.sha256, await digestArtifact(baselineFile));
 
   const replacement = await approveCandidate();
+  const targets = Object.fromEntries(consumers.map(rule => [rule.id, successorDigest]));
+  assert.throws(() => rollouts.create(targetId, workflow.id, principal, { version: workflow.version, policy,
+    since: new Date().toISOString(), waves: [replacement], retiredIdentity }), /Expected an object/);
   const plan = rollouts.create(targetId, workflow.id, principal,
-    { version: workflow.version, policy, since: new Date().toISOString(), waves: [replacement], retiredIdentity: null });
+    { version: workflow.version, policy, since: new Date().toISOString(), waves: [replacement], retiredIdentity, consumerTargets: targets });
   assert.throws(() => submit('promote', {}, replacement), /fresh passing/);
   await evidence('rehearsal', 'rehearse');
+  assert.throws(() => submit('promote', {}, replacement), /checkout-process · issued missing/);
+  assert.throws(() => trust.observeConsumer(targetId, workflow.id, consumerStage(consumers[0], 'rehearsal', 'loaded', successorDigest, distributionSource)),
+    /stage, or signer/);
+  publishStages('rehearsal', successorDigest);
+  for (const rule of consumers) {
+    loaded.set(rule.id, readFileSync(candidateFile));
+    await captureRuntime(rule, 'rehearsal');
+    loaded.set(rule.id, readFileSync(baselineFile));
+  }
   submit('promote', {}, replacement);
   const installed = apply(replacement, candidateFile, baselineGit);
   const wrongSignerCheck = observe('deployment', candidateRevision);
@@ -204,14 +257,32 @@ try {
   assert.throws(() => submit('observe', { ...installedCheck, observation: observe('deployment', candidateRevision) }, replacement), /another workflow observation/);
   submit('complete', {}, replacement);
   assert.equal(rollouts.view(rollouts.read(plan.id), false).status, 'awaiting-final-evidence');
-  await evidence('live', 'checkout');
+  assert.equal((await evidence('live', 'checkout')).retirement.outcome, 'rejected');
+  publishStages('live', await digestArtifact(deploymentFile));
+  await captureRuntime(consumers[0], 'live');
+  capture(consumers[1], 'live', 'loaded', null, runtime);
+  const pending = rollouts.view(rollouts.read(plan.id), false);
+  assert.deepEqual(pending.consumerReadiness.map(row => row.status), ['loaded-different-digest', 'loaded-unknown']);
+  assert.equal(pending.retired, false);
+  assert.throws(() => rollouts.complete(plan.id, principal), /Fresh post-cutover/);
+  const heldRollout = rollouts.export(plan.id, principal);
+  assert.equal(verifyTrustExport(heldRollout, 'trust-rollout', scope, new Map([[targetId, scope]])).status, 'awaiting-final-evidence');
+  for (const rule of consumers) {
+    loaded.set(rule.id, readFileSync(deploymentFile));
+    await captureRuntime(rule, 'live');
+  }
   assert.equal(rollouts.complete(plan.id, principal).status, 'complete');
+  assert.equal(rollouts.view(rollouts.read(plan.id)).retired, true);
   const releaseExport = database.export(replacement);
   const rolloutExport = rollouts.export(plan.id, principal);
   const verified = verifyReleaseExport(releaseExport, scope);
   assert.equal(verified.status, 'verified');
   assert.equal(verified.deployedArtifact.sha256, await digestArtifact(candidateFile));
   assert.equal(verifyTrustExport(rolloutExport, 'trust-rollout', scope, new Map([[targetId, scope]])).status, 'verified');
+  const altered = openSignedEnvelope(rolloutExport, 'trust-rollout', [scope.coordinator]).payload;
+  delete altered.consumerReadiness[0].stages.exercised.evidence;
+  assert.throws(() => verifyTrustExport(seal(altered, coordinator.privateKey), 'trust-rollout', scope, new Map([[targetId, scope]])),
+    /disagrees with signed stage evidence/);
   const inventory = database.artifactInventory(targetId);
   assert.ok(inventory.releases.some(record => record.candidate.reason === 'retired-signer' && record.deployment === null));
   assert.ok(inventory.releases.some(record => record.deployment?.status === 'historical'));
@@ -225,10 +296,11 @@ try {
   if (process.env.TRUSTSPAN_ARTIFACT_CBOM) writeFileSync(process.env.TRUSTSPAN_ARTIFACT_CBOM, JSON.stringify(bom, null, 2) + '\n');
   if (process.env.TRUSTSPAN_ARTIFACT_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_ARTIFACT_EVIDENCE, JSON.stringify({ scope: 'Local HTTPS and file-backed deployment fixture',
-      verification: config, blocked: blockedExport, rollback: recoveryExport, replacement: releaseExport, rollout: rolloutExport }, null, 2) + '\n');
+      verification: config, blocked: blockedExport, rollback: recoveryExport, replacement: releaseExport, heldRollout, rollout: rolloutExport }, null, 2) + '\n');
   }
-  console.log('Verified retired signer denial, wrong deployed bytes, rollback, approved replacement, workflow recovery, and offline release and rollout evidence.');
+  console.log('Verified retired signer denial, deployment rollback, replacement, stale consumer hold, manual reload, and offline release and rollout evidence.');
 } finally {
+  if (retiredServer?.listening) await new Promise(resolve => retiredServer.close(resolve));
   if (server?.listening) await new Promise(resolve => server.close(resolve));
   database.close();
   rmSync(root, { recursive: true, force: true });

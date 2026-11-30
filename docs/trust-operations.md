@@ -88,6 +88,28 @@ The signed export preserves the workflow revision, observation window, and the d
 node src/trust-verify.mjs trust-transition transition.json verification.json
 ~~~
 
+### Track what each consumer loaded
+
+In **Trust health**, open a discovered workflow and expand **Trust consumers** on a required path. Add a consumer for each store or instance that should participate in retirement. Choose its observer location when the path has enrolled locations, store type, and refresh method. Pin the key digests for the issuer, distribution source, and runtime collector. Add their public keys to the target evidence enrollment. A consumer may be enrolled before its sources are available. Trustspan shows the missing source and holds replacement verification until it has evidence.
+
+Collectors submit one signed observation per stage. Use a canonical SHA-256 digest for the same certificate, public key, artifact, or bundle across every source for a consumer. Record that digest at each stage from the actual source. The process collector must get effective state from the process or verifier. A manifest, file on disk, or sync receipt can establish distribution.
+
+| Stage | Source and required observation |
+| --- | --- |
+| `issued` | Issuer or publisher record for the digest, when that object was issued, and its validity deadline when available. |
+| `distributed` | Delivery or installation record for the configured digest and its distribution time. |
+| `loaded` | Process or verifier evidence of the effective digest and when it was loaded. |
+| `exercised` | A successful operation with the effective digest and when the operation occurred. |
+
+The signing CLI reads a JSON file with `signingKeyFile` and `event`. Set `targetSha256`, `workflow`, `version`, `path`, `policy`, `lane`, `vantage` (or null), `consumer`, `stage`, `digest`, `stateAt`, `observedAt`, and `validUntil` (null unless reported for issuance). Use UTC ISO 8601 with milliseconds. To attest that a version cannot be determined, set both `digest` and `stateAt` to null. Sign with the enrolled key for that stage. Post the resulting envelope to the workflow's consumer endpoint using the target's operator credentials.
+
+~~~powershell
+node src/trust-consumers.mjs consumer-observation.json
+# POST envelope to /api/v1/trust-workflows/{target}/{workflow}/consumer
+~~~
+
+For a retirement rollout with enrolled consumers, set a replacement digest for each consumer. The first wave checks rehearsal evidence. Later waves and completion use live evidence under the rollout policy. To advance, the same digest must be observed at all four stages in order, with fresh observations and fresh use after the applicable wave cutoff. The retired identity must also fail the required client checks for the rollout to record retirement. The signed rollout includes stage evidence and can be verified offline.
+
 ### File-based installation
 
 Run the existing coordinator with an optional integration file:

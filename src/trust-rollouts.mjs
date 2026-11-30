@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { seal } from './operator-evidence.mjs';
 import { hash, releaseId, requireShape, sha256 } from './release-state.mjs';
 import { verifiedRetirement } from './trust-vantages.mjs';
+import { consumerTargets } from './trust-consumers.mjs';
 
 export class TrustRollouts {
   constructor(store, trust) {
@@ -25,7 +26,8 @@ export class TrustRollouts {
   }
 
   create(target, workflowId, principal, input, now = Date.now()) {
-    requireShape(input, ['version', 'policy', 'since', 'waves', 'retiredIdentity']);
+    requireShape(input, ['version', 'policy', 'since', 'waves', 'retiredIdentity',
+      ...(Object.hasOwn(input, 'consumerTargets') ? ['consumerTargets'] : [])]);
     assert.match(input.policy, sha256);
     if (input.retiredIdentity !== null) assert.match(input.retiredIdentity, sha256);
     const start = Date.parse(input.since);
@@ -35,6 +37,11 @@ export class TrustRollouts {
     return this.trust.transaction(() => {
       const workflow = this.trust.workflow(target, workflowId);
       assert.equal(workflow.version, input.version, 'Workflow changed; review the required paths');
+      let targets = null;
+      if (workflow.consumers?.length && (input.retiredIdentity !== null || input.consumerTargets !== undefined)) {
+        targets = consumerTargets(input.consumerTargets, workflow.consumers);
+        assert.ok(Object.values(targets).every(digest => digest !== input.retiredIdentity), 'A replacement cannot be the retired identity');
+      } else assert.equal(input.consumerTargets, undefined, 'Enroll consumers before setting replacement digests');
       const hashOfScope = this.trust.scope(target).selected.targetSha256;
       const id = hash({ scope: hashOfScope, workflowId, ...input });
       const prior = this.db.prepare('SELECT document FROM trust_rollouts WHERE id=?').get(id);
@@ -50,6 +57,7 @@ export class TrustRollouts {
       assert.equal(new Set(waves.map(wave => wave.target)).size, waves.length, 'Use one release per enrolled target');
       const plan = { id, scope: hashOfScope, target, workflowId, version: input.version,
         policy: input.policy, since: input.since, retiredIdentity: input.retiredIdentity, waves,
+        ...(targets && { consumerTargets: targets }),
         createdAt: new Date(now).toISOString(), actor: principal.id };
       this.db.prepare('INSERT INTO trust_rollouts VALUES (?,?,?)').run(id, hashOfScope, JSON.stringify(plan));
       const bind = this.db.prepare('INSERT OR IGNORE INTO trust_rollout_members VALUES (?,?,?)');
@@ -141,6 +149,10 @@ export class TrustRollouts {
       const health = this.trust.evaluate(plan.target, workflow, workflow.policy, now, workflow.monitoringSince);
       assert.equal(health.state, 'healthy', 'Rollout held: the live workflow is unhealthy or unverified');
     }
+    const proof = plan.consumerTargets ? this.trust.consumers.assess(workflow, this.trust.scope(plan.target),
+      plan.policy, lane, now, since, plan.consumerTargets, record) : null;
+    const blockedConsumer = proof?.find(row => row.status !== 'ready');
+    assert.ok(!blockedConsumer, blockedConsumer && 'Rollout held: ' + blockedConsumer.rule.id + ' · ' + blockedConsumer.status.replaceAll('-', ' '));
     if (record) {
       const decision = seal({ schemaVersion: 1, kind: 'trust-wave-decision', rollout: plan.id, release: wave.id,
         workflow: plan.workflowId, version: plan.version, policy: plan.policy, targetSha256: plan.scope, lane, since,
@@ -148,7 +160,8 @@ export class TrustRollouts {
         at: new Date(now).toISOString(), paths: evidence.paths,
         ...(evidence.requiredLocations && { requiredLocations: evidence.requiredLocations }),
         ...(evidence.requiredOutcomes && { requiredOutcomes: evidence.requiredOutcomes }),
-        ...(evidence.requiredDecisions && { requiredDecisions: evidence.requiredDecisions }) }, this.trust.scope(plan.target).privateKey);
+        ...(evidence.requiredDecisions && { requiredDecisions: evidence.requiredDecisions }),
+        ...(proof && { consumerProof: proof }) }, this.trust.scope(plan.target).privateKey);
       this.db.prepare('INSERT INTO trust_wave_decisions (release_id,document) VALUES (?,?)').run(wave.id, JSON.stringify(decision));
     }
   }
@@ -172,6 +185,7 @@ export class TrustRollouts {
     const last = histories.at(-1).timeline.at(-1);
     let evidence = null;
     let maxAgeSeconds = null;
+    let consumerReadiness = null;
     let retired = false;
     let status = blockedReason ? 'held' : next === -1 ? 'awaiting-final-evidence' : waves[next].status;
     if (next === -1) {
@@ -179,15 +193,19 @@ export class TrustRollouts {
         const workflow = this.workflow(plan);
         maxAgeSeconds = workflow.maxAgeSeconds;
         evidence = this.trust.evaluate(plan.target, workflow, plan.policy, now, last.at);
-        retired = plan.retiredIdentity !== null && verifiedRetirement(evidence.paths, plan.retiredIdentity);
-        if (evidence.state === 'healthy' && (plan.retiredIdentity === null || retired)) status = 'verified';
+        consumerReadiness = plan.consumerTargets ? this.trust.consumers.assess(workflow, this.trust.scope(plan.target),
+          plan.policy, 'live', now, last.at, plan.consumerTargets, includeEvidence) : null;
+        const ready = !consumerReadiness || consumerReadiness.every(row => row.status === 'ready');
+        retired = plan.retiredIdentity !== null && ready && verifiedRetirement(evidence.paths, plan.retiredIdentity);
+        if (!ready) blockedReason = 'Fresh replacement evidence is required from every enrolled consumer';
+        if (ready && evidence.state === 'healthy' && (plan.retiredIdentity === null || retired)) status = 'verified';
       } catch (error) {
         if (error.code !== 'ERR_ASSERTION') throw error;
         blockedReason = error.message.split('\n')[0];
         status = 'held';
       }
     }
-    const result = { ...plan, waves, status, blockedReason, retired };
+    const result = { ...plan, waves, status, blockedReason, retired, ...(consumerReadiness && { consumerReadiness }) };
     const decision = id => {
       const row = this.db.prepare('SELECT document FROM trust_wave_decisions WHERE release_id=?').get(id);
       return row ? JSON.parse(row.document) : null;

@@ -257,6 +257,7 @@ async function handle(req, res) {
       if (action === 'check') return json(res, 200, trust.observe(target, id, input));
       if (action === 'outcome') return json(res, 200, trust.observeOutcome(target, id, input));
       if (action === 'verifier') return json(res, 200, trust.observeDecision(target, id, input));
+      if (action === 'consumer') return json(res, 200, trust.observeConsumer(target, id, input));
       if (action === 'incident') return json(res, 200, trust.respond(target, id, principal.id, input));
       if (action === 'rollout') return json(res, 200, rollouts.create(target, id, principal, input));
       if (action === 'rehearse') {

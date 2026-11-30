@@ -6,6 +6,7 @@ import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { checkStream, pathChecks, summaryState, validateVantages } from './trust-vantages.mjs';
 import { matchOutcomeRule, TrustOutcomes, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { matchDecisionRule, summarizeDecisions, TrustDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
+import { matchConsumer, TrustConsumers, validateConsumerEvidence, validateConsumerRules } from './trust-consumers.mjs';
 
 const date = time => new Date(time).toISOString();
 const parsed = row => row ? JSON.parse(row.document) : null;
@@ -16,6 +17,7 @@ export class TrustOperations {
     this.targets = targets;
     this.outcomes = new TrustOutcomes(db);
     this.decisions = new TrustDecisions(db);
+    this.consumers = new TrustConsumers(db);
     this.db.exec(
       'CREATE TABLE IF NOT EXISTS trust_discovery (scope TEXT PRIMARY KEY, document TEXT NOT NULL);' +
       'CREATE TABLE IF NOT EXISTS trust_ci_bindings (scope TEXT NOT NULL, entity TEXT NOT NULL, ci TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL,' +
@@ -102,7 +104,7 @@ export class TrustOperations {
   confirm(target, id, actor, input, now = Date.now()) {
     requireShape(input, ['snapshot', 'requiredPaths', 'successCriterion', 'maxAgeSeconds',
       ...(Object.hasOwn(input, 'vantages') ? ['vantages'] : []), ...(Object.hasOwn(input, 'outcomes') ? ['outcomes'] : []),
-      ...(Object.hasOwn(input, 'decisions') ? ['decisions'] : [])]);
+      ...(Object.hasOwn(input, 'decisions') ? ['decisions'] : []), ...(Object.hasOwn(input, 'consumers') ? ['consumers'] : [])]);
     assert.match(id, identifier);
     assert.match(input.snapshot, sha256);
     assert.ok(typeof input.successCriterion === 'string' && input.successCriterion.trim() && input.successCriterion.length <= 240,
@@ -138,10 +140,14 @@ export class TrustOperations {
         Object.fromEntries(paths.filter(path => prior?.decisions?.[path.id]).map(path => [path.id, prior.decisions[path.id]])),
       paths, this.scope(target).trust.evidenceKeys, vantages, outcomes);
       if (Object.keys(decisions).length) record.decisions = decisions;
+      const consumers = validateConsumerRules(Object.hasOwn(input, 'consumers') ? input.consumers :
+        (prior?.consumers ?? []).filter(rule => paths.some(path => path.id === rule.path)),
+        paths, this.scope(target).trust.evidenceKeys, vantages, [...Object.values(outcomes), ...Object.values(decisions)].map(rule => rule.signer));
+      if (consumers.length) record.consumers = consumers;
       const versionOf = value => hash({ id, paths: value.paths.map(path => path.id).sort(),
         successCriterion: value.successCriterion, maxAgeSeconds: value.maxAgeSeconds, ci: value.entry.ci.id,
         ...(value.vantages && { vantages: value.vantages }), ...(value.outcomes && { outcomes: value.outcomes }),
-        ...(value.decisions && { decisions: value.decisions }) });
+        ...(value.decisions && { decisions: value.decisions }), ...(value.consumers && { consumers: value.consumers }) });
       if (prior && versionOf(prior) === versionOf(record)) record.version = prior.version;
       if (prior?.policy) {
         record.policy = prior.policy;
@@ -230,6 +236,8 @@ export class TrustOperations {
       const sources = Object.values(workflow.outcomes ?? {});
       assert.ok(!sources.some(rule => rule.signer === signer), 'An application outcome key cannot sign workflow probes');
       assert.ok(!Object.values(workflow.decisions ?? {}).some(rule => rule.signer === signer), 'A verifier key cannot sign workflow probes');
+      assert.ok(!(workflow.consumers ?? []).some(rule => [rule.issuer, rule.distribution, rule.runtime].includes(signer)),
+        'A consumer evidence key cannot sign workflow probes');
       if (workflow.outcomes?.[payload.path] || workflow.decisions?.[payload.path]) {
         assert.match(payload.operationSha256, sha256, 'This path requires an operation reference');
       }
@@ -286,6 +294,23 @@ export class TrustOperations {
       else assert.ok(!payload.vantage, 'This path has no enrolled observer locations');
       this.decisions.record(payload, document, now);
       if (workflow.policy === payload.policy && payload.lane === 'live') this.updateIncident(target, workflow, now);
+      return payload;
+    });
+  }
+
+  observeConsumer(target, id, document, now = Date.now()) {
+    const scope = this.scope(target);
+    const { payload, signer } = openSignedEnvelope(document, 'workflow-consumer', scope.trust.evidenceKeys);
+    validateConsumerEvidence(payload);
+    assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Consumer observation is for a different target');
+    assert.equal(payload.workflow, id, 'Consumer observation is for a different workflow');
+    const observed = Date.parse(payload.observedAt);
+    assert.ok(observed <= now && observed >= now - 86400000, 'Consumer observation is outside the receipt window');
+    return this.transaction(() => {
+      const workflow = this.workflow(target, id);
+      assert.equal(payload.version, workflow.version, 'Workflow changed since this consumer observation was issued');
+      matchConsumer(payload, signer, workflow.consumers?.find(rule => rule.id === payload.consumer));
+      this.consumers.record(payload, document, now);
       return payload;
     });
   }
@@ -485,10 +510,12 @@ export class TrustOperations {
   }
 
   view(target, now = Date.now()) {
+    const scope = this.scope(target);
     const snapshot = this.snapshot(target);
     const workflows = this.list(target).map(workflow => ({
       ...workflow, unreviewedPaths: this.newPaths(target, workflow).length,
       health: this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince),
+      ...(workflow.consumers && { consumerState: this.consumers.assess(workflow, scope, workflow.policy, 'live', now, workflow.monitoringSince ?? '') }),
       incident: parsed(this.db.prepare('SELECT document FROM trust_incidents WHERE scope=? AND workflow=?')
         .get(this.scope(target).selected.targetSha256, workflow.id)),
     }));
