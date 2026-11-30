@@ -143,6 +143,17 @@ assert.equal(azureDns.beforePrivateRecovery.paths[0].relations.address, 'differe
 assert.equal(azureDns.afterPrivateRecovery.paths[0].relations.address, 'match');
 assert.equal(verifyTrustExport(azureDns.beforeClientProof, 'dns-change-report', azureDnsScope).client, 'unverified');
 assert.equal(verifyTrustExport(azureDns.afterClientProof, 'dns-change-report', azureDnsScope).client, 'verified');
+assert.match(html, /href="\/evidence\/windows-dns-checkout\.json"/);
+const windowsDnsResponse = get('/evidence/windows-dns-checkout.json');
+assert.equal(windowsDnsResponse.status, 200);
+const windowsDns = await windowsDnsResponse.json();
+const windowsDnsScope = verificationScope(windowsDns.verification);
+assert.equal(verifyTrustExport(windowsDns.report, 'windows-dns-report', windowsDnsScope).zones, 2);
+const { payload: windowsDnsCheck } = openSignedEnvelope(windowsDns.recovery, 'workflow-check', windowsDnsScope.trust.evidenceKeys);
+assert.deepEqual(windowsDnsCheck.dns.addresses, ['10.30.0.8']);
+assert.deepEqual(windowsDns.notification.recipients, ['payments']);
+assert.equal(windowsDns.beforeRecovery.paths[0].relations.address, 'different');
+assert.equal(windowsDns.afterRecovery.paths[0].relations.address, 'match');
 assert.match(home, /href="\/evidence\/#cutover"/);
 assert.match(html, /id="cutover"/);
 assert.match(html, /tabindex="0".*Trust-chain cutover baseline/);

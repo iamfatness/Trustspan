@@ -144,7 +144,7 @@ async function handle(req, res) {
   const workflowRoute = /^\/api\/v1\/trust-workflows\/([a-z][a-z0-9-]{0,62})(?:\/([a-z][a-z0-9-]{0,62})(?:\/([a-z-]+))?)?$/.exec(path);
   const adcsRunnerRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/adcs-runner$/.exec(path);
   const iisRunnerRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/iis-runner$/.exec(path);
-  const fleetReceipt = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(windows-observation|windows-fleet-observation)$/.exec(path);
+  const fleetReceipt = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(windows-observation|windows-fleet-observation|windows-dns-observation)$/.exec(path);
   if (principal.role === 'collector' && !(req.method === 'POST' && (adcsRunnerRoute || iisRunnerRoute || fleetReceipt || ['telemetry', 'graph-source'].includes(workflowRoute?.[3])))) {
     problem(403, 'Collector access is limited to signed source submissions');
   }
@@ -160,6 +160,11 @@ async function handle(req, res) {
   }
   if (fleetReceipt && req.method === 'POST') {
     const [, target, operation] = fleetReceipt;
+    if (operation === 'windows-dns-observation') {
+      allow(principal, target, 'collector');
+      if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+      return json(res, 200, dnsProviders.publishWindows(target, await body(req)));
+    }
     if (principal.role === 'collector') allow(principal, target, 'collector');
     else allow(principal, target, 'operator');
     if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
@@ -231,7 +236,7 @@ async function handle(req, res) {
     if (req.method === 'GET') return json(res, 200, { workflows: trust.list(transitionsTarget).map(({ id, name, policy }) => ({ id, name, policy })) });
     return json(res, 200, transitionReport(trust, transitionsTarget, await body(req)));
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|acm-discovery|issuer-action|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-enroll|windows-fleet-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-provider-association|dns-write-access|dns-action)$/.exec(path);
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|acm-discovery|issuer-action|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-enroll|windows-fleet-report|windows-dns-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-provider-association|dns-write-access|dns-action)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
@@ -252,9 +257,13 @@ async function handle(req, res) {
       if (action === 'dns-providers') {
         const view = dnsProviders.view(target, Date.now(), url.searchParams.get('zone'));
         const editable = setup.can(principal, target, 'integrations');
-        if (!editable && view.sources) view.route53Roles = [];
+        if (!editable && view.sources) {
+          view.route53Roles = [];
+          view.windowsDnsSigners = [];
+        }
         return json(res, 200, view.sources ? { ...view, actionAccess: dnsActions.access(target, view.sources, editable), actions: dnsActions.list(target) } : view);
       }
+      if (action === 'windows-dns-report') return json(res, 200, dnsProviders.windowsReceipt(target, url.searchParams.get('source')));
       if (action === 'dns-action') return json(res, 200, dnsActions.report(target, url.searchParams.get('id')));
       if (action === 'managed-keys') {
         const view = managedKeys.view(target);
@@ -376,7 +385,7 @@ async function handle(req, res) {
       }
       if (action === 'dns-providers') {
         dnsProviders.configure(target, principal.id, input);
-        if (input.configuration) void dnsProviders.refresh(target, input.id).catch(() => {});
+        if (input.configuration && input.configuration.kind !== 'windows-dns') void dnsProviders.refresh(target, input.id).catch(() => {});
         return json(res, 200, dnsProviders.view(target));
       }
       if (action === 'dns-provider-discovery') {

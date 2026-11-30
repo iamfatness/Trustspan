@@ -206,7 +206,7 @@ export class DnsActions {
   }
 
   access(target, sources, editable = false) {
-    return Object.fromEntries(sources.flatMap(source => source.zones.map(zone => {
+    return Object.fromEntries(sources.filter(source => dnsProviderKind(source) !== 'windows-dns').flatMap(source => source.zones.map(zone => {
       const row = this.#access(target, zone.id);
       const isAws = dnsProviderKind(source) === 'route53';
       const isAzure = dnsProviderKind(source) === 'azure-dns';
@@ -220,6 +220,7 @@ export class DnsActions {
   configure(target, actor, input) {
     this.trust.transaction(() => {
       const { source, zone } = this.providers.connection(target, input.source, input.zone);
+      assert.notEqual(dnsProviderKind(source), 'windows-dns', 'Windows DNS is enrolled for signed observation');
       const isAws = dnsProviderKind(source) === 'route53';
       const isAzure = dnsProviderKind(source) === 'azure-dns';
       const field = isAws ? 'roleArn' : isAzure ? 'application' : 'token';

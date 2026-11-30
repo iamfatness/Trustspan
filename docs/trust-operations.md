@@ -274,6 +274,19 @@ In the selected zone, open **DNS write access** and enter the application ID and
 
 For an existing set Trustspan sends the reviewed ETag with the conditional write. A new set uses a create-only condition. Azure auto-registered records are monitored as provider-managed. The Azure fixture covers a concurrent change rejected by Azure, a lost response recovered through inventory without another write, and signed checkout verification after provider read-back. Additions and removals use the same approval flow. A full address-set removal remains client-unverified. Azure DNSSEC delegation writes and live Azure tenant qualification remain open.
 
+### Monitor Windows DNS zone scopes
+
+In **Trust setup → DNS providers**, select **Add Windows DNS connection**. Assign an enrolled evidence signing key to the domain-joined DNS server and enter its AD DNS domain and hostname. Enable discovery for AD-integrated forward zones and their scopes within the domain, or enter a specific zone and optional zone scope. Manual enrollment can also monitor a primary Windows DNS zone that uses a local zone file. Use **Workflow DNS zone associations** to select the exact server and scope for each monitored workflow. [Windows DNS zone scopes](https://learn.microsoft.com/en-us/powershell/module/dnsserver/get-dnsserverzonescope?view=windowsserver2025-ps)
+
+Download the collector configuration from the connection. On the enrolled Windows DNS server, configure the path to the enrolled signing key and supply the target-scoped collector token through `TRUSTSPAN_WINDOWS_DNS_TOKEN`. Run these commands using an account with permission to read the intended Windows DNS zones. Schedule collection at the interval configured in the console.
+
+```powershell
+powershell.exe -NoProfile -File src/trust-windows-dns.ps1 -ConfigPath windows-dns-corp.json |
+  node src/trust-windows-dns.mjs windows-dns-corp.json
+```
+
+The collector uses the DNS Server PowerShell module and reports A, AAAA, CNAME, NS, and CAA when returned by the provider. It caps each submission at 16 zone scopes and 1,500 supported records. Missing, partial, and expired observations remain visible in the console. If inventory stops arriving, the workflow owner receives a coverage-loss notification after two collection intervals. Use separate workflow paths when different client locations should resolve through different scopes. After editing a connection, download the new configuration before collecting again. Download the signed inventory and verify it with `node src/trust-verify.mjs windows-dns-report report.json verification.json`. Windows DNS record changes and live domain qualification remain open. [Read Windows DNS resource records](https://learn.microsoft.com/en-us/powershell/module/dnsserver/get-dnsserverresourcerecord?view=windowsserver2025-ps)
+
 ### Record sets and child DNSSEC publication
 
 In either DNS provider, use **Request record-set change** on an enrolled zone with current, complete record inventory and write access. Enter a monitored A, AAAA or CAA name, load the current set, and enter every desired value and its TTL. An empty list requests removal of the set. The approved before and after sets capture membership and TTL. Cloudflare submits a single batch while individual records can propagate at different times. Route 53 uses exact-set deletion and creation in one transaction. Provider read-back verifies configured TTL. Fresh signed resolver and workflow checks verify what clients actually see and can still complete. A complete address-set removal remains client-unverified because it cannot also demonstrate a successful workflow against that address set. [Cloudflare DNS batches](https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/batch/) · [Route 53 change batches](https://docs.aws.amazon.com/Route53/latest/APIReference/API_ChangeResourceRecordSets.html)
