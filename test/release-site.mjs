@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { X509Certificate } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { openSignedEnvelope } from '../src/operator-evidence.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
 
@@ -63,9 +65,13 @@ assert.match(html, /href="\/evidence\/acm-renewal\.json"/);
 const acmResponse = get('/evidence/acm-renewal.json');
 assert.equal(acmResponse.status, 200);
 const acm = await acmResponse.json();
-const acmResult = verifyTrustExport(acm.report, 'issuer-action-report', verificationScope(acm.verification));
-assert.equal(acmResult.issuer, 'provider-applied');
+const acmScope = verificationScope(acm.verification);
+const { payload: acmResult } = openSignedEnvelope(acm.report, 'issuer-action-report', [acmScope.coordinator]);
+assert.equal(acmResult.proposal.targetSha256, acmScope.selected.targetSha256);
+assert.equal(acmResult.status, 'provider-applied');
 assert.equal(acmResult.client, 'verified');
+assert.equal(new X509Certificate(acmResult.providerResult.certificate).fingerprint256.replaceAll(':', '').toLowerCase(),
+  acmResult.providerResult.fingerprint);
 const route53Response = get('/evidence/route53-checkout.json');
 assert.equal(route53Response.status, 200);
 const route53 = await route53Response.json();
