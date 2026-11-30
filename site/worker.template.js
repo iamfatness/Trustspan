@@ -19,7 +19,7 @@ export default {
     const { pathname } = url;
     if (!Object.hasOwn(assets, pathname)) return new Response('Not found', { status: 404 });
 
-    const { mime, content, binary } = assets[pathname];
+    const { mime, content, encoding } = assets[pathname];
     const isHtml = mime.startsWith('text/html');
     const headers = {
       'Content-Type': mime,
@@ -41,7 +41,11 @@ export default {
       headers['Permissions-Policy'] = 'camera=(), geolocation=(), microphone=(), payment=(), usb=()';
     }
     if (request.method === 'HEAD') return new Response(null, { headers });
-    const body = binary ? Uint8Array.from(atob(content), character => character.charCodeAt(0)) : content;
+    if (encoding === 'utf8') return new Response(content, { headers });
+    const bytes = Uint8Array.from(atob(content), character => character.charCodeAt(0));
+    const body = encoding === 'gzip'
+      ? new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
+      : bytes;
     return new Response(body, { headers });
   },
 };
