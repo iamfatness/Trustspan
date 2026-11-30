@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { approvalFor, readJson, rsaRetirementProfile, seal, validateObservation } from './operator-evidence.mjs';
 import { inventoryStatement } from './release-inventory.mjs';
+import { holdStatement } from './release-policy-hold.mjs';
 import { replay, verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { approvalRequest, gitCommit, proposalDigest, releaseId, requireShape, sha256, validateApproval } from './release-state.mjs';
 import assert from 'node:assert/strict';
@@ -12,7 +13,9 @@ try {
     options: Object.fromEntries(['config', 'bundle', 'request', 'key', 'out', 'source-commit', 'report'].map(key => [key, { type: 'string' }])) });
   const scope = verificationScope(readJson(options.config));
   let result;
-  if (command === 'sign-inventory') {
+  if (command === 'sign-hold') {
+    result = { hold: seal(holdStatement(readJson(options.request), scope), readFileSync(options.key)) };
+  } else if (command === 'sign-inventory') {
     result = seal(inventoryStatement(readJson(options.report), scope.selected), readFileSync(options.key));
   } else if (command === 'verify') {
     result = verifyReleaseExport(readJson(options.bundle), scope);
@@ -41,7 +44,7 @@ try {
       approval: seal(approvalRequest(request, new Date(now).toISOString()), key),
     };
   } else {
-    throw new Error('Choose verify, check, sign-approval, or sign-inventory');
+    throw new Error('Choose verify, check, sign-approval, sign-inventory, or sign-hold');
   }
   const formatted = JSON.stringify(result, null, 2) + '\n';
   if (options.out) writeFileSync(options.out, formatted);

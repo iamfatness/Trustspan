@@ -104,6 +104,18 @@ async function handle(req, res) {
     return json(res, 200, saveInventory(store.db, targets.get(inventoryTarget), document));
   }
   const idempotency = req.headers['idempotency-key'];
+  const holdTarget = /^\/api\/v1\/policy-holds\/([a-z][a-z0-9-]{0,62})$/.exec(path)?.[1];
+  if (holdTarget && req.method === 'GET') {
+    allow(principal, holdTarget);
+    return json(res, 200, { holds: store.policyHolds(holdTarget) });
+  }
+  if (holdTarget && req.method === 'POST') {
+    allow(principal, holdTarget, 'operator');
+    const input = await body(req);
+    requireShape(input, ['hold']);
+    return json(res, 200, store.applyPolicyHold({ target: holdTarget, actor: principal.id, principals,
+      hold: input.hold, idempotency }));
+  }
   if (path === '/api/v1/releases' && req.method === 'POST') {
     const input = await body(req);
     requireShape(input, ['target', 'proposal']);
