@@ -182,7 +182,8 @@ export class TrustOperations {
       ...(Object.hasOwn(payload, 'endpoint') ? ['endpoint'] : [])]);
     if (Object.hasOwn(payload, 'endpoint')) {
       const { endpoint } = payload;
-      requireShape(endpoint, ['hostname', 'port']);
+      requireShape(endpoint, ['hostname', 'port', ...(Object.hasOwn(endpoint, 'operation') ? ['operation'] : [])]);
+      if (Object.hasOwn(endpoint, 'operation')) assert.equal(endpoint.operation, 'wsman-identify', 'Unknown signed HTTPS operation');
       assert.ok(typeof endpoint.hostname === 'string' && endpoint.hostname.length <= 253 &&
         (isIP(endpoint.hostname) || /^[a-z0-9][a-z0-9.-]*$/i.test(endpoint.hostname)) &&
         Number.isInteger(endpoint.port) && endpoint.port >= 1 && endpoint.port <= 65535, 'Invalid signed HTTPS endpoint');

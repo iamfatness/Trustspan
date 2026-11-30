@@ -87,7 +87,8 @@ export function iisDeploymentClient(record, observations) {
     const check = path && pathChecks(path).find(item => (item.vantage ?? null) === row.vantage);
     return Boolean(check?.evidence && check.status === 'healthy' && check.observedAt > record.result.at &&
       check.identitySha256 === record.proposal.after && (record.proposal.binding.listener !== 'winrm' ||
-      check.endpoint?.hostname === record.proposal.binding.hostname && check.endpoint.port === record.proposal.binding.port) && (!check.outcome || check.outcome.observedAt > record.result.at) &&
+      check.endpoint?.hostname === record.proposal.binding.hostname && check.endpoint.port === record.proposal.binding.port &&
+      check.endpoint.operation === 'wsman-identify') && (!check.outcome || check.outcome.observedAt > record.result.at) &&
       !check.decisions?.some(item => item.observedAt <= record.result.at));
   }) ? 'verified' : 'unverified';
 }

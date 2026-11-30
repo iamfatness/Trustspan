@@ -59,17 +59,42 @@ function transportEvidence(socket) {
   }
 }
 
+const soapNamespace = 'http://www.w3.org/2003/05/soap-envelope';
+const identityNamespace = 'http://schemas.dmtf.org/wbem/wsman/identity/1/wsmanidentity.xsd';
+const identify = '<s:Envelope xmlns:s="' + soapNamespace + '" xmlns:i="' + identityNamespace +
+  '"><s:Body><i:Identify/></s:Body></s:Envelope>';
+
+function identifiesWsMan(xml) {
+  if (xml.includes('<!')) return false;
+  const message = /^\s*(?:<\?xml[^?]*\?>\s*)?<([\w.-]+:|)Envelope\b([^>]*)>\s*(?:<\1Header\b[^>]*>[\s\S]*?<\/\1Header>\s*|<\1Header\s*\/>\s*)?<\1Body\b[^>]*>\s*<([\w.-]+:|)IdentifyResponse\b([^>]*)>([\s\S]*?)<\/\3IdentifyResponse>\s*<\/\1Body>\s*<\/\1Envelope>\s*$/.exec(xml);
+  if (!message) return false;
+  const [, soap, envelope, identity, result, fields] = message;
+  const namespace = (prefix, attributes) => [...attributes.matchAll(/(?:^|\s)xmlns(?::([\w.-]+))?\s*=\s*(['"])([^'"]+)\2/g)]
+    .findLast(match => (match[1] ?? '') === prefix.slice(0, -1))?.[3];
+  const identityUri = namespace(identity, envelope + ' ' + result);
+  return namespace(soap, envelope) === soapNamespace &&
+    [identityNamespace, identityNamespace.replace('http:', 'https:')].includes(identityUri) &&
+    /<([\w.-]+:|)ProtocolVersion>\s*https?:\/\/schemas\.dmtf\.org\/wbem\/wsman\/1\/wsman\.xsd\s*<\/\1ProtocolVersion>/.test(fields);
+}
+
 function operation(url, config, options) {
   return new Promise(resolve => {
     let identities = [];
     let transport = null;
-    const req = request(url, { ...options, agent: false, method: 'GET', signal: AbortSignal.timeout(10000) }, response => {
+    const wsman = config.operation === 'wsman-identify';
+    const headers = wsman ? { ...options.headers, 'content-type': 'application/soap+xml;charset=UTF-8',
+      'content-length': Buffer.byteLength(identify) } : options.headers;
+    const req = request(url, { ...options, headers, agent: false, method: wsman ? 'POST' : 'GET', signal: AbortSignal.timeout(10000) }, response => {
       const digest = createHash('sha256');
       let length = 0;
+      const soap = [];
       response.on('data', part => {
         length += part.length;
-        if (length > 1024 * 1024) req.destroy(new Error('response-size'));
-        else digest.update(part);
+        if (length > (wsman ? 32768 : 1024 * 1024)) req.destroy(new Error('response-size'));
+        else {
+          digest.update(part);
+          if (wsman) soap.push(part);
+        }
       });
       response.on('end', () => {
         const served = identities[0] ?? null;
@@ -77,10 +102,11 @@ function operation(url, config, options) {
         const disallowed = identities.some(value => config.disallowedIdentities.includes(value)) ||
           (config.expectedIdentity && !identities.includes(config.expectedIdentity));
         const passed = response.statusCode === config.expectedStatus &&
-          (!config.expectedBodySha256 || digest.digest('hex') === config.expectedBodySha256);
+          (!config.expectedBodySha256 || digest.digest('hex') === config.expectedBodySha256) &&
+          (!wsman || identifiesWsMan(Buffer.concat(soap).toString('utf8')));
         return resolve({ trust: disallowed ? 'disallowed' : 'accepted', operation: passed ? 'passed' : 'failed',
           identitySha256: served, ...(transport && { transport }), detail: disallowed ? 'Observed a peer identity outside policy' :
-            'HTTP ' + response.statusCode + (passed ? ' matched the workflow criterion' : ' failed the workflow criterion') });
+            (wsman ? 'WS-Management Identify · HTTP ' : 'HTTP ') + response.statusCode + (passed ? ' matched the workflow criterion' : ' failed the workflow criterion') });
       });
       response.on('error', () => resolve({ trust: identities.length ? 'accepted' : 'unknown',
         operation: 'unverified', identitySha256: identities[0] ?? null, detail: 'Incomplete response' }));
@@ -94,7 +120,7 @@ function operation(url, config, options) {
       resolve({ trust: failure ? 'rejected' : 'unknown', operation: 'unverified', identitySha256: null,
         detail: failure ? String(error.code) : 'Client could not complete the probe' });
     });
-    req.end();
+    req.end(wsman ? identify : undefined);
   });
 }
 
@@ -146,6 +172,7 @@ export async function runTrustProbe(config, dependencies) {
   assert.ok(Array.isArray(config.disallowedIdentities) && config.disallowedIdentities.every(value => sha256.test(value)),
     'Configure disallowed certificate fingerprints');
   const url = endpoint(config.url);
+  assert.ok(config.operation === undefined || config.operation === 'wsman-identify', 'Unknown HTTPS probe operation');
   const options = tlsOptions(config);
   const dns = config.dns ? await checkWorkflowDns(config.dns, url.hostname, dependencies) : null;
   const operationOptions = { ...options, ...(dns && { lookup: observedLookup.bind(null, dns) }),
@@ -157,7 +184,8 @@ export async function runTrustProbe(config, dependencies) {
   ]);
   return seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: config.targetSha256, workflow: config.workflow,
     version: config.version, path: config.path, policy: config.policy, lane: config.lane, observedAt: new Date().toISOString(),
-    ...result, endpoint: { hostname: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port || '443') }, ...(retirement && { retirement }), ...(dns && { dns }),
+    ...result, endpoint: { hostname: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port || '443'),
+      ...(config.operation && { operation: config.operation }) }, ...(retirement && { retirement }), ...(dns && { dns }),
     ...(config.vantage && { vantage: config.vantage }), ...(operationSha256 && { operationSha256 }) }, readFileSync(config.signingKeyFile));
 }
 

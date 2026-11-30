@@ -404,7 +404,7 @@ try {
   assert.equal(winrmInstalled.readback.servedFingerprint, oldDigest);
   serving = newLeaf;
   await runIis('inspect', winrmDeploy.id, () => assert.fail('Inspection must be read-only'));
-  const exactEndpoint = { hostname: host, port: 5986 };
+  const exactEndpoint = { hostname: host, port: 5986, operation: 'wsman-identify' };
   await serveLeaf('renewed', version, { ...exactEndpoint, port: 443 });
   const wrongEndpoint = deployments.report(target, winrmDeploy.id);
   assert.equal(iisVerify(wrongEndpoint).client, 'unverified', 'Another HTTPS port cannot verify WinRM');
