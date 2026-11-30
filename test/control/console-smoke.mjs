@@ -528,7 +528,39 @@ try {
   await page.unroute('**' + acmActionAPI + '?*');
   const azure = { tenantId: '11111111-2222-3333-4444-555555555555', clientId: '22222222-3333-4444-5555-666666666666',
     certificates: ['checkout'] };
+  const azureWriterId = '33333333-4444-5555-6666-777777777777';
+  const azurePrior = { subject: 'checkout prior version', providerStatus: 'issued', historical: true,
+    fingerprint: hash('Azure prior leaf'), externalId: 'checkout', azureVersion: 'a'.repeat(32),
+    expiresAt: new Date().toISOString(), paths: [], findings: ['key-vault-prior-leaf-observed'] };
+  const azureSuccessor = { ...azurePrior, subject: 'checkout replacement', historical: false,
+    fingerprint: hash('Azure replacement leaf'), azureVersion: 'b'.repeat(32), findings: [] };
   let azureSource;
+  let azureRetirement;
+  await page.route('**' + acmWriteAPI, async route => {
+    assert.deepEqual(route.request().postDataJSON(), { provider: azureSource.id, providerRevision: azureSource.revision, revision: null,
+      token: 'fixture-azure-issuer-action-secret', configuration: { clientId: azureWriterId, issuerCertificate: 'fixture CA' } });
+    azureSource.actionAccess = { active: true, clientId: azureWriterId, issuerCertificate: 'fixture CA', revision: hash('Key Vault action access') };
+    await route.fulfill({ json: { configured: true } });
+  });
+  await page.route('**' + acmActionAPI + '?*', async route => {
+    const operation = new URL(route.request().url()).searchParams.get('operation');
+    if (operation === 'propose') {
+      const body = route.request().postDataJSON();
+      assert.deepEqual(body, { provider: azureSource.id, action: 'disable-version', reason: 'Retire checkout predecessor after client cutover',
+        certificateName: 'checkout', certificateVersion: azurePrior.azureVersion, fingerprint: azurePrior.fingerprint,
+        replacementVersion: azureSuccessor.azureVersion, replacementFingerprint: azureSuccessor.fingerprint });
+      azureRetirement = { status: 'pending', proposal: { ...body, id: hash('Key Vault version retirement'),
+        providerKind: 'azure-key-vault', operator: 'operator-console', impact: [{ workflow: 'checkout', owner: 'payments', monitored: true }] } };
+    } else if (operation === 'approve') azureRetirement.status = 'approved';
+    else if (operation === 'execute') azureRetirement.status = 'uncertain';
+    else if (operation === 'reconcile') {
+      assert.deepEqual(route.request().postDataJSON(), { serial: null });
+      azureRetirement.status = 'provider-applied';
+      azureRetirement.providerResult = { at: new Date().toISOString(), enabled: false };
+      azurePrior.providerStatus = 'disabled';
+    }
+    await route.fulfill({ json: { ...azureRetirement, client: 'unverified' } });
+  });
   await page.route(issuersPath, async route => {
     if (route.request().method() === 'POST') {
       const body = route.request().postDataJSON();
@@ -538,11 +570,10 @@ try {
       } });
       azureSource = { ...body.provider, id: body.id, revision: hash('Azure browser issuer'), coverage: 'current',
         inventory: { operations: [{ name: 'new-checkout', status: 'failed', requestId: 'new-issuance' }],
-          certificates: [{ subject: 'checkout prior version', providerStatus: 'issued', historical: true,
-          fingerprint: hash('Azure prior leaf'), externalId: 'checkout', azureVersion: 'a'.repeat(32),
-          expiresAt: new Date().toISOString(), paths: [], findings: ['key-vault-prior-leaf-observed'] }] } };
+          certificates: [azurePrior, azureSuccessor] } };
     }
-    await route.fulfill({ json: { ...initialIssuers, storageReady: true, issuers: azureSource ? [azureSource] : [], actions: [] } });
+    await route.fulfill({ json: { ...initialIssuers, storageReady: true, issuers: azureSource ? [azureSource] : [],
+      actions: azureRetirement ? [azureRetirement] : [] } });
   });
   await settingsView.selectOption('topology');
   await settingsView.selectOption('issuers');
@@ -559,6 +590,47 @@ try {
   await page.getByText('Key Vault version changed · prior certificate still observed', { exact: true }).waitFor();
   await page.getByText('Key Vault issuance · new-checkout · Failed', { exact: true }).click();
   await page.getByText('Awaiting a verified public certificate.', { exact: true }).waitFor();
+  await page.getByText('Enable Key Vault version retirement', { exact: true }).press('Enter');
+  await page.getByLabel('Key Vault action application ID').fill(azureWriterId);
+  await page.getByLabel('Key Vault action application secret').fill('fixture-azure-issuer-action-secret');
+  await page.getByLabel('Key Vault issuing CA certificate (PEM)').fill('fixture CA');
+  await page.getByRole('button', { name: 'Save Key Vault retirement access' }).click();
+  await page.getByText('Edit Key Vault retirement access', { exact: true }).waitFor();
+  await page.getByText('checkout prior version · issued · Prior leaf', { exact: true }).click();
+  const azureRetirementForm = page.getByText('Request Key Vault version disable', { exact: true });
+  await azureRetirementForm.press('Enter');
+  await page.getByLabel('Key Vault retirement reason').fill('Retire checkout predecessor after client cutover');
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await azureRetirementForm.locator('..').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-key-vault-retirement-' + width + '.png'),
+    });
+  }
+  await page.getByRole('button', { name: 'Request Key Vault retirement approval' }).click();
+  const azureRetirementPending = page.getByText(/^Key Vault version retirement · checkout-vault · .* · Awaiting approval$/);
+  await azureRetirementPending.waitFor();
+  await page.getByLabel('Role token').fill(roles.approver);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Submit issuer approval', includeHidden: true }).waitFor({ state: 'attached' });
+  await azureRetirementPending.click();
+  await page.getByLabel('Signed issuer approval').setInputFiles({
+    name: 'key-vault-approval.json', mimeType: 'application/json', buffer: Buffer.from('{}'),
+  });
+  await page.getByRole('button', { name: 'Submit issuer approval' }).click();
+  const approvedAzureRetirement = page.getByText(/^Key Vault version retirement · checkout-vault · .* · Approved$/);
+  await approvedAzureRetirement.waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await page.getByRole('button', { name: 'Disable approved Key Vault version', includeHidden: true }).waitFor({ state: 'attached' });
+  await approvedAzureRetirement.click();
+  await page.getByRole('button', { name: 'Disable approved Key Vault version' }).click();
+  await page.getByText(/^Key Vault version retirement · checkout-vault · .* · Issuer result unconfirmed$/).click();
+  await page.getByRole('button', { name: 'Check Key Vault version status' }).click();
+  await page.getByText(/^Key Vault version retirement · checkout-vault · .* · Key Vault version disabled$/).waitFor();
+  await page.getByText('checkout prior version · disabled · Prior leaf', { exact: true }).waitFor();
+  await page.unroute('**' + acmWriteAPI);
+  await page.unroute('**' + acmActionAPI + '?*');
   await page.unroute(issuersPath);
   await settingsView.selectOption('windows-fleet');
   await page.getByText('Add Windows directory scope', { exact: true }).click();
