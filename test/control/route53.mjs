@@ -44,6 +44,9 @@ const old = '192.0.2.10';
 const successor = '192.0.2.11';
 const rollbackAddress = '192.0.2.12';
 let publicAddress = old;
+let membershipChange = false;
+let publicTtl = 300;
+let extraAddress = '192.0.2.20';
 let privateDenied = false;
 let staleWrite = false;
 let loseReceipt = false;
@@ -100,8 +103,18 @@ function makeClient(context) {
         writes++;
         const body = Buffer.from(request.body).toString('utf8').replace(/>\s+</g, '><');
         assert.match(body, /<Action>DELETE<\/Action>.*<Action>CREATE<\/Action>/);
-        assert.match(body, /<Value>192\.0\.2\.10<\/Value>/);
-        assert.equal((body.match(/<TTL>300<\/TTL>/g) ?? []).length, 2);
+        if (membershipChange) {
+          const [deletion, creation] = body.split('<Action>CREATE</Action>');
+          for (const value of [successor, '192.0.2.20']) assert.ok(deletion.includes(tag('Value', value)));
+          for (const value of [successor, '192.0.2.30']) assert.ok(creation.includes(tag('Value', value)));
+          assert.ok(deletion.includes(tag('TTL', 300)));
+          assert.ok(creation.includes(tag('TTL', 180)));
+          publicTtl = 180;
+          extraAddress = '192.0.2.30';
+        } else {
+          assert.match(body, /<Value>192\.0\.2\.10<\/Value>/);
+          assert.equal((body.match(/<TTL>300<\/TTL>/g) ?? []).length, 2);
+        }
         assert.match(body, /<Name>checkout\.shop\.example\.<\/Name>/);
         if (staleWrite) {
           publicAddress = rollbackAddress;
@@ -122,7 +135,7 @@ function makeClient(context) {
           tag('Weight', '99') + values(['192.0.2.51']))) + tag('IsTruncated', false));
       }
       if (zone === privateZone) return xml('ListResourceRecordSetsResponse', out(rr(host, 'A', values(['10.42.1.5']))) + tag('IsTruncated', false));
-      const sets = rr(host, 'A', values([publicAddress, '192.0.2.20'])) + rr(name, 'CAA', values(['0 issue "' + caaIssuer + '"'])) +
+      const sets = rr(host, 'A', values([publicAddress, extraAddress], publicTtl)) + rr(name, 'CAA', values(['0 issue "' + caaIssuer + '"'])) +
         rr('alias.' + name, 'A', tag('AliasTarget', tag('HostedZoneId', 'ZELB') + tag('DNSName', 'blue.lb.example.') + tag('EvaluateTargetHealth', false))) +
         rr('routed.' + name, 'A', tag('SetIdentifier', 'blue') + tag('Weight', '1') + values(['192.0.2.50'])) +
         rr('private-txt.' + name, 'TXT', values(['never-report-this-txt']));
@@ -261,7 +274,17 @@ try {
     verification, beforeClientProof: pending.evidence, afterClientProof: verified.evidence,
     pendingProviderReceipt: dnsActions.report(target, accepted.id).evidence, notifications,
   }, null, 2) + '\n');
-  console.log('Verified Route 53 split-horizon discovery, DNSSEC comparison, role-scoped conditional write, read-back, signed recovery, and owner routing.');
+  membershipChange = true;
+  const edit = { operation: 'record-set', source: connection.id, zone: publicZone.id, name: host, type: 'A',
+    values: [successor, '192.0.2.30'], ttl: 180, child: null };
+  await assert.rejects(dnsActions.propose(target, operator, { ...edit, values: [successor, successor] }), /distinct/);
+  const { proposal: set } = await dnsActions.propose(target, operator, edit);
+  approve(set);
+  assert.equal((await dnsActions.execute(target, set.id, operator)).status, 'provider-observed');
+  assert.equal(verify(dnsActions.report(target, set.id).evidence).client, 'unverified');
+  await learn(edit.values);
+  assert.equal(verify(dnsActions.report(target, set.id).evidence).client, 'verified');
+  console.log('Verified Route 53 split-horizon discovery, DNSSEC comparison, transactional membership and TTL changes, signed recovery, and owner routing.');
 } finally {
   db.close();
 }

@@ -35,8 +35,12 @@ const apiOrigin = 'https://api.cloudflare.com';
 const token = 'fixture-cloudflare-read-token';
 const writeToken = 'fixture-cloudflare-zone-write-token';
 const host = 'checkout.' + checkout.name;
+const child = { id: 'f'.repeat(32), name: host };
 const nameserver = 'ns1.shop.example';
+const childNameserver = 'ns1.checkout.example';
+const predecessor = { keyTag: 41, algorithm: 13, digestType: 2, digest: 'bf'.repeat(32) };
 const ds = { keyTag: 42, algorithm: 13, digestType: 2, digest: 'da'.repeat(32) };
+const dsData = key => ({ key_tag: key.keyTag, algorithm: key.algorithm, digest_type: key.digestType, digest: key.digest });
 const validCaa = 'ca.example';
 let issuer = validCaa;
 let returnsDenied = false;
@@ -49,12 +53,23 @@ const queries = [];
 const writes = [];
 let replyLost = false;
 let applyChange = true;
+let overlap = false;
+let childDrift = false;
+let addedDs = false;
 const cloud = (result, result_info) => Response.json({ success: true, result, result_info });
 const circle = input => ({ ...input, account: { id: accountId }, status: 'active', name_servers: [nameserver],
   owner: { email: 'private-fixture-contact@example.invalid' } });
 const record = (id, name, type, data) => ({ id: hash(id).slice(0, 32), name, type, ttl: 300, ...data });
 const fetcher = async (url, init) => {
   assert.equal(url.origin, apiOrigin);
+  if (init.method === 'POST') {
+    assert.equal(init.headers.authorization, 'Bearer ' + writeToken);
+    assert.equal(init.redirect, 'error');
+    assert.equal(url.pathname, '/client/v4/zones/' + checkout.id + '/dns_records/batch');
+    assert.deepEqual(JSON.parse(init.body), { posts: [{ name: host, type: 'DS', ttl: 300, data: dsData(ds) }] });
+    addedDs = true;
+    return cloud({});
+  }
   if (init.method === 'PATCH') {
     assert.equal(init.headers.authorization, 'Bearer ' + writeToken);
     assert.equal(init.redirect, 'error');
@@ -81,22 +96,27 @@ const fetcher = async (url, init) => {
     return cloud([circle(returns)], { page: 2, total_pages: 2 });
   }
   const [, , zoneId, resource] = targetPath.split('/');
-  const selected = zoneId === checkout.id ? checkout : returns;
+  const selected = [checkout, returns, child].find(zone => zone.id === zoneId);
   assert.equal(zoneId, selected.id);
   if (selected === returns && returnsDenied) return new Response(null, { status: 403 });
-  if (!resource) return cloud({ ...circle(selected), ...(selected === checkout && badCheckoutScope && { account: { id: 'd'.repeat(32) } }) });
+  if (!resource) return cloud({ ...circle(selected), ...(selected === child && { name_servers: [childDrift ? 'drift.example' : childNameserver] }),
+    ...(selected === checkout && badCheckoutScope && { account: { id: 'd'.repeat(32) } }) });
   if (resource === 'dnssec') {
     if (dnssecUnavailable && selected === checkout) return new Response(null, { status: 503 });
     return cloud({ status: 'active', key_tag: ds.keyTag, algorithm: String(ds.algorithm), digest_type: String(ds.digestType), digest: ds.digest.toUpperCase() });
   }
   assert.equal(resource, 'dns_records');
+  if (selected === child) return cloud([]);
   const hostname = 'checkout.' + selected.name;
   if (!url.searchParams.get('cursor')) return cloud([record('address' + selected.id, hostname, 'A',
     proxyCheckout ? { content: '10.20.30.40', proxied: true } : { content: '192.0.2.10' }),
     record('hidden-origin' + selected.id, 'proxied.' + selected.name, 'A', { content: '10.20.30.40', proxied: true }),
     record('private-txt' + selected.id, selected.name, 'TXT', { content: 'fixture-domain-verification-secret' })], { cursor: 'opaque / +' });
   assert.equal(url.searchParams.get('cursor'), 'opaque / +');
-  return cloud([record('caa' + selected.id, selected.name, 'CAA', { data: { flags: 0, tag: 'issue', value: issuer } })],
+  return cloud([record('caa' + selected.id, selected.name, 'CAA', { data: { flags: 0, tag: 'issue', value: issuer } }),
+    ...(overlap && selected === checkout ? [record('child-ns', host, 'NS', { content: childNameserver }),
+      record('ds-before', host, 'DS', { data: dsData(predecessor) }),
+      ...(addedDs ? [record('ds-after', host, 'DS', { data: dsData(ds) })] : [])] : [])],
     partialHistory ? { cursor: 'opaque / +' } : {});
 };
 
@@ -142,10 +162,10 @@ try {
   assert.equal(queries.filter(query => query.startsWith('/client/v4/zones/' + checkout.id + '/dns_records')).length, 2);
   assert.equal(zone().paths[0].owner.id, owner.id);
   assert.equal(zone().paths[0].resolver, null);
-  const check = async value => {
+  const check = async (value, rule = namePolicy, delegation = [ds]) => {
     await delay(4);
     const changed = value !== validCaa;
-    const { resolverSha256, policySha256 } = dnsPolicy(namePolicy, host);
+    const { resolverSha256, policySha256 } = dnsPolicy(rule, host);
     const now = Date.now();
     const status = changed ? 'mismatch' : 'current';
     const caa = ['0 issue ' + value];
@@ -153,12 +173,12 @@ try {
       workflow: 'checkout', version, path: path.id, policy, lane: 'live', observedAt: date(now),
       identitySha256: changed ? null : hash('checkout certificate'), trust: changed ? 'unknown' : 'accepted',
       operation: changed ? 'unverified' : 'passed', detail: changed ? 'CAA policy blocked the workflow' : 'Checkout passed',
-      dns: { zone: checkout.name, name: host, type: 'A', resolver: 'doh', resolverSha256, policySha256,
+      dns: { zone: rule.zone, name: host, type: 'A', resolver: 'doh', resolverSha256, policySha256,
         status: changed ? 'mismatch' : 'resolved', authenticated: true, addresses: ['192.0.2.10'], detail: 'Signed resolver result',
         zoneAudit: { status, queries: { SOA: 'authenticated', NS: 'authenticated', CAA: 'authenticated', DS: 'authenticated' },
-          soa: { primary: nameserver, serial: 2026113001 }, nameservers: [nameserver], caa, delegation: [ds] },
-        effectiveCaa: { status, steps: [{ name: host, owner: null, records: [], status: 'authenticated' },
-          { name: checkout.name, owner: checkout.name, records: caa, status: 'authenticated' }] },
+          soa: { primary: rule.zoneChecks.expectedNameservers[0], serial: 2026113001 }, nameservers: rule.zoneChecks.expectedNameservers, caa, delegation },
+        ...(rule.effectiveCaa && { effectiveCaa: { status, steps: [{ name: host, owner: null, records: [], status: 'authenticated' },
+          { name: checkout.name, owner: checkout.name, records: caa, status: 'authenticated' }] } }),
       },
     }, observer.privateKey);
     trust.observe(target, 'checkout', check, now);
@@ -281,6 +301,27 @@ try {
   }, null, 2) + '\n');
   enroll();
   assert.equal(actions.report(target, proposal.id).client, 'unverified', 'DNS policy re-enrollment invalidates the approved observation scope');
+  overlap = true;
+  providers.configure(target, 'admin', { ...provider, id: 'child-dns', configuration: { ...provider.configuration, zones: [child] } });
+  const childPolicy = { ...namePolicy, zone: child.name, zoneChecks: { ...namePolicy.zoneChecks, expectedNameservers: [childNameserver] } };
+  delete childPolicy.effectiveCaa;
+  topology.edit(target, 'operator', { revision: topology.map(target).revision, kind: 'dns', id: '', value: { ...config, config: childPolicy } });
+  await check(validCaa, childPolicy, [predecessor]);
+  const publish = { operation: 'record-set', source: provider.id, zone: checkout.id, name: host, type: 'DS',
+    child: { source: 'child-dns', zone: child.id }, ttl: 300, values: null };
+  await assert.rejects(actions.propose(target, operator, { ...publish, ttl: 600 }), /preserving existing/);
+  const { proposal: delegation } = await actions.propose(target, operator, publish);
+  assert.deepEqual(delegation.after.map(row => row.content), [predecessor, ds]);
+  actions.approve(target, delegation.id, approver, seal(dnsChangeApproval(delegation, date(Date.now())), reviewer.privateKey));
+  childDrift = true;
+  await assert.rejects(actions.execute(target, delegation.id, operator), /must match the active DNSSEC child/);
+  assert.equal(addedDs, false);
+  childDrift = false;
+  assert.equal((await actions.execute(target, delegation.id, operator)).status, 'provider-observed');
+  await check(validCaa, childPolicy, [predecessor]);
+  assert.equal(actions.report(target, delegation.id).client, 'unverified');
+  await check(validCaa, childPolicy, [predecessor, ds]);
+  assert.equal(verifyTrustExport(actions.report(target, delegation.id).evidence, 'dns-change-report', scope).client, 'verified');
   console.log('Verified cross-zone Cloudflare discovery, provider versus signed resolver evidence, CAA incident recovery, and owner-routed alerts.');
   console.log('Verified independent DNS approval, approved scope drift, single dispatch, and signed client recovery after provider read-back.');
 } finally {

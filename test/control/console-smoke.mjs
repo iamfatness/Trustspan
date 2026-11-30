@@ -1137,7 +1137,7 @@ try {
       assert.deepEqual(data, { id: discoveryRequest.id, revision: null, token: discoveryRequest.token,
         configuration: { label: 'Checkout DNS', accountId: dnsAccount, intervalMinutes: 5, zones: [dnsZone, manualZone] } });
       dnsSource = { id: data.id, revision: hash('dns connection'), ...data.configuration, zones: [
-        { ...dnsZone, coverage: 'current', observation: { status: 'active', recordsCount: 2, observedAt: new Date().toISOString(),
+        { ...dnsZone, coverage: 'current', observation: { status: 'active', recordsCount: 2, recordsComplete: true, observedAt: new Date().toISOString(),
           nameservers: ['ns1.corp.example'], dnssec: { status: 'active' } }, paths: [{ name: 'Checkout', hostname: 'checkout.corp.example',
           owner: { name: 'Payments support' }, resolver, relations: { address: 'proxied', nameservers: 'match', caa: 'different', delegation: 'match' } }] },
         { ...manualZone, coverage: 'unverified', observation: null, paths: [] },
@@ -1183,6 +1183,14 @@ try {
   await page.getByRole('button', { name: 'Save DNS write access' }).click();
   await page.getByText('DNS write access · Enabled', { exact: true }).waitFor({ state: 'attached' });
   await page.getByText('corp.example · current · active', { exact: true }).click();
+  await page.getByText('Request record-set change', { exact: true }).click();
+  await page.getByLabel('Record-set type').selectOption('CAA');
+  await page.getByRole('button', { name: 'Load current record set' }).click();
+  await page.getByText('1 current values loaded', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Desired DNS values, one per line').inputValue(), caaRecord.content);
+  assert.equal(await page.getByLabel('Record-set TTL in seconds').inputValue(), '60');
+  assert.equal(await page.getByLabel('Remove the entire record set').isChecked(), false);
+  await page.getByText('Request record-set change', { exact: true }).click();
   await page.getByText('Provider records · 2', { exact: true }).click();
   await page.getByText('Request value replacement', { exact: true }).click();
   await page.getByLabel('Replacement CAA value').fill('0 issue ca.example');
