@@ -17,6 +17,7 @@ const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: '
   publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const observer = key();
 const partnerObserver = key();
+const outcomeObserver = key();
 const reviewer = key();
 const coordinator = key();
 const roles = { operator: randomBytes(32).toString('hex'), approver: randomBytes(32).toString('hex'), admin: randomBytes(32).toString('hex') };
@@ -24,7 +25,8 @@ const manifest = { schemaVersion: 1, targetId: 'console-fixture', environment: '
   profile: 'gateway-tls', policySha256: 'a'.repeat(64) };
 const selected = target(manifest);
 const trust = { schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256,
-  evidenceKeys: [observer.publicKey, partnerObserver.publicKey], approvalKeys: [reviewer.publicKey], maxObservationAgeSeconds: 600, maxApprovalAgeSeconds: 1200 };
+  evidenceKeys: [observer.publicKey, partnerObserver.publicKey, outcomeObserver.publicKey], approvalKeys: [reviewer.publicKey],
+  maxObservationAgeSeconds: 600, maxApprovalAgeSeconds: 1200 };
 const verification = { manifest, trust, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey };
 function put(name, value) { const path = join(dir, name); writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value)); return path; }
 const config = put('config.json', { schemaVersion: 1, principals: Object.entries(roles).map(([role, token]) => ({
@@ -311,9 +313,14 @@ try {
   const signer = key => digest(createPublicKey(key).export({ type: 'spki', format: 'der' }));
   await page.getByLabel('Location and signing key digest, one pair per line').filter({ visible: true }).fill(
     'east-client=' + signer(observer.publicKey) + '\nwest-client=' + signer(partnerObserver.publicKey));
+  await page.getByText('Application outcome for Checkout gateway', { exact: true }).click();
+  await page.getByLabel('Outcome assertion ID').filter({ visible: true }).fill('payment-acknowledged');
+  await page.getByLabel('Outcome source ID').filter({ visible: true }).fill('payment-service');
+  await page.getByLabel('Outcome signing key digest').filter({ visible: true }).fill(signer(outcomeObserver.publicKey));
   await page.getByRole('button', { name: 'Confirm required paths' }).click();
   await page.getByText(/west-client · Unverified · Awaiting first check/).waitFor();
   await page.getByText(/east-client · Unverified · Awaiting first check/).waitFor();
+  await page.getByText('Application outcome · missing · payment-acknowledged · payment-service', { exact: true }).last().waitFor();
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 980 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -321,7 +328,7 @@ try {
       await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-observer-locations-' + width + '.png'), fullPage: true });
     }
   }
-  console.log('Chrome verified approvals, issuer, DNS and Windows store settings, impact, CBOM, incident response, observer locations, and mobile layout.');
+  console.log('Chrome verified approvals, issuer, DNS and Windows store settings, impact, CBOM, incident response, observer locations, application outcome enrollment, and mobile layout.');
 } finally {
   await browser?.close();
   server.kill();

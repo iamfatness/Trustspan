@@ -529,7 +529,19 @@ function paintDraft(parent, row, draft) {
       list.placeholder = 'location=observer-key-digest';
       list.value = (confirmed?.vantages?.[edge.id] ?? []).map(observer => observer.id + '=' + observer.signer).join('\n');
       locations.open = Boolean(list.value);
-      required.push({ check, id: edge.id, list });
+      const outcomeDetails = put(item, 'details', '', 'trust-draft');
+      put(outcomeDetails, 'summary', 'Application outcome for ' + edge.to.name);
+      const enrolled = confirmed?.outcomes?.[edge.id];
+      const assertion = field(outcomeDetails, 'Outcome assertion ID', 'text', enrolled?.assertion);
+      const source = field(outcomeDetails, 'Outcome source ID', 'text', enrolled?.source);
+      const signer = field(outcomeDetails, 'Outcome signing key digest', 'text', enrolled?.signer);
+      assertion.required = source.required = signer.required = false;
+      const provenance = put(put(outcomeDetails, 'label', 'Outcome provenance', 'trust-field'), 'select', '');
+      put(provenance, 'option', 'Application').value = 'application';
+      put(provenance, 'option', 'Synthetic').value = 'synthetic';
+      provenance.value = enrolled?.provenance ?? 'application';
+      outcomeDetails.open = Boolean(enrolled);
+      required.push({ check, id: edge.id, list, assertion, source, signer, provenance });
     }
     name.append(document.createTextNode(edge.from.name + ' → ' + edge.to.name));
     const sources = edge.sources.map(source =>
@@ -554,9 +566,12 @@ function paintDraft(parent, row, draft) {
       });
       return [item.id, locations];
     }));
+    const outcomes = Object.fromEntries(included.filter(item => [item.assertion, item.source, item.signer].some(field => field.value.trim()))
+      .map(item => [item.id, { assertion: item.assertion.value.trim(), source: item.source.value.trim(),
+        signer: item.signer.value.trim(), provenance: item.provenance.value }]));
     return request('/' + row.target + '/' + draft.id + '/confirm', credential,
       { snapshot: row.snapshotHash, requiredPaths: included.map(item => item.id),
-        successCriterion: criterion.value, maxAgeSeconds: Number(freshness.value), vantages }, workflowRoute);
+        successCriterion: criterion.value, maxAgeSeconds: Number(freshness.value), vantages, outcomes }, workflowRoute);
   });
 }
 
@@ -571,7 +586,7 @@ function paintWorkflow(parent, row, workflow) {
   if (workflow.unreviewedPaths) put(article, 'p', workflow.unreviewedPaths + ' new paths need review before rollout.', 'meta');
   if (workflow.incident) paintIncident(article, row.target, workflow);
   const paths = put(article, 'ul', '', 'trust-paths');
-  for (const { path, status, observedAt, owner, ownerSource, detail, dns, locations } of workflow.health.paths) {
+  for (const { path, status, observedAt, owner, ownerSource, detail, detailSource, dns, locations, outcome } of workflow.health.paths) {
     const item = put(paths, 'li', '', 'trust-path');
     const line = put(item, 'div', '', 'trust-heading');
     put(line, 'strong', path.from.name + ' → ' + path.to.name);
@@ -579,13 +594,20 @@ function paintWorkflow(parent, row, workflow) {
     statusNode.dataset.health = status;
     put(item, 'p', owner.name + (ownerSource === 'workflow-fallback' ? ' (workflow support)' : '') +
       (observedAt ? ' · ' + new Date(observedAt).toLocaleString() : ' · No current check'), 'meta');
-    if (detail) put(item, 'p', detail, 'meta');
+    if (detail && detailSource !== 'application') put(item, 'p', detail, 'meta');
+    const paintOutcome = (parent, outcome) => {
+      if (!outcome) return;
+      put(parent, 'p', [outcome.provenance === 'synthetic' ? 'Synthetic outcome' : 'Application outcome', label(outcome.status),
+        outcome.assertion, outcome.source, outcome.observedAt && new Date(outcome.observedAt).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+    };
+    if (!locations) paintOutcome(item, outcome);
     if (locations) {
       const list = put(item, 'ul', '', 'trust-paths');
       for (const check of locations) {
         const freshness = check.observedAt ? 'Last check ' + new Date(check.observedAt).toLocaleString() : 'Awaiting first check';
         const expiry = check.expiresAt ? 'Freshness deadline ' + new Date(check.expiresAt).toLocaleString() : null;
-        put(list, 'li', [check.vantage, healthLabels[check.status], freshness, expiry].filter(Boolean).join(' · '), 'meta');
+        const location = put(list, 'li', [check.vantage, healthLabels[check.status], freshness, expiry].filter(Boolean).join(' · '), 'meta');
+        paintOutcome(location, check.outcome);
       }
     }
     if (dns) put(item, 'p', 'DNS · ' + dns.zone + ' · ' + label(dns.status) +

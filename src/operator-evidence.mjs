@@ -141,6 +141,8 @@ function decode(part) {
 const typeFor = kind => 'trustspan-' + kind + '+jws';
 const keyId = key => digest(key.export({ format: 'der', type: 'spki' }));
 
+export const evidenceKeyId = key => keyId(key.type === 'public' ? key : createPublicKey(key));
+
 export function seal(payload, pem) {
   const key = createPrivateKey(pem);
   assert.equal(key.asymmetricKeyType, 'ed25519', 'Signing requires an Ed25519 key');

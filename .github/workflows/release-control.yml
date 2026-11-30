@@ -20,6 +20,7 @@ jobs:
       - run: node test/release-control.mjs
       - run: node test/ca-retirement-preview.mjs
       - run: node test/trust-operations.mjs
+      - run: node test/trust-outcomes.mjs
       - run: node test/trust-probe.mjs
       - run: node test/trust-dns.mjs
       - run: node test/trust-setup.mjs

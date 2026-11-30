@@ -9,10 +9,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { digest, target } from '../../src/operator-evidence.mjs';
+import { digest, evidenceKeyId, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { signAdcsInventory } from '../../src/trust-adcs.mjs';
+import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { signWindowsStores } from '../../src/trust-windows-store.mjs';
@@ -22,6 +23,7 @@ const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: '
   publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const coordinator = key();
 const observer = key();
+const application = key();
 const approver = key();
 const access = randomBytes(32).toString('hex');
 const adminAccess = randomBytes(32).toString('hex');
@@ -30,7 +32,7 @@ const manifest = { schemaVersion: 1, targetId: 'checkout-stage', environment: 's
 const selected = target(manifest);
 const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey,
   trust: { schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256,
-    evidenceKeys: [observer.publicKey], approvalKeys: [approver.publicKey], maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60 } };
+    evidenceKeys: [observer.publicKey, application.publicKey], approvalKeys: [approver.publicKey], maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60 } };
 const files = (name, value) => {
   const path = join(dir, name);
   if (value !== undefined) writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value));
@@ -55,6 +57,7 @@ const body = async request => {
 };
 const workflowResponse = 'Checkout authorized and settlement queued';
 const expectedBodySha256 = createHash('sha256').update(workflowResponse).digest('hex');
+const applicationOperations = new Set();
 let paymentsSupport = 'payments operations';
 const receipts = [];
 const teamsReceipts = [];
@@ -91,7 +94,10 @@ try {
     try {
       const url = new URL(req.url, 'https://localhost');
       const send = value => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
-      if (url.pathname === '/checkout') return res.end(workflowResponse);
+      if (url.pathname === '/checkout') {
+        if (req.headers['x-trustspan-operation']) applicationOperations.add(req.headers['x-trustspan-operation']);
+        return res.end(workflowResponse);
+      }
       if (['/sso/oauth2/token', '/oauth_token.do'].includes(url.pathname)) {
         assert.equal(req.method, 'POST');
         const input = new URLSearchParams(await body(req));
@@ -453,6 +459,68 @@ try {
       await browser.close();
     }
   }
+  const outcomeRule = { assertion: 'settlement-acknowledged', source: 'settlement-service', provenance: 'application',
+    signer: evidenceKeyId(application.publicKey) };
+  const reviewed = await api('');
+  const confirmedOutcomes = await api('/checkout/confirm', { snapshot: reviewed.snapshotHash,
+    requiredPaths: workflow.paths.map(path => path.id), successCriterion: workflowResponse, maxAgeSeconds: 90,
+    outcomes: { [payments.id]: outcomeRule } });
+  assert.notEqual(confirmedOutcomes.version, workflow.version);
+  const probeOutcome = (path, lane = 'live') => runTrustProbe({ workflow: workflow.id, version: confirmedOutcomes.version,
+    targetSha256: selected.targetSha256, path, policy: oldPolicy, lane, url: origin + '/checkout', expectedStatus: 200,
+    expectedBodySha256, disallowedIdentities: [], caFile: trusted.cert, signingKeyFile,
+    ...(path === payments.id && { dns, correlateOutcome: true }) }, { networkLookup });
+  const signOutcome = (operationSha256, result, overrides = {}, signingKey = application.privateKey) => signWorkflowOutcome({
+    targetSha256: selected.targetSha256, workflow: workflow.id, version: confirmedOutcomes.version, path: payments.id,
+    policy: oldPolicy, lane: 'live', operationSha256, eventSha256: randomBytes(32).toString('hex'),
+    assertion: outcomeRule.assertion, source: outcomeRule.source, provenance: outcomeRule.provenance,
+    observedAt: new Date().toISOString(), result, ...overrides,
+  }, signingKey);
+  for (const path of workflow.paths.filter(path => path.id !== payments.id)) await api('/checkout/check', await probeOutcome(path.id));
+  const failedProbe = await api('/checkout/check', await probeOutcome(payments.id));
+  assert.ok(applicationOperations.has(failedProbe.operationSha256));
+  assert.equal(failedProbe.trust, 'accepted');
+  assert.equal(failedProbe.operation, 'passed');
+  assert.equal((await api('')).workflows[0].health.state, 'unverified');
+  await assert.rejects(api('/checkout/outcome', signOutcome(failedProbe.operationSha256, 'failed', {}, observer.privateKey)), /enrolled source/);
+  const failedOutcome = signOutcome(failedProbe.operationSha256, 'failed');
+  const beforeApplicationIncident = teamsReceipts.length;
+  await api('/checkout/outcome', failedOutcome);
+  await api('/checkout/outcome', failedOutcome);
+  assert.equal((await api('')).workflows[0].health.state, 'broken');
+  const outcomeIncident = (await api('')).workflows[0].incident.id;
+  assert.ok(outcomeIncident);
+  await until('Teams receiver got application failure', () => teamsReceipts.slice(beforeApplicationIncident).some(card =>
+    card.attachments[0].content.body.some(block => block.text?.includes('Application assertion failed: settlement-acknowledged'))));
+  await assert.rejects(api('/checkout/outcome', signOutcome(failedProbe.operationSha256, 'passed')), /terminal application outcome/);
+  await delay(5);
+  const restoredProbe = await probeOutcome(payments.id);
+  const restored = await api('/checkout/check', restoredProbe);
+  assert.ok(applicationOperations.has(restored.operationSha256));
+  assert.notEqual(restored.operationSha256, failedProbe.operationSha256);
+  await api('/checkout/outcome', signOutcome(restored.operationSha256, 'passed', { lane: 'rehearsal' }));
+  const unrelated = signOutcome(randomBytes(32).toString('hex'), 'passed');
+  await api('/checkout/outcome', unrelated);
+  assert.ok((await api('')).workflows[0].incident.open);
+  assert.equal((await api('')).workflows[0].health.state, 'unverified');
+  const verifying = verificationScope(verification);
+  const check = openSignedEnvelope(restoredProbe, 'workflow-check', verifying.trust.evidenceKeys).payload;
+  await assert.rejects(api('/checkout/check', seal({ ...check, observedAt: new Date(Date.parse(check.observedAt) + 1).toISOString() },
+    observer.privateKey)), /new operation reference/);
+  const completed = signOutcome(restored.operationSha256, 'passed');
+  const completedEvent = openSignedEnvelope(completed, 'workflow-outcome', verifying.trust.evidenceKeys).payload;
+  const outcomeConfig = files('outcome-config.json', { event: completedEvent, signingKeyFile: files('outcome.pem', application.privateKey) });
+  const cliOutcome = JSON.parse(execFileSync(process.execPath, ['src/trust-outcomes.mjs', outcomeConfig], { encoding: 'utf8' }));
+  assert.deepEqual(cliOutcome, completed);
+  await api('/checkout/outcome', cliOutcome);
+  await until('Teams receiver got application recovery', () => teamsReceipts.slice(beforeApplicationIncident).some(card =>
+    card.attachments[0].content.body[0].text.includes('trust-incident-recovered')));
+  const recoveredOutcomeIncident = await api('/checkout/incident-export?id=' + outcomeIncident);
+  assert.equal(verifyTrustExport(recoveredOutcomeIncident, 'trust-incident', verifying).recoveryVerified, true);
+  const tampered = openSignedEnvelope(recoveredOutcomeIncident, 'trust-incident', [verifying.coordinator]).payload;
+  tampered.checks.at(-1).paths.find(path => path.path.id === payments.id).outcome.evidence = unrelated;
+  assert.throws(() => verifyTrustExport(seal(tampered, coordinator.privateKey), 'trust-incident', verifying), /another operation/);
+
   assert.deepEqual(fixtureErrors, []);
   if (process.env.TRUSTSPAN_CONNECTED_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_CONNECTED_EVIDENCE, JSON.stringify({
@@ -460,11 +528,11 @@ try {
       outcomes: { tracedPaymentPath: true, declaredSettlementPath: true, updatedSupportGroup: true,
         liveTlsFailure: true, incidentDelivered: true, recoveryDelivered: true, candidateRehearsalVerifiedOffline: true,
         signedDirectoryCaCompromiseDelivered: true, dnsFailureClassifiedAndRecoveryDelivered: true,
-        transitiveImpactWithCoverageGaps: true, windowsStoreInventoryJoinedAsPotentialImpact: true },
-      verification, rehearsal: evidence, impact: observed.evidence, incident: incidentBundle,
+        transitiveImpactWithCoverageGaps: true, windowsStoreInventoryJoinedAsPotentialImpact: true, independentApplicationRecovery: true },
+      verification, rehearsal: evidence, impact: observed.evidence, incident: incidentBundle, applicationIncident: recoveredOutcomeIncident,
     }, null, 2) + '\n');
   }
-  console.log('Connected checkout verified discovery, ownership, issuer and Windows inventory, DNS and TLS failures, notifications, recovery, signed reports, and CBOM.');
+  console.log('Connected checkout verified discovery, inventory, DNS and TLS failures, independent application recovery, notifications, signed reports, and CBOM.');
 } finally {
   if (child && child.exitCode === null && child.signalCode === null) child.kill();
   await childExit;

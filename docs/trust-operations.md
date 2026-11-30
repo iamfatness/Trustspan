@@ -197,6 +197,24 @@ A probe config has these fields:
 
 Omit optional fields when unused. Add clientCertFile and clientKeyFile together for mTLS. Add retiredChallenge with url and identitySha256 for the negative control. Use the approved policy artifact's SHA-256 as policy. The probe credential must be an operator scoped to its enrolled target. Keep review credentials separate. Refresh short-lived coordinator and ServiceNow credentials through the deployment's approved credential mechanism.
 
+### Require a signed application outcome
+
+In the workflow's path editor, open **Application outcome** and specify an assertion ID, a source ID, an enrolled outcome signing key digest, and Application or Synthetic provenance. The source uses a key distinct from the workflow probes. Saving the requirement creates a workflow revision. It applies to each required location on that path, including rehearsal and live rollout evidence.
+
+Set `correlateOutcome` to `true` in the probe JSON to generate an opaque attempt reference and include it in the HTTPS request's `X-Trustspan-Operation` header. An orchestrated one-shot check can supply a unique `operationSha256` for the attempt. Propagate that reference to the application adapter and submit an outcome after the assertion runs. A probe and an outcome can arrive in either order. The record must match the target, workflow revision, path, location, policy, lane, source, assertion, and operation reference. Use a new reference for each attempt, including retries of an HTTPS operation.
+
+An application adapter can sign or submit one normalized event with `node src/trust-outcomes.mjs outcome-config.json`. Set `signingKeyFile` and optional `coordinator` (with `origin`, `target`, and `tokenEnv`) in that configuration. Its `event` object uses the following fields.
+
+| Field | Meaning |
+| --- | --- |
+| `targetSha256`, `workflow`, `version`, `path`, `policy`, `lane` | The target enrollment, workflow and policy revisions, required path, and live or rehearsal lane from the probe configuration. |
+| `vantage` | The enrolled location ID. Omit for a single unscoped path. |
+| `source`, `assertion`, `provenance` | The enrolled source and assertion IDs, and `application` or `synthetic` provenance. |
+| `operationSha256` | The same opaque reference carried by the probe and application. |
+| `eventSha256`, `observedAt`, `result` | A stable source-event digest, the event's UTC ISO timestamp, and `passed`, `failed` or `unverified`. |
+
+Submit the same signed event again for a delivery retry. Each attempt accepts one terminal assertion. Supply opaque digests and normalized results to keep customer payloads and credentials out of the record. Trust Health shows the outcome source and evidence state. A valid application failure opens an incident even when HTTPS succeeds. Recovery requires a passing probe and application result observed after the failure. Signed incident, rehearsal, and rollout exports carry the independently signed result so an offline reviewer can check the correlation.
+
 ## Rehearse, promote, recover, and verify
 
 Open the incident in **Trust Health** to see checks, affected paths, support ownership and notification delivery. An enrolled operator can acknowledge the open incident and add mitigation notes. A note records what the operator did. Fresh successful live checks close the incident automatically. Download the signed incident to review detection, response and recovery offline. An export flags older events where a check snapshot was unavailable.

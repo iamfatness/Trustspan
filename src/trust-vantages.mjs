@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
-import { createPublicKey } from 'node:crypto';
-import { digest } from './operator-evidence.mjs';
+import { evidenceKeyId } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 
 export function validateVantages(value, paths, evidenceKeys) {
   assert.ok(value && typeof value === 'object' && !Array.isArray(value), 'Set locations by required path');
   const known = new Set(paths.map(path => path.id));
-  const enrolled = new Set(evidenceKeys.map(key => digest((key.type === 'public' ? key : createPublicKey(key))
-    .export({ type: 'spki', format: 'der' }))));
+  const enrolled = new Set(evidenceKeys.map(evidenceKeyId));
   const locationKeys = new Map();
   const keyLocations = new Map();
   return Object.fromEntries(Object.entries(value).map(([path, locations]) => {

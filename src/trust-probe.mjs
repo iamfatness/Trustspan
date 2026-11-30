@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, X509Certificate } from 'node:crypto';
+import { createHash, randomBytes, X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { request } from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -130,6 +130,10 @@ export async function runTrustProbe(config, dependencies) {
   for (const field of ['targetSha256', 'version', 'path', 'policy']) assert.match(config[field], sha256);
   assert.match(config.workflow, identifier);
   if (Object.hasOwn(config, 'vantage')) assert.match(config.vantage, identifier);
+  if (Object.hasOwn(config, 'operationSha256')) assert.match(config.operationSha256, sha256);
+  assert.ok(!Object.hasOwn(config, 'correlateOutcome') || typeof config.correlateOutcome === 'boolean', 'Choose whether to correlate application outcomes');
+  assert.ok(!config.correlateOutcome || !config.operationSha256, 'Use a generated or a supplied operation reference');
+  const operationSha256 = config.correlateOutcome ? randomBytes(32).toString('hex') : config.operationSha256;
   assert.ok(['live', 'rehearsal'].includes(config.lane), 'Choose the check lane');
   assert.ok(Number.isInteger(config.expectedStatus) && config.expectedStatus >= 200 && config.expectedStatus < 300,
     'Configure the expected successful HTTP status');
@@ -140,15 +144,17 @@ export async function runTrustProbe(config, dependencies) {
   const url = endpoint(config.url);
   const options = tlsOptions(config);
   const dns = config.dns ? await checkWorkflowDns(config.dns, url.hostname, dependencies) : null;
+  const operationOptions = { ...options, ...(dns && { lookup: observedLookup.bind(null, dns) }),
+    ...(operationSha256 && { headers: { 'x-trustspan-operation': operationSha256 } }) };
   const [result, retirement] = dns && dns.status !== 'resolved' ? [{ trust: 'unknown', operation: 'unverified',
     identitySha256: null, detail: dns.detail }, null] : await Promise.all([
-    operation(url, config, dns ? { ...options, lookup: observedLookup.bind(null, dns) } : options),
+    operation(url, config, operationOptions),
     retiredControl(config.retiredChallenge, options),
   ]);
   return seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: config.targetSha256, workflow: config.workflow,
     version: config.version, path: config.path, policy: config.policy, lane: config.lane, observedAt: new Date().toISOString(),
     ...result, ...(retirement && { retirement }), ...(dns && { dns }),
-    ...(config.vantage && { vantage: config.vantage }) }, readFileSync(config.signingKeyFile));
+    ...(config.vantage && { vantage: config.vantage }), ...(operationSha256 && { operationSha256 }) }, readFileSync(config.signingKeyFile));
 }
 
 async function submit(config) {
@@ -181,6 +187,7 @@ async function cli() {
     try {
       const config = JSON.parse(readFileSync(filename, 'utf8'));
       assert.ok(config.coordinator, 'Continuous monitoring requires the coordinator submission destination');
+      assert.ok(!config.operationSha256, 'Set correlateOutcome for continuous monitoring with application outcomes');
       await submit(config);
     } catch (error) {
       process.stderr.write(error.message + '\n');
