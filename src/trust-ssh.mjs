@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { requireShape, sha256 } from './release-state.mjs';
@@ -162,17 +162,15 @@ async function authenticate(config, endpoint, host, user) {
   const dir = mkdtempSync(join(tmpdir(), 'trustspan-ssh-'));
   try {
     const knownHosts = join(dir, 'known-hosts');
-    const certificate = join(dir, 'user-cert.pub');
     const log = join(dir, 'client.log');
     const alias = 'trustspan-probe';
     writeFileSync(knownHosts, [alias, host.type, host.blob.toString('base64')].join(' ') + '\n', { mode: 0o600, flag: 'wx' });
-    writeFileSync(certificate, [user.type, user.blob.toString('base64')].join(' ') + '\n', { mode: 0o600, flag: 'wx' });
     writeFileSync(log, '', { mode: 0o600, flag: 'wx' });
     const hostAlgorithms = host.type === 'ssh-rsa' ? 'rsa-sha2-512,rsa-sha2-256' : host.type;
     const userAlgorithms = user.certificate.algorithm === 'ssh-rsa' ? 'rsa-sha2-512' + suffix + ',rsa-sha2-256' + suffix : user.type;
     const options = ['BatchMode=yes', 'IdentitiesOnly=yes', 'IdentityAgent=none', 'PreferredAuthentications=publickey', 'ClearAllForwardings=yes',
       'StrictHostKeyChecking=yes', 'UpdateHostKeys=no', 'CheckHostIP=no', 'GlobalKnownHostsFile=none', 'HostKeyAlias=' + alias,
-      'UserKnownHostsFile="' + filePath(knownHosts) + '"', 'CertificateFile="' + filePath(certificate) + '"',
+      'UserKnownHostsFile="' + filePath(knownHosts) + '"',
       'HostKeyAlgorithms=' + hostAlgorithms, 'PubkeyAcceptedAlgorithms=' + userAlgorithms, 'ConnectTimeout=5'];
     const args = ['-F', 'none', '-N', '-T', '-a', '-x', '-n', '-v', '-E', log, '-i', filePath(config.identityFile),
       '-p', String(endpoint.port), '-l', config.user, ...options.flatMap(option => ['-o', option]), '--', endpoint.hostname];
@@ -206,11 +204,17 @@ async function authenticate(config, endpoint, host, user) {
 
 export async function probeSsh(config, endpoint, connection = authenticate) {
   assert.match(config.user, /^[a-z_][a-z0-9_.-]{0,63}$/i, 'Supply the enrolled SSH probe account');
+  const identity = filePath(config.identityFile);
+  const certificatePath = filePath(config.userCertificateFile);
+  assert.equal(certificatePath, identity + '-cert.pub', 'Use the OpenSSH certificate beside its private key with the -cert.pub suffix');
+  assert.ok(!existsSync(identity + '-cert'), 'Remove the alternate certificate filename from the dedicated SSH identity');
   const host = hostMaterial(config.hostPublicKeyFile);
-  const user = userMaterial(config.userCertificateFile);
+  const user = userMaterial(certificatePath);
   assert.equal(host.key.fingerprint, endpoint.hostKeySha256, 'Host key file differs from the enrolled fingerprint');
   assert.equal(user.certificate.caFingerprint, endpoint.userCaSha256, 'User certificate differs from the enrolled issuing CA');
   const [hostTrust, userTrust] = await connection(config, endpoint, host, user);
+  assert.ok(!existsSync(identity + '-cert') && userMaterial(certificatePath).certificate.fingerprint === user.certificate.fingerprint,
+    'The SSH user certificate changed during collection');
   return { trust: { verified: 'accepted', rejected: 'rejected', unverified: 'unknown' }[hostTrust],
     operation: { accepted: 'passed', rejected: 'failed', unverified: 'unverified' }[userTrust],
     identitySha256: hostTrust === 'verified' ? host.key.fingerprint : null,

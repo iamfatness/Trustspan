@@ -289,7 +289,7 @@ Recovery requires signed host read-back and fresh client checks for the exact ap
 
 In **Trust health**, confirm a required path for SSH access. Expand **Observer locations**, enter the hostname and port as an SSH URL, and pin the host public key and user-signing CA. The console accepts OpenSSH SHA-256 fingerprint display format or hexadecimal. The watcher configuration uses 64 hexadecimal characters. Enroll a separate signing key per required client location.
 
-Use the existing workflow probe configuration and add the SSH fields below. Point each observer at the public host key, the public user certificate and its locally held private key. Use a dedicated restricted probe account. The OpenSSH client checks the pinned host and attempts user certificate authentication. It opens no shell, runs no remote command and sets up no forwarding. The client exports public fingerprints and the two decisions. [OpenSSH client options](https://man.openbsd.org/ssh_config.5)
+Use the existing workflow probe configuration and add the SSH fields below. Point each observer at the public host key and the locally held private key. Place its public user certificate alongside the key using OpenSSH’s conventional -cert.pub suffix. Use a dedicated restricted probe account. The OpenSSH client checks the pinned host and attempts user certificate authentication. It opens no shell, runs no remote command and sets up no forwarding. The client exports public fingerprints and the two decisions. [OpenSSH client options](https://man.openbsd.org/ssh_config.5)
 
 ~~~json
 {
@@ -300,7 +300,7 @@ Use the existing workflow probe configuration and add the SSH fields below. Poin
   "hostKeySha256": "<host public key fingerprint in hex>",
   "userCaSha256": "<user-signing CA fingerprint in hex>",
   "hostPublicKeyFile": "host.pub",
-  "userCertificateFile": "observer-cert.pub",
+  "userCertificateFile": "observer-key-cert.pub",
   "identityFile": "observer-key"
 }
 ~~~
