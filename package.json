@@ -8,6 +8,7 @@
     "node": ">=24"
   },
   "dependencies": {
+    "jose": "6.2.18",
     "saxes": "6.0.0"
   }
 }

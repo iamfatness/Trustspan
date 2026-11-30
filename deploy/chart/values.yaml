@@ -1,0 +1,14 @@
+image: ""
+imagePullPolicy: IfNotPresent
+configSecret: ""
+tlsSecret: ""
+issuerCAConfigMap: ""
+kubeconfigSecret: ""
+storage:
+  existingClaim: ""
+  size: 2Gi
+network:
+  ingressFrom: []
+argo:
+  namespace: argocd
+  applications: []

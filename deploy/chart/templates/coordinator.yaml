@@ -1,0 +1,183 @@
+{{- $image := required "Set image to the approved coordinator image reference." .Values.image -}}
+{{- $configuration := required "Set the coordinator configuration Secret." .Values.configSecret -}}
+{{- $tls := required "Set the Kubernetes TLS Secret for the coordinator." .Values.tlsSecret -}}
+{{- $name := .Release.Name -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ $name }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: {{ not (empty .Values.argo.applications) }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: coordinator
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args: ["/etc/trustspan/config/config.json", "/var/lib/trustspan/release.sqlite"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: TRUSTSPAN_HOST
+              value: "0.0.0.0"
+            - name: TRUSTSPAN_TLS_CERT
+              value: /etc/trustspan/tls/tls.crt
+            - name: TRUSTSPAN_TLS_KEY
+              value: /etc/trustspan/tls/tls.key
+            {{- if .Values.issuerCAConfigMap }}
+            - name: NODE_EXTRA_CA_CERTS
+              value: /etc/trustspan/issuer/ca.pem
+            {{- end }}
+            {{- if .Values.kubeconfigSecret }}
+            - name: KUBECONFIG
+              value: /etc/trustspan/kubernetes/config
+            {{- end }}
+          ports:
+            - name: https
+              containerPort: 8788
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            tcpSocket:
+              port: https
+            periodSeconds: 3
+          livenessProbe:
+            tcpSocket:
+              port: https
+            periodSeconds: 10
+          volumeMounts:
+            - {name: settings, mountPath: /etc/trustspan/config, readOnly: true}
+            - {name: tls, mountPath: /etc/trustspan/tls, readOnly: true}
+            - {name: data, mountPath: /var/lib/trustspan}
+            - {name: temp, mountPath: /tmp}
+            {{- if .Values.issuerCAConfigMap }}
+            - {name: issuer, mountPath: /etc/trustspan/issuer, readOnly: true}
+            {{- end }}
+            {{- if .Values.kubeconfigSecret }}
+            - {name: kubernetes, mountPath: /etc/trustspan/kubernetes, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: settings
+          secret:
+            secretName: {{ $configuration | quote }}
+            defaultMode: 0440
+        - name: tls
+          secret:
+            secretName: {{ $tls | quote }}
+            defaultMode: 0440
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ default $name .Values.storage.existingClaim | quote }}
+        - name: temp
+          emptyDir:
+            sizeLimit: 64Mi
+        {{- if .Values.issuerCAConfigMap }}
+        - name: issuer
+          configMap:
+            name: {{ .Values.issuerCAConfigMap | quote }}
+        {{- end }}
+        {{- if .Values.kubeconfigSecret }}
+        - name: kubernetes
+          secret:
+            secretName: {{ .Values.kubeconfigSecret | quote }}
+            defaultMode: 0440
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ $name }}
+  ports:
+    - name: https
+      port: 8788
+      targetPort: https
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $name }}
+  policyTypes: [Ingress]
+  {{- if .Values.network.ingressFrom }}
+  ingress:
+    - from:
+        {{- toYaml .Values.network.ingressFrom | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: 8788
+  {{- else }}
+  ingress: []
+  {{- end }}
+{{- if not .Values.storage.existingClaim }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: {{ .Values.storage.size | quote }}
+{{- end }}
+{{- if .Values.argo.applications }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Values.argo.namespace }}
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [applications]
+    resourceNames:
+      {{- toYaml .Values.argo.applications | nindent 6 }}
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Values.argo.namespace }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+{{- end }}
