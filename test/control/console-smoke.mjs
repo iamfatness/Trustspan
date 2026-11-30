@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -14,6 +14,8 @@ import { digest, measurement, nonce, seal, target } from '../../src/operator-evi
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { signTelemetry } from '../../src/trust-telemetry.mjs';
+import { signGraphSnapshot } from '../../src/trust-graph.mjs';
+import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { hash } from '../../src/release-state.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'trustspan-console-'));
@@ -32,13 +34,15 @@ const runtimeObserver = key();
 const issuingObserver = key();
 const distributionObserver = key();
 const telemetryObserver = key();
+const graphObserver = key();
 const roles = Object.fromEntries(['operator', 'approver', 'admin', 'collector'].map(role => [role, randomBytes(32).toString('hex')]));
 const manifest = { schemaVersion: 1, targetId: 'console-fixture', environment: 'staging-console', topology: 'operator-runner',
   profile: 'gateway-tls', policySha256: 'a'.repeat(64) };
 const selected = target(manifest);
 const trust = { schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256,
   evidenceKeys: [observer.publicKey, partnerObserver.publicKey, outcomeObserver.publicKey, verifierObserver.publicKey,
-    issuingObserver.publicKey, distributionObserver.publicKey, runtimeObserver.publicKey, telemetryObserver.publicKey], approvalKeys: [reviewer.publicKey],
+    issuingObserver.publicKey, distributionObserver.publicKey, runtimeObserver.publicKey, telemetryObserver.publicKey, graphObserver.publicKey],
+  approvalKeys: [reviewer.publicKey],
   maxObservationAgeSeconds: 600, maxApprovalAgeSeconds: 1200 };
 const verification = { manifest, trust, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey,
   artifactPolicy: { allowedKeys: [publisher.publicKey], retiredKeys: [], verifierKey: admissionObserver.publicKey,
@@ -433,6 +437,63 @@ try {
       await runtimeDetails.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-runtime-' + width + '.png') });
     }
   }
+  await page.getByRole('button', { name: 'Trust setup' }).click();
+  await settingsView.selectOption('graph');
+  await page.getByRole('heading', { name: 'Directed trust graph' }).waitFor();
+  const sources = page.getByText('Graph sources and declared relationships', { exact: true });
+  await sources.click();
+  await page.getByText('Enroll or update a graph source', { exact: true }).click();
+  await page.getByLabel('Graph source ID').fill('checkout-trust');
+  await page.getByLabel('Graph source signing key digest').fill(signer(graphObserver.publicKey));
+  await page.getByRole('button', { name: 'Save graph source' }).click();
+  await page.getByText('checkout-trust · missing', { exact: true }).waitFor({ state: 'attached' });
+  const graphUrl = base + '/api/v1/trust-settings/' + selected.targetId + '/graph?workflow=checkout';
+  const savedGraph = await fetch(graphUrl, { headers: { authorization: 'Bearer ' + roles.operator } }).then(response => response.json());
+  const graphSource = savedGraph.configuration.sources[0];
+  assert.equal(graphSource.id, 'checkout-trust');
+  const checkoutGraph = { kind: 'service', ref: entry.id, name: entry.name };
+  const queueGraph = { kind: 'queue', ref: 'settlement-queue', name: 'Settlement queue' };
+  const posted = signGraphSnapshot({ targetSha256: selected.targetSha256, workflow: 'checkout', version: savedGraph.version,
+    enrollment: graphSource.enrollment, source: graphSource.id, observedAt: new Date().toISOString(), coverage: 'complete',
+    edges: [{ from: checkoutGraph, to: queueGraph, relation: 'publishes-to' }] }, graphObserver.privateKey);
+  assert.equal((await send('collector', 'graph-source', posted)).status, 200);
+  await page.getByRole('button', { name: 'Reload graph' }).click();
+  await page.getByLabel('Start at', { exact: true }).selectOption({ label: 'Settlement queue · queue' });
+  await sources.click();
+  await page.getByText('Declare a directed relationship', { exact: true }).click();
+  await page.getByLabel('Consumer from graph').selectOption({ label: 'Settlement queue · queue' });
+  await page.getByLabel('Dependency type', { exact: true }).selectOption('partner');
+  await page.getByLabel('Dependency reference').fill('settlement-provider');
+  await page.getByLabel('Dependency name').fill('Settlement provider');
+  await page.getByLabel('Relationship', { exact: true }).selectOption('publishes-to');
+  await page.getByRole('button', { name: 'Save relationship' }).click();
+  await page.getByText('Settlement queue → Settlement provider · publishes to', { exact: true }).waitFor({ state: 'attached' });
+  await page.getByLabel('Start at', { exact: true }).selectOption({ label: 'Checkout gateway · service' });
+  await page.getByRole('button', { name: 'Trace trust relationships' }).click();
+  await page.getByText('Settlement queue · queue · confirmed', { exact: true }).click();
+  await page.getByText('Settlement provider · partner · unknown', { exact: true }).waitFor();
+  const graphDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed graph report' }).click();
+  const graphRecord = await graphDownload;
+  assert.match(graphRecord.suggestedFilename(), /^trust-graph-[a-f0-9]{12}\.json$/);
+  assert.ok(verifyTrustExport(JSON.parse(readFileSync(await graphRecord.path(), 'utf8')), 'trust-graph-impact', verificationScope(verification)).affected >= 2);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await page.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-graph-' + width + '.png'), fullPage: true,
+    });
+  }
+  await page.getByLabel('Start at', { exact: true }).selectOption({ label: 'Settlement queue · queue' });
+  await page.getByLabel('Trace', { exact: true }).selectOption('consumers');
+  await page.getByLabel('Search scope', { exact: true }).selectOption('target');
+  await page.getByRole('button', { name: 'Trace trust relationships' }).click();
+  await page.getByText(/1 workflow searched/).waitFor();
+  const targetDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed graph report' }).click();
+  const targetRecord = await targetDownload;
+  assert.equal(verifyTrustExport(JSON.parse(readFileSync(await targetRecord.path(), 'utf8')), 'trust-target-graph-impact',
+    verificationScope(verification)).affectedWorkflows, 1);
   const westTarget = 'west-fixture';
   const westVersion = hash('west workflow');
   const eastRelease = 'a'.repeat(32);
@@ -508,7 +569,7 @@ try {
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-emergency-review-' + width + '.png'),
     });
   }
-  console.log('Chrome verified trust and runtime source enrollment, signed runtime reports, incident views, and emergency approval.');
+  console.log('Chrome verified trust and source enrollment, directed and target-wide graph queries, signed reports, and emergency approval.');
 } finally {
   await browser?.close();
   server.kill();

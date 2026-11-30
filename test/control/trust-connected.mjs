@@ -604,6 +604,14 @@ try {
   const retiredImpact = await impact('credential', retiredGrantDigest);
   assert.deepEqual(retiredImpact.workflows[0].matches[0].basis, ['retirement-control', 'retirement-policy']);
   assert.equal(verifyTrustExport(retiredImpact.evidence, 'trust-impact', verifying).observed, 0);
+  const graph = await (await setup('graph?workflow=checkout', 'operator')).json();
+  const grant = graph.nodes.find(item => item.kind === 'credential' && item.ref === restoredAction.events[0].credentialSha256);
+  const graphResponse = await setup('graph-impact?workflow=checkout', 'operator', {
+    revision: graph.revision, subject: grant.id, direction: 'consumers', action: 'revoke',
+  });
+  assert.equal(graphResponse.status, 200);
+  const graphReport = await graphResponse.json();
+  assert.equal(verifyTrustExport(graphReport.evidence, 'trust-graph-impact', verifying).rootAffected, true);
   const expandedCbom = await (await setup('cbom', 'operator')).json();
   assert.equal(expandedCbom.coverage.verifierRequired, 2);
   assert.equal(expandedCbom.coverage.verifierObserved, 2);
@@ -635,7 +643,7 @@ try {
         transitiveImpactWithCoverageGaps: true, windowsStoreInventoryJoinedAsPotentialImpact: true, independentApplicationRecovery: true,
         delegatedAuthorizationAndRetirement: true, delegatedCredentialTransition: true },
       verification, rehearsal: evidence, impact: observed.evidence, incident: incidentBundle, applicationIncident: recoveredOutcomeIncident,
-      delegationIncident, credentialImpact: grantImpact.evidence, transition: transition.evidence,
+      delegationIncident, credentialImpact: grantImpact.evidence, graphImpact: graphReport.evidence, transition: transition.evidence,
     }, null, 2) + '\n');
   }
   console.log('Connected checkout verified discovery, inventory, DNS and TLS failures, application and delegated action recovery, notifications, signed reports, and CBOM.');

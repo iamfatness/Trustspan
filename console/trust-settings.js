@@ -36,7 +36,7 @@ function section(parent, title) {
   return block;
 }
 
-function perform(form, title, handler) {
+function perform(form, title, handler, { pending = 'Saving…', success = 'Saved.' } = {}) {
   const button = node(form, 'button', title);
   button.type = 'submit';
   const message = node(form, 'p', '', 'meta');
@@ -44,10 +44,10 @@ function perform(form, title, handler) {
   form.addEventListener('submit', async event => {
     event.preventDefault();
     button.disabled = true;
-    message.textContent = 'Saving…';
+    message.textContent = pending;
     try {
       await handler();
-      message.textContent = 'Saved.';
+      message.textContent = success;
     } catch (error) {
       message.textContent = error.message;
     } finally {
@@ -60,6 +60,11 @@ function perform(form, title, handler) {
 const authChoices = [['bearer', 'Bearer token'], ['oauth', 'OAuth client credentials']];
 const routeChoices = [['slack', 'Slack webhook'], ['teams', 'Microsoft Teams workflow'], ['webhook', 'Generic webhook']];
 const split = value => value.split(/[,\s]+/).filter(Boolean);
+const graphKinds = ['service', 'gateway', 'queue', 'workload', 'service-account', 'verifier', 'issuer', 'partner',
+  'trust-store', 'certificate', 'credential', 'bundle', 'artifact', 'algorithm'];
+const graphRelations = ['calls', 'publishes-to', 'reads-from', 'acts-as', 'delegates-to', 'authenticates-with', 'verifies-with',
+  'federates-with', 'trusts', 'issued-by', 'loads-from', 'contains', 'distributed-to', 'runs', 'uses-algorithm', 'alternative'];
+const words = value => value.replaceAll('-', ' ');
 
 export function mountTrustSettings(request, downloadTrustRecord) {
   const root = document.getElementById('trust-settings-content');
@@ -270,6 +275,192 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     });
   }
 
+  function renderGraph(parent, { workflows }, selected, current) {
+    const block = section(parent, 'Directed trust graph');
+    if (!workflows.length) {
+      node(block, 'p', 'Confirm a workflow to trace its trust relationships.');
+      return;
+    }
+    const workflow = field(block, 'Workflow', { choices: workflows.map(item => [item.id, item.name]), value: workflows[0].id });
+    const reload = node(block, 'button', 'Reload graph', 'plain');
+    reload.type = 'button';
+    const notice = node(block, 'p', '', 'meta');
+    notice.setAttribute('role', 'status');
+    const content = node(block, 'div');
+    let requestVersion = 0;
+
+    function show(graph, route, version) {
+      const nodes = new Map(graph.nodes.map(item => [item.id, item]));
+      const edges = new Map(graph.edges.map(item => [item.id, item]));
+      const label = item => item.name + ' · ' + words(item.kind) +
+        (['certificate', 'credential', 'artifact', 'bundle'].includes(item.kind) ? ' · ' + item.ref.slice(0, 12) + '…' : '');
+      node(content, 'p', graph.edges.length + ' relationships · ' + graph.gaps.length + ' coverage gaps' +
+        (graph.truncated ? ' · Graph exceeds the relationship limit' : ''), 'meta');
+      const form = node(content, 'form', '', 'trust-form');
+      const subject = field(form, 'Start at', { choices: [...nodes.values()].sort((a, b) => a.name.localeCompare(b.name))
+        .map(item => [item.id, label(item)]), value: graph.root });
+      const direction = field(form, 'Trace', { choices: [['dependencies', 'Dependencies'], ['consumers', 'Consumers']], value: 'dependencies' });
+      const searchScope = field(form, 'Search scope', { choices: [['workflow', 'Selected workflow'], ['target', 'All workflows in this target']], value: 'workflow' });
+      const updateSearchScope = () => { searchScope.disabled = direction.value !== 'consumers'; };
+      direction.addEventListener('change', updateSearchScope);
+      updateSearchScope();
+      const action = field(form, 'Proposed action', { choices: [['change-policy', 'Change policy'], ['rotate', 'Rotate'], ['revoke', 'Revoke']], value: 'change-policy' });
+      const output = node(content, 'div', '');
+      let runVersion = 0;
+      perform(form, 'Trace trust relationships', async () => {
+        const request = ++runVersion;
+        output.replaceChildren();
+        const report = await api(route.replace('graph?', 'graph-impact?'), { revision: graph.revision,
+          subject: subject.value, direction: direction.value, action: action.value, scope: searchScope.disabled ? 'workflow' : searchScope.value });
+        if (version !== requestVersion || request !== runVersion || current !== generation) return;
+        const results = report.workflows ?? [report];
+        const selectedSubject = results[0].subject;
+        if (selectedSubject.kind !== 'service') node(output, 'code', selectedSubject.ref, 'trust-fingerprint');
+        const heading = node(output, 'h3', results[0].direction === 'consumers' ? 'Affected consumers' : 'Workflow dependencies');
+        heading.tabIndex = -1;
+        heading.focus();
+        if (report.scanned) node(output, 'p', report.scanned + (report.scanned === 1 ? ' workflow searched · ' : ' workflows searched · ') +
+          results.filter(item => item.rootAffected).length + ' workflow entries reached', 'meta');
+        if (report.truncated) node(output, 'p', 'The search reached a coverage, depth, or result limit.', 'meta');
+        for (const item of results) {
+          const group = report.workflows ? node(output, 'details', '', 'trust-draft') : output;
+          if (report.workflows) node(group, 'summary', item.name + ' · ' + item.matches.length + ' relationships');
+          const members = item.nodes ? new Map(item.nodes.map(record => [record.id, record])) : nodes;
+          const links = item.edges ? new Map(item.edges.map(record => [record.id, record])) : edges;
+          if (item.rootAffected) node(group, 'p', 'Reaches the workflow entry.', 'meta');
+          if (!item.matches.length) node(group, 'p', 'No dependency paths found in this direction.');
+          for (const match of item.matches) {
+            const detail = node(group, 'details', '', 'trust-draft');
+            node(detail, 'summary', label(match.node) + ' · ' + words(match.confidence));
+            node(detail, 'p', (match.ownerSource === 'node' ? 'Support group · ' : 'Workflow support group · ') + match.owner.name, 'meta');
+            const chain = node(detail, 'ol', '', 'trust-paths');
+            const route = item.direction === 'consumers' ? [...match.route].reverse() : match.route;
+            for (const id of route) {
+              const edge = links.get(id);
+              const link = node(chain, 'li', '', 'trust-path');
+              node(link, 'strong', members.get(edge.from).name + ' → ' + members.get(edge.to).name);
+              node(link, 'p', words(edge.relation), 'meta');
+              const evidence = node(link, 'ul', '', 'trust-paths');
+              for (const provenance of edge.sources) node(evidence, 'li', [provenance.name, words(provenance.status),
+                provenance.at && new Date(provenance.at).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+            }
+          }
+          if (item.alternatives.length) {
+            const alternatives = node(group, 'details', '', 'trust-draft');
+            node(alternatives, 'summary', 'Observed alternatives · ' + item.alternatives.length);
+            for (const item of item.alternatives) node(alternatives, 'p', item.consumer.name + ' → ' + item.alternative.name, 'meta');
+          }
+          if (report.workflows && item.gaps.length) {
+            const gaps = node(group, 'details', '', 'trust-draft');
+            node(gaps, 'summary', 'Coverage gaps · ' + item.gaps.length);
+            for (const gap of item.gaps) node(gaps, 'p', [members.get(gap.node)?.name, gap.source, gap.reason].filter(Boolean).join(' · '), 'meta');
+          }
+        }
+        const download = node(output, 'button', 'Download signed graph report', 'plain');
+        download.type = 'button';
+        download.addEventListener('click', () => downloadTrustRecord('trust-graph-' + graph.revision.slice(0, 12), report.evidence));
+      }, { pending: 'Tracing relationships…', success: '' });
+      form.addEventListener('change', () => { runVersion++; output.replaceChildren(); });
+      if (graph.gaps.length) {
+        const gaps = node(content, 'details', '', 'trust-draft');
+        node(gaps, 'summary', 'Coverage gaps · ' + graph.gaps.length);
+        const list = node(gaps, 'ul', '', 'trust-paths');
+        for (const gap of graph.gaps) node(list, 'li',
+          [nodes.get(gap.node)?.name, gap.source, gap.vantage, gap.reason].filter(Boolean).join(' · '), 'trust-path');
+      }
+      const sources = node(content, 'details', '', 'trust-draft');
+      node(sources, 'summary', 'Graph sources and declared relationships');
+      const config = graph.configuration;
+      const saved = config.sources.map(({ enrollment, ...rule }) => rule);
+      const save = async (sourceList, declared = config.declared) => {
+        await api(route, { version: graph.version, revision: config.revision, sources: sourceList, declared });
+        if (version === requestVersion && current === generation) await load();
+      };
+      for (const source of graph.sources) {
+        const record = node(sources, 'details', '', 'trust-draft');
+        node(record, 'summary', source.id + ' · ' + words(source.status));
+        if (source.observedAt) node(record, 'p', 'Last snapshot ' + new Date(source.observedAt).toLocaleString(), 'meta');
+        if (selected.topology) {
+          node(record, 'p', 'Collector enrollment', 'meta');
+          node(record, 'code', source.enrollment, 'trust-fingerprint');
+          perform(node(record, 'form', '', 'trust-form'), 'Remove source ' + source.id, () => save(saved.filter(rule => rule.id !== source.id)));
+        }
+      }
+      for (const item of config.declared) {
+        const record = node(sources, 'div', '', 'trust-path');
+        node(record, 'p', item.from.name + ' → ' + item.to.name + ' · ' + words(item.relation), 'meta');
+        if (selected.topology) perform(node(record, 'form', '', 'trust-form'), 'Remove declaration',
+          () => save(saved, config.declared.filter(candidate => candidate !== item)));
+      }
+      if (!selected.topology) return;
+      const enrollment = node(sources, 'details', '', 'trust-draft');
+      node(enrollment, 'summary', 'Enroll or update a graph source');
+      const sourceForm = node(enrollment, 'form', '', 'trust-form');
+      const id = field(sourceForm, 'Graph source ID');
+      const kind = field(sourceForm, 'Graph source kind', { choices: [['runtime', 'Runtime observation'], ['configuration', 'Configuration inventory']], value: 'runtime' });
+      const signer = field(sourceForm, 'Graph source signing key digest');
+      signer.pattern = '[a-f0-9]{64}';
+      const freshness = field(sourceForm, 'Graph source freshness (seconds)', { type: 'number', value: '300' });
+      freshness.min = 60;
+      freshness.max = 86400;
+      id.addEventListener('change', () => {
+        const existing = saved.find(rule => rule.id === id.value.trim());
+        if (!existing) return;
+        kind.value = existing.kind;
+        signer.value = existing.signer;
+        freshness.value = existing.maxAgeSeconds;
+      });
+      perform(sourceForm, 'Save graph source', () => save([...saved.filter(rule => rule.id !== id.value.trim()),
+        { id: id.value.trim(), kind: kind.value, signer: signer.value.trim(), maxAgeSeconds: freshness.valueAsNumber }]));
+      const editor = node(sources, 'details', '', 'trust-draft');
+      node(editor, 'summary', 'Declare a directed relationship');
+      const declaration = node(editor, 'form', '', 'trust-form');
+      const endpoint = title => {
+        const group = node(declaration, 'fieldset', '', 'trust-path');
+        node(group, 'legend', title);
+        const existing = field(group, title + ' from graph', { choices: [['', 'Enter a new endpoint'],
+          ...[...nodes.values()].map(item => [item.id, label(item)])], optional: true });
+        const kind = field(group, title + ' type', { choices: graphKinds.map(value => [value, words(value)]), value: 'service' });
+        const ref = field(group, title + ' reference');
+        const name = field(group, title + ' name');
+        existing.addEventListener('change', () => {
+          const item = nodes.get(existing.value);
+          if (!item) return;
+          kind.value = item.kind;
+          ref.value = item.ref;
+          name.value = item.name;
+        });
+        return () => ({ kind: kind.value, ref: ref.value.trim(), name: name.value.trim() });
+      };
+      const from = endpoint('Consumer');
+      const to = endpoint('Dependency');
+      const relationship = field(declaration, 'Relationship', { choices: graphRelations.map(value => [value, words(value)]), value: 'calls' });
+      perform(declaration, 'Save relationship', () =>
+        save(saved, [...config.declared, { from: from(), to: to(), relation: relationship.value }]));
+    }
+
+    async function load() {
+      const version = ++requestVersion;
+      const route = 'graph?workflow=' + encodeURIComponent(workflow.value);
+      content.replaceChildren();
+      reload.disabled = true;
+      notice.textContent = 'Loading graph…';
+      try {
+        const graph = await api(route);
+        if (version !== requestVersion || current !== generation) return;
+        show(graph, route, version);
+        notice.textContent = '';
+      } catch (error) {
+        if (version === requestVersion && current === generation) notice.textContent = error.message;
+      } finally {
+        if (version === requestVersion) reload.disabled = false;
+      }
+    }
+    workflow.addEventListener('change', load);
+    reload.addEventListener('click', load);
+    void load();
+  }
+
   function renderIntegrations(parent, view) {
     const config = view.config ?? {};
     const { entry = {}, dynatrace = {}, serviceNow = {} } = config;
@@ -415,7 +606,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       node(form, 'h2', principal.id);
       node(form, 'p', 'Release role · ' + principal.role, 'meta');
       if (principal.role === 'collector') {
-        node(form, 'p', 'Can submit signed runtime telemetry for this target.', 'meta');
+        node(form, 'p', 'Can submit signed runtime telemetry and graph snapshots for this target.', 'meta');
         continue;
       }
       const integrations = field(form, 'Manage integrations and notification destinations', { type: 'checkbox', value: principal.integrations });
@@ -741,7 +932,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     menu.replaceChildren();
     if (!selected) return;
     const previous = menu.dataset.view || 'topology';
-    const options = [['topology', 'Service and certificate map'], ['impact', 'Workflow impact'],
+    const options = [['topology', 'Service and certificate map'], ['graph', 'Directed trust graph'], ['impact', 'Workflow impact'],
       ['issuers', 'Issuer lifecycle'], ['cbom', 'Cryptographic inventory'], ['transitions', 'Cryptographic transitions']];
     if (selected.integrations) options.push(['integrations', 'Integrations']);
     if (selected.access) options.push(['access', 'Access controls']);
@@ -756,6 +947,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       else if (menu.value === 'access') renderAccess(root, data);
       else if (menu.value === 'issuers') renderIssuers(root, data, selected);
       else if (menu.value === 'impact') renderImpact(root, data, current);
+      else if (menu.value === 'graph') renderGraph(root, data, selected, current);
       else if (menu.value === 'cbom') renderCbom(root, data);
       else if (menu.value === 'transitions') renderTransitions(root, data, current);
       else renderTopology(root, data, selected);

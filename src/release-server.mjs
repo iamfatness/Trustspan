@@ -16,6 +16,7 @@ import { TrustOperations } from './trust-operations.mjs';
 import { TrustRollouts } from './trust-rollouts.mjs';
 import { TrustSetup } from './trust-setup.mjs';
 import { TrustTopology } from './trust-topology.mjs';
+import { TrustGraph } from './trust-graph.mjs';
 import { IssuerLifecycle } from './trust-issuers.mjs';
 import { impactReport, impactSubjects } from './trust-impact.mjs';
 import { inventoryCbom } from './trust-cbom.mjs';
@@ -84,6 +85,8 @@ store.db.exec(inventorySchema);
 const trust = new TrustOperations(store.db, targets);
 const topology = new TrustTopology(trust, target => getInventory(store.db, targets.get(target)));
 trust.topology = topology;
+const graph = new TrustGraph(trust, topology, store);
+trust.graph = graph;
 const rollouts = new TrustRollouts(store, trust);
 store.checkWorkflowPromotion = (state, now, record) => rollouts.assertPromotion(state, now, record);
 store.checkArtifactWorkflow = (target, binding) => trust.assertArtifactWorkflow(target, binding);
@@ -117,8 +120,8 @@ async function handle(req, res) {
   const principal = await authenticate(req.headers.authorization);
   if (!principal) problem(401, 'Supply an enrolled access token');
   const workflowRoute = /^\/api\/v1\/trust-workflows\/([a-z][a-z0-9-]{0,62})(?:\/([a-z][a-z0-9-]{0,62})(?:\/([a-z-]+))?)?$/.exec(path);
-  if (principal.role === 'collector' && !(req.method === 'POST' && workflowRoute?.[3] === 'telemetry')) {
-    problem(403, 'Collector access is limited to signed runtime telemetry submissions');
+  if (principal.role === 'collector' && !(req.method === 'POST' && ['telemetry', 'graph-source'].includes(workflowRoute?.[3]))) {
+    problem(403, 'Collector access is limited to signed source submissions');
   }
   if (path === '/api/v1/session' && req.method === 'GET') return json(res, 200, { role: principal.role,
     targets: principal.targets.map(target => ({ id: target, integrations: setup.can(principal, target, 'integrations'),
@@ -144,6 +147,23 @@ async function handle(req, res) {
     allow(principal, impactTarget);
     if (req.method === 'GET') return json(res, 200, { subjects: impactSubjects(topology.map(impactTarget), trust.view(impactTarget).workflows) });
     return json(res, 200, impactReport(trust, topology, impactTarget, await body(req)));
+  }
+  const graphRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(graph|graph-impact)$/.exec(path);
+  if (graphRoute) {
+    const [, target, action] = graphRoute;
+    allow(principal, target);
+    const id = url.searchParams.get('workflow');
+    if (req.method === 'GET' && action === 'graph') {
+      if (!id) return json(res, 200, { workflows: trust.list(target).map(({ id, name }) => ({ id, name })) });
+      return json(res, 200, graph.view(target, id));
+    }
+    if (req.method === 'POST' && action === 'graph-impact') return json(res, 200, graph.report(target, id, await body(req)));
+    if (req.method === 'POST' && action === 'graph') {
+      if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+      if (!setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
+      return json(res, 200, graph.configure(target, id, principal.id, await body(req)));
+    }
+    problem(404, 'Unknown trust graph endpoint');
   }
   const transitionsTarget = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/transitions$/.exec(path)?.[1];
   if (transitionsTarget && (req.method === 'GET' || req.method === 'POST')) {
@@ -272,6 +292,7 @@ async function handle(req, res) {
       if (action === 'verifier') return json(res, 200, trust.observeDecision(target, id, input));
       if (action === 'consumer') return json(res, 200, trust.observeConsumer(target, id, input));
       if (action === 'telemetry') return json(res, 200, trust.observeTelemetry(target, id, input));
+      if (action === 'graph-source') return json(res, 200, graph.observe(target, id, input));
       if (action === 'incident') return json(res, 200, trust.respond(target, id, principal.id, input));
       if (action === 'rollout') return json(res, 200, rollouts.create(target, id, principal, input));
       if (action === 'rehearse') {

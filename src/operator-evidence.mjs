@@ -173,8 +173,8 @@ export function trustPolicy(config, selected) {
   assert.equal(config.schemaVersion, 1, 'Unsupported trust policy version');
   assert.equal(config.environment, selected.environment, 'Trust policy has the wrong environment');
   assert.equal(config.targetSha256, selected.targetSha256, 'Trust policy has the wrong target');
-  const keys = list => {
-    assert.ok(Array.isArray(list) && list.length > 0 && list.length <= 8, 'Invalid signer list');
+  const keys = (list, limit) => {
+    assert.ok(Array.isArray(list) && list.length > 0 && list.length <= limit, 'Invalid signer list');
     return list.map(pem => {
       assert.match(pem, /^-----BEGIN PUBLIC KEY-----\r?\n/, 'Trust policy requires public keys');
       const key = createPublicKey(pem);
@@ -182,8 +182,8 @@ export function trustPolicy(config, selected) {
       return key;
     });
   };
-  const evidenceKeys = keys(config.evidenceKeys);
-  const approvalKeys = keys(config.approvalKeys);
+  const evidenceKeys = keys(config.evidenceKeys, 128);
+  const approvalKeys = keys(config.approvalKeys, 8);
   const age = value => Number.isInteger(value) && value >= 1 && value <= 30 * 86400;
   assert.ok(age(config.maxObservationAgeSeconds) && age(config.maxApprovalAgeSeconds), 'Invalid freshness limits');
   assert.ok(approvalKeys.every(key => !evidenceKeys.some(other => keyId(key) === keyId(other))), 'Publisher and approver must use different keys');

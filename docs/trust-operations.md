@@ -70,6 +70,22 @@ Download the signed report to preserve the assessed graph revision and nested cl
 node src/trust-verify.mjs trust-impact impact.json verification.json
 ~~~
 
+### Trace directed trust across service boundaries
+
+Open **Directed trust graph** for a confirmed workflow. Start at a service, queue, workload, trust store, issuer, credential, artifact or algorithm. Trace forward to its dependencies. Trace in reverse from material you plan to rotate, revoke or change to find the consumers that rely on it. For a consumer query, switch to **All workflows in this target** to follow the same asset across enrolled workflows. The results show the directed path, named sources, support owner, coverage gaps, and currently observed alternatives. A dependency match identifies potential exposure to the proposed change. A rehearsal supplies evidence about how the business operation would respond.
+
+The graph joins configured paths with recent service calls, signed TLS checks, verifier decisions, consumer loaded state and installed artifact records. TLS key establishment, certificate signatures, server public keys and cipher suites have separate references. Operators with topology editing access can add or remove a declaration, and enroll signed runtime or configuration sources. Use the existing service reference when a source relationship attaches to a discovered service. A partner branch with missing direct evidence stays unknown. Partial or unavailable sources preserve their prior complete relationships as unverified. A completed source refresh replaces only that source's relationships.
+
+For a custom source, add its public key to the target evidence enrollment and enter the key digest in **Graph sources and declared relationships**. Keep the source's signing key separate from enrolled probe, verifier and consumer keys. The collector JSON contains `signingKeyFile`, `snapshot`, and optionally `coordinator` with the HTTPS `origin`, target ID in `target`, and `tokenEnv`. The snapshot contains `targetSha256`, `workflow`, `version`, `enrollment` from the graph source settings, `source`, UTC `observedAt`, `coverage`, and `edges`. Each edge has a directed `from` consumer, a `to` dependency, and a `relation`. Both endpoints have `kind`, `ref`, and `name`. Use stable scoped references and SHA-256 digests for certificates, bundles, credentials and artifacts.
+
+~~~powershell
+node src/trust-graph-collector.mjs graph-source.json
+node src/trust-verify.mjs trust-graph-impact graph-report.json verification.json
+node src/trust-verify.mjs trust-target-graph-impact target-graph-report.json verification.json
+~~~
+
+The signed reports preserve graph revisions, proposed action, traversal and source evidence. Target-wide reports give the number of searched workflows and flag limits. Replay with `node test/trust-graph.mjs`. Set `TRUSTSPAN_GRAPH_EVIDENCE` to retain the checkout, returns and partial-source evidence from the fixture.
+
 ### Export the cryptographic inventory
 
 Open **Cryptographic inventory** for an enrolled target. A current TLS probe reports the observed protocol, cipher suite, key establishment group when exposed by the runtime, server public-key algorithm and RSA modulus size or curve, and certificate-signature OID. Scope coverage is shown over required paths. Certificate inventory records retain their collection sources. The CycloneDX 1.6 JSON export uses opaque workflow path references and records the extent of live coverage. [CycloneDX 1.6 reference](https://cyclonedx.org/docs/1.6/json/)
@@ -114,7 +130,7 @@ For a retirement rollout with enrolled consumers, set a replacement digest for e
 
 In **Trust health**, review a discovered workflow and expand **Runtime sources** on a required path. Enroll a source ID, profile, signing key digest, and observer location when the path uses them. Set heartbeat freshness, the decision window, minimum known results and the maximum percentage of failed results. TLS profiles can restrict reported protocol versions. Token and federation profiles can set a maximum lifetime. Use a registered public key dedicated to runtime telemetry.
 
-The collector reads an array of records from a JSON file or queries an approved Dynatrace Grail projection. Start with a single listener or upstream connection and one target, workflow, path, and location per source. Configure the same identity and policy bindings as the saved workflow. Use a `collector` principal scoped to the target with `approvalKeyId: null`. That principal can submit signed runtime batches and cannot read console data, edit monitoring, or change a release.
+The collector reads an array of records from a JSON file or queries an approved Dynatrace Grail projection. Start with a single listener or upstream connection and one target, workflow, path, and location per source. Configure the same identity and policy bindings as the saved workflow. Use a `collector` principal scoped to the target with `approvalKeyId: null`. That role grants signed telemetry and graph snapshot submission.
 
 | Collector configuration | Required fields |
 | --- | --- |

@@ -249,6 +249,7 @@ export class TrustOperations {
       assert.ok(!(workflow.consumers ?? []).some(rule => [rule.issuer, rule.distribution, rule.runtime].includes(signer)),
         'A consumer evidence key cannot sign workflow probes');
       assert.ok(!(workflow.telemetry ?? []).some(rule => rule.signer === signer), 'A passive runtime source cannot sign workflow probes');
+      assert.ok(!this.graph?.settings(target, id).sources.some(rule => rule.signer === signer), 'A graph source cannot sign workflow probes');
       if (workflow.outcomes?.[payload.path] || workflow.decisions?.[payload.path]) {
         assert.match(payload.operationSha256, sha256, 'This path requires an operation reference');
       }
