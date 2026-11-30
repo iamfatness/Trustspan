@@ -50,6 +50,10 @@ export function argoStep(app, config, intent) {
     assert.equal(app.status?.sync?.revision, intent.baselineGit, 'Argo CD observed baseline revision differs from approval');
     assert.equal(app.status?.sync?.status, 'Synced', 'Argo CD baseline is not synchronized');
   }
+  if (intent.expectedCurrentGit) {
+    assert.equal(app.spec.source.targetRevision, intent.expectedCurrentGit, 'Argo CD desired revision changed before recovery');
+    assert.equal(app.status?.sync?.revision, intent.expectedCurrentGit, 'Argo CD observed revision changed before recovery');
+  }
   const annotationKey = '/metadata/annotations/' + operationAnnotation.replace('/', '~1');
   const patch = [{ op: 'test', path: '/metadata/resourceVersion', value: app.metadata.resourceVersion }];
   if (!app.metadata.annotations) patch.push({ op: 'add', path: '/metadata/annotations', value: {} });
@@ -63,13 +67,14 @@ export function argoStep(app, config, intent) {
   return { patch };
 }
 
-export async function reconcileArgo(config, intent) {
+export async function reconcileArgo(config, intent, beforeDispatch = () => {}) {
   const cli = ['--context', config.context, '--namespace', config.namespace, 'applications.argoproj.io', config.application];
   const call = (command, flags) => run('kubectl', [command, ...cli, ...flags], { timeout: 15000, maxBuffer: 2 * 1024 * 1024 });
   const read = async () => JSON.parse((await call('get', ['-o', 'json'])).stdout);
   const before = await read();
   const { patch, receipt } = argoStep(before, config, intent);
   if (patch) {
+    beforeDispatch();
     try {
       await call('patch', ['--type=json', '-p', JSON.stringify(patch), '-o', 'name']);
     } catch (error) {

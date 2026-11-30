@@ -1,13 +1,15 @@
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { digest, target } from '../../src/operator-evidence.mjs';
+import { digest, rsaRetirementProfile, target } from '../../src/operator-evidence.mjs';
 import { hash } from '../../src/release-state.mjs';
 
-const [directory, context, repoURL] = process.argv.slice(2);
+const [directory, context, repoURL, mode] = process.argv.slice(2);
+const gateway = mode === 'rsa' ? rsaRetirementProfile : 'gateway-tls';
+const gatewayPolicy = mode === 'rsa' ? 'policies/operator-rsa-retirement.v1.json' : 'policies/operator-gateway.v1.json';
 const policies = [
-  ['stage-east', 'gateway-tls', 'policies/operator-gateway.v1.json'],
-  ['stage-west', 'gateway-tls', 'policies/operator-gateway.v1.json'],
+  ['stage-east', gateway, gatewayPolicy],
+  ['stage-west', gateway, gatewayPolicy],
   ['upload-staging', 'upload-rotation', 'policies/upload-rotation.v1.json'],
   ['payment-staging', 'payment-signing', 'policies/payment-signing-cutover.v1.json'],
 ];
@@ -26,7 +28,7 @@ for (const [id, profile, policy] of policies) {
   const observer = key('observer');
   const approver = key('approver');
   const coordinator = key('coordinator');
-  const deploy = profile === 'gateway-tls';
+  const deploy = profile === gateway;
   const manifest = { schemaVersion: 1, targetId: id, environment: id, profile,
     topology: deploy ? 'kubernetes-envoy' : 'operator-runner', policySha256: digest(readFileSync(policy)) };
   const verification = { manifest, coordinatorKey: coordinator.pem, mode: deploy ? 'deploy' : 'report', trust: {

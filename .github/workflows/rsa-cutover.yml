@@ -1,0 +1,62 @@
+name: Signed RSA cutover
+on:
+  pull_request:
+    paths: ['.github/workflows/rsa-cutover.yml', 'src/release-*.mjs', 'src/operator-*.mjs', 'src/https-authentication.mjs', 'src/tls-observation.mjs', 'test/release-rsa-retirement.mjs', 'test/control/**', 'policies/operator-rsa-retirement.v1.json', 'staging/https-gate/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cutover:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: staging/https-gate/go.mod
+          cache: false
+      - name: Test the signed policy and recovery transitions
+        run: node test/release-rsa-retirement.mjs
+      - name: Provision the controlled staging fixtures
+        run: |
+          go install sigs.k8s.io/kind@v0.33.0
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          bash test/control/bootstrap.sh "$RUNNER_TEMP/trustspan-rsa" rsa
+      - name: Exercise the live RSA retirement and verified recovery
+        run: node test/control/rehearse.mjs "$RUNNER_TEMP/trustspan-rsa" rehearsal 1 rsa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-rsa-cutover
+          path: rehearsal/
+          if-no-files-found: error
+  verify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    needs: cutover
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: trustspan-rsa-cutover
+          path: rehearsal
+      - name: Independently verify the signed block and recovery histories
+        run: |
+          for target in stage-east stage-west; do
+            for case in blocked recovered; do
+              report="$(node src/release-cli.mjs verify --config "rehearsal/$target-trust.json" --bundle "rehearsal/$target-rsa-$case.json")"
+              case "$case" in
+                blocked) jq -e '.status == "blocked" and .finding == "upstream-rsa-retirement"' <<<"$report" ;;
+                recovered) jq -e '.status == "rolled-back"' <<<"$report" ;;
+              esac
+            done
+          done

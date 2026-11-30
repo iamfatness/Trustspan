@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { nonce, seal } from './operator-evidence.mjs';
+import { nonce, rsaRetirementProfile, seal } from './operator-evidence.mjs';
 import { finished, hash, reduceRelease, sha256 } from './release-state.mjs';
 import { checkpoint, replay, summary, verificationScope } from './release-journal.mjs';
 
@@ -71,8 +71,10 @@ export class ReleaseStore {
       const event = { schemaVersion: 1, kind: 'release-event', releaseId: releaseIdentifier, targetSha256: scope.selected.targetSha256,
         sequence: (before?.documents.length ?? 0) + 1, previous: before?.head ?? null, action, actor, at, data };
       const after = reduceRelease(before?.state ?? null, event, scope);
-      if (creating || action === 'observe') {
-        const challenge = after.observations.at(-1);
+      const strict = scope.selected.profile === rsaRetirementProfile;
+      const challenges = strict ? after.observations.slice(before?.state?.observations.length ?? 0)
+        : creating || action === 'observe' ? [after.observations.at(-1)] : [];
+      for (const challenge of challenges) {
         const inserted = this.db.prepare('INSERT OR IGNORE INTO observations (target,challenge) VALUES (?,?)')
           .run(target, challenge);
         assert.equal(inserted.changes, 1, 'Observation challenge was already used for this target');

@@ -4,11 +4,13 @@ import { createHash, X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import https from 'node:https';
 import { parseArgs, promisify } from 'node:util';
-import { GROUP, observedConnection } from './tls.mjs';
+import { GROUP, observedConnection } from './tls-observation.mjs';
+import { authenticationAnchors, serverAuthentication } from './https-authentication.mjs';
 
 const entries = Object.fromEntries(['endpoint', 'admin', 'gateway-ca', 'log-program'].map(key => [key, { type: 'string' }]));
 entries['log-arg'] = { type: 'string', multiple: true };
 entries['omit-upstream'] = { type: 'boolean' };
+entries['rsa-retirement'] = { type: 'boolean' };
 const { values: args } = parseArgs({ options: entries });
 const run = promisify(execFile);
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -63,6 +65,7 @@ function request(port) {
       headers: { 'x-trustspan-request': challenge }, signal: AbortSignal.timeout(5000),
     }, async res => {
       try {
+        const authentication = args['rsa-retirement'] && serverAuthentication(res.socket.getPeerCertificate(true), authenticationAnchors(cert));
         const chunks = [];
         let length = 0;
         for await (const chunk of res) {
@@ -70,7 +73,7 @@ function request(port) {
           if (length > 4096) throw new Error('Staging fixture response exceeded its contract');
           chunks.push(chunk);
         }
-        resolve({ status: res.statusCode, receipt: res.headers['x-trustspan-request'], hash: sha(Buffer.concat(chunks)) });
+        resolve({ status: res.statusCode, receipt: res.headers['x-trustspan-request'], hash: sha(Buffer.concat(chunks)), authentication });
       } catch (error) { reject(error); }
     });
     req.on('error', reject);
@@ -106,6 +109,7 @@ const after = await active();
 const delta = key => (final.get('cluster.origin.ssl.' + key) ?? 0) - (initial.get('cluster.origin.ssl.' + key) ?? 0);
 const check = (id, verdict, reason) => ({ id, verdict, reason });
 let upstream = check('upstream-tls', 'unknown', 'missing-observation');
+let upstreamAuthentication;
 if (access && response.status === 502 && delta('fail_verify_error') === 1 &&
     /CERTIFICATE_VERIFY_FAILED/i.test(access.failure ?? '')) {
   upstream = check('upstream-tls', 'fail', 'untrusted-chain');
@@ -116,6 +120,10 @@ if (access && response.status === 502 && delta('fail_verify_error') === 1 &&
     const root = new X509Certificate(after.roots);
     if (peer.checkHost(originName) === originName && peer.checkIssued(root) && peer.verify(root.publicKey)) {
       upstream = check('upstream-tls', 'pass', 'verified');
+      if (args['rsa-retirement'] && authenticationAnchors(after.roots).size === 1) {
+        upstreamAuthentication = serverAuthentication({ raw: peer.raw, issuerCertificate: { raw: root.raw } },
+          authenticationAnchors(after.roots));
+      }
     }
   } catch { /* Keep missing or invalid peer evidence unknown. */ }
 }
@@ -125,4 +133,5 @@ const workload = delivered ? check('workload', 'pass', 'verified')
     : check('workload', 'unknown', 'missing-observation');
 console.log(JSON.stringify({ schemaVersion: 1, challenge, targetSha256: process.env.TRUSTSPAN_STAGE_TARGET,
   revision: before.revision === after.revision ? after.revision : null,
+  ...(args['rsa-retirement'] && { authentication: { client: response?.authentication, upstream: upstreamAuthentication } }),
   checks: [check('client-tls', response ? 'pass' : 'unknown', response ? 'verified' : 'missing-observation'), upstream, workload] }));

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 work="$(realpath -m "$1")"
+mode="${2:-standard}"
+[[ "$mode" == standard || "$mode" == rsa ]]
 mkdir -p "$work"
 chmod 700 "$work"
 export TRUSTSPAN_CONTEXT=kind-trustspan-release
@@ -70,13 +72,33 @@ spec:
 EOF
 }
 
+roles=(a b)
+variants=(baseline:a:a stale:b:a candidate:b:b)
+if [[ "$mode" == rsa ]]; then
+  roles+=(c)
+  variants=(baseline:a:a affected:rsa:a candidate:b:b recovery:c:b)
+fi
 for env in stage-east stage-west; do
   dir="$work/$env"
   mkdir -p "$dir" "$gitroot/$env"
   "$fixture" operator-fixture --output "$dir/pki"
+  if [[ "$mode" == rsa ]]; then
+    issuer="$dir/issuer"
+    mkdir -m 700 "$issuer"
+    openssl req -new -x509 -newkey rsa:2048 -noenc -days 2 -subj '/CN=Trustspan RSA fixture root' \
+      -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+      -keyout "$issuer/root.key" -out "$dir/pki/root-a.pem"
+    openssl req -new -key "$dir/pki/origin-a.key" -subj '/CN=origin.trustspan.test' -out "$issuer/origin.csr"
+    printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'subjectAltName=DNS:origin.trustspan.test' \
+      'keyUsage=critical,digitalSignature' 'extendedKeyUsage=serverAuth' > "$issuer/origin.ext"
+    openssl x509 -req -in "$issuer/origin.csr" -CA "$dir/pki/root-a.pem" -CAkey "$issuer/root.key" \
+      -CAcreateserial -days 2 -extfile "$issuer/origin.ext" -out "$dir/pki/origin-a.pem"
+  fi
   "${kube[@]}" create namespace "$env"
   "${kube[@]}" -n "$env" create secret generic fixture-pki --from-file="$dir/pki"
-  for role in a b; do
+  for role in "${roles[@]}"; do
+    credential="$role"
+    [[ "$role" != c ]] || credential=b
     "${kube[@]}" -n "$env" apply -f - <<EOF
 apiVersion: apps/v1
 kind: Deployment
@@ -94,7 +116,7 @@ spec:
         - name: origin
           image: trustspan-release-origin:v06
           imagePullPolicy: Never
-          args: [operator-origin, --listen, ":8443", --cert, "/fixture/origin-$role.pem", --key, "/fixture/origin-$role.key"]
+          args: [operator-origin, --listen, ":8443", --cert, "/fixture/origin-$credential.pem", --key, "/fixture/origin-$credential.key"]
           readinessProbe: { tcpSocket: { port: 8443 }, periodSeconds: 1 }
           volumeMounts:
             - { name: pki, mountPath: /fixture, readOnly: true }
@@ -110,19 +132,29 @@ spec:
   ports: [{ port: 8443, targetPort: 8443 }]
 EOF
   done
-  for profile in baseline:a:a stale:b:a candidate:b:b; do
+  if [[ "$mode" == rsa ]]; then
+    "${kube[@]}" -n "$env" expose deployment origin-a --name=origin-rsa --port=8443 --target-port=8443
+  fi
+  for profile in "${variants[@]}"; do
     IFS=: read -r stage origin ca <<< "$profile"
     "$fixture" operator-template --origin "origin-$origin" --ca "$dir/pki/root-$ca.pem" > "$dir/$stage.json"
     "$fixture" operator-template --origin "origin-$origin" --ca "$dir/pki/root-$ca.pem" --revision > "$dir/$stage.rev"
   done
-  gateway "$env" preview-stale stale | "${kube[@]}" -n "$env" apply -f -
-  gateway "$env" preview-missing candidate | "${kube[@]}" -n "$env" apply -f -
+  if [[ "$mode" == rsa ]]; then
+    gateway "$env" preview-affected affected | "${kube[@]}" -n "$env" apply -f -
+    gateway "$env" preview-recovery recovery | "${kube[@]}" -n "$env" apply -f -
+  else
+    gateway "$env" preview-stale stale | "${kube[@]}" -n "$env" apply -f -
+    gateway "$env" preview-missing candidate | "${kube[@]}" -n "$env" apply -f -
+  fi
   gateway "$env" preview-candidate candidate | "${kube[@]}" -n "$env" apply -f -
-  "${kube[@]}" -n "$env" rollout status deployment/origin-a --timeout=90s
-  "${kube[@]}" -n "$env" rollout status deployment/origin-b --timeout=90s
+  for role in "${roles[@]}"; do
+    "${kube[@]}" -n "$env" rollout status deployment/origin-"$role" --timeout=90s
+  done
 done
 
-for variant in baseline stale candidate; do
+for profile in "${variants[@]}"; do
+  variant="${profile%%:*}"
   for env in stage-east stage-west; do
     gateway "$env" gateway "$variant" > "$gitroot/$env/gateway.yaml"
   done
@@ -239,4 +271,4 @@ if "${limited[@]}" auth can-i --quiet patch applications.argoproj.io/other ||
   echo 'The coordinator credential has access outside its staging applications.' >&2
   exit 1
 fi
-node test/control/enroll.mjs "$work" "$TRUSTSPAN_CONTEXT" "$giturl"
+node test/control/enroll.mjs "$work" "$TRUSTSPAN_CONTEXT" "$giturl" "$mode"

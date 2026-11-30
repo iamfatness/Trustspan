@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {
-  approvalFor, canonicalJSON, digest, freshness, openSignedEnvelope, target, trustPolicy, validateObservation,
+  approvalFor, canonicalJSON, digest, freshness, openSignedEnvelope, rsaRetirementProfile, target, trustPolicy, validateObservation,
 } from './operator-evidence.mjs';
 
 export const identifier = /^[a-z][a-z0-9-]{0,62}$/;
@@ -26,15 +26,31 @@ export function approvalRequest(state, at) {
     targetSha256: state.targetSha256, proposalSha256: state.proposalSha256, approvedAt: at };
 }
 
-export function validateApproval(state, data, scope, now) {
-  requireShape(data, ['baselineApproval', 'approval']);
+const isIncident = scope => scope.selected.profile === rsaRetirementProfile;
+
+export function proposalDigest(data, scope) {
+  return hash({ contents: data, deploymentBinding: scope.deploymentBinding, mode: scope.mode });
+}
+
+function approvalSigner(state, data, scope, now) {
+  requireShape(data, isIncident(scope) ? ['approval'] : ['baselineApproval', 'approval']);
   const { payload, signer } = openSignedEnvelope(data.approval, 'release-approval', scope.trust.approvalKeys);
   assert.deepEqual(payload, approvalRequest(state, payload.approvedAt), 'Approval is for a different proposal');
   const approvedAt = parseTime(payload.approvedAt);
   assert.ok(approvedAt >= state.proposedAt && approvedAt <= now, 'Approval time is outside the proposal window');
+  assert.ok(now - approvedAt <= scope.trust.maxApprovalAgeSeconds * 1000, 'The proposal approval has expired');
+  return { signer, approvedAt };
+}
+
+export function validateApproval(state, data, scope, now) {
+  const { signer, approvedAt } = approvalSigner(state, data, scope, now);
+  if (isIncident(scope)) {
+    recoveryPreview(state.proposal.recovery, state.proposal, scope, now);
+    assert.equal(validateObservation(state.proposal.candidate, scope.selected, scope.trust, now).verdict, 'pass', 'A passing proposal is required');
+    return signer;
+  }
   const baseline = openSignedEnvelope(data.baselineApproval, 'approval', scope.trust.approvalKeys);
   assert.equal(signer, baseline.signer, 'Approval signatures must use the same reviewer key');
-  assert.ok(now - approvedAt <= scope.trust.maxApprovalAgeSeconds * 1000, 'The proposal approval has expired');
   const { baseline: before, candidate } = state.proposal;
   const baselineTime = parseTime(baseline.payload.approvedAt);
   assert.ok(baselineTime >= state.proposedAt && baselineTime <= approvedAt &&
@@ -46,12 +62,24 @@ export function validateApproval(state, data, scope, now) {
   return signer;
 }
 
+function recoveryPreview(document, proposal, scope, now) {
+  const observation = validateObservation(document, scope.selected, scope.trust, now);
+  assert.equal(observation.phase, 'recovery-preview', 'Expected a recovery preview');
+  assert.equal(observation.workloadGit, proposal.recoveryGit, 'Recovery preview is for a different Git revision');
+  assert.equal(observation.sourceCommit, proposal.sourceCommit, 'Recovery preview is for a different source');
+  assert.equal(observation.expectedRevision, proposal.recoveryRevision, 'Recovery preview is for a different configuration revision');
+  assert.equal(observation.verdict, 'pass', 'Recovery must pass the active incident policy');
+  return observation;
+}
+
 function proposal(event, scope, now) {
   const data = event.data;
-  requireShape(data, ['baseline', 'candidate', 'baselineGit', 'candidateGit', 'sourceCommit', 'expectedRevision']);
+  const incident = isIncident(scope);
+  requireShape(data, ['baseline', 'candidate', 'baselineGit', 'candidateGit', 'sourceCommit', 'expectedRevision',
+    ...(incident ? ['recovery', 'recoveryGit', 'recoveryRevision'] : [])]);
   for (const commit of [data.baselineGit, data.candidateGit, data.sourceCommit]) assert.match(commit, gitCommit, 'Invalid Git revision');
   assert.match(data.expectedRevision, sha256, 'Invalid expected revision');
-  approvalFor(data.baseline, scope.selected, scope.trust, now);
+  if (!incident) approvalFor(data.baseline, scope.selected, scope.trust, now);
   const baseline = validateObservation(data.baseline, scope.selected, scope.trust, now);
   const candidate = validateObservation(data.candidate, scope.selected, scope.trust, now);
   assert.equal(candidate.phase, 'promotion', 'Expected promotion evidence');
@@ -59,12 +87,30 @@ function proposal(event, scope, now) {
   assert.equal(candidate.expectedRevision, data.expectedRevision, 'Observation revision differs from the proposal');
   assert.notEqual(candidate.requestId, baseline.requestId, 'Candidate must be a separate observation');
   assert.ok(parseTime(candidate.recordedAt) >= parseTime(baseline.recordedAt), 'Candidate predates the baseline');
+  const observations = [baseline.requestId, candidate.requestId];
   if (scope.mode === 'deploy') assert.notEqual(data.candidateGit, data.baselineGit, 'Use a separate candidate Git revision');
+  if (incident) {
+    assert.equal(baseline.phase, 'baseline', 'Expected a live baseline');
+    assert.equal(baseline.sourceCommit, data.sourceCommit, 'Baseline source differs from the proposal');
+    assert.equal(baseline.workloadGit, data.baselineGit, 'Baseline evidence has a different Git revision');
+    assert.equal(baseline.checks[0].verdict, 'pass', 'The current configuration revision must be observed');
+    assert.equal(candidate.workloadGit, data.candidateGit, 'Candidate evidence has a different Git revision');
+    assert.match(data.recoveryGit, gitCommit, 'Invalid recovery Git revision');
+    assert.match(data.recoveryRevision, sha256, 'Invalid recovery configuration revision');
+    assert.ok(![data.baselineGit, data.candidateGit].includes(data.recoveryGit), 'Use a separately qualified recovery Git revision');
+    assert.ok(![baseline.observedRevision, data.expectedRevision].includes(data.recoveryRevision),
+      'Use a separately qualified recovery configuration revision');
+    const recovery = recoveryPreview(data.recovery, data, scope, now);
+    assert.ok(parseTime(recovery.recordedAt) >= parseTime(baseline.recordedAt), 'Recovery preview predates the baseline');
+    assert.ok(!observations.includes(recovery.requestId), 'Replayed recovery preview');
+    observations.push(recovery.requestId);
+  }
   const finding = candidate.checks.find(item => item.verdict === 'fail') ?? candidate.checks.find(item => item.verdict === 'unknown');
   return { releaseId: event.releaseId, target: scope.selected.targetId, targetSha256: scope.selected.targetSha256,
     profile: scope.selected.profile, environment: scope.selected.environment, mode: scope.mode, proposal: data,
-    proposalSha256: hash({ contents: data, deploymentBinding: scope.deploymentBinding, mode: scope.mode }), proposedAt: now, operator: event.actor, baselineRevision: baseline.observedRevision,
-    observations: [baseline.requestId, candidate.requestId], status: candidate.verdict === 'pass' ? 'awaiting-approval' : 'blocked',
+    proposalSha256: proposalDigest(data, scope), proposedAt: now, operator: event.actor, baselineRevision: baseline.observedRevision,
+    ...(incident && { baselineVerdict: baseline.verdict }),
+    observations, status: candidate.verdict === 'pass' ? 'awaiting-approval' : 'blocked',
     finding: finding?.id ?? null, verdict: candidate.verdict };
 }
 
@@ -78,7 +124,8 @@ function applyReceipt(state, event) {
   assert.ok(['applied', 'failed'].includes(data.outcome), 'Unknown receipt status');
   if (data.outcome === 'applied') assert.equal(data.observedGit, data.requestedGit, 'Argo CD observed a different revision');
   return { ...state, status: data.outcome === 'applied' ? 'awaiting-observation' : 'rollback-required',
-    finding: data.outcome === 'applied' ? null : 'argo-deployment', receiptAt: parseTime(event.at) };
+    finding: data.outcome === 'applied' ? null : 'argo-deployment', receiptAt: parseTime(event.at),
+    ...(state.profile === rsaRetirementProfile && data.outcome === 'applied' && { appliedGit: data.observedGit }) };
 }
 
 function liveObservation(state, event, scope, now) {
@@ -88,8 +135,10 @@ function liveObservation(state, event, scope, now) {
   const rollback = state.intent.direction === 'rollback';
   assert.equal(observation.phase, rollback ? 'rollback' : 'deployment', 'Wrong observation phase');
   assert.equal(observation.sourceCommit, state.proposal.sourceCommit, 'Observation source differs from the proposal');
-  assert.equal(observation.expectedRevision, rollback ? state.baselineRevision : state.proposal.expectedRevision,
+  const rollbackRevision = isIncident(scope) ? state.proposal.recoveryRevision : state.baselineRevision;
+  assert.equal(observation.expectedRevision, rollback ? rollbackRevision : state.proposal.expectedRevision,
     'Observation expected revision differs from the authorized revision');
+  if (isIncident(scope)) assert.equal(observation.workloadGit, state.intent.git, 'Observed Git revision differs from the authorized revision');
   assert.ok(parseTime(observation.recordedAt) >= state.receiptAt, 'Observation predates the deployment receipt');
   assert.ok(!state.observations.includes(observation.requestId), 'Replayed live evidence');
   const finding = observation.checks.find(item => item.verdict === 'fail') ?? observation.checks.find(item => item.verdict === 'unknown');
@@ -120,15 +169,27 @@ export function reduceRelease(state, event, scope) {
       status: scope.mode === 'report' ? 'report-verified' : 'approved' };
   }
   if (event.action === 'promote' || event.action === 'rollback') {
-    requireShape(event.data, []);
     const rollback = event.action === 'rollback';
+    const strictRecovery = rollback && isIncident(scope);
+    requireShape(event.data, strictRecovery ? ['recovery'] : []);
     assert.equal(state.status, rollback ? 'rollback-required' : 'approved', 'Release cannot start this operation');
     if (!rollback) validateApproval(state, state.approval, scope, now);
+    let observations = state.observations;
+    if (strictRecovery) {
+      approvalSigner(state, state.approval, scope, now);
+      assert.equal(state.appliedGit, state.proposal.candidateGit, 'The current Git revision must be verified before recovery');
+      const recovery = recoveryPreview(event.data.recovery, state.proposal, scope, now);
+      assert.ok(parseTime(recovery.recordedAt) >= (state.lastLiveAt ? parseTime(state.lastLiveAt) : state.receiptAt), 'Recovery preview predates the live regression');
+      assert.ok(!observations.includes(recovery.requestId), 'Replayed recovery preview');
+      observations = [...observations, recovery.requestId];
+    }
     const direction = rollback ? 'rollback' : 'promotion';
-    return { ...state, status: 'deploying',
+    return { ...state, status: 'deploying', observations,
       intent: { direction, operationId: state.releaseId + '-' + event.sequence,
-        git: rollback ? state.proposal.baselineGit : state.proposal.candidateGit,
-        baselineGit: state.proposal.baselineGit },
+        git: rollback ? (strictRecovery ? state.proposal.recoveryGit : state.proposal.baselineGit) : state.proposal.candidateGit,
+        baselineGit: state.proposal.baselineGit,
+        ...(strictRecovery && { expectedCurrentGit: state.appliedGit }) },
+      ...(strictRecovery && { recoveryObservation: event.data.recovery }),
       receiptAt: null };
   }
   if (event.action === 'receipt') {
@@ -150,8 +211,16 @@ export function reduceRelease(state, event, scope) {
   throw new Error('Unknown release action');
 }
 
+export function assertIncidentDispatch(state, scope, now) {
+  if (!isIncident(scope)) return;
+  approvalSigner(state, state.approval, scope, now);
+  if (state.intent.direction === 'rollback') recoveryPreview(state.recoveryObservation, state.proposal, scope, now);
+  else validateApproval(state, state.approval, scope, now);
+}
+
 export function releaseScope(manifest, config, mode) {
   assert.ok(['deploy', 'report'].includes(mode), 'Unsupported target mode');
   const selected = target(manifest);
+  if (selected.profile === rsaRetirementProfile) assert.equal(mode, 'deploy', 'Enroll RSA retirement as a controlled deployment');
   return { selected, trust: trustPolicy(config, selected), mode };
 }

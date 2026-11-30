@@ -105,10 +105,11 @@ async function save(target, item, expected, label) {
   reports.push({ target, label, profile: verified.profile, status: verified.status, finding: verified.finding, verdict: verified.verdict });
 }
 
-async function collect(target, policy, phase, revision, adapter, args) {
+async function collect(target, policy, phase, revision, adapter, args, workloadGit) {
   const { stdout } = await run(process.execPath, ['src/operator-stage.mjs', 'collect', '--manifest', stored(target, 'manifest.json'),
     '--policy', policy, '--source-commit', sourceCommit, '--phase', phase, '--revision', revision, '--key', stored(target, 'observer.key'),
-    '--adapter', process.execPath, '--adapter-arg=' + resolve(adapter), ...args.map(value => '--adapter-arg=' + value)],
+    '--adapter', process.execPath, '--adapter-arg=' + resolve(adapter), ...args.map(value => '--adapter-arg=' + value),
+    ...(workloadGit ? ['--workload-git', workloadGit] : [])],
   { timeout: 195000, maxBuffer: 2 * 1024 * 1024 });
   return JSON.parse(stdout);
 }
@@ -125,10 +126,18 @@ async function gatewayObserve(target, workload, variant, phase, omit = false) {
       const res = await fetch('http://127.0.0.1:29901/ready', { signal: AbortSignal.timeout(1200) }).catch(() => null);
       return res?.ok;
     }, 10000);
-    return await collect(target, 'policies/operator-gateway.v1.json', phase, revisionFor(target, variant), 'src/operator-envoy.mjs',
+    const strict = mode === 'rsa';
+    if (strict && workload === 'gateway') {
+      const app = await application(target);
+      assert.equal(app.spec.source.targetRevision, git(variant), 'The requested live Git revision differs');
+      assert.equal(app.status?.sync?.revision, git(variant), 'The observed live Git revision differs');
+    }
+    const policy = strict ? 'policies/operator-rsa-retirement.v1.json' : 'policies/operator-gateway.v1.json';
+    return await collect(target, policy, phase, revisionFor(target, variant), 'src/operator-envoy.mjs',
       ['--endpoint', 'https://127.0.0.1:28444/fixture', '--admin', 'http://127.0.0.1:29901/', '--gateway-ca',
         stored(target, 'pki/gateway.pem'), '--log-program', 'kubectl', '--log-arg=--context', '--log-arg=' + context,
-        '--log-arg=-n', '--log-arg=' + target, '--log-arg=logs', '--log-arg=--tail=300', '--log-arg=deployment/' + workload, ...(omit ? ['--omit-upstream'] : [])]);
+        '--log-arg=-n', '--log-arg=' + target, '--log-arg=logs', '--log-arg=--tail=300', '--log-arg=deployment/' + workload,
+        ...(omit ? ['--omit-upstream'] : []), ...(strict ? ['--rsa-retirement'] : [])], strict ? git(variant) : undefined);
   } finally {
     await stop(forward);
     forward = null;
@@ -143,14 +152,14 @@ async function waitRelease(target, id, desired) {
   });
 }
 
-async function restartAfterSubmission(target, id, action, sequence, idempotency) {
+async function restartAfterSubmission(target, id, action, sequence, idempotency, data = {}) {
   await until('the durable Argo CD submission marker', async () => {
     const app = await application(target);
     return app.metadata.annotations?.['trustspan.iamfatness.us/operation'] === id + '-' + sequence;
   });
   await stop(coordinator, 'SIGKILL');
   await startCoordinator();
-  assert.equal((await request(target, 'operator', '/' + id + '/' + action, {}, idempotency)).releaseId, id);
+  assert.equal((await request(target, 'operator', '/' + id + '/' + action, data, idempotency)).releaseId, id);
 }
 
 async function gateway(target) {
@@ -229,6 +238,69 @@ async function gateway(target) {
   reports.at(-1).rehearsalMs = Date.now() - started;
 }
 
+async function rsaGateway(target) {
+  const count = (app, revision) => (app.status?.history ?? []).filter(item => item.revision === revision).length;
+  const baseline = async () => {
+    const observation = await gatewayObserve(target, 'gateway', 'baseline', 'baseline');
+    assert.equal(payload(observation).verdict, 'fail');
+    assert.equal(payload(observation).checks.find(check => check.id === 'upstream-rsa-retirement').reason, 'rsa-key-observed');
+    return observation;
+  };
+  const preview = (variant, phase) => gatewayObserve(target, 'preview-' + variant, variant, phase);
+  const candidate = async (variant, recovery = 'recovery') => ({
+    baseline: await baseline(), sourceCommit, baselineGit: git('baseline'), candidateGit: git(variant),
+    expectedRevision: revisionFor(target, variant), candidate: await preview(variant, 'promotion'),
+    recoveryGit: git(recovery), recoveryRevision: revisionFor(target, recovery), recovery: await preview(recovery, 'recovery-preview'),
+  });
+
+  const blocked = await propose(target, await candidate('affected'));
+  assert.equal(blocked.status, 'blocked');
+  assert.equal(blocked.finding, 'upstream-rsa-retirement');
+  await request(target, 'operator', '/' + blocked.releaseId + '/promote', {}, undefined, 409);
+  await save(target, blocked, 'blocked', 'rsa-blocked');
+  const unsafe = await candidate('candidate', 'affected');
+  await request(target, 'operator', '', { target, proposal: unsafe }, undefined, 409);
+
+  const correct = await propose(target, await candidate('candidate'));
+  assert.equal(correct.status, 'awaiting-approval', correct.finding ?? 'expected approval');
+  const id = correct.releaseId;
+  const route = '/' + id;
+  assert.equal((await approve(target, id)).status, 'approved');
+  const previous = count(await application(target), git('candidate'));
+  const promotionKey = digest(id + '/promote');
+  await request(target, 'operator', route + '/promote', {}, promotionKey);
+  await restartAfterSubmission(target, id, 'promote', 3, promotionKey);
+  await waitRelease(target, id, 'awaiting-observation');
+  assert.equal(count(await application(target), git('candidate')), previous + 1);
+
+  const live = async (variant, phase) => request(target, 'operator', route + '/observe',
+    { observation: await gatewayObserve(target, 'gateway', variant, phase) });
+  assert.equal((await live('candidate', 'deployment')).status, 'monitoring');
+  await kubectl('-n', target, 'scale', 'deployment/origin-b', '--replicas=0');
+  try {
+    await until('the controlled origin regression', async () => {
+      const data = JSON.parse((await kubectl('-n', target, 'get', 'pods', '-l', 'app=origin-b', '-o', 'json')).stdout);
+      return data.items.length === 0;
+    });
+    assert.equal((await live('candidate', 'deployment')).status, 'rollback-required');
+    const failed = await preview('affected', 'recovery-preview');
+    await request(target, 'operator', route + '/rollback', { recovery: failed }, undefined, 409);
+    assert.equal((await application(target)).spec.source.targetRevision, git('candidate'));
+    const recovery = { recovery: await preview('recovery', 'recovery-preview') };
+    const beforeRecovery = count(await application(target), git('recovery'));
+    const rollbackKey = digest(id + '/rollback');
+    await request(target, 'operator', route + '/rollback', recovery, rollbackKey);
+    await restartAfterSubmission(target, id, 'rollback', 7, rollbackKey, recovery);
+    await waitRelease(target, id, 'awaiting-observation');
+    assert.equal(count(await application(target), git('recovery')), beforeRecovery + 1);
+    assert.equal((await live('recovery', 'rollback')).status, 'rolled-back');
+  } finally {
+    await kubectl('-n', target, 'scale', 'deployment/origin-b', '--replicas=1');
+  }
+  await save(target, correct, 'rolled-back', 'rsa-recovered');
+  console.log(target + ' recovered to a separately qualified Git revision with no observed RSA dependency');
+}
+
 function expectPassingObservation(document, scope) {
   const observed = payload(document);
   const diagnostic = observed.checks.filter(item => item.verdict !== 'pass').map(item => item.id + ':' + item.reason).join(', ');
@@ -259,16 +331,21 @@ async function native(target, policy, rejected) {
 
 try {
   await startCoordinator();
-  await gateway('stage-east');
-  await gateway('stage-west');
+  if (mode === 'rsa') {
+    await rsaGateway('stage-east');
+    await rsaGateway('stage-west');
+  } else {
+    await gateway('stage-east');
+    await gateway('stage-west');
+  }
   if (mode === 'all') {
     await native('upload-staging', 'policies/upload-rotation.v1.json', 'retired-credential-accepted');
     await native('payment-staging', 'policies/payment-signing-cutover.v1.json', 'retired-key-accepted');
   }
   const version = async (command, args) => (await run(command, args)).stdout.trim();
-  const java = await run('java', ['-version']);
+  const java = mode === 'rsa' ? null : await run('java', ['-version']);
   const runtime = { node: process.version, openssl: await version('openssl', ['version']),
-    java: java.stderr.split('\n')[0], argoCD: '3.5.8',
+    java: java?.stderr.split('\n')[0] ?? null, argoCD: '3.5.8',
     kubernetes: JSON.parse(await version('kubectl', ['--context', context, 'version', '-o', 'json'])).serverVersion.gitVersion };
   writeFileSync(join(output, 'matrix.json'), JSON.stringify({ ordinal: Number(ordinal), sourceCommit, reports, continuity, runtime }, null, 2) + '\n');
 } finally {
