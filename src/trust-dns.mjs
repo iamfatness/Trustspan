@@ -3,8 +3,9 @@ import { randomInt } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { isIP, SocketAddress } from 'node:net';
 import { hash, requireShape } from './release-state.mjs';
+import { dnskeySigners, dnskeyType, rrsigType } from './trust-dnssec.mjs';
 
-const types = { A: 1, AAAA: 28, NS: 2, SOA: 6, DS: 43, CAA: 257 };
+const types = { A: 1, AAAA: 28, NS: 2, SOA: 6, DS: 43, DNSKEY: dnskeyType, CAA: 257 };
 const dnsName = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 const caaRecord = /^(?:[0-9]{1,3}) [a-z0-9]{1,15} [\x20-\x7e]{0,200}$/;
 const validCaa = value => typeof value === 'string' && caaRecord.test(value) && Number(value.split(' ')[0]) <= 255;
@@ -95,6 +96,7 @@ function readAnswers(packet, query, name, type, followCaa) {
   assert.ok(answers <= 512, 'DNS response is too large');
   const records = new Map();
   const aliases = new Map();
+  const signatures = [];
   for (let i = 0; i < answers; i++) {
     const entry = readName(packet, pos);
     const head = entry.next;
@@ -112,9 +114,15 @@ function readAnswers(packet, query, name, type, followCaa) {
       assert.ok(dnsName.test(alias.name) && (!aliases.has(entry.name) || aliases.get(entry.name) === alias.name),
         'Ambiguous CNAME response');
       aliases.set(entry.name, alias.name);
+    } else if (type === 'DNSKEY' && number === rrsigType && entry.name === name) {
+      assert.ok(length >= 20 && length <= 1296, 'Invalid DNSKEY signature');
+      const signer = readName(packet, offset + 18);
+      if (packet.readUInt16BE(offset) === dnskeyType && signer.name === name && signer.next < pos) {
+        signatures.push(Buffer.concat([packet.subarray(offset, offset + 18), packet.subarray(signer.next, pos)]).toString('base64url'));
+      }
     } else if (number === types[type]) {
       if (!records.has(entry.name)) records.set(entry.name, []);
-      records.get(entry.name).push(readValue(packet, type, offset, pos));
+      records.get(entry.name).push(type === 'DNSKEY' ? packet.subarray(offset, pos).toString('base64url') : readValue(packet, type, offset, pos));
     }
   }
   const visited = new Set();
@@ -125,7 +133,8 @@ function readAnswers(packet, query, name, type, followCaa) {
     canonical = aliases.get(canonical);
   }
   const values = ['A', 'AAAA'].includes(type) || followCaa || canonical === name ? records.get(canonical) ?? [] : [];
-  return { values, authenticated: Boolean(flags & 0x20), missing: values.length === 0, canonical };
+  return { values, authenticated: Boolean(flags & 0x20), missing: values.length === 0, canonical,
+    ...(type === 'DNSKEY' && { signatures }) };
 }
 
 async function doh(config, name, type, fetcher, followCaa = false, budget) {
@@ -153,15 +162,18 @@ function normalize(address) {
 }
 
 function zoneRules(input) {
-  requireShape(input, ['expectedNameservers', 'expectedCaa', 'requireDs']);
+  requireShape(input, ['expectedNameservers', 'expectedCaa', 'requireDs', ...(Object.hasOwn(input, 'proveDnskey') ? ['proveDnskey'] : [])]);
   assert.ok(Array.isArray(input.expectedNameservers) && input.expectedNameservers.length <= 32 &&
     input.expectedNameservers.every(name => typeof name === 'string' && dnsName.test(name.replace(/\.$/, ''))), 'Enter valid nameservers');
   assert.ok(input.expectedCaa === null || (Array.isArray(input.expectedCaa) && input.expectedCaa.length <= 32 &&
     input.expectedCaa.every(validCaa)),
   'Enter CAA records as flags, tag, and value');
   assert.ok(typeof input.requireDs === 'boolean', 'Invalid DNSSEC delegation policy');
+  assert.ok(!Object.hasOwn(input, 'proveDnskey') || typeof input.proveDnskey === 'boolean' && (!input.proveDnskey || input.requireDs),
+    'DNSKEY proof requires authenticated DS records');
   return { expectedNameservers: unique(input.expectedNameservers.map(name => name.toLowerCase().replace(/\.$/, ''))),
-    expectedCaa: input.expectedCaa === null ? null : unique(input.expectedCaa), requireDs: input.requireDs };
+    expectedCaa: input.expectedCaa === null ? null : unique(input.expectedCaa), requireDs: input.requireDs,
+    ...(input.proveDnskey && { proveDnskey: true }) };
 }
 
 function effectiveCaaRule(value) {
@@ -230,8 +242,9 @@ async function checkEffectiveCaa(config, rule, hostname, fetcher) {
   return { status: classifyEffective(rule, steps, config.requireDnssec), steps };
 }
 
-export function validateZoneAudit(audit) {
-  requireShape(audit, ['status', 'queries', 'soa', 'nameservers', 'caa', 'delegation']);
+export function validateZoneAudit(audit, zone, observedAt) {
+  requireShape(audit, ['status', 'queries', 'soa', 'nameservers', 'caa', 'delegation',
+    ...(Object.hasOwn(audit, 'dnskey') ? ['dnskey'] : [])]);
   assert.ok(['current', 'mismatch', 'unverified'].includes(audit.status));
   requireShape(audit.queries, ['SOA', 'NS', 'CAA', 'DS']);
   assert.ok(Object.values(audit.queries).every(state => ['answered', 'authenticated', 'unverified'].includes(state)));
@@ -249,11 +262,21 @@ export function validateZoneAudit(audit) {
     assert.ok([record.algorithm, record.digestType].every(value => Number.isInteger(value) && value >= 0 && value <= 255));
     assert.match(record.digest, /^(?:[a-f0-9]{2}){1,64}$/);
   }
+  if (Object.hasOwn(audit, 'dnskey')) {
+    requireShape(audit.dnskey, ['collectedAt', 'proof', 'signers']);
+    const { collectedAt, proof, signers } = audit.dnskey;
+    const age = Date.parse(observedAt) - Date.parse(collectedAt);
+    assert.ok(age >= 0 && age <= 60_000 && dnsName.test(zone), 'DNSKEY proof is outside the signed workflow check');
+    const verified = proof && audit.queries.DS === 'authenticated' ? dnskeySigners(proof, zone, audit.delegation, collectedAt) : [];
+    assert.ok(proof === null || audit.queries.DS === 'authenticated', 'DNSKEY proof requires an authenticated DS response');
+    assert.deepEqual(signers, verified, 'DNSKEY signers differ from the verified signatures');
+  }
 }
 
 function classifyZone(rule, audit, requireDnssec) {
   if (!audit.soa || !audit.nameservers.length || ['SOA', 'NS', 'CAA'].some(type => audit.queries[type] === 'unverified' ||
-    (requireDnssec && audit.queries[type] !== 'authenticated')) || (rule.requireDs && audit.queries.DS !== 'authenticated')) return 'unverified';
+    (requireDnssec && audit.queries[type] !== 'authenticated')) || (rule.requireDs && audit.queries.DS !== 'authenticated') ||
+    (rule.proveDnskey && !audit.dnskey?.signers.length)) return 'unverified';
   const exact = (expected, actual) => hash(expected) === hash(unique(actual));
   return (rule.expectedNameservers.length > 0 && !exact(rule.expectedNameservers, audit.nameservers)) ||
     (rule.expectedCaa !== null && !exact(rule.expectedCaa, audit.caa)) || (rule.requireDs && audit.delegation.length === 0) ? 'mismatch' : 'current';
@@ -272,6 +295,25 @@ async function checkZone(config, rule, name, fetcher) {
   const { SOA, NS, CAA, DS } = Object.fromEntries(results);
   const audit = { soa: SOA.values[0] ?? null, nameservers: unique(NS.values), caa: unique(CAA.values), delegation: DS.values,
     queries: Object.fromEntries(results.map(([type, observation]) => [type, observation.status])) };
+  if (rule.proveDnskey) {
+    let collectedAt = new Date().toISOString();
+    let proof = null;
+    let signers = [];
+    if (DS.status === 'authenticated' && DS.values.length) {
+      try {
+        const keys = await doh(config, name, 'DNSKEY', fetcher);
+        collectedAt = new Date().toISOString();
+        if (keys.authenticated && keys.canonical === name && keys.values.length && keys.signatures.length) {
+          const candidate = { keys: unique(keys.values), signatures: unique(keys.signatures) };
+          signers = dnskeySigners(candidate, name, DS.values, collectedAt);
+          proof = candidate;
+        }
+      } catch {
+        // Keep DNSKEY proof unverified when the approved resolver does not return usable evidence.
+      }
+    }
+    audit.dnskey = { collectedAt, proof, signers };
+  }
   return { ...audit, status: classifyZone(rule, audit, config.requireDnssec) };
 }
 
@@ -299,6 +341,7 @@ export function dnsPolicy(config, hostname) {
   const expected = unique(config.expectedAddresses.map(normalize));
   const resolverSha256 = config.resolverUrl ? hash(new URL(config.resolverUrl).href) : null;
   const zoneChecks = Object.hasOwn(config, 'zoneChecks') ? zoneRules(config.zoneChecks) : null;
+  assert.ok(!zoneChecks?.proveDnskey || config.requireDnssec, 'DNSKEY proof requires a validating resolver policy');
   const effectiveCaa = Object.hasOwn(config, 'effectiveCaa') ? effectiveCaaRule(config.effectiveCaa) : null;
   assert.ok(!(zoneChecks || effectiveCaa) || resolver === 'doh', 'Zone and effective CAA checks require a trusted DNS-over-HTTPS resolver');
   const policySha256 = hash({ zone, name, type, expected, resolverSha256, requireDnssec: config.requireDnssec,
@@ -324,6 +367,7 @@ export function matchesDnsPolicy(enrollment, observation) {
     dns.resolverSha256 !== rule.resolverSha256 || dns.policySha256 !== rule.policySha256) return false;
   const prerequisites = [];
   if (dns.zoneAudit) {
+    if (Boolean(dns.zoneAudit.dnskey) !== Boolean(rule.zoneChecks?.proveDnskey)) return false;
     if (!rule.zoneChecks || classifyZone(rule.zoneChecks, dns.zoneAudit, enrollment.config.requireDnssec) !== dns.zoneAudit.status) return false;
     prerequisites.push(dns.zoneAudit.status);
   } else if (rule.zoneChecks && dns.status === 'resolved') return false;

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash, generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkWorkflowDns, matchesDnsPolicy, validateEffectiveCaa } from '../src/trust-dns.mjs';
+import { checkWorkflowDns, matchesDnsPolicy, validateEffectiveCaa, validateZoneAudit } from '../src/trust-dns.mjs';
 import { runTrustProbe } from '../src/trust-probe.mjs';
 import { openSignedEnvelope } from '../src/operator-evidence.mjs';
 import { hash } from '../src/release-state.mjs';
@@ -19,15 +19,18 @@ const keys = generateKeyPairSync('ed25519');
 const signingKeyFile = join(root, 'observer.pem');
 writeFileSync(signingKeyFile, keys.privateKey.export({ type: 'pkcs8', format: 'pem' }));
 
-function answer(packet, flags, value, answerType) {
+function dnsResponse(packet, flags, answers) {
   const end = packet.indexOf(0, 12) + 5;
   const key = packet.subarray(0, 2);
-  const header = Buffer.from([key[0], key[1], flags >> 8, flags & 255, 0, 1, 0, value ? 1 : 0, 0, 0, 0, 0]);
-  const question = packet.subarray(12, end);
-  if (!value) return Buffer.concat([header, question]);
-  const type = answerType ?? packet.readUInt16BE(end - 4);
-  const record = Buffer.from([192, 12, type >> 8, type & 255, 0, 1, 0, 0, 0, 60, value.length >> 8, value.length & 255]);
-  return Buffer.concat([header, question, record, value]);
+  const header = Buffer.from([key[0], key[1], flags >> 8, flags & 255, 0, 1, 0, answers.length, 0, 0, 0, 0]);
+  const records = answers.flatMap(([type, value]) => [
+    Buffer.from([192, 12, type >> 8, type & 255, 0, 1, 0, 0, 0, 60, value.length >> 8, value.length & 255]), value,
+  ]);
+  return Buffer.concat([header, packet.subarray(12, end), ...records]);
+}
+
+function answer(packet, flags, value, answerType) {
+  return dnsResponse(packet, flags, value ? [[answerType ?? packet.readUInt16BE(packet.indexOf(0, 12) + 1), value]] : []);
 }
 
 async function server(name, handler) {
@@ -113,6 +116,54 @@ try {
   assert.equal(requests, 1, 'A zone policy breach must block the positive trust assertion');
   assert.equal((await checkWorkflowDns(audited, host, { fetcher: zoneFetcher({ omitDs: true }) })).status, 'mismatch');
   assert.equal((await checkWorkflowDns(audited, host, { fetcher: zoneFetcher({ validateDs: false }) })).status, 'unverified');
+  const keyPair = () => {
+    const pair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const { x, y } = pair.publicKey.export({ format: 'jwk' });
+    const wire = Buffer.concat([Buffer.from([1, 1, 3, 13]), Buffer.from(x, 'base64url'), Buffer.from(y, 'base64url')]);
+    const sum = wire.reduce((total, byte, index) => total + (index % 2 ? byte : byte << 8), 0);
+    const tag = (sum + (sum >>> 16)) & 0xffff;
+    const digest = createHash('sha256').update(wireName(config.zone)).update(wire).digest();
+    return { wire, tag, digest, ds: Buffer.concat([Buffer.from([tag >> 8, tag & 255, 13, 2]), digest]), privateKey: pair.privateKey };
+  };
+  const prior = keyPair();
+  const successor = keyPair();
+  const dnskeys = [prior.wire, successor.wire].sort(Buffer.compare);
+  const signedKeys = (signer, expirationOffset = 600) => {
+    const signatureHeader = Buffer.from([0, 48, 13, 2, 0, 0, 1, 44, 0, 0, 0, 0, 0, 0, 0, 0, signer.tag >> 8, signer.tag & 255]);
+    const now = Math.floor(Date.now() / 1000);
+    signatureHeader.writeUInt32BE(now + expirationOffset, 8);
+    signatureHeader.writeUInt32BE(now - 60, 12);
+    const owner = wireName(config.zone);
+    const records = dnskeys.flatMap(key => [owner, Buffer.from([0, 48, 0, 1, 0, 0, 1, 44, 0, key.length]), key]);
+    const signature = sign('sha256', Buffer.concat([signatureHeader, owner, ...records]), { key: signer.privateKey, dsaEncoding: 'ieee-p1363' });
+    return Buffer.concat([signatureHeader, owner, signature]);
+  };
+  const proofResolver = (signers, { expiration = 600, authenticated = true, alter = false } = {}) => async (url, request) => {
+    const packet = Buffer.from(request.body);
+    const type = packet.readUInt16BE(packet.indexOf(0, 12) + 1);
+    const signatures = signers.map(key => signedKeys(key, expiration));
+    if (alter && signatures.length) signatures[0][signatures[0].length - 1] ^= 1;
+    const records = type === 43 ? [[43, prior.ds], [43, successor.ds]] : [
+      ...dnskeys.toReversed().map(key => [48, key]), ...signatures.map(signature => [46, signature]),
+    ];
+    if (![43, 48].includes(type)) return zoneFetcher()(url, request);
+    return new Response(dnsResponse(packet, type === 48 && !authenticated ? 0x8180 : 0x81a0, records),
+      { headers: { 'content-type': 'application/dns-message' } });
+  };
+  const proofPolicy = { ...audited, zoneChecks: { ...audited.zoneChecks, proveDnskey: true } };
+  const auditProof = async (signers, options) => checkWorkflowDns(proofPolicy, host, { fetcher: proofResolver(signers, options) });
+  const priorOnly = await auditProof([prior]);
+  assert.deepEqual(priorOnly.zoneAudit.dnskey.signers.map(record => record.keyTag), [prior.tag], 'A published successor is insufficient without its signature');
+  const successorOnly = await auditProof([successor]);
+  assert.equal(successorOnly.status, 'resolved');
+  assert.deepEqual(successorOnly.zoneAudit.dnskey.signers.map(record => record.digest), [successor.digest.toString('hex')]);
+  validateZoneAudit(successorOnly.zoneAudit, config.zone, new Date().toISOString());
+  const forged = structuredClone(successorOnly.zoneAudit);
+  forged.dnskey.signers = [forged.delegation[0]];
+  assert.throws(() => validateZoneAudit(forged, config.zone, new Date().toISOString()), /verified signatures/);
+  for (const options of [{ expiration: -1 }, { authenticated: false }, { alter: true }]) {
+    assert.equal((await auditProof([successor], options)).status, 'unverified');
+  }
   const aliasHost = 'checkout.edge.example';
   const effective = { ...doh, effectiveCaa: { expected: ['0 issue ca.example'] } };
   const queried = [];
