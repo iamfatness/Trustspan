@@ -18,6 +18,7 @@
   </header>
   <main>
     <nav id="console-views" class="console-views" aria-label="Trustspan views" hidden>
+      <button id="show-incidents" type="button" class="plain" aria-pressed="false">Incidents</button>
       <button id="show-releases" type="button" class="plain" aria-pressed="true">Releases</button>
       <button id="show-inventory" type="button" class="plain" aria-pressed="false">Certificate inventory</button>
       <button id="show-retirement" type="button" class="plain" aria-pressed="false">CA retirement</button>
@@ -97,6 +98,30 @@
           <p id="retirement-counts"></p>
         </div>
         <div id="retirement-targets"></div>
+      </div>
+    </section>
+    <section id="incidents" aria-labelledby="incidents-title" hidden>
+      <div class="title-row">
+        <h1 id="incidents-title">Trust incidents</h1>
+        <button id="refresh-incidents" type="button" class="plain">Refresh</button>
+      </div>
+      <form id="incident-filters" class="incident-filters">
+        <label class="trust-field">Workflow <input name="search" type="search" maxlength="160"></label>
+        <label class="trust-field">Target <select name="target"><option value="">All accessible targets</option></select></label>
+        <label class="trust-field">Support group <input name="owner" type="search" maxlength="120"></label>
+        <label class="trust-field">State <select name="state"><option value="open">Open</option><option value="recovered">Recovered</option></select></label>
+        <button type="submit">Apply filters</button>
+      </form>
+      <p id="incident-notice" class="notice" role="status"></p>
+      <div class="incident-workbench">
+        <div>
+          <ul id="incident-list" class="incident-list" aria-label="Matching incidents"></ul>
+          <nav id="incident-pages" class="incident-pages" aria-label="Incident pages" hidden>
+            <button id="incident-previous" type="button" class="plain">Previous</button>
+            <button id="incident-next" type="button" class="plain">Next</button>
+          </nav>
+        </div>
+        <article id="incident-detail" class="incident-detail" aria-labelledby="incident-detail-title" hidden></article>
       </div>
     </section>
     <section id="trust-health" aria-labelledby="trust-health-title" hidden>
