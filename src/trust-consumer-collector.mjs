@@ -6,6 +6,7 @@ import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { signConsumerEvidence } from './trust-consumers.mjs';
+import { inspectTrustBundle } from './trust-bundles.mjs';
 
 const fields = ['targetSha256', 'workflow', 'version', 'path', 'policy', 'lane', 'vantage', 'consumer'];
 const endpoint = '/trustspan/v1/consumer-state';
@@ -29,7 +30,7 @@ function inspectProcess(socketPath, challenge, timeout) {
       response.on('error', reject);
       response.on('data', chunk => {
         bytes += chunk.length;
-        if (bytes > 8 * 1024) connection.destroy(new Error('Process attestation exceeds the response limit'));
+        if (bytes > 132 * 1024) connection.destroy(new Error('Process attestation exceeds the response limit'));
         else parts.push(chunk);
       });
       response.on('end', () => {
@@ -50,13 +51,20 @@ export function runtimeConsumerEvents(binding, snapshot, now = Date.now()) {
   if (snapshot !== null) requireShape(snapshot, ['loaded', 'exercised']);
   return ['loaded', 'exercised'].map(stage => {
     const state = snapshot?.[stage] ?? null;
+    let bundleMembers;
     if (state !== null) {
-      requireShape(state, ['digest', 'stateAt']);
+      requireShape(state, ['digest', 'stateAt', ...(Object.hasOwn(state, 'bundlePem') ? ['bundlePem'] : [])]);
       assert.match(state.digest, sha256);
       assert.ok(typeof state.stateAt === 'string' && Date.parse(state.stateAt) <= now && state.stateAt === timestamp(Date.parse(state.stateAt)),
         'Process state time must be UTC and cannot be in the future');
+      if (Object.hasOwn(state, 'bundlePem')) {
+        const bundle = inspectTrustBundle(state.bundlePem);
+        assert.equal(bundle.digest, state.digest, 'The reported CA bundle does not match the effective digest');
+        bundleMembers = bundle.members;
+      }
     }
-    return { ...binding, stage, digest: state?.digest ?? null, stateAt: state?.stateAt ?? null, observedAt: timestamp(now), validUntil: null };
+    return { ...binding, stage, digest: state?.digest ?? null, stateAt: state?.stateAt ?? null, observedAt: timestamp(now), validUntil: null,
+      ...(bundleMembers && { bundleMembers }) };
   });
 }
 

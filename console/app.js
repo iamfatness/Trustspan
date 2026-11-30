@@ -724,6 +724,24 @@ function consumerFields(parent, path, enrolled) {
     const declaredDigest = field(item, 'Declared dependency SHA-256 (optional)', 'text', rule.declaredDigest);
     declaredDigest.required = false;
     declaredDigest.pattern = '[a-f0-9]{64}';
+    const bundleFile = field(item, 'CA bundle PEM (optional)', 'file', '');
+    bundleFile.required = false;
+    bundleFile.accept = '.pem,.crt';
+    let retainedBundle;
+    if (rule.declaredBundle) {
+      retainedBundle = field(item, 'Keep registered CA bundle', 'checkbox', '');
+      retainedBundle.required = false;
+      retainedBundle.checked = true;
+      put(item, 'p', rule.declaredBundle.members.length + ' CA certificates registered', 'meta');
+      put(item, 'code', rule.declaredBundle.digest, 'trust-fingerprint');
+    }
+    const updateBundle = () => {
+      const supported = ['static-bundle', 'dynamic-source'].includes(store.value);
+      bundleFile.disabled = !supported;
+      if (retainedBundle) retainedBundle.disabled = !supported;
+    };
+    updateBundle();
+    store.addEventListener('change', updateBundle);
     const keys = Object.fromEntries([['issuer', 'Issuer'], ['distribution', 'Distribution'], ['runtime', 'Runtime']].map(([key, title]) => {
       const input = field(item, title + ' signing key digest (optional)', 'text', rule[key]);
       input.required = false;
@@ -734,17 +752,25 @@ function consumerFields(parent, path, enrolled) {
     remove.type = 'button';
     remove.addEventListener('click', () => { fields.delete(item); item.remove(); add.focus(); });
     id.required = vantage.required = false;
-    fields.set(item, { id, vantage, store, refresh, declaredDigest, keys });
+    fields.set(item, { id, vantage, store, refresh, declaredDigest, bundleFile, retainedBundle, declaredBundle: rule.declaredBundle, keys });
     return id;
   }
   for (const rule of enrolled) append(rule);
   add.addEventListener('click', () => append({}).focus());
-  return () => [...fields.values()].map(({ id, vantage, store, refresh, declaredDigest, keys }) => {
+  return () => Promise.all([...fields.values()].map(async ({ id, vantage, store, refresh, declaredDigest,
+    bundleFile, retainedBundle, declaredBundle, keys }) => {
     if (!id.value.trim()) { id.focus(); throw new Error('Enter an ID for each trust consumer, or remove its entry.'); }
+    const bundle = bundleFile.disabled ? null : bundleFile.files[0];
+    if (bundle && bundle.size > 32 * 1024) {
+      bundleFile.focus();
+      throw new Error('Choose a CA bundle no larger than 32 KiB.');
+    }
+    const bundlePem = bundle ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await bundle.arrayBuffer()) : null;
     return { id: id.value.trim(), path: path.id, vantage: vantage.value.trim() || null, store: store.value, refresh: refresh.value,
       ...(declaredDigest.value.trim() && { declaredDigest: declaredDigest.value.trim() }),
+      ...(bundlePem !== null ? { bundlePem } : retainedBundle?.checked && !retainedBundle.disabled ? { declaredBundle } : {}),
       ...Object.fromEntries(Object.entries(keys).map(([key, input]) => [key, input.value.trim() || null])) };
-  });
+  }));
 }
 
 function telemetryFields(parent, path, enrolled) {
@@ -908,7 +934,7 @@ function paintDraft(parent, row, draft) {
   const freshness = field(form, 'Check freshness (seconds)', 'number', confirmed?.maxAgeSeconds ?? 300);
   freshness.min = '60';
   freshness.max = '86400';
-  trustAction(form, 'Confirm required paths', credential => {
+  trustAction(form, 'Confirm required paths', async credential => {
     const included = required.filter(item => item.check.checked);
     if (included.some(item => (item.ldaps.value.trim() || item.ssh.value.trim()) && !item.list.value.trim())) {
       throw new Error('Add at least one observer location for the endpoint.');
@@ -948,7 +974,8 @@ function paintDraft(parent, row, draft) {
     return request('/' + row.target + '/' + draft.id + '/confirm', credential,
       { snapshot: row.snapshotHash, requiredPaths: included.map(item => item.id),
         successCriterion: criterion.value, maxAgeSeconds: Number(freshness.value), vantages, outcomes, decisions,
-        consumers: included.flatMap(item => item.consumers()), telemetry: included.flatMap(item => item.telemetry()) }, workflowRoute);
+        consumers: (await Promise.all(included.map(item => item.consumers()))).flat(),
+        telemetry: included.flatMap(item => item.telemetry()) }, workflowRoute);
   });
 }
 

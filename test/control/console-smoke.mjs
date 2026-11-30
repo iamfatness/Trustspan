@@ -17,6 +17,7 @@ import { digest, evidenceKeyId, measurement, nonce, seal, target } from '../../s
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { dnsChangeApproval } from '../../src/trust-dns-actions.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
+import { inspectTrustBundle } from '../../src/trust-bundles.mjs';
 import { signTelemetry } from '../../src/trust-telemetry.mjs';
 import { signGraphSnapshot } from '../../src/trust-graph.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
@@ -1307,7 +1308,12 @@ try {
   await page.getByLabel('Enrolled observer location (optional)').fill('east-client');
   await page.getByLabel('Trust store', { exact: true }).selectOption('static-bundle');
   await page.getByLabel('Refresh method', { exact: true }).selectOption('manual');
-  await page.getByLabel('Declared dependency SHA-256 (optional)').fill(hash('fixture old bundle'));
+  const consoleCa = join(dir, 'consumer-ca.pem');
+  execFileSync(process.env.TRUSTSPAN_OPENSSL ?? 'openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
+    '-days', '2', '-subj', '/CN=Console fixture CA', '-keyout', join(dir, 'consumer-ca-key.pem'), '-out', consoleCa], { stdio: 'pipe' });
+  const consoleBundle = inspectTrustBundle(readFileSync(consoleCa, 'utf8'));
+  await page.getByLabel('Declared dependency SHA-256 (optional)').fill(consoleBundle.digest);
+  await page.getByLabel('CA bundle PEM (optional)').setInputFiles(consoleCa);
   await page.getByLabel('Issuer signing key digest (optional)').fill(signer(issuingObserver.publicKey));
   await page.getByLabel('Distribution signing key digest (optional)').fill(signer(distributionObserver.publicKey));
   await page.getByLabel('Runtime signing key digest (optional)').fill(signer(runtimeObserver.publicKey));
@@ -1327,11 +1333,12 @@ try {
   const enrolled = await fetch(base + '/api/v1/trust-workflows/' + selected.targetId,
     { headers: { authorization: 'Bearer ' + roles.operator } }).then(response => response.json());
   assert.equal(enrolled.workflows[0].consumers[0].id, 'checkout-bundle');
-  assert.equal(enrolled.workflows[0].consumers[0].declaredDigest, hash('fixture old bundle'));
+  assert.equal(enrolled.workflows[0].consumers[0].declaredDigest, consoleBundle.digest);
+  assert.deepEqual(enrolled.workflows[0].consumers[0].declaredBundle, consoleBundle);
   assert.equal(enrolled.workflows[0].telemetry[0].source, 'edge-listener');
   const nextDigest = hash('fixture successor bundle');
   for (const [stage, digest, source] of [['issued', nextDigest, issuingObserver], ['distributed', nextDigest, distributionObserver],
-    ['loaded', hash('fixture old bundle'), runtimeObserver]]) {
+    ['loaded', consoleBundle.digest, runtimeObserver]]) {
     const at = new Date().toISOString();
     const observation = signConsumerEvidence({ targetSha256: selected.targetSha256, workflow: 'checkout', version: enrolled.workflows[0].version,
       path: edges[0].id, policy, lane: 'live', vantage: 'east-client', consumer: 'checkout-bundle',
@@ -1343,8 +1350,8 @@ try {
   const runtimeEvent = { targetSha256: selected.targetSha256, workflow: 'checkout', version: enrolled.workflows[0].version,
     path: edges[0].id, policy, lane: 'live', vantage: 'east-client', consumer: 'checkout-bundle',
     observedAt: observedProcess, validUntil: null };
-  const processLoad = signConsumerEvidence({ ...runtimeEvent, stage: 'loaded', digest: hash('fixture old bundle'),
-    stateAt: observedProcess }, runtimeObserver.privateKey);
+  const processLoad = signConsumerEvidence({ ...runtimeEvent, stage: 'loaded', digest: consoleBundle.digest,
+    stateAt: observedProcess, bundleMembers: consoleBundle.members }, runtimeObserver.privateKey);
   const processUse = signConsumerEvidence({ ...runtimeEvent, stage: 'exercised', digest: null, stateAt: null }, runtimeObserver.privateKey);
   assert.equal((await send('collector', 'consumer', processLoad)).status, 403);
   assert.equal((await send('approver', 'consumer-runtime', [processLoad, processUse])).status, 403);
@@ -1395,7 +1402,7 @@ try {
   await settingsView.selectOption('impact');
   await page.getByRole('heading', { name: 'Workflow impact' }).waitFor();
   await page.getByLabel('Dependency type').selectOption('consumer-digest');
-  await page.getByLabel('Dependency', { exact: true }).selectOption(hash('fixture old bundle'));
+  await page.getByLabel('Dependency', { exact: true }).selectOption(consoleBundle.digest);
   await page.getByRole('button', { name: 'Assess impact' }).focus();
   await page.keyboard.press('Enter');
   const consumerMatch = page.getByText(/Observed at trust consumer · east-client · .* · Payments support/);
@@ -1410,6 +1417,18 @@ try {
     }
   }
   await page.getByLabel('Dependency type').selectOption('certificate');
+  await page.getByLabel('Dependency', { exact: true }).selectOption(consoleBundle.members[0]);
+  await page.getByRole('button', { name: 'Assess impact' }).click();
+  const bundleImpact = page.getByText('CA found in bundle SHA-256', { exact: true }).locator('..');
+  await bundleImpact.getByText(consoleBundle.digest, { exact: true }).waitFor();
+  await bundleImpact.getByText(/^Containing bundle loaded/).waitFor();
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    await page.setViewportSize({ width: 390, height: 900 });
+    await bundleImpact.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-bundle-impact-390.png'),
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
   await page.getByLabel('Dependency', { exact: true }).selectOption(meshIssuer);
   await page.getByRole('button', { name: 'Assess impact' }).focus();
   await page.keyboard.press('Enter');
@@ -1429,6 +1448,10 @@ try {
     }
   }
   await settingsView.selectOption('cbom');
+  const bundleDetails = page.getByText('CA trust bundle · checkout-bundle · Current runtime evidence', { exact: true });
+  await bundleDetails.focus();
+  await page.keyboard.press('Enter');
+  await bundleDetails.locator('..').getByText(consoleBundle.members[0], { exact: true }).waitFor();
   const meshDetails = page.getByText(/Verified mTLS client certificates · edge-listener/);
   await meshDetails.focus();
   await page.keyboard.press('Enter');

@@ -110,6 +110,11 @@
             <dd>One trust bundle links the checkout verifier and a declared settlement partner to the same workflow. The fixture shows signed use of the old bundle at checkout and a separate potential dependency at the partner, whose runtime is unobserved. After checkout reloads, the partner remains in the impact report with its support group and evidence gap.</dd>
             <dd class="report-actions"><a href="/evidence/partner-consumer-impact.json">Signed partner consumer impact report</a></dd>
           </div>
+          <div id="ca-bundle-impact">
+            <dt>CA certificate impact across trust bundles</dt>
+            <dd>Start with one CA certificate and trace it through the exact bundle to the checkout verifier and an enrolled settlement partner. The Linux fixture signs the CA fingerprints from the live bundle. After the verifier reloads and checkout succeeds with the replacement, the old CA remains visible through the partner’s declared bundle.</dd>
+            <dd class="report-actions"><a href="/evidence/ca-bundle-impact.json">Signed CA bundle impact report</a></dd>
+          </div>
           <div>
             <dt>Windows certificate monitoring and deployment</dt>
             <dd>Verify the certificate a listener serves, approve an exact WinRM change, and verify both deployment and rollback on the required endpoint.</dd>

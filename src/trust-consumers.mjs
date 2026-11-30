@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { checkStream } from './trust-vantages.mjs';
+import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
 
 const stages = ['issued', 'distributed', 'loaded', 'exercised'];
 const roles = { issued: 'issuer', distributed: 'distribution', loaded: 'runtime', exercised: 'runtime' };
@@ -21,7 +22,8 @@ export function validateConsumerRules(value, paths, keys, vantages = {}, otherSi
   const keyRoles = new Map();
   for (const rule of value) {
     requireShape(rule, ['id', 'path', 'vantage', 'store', 'refresh', 'issuer', 'distribution', 'runtime',
-      ...(Object.hasOwn(rule, 'declaredDigest') ? ['declaredDigest'] : [])]);
+      ...(Object.hasOwn(rule, 'declaredDigest') ? ['declaredDigest'] : []),
+      ...(Object.hasOwn(rule, 'declaredBundle') ? ['declaredBundle'] : [])]);
     assert.match(rule.id, identifier, 'Use a lowercase consumer identifier');
     assert.ok(!consumers.has(rule.id), 'Consumer identifiers must be distinct across the workflow');
     assert.ok(pathsById.has(rule.path), 'Consumer is outside required paths');
@@ -30,6 +32,14 @@ export function validateConsumerRules(value, paths, keys, vantages = {}, otherSi
       'Choose an enrolled observer location for this consumer');
     assert.ok(stores.includes(rule.store) && refreshModes.includes(rule.refresh), 'Choose the store type and refresh mode');
     if (Object.hasOwn(rule, 'declaredDigest')) assert.match(rule.declaredDigest, sha256, 'Use a SHA-256 digest for the declared consumer dependency');
+    if (Object.hasOwn(rule, 'declaredBundle')) {
+      assert.ok(bundleStores.includes(rule.store), 'Select a trust bundle store for CA membership');
+      requireShape(rule.declaredBundle, ['digest', 'members']);
+      assert.match(rule.declaredBundle.digest, sha256);
+      validateBundleMembers(rule.declaredBundle.members);
+      assert.ok(!rule.declaredDigest || rule.declaredDigest === rule.declaredBundle.digest,
+        'The declared digest must match the uploaded bundle exactly');
+    }
     consumers.add(rule.id);
     for (const role of ['issuer', 'distribution', 'runtime']) {
       const signer = rule[role];
@@ -43,32 +53,67 @@ export function validateConsumerRules(value, paths, keys, vantages = {}, otherSi
   return [...value].sort((a, b) => a.id.localeCompare(b.id));
 }
 
-export function consumerAssociation(row, digest, context) {
-  const { rule } = row;
-  const declared = rule.declaredDigest === digest;
-  const matching = stages.flatMap(stage => {
-    const { event, status } = row.stages[stage];
-    return event?.digest === digest ? [{ stage, status, at: event.observedAt }] : [];
-  });
-  if (!declared && !matching.length) return null;
+function currentConsumerStage(row, stage, context) {
+  const event = row.stages[stage].event;
+  if (!event || !['loaded', 'exercised'].includes(stage)) return false;
   const at = Date.parse(context.at);
   const age = context.maxAgeSeconds * 1000;
-  const observed = matching.some(({ stage, at: seen }) => {
-    if (!['loaded', 'exercised'].includes(stage) || seen < context.since || Date.parse(seen) + age <= at) return false;
-    const used = row.stages[stage].event.stateAt;
-    return stage === 'loaded' || (used >= context.since && Date.parse(used) + age > at);
+  if (event.observedAt < context.since || Date.parse(event.observedAt) + age <= at) return false;
+  return stage === 'loaded' || (event.stateAt >= context.since && Date.parse(event.stateAt) + age > at);
+}
+
+export function consumerAssociation(row, digest, context, kind = 'consumer-digest') {
+  const { rule } = row;
+  const direct = kind === (rule.store === 'certificate-pin' ? 'certificate' : 'consumer-digest');
+  const declaredMember = kind === 'certificate' && rule.declaredBundle?.members.includes(digest);
+  const declared = direct && (rule.declaredDigest === digest || rule.declaredBundle?.digest === digest) || Boolean(declaredMember);
+  const bundles = new Set(declaredMember ? [rule.declaredBundle.digest] : []);
+  const matching = stages.flatMap(stage => {
+    const { event, status } = row.stages[stage];
+    const member = kind === 'certificate' && event?.bundleMembers?.includes(digest);
+    if (member) bundles.add(event.digest);
+    return direct && event?.digest === digest || member || (declaredMember && event?.digest === rule.declaredBundle.digest) ?
+      [{ stage, status, at: event.observedAt }] : [];
   });
+  if (!declared && !matching.length) return null;
+  const observed = matching.some(({ stage }) => currentConsumerStage(row, stage, context));
   return { id: rule.id, store: rule.store, refresh: rule.refresh, declared, matching, observed,
-    load: row.stages.loaded.status, use: row.stages.exercised.status };
+    load: row.stages.loaded.status, use: row.stages.exercised.status,
+    ...(bundles.size && { bundles: [...bundles].sort() }) };
+}
+
+export function consumerBundles(row, context) {
+  const declared = row.rule.declaredBundle;
+  const bundles = new Map();
+  function add(bundle, source, current) {
+    const key = hash(bundle);
+    const prior = bundles.get(key) ?? { ...bundle, consumer: row.rule.id, sources: [], current: false };
+    prior.sources.push(source);
+    prior.current ||= current;
+    bundles.set(key, prior);
+  }
+  if (declared) add(declared, 'declared', false);
+  for (const stage of stages) {
+    const event = row.stages[stage].event;
+    if (!event?.digest) continue;
+    const members = event.bundleMembers ?? (event.digest === declared?.digest ? declared.members : null);
+    if (members) add({ digest: event.digest, members }, stage, currentConsumerStage(row, stage, context));
+  }
+  return [...bundles.values()];
 }
 
 export function validateConsumerEvidence(event) {
   requireShape(event, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'version', 'path', 'policy', 'lane', 'vantage',
-    'consumer', 'stage', 'digest', 'stateAt', 'observedAt', 'validUntil']);
+    'consumer', 'stage', 'digest', 'stateAt', 'observedAt', 'validUntil',
+    ...(Object.hasOwn(event, 'bundleMembers') ? ['bundleMembers'] : [])]);
   for (const key of ['targetSha256', 'version', 'path', 'policy']) assert.match(event[key], sha256);
   for (const key of ['workflow', 'consumer']) assert.match(event[key], identifier);
   if (event.vantage !== null) assert.match(event.vantage, identifier);
   if (event.digest !== null) assert.match(event.digest, sha256);
+  if (Object.hasOwn(event, 'bundleMembers')) {
+    assert.ok(event.digest, 'Bundle members require an observed digest');
+    validateBundleMembers(event.bundleMembers);
+  }
   assert.ok(stages.includes(event.stage) && ['live', 'rehearsal'].includes(event.lane), 'Invalid consumer stage or lane');
   assert.ok(validTime(event.observedAt), 'Invalid consumer observation time');
   if (event.digest === null) assert.equal(event.stateAt, null, 'An unknown digest has no attested change time');
@@ -85,6 +130,12 @@ export function signConsumerEvidence(event, key) {
 export function matchConsumer(event, signer, rule) {
   assert.ok(rule && event.consumer === rule.id && event.path === rule.path && event.vantage === rule.vantage &&
     signer === rule[roles[event.stage]], 'Consumer observation is outside its enrolled path, location, stage, or signer');
+  if (event.bundleMembers) {
+    assert.ok(bundleStores.includes(rule.store), 'Consumer is not enrolled for bundle observations');
+    if (event.digest === rule.declaredBundle?.digest) {
+      assert.deepEqual(event.bundleMembers, rule.declaredBundle.members, 'Observed membership conflicts with the enrolled bundle');
+    }
+  }
 }
 
 function summarize(rule, records, expected, at, since, maxAgeSeconds) {

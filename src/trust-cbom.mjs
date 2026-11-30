@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { hash } from './release-state.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { sshOperation } from './trust-ssh.mjs';
+import { consumerBundles } from './trust-consumers.mjs';
 
 const property = (name, value) => ({ name: 'trustspan:' + name, value: String(value) });
 const asset = (name, reference, cryptoProperties, properties = []) =>
@@ -116,6 +117,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
   }
   for (const workflow of workflows) {
     const peerSources = workflow.runtimeStatus?.length ? trust.telemetry.verifiedPeers(workflow, scope, now) : [];
+    const bundleContext = { at: new Date(now).toISOString(), since: workflow.monitoringSince, maxAgeSeconds: workflow.maxAgeSeconds };
     const checks = workflow.health.paths.flatMap(item => pathChecks(item).map(check => ({ ...check, path: item.path })));
     for (const check of checks) {
       const fresh = Date.parse(check.expiresAt) > now;
@@ -130,9 +132,12 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       const verifiers = (check.decisions ?? []).map(({ decision, purpose, status, observedAt }) => ({ purpose, status, observedAt,
         ...(decision && { profile: decision.profile, credential: decision.credentialSha256, artifact: decision.artifactSha256 ?? null }) }));
       const peerEvidence = peerSources.filter(item => item.path === check.path.id && item.vantage === (check.vantage ?? null));
+      const bundles = (workflow.consumerState ?? []).filter(({ rule }) =>
+        rule.path === check.path.id && rule.vantage === (check.vantage ?? null)).flatMap(row => consumerBundles(row, bundleContext));
       const row = { workflow: workflow.name, from: check.path.from.name, to: check.path.to.name,
         status: check.status, observedAt: check.observedAt, transport, verifiers, ...(ssh && { ssh }),
         ...(peerEvidence.length && { peerEvidence }),
+        ...(bundles.length && { bundles }),
         ...(check.vantage && { vantage: check.vantage }) };
       rows.push(row);
       const pathRef = ref('path', { workflow: workflow.id, path: check.path.id, ...(check.vantage && { vantage: check.vantage }) });
@@ -142,6 +147,25 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       const app = { name: 'Workflow path ' + pathRef.slice(-12), 'bom-ref': pathRef, properties: [] };
       services.push(app);
       if (ssh) addSsh(app, enrollment, fresh ? check.ssh : null, check.observedAt);
+      for (const bundle of bundles) {
+        const reference = ref('trust-bundle', { digest: bundle.digest, members: bundle.members });
+        if (!components.has(reference)) {
+          const component = asset('CA trust bundle ' + bundle.digest.slice(0, 12), reference,
+            { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'credential' } });
+          component.hashes = [{ alg: 'SHA-256', content: bundle.digest }];
+          components.set(reference, component);
+        }
+        const memberRefs = bundle.members.map(sha256 => {
+          const member = ref('certificate', sha256);
+          if (!components.has(member)) addCertificate({ sha256 });
+          return member;
+        });
+        addUses(reference, memberRefs);
+        app.properties.push(property('ca-bundle', JSON.stringify({
+          ref: reference, consumer: bundle.consumer, sources: bundle.sources, current: bundle.current,
+        })));
+        if (bundle.current) addUses(pathRef, [reference]);
+      }
       for (const source of peerEvidence) {
         app.properties.push(property('mtls-source', source.source), property('mtls-source-coverage', JSON.stringify({
           source: source.source, status: source.status, truncated: source.truncated,

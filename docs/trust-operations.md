@@ -475,6 +475,8 @@ In **Trust health**, open a discovered workflow and expand **Trust consumers** o
 
 For an embedded client or an external partner, enter the known dependency under **Declared dependency SHA-256**. Use the canonical digest of the exact bundle or pinned material. In **Workflow impact**, select **Certificate** for a certificate pin or **Consumer trust material** for another trust store. The report shows the enrolled path, location, support group, refresh method, and matching signed stages. A declaration remains a potential dependency until current load or use evidence is available. Update the declaration when the owner confirms that the configured pin changed.
 
+For a bundle-backed consumer, upload the exact CA-only file under **CA bundle PEM** when the application or partner can supply it. Trustspan records SHA-256 of the file bytes and the DER fingerprint of each CA. PEM files can contain up to 32 CA certificates and can be up to 32 KiB. If a declared digest is present, it must match the file byte for byte. Select **Certificate** in Workflow impact to trace a CA fingerprint through the bundle to its consumers. Cryptographic inventory and the CycloneDX export show the bundle and member certificates with their sources. A declared bundle stays visible when runtime use is unverified.
+
 Collectors submit one signed observation per stage. Use a canonical SHA-256 digest for the same certificate, public key, artifact, or bundle across every source for a consumer. Record that digest at each stage from the actual source. The process collector must get effective state from the process or verifier. A manifest, file on disk, or sync receipt can establish distribution.
 
 | Stage | Source and required observation |
@@ -492,6 +494,8 @@ node src/trust-consumers.mjs consumer-observation.json
 ~~~
 
 On Linux, the process collector can read load and use state directly from an application or verifier. Use `processConsumerResponder(binding, readState)` on a Unix-domain socket in a private directory. Restrict access to the workload user and its collector group. Supply the same enrolled binding to the responder and collector, including the current workflow version and policy. Return `loaded` and `exercised` as `{ digest, stateAt }` records or null. Publish load state after the application installs the effective in-memory configuration, and use state after an operation succeeds with that configuration. The operation should preserve the digest it actually used even if it finishes after a refresh.
+
+To discover CA membership automatically, include `bundlePem` in the load or use record with the exact PEM bytes used by the process. The collector checks that those bytes match the digest and signs only the certificate fingerprints, stage and scope. Preserve the bytes associated with the effective in-memory configuration when the backing file changes.
 
 The collector config contains `binding`, `signingKeyFile`, and absolute `socketPath`. The binding uses the same fields as a signed consumer observation through `consumer`. Optionally add `coordinator` with its `origin`, `target`, and `tokenEnv` and give it a target-scoped collector token. The collector submits both signed stages together to `/api/v1/trust-workflows/{target}/{workflow}/consumer-runtime`. When the socket is unavailable it records unknown load and use state. Each request is read-only and uses a fresh challenge to reject cached responses.
 
