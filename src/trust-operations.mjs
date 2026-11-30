@@ -51,8 +51,9 @@ export class TrustOperations {
   }
 
   snapshot(target) {
-    return parsed(this.db.prepare('SELECT document FROM trust_discovery WHERE scope=?')
+    const raw = parsed(this.db.prepare('SELECT document FROM trust_discovery WHERE scope=?')
       .get(this.scope(target).selected.targetSha256));
+    return this.topology ? this.topology.snapshot(target, raw) : raw;
   }
 
   bindings(target) {
@@ -204,7 +205,8 @@ export class TrustOperations {
       const owner = edgeOwner ?? discovery?.entry.ci?.support ?? workflow.entry.ci.support;
       return { path, owner, ownerSource: edgeOwner ? 'path' : 'workflow-fallback', status,
         confirmedFailure: status === 'policy-violation' || (status === 'broken' && state(previous) === 'broken'),
-        observedAt: latest?.observedAt ?? null, detail: latest?.detail ?? null, retirement: latest?.retirement ?? null, evidence: latest?.document ?? null };
+        observedAt: latest?.observedAt ?? null, identitySha256: latest?.identitySha256 ?? null,
+        detail: latest?.detail ?? null, retirement: latest?.retirement ?? null, evidence: latest?.document ?? null };
     });
     const state = ['policy-violation', 'broken', 'unverified', 'healthy'].find(value => paths.some(path => path.status === value));
     return { state, paths };
@@ -308,12 +310,24 @@ export class TrustOperations {
       if (webhook) destinations.push({ id: 'webhook', ...webhook, payload: event });
       const slackGroups = event.recipients.map(group => config.slackByGroup?.[group] ?? config.slackDefaultEnv).filter(Boolean);
       const escapeSlack = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+      const lines = event.findings.map(item => [item.from + ' → ' + item.to, item.status, item.detail].filter(Boolean).join(' · '));
+      const title = event.name + ' · ' + event.kind;
       for (const variable of new Set(slackGroups)) {
-        const lines = event.findings.map(item => [item.from + ' → ' + item.to, item.status, item.detail]
-          .filter(Boolean).map(escapeSlack).join(' · '));
         destinations.push({ id: 'slack:' + variable, url: process.env[variable],
-          payload: { text: [escapeSlack(event.name + ' · ' + event.kind), ...lines].join('\n'),
+          payload: { text: [title, ...lines].map(escapeSlack).join('\n'),
             mrkdwn: false, unfurl_links: false, unfurl_media: false } });
+      }
+      for (const route of config.routes ?? []) {
+        if (route.group && !event.recipients.includes(route.group)) continue;
+        let payload = event;
+        if (route.type === 'slack') payload = { text: [title, ...lines].map(escapeSlack).join('\n'), mrkdwn: false,
+          unfurl_links: false, unfurl_media: false };
+        if (route.type === 'teams') payload = { type: 'message', attachments: [{
+          contentType: 'application/vnd.microsoft.card.adaptive', contentUrl: null,
+          content: { type: 'AdaptiveCard', version: '1.2', body: [{ type: 'TextBlock', text: title, weight: 'Bolder', wrap: true },
+            ...lines.map(text => ({ type: 'TextBlock', text, wrap: true }))] },
+        }] };
+        destinations.push({ id: route.type + ':' + route.id, url: route.url, payload });
       }
       try {
         assert.ok(destinations.length, 'No route configured for this incident');

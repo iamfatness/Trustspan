@@ -126,3 +126,23 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .trust-draft { padding-block: .6rem; }
 .trust-draft summary { cursor: pointer; }
 #trust-rollouts { margin-top: 1.5rem; }
+
+.trust-settings-bar { display: flex; flex-wrap: wrap; gap: .75rem 1.25rem; margin: 1rem 0; }
+.trust-settings-bar .trust-field { width: min(16rem, 100%); }
+.trust-settings-form { display: grid; gap: .8rem; }
+.trust-settings-form > button { justify-self: start; }
+.trust-connector-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; }
+@media (max-width: 760px) { .trust-connector-grid { grid-template-columns: 1fr; gap: .8rem; } }
+.trust-settings-section { padding: 1rem 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.trust-settings-section > h2 { margin: 0 0 .55rem; font-size: 1.2rem; }
+.trust-settings-section .trust-field { margin: .45rem 0; }
+.trust-field :is(select, textarea, input:not([type="checkbox"])) {
+  width: 100%; min-width: 0; border: 1px solid #899e96; border-radius: .38rem; padding: .45rem .55rem;
+  background: var(--sheet); color: var(--ink); font: inherit;
+}
+.trust-field textarea { resize: vertical; min-height: 5rem; }
+.trust-field :is(select, textarea):focus-visible { outline: 3px solid #12795e; outline-offset: 2px; }
+.trust-field:has(input[type="checkbox"]) { display: flex; align-items: center; gap: .6rem; }
+.trust-field input[type="checkbox"] { width: auto; flex: none; order: -1; }
+.trust-notification { max-width: 36rem; min-width: 0; margin: .65rem 0; padding: .85rem; border: 1px solid var(--line); }
+.trust-fingerprint { display: block; overflow-wrap: anywhere; }

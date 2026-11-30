@@ -21,6 +21,7 @@ const coordinator = key();
 const observer = key();
 const approver = key();
 const access = randomBytes(32).toString('hex');
+const adminAccess = randomBytes(32).toString('hex');
 const manifest = { schemaVersion: 1, targetId: 'checkout-stage', environment: 'staging', topology: 'operator-runner',
   profile: 'gateway-tls', policySha256: hash('live-checkout-policy') };
 const selected = target(manifest);
@@ -53,6 +54,7 @@ const workflowResponse = 'Checkout authorized and settlement queued';
 const expectedBodySha256 = createHash('sha256').update(workflowResponse).digest('hex');
 let paymentsSupport = 'payments operations';
 const receipts = [];
+const teamsReceipts = [];
 const fixtureErrors = [];
 let fixture;
 let outsider;
@@ -100,7 +102,8 @@ try {
       }
       if (url.pathname.endsWith('/query:poll')) {
         assert.equal(req.headers.authorization, 'Bearer dt-access');
-        const query = url.searchParams.get('request-token');
+        const supplied = url.searchParams.get('request-token');
+        const query = supplied.startsWith('smartscapeEdges') ? 'topology' : supplied.startsWith('fetch spans') ? 'traces' : supplied;
         const at = new Date().toISOString();
         const tables = {
           topology: [{ from: 'SERVICE-checkout', to: 'SERVICE-payments', fromName: 'Checkout gateway', toName: 'Payments API' }],
@@ -125,6 +128,10 @@ try {
         receipts.push(JSON.parse(await body(req)));
         return res.writeHead(204).end();
       }
+      if (url.pathname === '/teams') {
+        teamsReceipts.push(JSON.parse(await body(req)));
+        return res.writeHead(202).end();
+      }
       res.writeHead(404).end();
     } catch (error) {
       fixtureErrors.push(error.message);
@@ -140,7 +147,8 @@ try {
   const base = 'http://127.0.0.1:' + port;
   const config = files('coordinator.json', { schemaVersion: 1, targets: [{ verification, argo: null,
     coordinatorKeyPath: files('coordinator.pem', coordinator.privateKey) }],
-  principals: [{ id: 'operator', role: 'operator', targets: [manifest.targetId], approvalKeyId: null, tokenSha256: digest(access) }] });
+  principals: [{ id: 'operator', role: 'operator', targets: [manifest.targetId], approvalKeyId: null, tokenSha256: digest(access) },
+    { id: 'admin', role: 'admin', targets: [manifest.targetId], approvalKeyId: null, tokenSha256: digest(adminAccess) }] });
   const integrations = files('integrations.json', { schemaVersion: 1, targets: { [manifest.targetId]: {
     entries: [{ id: 'checkout', name: 'Checkout', entity: 'SERVICE-checkout', route: '/checkout' }],
     dynatrace: { origin, topologyQuery: 'topology', traceQuery: 'traces',
@@ -153,6 +161,7 @@ try {
     windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
     env: { ...process.env, TRUSTSPAN_INTEGRATIONS_CONFIG: integrations, TRUSTSPAN_PORT: String(port),
       TRUSTSPAN_HOST: '127.0.0.1', TRUSTSPAN_TLS_CERT: '', TRUSTSPAN_TLS_KEY: '', NODE_EXTRA_CA_CERTS: trusted.cert,
+      TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: randomBytes(32).toString('hex'), TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS: origin,
       FIXTURE_DT_ID: 'fixture-dt', FIXTURE_SN_ID: 'fixture-sn', FIXTURE_SECRET: 'fixture-only', FIXTURE_WEBHOOK_TOKEN: 'fixture-webhook' },
   });
   childExit = once(child, 'exit');
@@ -224,6 +233,43 @@ try {
   const evidence = await api('/checkout/rehearse', { policy, since });
   const verified = verifyTrustExport(evidence, 'workflow-rehearsal', verificationScope(verification));
   assert.equal(verified.status, 'healthy');
+
+  async function setup(action, role, value) {
+    const headers = { authorization: 'Bearer ' + (role === 'admin' ? adminAccess : access) };
+    if (value !== undefined) headers['content-type'] = 'application/json';
+    return fetch(base + '/api/v1/trust-settings/' + manifest.targetId + '/' + action, { headers,
+      ...(value !== undefined && { method: 'POST', body: JSON.stringify(value) }) });
+  }
+  assert.equal((await setup('integrations', 'operator')).status, 403);
+  assert.equal((await setup('access', 'admin', { principal: 'operator', integrations: true, topology: true })).status, 200);
+  const activation = await setup('integrations', 'operator', { revision: null, config: {
+    entry: { id: 'checkout', name: 'Directly configured checkout', entity: '', route: '/checkout' },
+    dynatrace: { origin, authMode: 'bearer', resource: '', topologyQuery: '', traceQuery: '', syntheticQuery: '' },
+    serviceNow: { origin, authMode: 'bearer', ciIds: ['checkout', 'payments', 'settlement'].map(ciId),
+      relationshipDepth: 0, relationshipTypeIds: [], fields: { owner: 'owned_by', support: 'support_group',
+        change: 'change_control', criticality: 'business_criticality' } },
+    refreshSeconds: 300, notifications: [{ id: 'operations', type: 'teams', group: ciId(paymentsSupport) }],
+  }, credentials: { dynatraceToken: 'dt-access', serviceNowToken: 'sn-access', 'route:operations': origin + '/teams?sig=fixture' } });
+  const response = await activation.text();
+  assert.equal(activation.status, 200, response);
+  assert.doesNotMatch(response, /dt-access|sn-access|sig=fixture/);
+  await until('console-configured discovery', async () => (await api('')).snapshot.workflows[0].name === 'Directly configured checkout');
+  const firstMap = await (await setup('topology', 'operator')).json();
+  assert.ok(firstMap.certificates.some(cert => cert.services.some(item => item.source === 'observed')));
+  const edit = await setup('topology', 'operator', { revision: firstMap.revision, kind: 'service', id: 'manual:partner',
+    value: { name: 'Manually enrolled partner', ci: ciId('settlement') } });
+  assert.equal(edit.status, 200);
+  assert.equal((await setup('discover', 'operator', {})).status, 202);
+  await until('manual service after discovery', async () => {
+    const state = await api('');
+    return !state.discovery.refreshing && state.snapshot.services.some(service => service.id === 'manual:partner');
+  });
+  for (let i = 0; i < 2; i++) {
+    await delay(5);
+    await postProbe(payments.id, { url: badOrigin });
+  }
+  const adaptiveCard = await until('Teams fixture delivery', () => teamsReceipts[0]);
+  assert.equal(adaptiveCard.attachments[0].contentType, 'application/vnd.microsoft.card.adaptive');
   assert.deepEqual(fixtureErrors, []);
   if (process.env.TRUSTSPAN_CONNECTED_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_CONNECTED_EVIDENCE, JSON.stringify({

@@ -102,6 +102,7 @@ export class TrustRollouts {
     const workflow = this.trust.workflow(plan.target, plan.workflowId);
     assert.equal(workflow.version, plan.version, 'Workflow changed since rollout was planned');
     assert.equal(this.trust.newPaths(plan.target, workflow).length, 0, 'Review newly discovered paths before advancing the rollout');
+    assert.ok(!this.trust.topology?.hasHiddenRequiredPath(plan.target, workflow), 'Review the hidden required path before advancing the rollout');
     return workflow;
   }
 

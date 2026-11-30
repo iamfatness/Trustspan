@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict';
+import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
+
+const entityId = /^[a-zA-Z0-9:_./-]{1,180}$/;
+const ciId = /^[a-f0-9]{32}$/;
+
+export class TrustTopology {
+  constructor(trust, readInventory) {
+    this.trust = trust;
+    this.db = trust.db;
+    this.readInventory = readInventory;
+    this.db.exec('CREATE TABLE IF NOT EXISTS trust_topology_edits (scope TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL,' +
+      ' document TEXT NOT NULL, PRIMARY KEY(scope,kind,id));' +
+      'CREATE TABLE IF NOT EXISTS trust_topology_history (scope TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,' +
+      ' document TEXT NOT NULL, at TEXT NOT NULL);');
+  }
+
+  scope(target) {
+    return this.trust.scope(target).selected.targetSha256;
+  }
+
+  corrections(target) {
+    return this.db.prepare('SELECT kind,id,document FROM trust_topology_edits WHERE scope=? ORDER BY kind,id').all(this.scope(target))
+      .map(({ kind, id, document }) => ({ kind, id, value: JSON.parse(document) }));
+  }
+
+  snapshot(target, raw) {
+    const corrections = this.corrections(target);
+    if (!raw && !corrections.length) return null;
+    const observed = structuredClone(raw ?? { workflows: [], unmatched: [], ciOptions: [], ciRecords: [], services: [] });
+    const entities = new Map((observed.services ?? []).map(item => [item.id, item]));
+    const cis = new Map((observed.ciRecords ?? []).map(item => [item.id, item]));
+    for (const workflow of observed.workflows) {
+      entities.set(workflow.entry.id, workflow.entry);
+      for (const edge of workflow.edges) {
+        entities.set(edge.from.id, edge.from);
+        entities.set(edge.to.id, edge.to);
+      }
+    }
+    for (const { kind, id, value } of corrections) {
+      if (kind !== 'service') continue;
+      const current = entities.get(id);
+      entities.set(id, { ...current, id, name: value.name,
+        ci: value.ci === null ? current?.ci ?? null : cis.get(value.ci) ?? null, manual: true });
+    }
+    for (const workflow of observed.workflows) {
+      workflow.entry = entities.get(workflow.entry.id);
+      for (const edge of workflow.edges) {
+        edge.from = entities.get(edge.from.id);
+        edge.to = entities.get(edge.to.id);
+      }
+    }
+    for (const { kind, id, value } of corrections) {
+      if (kind !== 'workflow') continue;
+      const entry = entities.get(value.entry);
+      if (!entry) continue;
+      const known = observed.workflows.find(item => item.id === id);
+      if (known) {
+        known.name = value.name;
+        continue;
+      }
+      const ingress = { id: 'entry:' + id, name: value.name, ci: entry.ci, manual: true };
+      entities.set(ingress.id, ingress);
+      observed.workflows.push({ id, name: value.name, entry, edges: [
+        { id: hash({ from: ingress.id, to: entry.id }), from: ingress, to: entry, sources: ['configured-entry'], lastSeen: null },
+      ] });
+    }
+    for (const { kind, value } of corrections) {
+      if (kind !== 'path') continue;
+      const id = hash({ from: value.from, to: value.to });
+      const workflow = observed.workflows.find(item => item.id === value.workflow);
+      if (!workflow) continue;
+      if (value.hidden) {
+        workflow.edges = workflow.edges.filter(edge => edge.id !== id);
+        continue;
+      }
+      const from = entities.get(value.from);
+      const to = entities.get(value.to);
+      if (!from || !to) continue;
+      const edge = workflow.edges.find(item => item.id === id);
+      if (edge) edge.sources = [...new Set([...edge.sources, 'manual'])];
+      else workflow.edges.push({ id, from, to, sources: ['manual'], lastSeen: null });
+    }
+    observed.services = [...entities.values()];
+    observed.unmatched = observed.unmatched.filter(row => {
+      const service = entities.get(row.id);
+      return !service?.ci?.owner || !service?.ci?.support;
+    });
+    return observed;
+  }
+
+  map(target) {
+    const snapshot = this.trust.snapshot(target);
+    const current = this.trust.list(target).flatMap(workflow => this.trust.evaluate(target, workflow, workflow.policy,
+      Date.now(), workflow.monitoringSince).paths.map(item => ({ workflow: workflow.id, ...item })));
+    const inventory = this.readInventory(target);
+    const certificates = new Map();
+    function add(certificate, source, observedAt, coverage = null) {
+      const saved = certificates.get(certificate.sha256) ?? { ...certificate, sources: [], paths: [], services: [] };
+      if (!saved.sources.some(item => item.kind === source && item.observedAt === observedAt)) saved.sources.push({ kind: source, observedAt, coverage });
+      certificates.set(certificate.sha256, saved);
+      return saved;
+    }
+    const chains = new Map();
+    const report = inventory?.report;
+    if (report) {
+      if (report.issued?.certificate) add(report.issued.certificate, 'issued', inventory.observedAt, inventory.coverage);
+      for (const item of report.trust?.anchors ?? []) add(item, 'published-bundle', inventory.observedAt, inventory.coverage);
+      for (const [mode, details] of Object.entries(report.active)) {
+        const chain = details.authentication.chain;
+        for (const item of chain) add(item, mode + '-inventory', inventory.observedAt, inventory.coverage);
+        const leaf = chain.find(item => item.role === 'leaf');
+        if (leaf) {
+          const matches = chains.get(leaf.sha256) ?? new Set();
+          for (const item of chain) if (item.sha256 !== leaf.sha256) matches.add(item.sha256);
+          chains.set(leaf.sha256, matches);
+        }
+      }
+    }
+    for (const { path, workflow, observedAt, identitySha256, status } of current) {
+      if (!identitySha256) continue;
+      const served = add({ sha256: identitySha256 }, 'signed-client-check', observedAt, status);
+      const link = { workflow, path: path.id, source: 'observed', observedAt, status };
+      served.paths.push(link);
+      served.services.push({ id: path.to.id, source: 'observed' });
+      for (const fingerprint of chains.get(identitySha256) ?? []) {
+        const certificate = certificates.get(fingerprint);
+        certificate.paths.push({ ...link, source: 'matching-signed-inventory' });
+        certificate.services.push({ id: path.to.id, source: 'matching-signed-inventory' });
+      }
+    }
+    const corrections = this.corrections(target);
+    for (const { id, kind, value } of corrections) {
+      if (kind !== 'certificate') continue;
+      const certificate = add({ sha256: value.fingerprint }, 'manual', null);
+      if (value.hidden) {
+        for (const link of certificate.services) if (link.id === value.service) link.suppressed = true;
+      } else certificate.services.push({ id: value.service, source: 'manual', correction: id });
+    }
+    return { revision: hash({ snapshot, corrections }), services: snapshot?.services ?? [],
+      workflows: snapshot?.workflows ?? [], cis: snapshot?.ciOptions ?? [], certificates: [...certificates.values()], corrections };
+  }
+
+  edit(target, actor, input) {
+    requireShape(input, ['revision', 'kind', 'id', 'value']);
+    return this.trust.transaction(() => {
+      const map = this.map(target);
+      assert.equal(input.revision, map.revision, 'Topology changed. Reload before editing.');
+      const { kind, value } = input;
+      assert.ok(['service', 'workflow', 'path', 'certificate'].includes(kind), 'Unsupported topology correction');
+      const exists = id => map.services.some(item => item.id === id);
+      let id = input.id;
+      if (value === null) {
+        assert.ok(map.corrections.some(edit => edit.kind === kind && edit.id === id), 'Unknown manual correction');
+        this.db.prepare('DELETE FROM trust_topology_edits WHERE scope=? AND kind=? AND id=?').run(this.scope(target), kind, id);
+      } else {
+        if (kind === 'service') {
+          requireShape(value, ['name', 'ci']);
+          assert.ok(entityId.test(id) && (exists(id) || /^manual:[a-z][a-z0-9-]{0,62}$/.test(id)), 'Select a service or a manual service identifier');
+          assert.ok(value.ci === null || value.ci === '' || (ciId.test(value.ci) && map.cis.some(ci => ci.id === value.ci)),
+            'Configuration item is outside the discovery scope');
+        }
+        if (kind === 'workflow') {
+          requireShape(value, ['name', 'entry']);
+          assert.match(id, identifier);
+          assert.ok(exists(value.entry) && !value.entry.startsWith('entry:'), 'Choose an existing entry service');
+        }
+        if (kind === 'service' || kind === 'workflow') {
+          assert.ok(typeof value.name === 'string' && value.name.trim() && value.name.length <= 160, 'Enter a name');
+        }
+        if (kind === 'path') {
+          requireShape(value, ['workflow', 'from', 'to', 'hidden']);
+          const workflow = map.workflows.find(item => item.id === value.workflow);
+          assert.ok(workflow && exists(value.from) && exists(value.to) && value.from !== value.to &&
+            typeof value.hidden === 'boolean', 'Choose a workflow and two services');
+          const path = hash({ from: value.from, to: value.to });
+          id = hash({ workflow: value.workflow, path });
+          if (value.hidden) assert.ok(!value.from.startsWith('entry:') && workflow.edges.some(item => item.id === path),
+            'Choose an existing dependency other than the entry path');
+        }
+        if (kind === 'certificate') {
+          requireShape(value, ['fingerprint', 'service', ...(Object.hasOwn(value, 'hidden') ? ['hidden'] : [])]);
+          assert.match(value.fingerprint, sha256);
+          assert.ok(exists(value.service), 'Choose an enrolled or discovered service');
+          assert.ok(!Object.hasOwn(value, 'hidden') || typeof value.hidden === 'boolean', 'Choose a certificate correction action');
+          if (value.hidden) assert.ok(map.certificates.find(item => item.sha256 === value.fingerprint)?.services
+            .some(item => item.id === value.service && item.source !== 'manual'), 'Choose a certificate link from discovery or signed evidence');
+          id = hash({ fingerprint: value.fingerprint, service: value.service });
+        }
+        this.db.prepare('INSERT INTO trust_topology_edits VALUES (?,?,?,?) ON CONFLICT(scope,kind,id) DO UPDATE SET document=excluded.document')
+          .run(this.scope(target), kind, id, JSON.stringify(value));
+      }
+      this.db.prepare('INSERT INTO trust_topology_history VALUES (?,?,?,?,?)')
+        .run(this.scope(target), actor, value === null ? 'reset' : 'set', JSON.stringify({ kind, id, value }), new Date().toISOString());
+      return this.map(target);
+    });
+  }
+
+  hasHiddenRequiredPath(target, workflow) {
+    const required = new Set(workflow.paths.map(path => path.id));
+    return this.corrections(target).some(({ kind, value }) => kind === 'path' && value.workflow === workflow.id &&
+      value.hidden && required.has(hash({ from: value.from, to: value.to })));
+  }
+}

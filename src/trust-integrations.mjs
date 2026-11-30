@@ -30,25 +30,27 @@ export function loadTrustIntegrations(filename, targets) {
   return integrations;
 }
 
-export function discoveryWorker(trust, integrations, writable) {
+export function discoveryWorker(trust, targetIds, integration, writable) {
   const active = new Map();
   const states = new Map();
   async function refresh(target) {
     if (active.has(target)) return active.get(target);
     assert.ok(writable(), 'Restored coordinator is in reconcile-only mode');
-    const config = integrations.get(target);
+    const config = integration(target);
     assert.ok(config, 'Configure Dynatrace and ServiceNow for this target');
     const operation = (async () => {
       try {
-        const data = await fetchDiscovery(config);
+        const data = await fetchDiscovery(config, { env: config.env ?? process.env });
         assert.ok(writable(), 'Restored coordinator is in reconcile-only mode');
+        if (integration(target)?.revision !== config.revision) return null;
         const bindings = { ...config.bindings, ...trust.bindings(target) };
-        const graph = trust.discover(target, discoverWorkflows({ ...config, bindings }, data));
+        const resolved = data.resolvedEntry ? { ...config, entries: [data.resolvedEntry], bindings } : { ...config, bindings };
+        const graph = trust.discover(target, discoverWorkflows(resolved, data));
         states.set(target, { lastAttempt: Date.now(), error: null });
         return graph;
       } catch {
         states.set(target, { lastAttempt: Date.now(), error: 'Discovery failed. Check connector access, query results, and configured scope.' });
-        throw new Error(states.get(target).error, { cause: undefined });
+        throw new Error(states.get(target).error);
       } finally {
         active.delete(target);
       }
@@ -59,16 +61,22 @@ export function discoveryWorker(trust, integrations, writable) {
   let running = false;
   return {
     refresh,
+    reconfigure(target) {
+      states.delete(target);
+      if (!active.has(target)) void refresh(target).catch(() => {});
+    },
     status(target) {
       const value = states.get(target);
-      return { configured: integrations.has(target), refreshing: active.has(target),
+      return { configured: Boolean(integration(target)), refreshing: active.has(target),
         lastAttempt: value ? new Date(value.lastAttempt).toISOString() : null, error: value?.error ?? null };
     },
     async tick() {
       if (running || !writable()) return;
       running = true;
       try {
-        for (const [target, config] of integrations) {
+        for (const target of targetIds()) {
+          const config = integration(target);
+          if (!config) continue;
           trust.tick(target);
           if (config.notifications) await trust.deliver(target, config.notifications);
           const due = (states.get(target)?.lastAttempt ?? 0) + config.refreshSeconds * 1000;

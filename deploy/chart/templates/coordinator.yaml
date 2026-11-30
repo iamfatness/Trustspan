@@ -51,6 +51,17 @@ spec:
             - name: TRUSTSPAN_INTEGRATIONS_CONFIG
               value: /etc/trustspan/config/trust-integrations.json
             {{- end }}
+            {{- if .Values.trustIntegrations.consoleSettingsSecret }}
+            - name: TRUSTSPAN_INTEGRATIONS_STORAGE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.trustIntegrations.consoleSettingsSecret | quote }}
+                  key: storage-key
+            {{- end }}
+            {{- if .Values.trustIntegrations.allowedOrigins }}
+            - name: TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS
+              value: {{ .Values.trustIntegrations.allowedOrigins | quote }}
+            {{- end }}
             {{- if .Values.issuerCAConfigMap }}
             - name: NODE_EXTRA_CA_CERTS
               value: /etc/trustspan/issuer/ca.pem

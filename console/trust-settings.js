@@ -1,0 +1,379 @@
+function node(parent, tag, text = '', className) {
+  const item = document.createElement(tag);
+  if (text) item.textContent = text;
+  if (className) item.className = className;
+  parent.append(item);
+  return item;
+}
+
+let fieldCount = 0;
+
+function field(container, title, { type = 'text', value = '', choices, optional = false, hint } = {}) {
+  const label = node(container, 'label', '', 'trust-field');
+  const name = node(label, 'span', title);
+  name.id = 'trust-setting-label-' + ++fieldCount;
+  const input = node(label, choices ? 'select' : type === 'textarea' ? 'textarea' : 'input');
+  input.setAttribute('aria-labelledby', name.id);
+  if (choices) for (const [key, name] of choices) node(input, 'option', name).value = key;
+  if (input.tagName === 'INPUT') input.type = type;
+  if (type === 'checkbox') input.checked = Boolean(value);
+  else {
+    input.value = value;
+    input.required = !optional;
+  }
+  if (type === 'password') input.autocomplete = 'new-password';
+  if (hint) {
+    const description = node(label, 'span', hint, 'meta');
+    description.id = name.id + '-hint';
+    input.setAttribute('aria-describedby', description.id);
+  }
+  return input;
+}
+
+function section(parent, title) {
+  const block = node(parent, 'section', '', 'trust-settings-section');
+  node(block, 'h2', title);
+  return block;
+}
+
+function perform(form, title, handler) {
+  const button = node(form, 'button', title);
+  button.type = 'submit';
+  const message = node(form, 'p', '', 'meta');
+  message.setAttribute('role', 'status');
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    button.disabled = true;
+    message.textContent = 'Saving…';
+    try {
+      await handler();
+      message.textContent = 'Saved.';
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return button;
+}
+
+const authChoices = [['bearer', 'Bearer token'], ['oauth', 'OAuth client credentials']];
+const routeChoices = [['slack', 'Slack webhook'], ['teams', 'Microsoft Teams workflow'], ['webhook', 'Generic webhook']];
+const split = value => value.split(/[,\s]+/).filter(Boolean);
+
+export function mountTrustSettings(request) {
+  const root = document.getElementById('trust-settings-content');
+  const select = document.getElementById('trust-settings-target');
+  const status = document.getElementById('trust-settings-notice');
+  const menu = document.getElementById('trust-settings-view');
+  let targets = [];
+  let generation = 0;
+  let nextRoute = 0;
+  const api = (action, data) => request('/' + select.value + '/' + action, undefined, data, '/trust-settings');
+
+  function renderIntegrations(parent, view) {
+    const config = view.config ?? {};
+    const { entry = {}, dynatrace = {}, serviceNow = {} } = config;
+    const discovery = view.discovery;
+    const info = section(parent, 'Discovery status');
+    const description = discovery.refreshing ? 'Discovery is running.' : discovery.error ??
+      (discovery.lastAttempt ? 'Last checked ' + new Date(discovery.lastAttempt).toLocaleString() :
+        'Save a connection to start discovery.');
+    node(info, 'p', description, 'meta');
+    if (discovery.configured) perform(node(info, 'form', '', 'trust-form'), 'Discover now', async () => {
+      await api('discover', {});
+      void refreshDiscovery();
+    });
+    if (!view.storageReady) {
+      node(parent, 'p', 'Set the integration storage key on this coordinator to save connection credentials here.');
+      return;
+    }
+    if (view.source === 'deployment') node(parent, 'p',
+      'This target currently uses deployment settings. Saving here activates the console settings for this target.', 'meta');
+    const form = node(parent, 'form', '', 'trust-settings-form');
+    const discoveryScope = section(form, 'Starting workflow');
+    const workflowId = field(discoveryScope, 'Workflow ID', { value: entry.id ?? '' });
+    workflowId.pattern = '[a-z][a-z0-9-]{0,62}';
+    const workflowName = field(discoveryScope, 'Workflow name', { value: entry.name ?? '' });
+    const entryService = field(discoveryScope, 'Dynatrace entry service ID', { value: entry.entity ?? '', optional: true,
+      hint: 'Leave blank to use the first ServiceNow CI’s Dynatrace correlation ID.' });
+    const entryRoute = field(discoveryScope, 'Entry route', { value: entry.route ?? '', optional: true,
+      hint: 'Leave blank to discover routes from traces.' });
+    const interval = field(discoveryScope, 'Refresh interval in seconds', { type: 'number', value: config.refreshSeconds ?? 300 });
+    interval.min = '60';
+    interval.max = '86400';
+
+    const connectors = node(form, 'div', '', 'trust-connector-grid');
+    function provider(title, id, data) {
+      const block = section(connectors, title);
+      const origin = field(block, 'Tenant URL', { type: 'url', value: data.origin ?? '' });
+      const mode = field(block, 'Credential type', { choices: authChoices, value: data.authMode ?? 'oauth' });
+      const credentialInputs = {};
+      for (const [suffix, label, match] of [['Token', 'Bearer token', 'bearer'],
+        ['ClientId', 'OAuth client ID', 'oauth'], ['ClientSecret', 'OAuth client secret', 'oauth']]) {
+        credentialInputs[id + suffix] = { match, input: field(block, label, { type: 'password', optional: true,
+          hint: view.credentials.includes(id + suffix) ? 'Stored. Leave blank to keep it.' : 'Required for this credential type.' }) };
+      }
+      function toggle() {
+        for (const { match, input } of Object.values(credentialInputs)) input.parentElement.hidden = mode.value !== match;
+      }
+      mode.addEventListener('change', toggle);
+      toggle();
+      return { block, origin, mode, credentialInputs };
+    }
+
+    const dt = provider('Dynatrace', 'dynatrace', dynatrace);
+    const resource = field(dt.block, 'Dynatrace account resource', { value: dynatrace.resource ?? '', optional: true });
+    const dtAdvanced = node(dt.block, 'details', '', 'trust-draft');
+    node(dtAdvanced, 'summary', 'Advanced discovery queries');
+    const topology = field(dtAdvanced, 'Service topology query', { type: 'textarea', value: dynatrace.topologyQuery ?? '', optional: true,
+      hint: 'Leave blank to use the default service topology query.' });
+    const trace = field(dtAdvanced, 'Trace query', { type: 'textarea', value: dynatrace.traceQuery ?? '', optional: true,
+      hint: 'Leave blank to discover traces from the configured entry service.' });
+    const synthetic = field(dtAdvanced, 'Synthetic journey query', { type: 'textarea', value: dynatrace.syntheticQuery ?? '', optional: true });
+
+    const snow = provider('ServiceNow CMDB', 'serviceNow', serviceNow);
+    const ids = field(snow.block, 'Seed CI sys IDs', { value: serviceNow.ciIds?.join(', ') ?? '',
+      hint: 'Enter the starting CI first. Add other in-scope CI IDs separated by commas.' });
+    const depth = field(snow.block, 'Dependency discovery depth', { type: 'number', value: serviceNow.relationshipDepth ?? 0 });
+    depth.min = '0';
+    depth.max = '5';
+    const relationship = field(snow.block, 'Dependency relationship type sys IDs', {
+      value: serviceNow.relationshipTypeIds?.join(', ') ?? '', optional: true });
+    const snowAdvanced = node(snow.block, 'details', '', 'trust-draft');
+    node(snowAdvanced, 'summary', 'Ownership field mapping');
+    const ownership = Object.fromEntries(Object.entries({ owner: 'owned_by', support: 'support_group',
+      change: 'change_control', criticality: 'business_criticality' }).map(([key, fallback]) =>
+      [key, field(snowAdvanced, key + ' field', { value: serviceNow.fields?.[key] ?? fallback })]));
+
+    const deliveries = section(form, 'Incident destinations');
+    const destinationList = node(deliveries, 'div', '', 'trust-notification-list');
+    const rows = [];
+    const add = node(deliveries, 'button', 'Add destination', 'plain');
+    add.type = 'button';
+    const makeRoute = (current = {}) => {
+      let id = current.id;
+      if (!id) do id = 'route-' + ++nextRoute; while (rows.some(row => row.id === id));
+      const panel = node(destinationList, 'fieldset', '', 'trust-notification');
+      node(panel, 'legend', 'Destination');
+      const type = field(panel, 'Delivery type', { choices: routeChoices, value: current.type ?? 'slack' });
+      const group = field(panel, 'ServiceNow support group sys ID', { value: current.group ?? '', optional: true,
+        hint: 'Leave blank to receive incidents for all support groups on this target.' });
+      const url = field(panel, 'Webhook URL', { type: 'password', optional: true,
+        hint: view.credentials.includes('route:' + id) ? 'Stored. Leave blank to keep it.' : 'Use the URL supplied by the destination.' });
+      const remove = node(panel, 'button', 'Remove destination', 'plain');
+      remove.type = 'button';
+      const row = { id, type, group, url };
+      rows.push(row);
+      remove.addEventListener('click', () => {
+        rows.splice(rows.indexOf(row), 1);
+        panel.remove();
+      });
+    };
+    for (const route of config.notifications ?? []) makeRoute(route);
+    add.addEventListener('click', () => makeRoute());
+    perform(form, 'Save and discover', async () => {
+      const credentials = {};
+      for (const provider of [dt, snow]) for (const [key, { input, match }] of Object.entries(provider.credentialInputs)) {
+        if (input.value && provider.mode.value === match) credentials[key] = input.value;
+      }
+      for (const row of rows) if (row.url.value) credentials['route:' + row.id] = row.url.value;
+      await api('integrations', { revision: view.revision, credentials, config: {
+        refreshSeconds: Number(interval.value),
+        entry: { id: workflowId.value.trim(), name: workflowName.value, entity: entryService.value.trim(), route: entryRoute.value.trim() },
+        dynatrace: { origin: dt.origin.value.trim(), authMode: dt.mode.value, resource: resource.value.trim(),
+          topologyQuery: topology.value, traceQuery: trace.value, syntheticQuery: synthetic.value },
+        serviceNow: { origin: snow.origin.value.trim(), authMode: snow.mode.value, ciIds: split(ids.value.toLowerCase()),
+          relationshipDepth: Number(depth.value), relationshipTypeIds: split(relationship.value.toLowerCase()),
+          fields: Object.fromEntries(Object.entries(ownership).map(([key, input]) => [key, input.value.trim()])) },
+        notifications: rows.map(row => ({ id: row.id, type: row.type.value, group: row.group.value.trim().toLowerCase() })),
+      } });
+      await refreshDiscovery();
+    });
+  }
+
+  async function refreshDiscovery() {
+    const selected = select.value;
+    await render();
+    for (let attempt = 0; attempt < 18 && select.value === selected && menu.value === 'integrations'; attempt++) {
+      const current = generation;
+      const view = await api('integrations').catch(() => null);
+      if (select.value !== selected || current !== generation || !view) return;
+      if (!view.discovery.refreshing) {
+        const updated = root.querySelector('.trust-settings-section .meta');
+        if (updated) updated.textContent = view.discovery.error ?? (view.discovery.lastAttempt ?
+          'Last checked ' + new Date(view.discovery.lastAttempt).toLocaleString() : 'Waiting for discovery.');
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  }
+
+  function renderAccess(parent, result) {
+    node(parent, 'p', 'Manage permissions for identities already enrolled on this target.');
+    for (const principal of result.principals) {
+      const form = node(parent, 'form', '', 'trust-settings-section trust-form');
+      node(form, 'h2', principal.id);
+      node(form, 'p', 'Release role · ' + principal.role, 'meta');
+      const integrations = field(form, 'Manage integrations and notification destinations', { type: 'checkbox', value: principal.integrations });
+      const topology = field(form, 'Edit service and certificate relationships', { type: 'checkbox', value: principal.topology });
+      if (principal.role === 'admin') {
+        integrations.disabled = topology.disabled = true;
+        continue;
+      }
+      perform(form, 'Save permissions', () => api('access', { principal: principal.id,
+        integrations: integrations.checked, topology: topology.checked }));
+    }
+  }
+
+  function renderTopology(parent, map, selected) {
+    const labels = new Map(map.services.map(item => [item.id, item.name]));
+    const workflowBlock = section(parent, 'Workflow dependencies');
+    if (!map.workflows.length) node(workflowBlock, 'p', 'Run discovery or add a workflow and its entry service.');
+    for (const workflow of map.workflows) {
+      const details = node(workflowBlock, 'details', '', 'trust-draft');
+      node(details, 'summary', workflow.name + ' · ' + workflow.edges.length + ' connections');
+      const paths = node(details, 'ul', '', 'trust-paths');
+      for (const edge of workflow.edges) {
+        const item = node(paths, 'li', '', 'trust-path');
+        node(item, 'strong', edge.from.name + ' → ' + edge.to.name);
+        node(item, 'p', edge.sources.join(' · ') + ' · ' + (edge.to.ci?.support?.name || 'Support group unresolved'), 'meta');
+      }
+    }
+    const services = section(parent, 'Services and ownership');
+    if (!map.services.length) node(services, 'p', 'No services are mapped.');
+    const list = node(services, 'ul', '', 'trust-paths');
+    for (const service of map.services.filter(item => !item.id.startsWith('entry:'))) {
+      const item = node(list, 'li', service.name, 'trust-path');
+      node(item, 'p', [service.id, service.ci?.name || 'CI not linked', service.ci?.support?.name || 'Support group unresolved',
+        service.manual ? 'Manual correction' : 'Discovered'].join(' · '), 'meta');
+    }
+    const certificates = section(parent, 'Certificates and trust anchors');
+    if (!map.certificates.length) node(certificates, 'p', 'No signed certificate observations or manual links are available.');
+    for (const cert of map.certificates) {
+      const details = node(certificates, 'details', '', 'trust-draft');
+      node(details, 'summary', cert.sha256.slice(0, 12) + '… · ' + (cert.keyType || 'Certificate') +
+        ' · ' + (cert.services.some(link => !link.suppressed) ? 'Linked' : 'Unlinked'));
+      node(details, 'code', cert.sha256, 'trust-fingerprint');
+      for (const link of cert.sources) node(details, 'p', link.kind + (link.coverage ? ' · ' + link.coverage : ''), 'meta');
+      for (const link of cert.services) node(details, 'p', (labels.get(link.id) ?? link.id) + ' · ' + link.source +
+        (link.suppressed ? ' · Hidden by operator' : ''), 'meta');
+    }
+    if (!selected.topology) return;
+    const corrections = section(parent, 'Manual corrections');
+    node(corrections, 'p', 'Corrections stay in place when discovery runs again. You can reset them to use discovery evidence.');
+    const allServices = map.services.filter(item => !item.id.startsWith('entry:')).map(item => [item.id, item.name]);
+    const ciChoices = [['', 'No CI change'], ['unlink', 'Unlink the current CI'], ...map.cis.map(ci => [ci.id, ci.name])];
+    const workflows = map.workflows.map(item => [item.id, item.name]);
+    const edit = async (kind, id, value) => {
+      await api('topology', { revision: map.revision, kind, id, value });
+      await render();
+    };
+    const serviceEditor = node(corrections, 'details', '', 'trust-draft');
+    node(serviceEditor, 'summary', 'Add or correct a service');
+    const serviceForm = node(serviceEditor, 'form', '', 'trust-form');
+    const service = field(serviceForm, 'Service', { choices: [['', 'Add a manual service'], ...allServices], optional: true });
+    const serviceId = field(serviceForm, 'Manual service ID', { optional: true });
+    const serviceName = field(serviceForm, 'Service name');
+    const ci = field(serviceForm, 'ServiceNow CI', { choices: ciChoices, optional: true });
+    service.addEventListener('change', () => {
+      serviceId.parentElement.hidden = Boolean(service.value);
+      const saved = map.services.find(item => item.id === service.value);
+      serviceName.value = saved?.name ?? '';
+      ci.value = saved?.ci?.id ?? '';
+    });
+    perform(serviceForm, 'Save service', () => edit('service', service.value || 'manual:' + serviceId.value.trim(),
+      { name: serviceName.value, ci: ci.value === 'unlink' ? '' : ci.value || null }));
+
+    if (allServices.length) {
+      const workflowEditor = node(corrections, 'details', '', 'trust-draft');
+      node(workflowEditor, 'summary', 'Add or rename a workflow');
+      const workflowForm = node(workflowEditor, 'form', '', 'trust-form');
+      const workflow = field(workflowForm, 'Workflow ID');
+      const name = field(workflowForm, 'Workflow name');
+      const entry = field(workflowForm, 'Entry service', { choices: allServices, value: allServices[0][0] });
+      perform(workflowForm, 'Save workflow', () => edit('workflow', workflow.value.trim(), { name: name.value, entry: entry.value }));
+
+      const certEditor = node(corrections, 'details', '', 'trust-draft');
+      node(certEditor, 'summary', 'Correct a service certificate link');
+      const certForm = node(certEditor, 'form', '', 'trust-form');
+      const fingerprint = field(certForm, 'Certificate SHA-256 fingerprint');
+      fingerprint.pattern = '[a-fA-F0-9:]{64,95}';
+      const certificateService = field(certForm, 'Service', { choices: allServices, value: allServices[0][0] });
+      const hide = field(certForm, 'Hide this automatic service link', { type: 'checkbox' });
+      perform(certForm, 'Save certificate link', () => edit('certificate', '', { fingerprint: fingerprint.value.replaceAll(':', '').toLowerCase(),
+        service: certificateService.value, hidden: hide.checked }));
+    }
+    if (workflows.length && allServices.length > 1) {
+      const pathEditor = node(corrections, 'details', '', 'trust-draft');
+      node(pathEditor, 'summary', 'Add or hide a dependency');
+      const pathForm = node(pathEditor, 'form', '', 'trust-form');
+      const workflow = field(pathForm, 'Workflow', { choices: workflows, value: workflows[0][0] });
+      const from = field(pathForm, 'From service', { choices: allServices, value: allServices[0][0] });
+      const to = field(pathForm, 'To service', { choices: allServices, value: allServices[1][0] });
+      const hide = field(pathForm, 'Hide this dependency in the discovery review', { type: 'checkbox' });
+      perform(pathForm, 'Save dependency', () => edit('path', '',
+        { workflow: workflow.value, from: from.value, to: to.value, hidden: hide.checked }));
+    }
+    if (map.corrections.length) {
+      const history = node(corrections, 'details', '', 'trust-draft');
+      node(history, 'summary', 'Reset a saved correction');
+      for (const correction of map.corrections) {
+        const form = node(history, 'form', '', 'trust-form');
+        node(form, 'p', correction.kind + ' · ' + (correction.value.name ?? correction.value.fingerprint ??
+          [labels.get(correction.value.from), labels.get(correction.value.to)].filter(Boolean).join(' → ')), 'meta');
+        perform(form, 'Reset correction', () => edit(correction.kind, correction.id, null));
+      }
+    }
+  }
+
+  async function render() {
+    const current = ++generation;
+    const selected = targets.find(target => target.id === select.value);
+    root.replaceChildren();
+    status.textContent = '';
+    menu.replaceChildren();
+    if (!selected) return;
+    const previous = menu.dataset.view || 'topology';
+    const options = [['topology', 'Service and certificate map']];
+    if (selected.integrations) options.push(['integrations', 'Integrations']);
+    if (selected.access) options.push(['access', 'Access controls']);
+    for (const [id, label] of options) node(menu, 'option', label).value = id;
+    menu.value = options.some(([id]) => id === previous) ? previous : options[0][0];
+    menu.dataset.view = menu.value;
+    status.textContent = 'Loading…';
+    try {
+      const data = await api(menu.value);
+      if (current !== generation) return;
+      if (menu.value === 'integrations') renderIntegrations(root, data);
+      else if (menu.value === 'access') renderAccess(root, data);
+      else renderTopology(root, data, selected);
+      status.textContent = '';
+    } catch (error) {
+      if (current === generation) status.textContent = error.message;
+    }
+  }
+
+  select.addEventListener('change', () => void render());
+  menu.addEventListener('change', () => {
+    menu.dataset.view = menu.value;
+    void render();
+  });
+  return {
+    update(sessionTargets) {
+      const previous = select.value;
+      targets = sessionTargets;
+      select.replaceChildren();
+      for (const target of targets) node(select, 'option', target.id).value = target.id;
+      if (targets.some(item => item.id === previous)) select.value = previous;
+    },
+    render,
+    clear() {
+      generation++;
+      targets = [];
+      select.replaceChildren();
+      root.replaceChildren();
+      status.textContent = '';
+    },
+  };
+}

@@ -4,6 +4,18 @@ Trustspan helps a platform security team understand what a business workflow tru
 
 ## Pilot setup
 
+### Set up integrations in the console
+
+Enroll a scoped bootstrap principal with role admin in the coordinator identity configuration. The bootstrap administrator can grant or revoke integration management and topology editing for existing identities on that target. Operator, approver, and reviewer release permissions continue to come from their enrolled release roles.
+
+Set TRUSTSPAN_INTEGRATIONS_STORAGE_KEY to a deployment-managed 32-byte key encoded as 64 hexadecimal characters. The coordinator stores secrets encrypted and the console accepts write-only credential values. Preserve the key with the deployment’s secret and recovery process. For Helm, set trustIntegrations.consoleSettingsSecret to the Secret whose storage-key field contains this key. Private or proxy connector origins can be set by the deployment using TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS or the matching chart value. Console-provided URLs use HTTPS.
+
+Open **Trust setup**, choose the target, and select **Integrations**. Enter the two tenant URLs, OAuth client credentials or bearer tokens, and the in-scope ServiceNow CI IDs. Put the entry CI first. If it has a Dynatrace service correlation ID, leave the Dynatrace entry service field blank. An empty route enables route discovery. Review discovery queries and ownership fields under advanced settings when your environment differs. Add Slack incoming webhook, Microsoft Teams Workflow webhook, or generic webhook destinations and map them to ServiceNow support group IDs. Teams delivery uses an Adaptive Card payload to a Teams Workflow webhook that accepts the configured callback. [Microsoft Teams webhook setup](https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/add-incoming-webhook)
+
+Open **Service and certificate map** to review workflow dependencies, service ownership, signed client observations, and certificate inventory. You can add missing services and workflows, add or hide dependencies in discovery review, link a ServiceNow CI, and attach a certificate by fingerprint. Manual corrections survive refreshes, and the console can reset each correction individually. A manual certificate link is an operator declaration. Fresh signed observations still determine workflow health and rollout decisions.
+
+### File-based installation
+
 Run the existing coordinator with an optional integration file:
 
 ~~~powershell

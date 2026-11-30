@@ -163,16 +163,32 @@ export async function fetchDiscovery(config, { fetcher = fetch, env = process.en
   const [dynatraceCredential, serviceNowCredential] = await Promise.all([
     connectorToken(dynatrace, fetcher, env, true), connectorToken(serviceNow, fetcher, env),
   ]);
+  const cmdbResult = fetchCmdb(serviceNow, fetcher, serviceNowCredential);
+  let resolvedEntry;
+  let { topologyQuery, traceQuery } = dynatrace;
+  if (config.consoleSetup) {
+    const [entry] = config.entries;
+    const entity = entry.entity || (await cmdbResult).cmdb.find(ci => ci.id === serviceNow.ciIds[0])?.externalId;
+    assert.ok(/^SERVICE-[A-Za-z0-9-]{1,100}$/.test(entity ?? ''),
+      'Set the Dynatrace service ID because the first ServiceNow CI has no compatible correlation ID');
+    resolvedEntry = { ...entry, entity };
+    topologyQuery ||= 'smartscapeEdges "*" | filter type == "calls" and source_type == "SERVICE" and target_type == "SERVICE"' +
+      ' | fields from = toString(source_id), to = toString(target_id)';
+    traceQuery ||= 'fetch spans, from: -30m | filter trace.id in [fetch spans, from: -30m' +
+      ' | filter toString(dt.smartscape.service) == ' + JSON.stringify(entity) + ' | fields trace.id]' +
+      ' | fields trace = toString(trace.id), span = toString(span.id), parent = toString(span.parent_id),' +
+      ' entity = toString(dt.smartscape.service), name = dt.service.name, route = http.route, at = toString(start_time) | limit 10000';
+  }
   const results = await Promise.allSettled([
-    queryGrail(dynatrace, dynatrace.topologyQuery, dynatraceCredential, fetcher),
-    queryGrail(dynatrace, dynatrace.traceQuery, dynatraceCredential, fetcher),
-    fetchCmdb(serviceNow, fetcher, serviceNowCredential),
+    queryGrail(dynatrace, topologyQuery, dynatraceCredential, fetcher),
+    queryGrail(dynatrace, traceQuery, dynatraceCredential, fetcher),
+    cmdbResult,
     dynatrace.syntheticQuery ? queryGrail(dynatrace, dynatrace.syntheticQuery, dynatraceCredential, fetcher) : Promise.resolve([]),
   ]);
   const problem = results.find(item => item.status === 'rejected');
   if (problem) throw problem.reason;
   const [topology, spans, cmdb, synthetics] = results.map(item => item.value);
-  return { topology, spans, ...cmdb, synthetics };
+  return { topology, spans, ...cmdb, synthetics, ...(resolvedEntry && { resolvedEntry }) };
 }
 
 export function discoverWorkflows(config, { topology, spans, cmdb, relationships, synthetics = [] }) {
@@ -315,5 +331,9 @@ export function discoverWorkflows(config, { topology, spans, cmdb, relationships
     workflows.push({ id: entry.id, name: entry.name, entry: root, ...(entry.synthetic && { synthetic: entry.synthetic }), edges: [...edges.values()].map(item =>
       ({ ...item, from: servicesById.get(item.from), to: servicesById.get(item.to) })) });
   }
-  return { workflows, unmatched, ciOptions: cmdb.map(ci => ({ id: ci.id, name: ci.name })) };
+  const enrolledEntities = new Set(workflows.flatMap(workflow => [workflow.entry.id,
+    ...workflow.edges.flatMap(edge => [edge.from.id, edge.to.id])]));
+  return { workflows, unmatched: unmatched.filter(item => enrolledEntities.has(item.id)),
+    services: [...servicesById.values()].filter(item => enrolledEntities.has(item.id)), ciRecords: cmdb,
+    ciOptions: cmdb.map(ci => ({ id: ci.id, name: ci.name })) };
 }

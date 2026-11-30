@@ -18,7 +18,7 @@ const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: '
 const observer = key();
 const reviewer = key();
 const coordinator = key();
-const roles = { operator: randomBytes(32).toString('hex'), approver: randomBytes(32).toString('hex') };
+const roles = { operator: randomBytes(32).toString('hex'), approver: randomBytes(32).toString('hex'), admin: randomBytes(32).toString('hex') };
 const manifest = { schemaVersion: 1, targetId: 'console-fixture', environment: 'staging-console', topology: 'operator-runner',
   profile: 'gateway-tls', policySha256: 'a'.repeat(64) };
 const selected = target(manifest);
@@ -34,7 +34,9 @@ const verify = put('verification.json', verification);
 const approveKey = put('approve.pem', reviewer.privateKey);
 const port = 35621;
 const server = spawn(process.execPath, ['src/release-server.mjs', config, join(dir, 'test.sqlite')],
-  { env: { ...process.env, TRUSTSPAN_PORT: String(port) }, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] });
+  { env: { ...process.env, TRUSTSPAN_PORT: String(port), TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: randomBytes(32).toString('hex'),
+    TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS: 'https://127.0.0.1:1' },
+    windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] });
 const base = 'http://127.0.0.1:' + port;
 const until = async fn => {
   for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -54,14 +56,16 @@ try {
   const entry = { id: 'checkout-service', name: 'Checkout gateway', ci: { id: 'checkout-ci', owner, support } };
   const edges = [{ id: hash('checkout-path'), from: { id: 'entry:checkout', name: 'Customer browser' }, to: entry,
     sources: ['configured-entry'], lastSeen: null }];
-  const discovery = trustPreview.discover(selected.targetId, { workflows: [{ id: 'checkout', name: 'Checkout', entry, edges }],
+  trustPreview.discover(selected.targetId, { workflows: [{ id: 'checkout', name: 'Checkout', entry, edges }],
     unmatched: [{ id: 'partner', name: 'Settlement partner', reason: 'unmatched-ci' }] });
   db.close();
   const workflowAPI = base + '/api/v1/trust-workflows/' + selected.targetId + '/checkout';
   const send = (role, path, value) => fetch(workflowAPI + '/' + path, { method: 'POST', headers: {
     authorization: 'Bearer ' + roles[role], 'content-type': 'application/json',
   }, body: JSON.stringify(value) });
-  const confirm = { snapshot: hash(discovery), requiredPaths: [edges[0].id], successCriterion: 'Payment is authorized', maxAgeSeconds: 180 };
+  const discovery = await fetch(base + '/api/v1/trust-workflows/' + selected.targetId,
+    { headers: { authorization: 'Bearer ' + roles.operator } }).then(response => response.json());
+  const confirm = { snapshot: discovery.snapshotHash, requiredPaths: [edges[0].id], successCriterion: 'Payment is authorized', maxAgeSeconds: 180 };
   assert.equal((await send('approver', 'confirm', confirm)).status, 403);
   const confirmed = await send('operator', 'confirm', confirm);
   assert.equal(confirmed.status, 200);
@@ -144,6 +148,48 @@ try {
   assert.equal(JSON.parse(verified).status, 'report-verified');
   assert.throws(() => execFileSync(process.execPath, [...check, 'f'.repeat(40)], { stdio: 'pipe' }),
     error => error.status === 2 && /different source commit/.test(error.stderr.toString()));
+  await page.getByRole('button', { name: 'Trust setup' }).click();
+  await page.getByRole('heading', { name: 'Services and ownership' }).waitFor();
+  const settingsView = page.locator('#trust-settings-view');
+  assert.equal(await settingsView.locator('option[value=integrations]').count(), 0);
+  await page.getByLabel('Role token').fill(roles.admin);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await settingsView.locator('option[value=access]').waitFor({ state: 'attached' });
+  await settingsView.selectOption('access');
+  const operator = page.locator('.trust-settings-section').filter({ has: page.getByRole('heading', { name: 'operator-console' }) });
+  await operator.getByLabel('Manage integrations and notification destinations').check();
+  await operator.getByRole('button', { name: 'Save permissions' }).click();
+  await operator.getByText('Saved.').waitFor();
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await settingsView.locator('option[value=integrations]').waitFor({ state: 'attached' });
+  await settingsView.selectOption('integrations');
+  await page.getByRole('heading', { name: 'Dynatrace' }).waitFor();
+  await page.getByRole('button', { name: 'Add destination' }).click();
+  await page.getByLabel('Delivery type').selectOption('teams');
+  await page.getByLabel('Workflow ID').fill('checkout');
+  await page.getByLabel('Workflow name').fill('Checkout');
+  const dynatrace = page.locator('section.trust-settings-section').filter({ has: page.getByRole('heading', { name: 'Dynatrace', exact: true }) });
+  const servicenow = page.locator('section.trust-settings-section').filter({ has: page.getByRole('heading', { name: 'ServiceNow CMDB', exact: true }) });
+  for (const [provider, credential] of [[dynatrace, 'browser-test-dt'], [servicenow, 'browser-test-sn']]) {
+    await provider.getByLabel('Tenant URL').fill('https://127.0.0.1:1');
+    await provider.getByLabel('Credential type', { exact: true }).selectOption('bearer');
+    await provider.getByLabel('Bearer token').fill(credential);
+  }
+  await page.getByLabel('Seed CI sys IDs').fill('1'.repeat(32));
+  await page.getByLabel('Webhook URL').fill('https://127.0.0.1:1/teams?sig=browser-test-teams');
+  const saved = page.waitForResponse(response => response.url().endsWith('/integrations') && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Save and discover' }).click();
+  const response = await saved;
+  assert.ok(response.ok(), await response.text());
+  assert.doesNotMatch(await response.text(), /browser-test-dt|browser-test-sn|browser-test-teams/);
+  await page.getByText('Stored. Leave blank to keep it.').first().waitFor();
+  await page.setViewportSize({ width: 390, height: 840 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (process.env.TRUSTSPAN_TRUST_SETUP_SCREENSHOT) {
+    await page.setViewportSize({ width: 1440, height: 980 });
+    await page.screenshot({ path: process.env.TRUSTSPAN_TRUST_SETUP_SCREENSHOT, fullPage: true });
+  }
   console.log('Chrome verified role login, signed approval, decision history, and mobile layout. The PR check verified the exact source revision.');
 } finally {
   await browser?.close();

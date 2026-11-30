@@ -1,3 +1,5 @@
+import { mountTrustSettings } from './trust-settings.js';
+
 const byId = id => document.getElementById(id);
 let token = '';
 let selected = '';
@@ -8,6 +10,7 @@ let approval = null;
 let view = 'releases';
 let retirementGeneration = 0;
 let retirementAnchor = null;
+let targetAccess = new Map();
 
 async function request(path, credential = token, body, route = '/releases') {
   const headers = { authorization: 'Bearer ' + credential };
@@ -25,6 +28,8 @@ async function request(path, credential = token, body, route = '/releases') {
   if (!response.ok) throw new Error(data.error);
   return data;
 }
+
+const trustSettings = mountTrustSettings(request);
 
 function label(value) {
   return value ? value.replaceAll('-', ' ') : '—';
@@ -103,8 +108,10 @@ function showView(next) {
   byId('show-inventory').setAttribute('aria-pressed', String(next === 'inventory'));
   byId('show-retirement').setAttribute('aria-pressed', String(next === 'retirement'));
   byId('show-trust-health').setAttribute('aria-pressed', String(next === 'trust-health'));
+  byId('show-trust-settings').setAttribute('aria-pressed', String(next === 'trust-settings'));
   byId('trust-health').hidden = next !== 'trust-health';
-  byId('notice').hidden = ['retirement', 'trust-health'].includes(next);
+  byId('trust-settings').hidden = next !== 'trust-settings';
+  byId('notice').hidden = ['retirement', 'trust-health', 'trust-settings'].includes(next);
 }
 
 const retirementLabel = { blocked: 'Uses this CA', 'needs-evidence': 'Needs evidence',
@@ -243,6 +250,9 @@ function displayError(error) {
 async function refresh(credential) {
   const version = ++generation;
   if (credential !== token) {
+    targetAccess = new Map();
+    trustSettings.clear();
+    byId('trust-settings').hidden = true;
     trustGeneration++;
     byId('trust-health').hidden = true;
     byId('trust-health-targets').replaceChildren();
@@ -271,6 +281,8 @@ async function refresh(credential) {
   if (version !== generation) return;
   token = credential;
   role = session.role;
+  targetAccess = new Map((session.targets ?? []).map(target => [target.id, target]));
+  trustSettings.update(session.targets ?? []);
   releases = data.releases;
   byId('refresh').disabled = false;
   byId('workspace').hidden = !releases.length;
@@ -281,6 +293,7 @@ async function refresh(credential) {
   showView(view);
   if (view === 'retirement') await refreshRetirement();
   if (view === 'trust-health') await refreshTrustHealth();
+  if (view === 'trust-settings') await trustSettings.render();
   if (releases.length) await show(releases.find(record => record.releaseId === selected)?.releaseId ?? releases[0].releaseId);
 }
 
@@ -427,18 +440,19 @@ function trustAction(form, title, run, refresh = true) {
 }
 
 function paintDraft(parent, row, draft) {
+  const edit = targetAccess.get(row.target)?.topology;
   const summary = put(parent, 'details', '', 'trust-draft');
   put(summary, 'summary', draft.name);
   put(summary, 'p', draft.entry.ci?.owner?.name ?
     'Business owner: ' + draft.entry.ci.owner.name : 'Business owner needs resolution', 'meta');
   if (draft.synthetic) put(summary, 'p', 'Dynatrace synthetic monitor · ' + draft.synthetic, 'meta');
-  const form = put(summary, role === 'operator' ? 'form' : 'div', '', 'trust-form');
+  const form = put(summary, edit ? 'form' : 'div', '', 'trust-form');
   const required = [];
   const confirmed = row.workflows.find(workflow => workflow.id === draft.id);
   for (const edge of draft.edges) {
     const item = put(form, 'div', '', 'trust-path');
-    const name = role === 'operator' ? put(item, 'label', '') : put(item, 'p', '');
-    if (role === 'operator') {
+    const name = edit ? put(item, 'label', '') : put(item, 'p', '');
+    if (edit) {
       const check = put(name, 'input', '');
       check.type = 'checkbox';
       check.checked = confirmed ? confirmed.paths.some(path => path.id === edge.id) : edge.from.id === 'entry:' + draft.id;
@@ -446,11 +460,12 @@ function paintDraft(parent, row, draft) {
     }
     name.append(document.createTextNode(edge.from.name + ' → ' + edge.to.name));
     const sources = edge.sources.map(source =>
-      ({ trace: 'Trace observed', topology: 'Topology candidate', cmdb: 'CMDB declared', 'configured-entry': 'Configured entry' })[source]);
+      ({ trace: 'Trace observed', topology: 'Topology candidate', cmdb: 'CMDB declared',
+        'configured-entry': 'Configured entry', manual: 'Manual dependency' })[source]);
     put(item, 'p', sources.join(' · ') + ' · ' + (edge.to.ci?.support?.name || 'Support group unresolved') +
       (edge.lastSeen ? ' · ' + new Date(edge.lastSeen).toLocaleString() : ''), 'meta');
   }
-  if (role !== 'operator') return;
+  if (!edit) return;
   const criterion = field(form, 'Successful workflow outcome', 'text', confirmed?.successCriterion);
   criterion.maxLength = 240;
   const freshness = field(form, 'Check freshness (seconds)', 'number', confirmed?.maxAgeSeconds ?? 300);
@@ -563,7 +578,7 @@ function paintTrustHealth(targets, rollouts) {
       const items = put(review, 'ul', '', 'trust-paths');
       for (const match of row.snapshot.unmatched) {
         const item = put(items, 'li', match.name + ' · ' + label(match.reason), 'trust-path');
-        if (role !== 'operator' || !row.discovery.configured || !row.snapshot.ciOptions?.length) continue;
+        if (!targetAccess.get(row.target)?.topology || !row.discovery.configured || !row.snapshot.ciOptions?.length) continue;
         const form = put(item, 'form', '', 'trust-form');
         const choice = put(put(form, 'label', 'ServiceNow CI for ' + match.name, 'trust-field'), 'select', '');
         choice.required = true;
@@ -639,3 +654,7 @@ byId('show-trust-health').addEventListener('click', () => {
   void refreshTrustHealth();
 });
 byId('refresh-trust-health').addEventListener('click', () => void refreshTrustHealth());
+byId('show-trust-settings').addEventListener('click', () => {
+  showView('trust-settings');
+  void trustSettings.render();
+});

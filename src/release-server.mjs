@@ -14,6 +14,8 @@ import { ReleaseStore } from './release-store.mjs';
 import { discoveryWorker, loadTrustIntegrations } from './trust-integrations.mjs';
 import { TrustOperations } from './trust-operations.mjs';
 import { TrustRollouts } from './trust-rollouts.mjs';
+import { TrustSetup } from './trust-setup.mjs';
+import { TrustTopology } from './trust-topology.mjs';
 
 const permissions = {
   propose: 'operator', approve: 'approver', promote: 'operator', observe: 'operator', complete: 'operator',
@@ -23,6 +25,7 @@ const consoleFiles = {
   '/': ['../console/index.html', 'text/html; charset=utf-8'],
   '/console.css': ['../console/style.css', 'text/css; charset=utf-8'],
   '/console.js': ['../console/app.js', 'text/javascript; charset=utf-8'],
+  '/trust-settings.js': ['../console/trust-settings.js', 'text/javascript; charset=utf-8'],
 };
 const headers = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
   'content-security-policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
@@ -75,14 +78,18 @@ assert.ok(host === '127.0.0.1' || (oidc && certFile), 'Container ingress require
 const store = new ReleaseStore(dbPath, targets);
 store.db.exec(inventorySchema);
 const trust = new TrustOperations(store.db, targets);
+const topology = new TrustTopology(trust, target => getInventory(store.db, targets.get(target)));
+trust.topology = topology;
 const rollouts = new TrustRollouts(store, trust);
 store.checkWorkflowPromotion = (state, now, record) => rollouts.assertPromotion(state, now, record);
 const integrations = loadTrustIntegrations(process.env.TRUSTSPAN_INTEGRATIONS_CONFIG, targets);
+const setup = new TrustSetup(store.db, targets, integrations, { storageKey: process.env.TRUSTSPAN_INTEGRATIONS_STORAGE_KEY,
+  allowedOrigins: process.env.TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS });
 function writable() {
   const guard = store.restoration();
   return !guard || Boolean(guard.reconciled_at);
 }
-const discovery = discoveryWorker(trust, integrations, writable);
+const discovery = discoveryWorker(trust, () => targets.keys(), target => setup.effective(target), writable);
 const port = Number(process.env.TRUSTSPAN_PORT ?? 8788);
 assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid listener port');
 
@@ -102,7 +109,9 @@ async function handle(req, res) {
   if (!path.startsWith('/api/v1/')) problem(404, 'Unknown endpoint');
   const principal = await authenticate(req.headers.authorization);
   if (!principal) problem(401, 'Supply an enrolled access token');
-  if (path === '/api/v1/session' && req.method === 'GET') return json(res, 200, { role: principal.role });
+  if (path === '/api/v1/session' && req.method === 'GET') return json(res, 200, { role: principal.role,
+    targets: principal.targets.map(target => ({ id: target, integrations: setup.can(principal, target, 'integrations'),
+      topology: setup.can(principal, target, 'topology'), access: principal.role === 'admin' })) });
   if (path === '/api/v1/releases' && req.method === 'GET') {
     return json(res, 200, { releases: store.list().filter(item => principal.targets.includes(item.target)) });
   }
@@ -118,6 +127,39 @@ async function handle(req, res) {
   if (path === '/api/v1/trust-workflows' && req.method === 'GET') {
     return json(res, 200, { targets: principal.targets.map(target => ({ target,
       discovery: discovery.status(target), ...trust.view(target) })) });
+  }
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover)$/.exec(path);
+  if (settingsRoute) {
+    const [, target, action] = settingsRoute;
+    allow(principal, target);
+    if (action === 'access' && principal.role !== 'admin') problem(403, 'Target admin access is required');
+    if (['integrations', 'discover'].includes(action) && !setup.can(principal, target, 'integrations')) {
+      problem(403, 'Integration management access is required');
+    }
+    if (req.method === 'GET') {
+      if (action === 'integrations') return json(res, 200, { ...setup.view(target), discovery: discovery.status(target) });
+      if (action === 'access') return json(res, 200, { principals: setup.access(target, principals) });
+      if (action === 'topology') return json(res, 200, topology.map(target));
+    }
+    if (req.method === 'POST') {
+      if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+      if (action === 'topology' && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
+      const input = await body(req);
+      if (action === 'integrations') {
+        const configuration = setup.save(target, principal.id, input);
+        discovery.reconfigure(target);
+        return json(res, 200, { ...configuration, discovery: discovery.status(target) });
+      }
+      if (action === 'access') return json(res, 200, { principals: setup.grant(target, principal.id, input, principals) });
+      if (action === 'topology') return json(res, 200, topology.edit(target, principal.id, input));
+      if (action === 'discover') {
+        requireShape(input, []);
+        if (!setup.effective(target)) problem(409, 'Configure the discovery connections first');
+        discovery.reconfigure(target);
+        return json(res, 202, discovery.status(target));
+      }
+    }
+    problem(404, 'Unknown trust settings endpoint');
   }
   if (path === '/api/v1/trust-rollouts' && req.method === 'GET') {
     return json(res, 200, { rollouts: rollouts.list(principal) });
@@ -140,7 +182,8 @@ async function handle(req, res) {
   const workflowRoute = /^\/api\/v1\/trust-workflows\/([a-z][a-z0-9-]{0,62})(?:\/([a-z][a-z0-9-]{0,62})(?:\/([a-z-]+))?)?$/.exec(path);
   if (workflowRoute) {
     const [, target, id, action] = workflowRoute;
-    allow(principal, target, req.method === 'POST' ? 'operator' : undefined);
+    const topologyAction = (id === 'bind-ci' && !action) || action === 'confirm';
+    allow(principal, target, req.method === 'POST' && !topologyAction ? 'operator' : undefined);
     if (req.method === 'GET' && !id) {
       return json(res, 200, { target, discovery: discovery.status(target), ...trust.view(target) });
     }
@@ -150,16 +193,17 @@ async function handle(req, res) {
     }
     if (req.method === 'POST') {
       if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+      if (topologyAction && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
       if (id === 'discover' && !action) {
-        if (!integrations.has(target)) problem(409, 'Configure Dynatrace and ServiceNow for this target');
+        if (!setup.effective(target)) problem(409, 'Configure Dynatrace and ServiceNow for this target');
         void discovery.refresh(target).catch(() => {});
         return json(res, 202, discovery.status(target));
       }
       const input = await body(req);
       if (id === 'bind-ci' && !action) {
-        if (!integrations.has(target)) problem(409, 'Configure Dynatrace and ServiceNow for this target');
+        if (!setup.effective(target)) problem(409, 'Configure Dynatrace and ServiceNow for this target');
         const binding = trust.bind(target, principal.id, input);
-        void discovery.refresh(target).catch(() => {});
+        discovery.reconfigure(target);
         return json(res, 200, binding);
       }
       if (action === 'confirm') return json(res, 200, trust.confirm(target, id, principal.id, input));
@@ -273,7 +317,7 @@ server.on('request', async (req, res) => {
 server.listen(port, host, () => process.stdout.write('Trustspan release coordinator listening on port ' + port + '\n'));
 const interval = setInterval(() => {
   reconcile().catch(() => process.stderr.write('Release reconciliation deferred\n'));
-  if (integrations.size) discovery.tick().catch(() => process.stderr.write('Trust monitoring reconciliation deferred\n'));
+  discovery.tick().catch(() => process.stderr.write('Trust monitoring reconciliation deferred\n'));
 }, 1000);
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {

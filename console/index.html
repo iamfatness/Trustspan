@@ -22,6 +22,7 @@
       <button id="show-inventory" type="button" class="plain" aria-pressed="false">Certificate inventory</button>
       <button id="show-retirement" type="button" class="plain" aria-pressed="false">CA retirement</button>
       <button id="show-trust-health" type="button" class="plain" aria-pressed="false">Trust health</button>
+      <button id="show-trust-settings" type="button" class="plain" aria-pressed="false">Trust setup</button>
     </nav>
     <p id="notice" class="notice" role="status">Enter a role token to view your staging releases.</p>
     <section id="release-view" aria-labelledby="list-title">
@@ -109,6 +110,15 @@
         <h2 id="trust-rollouts-title">Rollouts</h2>
         <div id="trust-rollout-list"></div>
       </section>
+    </section>
+    <section id="trust-settings" aria-labelledby="trust-settings-title" hidden>
+      <h1 id="trust-settings-title">Trust setup</h1>
+      <div class="trust-settings-bar">
+        <label class="trust-field" for="trust-settings-target">Target <select id="trust-settings-target"></select></label>
+        <label class="trust-field" for="trust-settings-view">View <select id="trust-settings-view"></select></label>
+      </div>
+      <p id="trust-settings-notice" class="notice" role="status"></p>
+      <div id="trust-settings-content"></div>
     </section>
   </main>
 </body>
