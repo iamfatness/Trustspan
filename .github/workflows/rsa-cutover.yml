@@ -1,7 +1,7 @@
 name: Signed RSA cutover
 on:
   pull_request:
-    paths: ['.github/workflows/rsa-cutover.yml', 'src/release-*.mjs', 'src/operator-*.mjs', 'src/https-authentication.mjs', 'src/tls-observation.mjs', 'test/release-rsa-retirement.mjs', 'test/control/**', 'policies/operator-rsa-retirement.v1.json', 'staging/https-gate/**']
+    paths: ['.github/workflows/rsa-cutover.yml', 'src/release-*.mjs', 'src/operator-*.mjs', 'src/https-authentication.mjs', 'src/tls-observation.mjs', 'test/release-rsa-retirement.mjs', 'test/control/**', 'package-lock.json', 'policies/operator-rsa-retirement.v1.json', 'staging/https-gate/**']
   workflow_dispatch:
   workflow_call:
 permissions:
@@ -27,6 +27,7 @@ jobs:
         with:
           go-version-file: staging/https-gate/go.mod
           cache: false
+      - run: npm ci --ignore-scripts
       - name: Test the signed policy and recovery transitions
         run: node test/release-rsa-retirement.mjs
       - name: Provision this runner's staging cluster
