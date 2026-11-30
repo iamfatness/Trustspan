@@ -1,0 +1,104 @@
+name: Publish Trustspan RSA Readiness Kit
+on:
+  pull_request:
+    paths: ['.github/workflows/publish-rsa-readiness.yml', 'docs/rsa-*.md', 'fixtures/rsa-readiness.endpoints.json', 'src/https-*.mjs', 'src/assess.mjs', 'src/tls-observation.mjs', 'site/**', 'test/https-assessment.mjs', 'test/release-site.mjs']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-rsa-readiness.yml']
+permissions:
+  contents: read
+concurrency:
+  group: trustspan-rsa-readiness-0.6.1-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  kit:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Test the portable kit and public pages
+        run: |
+          test "$(node -p 'require("./package.json").version')" = 0.6.1
+          mkdir -p kit/src kit/test dist
+          cp LICENSE THIRD_PARTY_NOTICES.md kit/
+          cp docs/rsa-readiness.md kit/README.md
+          cp docs/rsa-response.md kit/
+          cp fixtures/rsa-readiness.endpoints.json kit/endpoints.json
+          cp src/{assess,evidence,https-assessment,https-authentication,tls-observation}.mjs kit/src/
+          cp test/https-assessment.mjs kit/test/
+          (cd kit && node --test test/https-assessment.mjs)
+          (cd kit && find . -exec touch -t 200001010000 {} + && zip -Xqr ../dist/trustspan-rsa-readiness-v0.6.1.zip .)
+          (cd dist && sha256sum trustspan-rsa-readiness-v0.6.1.zip > SHA256SUMS)
+          node site/build-worker.mjs dist/site-worker.mjs
+          node test/release-site.mjs dist/site-worker.mjs
+          sha256sum dist/site-worker.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-rsa-readiness-kit
+          path: dist/
+          if-no-files-found: error
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: kit
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: trustspan-rsa-readiness-kit
+          path: dist
+      - name: Publish the verified kit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag=v0.6.1
+          (cd dist && sha256sum -c SHA256SUMS)
+          existing="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")"
+          if [[ -z "$existing" ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"
+          else
+            [[ "$existing" == "$GITHUB_SHA" ]]
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          cat > dist/release-notes.md <<'NOTES'
+          Trustspan's RSA Readiness Kit helps platform teams find RSA dependencies in sampled TLS 1.3 server certificate paths and verify certificate changes in staging. Use report-only mode to see RSA and RSA-PSS keys by certificate role, fingerprint, and size. Enable the strict staging policy to fail CI when RSA is observed or the complete path cannot be verified.
+
+          Download and extract the kit, edit the example endpoint inventory, and run the CLI with Node.js 24. It writes a JSON report from your own network. No package installation is required.
+
+          [Quickstart](https://github.com/iamfatness/Trustspan/blob/v0.6.1/docs/rsa-readiness.md) · [Response runbook](https://github.com/iamfatness/Trustspan/blob/v0.6.1/docs/rsa-response.md) · [v0.6 release control evidence](https://trustspan.iamfatness.us/evidence/#release-control)
+
+          The assessment covers sampled server authentication. Its CI report complements the v0.6 signed release coordinator.
+          NOTES
+          printf '\nVerified source %s. [Packaging and public verification](%s/%s/actions/runs/%s).\n' \
+            "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> dist/release-notes.md
+          if ! gh release view "$tag" --json tagName >/dev/null 2>&1; then
+            gh release create "$tag" dist/trustspan-rsa-readiness-v0.6.1.zip dist/SHA256SUMS \
+              --verify-tag --title "Trustspan v0.6.1 · RSA Readiness Kit" --notes-file dist/release-notes.md
+          fi
+  verify-public:
+    if: github.ref == 'refs/heads/main'
+    needs: publish
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Verify the public download on a clean runner
+        run: |
+          base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v0.6.1"
+          for name in trustspan-rsa-readiness-v0.6.1.zip SHA256SUMS; do
+            curl --fail --silent --show-error --location --retry 4 --retry-all-errors --max-time 25 "$base/$name" -o "$name"
+          done
+          sha256sum -c SHA256SUMS
+          unzip -q trustspan-rsa-readiness-v0.6.1.zip -d kit
+          cd kit
+          node --test test/https-assessment.mjs

@@ -1,0 +1,11 @@
+{
+  "endpoints": [
+    {
+      "id": "public-website",
+      "url": "https://www.example.com/",
+      "policy": "dual-compatible",
+      "serverAuthenticationPolicy": "report-only",
+      "expectedStatus": 200
+    }
+  ]
+}
