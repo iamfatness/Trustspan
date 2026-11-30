@@ -803,11 +803,16 @@ try {
   const hostPayload = { schemaVersion: 1, kind: 'windows-stores', targetSha256: savedFleet.targetSha256,
     enrollment: windowsEnrollment.id, revision: windowsEnrollment.revision, observedAt: new Date().toISOString(),
     inventory: { host: fleetHost, stores: [{ name: 'My', state: 'current', certificates: [{ sha256: oldWindowsLeaf, expiresAt: expiry }] },
-      { name: 'Root', state: 'current', certificates: [] }], iis: { state: 'current', bindings: [{ site: 'Checkout', ip: '*', port: 443, hostname: fleetHost,
+      { name: 'Root', state: 'current', certificates: [] }, { name: 'NTDS-My', state: 'current',
+        certificates: [{ sha256: hash('new Windows TLS leaf'), expiresAt: expiry }] }], iis: { state: 'current', bindings: [{ site: 'Checkout', ip: '*', port: 443, hostname: fleetHost,
         mode: 'sni', store: 'My', configured: { sha256: hash('new Windows TLS leaf'), expiresAt: expiry }, local: null }] },
       winrm: { state: 'current', bindings: [{ site: 'WinRM HTTPS', ip: '127.0.0.1', port: 5986, hostname: fleetHost, mode: 'ip', store: 'My',
         enabled: true, probeAddress: '127.0.0.1', configured: { sha256: hash('new Windows TLS leaf'), expiresAt: expiry },
-        local: { sha256: oldWindowsLeaf, expiresAt: expiry } }] } } };
+        local: { sha256: oldWindowsLeaf, expiresAt: expiry } }] },
+      ldaps: { state: 'partial', bindings: [[636, 'AD DS LDAPS'], [3269, 'AD DS Global Catalog']].map(([port, site]) => ({
+        site, port, ip: '*', hostname: fleetHost, mode: 'ip', store: null, configured: null,
+        local: port === 636 ? { sha256: oldWindowsLeaf, expiresAt: expiry } : null, probeAddress: port === 636 ? '::1' : null,
+      })) } } };
   assert.equal((await keyRequest('collector', windowsObservationAPI, seal(hostPayload, graphObserver.privateKey))).status, 409);
   assert.equal((await keyRequest('collector', windowsObservationAPI, seal(hostPayload, partnerObserver.privateKey))).status, 200);
   await page.getByLabel('Certificate SHA-256 fingerprint', { exact: true }).fill(oldWindowsLeaf);
@@ -815,8 +820,11 @@ try {
   const fleetMismatch = page.getByText('A listener is configured for a different certificate while local TLS still presents the selected one.', { exact: true });
   await fleetMismatch.waitFor();
   await page.getByText('WinRM HTTPS · ' + fleetHost + ' · Port 5986', { exact: true }).waitFor();
+  await page.getByText('AD DS LDAPS · ' + fleetHost + ' · Port 636', { exact: true }).waitFor();
+  const globalCatalog = page.getByText('AD DS Global Catalog · ' + fleetHost + ' · Port 3269', { exact: true });
+  await globalCatalog.locator('..').getByText(/Local TLS · Unverified/i).waitFor();
   const fleetResult = await (await keyRequest('operator', fleetAPI + '-report?fingerprint=' + oldWindowsLeaf)).json();
-  assert.equal(verifyTrustExport(fleetResult.evidence, 'windows-fleet-report', verificationScope(verification)).matchingLocalListeners, 1);
+  assert.equal(verifyTrustExport(fleetResult.evidence, 'windows-fleet-report', verificationScope(verification)).matchingLocalListeners, 2);
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 980 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

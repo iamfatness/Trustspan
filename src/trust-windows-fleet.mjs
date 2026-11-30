@@ -69,8 +69,10 @@ function hostFindings(row, fingerprint, at, scope) {
   const listeners = windowsListenerKinds.flatMap(kind => (inventory[kind]?.bindings ?? []).map(binding => {
     const result = leaf => leaf ? (leaf.sha256 === fingerprint ? 'match' : 'other-certificate') : 'unverified';
     return { site: binding.site, ip: binding.ip, port: binding.port, hostname: binding.hostname, mode: binding.mode,
-      configured: result(binding.configured), local: result(binding.local), state: current ? 'observed' : 'stale',
-      ...(kind === 'winrm' && { enabled: binding.enabled, probeAddress: binding.probeAddress }) };
+      configured: result(binding.configured), local: result(binding.local),
+      state: !current ? 'stale' : kind === 'ldaps' && !binding.local ? 'unverified' : 'observed',
+      ...(kind === 'winrm' && { enabled: binding.enabled, probeAddress: binding.probeAddress }),
+      ...(kind === 'ldaps' && { listener: kind, probeAddress: binding.probeAddress }) };
   }));
   return { host: row.host, service: row.service, owner: row.owner, observedAt: payload.observedAt, coverage, stores, listeners };
 }

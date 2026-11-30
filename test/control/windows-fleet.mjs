@@ -170,10 +170,12 @@ try {
   fleet.enroll(target, 'operator', enrollment);
   assert.equal(view().enrolled.length, 2);
   const rows = new Map(view().enrolled.map(row => [row.host, row]));
-  const hostReceipt = (host, key, served, includeIis = true, winrm = null) => {
+  const hostReceipt = (host, key, served, includeIis = true, winrm = null, ldaps = null) => {
     const row = rows.get(host);
     return signWindowsStores({ targetSha256: scope.selected.targetSha256, enrollment: row.id, revision: row.revision },
-      { host, ...(winrm && { winrm }), stores: [{ state: 'current', name: 'My', certificates: [old.raw, successor.raw] }, { state: 'current', name: 'Root', certificates: [] }],
+      { host, ...(winrm && { winrm }), ...(ldaps && { ldaps }),
+        stores: [{ state: 'current', name: 'My', certificates: [old.raw, successor.raw] }, { state: 'current', name: 'Root', certificates: [] },
+          ...(ldaps ? [{ state: 'current', name: 'NTDS-My', certificates: [successor.raw] }] : [])],
         ...(includeIis && { iis: { state: 'current', bindings: [{ site: 'Checkout', ip: '*', port: 443, hostname: hostA, mode: 'sni',
           store: 'My', configured: successor.raw, local: served }] } }) }, key.privateKey);
   };
@@ -237,7 +239,49 @@ try {
     source: 'Signed Windows fleet fixture with simulated WinRM configuration and real loopback TLS',
     verification, oldLeafStillServed: winrmBefore.evidence, afterLocalCutover: winrmAfter.evidence,
   }, null, 2) + '\n');
-  console.log('Verified pinned Windows fleet evidence for IIS and WinRM listeners, local TLS, and stale coverage.');
+
+  const adDsObservation = (ldaps, catalog) => ({
+    state: ldaps && catalog ? 'current' : 'partial',
+    bindings: [[636, 'AD DS LDAPS', ldaps], [3269, 'AD DS Global Catalog', catalog]].map(([port, site, local]) =>
+      ({ site, ip: '*', port, hostname: hostA, mode: 'ip', store: null, configured: null, local, probeAddress: local ? '127.0.0.1' : null })),
+  });
+  const oldAdDs = adDsObservation(oldServed, null);
+  const receiptForAdDs = (observation, key = hostAKey) => hostReceipt(hostA, key, null, false, null, observation);
+  assert.throws(() => topology.publishWindowsStores(target, receiptForAdDs(oldAdDs, hostBKey)), /pinned Windows signing key/);
+  const incorrect = structuredClone(oldAdDs);
+  incorrect.bindings[0].hostname = hostB;
+  assert.throws(() => receiptForAdDs(incorrect), /enrolled domain controller/);
+  incorrect.bindings[0].hostname = hostA;
+  incorrect.bindings[0].probeAddress = '192.0.2.1';
+  assert.throws(() => receiptForAdDs(incorrect), /loopback observation/);
+  assert.throws(() => receiptForAdDs({ ...oldAdDs, state: 'current' }), /requires both TLS observations/);
+  topology.publishWindowsStores(target, receiptForAdDs(oldAdDs));
+  const adDsBefore = fleet.report(target, old.sha256);
+  const adDsHost = report => report.findings.find(row => row.host === hostA);
+  assert.equal(adDsHost(adDsBefore).owner.id, owner.id);
+  assert.equal(adDsHost(adDsBefore).coverage, 'partial');
+  assert.deepEqual(adDsHost(adDsBefore).listeners.map(row => [row.port, row.local]), [[636, 'match'], [3269, 'unverified']]);
+  assert.equal(adDsHost(adDsBefore).stores.find(row => row.name === 'NTDS-My').certificate, 'absent');
+  assert.equal(independently(adDsBefore.evidence).matchingLocalListeners, 1);
+  const adDsMap = topology.map(target);
+  assert.ok(adDsMap.certificates.find(row => row.sha256 === old.sha256).services.some(link =>
+    link.id === service && link.source === 'windows-ldaps-local-tls' && link.port === 636));
+  assert.equal(adDsMap.certificates.find(row => row.sha256 === old.sha256).paths.length, 0);
+  const adDsStale = fleet.report(target, old.sha256, Date.now() + 3600_001);
+  assert.equal(verifyTrustExport(adDsStale.evidence, 'windows-fleet-report', scope, new Map(), Date.now() + 3600_001).matchingLocalListeners, 0);
+  topology.publishWindowsStores(target, receiptForAdDs(adDsObservation(nextServed, nextServed)));
+  const adDsAfter = fleet.report(target, old.sha256);
+  const adDsReplacement = fleet.report(target, successor.sha256);
+  assert.equal(adDsHost(adDsAfter).coverage, 'current');
+  assert.equal(independently(adDsAfter.evidence).matchingLocalListeners, 0);
+  assert.equal(independently(adDsReplacement.evidence).matchingLocalListeners, 3);
+  assert.deepEqual(adDsHost(adDsReplacement).listeners.map(row => [row.port, row.local]), [[636, 'match'], [3269, 'match']]);
+  assert.equal(adDsHost(adDsReplacement).stores.find(row => row.name === 'NTDS-My').certificate, 'found');
+  if (process.env.TRUSTSPAN_WINDOWS_LDAPS_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_WINDOWS_LDAPS_EVIDENCE, JSON.stringify({
+    source: 'Signed AD DS and NTDS store fixture with real loopback TLS on fixture-mapped ports',
+    verification, oldLeafStillServed: adDsBefore.evidence, afterLocalCutover: adDsAfter.evidence, replacement: adDsReplacement.evidence,
+  }, null, 2) + '\n');
+  console.log('Verified pinned Windows fleet evidence for IIS, WinRM and AD DS, local TLS, and stale coverage.');
 } finally {
   db.close();
 }

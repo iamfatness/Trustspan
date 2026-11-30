@@ -154,14 +154,14 @@ export class TrustTopology {
     const windowsStores = this.windowsStores(target, corrections);
     for (const enrollment of windowsStores) {
       for (const store of enrollment.stores) {
-        const source = store.name === 'My' ? 'windows-installed-certificate' : 'windows-installed-trust-anchor';
+        const source = store.name === 'Root' ? 'windows-installed-trust-anchor' : 'windows-installed-certificate';
         for (const item of store.certificates) {
           const certificate = add(item, source, enrollment.observedAt, store.state);
           certificate.services.push({ id: enrollment.service, source, host: enrollment.host });
         }
       }
       for (const kind of windowsListenerKinds) {
-        const local = kind === 'iis' ? 'windows-local-tls' : 'windows-winrm-local-tls';
+        const local = kind === 'iis' ? 'windows-local-tls' : 'windows-' + kind + '-local-tls';
         for (const binding of enrollment[kind]?.bindings ?? []) {
           for (const [source, leaf] of [['windows-' + kind + '-binding', binding.configured], [local, binding.local]]) {
             if (!leaf) continue;

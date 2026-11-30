@@ -114,6 +114,18 @@ assert.equal(winrmChangeReport('deployment').proposal.binding.listener, 'winrm')
 assert.equal(winrmChangeReport('deployment').client, 'verified');
 assert.equal(winrmChangeReport('rollback').proposal.rollbackOf, winrmChangeReport('deployment').proposal.id);
 assert.equal(winrmChangeReport('rollback').client, 'verified');
+assert.match(html, /href="\/evidence\/windows-ldaps-checkout\.json"/);
+const ldapsResponse = get('/evidence/windows-ldaps-checkout.json');
+assert.equal(ldapsResponse.status, 200);
+const ldaps = await ldapsResponse.json();
+const ldapsScope = verificationScope(ldaps.verification);
+assert.equal(verifyTrustExport(ldaps.oldLeafStillServed, 'windows-fleet-report', ldapsScope).matchingLocalListeners, 1);
+assert.equal(verifyTrustExport(ldaps.afterLocalCutover, 'windows-fleet-report', ldapsScope).matchingLocalListeners, 0);
+verifyTrustExport(ldaps.replacement, 'windows-fleet-report', ldapsScope);
+const adDsListeners = document => openSignedEnvelope(document, 'windows-fleet-report', [ldapsScope.coordinator]).payload.findings
+  .flatMap(row => row.listeners).filter(row => row.listener === 'ldaps').map(row => [row.port, row.local, row.state]);
+assert.deepEqual(adDsListeners(ldaps.oldLeafStillServed), [[636, 'match', 'observed'], [3269, 'unverified', 'unverified']]);
+assert.deepEqual(adDsListeners(ldaps.replacement), [[636, 'match', 'observed'], [3269, 'match', 'observed']]);
 assert.match(html, /Compare Cloudflare, Route 53, and Azure DNS records with signed resolver checks/);
 assert.match(html, /href="\/evidence\/route53-checkout\.json"/);
 assert.match(html, /href="\/evidence\/azure-dns-checkout\.json"/);
