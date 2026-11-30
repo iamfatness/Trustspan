@@ -42,6 +42,10 @@ try {
   let missing = false;
   let invalidContinuation = false;
   let otherLeaf = false;
+  let operation = null;
+  let operationUnavailable = false;
+  let pendingOnly = false;
+  let mismatchedOperation = false;
   const calls = [];
   const fetcher = async (url, options) => {
     assert.equal(options.redirect, 'error');
@@ -61,9 +65,21 @@ try {
     if (url.pathname === '/certificates') {
       if (url.searchParams.has('$skiptoken')) return Response.json({ value: [] });
       const nextLink = (invalidContinuation ? 'https://other.vault.azure.net' : origin) +
-        '/certificates?api-version=2025-07-01&$skiptoken=fixture';
-      return Response.json({ value: [{ id: origin + '/certificates/checkout' }], nextLink });
+        '/certificates?api-version=2025-07-01&includePending=true&$skiptoken=fixture';
+      assert.equal(url.searchParams.get('includePending'), 'true');
+      return Response.json({ value: [{ id: origin + '/certificates/checkout' },
+        ...(pendingOnly ? [{ id: origin + '/certificates/new-checkout/pending' }] : [])], nextLink });
     }
+    if (url.pathname === '/certificates/checkout/pending') {
+      if (operationUnavailable) return new Response(null, { status: 503 });
+      if (!operation) return new Response(null, { status: 404 });
+      return Response.json({ id: origin + '/certificates/' + (mismatchedOperation ? 'other' : 'checkout') + '/pending',
+        csr: 'fixture-private-csr', status_details: 'fixture-private-error-description', ...operation });
+    }
+    if (url.pathname === '/certificates/new-checkout/pending' && pendingOnly) {
+      return Response.json({ id: origin + '/certificates/new-checkout/pending', status: 'failed', request_id: 'first-issuance' });
+    }
+    if (url.pathname === '/certificates/new-checkout/' && pendingOnly) return new Response(null, { status: 404 });
     assert.equal(url.pathname, '/certificates/checkout/');
     if (missing) return new Response(null, { status: 404 });
     const version = active === prior ? firstVersion : currentVersion;
@@ -126,6 +142,44 @@ try {
   await assert.rejects(readIssuer(config.provider, secret, fetcher), /different certificate name/);
   otherLeaf = false;
 
+  const failures = () => notifications().filter(message => message.kind === 'issuer-certificate-key-vault-issuance-failed');
+  operation = { status: 'InProgress', request_id: 'a'.repeat(32), cancellation_requested: true };
+  await refresh();
+  assert.equal(source().inventory.operations[0].status, 'in-progress');
+  assert.equal(failures().length, 0);
+  operation.status = 'failed';
+  mismatchedOperation = true;
+  await assert.rejects(readIssuer(config.provider, secret, fetcher), /different certificate operation name/);
+  mismatchedOperation = false;
+  pendingOnly = true;
+  await refresh();
+  assert.equal(source().coverage, 'current');
+  assert.deepEqual(source().inventory.operations.find(row => row.name === 'new-checkout'),
+    { name: 'new-checkout', requestId: 'first-issuance', status: 'failed' });
+  assert.equal(source().inventory.certificates.length, 1, 'An issuance without a public leaf remains visible as an operation');
+  assert.ok(source().inventory.certificates[0].findings.includes('key-vault-issuance-failed'));
+  assert.doesNotMatch(JSON.stringify(source()), /fixture-private-csr|fixture-private-error-description/);
+  assert.equal(failures().length, 1);
+  assert.equal(failures()[0].fingerprint, prior.fingerprint);
+  assert.deepEqual(failures()[0].recipients, [owner.id]);
+  await refresh();
+  assert.equal(failures().length, 1, 'Repeated reads of the operation do not repeat the alert');
+  operationUnavailable = true;
+  await refresh();
+  assert.equal(source().coverage, 'partial');
+  assert.equal(source().inventory.certificates[0].fingerprint, prior.fingerprint);
+  assert.equal(source().inventory.certificates[0].azureOperation.status, 'unverified');
+  assert.ok(!source().inventory.certificates[0].findings.includes('key-vault-issuance-failed'));
+  operationUnavailable = false;
+  operation = { status: 'failed', request_id: 'b'.repeat(32) };
+  await refresh();
+  assert.equal(failures().length, 2, 'A distinct request can alert the same workflow owner again');
+  operation.status = 'canceled';
+  await refresh();
+  assert.equal(failures().length, 2);
+  assert.equal(source().inventory.certificates[0].azureOperation.status, 'canceled');
+  pendingOnly = false;
+  operation.status = 'completed';
   active = successor;
   await refresh();
   assert.deepEqual(source().inventory.certificates.map(item => item.azureVersion), [currentVersion, firstVersion]);
@@ -141,6 +195,7 @@ try {
   assert.ok(notifications().some(message => message.kind === 'issuer-certificate-key-vault-certificate-disabled' &&
     message.fingerprint === successor.fingerprint && message.recipients.includes(owner.id)));
 
+  operation = null;
   missing = true;
   await refresh();
   assert.equal(source().coverage, 'partial');
@@ -153,8 +208,8 @@ try {
   calls.length = 0;
   await refresh();
   assert.equal(source().inventory.certificates[0].fingerprint, successor.fingerprint);
-  assert.equal(calls.length, 2, 'Named scope reads one certificate without listing the vault');
-  console.log('Verified Key Vault discovery, named scope, credential boundaries, predecessor tracking and owner-routed disabled-version alerts.');
+  assert.equal(calls.length, 3, 'Named scope reads only the chosen certificate and its operation');
+  console.log('Verified Key Vault discovery, named scope, credential boundaries, predecessor tracking, disabled versions, and owner-routed per-request issuance failures.');
 } finally {
   db.close();
   rmSync(dir, { recursive: true, force: true });

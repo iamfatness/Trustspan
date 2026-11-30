@@ -89,14 +89,30 @@ async function inBatches(values, read) {
     skipped: unavailable.length };
 }
 
-function azureCertificateId(value, origin, versioned) {
+function azureCertificateId(value, origin, kind) {
   assert.equal(typeof value, 'string', 'Key Vault returned an invalid certificate identifier');
   const url = new URL(value);
   const fields = url.pathname.toLowerCase().split('/');
   assert.ok(url.origin === origin && !url.username && !url.password && !url.search && !url.hash && fields[1] === 'certificates' &&
-    fields.length === (versioned ? 4 : 3) && azureCertificateName.test(fields[2]) && (!versioned || /^[0-9a-f]{32}$/.test(fields[3])),
+    azureCertificateName.test(fields[2]) && (kind === 'catalog' ? fields.length === 3 || fields.length === 4 && fields[3] === 'pending' :
+      fields.length === 4 && (kind === 'pending' ? fields[3] === 'pending' : /^[0-9a-f]{32}$/.test(fields[3]))),
   'Key Vault returned a certificate outside the enrolled vault or invalid version');
   return { name: fields[2], version: fields[3] };
+}
+
+async function azureOperation(provider, fetcher, headers, name) {
+  let payload;
+  try {
+    payload = await get(fetcher, provider.origin, '/certificates/' + name + '/pending?api-version=' + azureApiVersion, headers);
+  } catch (error) {
+    return error.status === 404 ? null : { name, status: 'unverified' };
+  }
+  assert.equal(azureCertificateId(payload?.id, provider.origin, 'pending').name, name,
+    'Key Vault returned a different certificate operation name');
+  const status = typeof payload.status === 'string' ? payload.status.toLowerCase() : '';
+  if (!['inprogress', 'completed', 'failed', 'canceled'].includes(status)) return { name, status: 'unverified' };
+  const requestId = typeof payload.request_id === 'string' && /^[a-z0-9-]{1,96}$/i.test(payload.request_id) ? payload.request_id : null;
+  return { name, status: status === 'inprogress' ? 'in-progress' : status, requestId };
 }
 
 async function readAzureVault(provider, secret, fetcher, previous) {
@@ -114,7 +130,7 @@ async function readAzureVault(provider, secret, fetcher, previous) {
   const headers = { authorization: 'Bearer ' + auth.access_token, accept: 'application/json' };
   const names = new Set(enrolled);
   const pages = new Set();
-  let next = enrolled.length ? null : '/certificates?api-version=' + azureApiVersion + '&maxresults=25';
+  let next = enrolled.length ? null : '/certificates?api-version=' + azureApiVersion + '&maxresults=25&includePending=true';
   while (next && pages.size < 20 && names.size < maxRecords) {
     const url = new URL(next, provider.origin);
     assert.ok(url.origin === provider.origin && url.pathname === '/certificates' && !url.username && !url.password &&
@@ -122,23 +138,33 @@ async function readAzureVault(provider, secret, fetcher, previous) {
     pages.add(url.href);
     const result = await get(fetcher, provider.origin, url.href, headers);
     assert.ok(Array.isArray(result?.value) && result.value.length <= 25, 'Key Vault returned an invalid certificate list');
-    for (const item of result.value) names.add(azureCertificateId(item.id, provider.origin, false).name);
+    for (const item of result.value) names.add(azureCertificateId(item.id, provider.origin, 'catalog').name);
     assert.ok(result.nextLink == null || typeof result.nextLink === 'string', 'Key Vault returned an invalid certificate continuation');
     next = result.nextLink || null;
   }
-  const inventory = await inBatches([...names].slice(0, maxRecords), async name => {
-    const payload = await get(fetcher, provider.origin, '/certificates/' + name + '/?api-version=' + azureApiVersion, headers);
-    const identity = azureCertificateId(payload?.id, provider.origin, true);
+  const { certificates: rows } = await inBatches([...names].slice(0, maxRecords), async name => {
+    const [payload, operation] = await Promise.all([
+      get(fetcher, provider.origin, '/certificates/' + name + '/?api-version=' + azureApiVersion, headers)
+        .catch(error => { if ([404, 410].includes(error.status)) return null; throw error; }),
+      azureOperation(provider, fetcher, headers, name),
+    ]);
+    if (!payload) {
+      return { operation, leaf: null, missing: !operation || ['completed', 'unverified'].includes(operation.status) };
+    }
+    const identity = azureCertificateId(payload.id, provider.origin, 'version');
     assert.equal(identity.name, name, 'Key Vault returned a different certificate name');
     assert.ok(typeof payload.cer === 'string' && /^[a-z0-9+/_-]+={0,2}$/i.test(payload.cer) &&
       typeof payload.attributes?.enabled === 'boolean', 'Key Vault did not return a public certificate and enabled status');
     const cert = new X509Certificate(Buffer.from(payload.cer, 'base64'));
     if (payload.x5t !== undefined) assert.equal(Buffer.from(payload.x5t, 'base64url').toString('hex'),
       cert.fingerprint.replaceAll(':', '').toLowerCase(), 'Key Vault certificate thumbprint differs from the public leaf');
-    return certificateMetadata(cert, { externalId: name, azureVersion: identity.version,
-      providerStatus: payload.attributes.enabled ? 'issued' : 'disabled', reason: null, revokedAt: null });
+    return { operation, leaf: certificateMetadata(cert, { externalId: name, azureVersion: identity.version,
+      providerStatus: payload.attributes.enabled ? 'issued' : 'disabled', reason: null, revokedAt: null }) };
   });
-  const current = new Map(inventory.certificates.map(certificate => [certificate.externalId, certificate]));
+  const leaves = rows.flatMap(row => row.leaf ? [row.leaf] : []);
+  const operations = rows.flatMap(row => row.operation ? [row.operation] : []);
+  const skipped = rows.filter(row => row.missing).length;
+  const current = new Map(leaves.map(certificate => [certificate.externalId, certificate]));
   const history = new Map();
   for (const certificate of previous?.certificates ?? []) {
     const latest = current.get(certificate.externalId);
@@ -148,8 +174,8 @@ async function readAzureVault(provider, secret, fetcher, previous) {
       azureUnverified: !latest, ...(latest && { azureSuperseded: true }) });
     history.set(certificate.externalId, records);
   }
-  return { ...inventory, certificates: [...inventory.certificates, ...[...history.values()].flat()],
-    total: names.size, complete: !next && names.size <= maxRecords && !inventory.skipped };
+  return { certificates: [...leaves, ...[...history.values()].flat()], operations, skipped, total: names.size,
+    complete: !next && names.size <= maxRecords && !skipped && operations.every(operation => operation.status !== 'unverified') };
 }
 
 export async function readIssuer(provider, token, fetcher = fetch, previous = null) {
@@ -391,6 +417,7 @@ export class IssuerLifecycle {
     const observed = new Map(topology.certificates.map(item => [item.sha256, item]));
     return this.snapshots(target).map(source => {
       const current = source.inventory;
+      const azureOperations = new Map((current?.operations ?? []).map(operation => [operation.name, operation]));
       const coverage = !current ? 'unverified' : source.error || now - Date.parse(current.observedAt) > source.intervalMinutes * 120000 ?
         'stale' : current.complete ? 'current' : 'partial';
       const inventoryKey = certificate => ['aws-acm', 'azure-key-vault'].includes(source.kind) ? certificate.externalId + ':' + certificate.fingerprint : certificate.fingerprint;
@@ -404,6 +431,8 @@ export class IssuerLifecycle {
         const linked = observed.get(certificate.fingerprint)?.services.filter(service => !service.suppressed) ?? [];
         const remaining = Math.ceil((Date.parse(certificate.expiresAt) - now) / day);
         const findings = [];
+        const operation = certificate.azureVersion && !certificate.historical && !certificate.azureUnverified ? azureOperations.get(certificate.externalId) : null;
+        if (operation?.status === 'failed') findings.push('key-vault-issuance-failed');
         if (certificate.reason && !certificate.acmUnverified) findings.push('compromise-reported');
         if (certificate.providerStatus === 'revoked' && !certificate.acmUnverified) findings.push('revoked');
         else if (remaining <= 0) findings.push('expired');
@@ -425,7 +454,7 @@ export class IssuerLifecycle {
         if (certificate.acmSuperseded && !certificate.acmUnverified && paths.some(item => item.source === 'observed' && item.status === 'healthy')) {
           findings.push('acm-replaced-leaf-observed');
         }
-        return { ...certificate, remaining, findings, paths, services: linked };
+        return { ...certificate, remaining, findings, paths, services: linked, ...(operation && { azureOperation: operation }) };
       });
       return { ...source, coverage, inventory: current ? { ...current, certificates } : null };
     });
@@ -441,7 +470,8 @@ export class IssuerLifecycle {
       const signal = ['compromise-reported', 'revoked', 'key-vault-certificate-disabled', 'expired', 'acm-renewal-failed',
         'acm-replaced-leaf-observed', 'key-vault-prior-leaf-observed', 'renewal-window']
         .find(value => certificate.findings.includes(value));
-      if (!signal || certificate.azureUnverified) continue;
+      const failedRequest = certificate.azureOperation?.status === 'failed' ? certificate.azureOperation.requestId : null;
+      if ((!signal && !failedRequest) || certificate.azureUnverified) continue;
       const byWorkflow = new Map();
       const pathsForNotification = retirement?.fingerprint === certificate.fingerprint ?
         replacementPaths.filter(path => retirement.impact.some(row => row.workflow === path.workflow && row.path === path.path &&
@@ -454,12 +484,16 @@ export class IssuerLifecycle {
       }
       for (const [workflow, paths] of byWorkflow) {
         const recipients = [...new Set(paths.map(path => path.owner.id))].sort();
-        const eventId = hash({ scope, provider: id, fingerprint: certificate.fingerprint, workflow, signal, recipients });
-        const message = { id: eventId, kind: 'issuer-certificate-' + signal, target, name: workflow, workflow,
-          at: new Date(at).toISOString(), fingerprint: certificate.fingerprint, issuerSource: source.label, recipients,
-          findings: paths.map(path => ({ from: path.connection.from, to: path.connection.to, status: signal,
-            detail: source.label + ' · ' + certificate.fingerprint.slice(0, 12) + '…', supportGroup: path.owner })) };
-        insert.run(eventId, scope, at, JSON.stringify(message));
+        const signals = [signal, failedRequest && 'key-vault-issuance-failed'].filter(Boolean);
+        for (const kind of signals) {
+          const eventId = hash({ scope, provider: id, fingerprint: certificate.fingerprint, workflow, signal: kind, recipients,
+            ...(kind === 'key-vault-issuance-failed' && { request: failedRequest }) });
+          const message = { id: eventId, kind: 'issuer-certificate-' + kind, target, name: workflow, workflow,
+            at: new Date(at).toISOString(), fingerprint: certificate.fingerprint, issuerSource: source.label, recipients,
+            findings: paths.map(path => ({ from: path.connection.from, to: path.connection.to, status: kind,
+              detail: source.label + ' · ' + certificate.fingerprint.slice(0, 12) + '…', supportGroup: path.owner })) };
+          insert.run(eventId, scope, at, JSON.stringify(message));
+        }
       }
     }
   }

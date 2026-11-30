@@ -533,7 +533,8 @@ try {
         namespace: '', intervalMinutes: 15, renewalDays: 30, azure,
       } });
       azureSource = { ...body.provider, id: body.id, revision: hash('Azure browser issuer'), coverage: 'current',
-        inventory: { certificates: [{ subject: 'checkout prior version', providerStatus: 'issued', historical: true,
+        inventory: { operations: [{ name: 'new-checkout', status: 'failed', requestId: 'new-issuance' }],
+          certificates: [{ subject: 'checkout prior version', providerStatus: 'issued', historical: true,
           fingerprint: hash('Azure prior leaf'), externalId: 'checkout', azureVersion: 'a'.repeat(32),
           expiresAt: new Date().toISOString(), paths: [], findings: ['key-vault-prior-leaf-observed'] }] } };
     }
@@ -552,6 +553,8 @@ try {
   await page.getByRole('button', { name: 'Save issuer connection' }).click();
   await page.getByText('checkout prior version · issued · Prior leaf', { exact: true }).click();
   await page.getByText('Key Vault version changed · prior certificate still observed', { exact: true }).waitFor();
+  await page.getByText('Key Vault issuance · new-checkout · Failed', { exact: true }).click();
+  await page.getByText('Awaiting a verified public certificate.', { exact: true }).waitFor();
   await page.unroute(issuersPath);
   await settingsView.selectOption('windows-fleet');
   await page.getByText('Add Windows directory scope', { exact: true }).click();
