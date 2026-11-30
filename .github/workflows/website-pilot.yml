@@ -1,100 +1,45 @@
 name: Trustspan website pilot
 on:
   pull_request:
-    branches: [main]
-    paths: ['.github/workflows/website-pilot.yml', 'src/website-pilot.mjs', 'src/tls-observation.mjs', 'test/website-pilot-handoff.mjs']
+    paths: ['.github/workflows/website-pilot.yml', 'src/website-pilot.mjs', 'src/tls-observation.mjs']
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: trustspan-website-pilot
-  cancel-in-progress: true
 jobs:
-  website-pilot:
-    if: (github.event_name == 'workflow_dispatch' && github.ref_name == 'main') || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'website-pilot')
+  website-edge:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: write
-    env:
-      TRUSTSPAN_PILOT_DIR: /tmp/trustspan-website-pilot
-      PILOT_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - name: Install browser and tunnel test dependencies
+      - name: Install browser test dependencies
         run: |
-          npm ci --ignore-scripts
           npm install --prefix "$RUNNER_TEMP/trustspan-browsers" --ignore-scripts playwright@1.60.0
           "$RUNNER_TEMP/trustspan-browsers/node_modules/.bin/playwright" install firefox
           google-chrome --version
-          curl --fail --silent --show-error --location --retry 3 \
-            'https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-linux-amd64' \
-            --output "$RUNNER_TEMP/cloudflared"
-          echo "56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf  $RUNNER_TEMP/cloudflared" | sha256sum -c -
-          chmod 0755 "$RUNNER_TEMP/cloudflared"
-      - name: Publish a one-time handoff request
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Observe the public browser connections and local origin controls
         run: |
-          umask 077
-          mkdir -p "$TRUSTSPAN_PILOT_DIR" artifacts
-          node test/website-pilot-handoff.mjs request "$TRUSTSPAN_PILOT_DIR"
-          public="$(base64 -w0 "$TRUSTSPAN_PILOT_DIR/handoff-request.json")"
-          gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/requests/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json" \
-            -f branch=website-pilot-handoff -f message="Publish pilot handoff request for run $GITHUB_RUN_ID" -f content="$public" >/dev/null
-      - name: Receive sealed connector token
-        run: |
-          umask 077
-          url="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/website-pilot-handoff/handoff/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
-          for attempt in $(seq 1 120); do
-            if curl --fail --silent --max-time 5 "$url?poll=$attempt" -o "$TRUSTSPAN_PILOT_DIR/handoff-response.json"; then
-              node test/website-pilot-handoff.mjs receive "$TRUSTSPAN_PILOT_DIR"
-              exit 0
-            fi
-            sleep 3
-          done
-          echo 'No sealed connector credential arrived for this run' >&2
-          exit 1
-      - name: Observe the managed route and both TLS handshakes
-        run: |
-          umask 077
-          node src/website-pilot.mjs origins > artifacts/origin-observations.jsonl 2> artifacts/origin-errors.log &
-          origins=$!
-          connector=
-          cleanup() {
-            if [[ -n "$connector" ]]; then kill "$connector" 2>/dev/null || true; fi
-            kill "$origins" 2>/dev/null || true
-            rm -f "$TRUSTSPAN_PILOT_DIR/tunnel.token" "$TRUSTSPAN_PILOT_DIR/handoff-private.json"
-          }
-          trap cleanup EXIT
-          for attempt in $(seq 1 30); do
-            if grep -q TRUSTSPAN_ORIGINS_READY artifacts/origin-observations.jsonl; then break; fi
-            kill -0 "$origins"
-            sleep 1
-          done
-          grep -q TRUSTSPAN_ORIGINS_READY artifacts/origin-observations.jsonl
-          log="$TRUSTSPAN_PILOT_DIR/connector.log"
-          "$RUNNER_TEMP/cloudflared" tunnel --protocol quic run --post-quantum \
-            --token-file "$TRUSTSPAN_PILOT_DIR/tunnel.token" > "$log" 2>&1 &
-          connector=$!
-          for attempt in $(seq 1 45); do
-            if grep -q 'Registered tunnel connection' "$log"; then break; fi
-            kill -0 "$connector"
-            sleep 1
-          done
-          grep -Ei 'Registered tunnel connection|curve preferences' "$log" > artifacts/connector.jsonl
-          grep -q 'Registered tunnel connection.*protocol=quic' artifacts/connector.jsonl
-          grep -q 'curve preferences.*X25519MLKEM768' artifacts/connector.jsonl
+          set -euo pipefail
           export TRUSTSPAN_PLAYWRIGHT="$RUNNER_TEMP/trustspan-browsers/node_modules/playwright/index.mjs"
-          node src/website-pilot.mjs measure artifacts/website-pilot.json
+          export TRUSTSPAN_PILOT_DIR="$RUNNER_TEMP/trustspan-origins"
+          mkdir -p evidence
+          node src/website-pilot.mjs origins > evidence/origins.log 2>&1 &
+          origin=$!
+          trap 'kill "$origin" 2>/dev/null || true; wait "$origin" 2>/dev/null || true' EXIT
+          for _ in {1..30}; do
+            if grep -q TRUSTSPAN_ORIGINS_READY evidence/origins.log; then break; fi
+            kill -0 "$origin"
+            sleep 1
+          done
+          grep -q TRUSTSPAN_ORIGINS_READY evidence/origins.log
+          node src/website-pilot.mjs public-edge evidence/browser-edge.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: trustspan-website-pilot
-          path: artifacts/
+          name: trustspan-website-edge
+          path: evidence/
+          if-no-files-found: error

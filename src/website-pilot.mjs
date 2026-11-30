@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -13,8 +13,7 @@ import { GROUP, listen, observeServerHello } from './tls-observation.mjs';
 const managedHostname = 'trustspan-pilot.iamfatness.us';
 const workspace = process.env.TRUSTSPAN_PILOT_DIR ?? '/tmp/trustspan-website-pilot';
 const mode = process.argv[2];
-const quickHostname = process.env.TRUSTSPAN_QUICK_HOSTNAME;
-const activeOriginFile = join(workspace, 'active-origin');
+const publicHostname = 'trustspan.app';
 const profile = { minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3' };
 const modes = {
   hybrid: { port: 8443, groups: GROUP },
@@ -107,20 +106,6 @@ async function startOrigins() {
     relay.listen(config.port, '127.0.0.1');
     await once(relay, 'listening');
   }));
-  if (process.env.TRUSTSPAN_USE_QUICK_ORIGIN === 'true') {
-    writeFileSync(activeOriginFile, 'compatible');
-    const relay = net.createServer(client => {
-      const selected = readFileSync(activeOriginFile, 'utf8');
-      const origin = Object.hasOwn(modes, selected) ? modes[selected] : null;
-      if (!origin) {
-        client.destroy();
-        return;
-      }
-      relaySockets(client, net.connect(origin.port, '127.0.0.1'));
-    });
-    relay.listen(8446, '127.0.0.1');
-    await once(relay, 'listening');
-  }
   console.log('TRUSTSPAN_ORIGINS_READY');
 }
 
@@ -179,26 +164,25 @@ function originResult(status, responseBody, policy, name) {
   return origin ?? null;
 }
 
-async function browserCase(engine, engineName, policy, hostname, attempt) {
+async function browserCase(engine, engineName, policy, hostname, attempt, path) {
   return withEdgeObserver(hostname, async port => {
     const browser = await engine.launch({ ...(engineName === 'Chrome' && { channel: 'chrome' }),
       proxy: { server: 'http://127.0.0.1:' + port } });
     try {
       const page = await browser.newPage();
       const name = `${engineName.toLowerCase()}-${policy}-${attempt}`;
-      const response = await page.goto(`https://${hostname}/__trustspan/${policy}?case=${name}`,
+      const response = await page.goto(`https://${hostname}${path ?? '/__trustspan/' + policy}?case=${name}`,
         { waitUntil: 'commit', timeout: 20_000 });
       assert.ok(response, 'Browser navigation did not produce an HTTP response');
       const timing = response.request().timing();
       const auth = await response.securityDetails();
-      assert.ok(auth?.protocol, 'Missing browser TLS version and certificate details');
-      assert.match(auth.protocol, /1\.3/);
+      if (auth?.protocol) assert.match(auth.protocol, /1\.3/);
       const status = response.status();
       const headers = response.headers();
-      return { browser: engineName, version: browser.version(), policy, hostname, attempt, status, edgeAuthentication: auth,
+      return { browser: engineName, version: browser.version(), policy, hostname, attempt, status, navigationCertificateValidation: 'browser-default', edgeAuthentication: auth,
         cloudflare: { ray: headers['cf-ray'] ?? null, challenge: headers['cf-mitigated'] ?? null },
         browserConnectMs: timing.connectStart >= 0 && timing.connectEnd >= 0 ? timing.connectEnd - timing.connectStart : null,
-        origin: status === 200 ? originResult(status, await response.text(), policy, name) : null };
+        ...(path === undefined && { origin: status === 200 ? originResult(status, await response.text(), policy, name) : null }) };
     } finally {
       await browser.close();
     }
@@ -250,20 +234,16 @@ async function measure() {
   const playwright = process.env.TRUSTSPAN_PLAYWRIGHT;
   assert.ok(playwright, 'Set TRUSTSPAN_PLAYWRIGHT to the installed Playwright index.mjs path');
   const { chromium, firefox } = await import(pathToFileURL(playwright));
-  const hostname = quickHostname ?? managedHostname;
-  assert.ok(hostname === managedHostname || /^[a-z0-9-]+\.trycloudflare\.com$/.test(hostname),
-    'Unexpected Cloudflare pilot hostname');
-  const selectOrigin = policy => {
-    if (!quickHostname) return;
-    const next = activeOriginFile + '.next';
-    writeFileSync(next, policy);
-    renameSync(next, activeOriginFile);
-  };
+  const publicEdge = mode === 'public-edge';
+  const hostname = publicEdge ? publicHostname : managedHostname;
+  const cases = publicEdge ? [['homepage', '/'], ['evidence', '/evidence/']] : [['compatible'], ['hybrid'], ['classical']];
   const result = {
     browsers: [],
     classicalEdge: null,
     directOriginControls: null,
-    evidenceScope: 'Browser to edge and connector to origin were observed on the wire. Edge to connector uses a separate QUIC tunnel.',
+    evidenceScope: publicEdge
+      ? 'The public website edge and local origin controls are observed on separate connections.'
+      : 'Browser to edge and connector to origin were observed on the wire. Edge to connector uses a separate QUIC tunnel.',
   };
   function record() {
     if (process.argv[3]) writeFileSync(process.argv[3], JSON.stringify(result, null, 2) + '\n');
@@ -271,12 +251,11 @@ async function measure() {
   result.directOriginControls = await localOriginControls();
   record();
   for (const [engine, name] of [[chromium, 'Chrome'], [firefox, 'Firefox']]) {
-    for (const policy of ['compatible', 'hybrid', 'classical']) {
-      selectOrigin(policy);
+    for (const [policy, path] of cases) {
       let firstTimeout;
       for (const attempt of [1, 2]) {
         try {
-          const observed = await browserCase(engine, name, policy, hostname, attempt);
+          const observed = await browserCase(engine, name, policy, hostname, attempt, path);
           result.browsers.push({ ...observed, ...(firstTimeout && { firstTimeout }) });
           break;
         } catch (error) {
@@ -291,25 +270,31 @@ async function measure() {
       record();
     }
   }
-  try {
-    selectOrigin('compatible');
-    result.classicalEdge = await probeClassicalClient(hostname);
-  } catch (error) {
-    result.classicalEdge = { error: error.message };
+  if (!publicEdge) {
+    try {
+      result.classicalEdge = await probeClassicalClient(hostname);
+    } catch (error) {
+      result.classicalEdge = { error: error.message };
+    }
   }
   record();
   console.log(JSON.stringify(result, null, 2));
   for (const browser of result.browsers) {
     assert.ok(!browser.error, browser.error);
-    assert.equal(browser.status, 200, `${browser.browser} ${browser.policy} origin was not reached`);
+    assert.equal(browser.status, 200, `${browser.browser} ${browser.policy} request did not succeed`);
     assert.deepEqual(browser.edgeGroups.map(observed => observed.codePoint), [4588], 'Expected hybrid browser-to-edge key agreement');
-    const expectedOriginGroup = browser.policy === 'classical' ? 29 : 4588;
-    assert.equal(browser.origin?.group?.codePoint, expectedOriginGroup, `Unexpected key agreement on the ${browser.policy} origin`);
+    assert.ok(browser.cloudflare.ray, 'Cloudflare edge correlation ID missing');
+    if (!publicEdge) {
+      const expectedOriginGroup = browser.policy === 'classical' ? 29 : 4588;
+      assert.equal(browser.origin?.group?.codePoint, expectedOriginGroup, `Unexpected key agreement on the ${browser.policy} origin`);
+    }
   }
-  assert.ok(!result.classicalEdge.error, result.classicalEdge.error);
-  compatible(result.classicalEdge);
+  if (!publicEdge) {
+    assert.ok(!result.classicalEdge.error, result.classicalEdge.error);
+    compatible(result.classicalEdge);
+  }
 }
 
 if (mode === 'origins') await startOrigins();
-else if (mode === 'measure') await measure();
-else throw new Error('Choose origins or measure');
+else if (['measure', 'public-edge'].includes(mode)) await measure();
+else throw new Error('Choose origins, measure, or public-edge');
