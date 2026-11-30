@@ -13,7 +13,7 @@
   <meta property="og:image" content="https://trustspan.app/bridge.webp">
   <link rel="canonical" href="https://trustspan.app/rsa-readiness/">
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/style.css?v=site-refresh">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -21,40 +21,44 @@
     <div class="wrap nav">
       <a class="brand" href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" alt="" width="165" height="44"></a>
       <nav aria-label="Main navigation">
-        <a href="/evidence/#release-control">Release evidence</a>
+        <a href="/#why">Platform</a>
+        <a href="/evidence/">Evidence</a>
+        <a href="/rsa-readiness/" aria-current="page">RSA Readiness</a>
       </nav>
       <a class="repo" href="https://github.com/iamfatness/Trustspan">GitHub</a>
     </div>
   </header>
-  <main id="main">
-    <section class="hero" aria-labelledby="headline">
+  <main id="main" tabindex="-1">
+    <section class="hero hero-page" aria-labelledby="headline">
       <div class="wrap hero-inner">
         <p class="eyebrow">TRUSTSPAN v0.6.1</p>
         <h1 id="headline">RSA Readiness Kit</h1>
-        <p class="lead">Find where your websites and APIs rely on RSA. Test replacement certificate paths in staging and verify your recovery revision before you need it.</p>
+        <p class="lead">Find where your websites and APIs rely on RSA. Collect evidence from your network, then rehearse certificate replacement and recovery in staging.</p>
         <div class="actions">
           <a class="button primary" href="https://github.com/iamfatness/Trustspan/releases/download/v0.6.1/trustspan-rsa-readiness-v0.6.1.zip">Download the kit</a>
-          <a class="button secondary" href="https://github.com/iamfatness/Trustspan/releases/tag/v0.6.1">View the release</a>
+          <a class="button secondary" href="#quickstart">Run the assessment</a>
         </div>
+        <p class="hero-note"><a href="https://github.com/iamfatness/Trustspan/releases/download/v0.6.1/SHA256SUMS">Download SHA-256 checksums</a> · <a href="https://github.com/iamfatness/Trustspan/releases/tag/v0.6.1">View the release</a></p>
       </div>
     </section>
 
     <section class="section contribute" id="quickstart" aria-labelledby="quickstart-title">
       <div class="wrap">
         <h2 id="quickstart-title">Run from your network</h2>
-        <p class="section-intro">Use Node.js 24. The kit includes the CLI, an example configuration, and a runbook.</p>
-        <div class="participate">
+        <p class="section-intro">The portable kit runs on Node.js 24. Edit the example endpoint manifest with hostnames and read-only routes you operate.</p>
+        <pre class="command"><code>node src/assess.mjs --config endpoints.json --output rsa-exposure.json</code></pre>
+        <div class="participate readiness-steps">
           <article>
             <h3>Observe</h3>
-            <p>Edit <code>endpoints.json</code> with the websites, APIs, and directly reachable origins you operate. Run in report-only mode.</p>
+            <p>Start in report-only mode. Give each reachable origin or gateway its own entry so the report identifies the sampled path.</p>
           </article>
           <article>
             <h3>Review</h3>
-            <p>See RSA and RSA-PSS keys by certificate role and size. Review missing evidence and the key exchange group separately.</p>
+            <p>Inspect RSA and RSA-PSS findings by certificate role. Check the key size and fingerprint where available, and investigate unknown paths.</p>
           </article>
           <article>
             <h3>Rehearse</h3>
-            <p>Enable the strict staging policy. Check the candidate after deployment and verify a recovery revision against the same policy.</p>
+            <p>Set <code>serverAuthenticationPolicy</code> to <code>rsa-denied</code> for the staging paths you want to enforce in CI. Check the candidate and recovery revision against the same policy.</p>
           </article>
         </div>
         <p class="report-link"><a href="https://github.com/iamfatness/Trustspan/blob/v0.6.1/docs/rsa-readiness.md">Open the quickstart</a> · <a href="https://github.com/iamfatness/Trustspan/blob/v0.6.1/docs/rsa-response.md">Read the response runbook</a></p>
@@ -64,7 +68,7 @@
     <section class="section why" aria-labelledby="coverage-title">
       <div class="wrap split">
         <h2 id="coverage-title">What the kit covers</h2>
-        <p class="body-copy">The kit tests sampled TLS 1.3 server certificate paths and records evidence for CI. Evaluate client credentials, legacy protocols, signing systems, and RSA-encrypted or wrapped data through their own inventories.</p>
+        <div class="body-copy"><p>The kit evaluates sampled TLS 1.3 server certificate paths. Record which hostnames, network routes, and client trust settings you exercised.</p><p>Inventory mTLS client credentials, legacy protocols, signing keys, and RSA-wrapped data separately.</p></div>
       </div>
     </section>
   </main>

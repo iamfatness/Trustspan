@@ -1,4 +1,5 @@
 const assets = __TRUSTSPAN_ASSETS__;
+const githubAssets = 'https://github.com https://release-assets.githubusercontent.com https://objects.githubusercontent.com';
 
 export default {
   fetch(request) {
@@ -17,13 +18,26 @@ export default {
     if (!Object.hasOwn(assets, pathname)) return new Response('Not found', { status: 404 });
 
     const { mime, content, binary } = assets[pathname];
+    const isHtml = mime.startsWith('text/html');
     const headers = {
       'Content-Type': mime,
-      'Cache-Control': pathname === '/' ? 'public, max-age=300' : 'public, max-age=3600',
+      'Cache-Control': isHtml ? 'public, max-age=300' : 'public, max-age=3600',
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'strict-origin-when-cross-origin',
     };
 
+    if (url.protocol === 'https:' && url.hostname === 'trustspan.app') {
+      headers['Strict-Transport-Security'] = 'max-age=31536000';
+    }
+    if (isHtml) {
+      const mediaPolicy = pathname === '/evidence/'
+        ? `img-src 'self' ${githubAssets}; media-src 'self' ${githubAssets}`
+        : "img-src 'self'";
+      headers['Content-Security-Policy'] =
+        `default-src 'none'; script-src 'none'; style-src 'self'; font-src 'self'; ${mediaPolicy}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+      headers['X-Frame-Options'] = 'DENY';
+      headers['Permissions-Policy'] = 'camera=(), geolocation=(), microphone=(), payment=(), usb=()';
+    }
     if (request.method === 'HEAD') return new Response(null, { headers });
     const body = binary ? Uint8Array.from(atob(content), character => character.charCodeAt(0)) : content;
     return new Response(body, { headers });
