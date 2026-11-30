@@ -89,6 +89,7 @@ jobs:
       - run: node test/control/route53.mjs
       - run: node test/control/azure-dns.mjs
       - run: node test/control/azure-dnssec.mjs
+      - run: node test/control/azure-dnssec.mjs --algorithm-change
       - run: node test/control/windows-dns.mjs
       - name: Reproduce and verify emergency rotation and artifact recovery
         env:

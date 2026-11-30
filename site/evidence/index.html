@@ -113,8 +113,8 @@
           <div>
             <dt>DNS changes and DNSSEC retirement</dt>
             <dd>Verify the client sees the intended record set. Check the successor signature before removing the old delegation record and verify resolution afterward. The Azure fixture blocks retirement if either of two client locations can authenticate only the predecessor and restarts the cache wait if the parent record changes.</dd>
-            <dd>Signed workflow evidence shows which ECDSA algorithms verified the direct A or AAAA answer. In the DNSSEC fixture, both algorithms verify the DNSKEY set while only one verifies the address records. A second check verifies both algorithms on the address records. Approved DS retirement supports same-algorithm rollovers.</dd>
-            <dd class="report-actions"><a href="/evidence/route53-checkout.json">Route 53 report</a><a href="/evidence/dnssec-retirement.json">Cloudflare DNSSEC report</a><a href="/evidence/azure-dnssec-retirement.json">Azure DNSSEC report</a></dd>
+            <dd>In a simulated Azure rollover from ECDSA P-256 to P-384, Trustspan holds a change when either client location lacks a valid signature from one algorithm. The signed report verifies publication of the successor delegation and recovery after the old delegation cache window. Child-zone signing and live tenant validation are separate operator steps.</dd>
+            <dd class="report-actions"><a href="/evidence/route53-checkout.json">Route 53 report</a><a href="/evidence/dnssec-retirement.json">Cloudflare DNSSEC report</a><a href="/evidence/azure-dnssec-retirement.json">Azure DNSSEC report</a><a href="/evidence/dnssec-algorithm-change.json">DNSSEC algorithm change report</a></dd>
           </div>
           <div>
             <dt>Azure DNS monitoring, owner alerts, and approved changes</dt>
@@ -136,7 +136,7 @@
         <p>Connect Dynatrace, the ServiceNow CMDB, Slack, and Microsoft Teams in the console. Target admins grant integration management and topology editing separately. Operators review discovery, correct service and certificate links, and keep those corrections across refreshes.</p>
         <p>Monitor certificates in Vault PKI, DigiCert CertCentral, AWS Certificate Manager, and Azure Key Vault. Approve supported renewals and exact-leaf revocations. Discover AD CS certificates, request issuance or renewal, and deploy or roll back an approved IIS SNI or WinRM HTTPS listener certificate. Use the operator guide to check which actions your integration supports.</p>
         <p>Approve renewal and version retirement in Azure Key Vault. Verify the change at the issuer and gather signed evidence that affected client workflows work with the replacement.</p>
-        <p>Compare Cloudflare, Route 53, and Azure DNS records with signed resolver checks. For a same-algorithm ECDSA DNSSEC rollover on Cloudflare, Route 53, or Azure DNS, verify successor signatures before approving removal of predecessor delegation records. Azure DNS also supports independently approved changes to public and private address sets and public CAA records.</p>
+        <p>Compare Cloudflare, Route 53, and Azure DNS records with signed resolver checks. Approve parent DNSSEC delegation changes when the enrolled child supports the rollover. For ECDSA P-256 and P-384 algorithm changes, verify both signatures on the workflow address records during overlap and check the successor after the cache wait. Azure DNS also supports independently approved changes to public and private address sets and public CAA records.</p>
         <p>Discover AD-integrated Windows DNS zones or enroll a specific scope. Compare the selected scope with signed resolver checks, notify workflow owners when records change, and approve supported static address changes on the enrolled Windows server.</p>
         <div class="report-actions">
           <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/trust-operations.md">Read the operator guide</a>

@@ -160,6 +160,7 @@ jobs:
             node test/control/route53.mjs
             node test/control/azure-dns.mjs
             node test/control/azure-dnssec.mjs
+            node test/control/azure-dnssec.mjs --algorithm-change
             node test/control/windows-dns.mjs
             node test/trust-dns.mjs
           )

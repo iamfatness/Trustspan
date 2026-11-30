@@ -78,7 +78,7 @@ assert.match(html, /Track Azure Key Vault certificate versions and failed certif
 assert.match(html, /failed certificate requests, including first issuance before a public leaf exists/);
 assert.match(html, /Live Azure tenant qualification remains open/);
 assert.match(html, /AD CS certificates.*roll back an approved IIS SNI or WinRM HTTPS listener certificate/);
-assert.match(html, /same-algorithm ECDSA DNSSEC rollover.*removal of predecessor delegation records/);
+assert.match(html, /verify both signatures on the workflow address records during overlap and check the successor after the cache wait/);
 assert.match(home, /href="\/evidence\/#trust-operations"/);
 assert.match(html, /id="trust-operations"/);
 assert.match(html, /href="https:\/\/github\.com\/iamfatness\/Trustspan\/tree\/main">View current Trustspan source/);
@@ -267,6 +267,18 @@ const verifyAzureDnssec = document => verifyTrustExport(document, 'dns-change-re
 assert.equal(verifyAzureDnssec(azureDnssec.publication).client, 'verified');
 assert.equal(verifyAzureDnssec(azureDnssec.beforeClientProof).client, 'unverified');
 assert.equal(verifyAzureDnssec(azureDnssec.retirement).client, 'verified');
+assert.match(html, /href="\/evidence\/dnssec-algorithm-change\.json"/);
+const algorithmChangeResponse = get('/evidence/dnssec-algorithm-change.json');
+assert.equal(algorithmChangeResponse.status, 200);
+const algorithmChange = await algorithmChangeResponse.json();
+const algorithmScope = verificationScope(algorithmChange.verification);
+const verifyAlgorithm = document => verifyTrustExport(document, 'dns-change-report', algorithmScope, new Map(), Date.parse(algorithmChange.verifiedAt));
+const { payload: algorithmPublication } = openSignedEnvelope(algorithmChange.publication, 'dns-change-report', [algorithmScope.coordinator]);
+assert.ok(algorithmPublication.proposal.algorithmChange);
+assert.deepEqual(algorithmPublication.proposal.after.map(row => row.content.algorithm).sort(), [13, 14]);
+assert.equal(verifyAlgorithm(algorithmChange.publication).client, 'verified');
+assert.equal(verifyAlgorithm(algorithmChange.beforeClientProof).client, 'unverified');
+assert.equal(verifyAlgorithm(algorithmChange.retirement).client, 'verified');
 assert.match(html, /href="\/evidence\/windows-dns-checkout\.json"/);
 const windowsDnsResponse = get('/evidence/windows-dns-checkout.json');
 assert.equal(windowsDnsResponse.status, 200);

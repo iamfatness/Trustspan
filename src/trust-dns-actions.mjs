@@ -3,7 +3,7 @@ import { evidenceKeyId, freshness, openSignedEnvelope, seal } from './operator-e
 import { hash, requireShape, sha256 } from './release-state.mjs';
 import { changeCloudflareRecordSet, cloudflareId, normalizeCloudflareDnsValue, providerName, replaceCloudflareDnsValue } from './trust-cloudflare-dns.mjs';
 import { dnsPolicy, matchesDnsPolicy } from './trust-dns.mjs';
-import { dnskeySigners } from './trust-dnssec.mjs';
+import { dnsAnswerAlgorithms, dnskeySigners } from './trust-dnssec.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { dnsProviderKind } from './trust-dns-providers.mjs';
 import { route53Value } from './trust-route53.mjs';
@@ -93,7 +93,9 @@ export function dnsChangeApproval(proposal, at) {
 function approval(document, proposal, scope, now) {
   const { payload, signer } = openSignedEnvelope(document, 'dns-change-approval', scope.trust.approvalKeys);
   freshness(payload.at, now, scope.trust.maxApprovalAgeSeconds);
-  assert.ok(payload.at >= proposal.at && Date.parse(proposal.at) + scope.trust.maxApprovalAgeSeconds * 1000 >= now,
+  const availableAt = proposal.algorithmChange?.readyAt ?? proposal.at;
+  if (proposal.algorithmChange) assert.ok(payload.at >= availableAt, 'The DNSSEC DNSKEY cache waiting period ends at ' + availableAt);
+  assert.ok(payload.at >= availableAt && Date.parse(availableAt) + scope.trust.maxApprovalAgeSeconds * 1000 >= now,
     'The DNS change proposal has expired or the signature predates it');
   assert.deepEqual(payload, dnsChangeApproval(proposal, payload.at));
   return signer;
@@ -132,9 +134,19 @@ function workflowCheck(observations, row) {
   return path && pathChecks(path).find(item => (item.vantage ?? null) === row.vantage);
 }
 
-function dnssecRetirementChecks(proposal, observations, since, at, expectedRows) {
+function addsDnssecAlgorithm(proposal) {
+  const existing = new Set(proposal.before.map(row => row.content.algorithm));
+  return existing.size > 0 && proposal.after.some(row => !existing.has(row.content.algorithm));
+}
+
+function changesDnssecAlgorithm(proposal) {
+  return new Set([...proposal.before, ...proposal.after].map(row => row.content.algorithm)).size > 1;
+}
+
+function dnssecChecks(proposal, observations, since, at, expectedRows, { prospective = false, answers = false } = {}) {
   const expected = keys('DS', expectedRows.map(row => row.content));
   const retained = keys('DS', proposal.after.map(row => row.content));
+  const required = prospective ? proposal.after.map(row => row.content) : expectedRows.map(row => row.content);
   return proposal.impact.map(row => {
     const check = workflowCheck(observations, row);
     const audit = check?.dns?.zoneAudit;
@@ -143,20 +155,65 @@ function dnssecRetirementChecks(proposal, observations, since, at, expectedRows)
       audit.dnskey.collectedAt > since && audit.dnskey.collectedAt <= check.observedAt &&
       audit.queries.NS === 'authenticated' && hash([...audit.nameservers].sort()) === hash(proposal.delegation.nameservers) &&
       hash(keys('DS', audit.delegation)) === hash(expected), 'Await signed, passing DNSSEC checks for the expected delegation at every location');
-    const signers = keys('DS', dnskeySigners(audit.dnskey.proof, proposal.name, audit.delegation, at));
+    const signers = keys('DS', dnskeySigners(audit.dnskey.proof, proposal.name, answers ? required : audit.delegation, at));
     assert.ok(retained.every(value => signers.includes(value)), 'Each retained DS record must authenticate the DNSKEY set at every location');
-    return audit.dnskey.proof;
+    if (answers) {
+      const answerProof = audit.answerSignatures?.proof;
+      const observed = check.dns;
+      assert.ok(answerProof, 'Await signed direct address records at every location');
+      const algorithms = dnsAnswerAlgorithms(answerProof, audit.dnskey.proof, observed.name, observed.type === 'A' ? 1 : 28,
+        proposal.name, required, at);
+      assert.ok(required.every(ds => algorithms.includes(ds.algorithm)), 'Every delegation algorithm must verify the address records at every location');
+    }
+    return audit;
   });
+}
+
+const algorithmChecks = (proposal, observations, since, at) =>
+  dnssecChecks(proposal, observations, since, at, proposal.before, { prospective: true, answers: true });
+
+const retirementChecks = (proposal, observations, since, at, rows) =>
+  dnssecChecks(proposal, observations, since, at, rows, { answers: changesDnssecAlgorithm(proposal) });
+
+function signatureTtl(proofs) {
+  return Math.max(0, ...proofs.flatMap(proof => proof.signatures.map(signature => Buffer.from(signature, 'base64url').readUInt32BE(4))));
+}
+
+function dnskeyTtl(audits) {
+  return signatureTtl(audits.map(audit => audit.dnskey.proof));
+}
+
+function dsTtl(proposal) {
+  return Math.max(...proposal.before.map(row => proposal.provider === 'cloudflare' && row.ttl === 1 ? 300 : row.ttl));
+}
+
+function algorithmWindow(proposal, timing, audits) {
+  requireShape(timing, ['signaturesAt', 'keysAt', 'priorRecordTtl', 'priorDnskeyTtl', 'propagationSeconds']);
+  for (const field of ['priorRecordTtl', 'priorDnskeyTtl', 'propagationSeconds']) {
+    assert.ok(Number.isSafeInteger(timing[field]) && timing[field] >= 0 && timing[field] <= 0x7fffffff, 'Enter DNS timing in whole seconds');
+  }
+  const signatures = Date.parse(timing.signaturesAt);
+  const activated = Date.parse(timing.keysAt);
+  assert.ok(Number.isFinite(signatures) && date(signatures) === timing.signaturesAt &&
+    Number.isFinite(activated) && date(activated) === timing.keysAt && activated < Date.parse(proposal.at), 'Record when child signatures and DNSKEYs were published');
+  const recordTtl = Math.max(timing.priorRecordTtl, signatureTtl(audits.map(audit => audit.answerSignatures.proof)));
+  assert.ok(activated >= signatures + (recordTtl + timing.propagationSeconds) * 1000,
+    'The child signature cache waiting period must end before the new DNSKEY is published');
+  return date(Date.parse(proposal.at) + (Math.max(timing.priorDnskeyTtl, dnskeyTtl(audits)) + timing.propagationSeconds) * 1000);
+}
+
+function checkAlgorithmWindow(proposal, observations, at) {
+  const { timing, readyAt } = proposal.algorithmChange;
+  assert.ok(at >= readyAt, 'The DNSSEC DNSKEY cache waiting period ends at ' + readyAt);
+  const audits = algorithmChecks(proposal, observations, readyAt, at);
+  assert.ok(algorithmWindow(proposal, timing, audits) <= readyAt, 'The DNSKEY TTL increased. Request a new DNSSEC publication');
 }
 
 function retirementWindow(proposal, timing, proofs) {
   requireShape(timing, ['priorDnskeyTtl', 'propagationSeconds']);
   for (const value of Object.values(timing)) assert.ok(Number.isSafeInteger(value) && value >= 0 && value <= 0x7fffffff,
     'Enter the previous DNSKEY TTL and a propagation allowance in seconds');
-  const dsTtl = Math.max(...proposal.before.map(row => proposal.provider === 'cloudflare' && row.ttl === 1 ? 300 : row.ttl));
-  const dnskeyTtl = Math.max(timing.priorDnskeyTtl, ...proofs.flatMap(proof => proof.signatures.map(signature =>
-    Buffer.from(signature, 'base64url').readUInt32BE(4))));
-  return (dsTtl + dnskeyTtl + timing.propagationSeconds) * 1000;
+  return (dsTtl(proposal) + Math.max(timing.priorDnskeyTtl, dnskeyTtl(proofs)) + timing.propagationSeconds) * 1000;
 }
 
 function checkCacheWindow(proposal, checkpoint, proofs) {
@@ -181,17 +238,20 @@ function retirementSet(publication, before, predecessors, active) {
   const remaining = before.filter(row => !predecessors.includes(valueKey('DS', row.content)));
   const algorithms = new Set(before.map(row => row.content.algorithm));
   const activeKeys = keys('DS', active);
-  assert.ok(remaining.length && algorithms.size === 1 && remaining.every(row => activeKeys.includes(valueKey('DS', row.content))),
-    'Use a same-algorithm rollover and keep at least one active child signing key');
+  assert.ok(remaining.length && (algorithms.size === 1 || publication.algorithmChange) &&
+    remaining.every(row => activeKeys.includes(valueKey('DS', row.content))),
+    'Use controlled DNSSEC publication and keep at least one active child signing key');
   return desiredSet(publication.provider, publication.name, 'DS', before, remaining.map(row => row.content), remaining[0].ttl);
 }
 
 export function dnsChangeClient(record, observations, scope) {
   const { proposal, result } = record;
   if (record.status !== 'provider-observed' || !result || !proposal.impact.length) return 'unverified';
-  if (proposal.retirement) {
+  if (proposal.retirement || proposal.algorithmChange) {
     try {
-      dnssecRetirementChecks(proposal, observations, result.at, record.at ?? observations[0]?.at, proposal.after);
+      const since = proposal.retirement && changesDnssecAlgorithm(proposal) ?
+        date(Date.parse(result.at) + (dsTtl(proposal) + proposal.retirement.checkpoint.timing.propagationSeconds) * 1000) : result.at;
+      retirementChecks(proposal, observations, since, record.at ?? observations[0]?.at, proposal.after);
       return 'verified';
     } catch (error) {
       if (error.code !== 'ERR_ASSERTION') throw error;
@@ -397,7 +457,9 @@ export class DnsActions {
   async propose(target, principal, input) {
     assert.equal(principal.role, 'operator');
     const editSet = input.operation === 'record-set';
-    requireShape(input, editSet ? ['operation', 'source', 'zone', 'name', 'type', 'values', 'ttl', 'child'] : ['source', 'zone', 'record', 'value']);
+    requireShape(input, editSet ? ['operation', 'source', 'zone', 'name', 'type', 'values', 'ttl', 'child',
+      ...(Object.hasOwn(input, 'algorithmTiming') ? ['algorithmTiming'] : [])] : ['source', 'zone', 'record', 'value']);
+    assert.ok(!Object.hasOwn(input, 'algorithmTiming') || input.type === 'DS', 'Algorithm timing applies to DNSSEC publication');
     if (!editSet) assert.match(input.record, cloudflareId);
     const { source, zone, access } = this.#connection(target, input.source, input.zone);
     const kind = dnsProviderKind(source);
@@ -456,6 +518,15 @@ export class DnsActions {
           signer: access.runnerSigner, inventorySigner: source.config.windows.signer } }),
         ...(isAzure && { etag: azure.etag }) };
       if (isWindows) windowsDnsChangeScope(proposal);
+      if (type === 'DS' && addsDnssecAlgorithm(proposal)) {
+        assert.ok(input.algorithmTiming, 'Enter the child signature and DNSKEY staging times for an algorithm change');
+        assert.ok(impact.every(row => row.enrollment.config.zoneChecks?.proveDnskey), 'Require DNSKEY signing proof at every affected location');
+        const timing = input.algorithmTiming;
+        assert.ok(typeof timing.keysAt === 'string' && Number.isFinite(Date.parse(timing.keysAt)), 'Enter the child DNSKEY publication time');
+        const initial = this.#observations(target, impact, timing.keysAt, now);
+        const audits = algorithmChecks(proposal, initial, timing.keysAt, proposal.at);
+        proposal.algorithmChange = { timing, readyAt: algorithmWindow(proposal, timing, audits), initial };
+      } else assert.ok(!Object.hasOwn(input, 'algorithmTiming'), 'Use algorithm staging for an algorithm change');
       return this.#insert(proposal);
     });
   }
@@ -503,7 +574,7 @@ export class DnsActions {
       const context = retirementContext(proposal);
       if (prepare) {
         const initial = this.#observations(target, impact, publication.result.at, now);
-        const proofs = dnssecRetirementChecks(proposal, initial, publication.result.at, at, before);
+        const proofs = retirementChecks(proposal, initial, publication.result.at, at, before);
         const timing = { priorDnskeyTtl: input.priorDnskeyTtl, propagationSeconds: input.propagationSeconds };
         const readyAt = date(now + retirementWindow(proposal, timing, proofs));
         const checkpoint = { operator: principal.id, context, predecessors, timing, at, readyAt, initial };
@@ -515,7 +586,7 @@ export class DnsActions {
       assert.equal(context, previous.context, 'DNS configuration or workflow scope changed. Start a new retirement window');
       assert.ok(at >= previous.readyAt, 'The DNSSEC cache waiting period ends at ' + previous.readyAt);
       const review = this.#observations(target, impact, previous.readyAt, now);
-      const reviewProofs = dnssecRetirementChecks(proposal, review, previous.readyAt, at, before);
+      const reviewProofs = retirementChecks(proposal, review, previous.readyAt, at, before);
       checkCacheWindow(proposal, previous, reviewProofs);
       proposal.retirement = { publication: { ...publication, at: publication.result.at }, checkpoint: previous, review };
       return this.#insert(proposal);
@@ -541,7 +612,19 @@ export class DnsActions {
       assert.ok(principal.role === 'approver' && principal.id !== record.proposal.operator, 'Use an independent DNS approver');
       assert.ok(waiting.includes(record.status), 'DNS request is outside approval');
       assert.equal(approval(document, record.proposal, this.trust.scope(target), now), principal.approvalKeyId, 'Use the assigned approver key');
-      return this.#save({ ...record, status: 'approved', approval: { actor: principal.id, document, at: date(now) } });
+      const { proposal } = record;
+      const at = date(now);
+      let approvalProof;
+      if (proposal.algorithmChange) {
+        approvalProof = this.#observations(target, proposal.impact, proposal.algorithmChange.readyAt, now);
+        checkAlgorithmWindow(proposal, approvalProof, at);
+      } else if (proposal.retirement && changesDnssecAlgorithm(proposal)) {
+        const checkpoint = proposal.retirement.checkpoint;
+        approvalProof = this.#observations(target, proposal.impact, checkpoint.readyAt, now);
+        checkCacheWindow(proposal, checkpoint, retirementChecks(proposal, approvalProof, checkpoint.readyAt, at, proposal.before));
+      }
+      return this.#save({ ...record, status: 'approved', approval: { actor: principal.id, document, at },
+        ...(approvalProof && { approvalProof }) });
     });
   }
 
@@ -650,8 +733,12 @@ export class DnsActions {
       if (proposal.retirement) {
         const since = proposal.retirement.checkpoint.readyAt;
         dispatchProof = this.#observations(target, proposal.impact, since, now);
-        const currentProofs = dnssecRetirementChecks(proposal, dispatchProof, since, dispatchedAt, proposal.before);
+        const currentProofs = retirementChecks(proposal, dispatchProof, since, dispatchedAt, proposal.before);
         checkCacheWindow(proposal, proposal.retirement.checkpoint, currentProofs);
+      } else if (proposal.type === 'DS' && addsDnssecAlgorithm(proposal)) {
+        assert.ok(proposal.algorithmChange, 'Request DNSSEC publication again with algorithm staging evidence');
+        dispatchProof = this.#observations(target, proposal.impact, proposal.algorithmChange.readyAt, now);
+        checkAlgorithmWindow(proposal, dispatchProof, dispatchedAt);
       }
       this.#save({ ...record, status: 'dispatching', dispatchedAt, ...(dispatchProof && { dispatchProof }) });
       return true;
@@ -792,17 +879,32 @@ export function verifyDnsChangeRecord(record, scope) {
         assert.equal(checkpoint.context, retirementContext(proposal));
         assert.ok(proposal.impact.length && proposal.impact.every(row => row.enrollment.config.zoneChecks?.proveDnskey));
         assert.ok(checkpoint.at > publication.result.at && proposal.at >= checkpoint.readyAt);
-        const proofs = dnssecRetirementChecks(proposal, checkpoint.initial, publication.result.at, checkpoint.at, proposal.before);
+        const proofs = retirementChecks(proposal, checkpoint.initial, publication.result.at, checkpoint.at, proposal.before);
         assert.equal(checkpoint.readyAt, date(Date.parse(checkpoint.at) + retirementWindow(proposal, checkpoint.timing, proofs)));
-        const reviewProofs = dnssecRetirementChecks(proposal, review, checkpoint.readyAt, proposal.at, proposal.before);
+        const reviewProofs = retirementChecks(proposal, review, checkpoint.readyAt, proposal.at, proposal.before);
         checkCacheWindow(proposal, checkpoint, reviewProofs);
+        if (record.approval && changesDnssecAlgorithm(proposal)) {
+          const approvalProofs = retirementChecks(proposal, record.approvalProof, checkpoint.readyAt, record.approval.at, proposal.before);
+          checkCacheWindow(proposal, checkpoint, approvalProofs);
+        }
         if (record.dispatchedAt) {
-          const dispatchProofs = dnssecRetirementChecks(proposal, record.dispatchProof, checkpoint.readyAt, record.dispatchedAt, proposal.before);
+          const dispatchProofs = retirementChecks(proposal, record.dispatchProof, checkpoint.readyAt, record.dispatchedAt, proposal.before);
           checkCacheWindow(proposal, checkpoint, dispatchProofs);
         }
-      } else assert.ok([...previous].every(key => wanted.has(key)) && proposal.before.every(row => row.ttl === ttl) &&
+      } else {
+        assert.ok([...previous].every(key => wanted.has(key)) && proposal.before.every(row => row.ttl === ttl) &&
           [...wanted].filter(key => !previous.has(key)).length > 0 &&
           [...wanted].every(key => previous.has(key) || active.has(key)), 'DNSSEC publication must preserve the predecessor DS material');
+        if (proposal.algorithmChange) {
+          const { timing, readyAt, initial } = proposal.algorithmChange;
+          assert.ok(addsDnssecAlgorithm(proposal) && proposal.impact.length &&
+            proposal.impact.every(row => row.enrollment.config.zoneChecks?.proveDnskey), 'Algorithm change requires DNSKEY proof at every location');
+          const audits = algorithmChecks(proposal, initial, timing.keysAt, proposal.at);
+          assert.equal(readyAt, algorithmWindow(proposal, timing, audits), 'Algorithm publication cache window differs from signed evidence');
+          if (record.approval) checkAlgorithmWindow(proposal, record.approvalProof, record.approval.at);
+          if (record.dispatchedAt) checkAlgorithmWindow(proposal, record.dispatchProof, record.dispatchedAt);
+        }
+      }
     }
   } else {
     const row = proposal.after.find(item => item.id === proposal.record);

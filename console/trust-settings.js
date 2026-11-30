@@ -2057,6 +2057,19 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         if (windows) node(detail, 'p', [proposal.windows.server, proposal.zoneName, proposal.windows.scope ?? 'Default scope'].join(' · '), 'meta');
         if (proposal.retirement) node(detail, 'p', 'Cache waiting period ended ' +
           new Date(proposal.retirement.checkpoint.readyAt).toLocaleString() + ' · Successor signing verified for approval', 'meta');
+        if (proposal.algorithmChange) {
+          const { timing, readyAt } = proposal.algorithmChange;
+          node(detail, 'p', 'New child signatures published ' + new Date(timing.signaturesAt).toLocaleString() +
+            ' · New DNSKEYs published ' + new Date(timing.keysAt).toLocaleString(), 'meta');
+          node(detail, 'p', 'Approval opens ' + new Date(readyAt).toLocaleString() +
+            ' · Fresh signatures from each algorithm are required at every enrolled location', 'meta');
+        }
+        if (record.result && proposal.retirement?.publication.proposal.algorithmChange) {
+          const previousTtl = Math.max(...proposal.before.map(row => proposal.provider === 'cloudflare' && row.ttl === 1 ? 300 : row.ttl));
+          const wait = previousTtl + proposal.retirement.checkpoint.timing.propagationSeconds;
+          node(detail, 'p', 'Keep the old child signing material until fresh successor checks pass after ' +
+            new Date(Date.parse(record.result.at) + wait * 1000).toLocaleString() + '.', 'meta');
+        }
         for (const [label, rows] of [['Before', proposal.before], ['After', proposal.after]]) {
           const values = proposal.operation === 'record-set' ? rows.map(row => recordText(row) + ' (' + ttlText(row.ttl, proposal.provider) + ')') :
             rows.map(recordText);
@@ -2278,12 +2291,34 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         hint: 'If the parent has existing DS records, use their current TTL.' });
       dsTtl.min = ttl.min;
       dsTtl.max = ttl.max;
+      const staging = node(dsForm, 'details', '', 'trust-draft');
+      node(staging, 'summary', 'Changing the DNSSEC algorithm');
+      const changing = field(staging, 'Add a new DNSSEC signing algorithm', { type: 'checkbox' });
+      const signatures = field(staging, 'Child zone signatures published at', { type: 'datetime-local', optional: true });
+      const keys = field(staging, 'New child DNSKEYs published at', { type: 'datetime-local', optional: true });
+      const priorRecordTtl = field(staging, 'Prior maximum signed record TTL in seconds', { type: 'number', optional: true,
+        hint: 'Use an upper bound across the signed child zone.' });
+      const priorDnskeyTtl = field(staging, 'Prior DNSKEY TTL in seconds', { type: 'number', optional: true });
+      const propagation = field(staging, 'Propagation allowance in seconds', { type: 'number', optional: true });
+      for (const input of [priorRecordTtl, priorDnskeyTtl, propagation]) {
+        input.min = '0';
+        input.max = '2147483647';
+      }
       perform(dsForm, 'Request DNSSEC publication approval', async () => {
         const [childSource, childId] = child.value.split('|');
         const selected = view.sources.find(entry => entry.id === childSource)?.zones.find(entry => entry.id === childId);
         if (!selected) throw new Error('Choose an enrolled child zone.');
+        let algorithmTiming;
+        if (changing.checked) {
+          if (![signatures, keys, priorRecordTtl, priorDnskeyTtl, propagation].every(input => input.value)) {
+            throw new Error('Enter both publication times and all DNS cache timing values.');
+          }
+          algorithmTiming = { signaturesAt: new Date(signatures.value).toISOString(), keysAt: new Date(keys.value).toISOString(),
+            priorRecordTtl: priorRecordTtl.valueAsNumber, priorDnskeyTtl: priorDnskeyTtl.valueAsNumber, propagationSeconds: propagation.valueAsNumber };
+        }
         await api('dns-action?operation=propose', { operation: 'record-set', source: source.id, zone: zone.id,
-          name: selected.name, type: 'DS', values: null, ttl: dsTtl.valueAsNumber, child: { source: childSource, zone: childId } });
+          name: selected.name, type: 'DS', values: null, ttl: dsTtl.valueAsNumber, child: { source: childSource, zone: childId },
+          ...(algorithmTiming && { algorithmTiming }) });
         await render();
       });
     }
