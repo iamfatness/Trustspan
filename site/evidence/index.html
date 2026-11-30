@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Release Evidence | Trustspan</title>
+  <title>Trust Observability Evidence | Trustspan</title>
   <meta name="description" content="Inspect signed staging histories, verify the results offline, and reproduce Trustspan’s TLS, upload, and synthetic payment checks.">
   <meta name="theme-color" content="#0a1220">
   <link rel="canonical" href="https://trustspan.app/evidence/">
@@ -33,7 +33,7 @@
           <a class="button secondary" href="https://github.com/iamfatness/Trustspan/blob/v0.6.0/docs/release-v0.6.md">Verification guide</a>
         </div>
         <nav class="report-jump" aria-label="Evidence by release">
-          <a href="#trust-operations">Trust Operations rehearsal</a>
+          <a href="#trust-operations">Trust Observability rehearsal</a>
           <a href="#release-candidate">1.0 release</a>
           <a href="#release-control">v0.6 release control</a>
           <a href="#operator-staging">v0.5 operator staging</a>
@@ -46,8 +46,8 @@
     <div class="wrap report-body report-section">
 
       <section id="trust-operations" aria-labelledby="trust-operations-title">
-        <h2 id="trust-operations-title">Trust Operations rehearsal</h2>
-        <p>These rehearsals cover Trust Operations in the current source. The versioned 1.0 package and its verification guide are available below.</p>
+        <h2 id="trust-operations-title">Trust Observability rehearsal</h2>
+        <p>These rehearsals show how Trustspan finds a break, routes it to the responsible team, and verifies a fix. The versioned 1.0 package and its verification guide are available below.</p>
         <section id="operator-controls" aria-labelledby="operator-controls-title">
           <h3 id="operator-controls-title">Supported integrations and change controls</h3>
           <p>Connect Dynatrace, the ServiceNow CMDB, Slack, and Microsoft Teams in the console. Target admins grant integration management and topology editing separately. Operators review discovered paths and owners, preserve manual corrections across refreshes, and link certificates to the services that use them.</p>
@@ -65,7 +65,7 @@
         <div class="report-actions">
           <a href="/evidence/trust-operations-checkout.json">Download the signed checkout rehearsal record</a>
           <a href="#release-control">Review verified staging rollout and rollback</a>
-          <a href="https://github.com/iamfatness/Trustspan/tree/main">View current Trust Operations source</a>
+          <a href="https://github.com/iamfatness/Trustspan/tree/main">View current Trustspan source</a>
         </div>
         <p>In the Windows fleet rehearsal, both IIS configurations point to the replacement certificate. One enrolled listener still presents the old certificate. A later report shows that both local listeners have switched while the old certificate remains installed. The rehearsal uses directory and IIS configuration fixtures and real loopback TLS.</p>
         <p><a href="/evidence/windows-fleet-checkout.json">Download the signed Windows fleet comparison</a></p>
