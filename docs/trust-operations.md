@@ -64,6 +64,12 @@ In **Trust setup → Issuer lifecycle**, add an AWS Certificate Manager connecti
 
 Trustspan retains recent prior leaves to show when ACM changed the certificate while a client still sees the old one. A managed renewal failure, provider-reported compromise, and client rejection retain separate evidence. Relevant alerts route to the owners of matching monitored paths. Live AWS tenant qualification remains open.
 
+### Monitor Azure Key Vault certificates
+
+In **Issuer lifecycle**, add an **Azure Key Vault** connection. Allowlist the exact public-cloud vault HTTPS origin and enter the Microsoft Entra tenant ID, application ID, and client secret. For a vault using Azure RBAC, grant the application `Microsoft.KeyVault/vaults/certificates/read` at the vault scope. For the access-policy model, grant certificate Get and add certificate List for discovery. The connector uses client credentials to request a bearer token for Azure Key Vault and reads the public certificate endpoint. [Azure authorization](https://learn.microsoft.com/en-us/azure/key-vault/certificates/certificate-access-control) · [Public certificate API](https://learn.microsoft.com/en-us/rest/api/keyvault/certificates/get-certificate/get-certificate)
+
+Leave the certificate names blank for discovery, or enroll specific names. The console compares the current public leaf with up to three previously observed fingerprints per name. When the latest version is disabled or a monitored path still serves a prior leaf, the workflow owner can receive a finding. A missing named certificate or a capped discovery lowers coverage. Issuer-side revocation and compromise require separate evidence. Run `node test/control/azure-key-vault.mjs` to reproduce the local OAuth and vault fixture. Live Azure tenant qualification remains open.
+
 ### Approve an ACM renewal
 
 Register a separate role for the same AWS account with `TRUSTSPAN_AWS_ACM_WRITE_ROLES` or Helm `trustIntegrations.awsAcmWriteRoles`. Scope `acm:RenewCertificate` to the enrolled certificate ARNs. In **Issuer lifecycle**, enable ACM renewal actions, select that role, and pin the issuing CA certificate. ACM requires a previously exported certificate for forced renewal. It charges a fee for forced renewal of exportable public certificates. [ACM authorization reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_acm.html) · [Force certificate renewal](https://docs.aws.amazon.com/acm/latest/userguide/force-certificate-renewal.html)

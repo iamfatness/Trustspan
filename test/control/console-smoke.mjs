@@ -522,6 +522,37 @@ try {
   await page.unroute('**' + acmDiscoveryAPI);
   await page.unroute('**' + acmWriteAPI);
   await page.unroute('**' + acmActionAPI + '?*');
+  const azure = { tenantId: '11111111-2222-3333-4444-555555555555', clientId: '22222222-3333-4444-5555-666666666666',
+    certificates: ['checkout'] };
+  let azureSource;
+  await page.route(issuersPath, async route => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON();
+      assert.deepEqual(body, { id: 'checkout-vault', revision: null, token: 'fixture-app-secret', provider: {
+        kind: 'azure-key-vault', label: 'Checkout vault', origin: 'https://checkout-fixture.vault.azure.net', scope: '',
+        namespace: '', intervalMinutes: 15, renewalDays: 30, azure,
+      } });
+      azureSource = { ...body.provider, id: body.id, revision: hash('Azure browser issuer'), coverage: 'current',
+        inventory: { certificates: [{ subject: 'checkout prior version', providerStatus: 'issued', historical: true,
+          fingerprint: hash('Azure prior leaf'), externalId: 'checkout', azureVersion: 'a'.repeat(32),
+          expiresAt: new Date().toISOString(), paths: [], findings: ['key-vault-prior-leaf-observed'] }] } };
+    }
+    await route.fulfill({ json: { ...initialIssuers, storageReady: true, issuers: azureSource ? [azureSource] : [], actions: [] } });
+  });
+  await settingsView.selectOption('topology');
+  await settingsView.selectOption('issuers');
+  await page.getByLabel('Issuer provider', { exact: true }).selectOption('azure-key-vault');
+  await page.getByLabel('Connection ID', { exact: true }).fill('checkout-vault');
+  await page.getByLabel('Connection name', { exact: true }).fill('Checkout vault');
+  await page.getByLabel('Issuer URL', { exact: true }).fill('https://checkout-fixture.vault.azure.net');
+  await page.getByLabel('Microsoft Entra tenant ID', { exact: true }).fill(azure.tenantId);
+  await page.getByLabel('Microsoft Entra application ID', { exact: true }).fill(azure.clientId);
+  await page.getByLabel('Key Vault certificate names', { exact: true }).fill('checkout');
+  await page.getByLabel('Provider credential', { exact: true }).fill('fixture-app-secret');
+  await page.getByRole('button', { name: 'Save issuer connection' }).click();
+  await page.getByText('checkout prior version · issued · Prior leaf', { exact: true }).click();
+  await page.getByText('Key Vault version changed · prior certificate still observed', { exact: true }).waitFor();
+  await page.unroute(issuersPath);
   await settingsView.selectOption('windows-fleet');
   await page.getByText('Add Windows directory scope', { exact: true }).click();
   await page.getByLabel('Directory scope ID').fill('web-ou');

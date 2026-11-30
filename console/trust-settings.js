@@ -739,11 +739,13 @@ export function mountTrustSettings(request, downloadTrustRecord) {
 
   function renderIssuers(parent, view, target) {
     const labels = { 'vault-pki': 'HashiCorp Vault PKI', digicert: 'DigiCert CertCentral', adcs: 'Active Directory Certificate Services',
-      'aws-acm': 'AWS Certificate Manager' };
+      'aws-acm': 'AWS Certificate Manager', 'azure-key-vault': 'Azure Key Vault' };
     const findings = { 'compromise-reported': 'Compromise reported by issuer', revoked: 'Revoked by issuer', expired: 'Expired',
       'renewal-window': 'Renewal window', 'client-rejected': 'Client rejected trust',
       'renewed-order-prior-certificate-observed': 'Renewed order · prior certificate still observed',
-      'acm-renewal-failed': 'ACM managed renewal failed', 'acm-replaced-leaf-observed': 'ACM leaf replaced · prior certificate still observed' };
+      'acm-renewal-failed': 'ACM managed renewal failed', 'acm-replaced-leaf-observed': 'ACM leaf replaced · prior certificate still observed',
+      'key-vault-certificate-disabled': 'Certificate version disabled in Azure Key Vault',
+      'key-vault-prior-leaf-observed': 'Key Vault version changed · prior certificate still observed' };
     function actionAccess(parent, source) {
       if (source.kind === 'aws-acm') {
         if (!target.integrations || !source.actionAccess && !source.acmWriteRoles?.length) return;
@@ -1050,6 +1052,10 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const origin = field(form, 'Issuer URL', { type: 'url', value: current?.origin ?? '', optional: true });
       const scope = field(form, 'PKI mount, DigiCert division ID, or machine\\CA name', { value: current?.scope ?? '' });
       const namespace = field(form, 'Vault namespace', { value: current?.namespace ?? '', optional: true });
+      const tenantId = field(form, 'Microsoft Entra tenant ID', { value: current?.azure?.tenantId ?? '', optional: true });
+      const clientId = field(form, 'Microsoft Entra application ID', { value: current?.azure?.clientId ?? '', optional: true });
+      const vaultNames = field(form, 'Key Vault certificate names', { type: 'textarea', value: current?.azure?.certificates.join('\n') ?? '',
+        optional: true, hint: 'Enter one name per line, or leave blank to discover all certificates in the vault.' });
       const token = field(form, 'Provider credential', { type: 'password', optional: true,
         hint: current ? 'Leave blank to keep the stored credential.' : 'Use a read-only token or API key.' });
       const interval = field(form, 'Refresh interval in minutes', { type: 'number', value: current?.intervalMinutes ?? 15 });
@@ -1059,6 +1065,14 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       renewal.min = '1';
       renewal.max = '90';
       const showKind = () => {
+        const azure = kind.value === 'azure-key-vault';
+        for (const control of [tenantId, clientId, vaultNames]) control.parentElement.hidden = !azure;
+        tenantId.required = clientId.required = azure;
+        scope.parentElement.hidden = azure;
+        scope.required = !azure;
+        const hint = token.parentElement.querySelector('.meta');
+        hint.textContent = azure ? (current ? 'Leave blank to keep the Entra application secret.' : 'Enter the Entra application client secret.') :
+          (current ? 'Leave blank to keep the stored credential.' : 'Use a read-only token or API key.');
         namespace.parentElement.hidden = kind.value !== 'vault-pki';
         origin.parentElement.hidden = token.parentElement.hidden = kind.value === 'adcs';
         origin.required = kind.value !== 'adcs';
@@ -1068,9 +1082,12 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       showKind();
       perform(form, 'Save issuer connection', async () => {
         await api('issuers', { id: id.value.trim(), revision: current?.revision ?? null, token: kind.value === 'adcs' ? '' : token.value,
-          provider: { kind: kind.value, label: label.value, origin: kind.value === 'adcs' ? '' : origin.value, scope: scope.value.trim(),
+          provider: { kind: kind.value, label: label.value, origin: kind.value === 'adcs' ? '' : origin.value, scope: kind.value === 'azure-key-vault' ? '' : scope.value.trim(),
             namespace: kind.value === 'vault-pki' ? namespace.value.trim() : '', intervalMinutes: Number(interval.value),
-            renewalDays: Number(renewal.value) } });
+            renewalDays: Number(renewal.value), ...(kind.value === 'azure-key-vault' && { azure: {
+              tenantId: tenantId.value.trim(), clientId: clientId.value.trim(),
+              certificates: vaultNames.value.split(/\r?\n/).map(name => name.trim()).filter(Boolean),
+            } }) } });
         await render();
       });
     }
@@ -1136,8 +1153,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       for (const certificate of entries) {
         const item = node(block, 'details', '', 'trust-draft');
         node(item, 'summary', (certificate.subject || certificate.serial) + ' · ' + certificate.providerStatus +
-          (certificate.acmUnverified ? ' · Last verified leaf' : certificate.historical ? ' · Prior leaf' : ''));
+          (certificate.acmUnverified || certificate.azureUnverified ? ' · Last verified leaf' : certificate.historical ? ' · Prior leaf' : ''));
         node(item, 'p', 'Expires ' + new Date(certificate.expiresAt).toLocaleDateString(), 'meta');
+        if (certificate.azureVersion) node(item, 'p', 'Key Vault · ' + certificate.externalId + ' · ' + certificate.azureVersion, 'meta');
         if (certificate.template) node(item, 'p', 'Template · ' + certificate.template, 'meta');
         node(item, 'code', certificate.fingerprint, 'trust-fingerprint');
         for (const finding of certificate.findings) node(item, 'p', findings[finding], 'meta');
