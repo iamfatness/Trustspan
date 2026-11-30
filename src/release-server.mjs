@@ -356,7 +356,9 @@ async function handle(req, res) {
         }
         allow(principal, target, 'operator');
         if (operation === 'propose') return json(res, 201, await dnsActions.propose(target, principal, input));
+        if (operation === 'prepare-retirement') return json(res, 201, await dnsActions.retire(target, id, principal, input));
         requireShape(input, []);
+        if (operation === 'request-retirement') return json(res, 201, await dnsActions.retire(target, id, principal, null));
         if (operation === 'execute') return json(res, 200, await dnsActions.execute(target, id, principal));
         if (operation === 'reconcile') return json(res, 200, await dnsActions.reconcile(target, id, principal));
         if (operation === 'cancel') return json(res, 200, dnsActions.cancel(target, id, principal));

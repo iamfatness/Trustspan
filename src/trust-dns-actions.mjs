@@ -3,6 +3,7 @@ import { freshness, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, requireShape, sha256 } from './release-state.mjs';
 import { changeCloudflareRecordSet, cloudflareId, normalizeCloudflareDnsValue, providerName, replaceCloudflareDnsValue } from './trust-cloudflare-dns.mjs';
 import { dnsPolicy, matchesDnsPolicy } from './trust-dns.mjs';
+import { dnskeySigners } from './trust-dnssec.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { dnsProviderKind } from './trust-dns-providers.mjs';
 import { route53Value } from './trust-route53.mjs';
@@ -93,14 +94,76 @@ function approval(document, proposal, scope, now) {
   return signer;
 }
 
+function workflowCheck(observations, row) {
+  const proof = observations.find(item => item.workflow === row.workflow && item.version === row.version && item.policy === row.policy);
+  const path = proof?.paths.find(item => item.path.id === row.path);
+  return path && pathChecks(path).find(item => (item.vantage ?? null) === row.vantage);
+}
+
+function dnssecRetirementChecks(proposal, observations, since, at, expectedRows) {
+  const expected = keys('DS', expectedRows.map(row => row.content));
+  const retained = keys('DS', proposal.after.map(row => row.content));
+  return proposal.impact.map(row => {
+    const check = workflowCheck(observations, row);
+    const audit = check?.dns?.zoneAudit;
+    assert.ok(check?.evidence && check.status === 'healthy' && check.observedAt > since && check.observedAt <= at && check.expiresAt > at &&
+      matchesDnsPolicy(row.enrollment, check) && audit?.queries.DS === 'authenticated' && audit.dnskey?.proof &&
+      audit.dnskey.collectedAt > since && audit.dnskey.collectedAt <= check.observedAt &&
+      audit.queries.NS === 'authenticated' && hash([...audit.nameservers].sort()) === hash(proposal.delegation.nameservers) &&
+      hash(keys('DS', audit.delegation)) === hash(expected), 'Await signed, passing DNSSEC checks for the expected delegation at every location');
+    const signers = keys('DS', dnskeySigners(audit.dnskey.proof, proposal.name, audit.delegation, at));
+    assert.ok(retained.every(value => signers.includes(value)), 'Each retained DS record must authenticate the DNSKEY set at every location');
+    return audit.dnskey.proof;
+  });
+}
+
+function retirementWindow(proposal, timing, proofs) {
+  requireShape(timing, ['priorDnskeyTtl', 'propagationSeconds']);
+  for (const value of Object.values(timing)) assert.ok(Number.isSafeInteger(value) && value >= 0 && value <= 0x7fffffff,
+    'Enter the previous DNSKEY TTL and a propagation allowance in seconds');
+  const dsTtl = Math.max(...proposal.before.map(row => proposal.provider === 'cloudflare' && row.ttl === 1 ? 300 : row.ttl));
+  const dnskeyTtl = Math.max(timing.priorDnskeyTtl, ...proofs.flatMap(proof => proof.signatures.map(signature =>
+    Buffer.from(signature, 'base64url').readUInt32BE(4))));
+  return (dsTtl + dnskeyTtl + timing.propagationSeconds) * 1000;
+}
+
+function checkCacheWindow(proposal, checkpoint, proofs) {
+  const minTime = date(Date.parse(checkpoint.at) + retirementWindow(proposal, checkpoint.timing, proofs));
+  assert.ok(minTime <= checkpoint.readyAt, 'The DNSKEY TTL increased. Start a new retirement waiting period');
+}
+
+function retirementSet(publication, before, predecessors, active) {
+  const previous = keys('DS', publication.before.map(row => row.content));
+  const live = keys('DS', before.map(row => row.content));
+  const original = keys('DS', publication.after.map(row => row.content));
+  const successors = original.filter(value => !previous.includes(value));
+  assert.ok(Array.isArray(predecessors) && predecessors.length && predecessors.length <= 32 && new Set(predecessors).size === predecessors.length &&
+    predecessors.every(value => previous.includes(value) && live.includes(value)), 'Choose published predecessor DS records to retire');
+  assert.ok(successors.length && successors.every(value => live.includes(value)) && live.every(value => original.includes(value)) &&
+    before.every(row => row.ttl === publication.after[0].ttl), 'The published overlap or its TTL changed');
+  const remaining = before.filter(row => !predecessors.includes(valueKey('DS', row.content)));
+  const algorithms = new Set(before.map(row => row.content.algorithm));
+  const activeKeys = keys('DS', active);
+  assert.ok(remaining.length && algorithms.size === 1 && remaining.every(row => activeKeys.includes(valueKey('DS', row.content))),
+    'Use a same-algorithm rollover and keep at least one active child signing key');
+  return desiredSet(publication.provider, publication.name, 'DS', before, remaining.map(row => row.content), remaining[0].ttl);
+}
+
 export function dnsChangeClient(record, observations) {
   const { proposal, result } = record;
   if (record.status !== 'provider-observed' || !result || !proposal.impact.length) return 'unverified';
+  if (proposal.retirement) {
+    try {
+      dnssecRetirementChecks(proposal, observations, result.at, record.at ?? observations[0]?.at, proposal.after);
+      return 'verified';
+    } catch (error) {
+      if (error.code !== 'ERR_ASSERTION') throw error;
+      return 'unverified';
+    }
+  }
   const values = [...new Set(keys(proposal.type, proposal.after.map(row => row.content)))].sort();
   return proposal.impact.every(row => {
-    const proof = observations.find(item => item.workflow === row.workflow && item.version === row.version && item.policy === row.policy);
-    const path = proof?.paths.find(item => item.path.id === row.path);
-    const check = path && pathChecks(path).find(item => (item.vantage ?? null) === row.vantage);
+    const check = workflowCheck(observations, row);
     if (!check?.evidence || check.status !== 'healthy' || check.observedAt <= result.at || check.dns?.status !== 'resolved' ||
         check.dns.policySha256 !== row.dnsPolicy || !matchesDnsPolicy(row.enrollment, check)) return false;
     if (proposal.type === 'DS') {
@@ -128,6 +191,8 @@ export class DnsActions {
       'secret TEXT NOT NULL,PRIMARY KEY(scope,zone));' +
       'CREATE TABLE IF NOT EXISTS trust_dns_actions (scope TEXT NOT NULL,id TEXT NOT NULL,authority TEXT NOT NULL,status TEXT NOT NULL,' +
       'document TEXT NOT NULL,PRIMARY KEY(scope,id));' +
+      'CREATE TABLE IF NOT EXISTS trust_dns_retirement_checkpoints (scope TEXT NOT NULL,publication TEXT NOT NULL,' +
+      'document TEXT NOT NULL,PRIMARY KEY(scope,publication));' +
       "CREATE UNIQUE INDEX IF NOT EXISTS trust_dns_action_active ON trust_dns_actions(authority) WHERE status IN ('pending','approved','dispatching','uncertain');");
   }
 
@@ -193,6 +258,36 @@ export class DnsActions {
 
   #generation() {
     return this.db.prepare('SELECT hold_id FROM restore_guard WHERE singleton=1').get()?.hold_id ?? null;
+  }
+
+  #actionAvailable(proposal) {
+    assert.ok(!this.db.prepare("SELECT 1 FROM trust_dns_actions WHERE authority=? AND status IN ('pending','approved','dispatching','uncertain')").get(key(proposal)),
+      'An active request already covers this DNS record set');
+  }
+
+  #insert(proposal) {
+    this.#actionAvailable(proposal);
+    proposal.id = hash(proposal);
+    const record = { proposal, status: 'pending' };
+    this.db.prepare('INSERT INTO trust_dns_actions VALUES (?,?,?,?,?)')
+      .run(proposal.targetSha256, proposal.id, key(proposal), record.status, JSON.stringify(record));
+    return record;
+  }
+
+  #observations(target, impact, minTime, now) {
+    const workflows = new Map(this.trust.list(target).map(row => [row.id, row]));
+    return [...new Set(impact.map(row => row.workflow))].map(id => {
+      const workflow = workflows.get(id);
+      const since = [workflow.monitoringSince, minTime].sort().at(-1);
+      return { workflow: id, version: workflow.version, policy: workflow.policy, maxAgeSeconds: workflow.maxAgeSeconds,
+        since, at: date(now), lane: 'live', ...this.trust.evaluate(target, workflow, workflow.policy, now, since) };
+    });
+  }
+
+  #checkpoint(target, publication) {
+    const row = this.db.prepare('SELECT document FROM trust_dns_retirement_checkpoints WHERE scope=? AND publication=?')
+      .get(this.setup.scope(target), publication);
+    return row ? JSON.parse(row.document) : null;
   }
 
   async #child(target, parent, name, input) {
@@ -276,14 +371,61 @@ export class DnsActions {
         zone: zone.id, zoneName: zone.name, ...(editSet ? { operation: 'record-set', ...(delegation && { delegation }) } : { record: row.id }),
         name, type, before, after, impact, provider: kind,
         generation: this.#generation(), ...(isAws && { visibility: zone.visibility }) };
-      proposal.id = hash(proposal);
-      const authority = key(proposal);
-      assert.ok(!this.db.prepare("SELECT 1 FROM trust_dns_actions WHERE authority=? AND status IN ('pending','approved','dispatching','uncertain')").get(authority),
-        'An active request already covers this DNS record set');
-      const record = { proposal, status: 'pending' };
-      this.db.prepare('INSERT INTO trust_dns_actions VALUES (?,?,?,?,?)')
-        .run(proposal.targetSha256, proposal.id, authority, record.status, JSON.stringify(record));
-      return record;
+      return this.#insert(proposal);
+    });
+  }
+
+  async retire(target, publicationId, principal, input) {
+    assert.equal(principal.role, 'operator');
+    const prepare = Boolean(input);
+    if (prepare) requireShape(input, ['predecessors', 'priorDnskeyTtl', 'propagationSeconds']);
+    const publication = this.#read(target, publicationId);
+    const original = publication.proposal;
+    assert.ok(publication.status === 'provider-observed' && original.operation === 'record-set' && original.type === 'DS' &&
+      original.delegation && !original.retirement && original.before.length, 'Start from an observed DNSSEC overlap publication');
+    const previous = this.#checkpoint(target, publicationId);
+    assert.ok(prepare || previous?.operator === principal.id, 'Start the DNSSEC retirement window before requesting approval');
+    const predecessors = prepare ? input.predecessors : previous.predecessors;
+    const { source, zone, access } = this.#connection(target, original.source, original.zone);
+    assert.ok(source.revision === original.sourceRevision, 'The parent DNS enrollment changed after publication');
+    const snapshot = await this.providers.readZone(target, source, zone);
+    const before = recordSet(snapshot, original.name, 'DS', original.provider === 'route53', true);
+    const delegation = await this.#child(target, snapshot, original.name, original.delegation);
+    assert.deepEqual(delegation.nameservers, original.delegation.nameservers, 'The child delegation changed after publication');
+    const after = retirementSet(original, before, predecessors, delegation.keys);
+    return this.trust.transaction(() => {
+      assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+      this.#connection(target, source.id, zone.id, { sourceRevision: source.revision, accessRevision: access.revision });
+      assert.equal(this.providers.connection(target, delegation.source, delegation.zone).source.revision, delegation.revision,
+        'Child zone enrollment changed during retirement review');
+      const now = Date.now();
+      const at = date(now);
+      const impact = this.#impact(target, source, zone, original.name, 'DS', now, delegation);
+      assert.ok(impact.every(row => row.enrollment.config.zoneChecks?.proveDnskey), 'Require DNSKEY signing proof at every affected location');
+      const proposal = { targetSha256: original.targetSha256, operator: principal.id, at, source: source.id,
+        sourceRevision: source.revision, accessRevision: access.revision, account: original.account, zone: zone.id,
+        zoneName: zone.name, operation: 'record-set', delegation, name: original.name, type: 'DS', before, after, impact,
+        provider: original.provider, generation: this.#generation(), ...(original.provider === 'route53' && { visibility: zone.visibility }) };
+      this.#actionAvailable(proposal);
+      const context = hash({ before, after, impact, delegation, generation: proposal.generation, accessRevision: access.revision });
+      if (prepare) {
+        const initial = this.#observations(target, impact, publication.result.at, now);
+        const proofs = dnssecRetirementChecks(proposal, initial, publication.result.at, at, before);
+        const timing = { priorDnskeyTtl: input.priorDnskeyTtl, propagationSeconds: input.propagationSeconds };
+        const readyAt = date(now + retirementWindow(proposal, timing, proofs));
+        const checkpoint = { operator: principal.id, context, predecessors, timing, at, readyAt, initial };
+        this.db.prepare('INSERT INTO trust_dns_retirement_checkpoints VALUES (?,?,?) ON CONFLICT(scope,publication) DO UPDATE SET document=excluded.document')
+          .run(proposal.targetSha256, publicationId, JSON.stringify(checkpoint));
+        return { readyAt };
+      }
+      assert.deepEqual(this.#checkpoint(target, publicationId), previous, 'Retirement review changed');
+      assert.equal(context, previous.context, 'DNS configuration or workflow scope changed. Start a new retirement window');
+      assert.ok(at >= previous.readyAt, 'The DNSSEC cache waiting period ends at ' + previous.readyAt);
+      const review = this.#observations(target, impact, previous.readyAt, now);
+      const reviewProofs = dnssecRetirementChecks(proposal, review, previous.readyAt, at, before);
+      checkCacheWindow(proposal, previous, reviewProofs);
+      proposal.retirement = { publication: { ...publication, at: publication.result.at }, checkpoint: previous, review };
+      return this.#insert(proposal);
     });
   }
 
@@ -353,7 +495,15 @@ export class DnsActions {
       }
       assert.deepEqual(this.#impact(target, source, zone, proposal.name, proposal.type, now, proposal.delegation), proposal.impact,
         'Affected workflow paths, owners, or DNS policies changed after review');
-      this.#save({ ...record, status: 'dispatching', dispatchedAt: date(now) });
+      const dispatchedAt = date(now);
+      let dispatchProof;
+      if (proposal.retirement) {
+        const since = proposal.retirement.checkpoint.readyAt;
+        dispatchProof = this.#observations(target, proposal.impact, since, now);
+        const currentProofs = dnssecRetirementChecks(proposal, dispatchProof, since, dispatchedAt, proposal.before);
+        checkCacheWindow(proposal, proposal.retirement.checkpoint, currentProofs);
+      }
+      this.#save({ ...record, status: 'dispatching', dispatchedAt, ...(dispatchProof && { dispatchProof }) });
       return true;
     });
     if (!claimed) return this.#read(target, id);
@@ -408,7 +558,10 @@ export class DnsActions {
     return this.db.prepare('SELECT document FROM trust_dns_actions WHERE scope=? ORDER BY rowid DESC LIMIT 30')
       .all(this.setup.scope(target)).map(row => {
         const { proposal, status, acknowledged, result, providerReceipt } = JSON.parse(row.document);
-        return { proposal, status, acknowledged, result, providerReceipt };
+        const checkpoint = proposal.type === 'DS' && !proposal.retirement && status === 'provider-observed' ?
+          this.#checkpoint(target, proposal.id) : null;
+        return { proposal, status, acknowledged, result, providerReceipt,
+          ...(checkpoint && { retirementWindow: { operator: checkpoint.operator, readyAt: checkpoint.readyAt } }) };
       });
   }
 
@@ -425,18 +578,10 @@ export class DnsActions {
       } catch (error) {
         if (error.code !== 'ERR_ASSERTION') throw error;
       }
-      if (sameImpact) {
-        const workflows = new Map(this.trust.list(target).map(row => [row.id, row]));
-        observations = [...new Set(proposal.impact.map(row => row.workflow))].map(id => {
-          const workflow = workflows.get(id);
-          const since = [workflow.monitoringSince, result.at].sort().at(-1);
-          return { workflow: id, version: workflow.version, policy: workflow.policy, maxAgeSeconds: workflow.maxAgeSeconds,
-            since, at: date(now), lane: 'live', ...this.trust.evaluate(target, workflow, workflow.policy, now, since) };
-        });
-      }
+      if (sameImpact) observations = this.#observations(target, proposal.impact, result.at, now);
     }
-    const client = dnsChangeClient(record, observations);
-    const report = { schemaVersion: 1, kind: 'dns-change-report', at: date(now), ...record, observations, client };
+    const report = { schemaVersion: 1, kind: 'dns-change-report', at: date(now), ...record, observations };
+    const client = report.client = dnsChangeClient(report, observations);
     return { proposal, status: record.status, result, client, evidence: seal(report, scope.privateKey) };
   }
 }
@@ -458,9 +603,33 @@ export function verifyDnsChangeRecord(record, scope) {
       const active = new Set(keys('DS', child.keys));
       const previous = new Set(keys('DS', proposal.before.map(row => row.content)));
       const wanted = new Set(keys('DS', values));
-      assert.ok([...previous].every(key => wanted.has(key)) && proposal.before.every(row => row.ttl === ttl) &&
-        [...wanted].filter(key => !previous.has(key)).length > 0 &&
-        [...wanted].every(key => previous.has(key) || active.has(key)), 'DNSSEC publication must preserve the predecessor DS material');
+      if (proposal.retirement) {
+        const { publication, checkpoint, review } = proposal.retirement;
+        assert.ok(!publication.proposal.retirement && publication.proposal.type === 'DS' && publication.status === 'provider-observed');
+        verifyDnsChangeRecord(publication, scope);
+        const prior = publication.proposal;
+        for (const field of ['provider', 'account', 'source', 'sourceRevision', 'zone', 'zoneName', 'name']) {
+          assert.equal(proposal[field], prior[field], 'Retirement differs from the published delegation');
+        }
+        for (const field of ['source', 'zone', 'nameservers']) assert.deepEqual(child[field], prior.delegation[field]);
+        assert.deepEqual(proposal.after, retirementSet(prior, proposal.before, checkpoint.predecessors, child.keys));
+        assert.equal(checkpoint.operator, proposal.operator);
+        const context = hash({ before: proposal.before, after: proposal.after, impact: proposal.impact, delegation: child,
+          generation: proposal.generation, accessRevision: proposal.accessRevision });
+        assert.equal(checkpoint.context, context);
+        assert.ok(proposal.impact.length && proposal.impact.every(row => row.enrollment.config.zoneChecks?.proveDnskey));
+        assert.ok(checkpoint.at > publication.result.at && proposal.at >= checkpoint.readyAt);
+        const proofs = dnssecRetirementChecks(proposal, checkpoint.initial, publication.result.at, checkpoint.at, proposal.before);
+        assert.equal(checkpoint.readyAt, date(Date.parse(checkpoint.at) + retirementWindow(proposal, checkpoint.timing, proofs)));
+        const reviewProofs = dnssecRetirementChecks(proposal, review, checkpoint.readyAt, proposal.at, proposal.before);
+        checkCacheWindow(proposal, checkpoint, reviewProofs);
+        if (record.dispatchedAt) {
+          const dispatchProofs = dnssecRetirementChecks(proposal, record.dispatchProof, checkpoint.readyAt, record.dispatchedAt, proposal.before);
+          checkCacheWindow(proposal, checkpoint, dispatchProofs);
+        }
+      } else assert.ok([...previous].every(key => wanted.has(key)) && proposal.before.every(row => row.ttl === ttl) &&
+          [...wanted].filter(key => !previous.has(key)).length > 0 &&
+          [...wanted].every(key => previous.has(key) || active.has(key)), 'DNSSEC publication must preserve the predecessor DS material');
     }
   } else {
     const row = proposal.after.find(item => item.id === proposal.record);

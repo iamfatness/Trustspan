@@ -45,6 +45,7 @@ const successor = '192.0.2.11';
 const rollbackAddress = '192.0.2.12';
 let publicAddress = old;
 let membershipChange = false;
+let dsChange = false;
 let publicTtl = 300;
 let extraAddress = '192.0.2.20';
 let privateDenied = false;
@@ -55,6 +56,8 @@ let publicDnssecReads = 0;
 const requests = [];
 const roles = [];
 const date = now => new Date(now).toISOString();
+const dsBefore = '1199 13 2 ' + 'd0'.repeat(32);
+const dsAfter = '1200 13 2 ' + ds.digest;
 const tag = (name, value) => '<' + name + '>' + value + '</' + name + '>';
 const hosted = selected => tag('HostedZone', tag('Id', '/hostedzone/' + selected.id) + tag('Name', selected.name + '.') +
   tag('Config', tag('PrivateZone', selected.visibility === 'private')));
@@ -103,7 +106,13 @@ function makeClient(context) {
         writes++;
         const body = Buffer.from(request.body).toString('utf8').replace(/>\s+</g, '><');
         assert.match(body, /<Action>DELETE<\/Action>.*<Action>CREATE<\/Action>/);
-        if (membershipChange) {
+        if (dsChange) {
+          const [deletion, creation] = body.split('<Action>CREATE</Action>');
+          assert.ok(deletion.includes(tag('Type', 'DS')) && creation.includes(tag('Type', 'DS')));
+          assert.ok(deletion.includes(tag('Value', dsBefore)) && deletion.includes(tag('Value', dsAfter)));
+          assert.ok(!creation.includes(tag('Value', dsBefore)) && creation.includes(tag('Value', dsAfter)));
+          assert.ok(deletion.includes(tag('TTL', 300)) && creation.includes(tag('TTL', 300)));
+        } else if (membershipChange) {
           const [deletion, creation] = body.split('<Action>CREATE</Action>');
           for (const value of [successor, '192.0.2.20']) assert.ok(deletion.includes(tag('Value', value)));
           for (const value of [successor, '192.0.2.30']) assert.ok(creation.includes(tag('Value', value)));
@@ -284,6 +293,11 @@ try {
   assert.equal(verify(dnsActions.report(target, set.id).evidence).client, 'unverified');
   await learn(edit.values);
   assert.equal(verify(dnsActions.report(target, set.id).evidence).client, 'verified');
+  dsChange = true;
+  const retained = { ttl: 300, providerValue: dsAfter };
+  const receipt = await providers.route53.replace(target, readArn, writeArn, { id: hash('approve exact DS retirement'),
+    name: host, zone: publicZone.id, type: 'DS', before: [{ ttl: 300, providerValue: dsBefore }, retained], after: [retained] });
+  assert.deepEqual(receipt, { id: '/change/CCHANGE53', status: 'PENDING' });
   console.log('Verified Route 53 split-horizon discovery, DNSSEC comparison, transactional membership and TTL changes, signed recovery, and owner routing.');
 } finally {
   db.close();

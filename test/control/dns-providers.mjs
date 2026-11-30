@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,6 +8,7 @@ import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { discoverCloudflareZones } from '../../src/trust-cloudflare-dns.mjs';
 import { dnsPolicy } from '../../src/trust-dns.mjs';
+import { canonicalDnsName } from '../../src/trust-dnssec.mjs';
 import { DnsProviders } from '../../src/trust-dns-providers.mjs';
 import { DnsActions, dnsChangeApproval } from '../../src/trust-dns-actions.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
@@ -38,8 +39,31 @@ const host = 'checkout.' + checkout.name;
 const child = { id: 'f'.repeat(32), name: host };
 const nameserver = 'ns1.shop.example';
 const childNameserver = 'ns1.checkout.example';
-const predecessor = { keyTag: 41, algorithm: 13, digestType: 2, digest: 'bf'.repeat(32) };
-const ds = { keyTag: 42, algorithm: 13, digestType: 2, digest: 'da'.repeat(32) };
+const ownerName = canonicalDnsName(host);
+function dnsKey() {
+  const key = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const { x, y } = key.publicKey.export({ format: 'jwk' });
+  const rdata = Buffer.concat([Buffer.from([1, 1, 3, 13]), Buffer.from(x, 'base64url'), Buffer.from(y, 'base64url')]);
+  const sum = rdata.reduce((total, value, index) => total + (index % 2 ? value : value << 8), 0);
+  const ds = { keyTag: (sum + (sum >>> 16)) & 0xffff, algorithm: 13, digestType: 2,
+    digest: createHash('sha256').update(ownerName).update(rdata).digest('hex') };
+  return { ds, rdata, privateKey: key.privateKey };
+}
+const oldKey = dnsKey();
+const newKey = dnsKey();
+const predecessor = oldKey.ds;
+const ds = newKey.ds;
+function dnskeyProof(key, at) {
+  const header = Buffer.from([0, 48, 13, 3, 0, 0, 0, 60, 0, 0, 0, 0, 0, 0, 0, 0, key.ds.keyTag >> 8, key.ds.keyTag & 255]);
+  const seconds = Math.floor(Date.parse(at) / 1000);
+  header.writeUInt32BE(seconds + 600, 8);
+  header.writeUInt32BE(seconds - 30, 12);
+  const keys = [oldKey.rdata, newKey.rdata].sort(Buffer.compare);
+  const records = keys.flatMap(row => [ownerName, Buffer.from([0, 48, 0, 1, 0, 0, 0, 60, 0, row.length]), row]);
+  const signature = sign('sha256', Buffer.concat([header, ownerName, ...records]), { key: key.privateKey, dsaEncoding: 'ieee-p1363' });
+  return { collectedAt: at, signers: [key.ds], proof: { keys: keys.map(row => row.toString('base64url')),
+    signatures: [Buffer.concat([header, signature]).toString('base64url')] } };
+}
 const dsData = key => ({ key_tag: key.keyTag, algorithm: key.algorithm, digest_type: key.digestType, digest: key.digest });
 const validCaa = 'ca.example';
 let issuer = validCaa;
@@ -56,6 +80,7 @@ let applyChange = true;
 let overlap = false;
 let childDrift = false;
 let addedDs = false;
+let removedDs = false;
 const cloud = (result, result_info) => Response.json({ success: true, result, result_info });
 const circle = input => ({ ...input, account: { id: accountId }, status: 'active', name_servers: [nameserver],
   owner: { email: 'private-fixture-contact@example.invalid' } });
@@ -66,8 +91,13 @@ const fetcher = async (url, init) => {
     assert.equal(init.headers.authorization, 'Bearer ' + writeToken);
     assert.equal(init.redirect, 'error');
     assert.equal(url.pathname, '/client/v4/zones/' + checkout.id + '/dns_records/batch');
-    assert.deepEqual(JSON.parse(init.body), { posts: [{ name: host, type: 'DS', ttl: 300, data: dsData(ds) }] });
-    addedDs = true;
+    if (addedDs) {
+      assert.deepEqual(JSON.parse(init.body), { deletes: [{ id: hash('ds-before').slice(0, 32) }] });
+      removedDs = true;
+    } else {
+      assert.deepEqual(JSON.parse(init.body), { posts: [{ name: host, type: 'DS', ttl: 300, data: dsData(ds) }] });
+      addedDs = true;
+    }
     return cloud({});
   }
   if (init.method === 'PATCH') {
@@ -115,7 +145,7 @@ const fetcher = async (url, init) => {
   assert.equal(url.searchParams.get('cursor'), 'opaque / +');
   return cloud([record('caa' + selected.id, selected.name, 'CAA', { data: { flags: 0, tag: 'issue', value: issuer } }),
     ...(overlap && selected === checkout ? [record('child-ns', host, 'NS', { content: childNameserver }),
-      record('ds-before', host, 'DS', { data: dsData(predecessor) }),
+      ...(!removedDs ? [record('ds-before', host, 'DS', { data: dsData(predecessor) })] : []),
       ...(addedDs ? [record('ds-after', host, 'DS', { data: dsData(ds) })] : [])] : [])],
     partialHistory ? { cursor: 'opaque / +' } : {});
 };
@@ -162,7 +192,7 @@ try {
   assert.equal(queries.filter(query => query.startsWith('/client/v4/zones/' + checkout.id + '/dns_records')).length, 2);
   assert.equal(zone().paths[0].owner.id, owner.id);
   assert.equal(zone().paths[0].resolver, null);
-  const check = async (value, rule = namePolicy, delegation = [ds]) => {
+  const check = async (value, rule = namePolicy, delegation = [ds], signingKey = null) => {
     await delay(4);
     const changed = value !== validCaa;
     const { resolverSha256, policySha256 } = dnsPolicy(rule, host);
@@ -176,7 +206,8 @@ try {
       dns: { zone: rule.zone, name: host, type: 'A', resolver: 'doh', resolverSha256, policySha256,
         status: changed ? 'mismatch' : 'resolved', authenticated: true, addresses: ['192.0.2.10'], detail: 'Signed resolver result',
         zoneAudit: { status, queries: { SOA: 'authenticated', NS: 'authenticated', CAA: 'authenticated', DS: 'authenticated' },
-          soa: { primary: rule.zoneChecks.expectedNameservers[0], serial: 2026113001 }, nameservers: rule.zoneChecks.expectedNameservers, caa, delegation },
+          soa: { primary: rule.zoneChecks.expectedNameservers[0], serial: 2026113001 }, nameservers: rule.zoneChecks.expectedNameservers, caa, delegation,
+          ...(signingKey && { dnskey: dnskeyProof(signingKey, date(now)) }) },
         ...(rule.effectiveCaa && { effectiveCaa: { status, steps: [{ name: host, owner: null, records: [], status: 'authenticated' },
           { name: checkout.name, owner: checkout.name, records: caa, status: 'authenticated' }] } }),
       },
@@ -311,7 +342,7 @@ try {
     child: { source: 'child-dns', zone: child.id }, ttl: 300, values: null };
   await assert.rejects(actions.propose(target, operator, { ...publish, ttl: 600 }), /preserving existing/);
   const { proposal: delegation } = await actions.propose(target, operator, publish);
-  assert.deepEqual(delegation.after.map(row => row.content), [predecessor, ds]);
+  assert.deepEqual(new Set(delegation.after.map(row => row.content)), new Set([predecessor, ds]));
   actions.approve(target, delegation.id, approver, seal(dnsChangeApproval(delegation, date(Date.now())), reviewer.privateKey));
   childDrift = true;
   await assert.rejects(actions.execute(target, delegation.id, operator), /must match the active DNSSEC child/);
@@ -322,6 +353,44 @@ try {
   assert.equal(actions.report(target, delegation.id).client, 'unverified');
   await check(validCaa, childPolicy, [predecessor, ds]);
   assert.equal(verifyTrustExport(actions.report(target, delegation.id).evidence, 'dns-change-report', scope).client, 'verified');
+  const proofPolicy = { ...childPolicy, zoneChecks: { ...childPolicy.zoneChecks, proveDnskey: true } };
+  topology.edit(target, 'operator', { revision: topology.map(target).revision, kind: 'dns', id: '', value: { ...config, config: proofPolicy } });
+  const inputs = { predecessors: [[predecessor.keyTag, 13, 2, predecessor.digest].join(' ')], priorDnskeyTtl: 120, propagationSeconds: 15 };
+  await assert.rejects(actions.retire(target, delegation.id, operator, null), /Start the DNSSEC retirement window/);
+  await check(validCaa, proofPolicy, [predecessor, ds], oldKey);
+  await assert.rejects(actions.retire(target, delegation.id, operator, inputs), /Each retained DS record/);
+  await check(validCaa, proofPolicy, [predecessor, ds], newKey);
+  await assert.rejects(actions.retire(target, delegation.id, operator, { ...inputs,
+    predecessors: [[ds.keyTag, 13, 2, ds.digest].join(' ')] }), /Choose published predecessor/);
+  const { readyAt } = await actions.retire(target, delegation.id, operator, inputs);
+  assert.equal(actions.list(target).find(row => row.proposal.id === delegation.id).retirementWindow.readyAt, readyAt);
+  await assert.rejects(actions.retire(target, delegation.id, operator, null), /cache waiting period/);
+  const realNow = Date.now;
+  Date.now = () => realNow() + 436_000;
+  try {
+    await assert.rejects(actions.retire(target, delegation.id, operator, null), /every location/);
+    await check(validCaa, proofPolicy, [predecessor, ds], newKey);
+    const { proposal: retire } = await actions.retire(target, delegation.id, operator, null);
+    assert.deepEqual(retire.after.map(row => row.content), [ds]);
+    assert.equal(Date.parse(readyAt) - Date.parse(retire.retirement.checkpoint.at), 435_000);
+    await assert.rejects(actions.execute(target, retire.id, operator), /Independent approval/);
+    actions.approve(target, retire.id, approver, seal(dnsChangeApproval(retire, date(Date.now())), reviewer.privateKey));
+    await check(validCaa, proofPolicy, [predecessor, ds], oldKey);
+    await assert.rejects(actions.execute(target, retire.id, operator), /Each retained DS record/);
+    assert.equal(removedDs, false);
+    await check(validCaa, proofPolicy, [predecessor, ds], newKey);
+    assert.equal((await actions.execute(target, retire.id, operator)).status, 'provider-observed');
+    const verify = () => verifyTrustExport(actions.report(target, retire.id).evidence, 'dns-change-report', scope, Date.now());
+    assert.equal(verify().client, 'unverified');
+    await check(validCaa, proofPolicy, [ds], newKey);
+    assert.equal(verify().client, 'verified');
+    assert.equal(removedDs, true);
+    if (process.env.TRUSTSPAN_DNS_RETIREMENT_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_DNS_RETIREMENT_EVIDENCE,
+      JSON.stringify({ source: 'Cloudflare and resolver fixtures with genuine ECDSA signatures and simulated cache timing',
+        verification, verifiedAt: date(Date.now()), report: actions.report(target, retire.id).evidence }, null, 2) + '\n');
+  } finally {
+    Date.now = realNow;
+  }
   console.log('Verified cross-zone Cloudflare discovery, provider versus signed resolver evidence, CAA incident recovery, and owner-routed alerts.');
   console.log('Verified independent DNS approval, approved scope drift, single dispatch, and signed client recovery after provider read-back.');
 } finally {

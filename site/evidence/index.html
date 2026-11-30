@@ -58,6 +58,8 @@
         <p><a href="/evidence/windows-fleet-checkout.json">Download the signed Windows fleet comparison</a></p>
         <p>The Route 53 rehearsal puts checkout on the intended DNS view when public and private zones share a name. An approved change reaches Route 53. Client verification follows when a fresh signed resolver check sees the new address set. The rehearsal uses a local AWS SDK transport fixture.</p>
         <p><a href="/evidence/route53-checkout.json">Download the signed Route 53 comparison</a></p>
+        <p>The DNSSEC rollover rehearsal uses simulated provider responses and cache timing. Its signed evidence shows the observed overlap, proof that the successor signed, independent approval, and a passing client check after predecessor removal.</p>
+        <p><a href="/evidence/dnssec-retirement.json">Download the signed DNSSEC retirement evidence</a></p>
       </section>
 
       <section id="release-candidate" aria-labelledby="candidate-title">

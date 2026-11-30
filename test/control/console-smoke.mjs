@@ -1096,6 +1096,14 @@ try {
   const resolver = { status: 'resolved', effectiveCaa: { status: 'current', steps: [{ owner: 'corp.example', records: ['0 issue ca.example'] }] } };
   const caaRecord = { id: 'e'.repeat(32), name: 'corp.example', type: 'CAA', ttl: 60, proxied: false, content: '0 issue old.example' };
   const requestId = hash('dns change request');
+  const dsPrior = { ...caaRecord, name: 'pay.corp.example', type: 'DS',
+    content: { keyTag: 7, algorithm: 13, digestType: 2, digest: 'ad'.repeat(32) } };
+  const dsNext = { ...dsPrior, id: hash('ds successor').slice(0, 32), content: { ...dsPrior.content, keyTag: 8 } };
+  const dsPublication = { status: 'provider-observed', result: { at: new Date().toISOString() }, proposal: {
+    id: hash('ds publication'), operation: 'record-set', operator: 'operator-console', type: 'DS', name: dsPrior.name,
+    delegation: {}, before: [dsPrior], after: [dsPrior, dsNext], impact: [],
+  } };
+  let dsRetirement = null;
   await page.route('**' + dnsWriteAPI, async route => {
     assert.deepEqual(route.request().postDataJSON(), { source: discoveryRequest.id, zone: dnsZone.id, revision: null, token: 'fixture-dns-write-token' });
     dnsWriteAccess = { [dnsZone.id]: { active: true, revision: hash('dns write access') } };
@@ -1104,6 +1112,20 @@ try {
   await page.route('**' + dnsActionAPI + '?*', async route => {
     const query = new URL(route.request().url()).searchParams;
     const operation = query.get('operation');
+    if (query.get('id') === dsPublication.proposal.id) {
+      if (operation === 'prepare-retirement') {
+        assert.deepEqual(route.request().postDataJSON(), {
+          predecessors: ['7 13 2 ' + dsPrior.content.digest], priorDnskeyTtl: 120, propagationSeconds: 30,
+        });
+        dsPublication.retirementWindow = { operator: 'operator-console', readyAt: new Date().toISOString() };
+      } else if (operation === 'request-retirement') {
+        assert.deepEqual(route.request().postDataJSON(), {});
+        dsRetirement = { status: 'pending', proposal: { ...dsPublication.proposal, id: hash('ds retirement'),
+          retirement: { checkpoint: dsPublication.retirementWindow }, before: [dsPrior, dsNext], after: [dsNext] } };
+      }
+      await route.fulfill({ json: { client: 'unverified' } });
+      return;
+    }
     if (operation === 'propose') {
       const input = route.request().postDataJSON();
       assert.deepEqual(input, { source: discoveryRequest.id, zone: dnsZone.id, record: caaRecord.id, value: '0 issue ca.example' });
@@ -1147,7 +1169,7 @@ try {
       ] };
     }
     await route.fulfill({ json: { storageReady: true, sources: dnsSource ? [dnsSource] : [],
-      actionAccess: dnsWriteAccess, actions: dnsChange ? [dnsChange] : [] } });
+      actionAccess: dnsWriteAccess, actions: [dnsChange, dsRetirement, dsPublication].filter(Boolean) } });
   });
   await settingsView.selectOption('dns-providers');
   await page.getByLabel('DNS connection ID').fill(discoveryRequest.id);
@@ -1226,6 +1248,18 @@ try {
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-dns-change-' + width + '.png'),
     });
   }
+  const dsObserved = page.getByText('pay.corp.example · DS · Observed in Cloudflare', { exact: true });
+  await dsObserved.click();
+  await page.getByText('Retire predecessor DS records', { exact: true }).click();
+  await page.getByLabel('Retire DS 7 13 2 ' + dsPrior.content.digest).check();
+  await page.getByLabel('Prior DNSKEY TTL in seconds').fill('120');
+  await page.getByLabel('DNS propagation allowance in seconds').fill('30');
+  await page.getByRole('button', { name: 'Start DS retirement waiting period' }).click();
+  await page.getByRole('button', { name: 'Request DS retirement approval', includeHidden: true }).waitFor({ state: 'attached' });
+  await dsObserved.click();
+  await page.getByText('Retire predecessor DS records', { exact: true }).click();
+  await page.getByRole('button', { name: 'Request DS retirement approval' }).click();
+  await page.getByText('pay.corp.example · DNSSEC predecessor retirement · Awaiting approval', { exact: true }).waitFor();
   await page.unroute('**' + dnsAPI);
   await page.unroute('**' + dnsDiscoveryAPI);
   await page.unroute('**' + dnsWriteAPI);
