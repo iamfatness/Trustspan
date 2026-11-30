@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { digest } from '../../src/operator-evidence.mjs';
-import { revokeAcmeLeaf } from '../../src/trust-acme.mjs';
+import { readAcmeLeaf, revokeAcmeLeaf } from '../../src/trust-acme.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'trustspan-acme-protocol-'));
 try {
@@ -32,14 +32,19 @@ try {
       assert.equal(options.method, 'HEAD');
       return new Response(null, { status: 204, headers: { 'replay-nonce': 'fixture-' + ++nonceReads } });
     }
-    assert.equal(url.pathname, '/revoke');
+    assert.ok(['/revoke', '/certificate/42'].includes(url.pathname));
     assert.equal(options.headers['content-type'], 'application/jose+json');
     const document = JSON.parse(options.body);
     const decode = value => JSON.parse(Buffer.from(value, 'base64url'));
-    assert.deepEqual(decode(document.protected), { alg: 'ES256', kid: config.account, url: origin + '/revoke', nonce: 'fixture-' + nonceReads });
-    assert.deepEqual(decode(document.payload), { certificate: leaf.raw.toString('base64url'), reason: 1 });
+    assert.deepEqual(decode(document.protected), { alg: 'ES256', kid: config.account, url: url.href, nonce: 'fixture-' + nonceReads });
     assert.ok(verify('sha256', Buffer.from(document.protected + '.' + document.payload), { key: publicKey, dsaEncoding: 'ieee-p1363' },
       Buffer.from(document.signature, 'base64url')));
+    if (url.pathname === '/certificate/42') {
+      assert.equal(document.payload, '');
+      assert.equal(options.headers.accept, 'application/pem-certificate-chain');
+      return new Response(pem);
+    }
+    assert.deepEqual(decode(document.payload), { certificate: leaf.raw.toString('base64url'), reason: 1 });
     posts++;
     if (mode === 'reject-first-nonce' && posts === 1) return Response.json({ type: 'urn:ietf:params:acme:error:badNonce' }, { status: 400 });
     if (mode === 'already-revoked') return Response.json({ type: 'urn:ietf:params:acme:error:alreadyRevoked' }, { status: 400 });
@@ -59,6 +64,9 @@ try {
   mode = 'different-origin';
   await assert.rejects(revoke(), /enrolled origin/);
   assert.equal(posts, 4);
+  const certificate = await readAcmeLeaf(config, key, origin + '/certificate/42', allowed, fetcher);
+  assert.equal(digest(certificate.raw), fingerprint);
+  await assert.rejects(readAcmeLeaf(config, key, 'https://elsewhere.example/certificate/42', allowed, fetcher), /enrolled origin/);
   console.log('Verified signed ACME protocol requests, nonce retry, enrolled origin, and no replay after an ambiguous submission.');
 } finally {
   rmSync(root, { recursive: true, force: true });

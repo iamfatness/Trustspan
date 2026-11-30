@@ -25,8 +25,8 @@ export function acmeAccount(input, allowed) {
   return { directory: directory.href, account: account.href, keySha256: input.keySha256 };
 }
 
-async function readAcmeJson(response) {
-  assert.ok(response.body, 'ACME returned an empty JSON response');
+async function readAcmeBody(response) {
+  assert.ok(response.body, 'ACME returned an empty response');
   const chunks = [];
   let size = 0;
   for await (const chunk of response.body) {
@@ -34,55 +34,73 @@ async function readAcmeJson(response) {
     assert.ok(size <= 32 * 1024, 'ACME response exceeds the size limit');
     chunks.push(chunk);
   }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  return Buffer.concat(chunks).toString('utf8');
 }
 
-function revocationJws(account, key, url, nonce, certificate, reason) {
+function acmeJws(account, key, url, nonce, content) {
   const ec = key.asymmetricKeyType === 'ec' && key.asymmetricKeyDetails.namedCurve === 'prime256v1';
   const rsa = key.asymmetricKeyType === 'rsa' && key.asymmetricKeyDetails.modulusLength >= 2048;
   assert.ok(ec || rsa, 'Use an ES256 or RS256 ACME account key');
   const protectedPart = Buffer.from(JSON.stringify({ alg: ec ? 'ES256' : 'RS256', kid: account, nonce, url })).toString('base64url');
-  const payload = Buffer.from(JSON.stringify({ certificate: certificate.raw.toString('base64url'), reason })).toString('base64url');
+  const payload = content === null ? '' : Buffer.from(JSON.stringify(content)).toString('base64url');
   const signature = sign('sha256', Buffer.from(protectedPart + '.' + payload), ec ? { key, dsaEncoding: 'ieee-p1363' } : key);
   return { protected: protectedPart, payload, signature: signature.toString('base64url') };
 }
 
-export async function revokeAcmeLeaf(config, accountKey, leafPem, fingerprint, reason, allowed, fetcher = fetch) {
+async function sendAcme(config, accountKey, allowed, fetcher, certificateUrl, content) {
   const account = acmeAccount(config, allowed);
   const privateKey = createPrivateKey(accountKey);
   assert.equal(digest(createPublicKey(privateKey).export({ type: 'spki', format: 'der' })), account.keySha256,
     'Use the pinned ACME account key');
-  const leaf = new X509Certificate(leafPem);
-  assert.ok(!leaf.ca && digest(leaf.raw) === fingerprint, 'Use the exact approved predecessor leaf');
-  assert.ok(reasons.has(reason), 'Choose an end-entity revocation reason');
   const origin = new URL(account.directory).origin;
+  const resource = certificateUrl === null ? null : acmeUrl(certificateUrl, origin);
   const signal = AbortSignal.timeout(20_000);
   const directory = await fetcher(new URL(account.directory), { redirect: 'error', signal, headers: { accept: 'application/json' } });
   assert.equal(directory.status, 200, 'ACME directory is unavailable');
-  const advertised = await readAcmeJson(directory);
+  const advertised = JSON.parse(await readAcmeBody(directory));
   const nonceUrl = acmeUrl(advertised.newNonce, origin);
-  const revokeUrl = acmeUrl(advertised.revokeCert, origin);
+  const endpoint = resource ?? acmeUrl(advertised.revokeCert, origin);
   for (let attempt = 0; attempt < 2; attempt++) {
     const challenge = await fetcher(nonceUrl, { method: 'HEAD', redirect: 'error', signal, cache: 'no-store' });
     assert.ok(challenge.ok, 'ACME nonce endpoint is unavailable');
     const nonce = challenge.headers.get('replay-nonce');
     assert.match(nonce ?? '', noncePattern, 'ACME did not supply a valid nonce');
-    const envelope = revocationJws(account.account, privateKey, revokeUrl.href, nonce, leaf, reasons.get(reason));
-    const result = await fetcher(revokeUrl, { method: 'POST', redirect: 'error', signal,
-      headers: { 'content-type': 'application/jose+json', accept: 'application/problem+json' }, body: JSON.stringify(envelope) });
+    const envelope = acmeJws(account.account, privateKey, endpoint.href, nonce, content);
+    const result = await fetcher(endpoint, { method: 'POST', redirect: 'error', signal,
+      headers: { 'content-type': 'application/jose+json', accept: resource ? 'application/pem-certificate-chain' : 'application/problem+json' },
+      body: JSON.stringify(envelope) });
     if (result.status === 200) {
+      if (resource) return readAcmeBody(result);
       await result.body?.cancel();
       return { status: 'accepted' };
     }
-    const problem = await readAcmeJson(result);
+    const problem = JSON.parse(await readAcmeBody(result));
     const type = typeof problem?.type === 'string' && problem.type.startsWith(problemPrefix) ? problem.type.slice(problemPrefix.length) : '';
     if (result.status >= 400 && result.status < 500) {
       if (type === 'badNonce' && attempt === 0) continue;
-      if (type === 'alreadyRevoked') return { status: 'already-revoked' };
+      if (!resource && type === 'alreadyRevoked') return { status: 'already-revoked' };
       if (['badRevocationReason', 'unauthorized', 'malformed'].includes(type)) {
         throw Object.assign(new Error('ACME rejected the approved request'), { code: 'ACME_REJECTED' });
       }
     }
-    throw new Error('ACME revocation acknowledgement is unconfirmed');
+    throw new Error(resource ? 'ACME certificate retrieval is unavailable' : 'ACME revocation acknowledgement is unconfirmed');
   }
+}
+
+export async function readAcmeLeaf(config, accountKey, certificateUrl, allowed, fetcher = fetch) {
+  assert.ok(typeof certificateUrl === 'string', 'Enter the enrolled ACME certificate URL');
+  const chain = await sendAcme(config, accountKey, allowed, fetcher, certificateUrl, null);
+  const pem = chain.match(/^\s*-----BEGIN CERTIFICATE-----\r?\n(?:[A-Za-z0-9+/=]+\r?\n)+-----END CERTIFICATE-----/)?.[0].trim();
+  assert.ok(pem, 'ACME did not return a public certificate');
+  const leaf = new X509Certificate(pem);
+  assert.ok(!leaf.ca, 'ACME must return a leaf certificate first');
+  return leaf;
+}
+
+export async function revokeAcmeLeaf(config, accountKey, leafPem, fingerprint, reason, allowed, fetcher = fetch) {
+  const leaf = new X509Certificate(leafPem);
+  assert.ok(!leaf.ca && digest(leaf.raw) === fingerprint, 'Use the exact approved predecessor leaf');
+  assert.ok(reasons.has(reason), 'Choose an end-entity revocation reason');
+  return sendAcme(config, accountKey, allowed, fetcher, null,
+    { certificate: leaf.raw.toString('base64url'), reason: reasons.get(reason) });
 }
