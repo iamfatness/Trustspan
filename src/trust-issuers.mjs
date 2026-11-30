@@ -7,12 +7,20 @@ import { freshness, openSignedEnvelope } from './operator-evidence.mjs';
 const certSerial = /^[a-f0-9]{2}(?:[:-][a-f0-9]{2}){1,63}$/i;
 export const digiId = /^[1-9][0-9]{0,14}$/;
 const maxRecords = 500;
-const knownProviders = ['vault-pki', 'digicert', 'adcs', 'aws-acm'];
+const knownProviders = ['vault-pki', 'digicert', 'adcs', 'aws-acm', 'azure-key-vault'];
 const day = 86400000;
+const azureApiVersion = '2025-07-01';
+const azureVaultOrigin = /^https:\/\/[a-z][a-z0-9-]{1,22}[a-z0-9]\.vault\.azure\.net$/;
+const azureCertificateName = /^[a-z0-9-]{1,127}$/;
+const azureId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 async function get(fetcher, origin, path, headers, pem = false, body, method = 'POST') {
   const response = await fetcher(new URL(path, origin), { headers, redirect: 'error', signal: AbortSignal.timeout(15000),
     ...(body !== undefined && { method, body: JSON.stringify(body) }) });
+  return issuerResponse(response, pem);
+}
+
+async function issuerResponse(response, pem = false) {
   if (!response.ok) {
     const error = new Error('Provider returned HTTP ' + response.status);
     error.status = response.status;
@@ -81,7 +89,71 @@ async function inBatches(values, read) {
     skipped: unavailable.length };
 }
 
-export async function readIssuer(provider, token, fetcher = fetch) {
+function azureCertificateId(value, origin, versioned) {
+  assert.equal(typeof value, 'string', 'Key Vault returned an invalid certificate identifier');
+  const url = new URL(value);
+  const fields = url.pathname.toLowerCase().split('/');
+  assert.ok(url.origin === origin && !url.username && !url.password && !url.search && !url.hash && fields[1] === 'certificates' &&
+    fields.length === (versioned ? 4 : 3) && azureCertificateName.test(fields[2]) && (!versioned || /^[0-9a-f]{32}$/.test(fields[3])),
+  'Key Vault returned a certificate outside the enrolled vault or invalid version');
+  return { name: fields[2], version: fields[3] };
+}
+
+async function readAzureVault(provider, secret, fetcher, previous) {
+  const { tenantId, clientId, certificates: enrolled } = provider.azure;
+  const response = await fetcher(new URL('/' + tenantId + '/oauth2/v2.0/token', 'https://login.microsoftonline.com'), {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+    headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+    body: new URLSearchParams({ grant_type: 'client_credentials', client_id: clientId, client_secret: secret,
+      scope: 'https://vault.azure.net/.default' }),
+  });
+  const auth = await issuerResponse(response);
+  assert.ok(typeof auth?.token_type === 'string' && auth.token_type.toLowerCase() === 'bearer' &&
+    typeof auth.access_token === 'string' && /^[a-z0-9._~+/=-]{1,16384}$/i.test(auth.access_token),
+  'Microsoft Entra did not issue a Key Vault bearer token');
+  const headers = { authorization: 'Bearer ' + auth.access_token, accept: 'application/json' };
+  const names = new Set(enrolled);
+  const pages = new Set();
+  let next = enrolled.length ? null : '/certificates?api-version=' + azureApiVersion + '&maxresults=25';
+  while (next && pages.size < 20 && names.size < maxRecords) {
+    const url = new URL(next, provider.origin);
+    assert.ok(url.origin === provider.origin && url.pathname === '/certificates' && !url.username && !url.password &&
+      !url.hash && !pages.has(url.href), 'Key Vault returned an invalid certificate continuation');
+    pages.add(url.href);
+    const result = await get(fetcher, provider.origin, url.href, headers);
+    assert.ok(Array.isArray(result?.value) && result.value.length <= 25, 'Key Vault returned an invalid certificate list');
+    for (const item of result.value) names.add(azureCertificateId(item.id, provider.origin, false).name);
+    assert.ok(result.nextLink == null || typeof result.nextLink === 'string', 'Key Vault returned an invalid certificate continuation');
+    next = result.nextLink || null;
+  }
+  const inventory = await inBatches([...names].slice(0, maxRecords), async name => {
+    const payload = await get(fetcher, provider.origin, '/certificates/' + name + '/?api-version=' + azureApiVersion, headers);
+    const identity = azureCertificateId(payload?.id, provider.origin, true);
+    assert.equal(identity.name, name, 'Key Vault returned a different certificate name');
+    assert.ok(typeof payload.cer === 'string' && /^[a-z0-9+/_-]+={0,2}$/i.test(payload.cer) &&
+      typeof payload.attributes?.enabled === 'boolean', 'Key Vault did not return a public certificate and enabled status');
+    const cert = new X509Certificate(Buffer.from(payload.cer, 'base64'));
+    if (payload.x5t !== undefined) assert.equal(Buffer.from(payload.x5t, 'base64url').toString('hex'),
+      cert.fingerprint.replaceAll(':', '').toLowerCase(), 'Key Vault certificate thumbprint differs from the public leaf');
+    return certificateMetadata(cert, { externalId: name, azureVersion: identity.version,
+      providerStatus: payload.attributes.enabled ? 'issued' : 'disabled', reason: null, revokedAt: null });
+  });
+  const current = new Map(inventory.certificates.map(certificate => [certificate.externalId, certificate]));
+  const history = new Map();
+  for (const certificate of previous?.certificates ?? []) {
+    const latest = current.get(certificate.externalId);
+    if ((!latest && !names.has(certificate.externalId)) || latest?.fingerprint === certificate.fingerprint) continue;
+    const records = history.get(certificate.externalId) ?? [];
+    if (records.length < 3) records.push({ ...certificate, historical: Boolean(latest) || certificate.historical,
+      azureUnverified: !latest, ...(latest && { azureSuperseded: true }) });
+    history.set(certificate.externalId, records);
+  }
+  return { ...inventory, certificates: [...inventory.certificates, ...[...history.values()].flat()],
+    total: names.size, complete: !next && names.size <= maxRecords && !inventory.skipped };
+}
+
+export async function readIssuer(provider, token, fetcher = fetch, previous = null) {
+  if (provider.kind === 'azure-key-vault') return readAzureVault(provider, token, fetcher, previous);
   if (provider.kind === 'vault-pki') {
     const headers = { 'x-vault-token': token, accept: 'application/json',
       ...(provider.namespace && { 'x-vault-namespace': provider.namespace }) };
@@ -222,7 +294,8 @@ export class IssuerLifecycle {
         return;
       }
       const isAcm = input.provider.kind === 'aws-acm';
-      requireShape(input.provider, ['kind', 'label', 'origin', 'scope', 'namespace', 'intervalMinutes', 'renewalDays', ...(isAcm ? ['aws'] : [])]);
+      const isAzure = input.provider.kind === 'azure-key-vault';
+      requireShape(input.provider, ['kind', 'label', 'origin', 'scope', 'namespace', 'intervalMinutes', 'renewalDays', ...(isAcm ? ['aws'] : []), ...(isAzure ? ['azure'] : [])]);
       const { kind, label, scope, namespace, intervalMinutes, renewalDays } = input.provider;
       assert.ok(knownProviders.includes(kind), 'Choose a supported provider');
       assert.ok(typeof label === 'string' && label.trim() && label.length <= 160, 'Enter a provider label');
@@ -231,6 +304,7 @@ export class IssuerLifecycle {
       let origin = '';
       let secret = '';
       let aws;
+      let azure;
       if (isAcm) {
         assert.ok(this.acm && !input.provider.origin && !input.token && !namespace && !scope, 'ACM uses a scoped AWS role and Region');
         aws = this.acm.validate(target, input.provider.aws);
@@ -248,18 +322,31 @@ export class IssuerLifecycle {
           (this.setup.allowed.has(url.origin) || (kind === 'digicert' && url.origin === 'https://www.digicert.com')),
         'Enter an allowed HTTPS issuer origin');
         origin = url.origin;
-        assert.ok(typeof scope === 'string' && (kind === 'vault-pki' ?
+        if (isAzure) {
+          assert.ok(azureVaultOrigin.test(origin) && scope === '' && namespace === '', 'Use a public Azure Key Vault HTTPS origin and an Entra application');
+          requireShape(input.provider.azure, ['tenantId', 'clientId', 'certificates']);
+          const { tenantId, clientId, certificates } = input.provider.azure;
+          assert.match(tenantId, azureId, 'Enter the Microsoft Entra tenant ID');
+          assert.match(clientId, azureId, 'Enter the Microsoft Entra application ID');
+          assert.ok(Array.isArray(certificates) && certificates.length <= 100 &&
+            certificates.every(name => typeof name === 'string' && azureCertificateName.test(name.toLowerCase())),
+          'Enter up to 100 Key Vault certificate names');
+          azure = { tenantId: tenantId.toLowerCase(), clientId: clientId.toLowerCase(),
+            certificates: [...new Set(certificates.map(name => name.toLowerCase()))].sort() };
+        } else assert.ok(typeof scope === 'string' && (kind === 'vault-pki' ?
           /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+){0,6}$/.test(scope) && scope.length <= 160 :
           /^[1-9][0-9]{0,14}$/.test(scope)), 'Enter the PKI mount or DigiCert division ID');
         assert.ok(typeof namespace === 'string' && namespace.length <= 160 && (!namespace || (kind === 'vault-pki' &&
           /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\/?$/.test(namespace))), 'Enter a valid Vault namespace');
         assert.ok(typeof input.token === 'string' && input.token.length <= 4096 && !/[\s\0]/.test(input.token), 'Enter a valid provider credential');
         const changedConnection = prior && (prior.config.kind !== kind || prior.config.origin !== origin ||
-          prior.config.scope !== scope || prior.config.namespace !== namespace);
+          prior.config.scope !== scope || prior.config.namespace !== namespace ||
+          (isAzure && (prior.config.azure?.tenantId !== azure.tenantId || prior.config.azure?.clientId !== azure.clientId)));
         assert.ok(input.token || (prior && !changedConnection), 'Enter the provider credential');
         secret = input.token ? this.setup.secretBox(target, { token: input.token }) : prior.secret;
       }
-      const config = { kind, label: label.trim(), origin, scope, namespace: namespace || '', intervalMinutes, renewalDays, ...(aws && { aws }) };
+      const config = { kind, label: label.trim(), origin, scope, namespace: namespace || '', intervalMinutes, renewalDays, ...(aws && { aws }),
+        ...(azure && { azure }) };
       const revision = hash({ config, secret, prior: prior?.revision ?? null });
       this.db.prepare('INSERT INTO trust_issuers VALUES (?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET' +
         ' revision=excluded.revision,config=excluded.config,secret=excluded.secret')
@@ -306,7 +393,7 @@ export class IssuerLifecycle {
       const current = source.inventory;
       const coverage = !current ? 'unverified' : source.error || now - Date.parse(current.observedAt) > source.intervalMinutes * 120000 ?
         'stale' : current.complete ? 'current' : 'partial';
-      const inventoryKey = certificate => source.kind === 'aws-acm' ? certificate.externalId + ':' + certificate.fingerprint : certificate.fingerprint;
+      const inventoryKey = certificate => ['aws-acm', 'azure-key-vault'].includes(source.kind) ? certificate.externalId + ':' + certificate.fingerprint : certificate.fingerprint;
       const inventory = new Map((current?.certificates ?? []).map(certificate => [inventoryKey(certificate), certificate]));
       for (const record of this.managedHistory?.(target, source.id, source.revision) ?? []) {
         const key = inventoryKey(record);
@@ -328,6 +415,13 @@ export class IssuerLifecycle {
         if (!certificate.acmUnverified && !certificate.historical && certificate.renewalStatus === 'FAILED' && certificate.providerStatus === 'issued') {
           findings.push('acm-renewal-failed');
         }
+        if (!certificate.azureUnverified && !certificate.historical && certificate.providerStatus === 'disabled') {
+          findings.push('key-vault-certificate-disabled');
+        }
+        if (certificate.azureSuperseded && !certificate.azureUnverified &&
+          paths.some(item => item.source === 'observed' && item.status === 'healthy')) {
+          findings.push('key-vault-prior-leaf-observed');
+        }
         if (certificate.acmSuperseded && !certificate.acmUnverified && paths.some(item => item.source === 'observed' && item.status === 'healthy')) {
           findings.push('acm-replaced-leaf-observed');
         }
@@ -344,9 +438,10 @@ export class IssuerLifecycle {
     const scope = this.scope(target);
     const replacementPaths = retirement ? this.readTopology(target).certificates.find(item => item.sha256 === retirement.replacementFingerprint)?.paths ?? [] : [];
     for (const certificate of source.inventory.certificates) {
-      const signal = ['compromise-reported', 'revoked', 'expired', 'acm-renewal-failed', 'acm-replaced-leaf-observed', 'renewal-window']
+      const signal = ['compromise-reported', 'revoked', 'key-vault-certificate-disabled', 'expired', 'acm-renewal-failed',
+        'acm-replaced-leaf-observed', 'key-vault-prior-leaf-observed', 'renewal-window']
         .find(value => certificate.findings.includes(value));
-      if (!signal) continue;
+      if (!signal || certificate.azureUnverified) continue;
       const byWorkflow = new Map();
       const pathsForNotification = retirement?.fingerprint === certificate.fingerprint ?
         replacementPaths.filter(path => retirement.impact.some(row => row.workflow === path.workflow && row.path === path.path &&
@@ -380,10 +475,11 @@ export class IssuerLifecycle {
       let result;
       let error;
       try {
+        const previous = ['aws-acm', 'azure-key-vault'].includes(provider.config.kind) ?
+          this.snapshots(target).find(source => source.id === id)?.inventory : null;
         if (provider.config.kind === 'aws-acm') {
-          const previous = this.snapshots(target).find(source => source.id === id)?.inventory;
           result = acmInventory(await this.acm.read(target, provider.config.aws), previous);
-        } else result = await readIssuer(provider.config, this.setup.open(target, provider.secret).token, fetcher);
+        } else result = await readIssuer(provider.config, this.setup.open(target, provider.secret).token, fetcher, previous);
       } catch (cause) {
         error = cause.status ? 'Issuer returned HTTP ' + cause.status + '.' : 'Could not read the issuer inventory. Check its access and scope.';
       }

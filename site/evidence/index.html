@@ -51,7 +51,7 @@
         <section id="operator-controls" aria-labelledby="operator-controls-title">
           <h3 id="operator-controls-title">Supported integrations and change controls</h3>
           <p>Connect Dynatrace, the ServiceNow CMDB, Slack, and Microsoft Teams in the console. Target admins grant integration management and topology editing separately. Operators review discovered paths and owners, preserve manual corrections across refreshes, and link certificates to the services that use them.</p>
-          <p>Monitor issuer inventory and revocation signals from Vault PKI, DigiCert CertCentral, and AWS Certificate Manager. Independently approve supported renewals and exact-leaf revocations. In Active Directory environments, discover Windows hosts and AD CS certificates, request approved issuance or renewal, and deploy or roll back an enrolled IIS SNI binding.</p>
+          <p>Monitor certificates in Vault PKI, DigiCert CertCentral, AWS Certificate Manager, and Azure Key Vault. Track reported revocations in supported issuers and disabled certificate versions in Azure Key Vault. Independently approve supported renewals and exact-leaf revocations. In Active Directory environments, discover Windows hosts and AD CS certificates, request approved issuance or renewal, and deploy or roll back an enrolled IIS SNI binding.</p>
           <p>Compare Cloudflare and Route 53 records with signed resolver checks. For a same-algorithm ECDSA DNSSEC rollover, verify successor signatures before approving removal of predecessor delegation records.</p>
           <div class="report-actions">
             <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/trust-operations.md">Read the operator guide</a>
@@ -77,6 +77,8 @@
         <p><a href="/evidence/acm-renewal.json">Download the signed AWS Certificate Manager renewal evidence</a></p>
         <p>The AWS Private CA rehearsal uses a local AWS SDK transport fixture and an issuer-signed certificate revocation list. It follows the exact predecessor serial after a private ACM renewal. A signed client fixture checks that checkout works with the replacement and rejects the predecessor.</p>
         <p><a href="/evidence/aws-private-ca-revocation.json">Download the signed AWS Private CA revocation evidence</a></p>
+        <p>The Azure Key Vault fixture follows a provisioned certificate across versions. Trustspan sends a finding to the workflow owner when checkout still uses the prior leaf or when its current vault version is disabled. The fixture uses simulated Entra and vault responses with signed workflow checks. Live Azure tenant qualification remains open.</p>
+        <p><a href="https://github.com/iamfatness/Trustspan/blob/main/test/control/azure-key-vault.mjs">Review the Azure Key Vault fixture</a></p>
       </section>
 
       <section id="release-candidate" aria-labelledby="candidate-title">
