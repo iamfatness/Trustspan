@@ -225,6 +225,10 @@ async function show(id) {
   summary.replaceChildren();
   for (const [name, value] of [['Status', label(review.status)], ['Decision', label(review.verdict)],
     ['Blocking check', label(review.finding)], ['Candidate revision', review.proposal.candidateGit],
+    ...(review.artifact ? [['Affected workflow', review.artifact.workflow.id], ['Candidate artifact', review.artifact.candidate.sha256],
+      ['Artifact admission', label(review.artifact.candidate.reason)], ['Recovery artifact', review.artifact.recovery.sha256],
+      ['Recovery admission', label(review.artifact.recovery.reason)],
+      ...(review.deployedArtifact ? [['Deployed artifact', review.deployedArtifact.sha256], ['Artifact verification', label(review.deployedArtifact.status)]] : [])] : []),
     [review.proposal.recoveryGit ? 'Observed baseline' : 'Approved baseline', review.proposal.baselineGit],
     ...(review.proposal.recoveryGit ? [['Baseline policy verdict', review.proposal.baselineVerdict],
       ['Qualified recovery', review.proposal.recoveryGit],

@@ -8,6 +8,8 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { inventoryStatement } from '../../src/release-inventory.mjs';
+import { observeAdmission, signArtifactManifest } from '../../src/release-artifacts.mjs';
+import { verificationScope } from '../../src/release-journal.mjs';
 import { digest, measurement, nonce, seal, target } from '../../src/operator-evidence.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { hash } from '../../src/release-state.mjs';
@@ -21,6 +23,9 @@ const outcomeObserver = key();
 const verifierObserver = key();
 const reviewer = key();
 const coordinator = key();
+const publisher = key();
+const admissionObserver = key();
+const deploymentObserver = key();
 const roles = { operator: randomBytes(32).toString('hex'), approver: randomBytes(32).toString('hex'), admin: randomBytes(32).toString('hex') };
 const manifest = { schemaVersion: 1, targetId: 'console-fixture', environment: 'staging-console', topology: 'operator-runner',
   profile: 'gateway-tls', policySha256: 'a'.repeat(64) };
@@ -28,7 +33,9 @@ const selected = target(manifest);
 const trust = { schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256,
   evidenceKeys: [observer.publicKey, partnerObserver.publicKey, outcomeObserver.publicKey, verifierObserver.publicKey], approvalKeys: [reviewer.publicKey],
   maxObservationAgeSeconds: 600, maxApprovalAgeSeconds: 1200 };
-const verification = { manifest, trust, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey };
+const verification = { manifest, trust, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey,
+  artifactPolicy: { allowedKeys: [publisher.publicKey], retiredKeys: [], verifierKey: admissionObserver.publicKey,
+    deploymentKey: deploymentObserver.publicKey } };
 function put(name, value) { const path = join(dir, name); writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value)); return path; }
 const config = put('config.json', { schemaVersion: 1, principals: Object.entries(roles).map(([role, token]) => ({
   id: role + '-console', role, targets: [manifest.targetId], tokenSha256: digest(token), approvalKeyId:
@@ -111,10 +118,17 @@ try {
   assert.equal((await publish('operator', inventory)).status, 200);
   assert.equal((await publish('operator', { ...inventory, observedAt: new Date(Date.parse(inventory.observedAt) - 1000).toISOString() })).status, 409);
   const endpoint = base + '/api/v1/releases';
+  const candidateFile = put('build.bin', 'console candidate artifact');
+  const priorFile = put('recovery.bin', 'console recovery artifact');
+  const scope = verificationScope(verification);
+  const admission = file => signArtifactManifest(file, source, 'console-fixture', publisher.privateKey)
+    .then(manifest => observeAdmission(file, manifest, source, scope, admissionObserver.privateKey));
   const proposed = await fetch(endpoint, { method: 'POST', headers: { authorization: 'Bearer ' + roles.operator,
     'content-type': 'application/json', 'idempotency-key': digest(nonce()) },
     body: JSON.stringify({ target: selected.targetId, proposal: { baseline: observation('baseline'), candidate: observation('promotion'),
-      baselineGit: source, candidateGit: source, sourceCommit: source, expectedRevision: revision } }) });
+      baselineGit: source, candidateGit: source, sourceCommit: source, expectedRevision: revision,
+      artifacts: { workflow: { id: 'checkout', version, path: edges[0].id }, candidate: await admission(candidateFile), recovery: await admission(priorFile) },
+    } }) });
   const record = await proposed.json();
   assert.equal(record.status, 'awaiting-approval', record.error);
   const request = await fetch(endpoint + '/' + record.releaseId + '/approval-request', { headers: { authorization: 'Bearer ' + roles.approver } });
@@ -127,6 +141,14 @@ try {
   await page.getByLabel('Role token').fill(roles.approver);
   await page.getByRole('button', { name: 'Connect' }).click();
   await page.getByRole('heading', { name: 'Approve this proposal' }).waitFor();
+  assert.match(await page.locator('#summary').innerText(), /Affected workflow\s+checkout/);
+  assert.match(await page.locator('#summary').innerText(), new RegExp(record.artifact.candidate.sha256));
+  assert.match(await page.locator('#summary').innerText(), /Artifact admission\s+accepted/);
+  await page.setViewportSize({ width: 390, height: 840 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-artifact-review-mobile.png'), fullPage: true });
+  }
   await page.getByRole('button', { name: 'Certificate inventory' }).click();
   await page.getByRole('heading', { name: 'Certificate inventory' }).waitFor();
   assert.match(await page.locator('#inventory-targets').innerText(), /platform-team/);
@@ -338,7 +360,7 @@ try {
       await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-observer-locations-' + width + '.png'), fullPage: true });
     }
   }
-  console.log('Chrome verified approvals, issuer and DNS settings, impact, CBOM, incident response, observer locations, application outcomes, verifier enrollment, and mobile layout.');
+  console.log('Chrome verified artifact admission review and approval, trust enrollment, impact, CBOM, incident response, and mobile layout.');
 } finally {
   await browser?.close();
   server.kill();

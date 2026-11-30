@@ -1,5 +1,7 @@
 # Install the coordinator
 
+For a target that requires signed build artifacts, enroll the artifact policy alongside its release evidence keys. [Artifact admission and deployment evidence](artifact-admission.md)
+
 The Dockerfile builds the Node coordinator with a fixed kubectl version. Install the Helm chart into a private Kubernetes namespace with an approved image reference, a persistent volume and TLS credentials. The coordinator runs as one writer and requires HTTPS and OIDC access tokens on its network listener.
 
 ```sh

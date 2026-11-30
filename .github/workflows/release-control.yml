@@ -27,6 +27,7 @@ jobs:
       - run: node test/trust-setup.mjs
       - run: node test/trust-issuers.mjs
       - run: node test/control/trust-connected.mjs
+      - run: node test/control/artifact-admission.mjs
       - run: node test/release-backup.mjs
       - name: Exercise the review console in Chrome
         run: |

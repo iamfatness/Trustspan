@@ -243,6 +243,10 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   assert.equal(payload.waves.length, payload.releaseExports.length);
   assert.equal(payload.waves.length, payload.promotionDecisions.length);
   function verifyWave(wave, document, release) {
+    if (release.artifact) {
+      assert.equal(release.artifact.workflow.id, payload.workflowId, 'Artifact is bound to another rollout workflow');
+      if (wave.target === payload.target) assert.equal(release.artifact.workflow.version, payload.version, 'Artifact workflow revision changed');
+    }
     const promoted = release.timeline.find(event => event.action === 'promote');
     if (!document) {
       assert.ok(!promoted, 'Signed workflow evidence for a promoted wave is missing');

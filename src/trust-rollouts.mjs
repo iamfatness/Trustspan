@@ -16,6 +16,14 @@ export class TrustRollouts {
     );
   }
 
+  #checkArtifactWave(release, target, workflowId, version) {
+    if (!release.artifact) return;
+    const binding = release.artifact.workflow;
+    assert.equal(binding.id, workflowId, 'Approved artifact belongs to another rollout workflow');
+    if (release.target === target) assert.equal(binding.version, version, 'Approved artifact belongs to another workflow revision');
+    this.trust.assertArtifactWorkflow(release.target, binding);
+  }
+
   create(target, workflowId, principal, input, now = Date.now()) {
     requireShape(input, ['version', 'policy', 'since', 'waves', 'retiredIdentity']);
     assert.match(input.policy, sha256);
@@ -35,6 +43,7 @@ export class TrustRollouts {
         const history = this.store.read(id);
         assert.ok(history && principal.targets.includes(history.state.target), 'Release not available to this operator');
         assert.equal(history.state.status, 'approved', 'Waves must reference independently approved releases');
+        this.#checkArtifactWave(history.state, target, workflowId, input.version);
         return { id, target: history.state.target, proposalSha256: history.state.proposalSha256,
           candidateGit: history.state.proposal.candidateGit };
       });
@@ -85,6 +94,7 @@ export class TrustRollouts {
       const replacement = this.store.read(input.replacement);
       assert.ok(replacement && replacement.state.target === previous.state.target && replacement.state.status === 'approved',
         'Use a new independently approved release for the same target');
+      this.#checkArtifactWave(replacement.state, plan.target, plan.workflowId, plan.version);
       assert.ok(this.db.prepare('INSERT OR IGNORE INTO trust_rollout_members VALUES (?,?,?)')
         .run(input.replacement, id, position).changes, 'Replacement already belongs to a rollout');
       const wave = plan.waves[position];

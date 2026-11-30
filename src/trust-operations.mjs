@@ -93,6 +93,12 @@ export class TrustOperations {
     return record;
   }
 
+  assertArtifactWorkflow(target, binding) {
+    const workflow = this.workflow(target, binding.id);
+    assert.equal(workflow.version, binding.version, 'Artifact proposal belongs to another workflow revision');
+    assert.ok(workflow.paths.some(path => path.id === binding.path), 'Artifact is outside the required workflow paths');
+  }
+
   confirm(target, id, actor, input, now = Date.now()) {
     requireShape(input, ['snapshot', 'requiredPaths', 'successCriterion', 'maxAgeSeconds',
       ...(Object.hasOwn(input, 'vantages') ? ['vantages'] : []), ...(Object.hasOwn(input, 'outcomes') ? ['outcomes'] : []),

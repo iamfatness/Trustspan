@@ -85,6 +85,7 @@ const topology = new TrustTopology(trust, target => getInventory(store.db, targe
 trust.topology = topology;
 const rollouts = new TrustRollouts(store, trust);
 store.checkWorkflowPromotion = (state, now, record) => rollouts.assertPromotion(state, now, record);
+store.checkArtifactWorkflow = (target, binding) => trust.assertArtifactWorkflow(target, binding);
 const integrations = loadTrustIntegrations(process.env.TRUSTSPAN_INTEGRATIONS_CONFIG, targets);
 const setup = new TrustSetup(store.db, targets, integrations, { storageKey: process.env.TRUSTSPAN_INTEGRATIONS_STORAGE_KEY,
   allowedOrigins: process.env.TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS });
@@ -302,7 +303,7 @@ async function handle(req, res) {
     if (action === 'approval-request') {
       allow(principal, state.target, 'approver');
       return json(res, 200, { releaseId: id, targetSha256: state.targetSha256, proposalSha256: state.proposalSha256,
-        ...(state.profile === rsaRetirementProfile ? { proposal: state.proposal } : { baseline: state.proposal.baseline }) });
+        ...(state.profile === rsaRetirementProfile || state.artifact ? { proposal: state.proposal } : { baseline: state.proposal.baseline }) });
     }
   }
   if (req.method === 'POST' && Object.hasOwn(permissions, action)) {

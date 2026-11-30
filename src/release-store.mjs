@@ -66,7 +66,15 @@ export class ReleaseStore {
     assert.ok(scope && this.#currentPolicy(state.target, scope), 'Target policy epoch was superseded');
     assertPolicyAllowsDispatch(this.db, scope, now);
     assertIncidentDispatch(state, scope, now);
-    if (state.intent.direction === 'promotion') this.checkWorkflowPromotion?.(state, now);
+    if (state.intent.direction === 'promotion') {
+      if (state.artifact) this.#assertArtifactWorkflow(state);
+      this.checkWorkflowPromotion?.(state, now);
+    }
+  }
+
+  #assertArtifactWorkflow(state) {
+    assert.ok(this.checkArtifactWorkflow, 'Artifact release requires an enrolled workflow');
+    this.checkArtifactWorkflow(state.target, state.artifact.workflow);
   }
 
   policyHolds(target) {
@@ -158,6 +166,7 @@ export class ReleaseStore {
         sequence: (before?.documents.length ?? 0) + 1, previous: before?.head ?? null, action, actor, at, data };
       if (action === 'promote') this.checkWorkflowPromotion?.(before.state, now, true);
       const after = reduceRelease(before?.state ?? null, event, eventScope);
+      if (after.artifact && (creating || action === 'promote')) this.#assertArtifactWorkflow(after);
       const strict = eventScope.selected.profile === rsaRetirementProfile;
       const challenges = strict ? after.observations.slice(before?.state?.observations.length ?? 0)
         : creating || action === 'observe' ? [after.observations.at(-1)] : [];
