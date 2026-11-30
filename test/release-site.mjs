@@ -25,10 +25,14 @@ console.log('Public baseline and regression are linked and refer to the same com
 
 const home = await get('/').text();
 assert.match(home, /Know when trust breaks\. <em>Prove it.s restored\./);
+assert.match(home, /<title>Trustspan \| Trust Observability<\/title>/);
 assert.match(home, /Dynatrace.*ServiceNow/);
+assert.match(home, /Know who to call/);
+assert.match(home, /Decide what to fix/);
+assert.match(html, /Trust Observability rehearsal/);
 assert.match(home, /Illustrative scenario/);
 assert.match(home, /shapes how clients see you/);
-assert.match(home, /Decide if a change is ready\. Verify rollback\./);
+assert.match(home, /See what broke, who to call, and how to fix it/);
 assert.match(home, /correct missing or mistaken service and certificate links in the console/);
 assert.match(home, /Slack, Microsoft Teams, or a webhook/);
 assert.match(home, /href="\/evidence\/#operator-controls"/);
@@ -41,7 +45,7 @@ assert.match(html, /AD CS certificates.*roll back an enrolled IIS SNI binding/);
 assert.match(html, /same-algorithm ECDSA DNSSEC rollover.*removal of predecessor delegation records/);
 assert.match(home, /href="\/evidence\/#trust-operations"/);
 assert.match(html, /id="trust-operations"/);
-assert.match(html, /href="https:\/\/github\.com\/iamfatness\/Trustspan\/tree\/main">View current Trust Operations source/);
+assert.match(html, /href="https:\/\/github\.com\/iamfatness\/Trustspan\/tree\/main">View current Trustspan source/);
 assert.match(html, /Live Dynatrace and ServiceNow tenants and customer notification destinations still need validation/);
 assert.match(html, /href="\/evidence\/trust-operations-checkout\.json"/);
 const report = get('/evidence/trust-operations-checkout.json');
