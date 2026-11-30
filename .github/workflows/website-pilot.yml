@@ -1,0 +1,45 @@
+name: Trustspan website pilot
+on:
+  pull_request:
+    paths: ['.github/workflows/website-pilot.yml', 'src/website-pilot.mjs', 'src/tls-observation.mjs']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  website-edge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Install browser test dependencies
+        run: |
+          npm install --prefix "$RUNNER_TEMP/trustspan-browsers" --ignore-scripts playwright@1.60.0
+          "$RUNNER_TEMP/trustspan-browsers/node_modules/.bin/playwright" install firefox
+          google-chrome --version
+      - name: Observe the public browser connections and local origin controls
+        run: |
+          set -euo pipefail
+          export TRUSTSPAN_PLAYWRIGHT="$RUNNER_TEMP/trustspan-browsers/node_modules/playwright/index.mjs"
+          export TRUSTSPAN_PILOT_DIR="$RUNNER_TEMP/trustspan-origins"
+          mkdir -p evidence
+          node src/website-pilot.mjs origins > evidence/origins.log 2>&1 &
+          origin=$!
+          trap 'kill "$origin" 2>/dev/null || true; wait "$origin" 2>/dev/null || true' EXIT
+          for _ in {1..30}; do
+            if grep -q TRUSTSPAN_ORIGINS_READY evidence/origins.log; then break; fi
+            kill -0 "$origin"
+            sleep 1
+          done
+          grep -q TRUSTSPAN_ORIGINS_READY evidence/origins.log
+          node src/website-pilot.mjs public-edge evidence/browser-edge.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trustspan-website-edge
+          path: evidence/
+          if-no-files-found: error
