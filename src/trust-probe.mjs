@@ -157,7 +157,7 @@ export async function runTrustProbe(config, dependencies) {
   ]);
   return seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: config.targetSha256, workflow: config.workflow,
     version: config.version, path: config.path, policy: config.policy, lane: config.lane, observedAt: new Date().toISOString(),
-    ...result, ...(retirement && { retirement }), ...(dns && { dns }),
+    ...result, endpoint: { hostname: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port || '443') }, ...(retirement && { retirement }), ...(dns && { dns }),
     ...(config.vantage && { vantage: config.vantage }), ...(operationSha256 && { operationSha256 }) }, readFileSync(config.signingKeyFile));
 }
 

@@ -55,10 +55,54 @@ function Read-ApprovedBinding($Server) {
     return $current
 }
 
+function Read-ApprovedWinRmBinding {
+    $socket = $intent.binding
+    $matches = @(Get-WSManInstance -ResourceURI 'winrm/config/listener' -Enumerate | Where-Object {
+        [string]$_.Transport -eq 'HTTPS' -and [string]$_.Port -eq '5986'
+    })
+    if ($matches.Count -ne 1) { throw 'Choose the only WinRM HTTPS listener on port 5986.' }
+    $current = $matches[0]
+    $selector = [string]$current.Address
+    $address = $selector -replace '^IP:', ''
+    if ($address -ne '*') {
+        $ip = $null
+        if ($address.Contains('%') -or -not [Net.IPAddress]::TryParse($address, [ref]$ip)) { throw 'Invalid WinRM address.' }
+        $address = $ip.ToString()
+    }
+    if ($address -cne $socket.ip -or ([string]$current.Hostname).TrimEnd('.').ToLowerInvariant() -cne $socket.hostname -or
+        [string]$current.Enabled -ne 'true' -or $current.Source -eq 'GPO') {
+        throw 'The enabled WinRM HTTPS listener differs from the approved address or name, or is managed by policy.'
+    }
+    $assembly = Join-Path $env:windir 'System32\inetsrv\Microsoft.Web.Administration.dll'
+    if (Test-Path -LiteralPath $assembly) {
+        Add-Type -Path $assembly
+        $iis = [Microsoft.Web.Administration.ServerManager]::new()
+        try {
+            foreach ($site in $iis.Sites) {
+                foreach ($binding in $site.Bindings) {
+                    if ($binding.Protocol -eq 'https' -and $binding.BindingInformation -match ':5986:[^:]*$') {
+                        throw 'An IIS HTTPS binding also uses this port.'
+                    }
+                }
+            }
+        } finally {
+            $iis.Dispose()
+        }
+    }
+    $predecessor = Find-LocalCertificate $intent.before
+    if (-not $predecessor -or [string]$current.CertificateThumbprint -ine $predecessor.Thumbprint) {
+        throw 'The WinRM binding no longer uses the approved predecessor.'
+    }
+    return $selector
+}
+
+$winrm = $intent.binding.listener -ceq 'winrm'
 try {
     if ($intent.hostname -cne (Read-Hostname) -or $intent.before -notmatch '^[a-f0-9]{64}$' -or
         $intent.after -notmatch '^[a-f0-9]{64}$' -or $intent.after -ceq $intent.before -or
-        $intent.action -notin @('deploy', 'rollback') -or $intent.binding.mode -cne 'sni' -or
+        $intent.action -notin @('deploy', 'rollback') -or
+        ($winrm -and ($intent.binding.mode -cne 'ip' -or $intent.binding.site -cne 'WinRM HTTPS' -or $intent.binding.port -ne 5986)) -or
+        (-not $winrm -and ($intent.binding.listener -or $intent.binding.mode -cne 'sni')) -or
         $intent.binding.store -ine 'My' -or $intent.certificate -notmatch '^[A-Za-z0-9+/]+={0,2}$' -or
         $intent.certificate.Length -gt 22000) {
         throw 'The deployment is outside this host or the approved Windows certificate scope.'
@@ -73,11 +117,15 @@ try {
     } finally {
         $intended.Dispose()
     }
-    Add-Type -Path (Join-Path $env:windir 'System32\inetsrv\Microsoft.Web.Administration.dll')
-    $manager = [Microsoft.Web.Administration.ServerManager]::new()
-    [void](Read-ApprovedBinding $manager)
-    $manager.Dispose()
-    $manager = $null
+    if ($winrm) {
+        [void](Read-ApprovedWinRmBinding)
+    } else {
+        Add-Type -Path (Join-Path $env:windir 'System32\inetsrv\Microsoft.Web.Administration.dll')
+        $manager = [Microsoft.Web.Administration.ServerManager]::new()
+        [void](Read-ApprovedBinding $manager)
+        $manager.Dispose()
+        $manager = $null
+    }
     $installed = Find-LocalCertificate $intent.after
     if (-not $installed -or -not $installed.HasPrivateKey) {
         if ($intent.action -eq 'rollback') { throw 'The rollback certificate and its private key must still be installed.' }
@@ -89,14 +137,21 @@ try {
         $installed = Find-LocalCertificate $intent.after
         if (-not $installed -or -not $installed.HasPrivateKey) { throw 'A matching machine private key could not be attached.' }
     }
-    $manager = [Microsoft.Web.Administration.ServerManager]::new()
-    $binding = Read-ApprovedBinding $manager
-    $phase = 'uncertain'
-    $binding.CertificateHash = $installed.GetCertHash()
-    $manager.CommitChanges()
+    if ($winrm) {
+        $selector = Read-ApprovedWinRmBinding
+        $phase = 'uncertain'
+        Set-WSManInstance -ResourceURI 'winrm/config/listener' -SelectorSet @{ Address = $selector; Transport = 'HTTPS' } `
+            -ValueSet @{ CertificateThumbprint = $installed.Thumbprint } | Out-Null
+    } else {
+        $manager = [Microsoft.Web.Administration.ServerManager]::new()
+        $binding = Read-ApprovedBinding $manager
+        $phase = 'uncertain'
+        $binding.CertificateHash = $installed.GetCertHash()
+        $manager.CommitChanges()
+    }
     $phase = 'returned'
 } catch {
-    Write-Verbose 'The Windows certificate installation or IIS binding could not be completed.'
+    Write-Verbose 'The Windows certificate installation or listener binding could not be completed.'
 } finally {
     if ($manager) { $manager.Dispose() }
     if ($file) { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue }
