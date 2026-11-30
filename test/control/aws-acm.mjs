@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, X509Certificate } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, get } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -26,6 +27,8 @@ const writeRoleArn = 'arn:aws:iam::123456789012:role/acm-renewal';
 const arn = suffix => 'arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-00000000000' + suffix;
 const watched = arn('1');
 const pending = arn('2');
+const publicArn = arn('4');
+const publicReplacementArn = arn('5');
 const hostname = 'checkout.acm.example';
 const authority = 'arn:aws:acm-pca:us-east-1:123456789012:certificate-authority/12345678-1234-1234-1234-000000000003';
 const crlOrigin = 'https://crl.acm.example';
@@ -58,6 +61,26 @@ const leaf = id => {
   const cert = new X509Certificate(pem);
   return { pem, cert, fingerprint: cert.fingerprint256.replaceAll(':', '').toLowerCase() };
 };
+
+async function checkoutWithCrl(leafId, crlPath) {
+  const ca = readFileSync(issuerFile);
+  const server = createServer({ key: readFileSync(join(root, leafId + '.key')), cert: readFileSync(join(root, leafId + '.pem')) },
+    (_, response) => response.end('Payment completed'));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    return await new Promise((resolve, reject) => {
+      get({ hostname: '127.0.0.1', port: server.address().port, servername: hostname, ca,
+        crl: readFileSync(join(root, crlPath)), agent: false }, response => {
+        let body = '';
+        response.setEncoding('utf8').on('data', chunk => { body += chunk; });
+        response.on('end', () => resolve({ status: response.statusCode, body }));
+        response.on('error', reject);
+      }).on('error', reject);
+    });
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+}
 
 try {
   openssl(['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc', '-days', '365', '-subj', '/CN=ACM Fixture CA',
@@ -92,6 +115,8 @@ fullname=URI:http://crl.acm.example/other.crl
   makeCrl(servedCrl);
   const first = leaf('1234');
   const next = leaf('1235');
+  const publicCertificate = leaf('1237');
+  const publicReplacement = leaf('1238');
   let current = first;
   let wrongLeaf = false;
   let unreadable = false;
@@ -102,6 +127,11 @@ fullname=URI:http://crl.acm.example/other.crl
   let losesRenewalResponse = false;
   let renewalSubmissions = 0;
   let revocationSubmissions = 0;
+  let publicRevocationSubmissions = 0;
+  let publicInUse = false;
+  let publicExported = false;
+  let publicRevokedAt;
+  let publicCurrent = publicCertificate;
   const calls = [];
   const makeClient = context => {
     assert.deepEqual(context, context.write ? { roleArn: writeRoleArn, region, externalId: 'fixture-acm-renewal', write: true, ...(context.privateCa && { privateCa: true }) } :
@@ -118,6 +148,13 @@ fullname=URI:http://crl.acm.example/other.crl
         const reply = (value, statusCode = 200) => ({ response: { statusCode, headers: { 'content-type': 'application/x-amz-json-1.1' },
           body: Buffer.from(JSON.stringify(value)) } });
         if (operation === 'RevokeCertificate') {
+          if (!context.privateCa) {
+            assert.equal(context.write, true);
+            assert.deepEqual(input, { CertificateArn: publicArn, RevocationReason: 'KEY_COMPROMISE' });
+            publicRevocationSubmissions++;
+            publicRevokedAt = Date.now();
+            throw new Error('Fixture loses the public ACM acknowledgement after submission');
+          }
           assert.equal(context.privateCa, true);
           assert.deepEqual(input, { CertificateAuthorityArn: authority, CertificateSerial: next.cert.serialNumber, RevocationReason: 'SUPERSEDED' });
           revocationSubmissions++;
@@ -132,6 +169,11 @@ fullname=URI:http://crl.acm.example/other.crl
           return reply({});
         }
         assert.ok(!context.write, 'ACM read calls use the inventory role');
+        if (operation === 'SearchCertificates') {
+          assert.deepEqual(input, { FilterStatement: { Filter: { CertificateArn: publicArn } }, MaxResults: 2 });
+          return reply({ Results: [{ CertificateArn: publicArn, X509Attributes: { SerialNumber: publicCurrent.cert.serialNumber },
+            CertificateMetadata: { AcmCertificateMetadata: { Exported: publicExported, InUse: publicInUse } } }] });
+        }
         if (operation === 'ListCertificates') {
           assert.ok(input.Includes.keyTypes.includes('EC_prime256v1') && input.CertificateKeyPairOrigins.includes('ACME'));
           if (input.NextToken) {
@@ -142,6 +184,16 @@ fullname=URI:http://crl.acm.example/other.crl
             DomainName: hostname, Status: status }], NextToken: 'opaque / +' });
         }
         if (operation === 'DescribeCertificate') {
+          if ([publicArn, publicReplacementArn].includes(input.CertificateArn)) {
+            const original = input.CertificateArn === publicArn;
+            const selected = original ? publicCurrent : publicReplacement;
+            const revoked = original && publicRevokedAt;
+            return reply({ Certificate: { CertificateArn: input.CertificateArn, DomainName: hostname, Status: revoked ? 'REVOKED' : 'ISSUED',
+              Type: 'AMAZON_ISSUED', CertificateKeyPairOrigin: 'AWS_MANAGED', Options: { Export: 'ENABLED' },
+              Serial: selected.cert.serialNumber, NotBefore: selected.cert.validFromDate.getTime() / 1000,
+              NotAfter: selected.cert.validToDate.getTime() / 1000, InUseBy: original && publicInUse ? ['fixture-aws-attachment'] : [],
+              ...(revoked && { RevocationReason: 'KEY_COMPROMISE', RevokedAt: publicRevokedAt / 1000 }) } });
+          }
           if (input.CertificateArn === pending) {
             return reply({ Certificate: { CertificateArn: pending, DomainName: 'pending.acm.example', Status: 'PENDING_VALIDATION',
               DomainValidationOptions: [{ ResourceRecord: { Value: 'fixture-private-dns-validation' } }] } });
@@ -155,6 +207,9 @@ fullname=URI:http://crl.acm.example/other.crl
             ...(status === 'REVOKED' && { RevocationReason: 'KEY_COMPROMISE', RevokedAt: Date.now() / 1000 }) } });
         }
         assert.equal(operation, 'GetCertificate');
+        if (input.CertificateArn === publicArn) return publicRevokedAt ? reply({ __type: 'ResourceNotFoundException' }, 400) :
+          reply({ Certificate: publicCurrent.pem });
+        if (input.CertificateArn === publicReplacementArn) return reply({ Certificate: publicReplacement.pem });
         assert.equal(input.CertificateArn, watched);
         if (unreadable) return reply({ __type: 'ResourceNotFoundException' }, 400);
         return reply({ Certificate: wrongLeaf ? first.pem : current.pem });
@@ -326,6 +381,55 @@ fullname=URI:http://crl.acm.example/other.crl
     message.recipients.includes(owner.id)));
   await observe(renewed, false);
   assert.ok(state().inventory.certificates.find(row => row.fingerprint === renewed.fingerprint).findings.includes('client-rejected'));
+
+  const publicSource = { ...source, id: 'public-acm', provider: { ...source.provider, label: 'Public ACM checkout',
+    aws: { ...source.provider.aws, certificates: [publicArn, publicReplacementArn] } } };
+  issuers.configure(target, 'admin', publicSource);
+  await issuers.refresh(target, publicSource.id);
+  const publicProvider = issuers.state(target).find(item => item.id === publicSource.id);
+  actions.configure(target, 'admin', { provider: publicSource.id, providerRevision: publicProvider.revision,
+    revision: null, token: '', configuration: { awsRole: writeRoleArn, issuerCertificate: readFileSync(issuerFile, 'utf8'), publicAcm: true } });
+  const publicRequest = { provider: publicSource.id, action: 'revoke', certificateArn: publicArn, fingerprint: publicCertificate.fingerprint,
+    replacementArn: publicReplacementArn, replacementFingerprint: publicReplacement.fingerprint, csr: null,
+    reason: 'Revoke the public checkout leaf after replacement', revocationReason: 'KEY_COMPROMISE', crlUrl };
+  await observe(publicCertificate);
+  await assert.rejects(actions.propose(target, operator, { ...publicRequest, replacementArn: publicArn }), /separate ACM ARN/);
+  await assert.rejects(actions.propose(target, operator, publicRequest), /exported and is detached/);
+  publicExported = true;
+  publicInUse = true;
+  await assert.rejects(actions.propose(target, operator, publicRequest), /no AWS service associations/);
+  publicInUse = false;
+  await assert.rejects(actions.propose(target, operator, publicRequest), /Verify the exact ACM replacement/);
+  await observe(publicReplacement);
+  const approvedPublic = (await actions.propose(target, operator, publicRequest)).proposal;
+  await assert.rejects(actions.execute(target, approvedPublic.id, operator), /Independent approval/);
+  actions.approve(target, approvedPublic.id, approver, seal(issuerApproval(approvedPublic, date(Date.now())), reviewer.privateKey));
+  publicCurrent = first;
+  await assert.rejects(actions.execute(target, approvedPublic.id, operator), /predecessor leaf changed/);
+  publicCurrent = publicCertificate;
+  await observe(publicCertificate);
+  await assert.rejects(actions.execute(target, approvedPublic.id, operator), /Verify the exact ACM replacement/);
+  assert.equal(publicRevocationSubmissions, 0);
+  await observe(publicReplacement);
+  assert.equal((await actions.execute(target, approvedPublic.id, operator)).status, 'uncertain');
+  assert.equal((await actions.reconcile(target, approvedPublic.id, operator, null)).status, 'uncertain');
+  openssl(['ca', '-batch', '-config', 'fixture.cnf', '-revoke', '1237.pem', '-crl_reason', 'keyCompromise']);
+  makeCrl('public.crl');
+  servedCrl = 'public.crl';
+  assert.equal((await actions.reconcile(target, approvedPublic.id, operator, null)).status, 'provider-applied');
+  const publicReport = () => actions.report(target, approvedPublic.id).evidence;
+  const pendingClient = publicReport();
+  assert.equal(verifyTrustExport(pendingClient, 'issuer-action-report', scope).client, 'unverified');
+  await assert.rejects(checkoutWithCrl('1237', servedCrl), { code: 'CERT_REVOKED' });
+  assert.deepEqual(await checkoutWithCrl('1238', servedCrl), { status: 200, body: 'Payment completed' });
+  await observe(publicReplacement, true, publicCertificate);
+  const finalPublic = publicReport();
+  assert.equal(verifyTrustExport(finalPublic, 'issuer-action-report', scope).client, 'verified');
+  assert.equal((await actions.execute(target, approvedPublic.id, operator)).status, 'provider-applied');
+  assert.equal(publicRevocationSubmissions, 1);
+  if (process.env.TRUSTSPAN_PUBLIC_ACM_REVOCATION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_PUBLIC_ACM_REVOCATION_EVIDENCE,
+    JSON.stringify({ source: 'Simulated AWS ACM transport with issuer-signed CRL and loopback HTTPS client checks', verification,
+      pendingClient, report: finalPublic }, null, 2) + '\n');
   console.log('Verified scoped ACM discovery, approval, single-dispatch renewal, lost acknowledgement recovery, compromise, and signed client verification.');
 } finally {
   db.close();

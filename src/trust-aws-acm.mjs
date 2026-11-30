@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { X509Certificate } from 'node:crypto';
-import { ACMClient, DescribeCertificateCommand, GetCertificateCommand, paginateListCertificates, RenewCertificateCommand } from '@aws-sdk/client-acm';
+import { ACMClient, DescribeCertificateCommand, GetCertificateCommand, paginateListCertificates, RenewCertificateCommand,
+  RevokeCertificateCommand as RevokeAcmCertificateCommand, SearchCertificatesCommand } from '@aws-sdk/client-acm';
 import { ACMPCAClient, RevokeCertificateCommand } from '@aws-sdk/client-acm-pca';
 import { fromTemporaryCredentials } from '@aws-sdk/credential-providers';
 import { awsRoleContext, clientConfig, configuredRoles, partition } from './trust-aws-access.mjs';
@@ -16,10 +17,11 @@ const date = value => value instanceof Date && Number.isFinite(value.getTime()) 
 const serial = value => typeof value === 'string' && /^[a-f0-9:]{2,128}$/i.test(value) ? value.replaceAll(':', '').toLowerCase().replace(/^0+(?=.)/, '') : null;
 const domain = value => typeof value === 'string' && /^(?=.{1,253}$)(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*$/i.test(value) ? value : null;
 const limit = 200;
+const acmRetirementReasons = ['KEY_COMPROMISE', 'SUPERSEDED', 'CESSATION_OF_OPERATION'];
 
 function sdkClient({ region, roleArn, externalId, write, privateCa }) {
   const credentials = fromTemporaryCredentials({
-    params: { RoleArn: roleArn, RoleSessionName: privateCa ? 'TrustspanPcaRevocation' : write ? 'TrustspanAcmRenewal' : 'TrustspanAcmInventory',
+    params: { RoleArn: roleArn, RoleSessionName: privateCa ? 'TrustspanPcaRevocation' : write ? 'TrustspanAcmAction' : 'TrustspanAcmInventory',
       DurationSeconds: 900, ...(externalId && { ExternalId: externalId }) },
     clientConfig: clientConfig('sts', region),
   });
@@ -45,6 +47,7 @@ async function readCertificate(client, arn, abortSignal) {
     renewalStatus: known(renewalStatuses, details.RenewalSummary?.RenewalStatus),
     renewalUpdatedAt: date(details.RenewalSummary?.UpdatedAt), inUse: Array.isArray(details.InUseBy) ? details.InUseBy.length : null,
     reason: details.Status === 'REVOKED' ? known(['KEY_COMPROMISE', 'CA_COMPROMISE', 'A_A_COMPROMISE'], details.RevocationReason) : null,
+    revocationCode: details.Status === 'REVOKED' ? known(acmRetirementReasons, details.RevocationReason) : null,
     revokedAt: details.Status === 'REVOKED' ? date(details.RevokedAt) : null, coverage: 'current' };
   if (!leafStatuses.includes(details.Status)) return { resource };
   try {
@@ -155,6 +158,34 @@ export class AwsAcmInventory {
   async inspect(target, input, arn) {
     const { client } = this.#client(target, this.#selected(target, input, arn));
     return readCertificate(client, arn, AbortSignal.timeout(25_000));
+  }
+
+  async revocablePublic(target, input, arn) {
+    const { client } = this.#client(target, this.#selected(target, input, arn));
+    const abortSignal = AbortSignal.timeout(25_000);
+    const current = await readCertificate(client, arn, abortSignal);
+    assert.ok(current.leaf && current.resource.state === 'ISSUED' && current.resource.type === 'AMAZON_ISSUED' &&
+      current.resource.keyOrigin === 'AWS_MANAGED' && current.resource.exportEnabled && current.resource.inUse === 0,
+    'Choose an issued exportable public ACM certificate with no AWS service associations');
+    const { Results, NextToken } = await client.send(new SearchCertificatesCommand({
+      FilterStatement: { Filter: { CertificateArn: arn } }, MaxResults: 2,
+    }), { abortSignal });
+    const metadata = Results?.[0]?.CertificateMetadata?.AcmCertificateMetadata;
+    assert.ok(!NextToken && Results?.length === 1 && Results[0].CertificateArn === arn &&
+      metadata?.Exported === true && metadata.InUse === false &&
+      serial(Results[0].X509Attributes?.SerialNumber) === current.resource.serial,
+    'ACM must confirm the exact public certificate was exported and is detached');
+    return current;
+  }
+
+  async revokePublic(target, input, roleArn, arn, reason) {
+    const { region } = this.#selected(target, input, arn);
+    assert.ok(this.actionRoles(target, input).includes(roleArn), 'Choose a separate ACM action role in the enrolled AWS account');
+    assert.ok(acmRetirementReasons.includes(reason), 'Choose an end-entity revocation reason');
+    const { client } = this.#client(target, { region, roleArn }, true);
+    const result = await client.send(new RevokeAcmCertificateCommand({ CertificateArn: arn, RevocationReason: reason }),
+      { abortSignal: AbortSignal.timeout(20_000) });
+    assert.equal(result.CertificateArn, arn, 'ACM did not acknowledge the approved certificate ARN');
   }
 
   async renew(target, input, roleArn, arn) {

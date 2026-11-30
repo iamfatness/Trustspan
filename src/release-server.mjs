@@ -308,7 +308,7 @@ async function handle(req, res) {
             const roles = acmInventory.roles(target).includes(source.aws.roleArn) ? acmInventory.actionRoles(target, source.aws) : [];
             return { ...source, ...(canEdit && { acmWriteRoles: roles }), ...(access?.awsRole && { actionAccess: {
               revision: access.revision, active: access.providerRevision === source.revision && roles.includes(access.awsRole),
-              issuerFingerprint: access.issuerFingerprint, privateCaEnabled: Boolean(access.privateCa),
+              issuerFingerprint: access.issuerFingerprint, privateCaEnabled: Boolean(access.privateCa), publicAcmEnabled: Boolean(access.publicAcm),
               ...(canEdit && { awsRole: access.awsRole, issuerCertificate: access.issuerCertificate, privateCa: access.privateCa }),
             } }) };
           }
