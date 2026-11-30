@@ -45,7 +45,18 @@ jq -n '{
     configMap: {key: "ca.pem"},
     namespaceSelector: {matchLabels: {"trustspan-inventory": "enabled"}}
   }}
-}' | "${kube[@]}" apply -f -
+}' > "$state/bundle.json"
+for attempt in {1..30}; do
+  if "${kube[@]}" apply -f "$state/bundle.json" > "$state/admission.log" 2>&1; then
+    cat "$state/admission.log"
+    break
+  fi
+  if [[ "$attempt" == 30 ]] || ! grep -q 'failed calling webhook' "$state/admission.log"; then
+    cat "$state/admission.log" >&2
+    exit 1
+  fi
+  sleep 2
+done
 
 "${kube[@]}" -n "$ns" apply -f - <<'YAML'
 apiVersion: cert-manager.io/v1
