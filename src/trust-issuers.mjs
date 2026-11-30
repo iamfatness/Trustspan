@@ -3,7 +3,6 @@ import { X509Certificate } from 'node:crypto';
 import { hash, identifier, requireShape } from './release-state.mjs';
 import { caConfigName, validateAdcsInventory } from './trust-adcs.mjs';
 import { freshness, openSignedEnvelope } from './operator-evidence.mjs';
-import { acmRenewable } from './trust-aws-acm.mjs';
 
 const certSerial = /^[a-f0-9]{2}(?:[:-][a-f0-9]{2}){1,63}$/i;
 export const digiId = /^[1-9][0-9]{0,14}$/;
@@ -146,6 +145,11 @@ export async function readIssuer(provider, token, fetcher = fetch) {
   });
   const available = Math.max(total ?? 0, orders.size);
   return { ...inventory, total: available, complete: available <= maxRecords && !inventory.skipped };
+}
+
+export function acmRenewable(resource) {
+  return resource.coverage === 'current' && resource.state === 'ISSUED' && resource.renewalEligibility === 'ELIGIBLE' &&
+    resource.keyOrigin !== 'ACME' && (resource.type === 'PRIVATE' || resource.type === 'AMAZON_ISSUED' && resource.exportEnabled);
 }
 
 function acmInventory(records, previous) {

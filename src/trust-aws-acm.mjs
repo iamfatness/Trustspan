@@ -161,8 +161,3 @@ export class AwsAcmInventory {
     await client.send(new RenewCertificateCommand({ CertificateArn: arn }), { abortSignal: AbortSignal.timeout(20_000) });
   }
 }
-
-export function acmRenewable(resource) {
-  return resource.coverage === 'current' && resource.state === 'ISSUED' && resource.renewalEligibility === 'ELIGIBLE' &&
-    resource.keyOrigin !== 'ACME' && (resource.type === 'PRIVATE' || resource.type === 'AMAZON_ISSUED' && resource.exportEnabled);
-}

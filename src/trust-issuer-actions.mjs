@@ -5,10 +5,9 @@ import { isIP } from 'node:net';
 import { digest, freshness, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { assessImpact } from './trust-impact.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { certificateMetadata, digiCertRequest, digiId, vaultRequest } from './trust-issuers.mjs';
+import { acmRenewable, certificateMetadata, digiCertRequest, digiId, vaultRequest } from './trust-issuers.mjs';
 import { digiCrlEvidence, eligibleDigiOrder, fetchDigiCrl, readDigiOrder, readDigiRequest, sendDigiAction, validateCrlUrl } from './trust-digicert-actions.mjs';
 import { pathChecks } from './trust-vantages.mjs';
-import { acmRenewable } from './trust-aws-acm.mjs';
 import { restoreSchema } from './restore-guard.mjs';
 
 const serialPattern = /^(?:[0-9a-f]{2}[:-]){1,31}[0-9a-f]{2}$/i;
