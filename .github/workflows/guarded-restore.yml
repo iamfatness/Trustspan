@@ -1,0 +1,32 @@
+name: Guarded coordinator restore
+on:
+  pull_request:
+    paths: ['.github/workflows/guarded-restore.yml', 'src/restore*.mjs', 'src/release-backup.mjs', 'src/release-restore.mjs', 'src/release-store.mjs', 'src/release-argo.mjs', 'src/release-server.mjs', 'test/release-backup.mjs', 'test/control/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  restore:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: staging/https-gate/go.mod
+          cache: false
+      - run: node test/release-backup.mjs
+      - name: Reconcile a restored coordinator against live Argo CD
+        env:
+          TRUSTSPAN_RESTORE_DRILL: 'true'
+        run: |
+          go install sigs.k8s.io/kind@v0.33.0
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          state="$RUNNER_TEMP/trustspan-restore"
+          bash test/control/bootstrap.sh "$state" rsa
+          node test/control/rehearse.mjs "$state" rehearsal 1 rsa

@@ -67,18 +67,25 @@ export function argoStep(app, config, intent) {
   return { patch };
 }
 
-export async function reconcileArgo(config, intent, beforeDispatch = () => {}) {
+function argoCall(config, command, flags) {
   const cli = ['--context', config.context, '--namespace', config.namespace, 'applications.argoproj.io', config.application];
-  const call = (command, flags) => run('kubectl', [command, ...cli, ...flags], { timeout: 15000, maxBuffer: 2 * 1024 * 1024 });
-  const read = async () => JSON.parse((await call('get', ['-o', 'json'])).stdout);
-  const before = await read();
+  return run('kubectl', [command, ...cli, ...flags], { timeout: 15000, maxBuffer: 2 * 1024 * 1024 });
+}
+
+export async function readArgoApplication(config) {
+  const { stdout } = await argoCall(config, 'get', ['-o', 'json']);
+  return JSON.parse(stdout);
+}
+
+export async function reconcileArgo(config, intent, beforeDispatch = () => {}) {
+  const before = await readArgoApplication(config);
   const { patch, receipt } = argoStep(before, config, intent);
   if (patch) {
     beforeDispatch();
     try {
-      await call('patch', ['--type=json', '-p', JSON.stringify(patch), '-o', 'name']);
+      await argoCall(config, 'patch', ['--type=json', '-p', JSON.stringify(patch), '-o', 'name']);
     } catch (error) {
-      const after = await read();
+      const after = await readArgoApplication(config);
       if (after.metadata.resourceVersion === before.metadata.resourceVersion) throw error;
       return argoStep(after, config, intent).receipt;
     }
