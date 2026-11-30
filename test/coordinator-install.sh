@@ -9,8 +9,14 @@ kind create cluster --name "$name" --wait 120s
 context="kind-$name"
 kube=(kubectl --context "$context" -n "$ns")
 kubectl --context "$context" create namespace "$ns"
-docker build -t trustspan-coordinator:package-test -f deploy/coordinator.Dockerfile .
-kind load docker-image trustspan-coordinator:package-test --name "$name"
+image="${TRUSTSPAN_IMAGE:-trustspan-coordinator:package-test}"
+chart_path="${TRUSTSPAN_CHART:-deploy/chart}"
+if [[ -n "${TRUSTSPAN_IMAGE_ARCHIVE:-}" ]]; then
+  docker load --input "$TRUSTSPAN_IMAGE_ARCHIVE"
+else
+  docker build -t "$image" -f deploy/coordinator.Dockerfile .
+fi
+kind load docker-image "$image" --name "$name"
 
 openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -days 2 \
   -subj '/CN=Trustspan fixture CA' -addext 'basicConstraints=critical,CA:TRUE' \
@@ -64,7 +70,7 @@ JS
 "${kube[@]}" create configmap issuer-ca --from-file="ca.pem=$state/ca.pem"
 "${kube[@]}" create configmap issuer-jwks --from-file="jwks.json=$state/jwks.json"
 "${kube[@]}" create secret generic coordinator-config --from-file="$state/config.json" --from-file="$state/coordinator-signing.key"
-"${kube[@]}" apply -f - <<'YAML'
+"${kube[@]}" apply -f - <<YAML
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -80,7 +86,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: issuer
-          image: trustspan-coordinator:package-test
+          image: "$image"
           imagePullPolicy: IfNotPresent
           command: ["node", "-e"]
           args:
@@ -113,10 +119,10 @@ spec:
   ports: [{port: 443, targetPort: 8443}]
 YAML
 
-chart=(--set image=trustspan-coordinator:package-test --set configSecret=coordinator-config --set tlsSecret=coordinator-tls --set issuerCAConfigMap=issuer-ca)
-helm lint deploy/chart "${chart[@]}"
+chart=(--set "image=$image" --set configSecret=coordinator-config --set tlsSecret=coordinator-tls --set issuerCAConfigMap=issuer-ca)
+helm lint "$chart_path" "${chart[@]}"
 "${kube[@]}" rollout status deployment/issuer --timeout=120s
-helm upgrade --install coordinator deploy/chart --kube-context "$context" --namespace "$ns" "${chart[@]}"
+helm upgrade --install coordinator "$chart_path" --kube-context "$context" --namespace "$ns" "${chart[@]}"
 "${kube[@]}" rollout status deployment/coordinator --timeout=120s
 "${kube[@]}" get pvc coordinator -o json | jq -e '.status.phase == "Bound"'
 if "${kube[@]}" auth can-i --quiet --as="system:serviceaccount:$ns:coordinator" get secrets; then
