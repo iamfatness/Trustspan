@@ -3,8 +3,12 @@ set -euo pipefail
 
 state="$(realpath "$1")"
 proof="$(realpath -m "$2")"
+target="${STAGING_TARGET:-stage-east}"
+case "$target" in
+  stage-east|stage-west) ;;
+  *) echo "Unsupported staging target: $target" >&2; exit 1 ;;
+esac
 mkdir -p "$proof"
-target=stage-east
 workload=trust-overlap
 kube=(kubectl --context kind-trustspan-release -n "$target")
 pki="$state/$target/pki"
