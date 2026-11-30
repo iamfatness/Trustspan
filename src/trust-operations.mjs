@@ -401,6 +401,19 @@ export class TrustOperations {
     });
   }
 
+  consumerReport(target, id, now = Date.now()) {
+    const scope = this.scope(target);
+    const workflow = this.workflow(target, id);
+    const { policy, monitoringSince: since } = workflow;
+    assert.ok(policy && since, 'Enable live monitoring before exporting consumer state');
+    const report = { schemaVersion: 1, kind: 'trust-consumer-report', targetSha256: scope.selected.targetSha256, workflow: id,
+      version: workflow.version, policy, since, at: date(now), lane: 'live', maxAgeSeconds: workflow.maxAgeSeconds,
+      paths: workflow.paths.map(path => path.id), requiredLocations: workflow.vantages ?? {},
+      requiredOutcomes: workflow.outcomes ?? {}, requiredDecisions: workflow.decisions ?? {},
+      consumers: this.consumers.assess(workflow, scope, policy, 'live', now, since, {}, true) };
+    return { ...report, evidence: seal(report, scope.privateKey) };
+  }
+
   runtimeReport(target, id, now = Date.now()) {
     const scope = this.scope(target);
     const workflow = this.workflow(target, id);

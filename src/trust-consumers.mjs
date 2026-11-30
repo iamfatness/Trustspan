@@ -134,11 +134,11 @@ export class TrustConsumers {
   }
 }
 
-export function verifyConsumerProof(proof, targets, paths, scope, context) {
+export function verifyConsumerProof(proof, targets, paths, scope, context, { useLatest = false } = {}) {
   assert.ok(Array.isArray(proof), 'Required consumer evidence is missing');
   const rules = validateConsumerRules(proof.map(row => row.rule), paths.map(row => row.path), scope.trust.evidenceKeys,
     context.requiredLocations, [...Object.values(context.requiredOutcomes ?? {}), ...Object.values(context.requiredDecisions ?? {})].map(rule => rule.signer));
-  consumerTargets(targets, rules);
+  if (!useLatest) consumerTargets(targets, rules);
   for (const row of proof) {
     const records = {};
     for (const stage of stages) {
@@ -152,9 +152,25 @@ export function verifyConsumerProof(proof, targets, paths, scope, context) {
       assert.ok(event.observedAt <= context.at, 'Consumer evidence postdates the decision');
       records[stage] = { event, evidence: entry.evidence };
     }
-    assert.deepEqual(row, summarize(row.rule, records, targets[row.rule.id], context.at, context.since, context.maxAgeSeconds),
+    const expected = useLatest ? null : targets[row.rule.id];
+    assert.deepEqual(row, summarize(row.rule, records, expected, context.at, context.since, context.maxAgeSeconds),
       'Consumer status disagrees with signed stage evidence');
   }
+}
+
+export function verifyConsumerReport(report, scope) {
+  assert.equal(report.targetSha256, scope.selected.targetSha256);
+  assert.match(report.workflow, identifier);
+  assert.match(report.version, sha256);
+  assert.match(report.policy, sha256);
+  assert.ok(validTime(report.at) && validTime(report.since) && report.since <= report.at);
+  assert.ok(Number.isSafeInteger(report.maxAgeSeconds) && report.maxAgeSeconds >= 60 && report.maxAgeSeconds <= 86400);
+  assert.equal(report.lane, 'live');
+  assert.ok(Array.isArray(report.paths));
+  for (const path of report.paths) assert.match(path, sha256);
+  verifyConsumerProof(report.consumers, null, report.paths.map(id => ({ path: { id } })), scope, report, { useLatest: true });
+  return { kind: report.kind, workflow: report.workflow, consumers: report.consumers.length,
+    ready: report.consumers.filter(consumer => consumer.status === 'ready').length, at: report.at };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

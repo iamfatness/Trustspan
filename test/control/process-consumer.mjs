@@ -8,11 +8,13 @@ import { createServer as httpsServer, request } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { evidenceKeyId } from '../../src/operator-evidence.mjs';
+import { evidenceKeyId, target as enrolledTarget } from '../../src/operator-evidence.mjs';
+import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { collectRuntimeConsumer, processConsumerResponder } from '../../src/trust-consumer-collector.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
+import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const pemDirectory = mkdtempSync(join(tmpdir(), 'trustspan-process-'));
 const socketPath = join(pemDirectory, 'state.sock');
@@ -32,17 +34,25 @@ function certificate(name, issuer, extension) {
     '-CAcreateserial', '-extfile', name + '.ext', '-out', name + '.pem']);
 }
 
-const binding = { targetSha256: hash('process target'), workflow: 'checkout', version: hash('plan'), path: hash('checkout application'),
+const target = 'process-fixture';
+const manifest = { schemaVersion: 1, targetId: target, environment: 'isolated-process', topology: 'operator-runner',
+  profile: 'gateway-tls', policySha256: hash('process runtime fixture') };
+const binding = { targetSha256: enrolledTarget(manifest).targetSha256, workflow: 'checkout', version: hash('plan'), path: hash('checkout application'),
   policy: hash('test release policy'), lane: 'live', vantage: 'storefront', consumer: 'payment-verifier' };
 const makeKey = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const [issuer, distribution, runtime] = [makeKey(), makeKey(), makeKey()];
 const rule = { id: binding.consumer, path: binding.path, vantage: binding.vantage, store: 'static-bundle', refresh: 'manual',
   issuer: evidenceKeyId(issuer.publicKey), distribution: evidenceKeyId(distribution.publicKey), runtime: evidenceKeyId(runtime.publicKey) };
 const observer = makeKey();
-const scope = { selected: { targetSha256: binding.targetSha256 },
-  trust: { evidenceKeys: [issuer, distribution, runtime, observer].map(key => key.publicKey) } };
+const coordinator = makeKey();
+const publicKey = key => key.publicKey.export({ format: 'pem', type: 'spki' });
+const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: publicKey(coordinator), trust: {
+  schemaVersion: 1, environment: manifest.environment, targetSha256: binding.targetSha256, maxObservationAgeSeconds: 120,
+  maxApprovalAgeSeconds: 120, approvalKeys: [publicKey(makeKey())],
+  evidenceKeys: [issuer, distribution, runtime, observer].map(publicKey),
+} };
+const scope = { ...verificationScope(verification), privateKey: coordinator.privateKey };
 const database = new DatabaseSync(':memory:');
-const target = 'process-fixture';
 const trust = new TrustOperations(database, new Map([[target, scope]]));
 const servers = [];
 const start = stamp();
@@ -62,6 +72,11 @@ let exercised = null;
 const signed = (event, key = runtime) => signConsumerEvidence(event, key.privateKey);
 const record = (event, key) => trust.observeConsumer(target, binding.workflow, signed(event, key));
 const assess = expected => trust.consumers.assess(workflow, scope, binding.policy, 'live', Date.now(), start, { [rule.id]: expected }, true)[0];
+const report = ready => {
+  const result = trust.consumerReport(target, binding.workflow);
+  assert.equal(verifyTrustExport(result.evidence, 'trust-consumer-report', scope).ready, ready);
+  return result.evidence;
+};
 const collect = async () => {
   const events = await collectRuntimeConsumer(binding, socketPath);
   trust.observeConsumerRuntime(target, binding.workflow, events.map(event => signed(event)));
@@ -123,6 +138,7 @@ try {
   await collect();
   assert.equal(assess(newDigest).status, 'loaded-different-digest');
   assert.equal(assess(newDigest).stages.exercised.event.digest, oldDigest);
+  const awaitingLoad = report(0);
   await assert.rejects(collectRuntimeConsumer({ ...binding, vantage: 'other-location' }, socketPath), /another enrollment/);
 
   const next = readFileSync(bundle);
@@ -131,16 +147,22 @@ try {
   loaded = { digest: digest(next), stateAt: stamp() };
   await collect();
   assert.equal(assess(newDigest).status, 'exercised-different-digest');
+  const awaitingUse = report(0);
   await assert.rejects(checkout('old-client'));
   assert.equal(await checkout('new-client'), 'checkout accepted');
   await collect();
   assert.equal(assess(newDigest).status, 'ready');
+  const ready = report(1);
   const missing = await collectRuntimeConsumer(binding, join(pemDirectory, 'missing.sock'));
   assert.ok(missing.every(event => event.digest === null && event.stateAt === null));
   assert.throws(() => trust.observeConsumerRuntime(target, binding.workflow, missing.map(event => signed(event, issuer))), /enrolled/);
   assert.throws(() => trust.observeConsumerRuntime(target, binding.workflow, missing.map((event, index) =>
     signed(index ? { ...event, vantage: 'other-location' } : event))), /share one enrollment/);
   assert.equal(assess(newDigest).status, 'ready');
+  if (process.env.TRUSTSPAN_PROCESS_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_PROCESS_EVIDENCE, JSON.stringify({
+    scope: 'Loopback Linux Node.js mTLS application with manual verifier bundle reload and a private runtime socket',
+    verification, awaitingLoad, awaitingUse, ready,
+  }, null, 2) + '\n');
   console.log('Verified file delivery, manual TLS process reload, independent use, and unknown state when the collector is unavailable.');
 } finally {
   for (const server of servers) await new Promise(resolve => server.close(resolve));

@@ -602,6 +602,7 @@ async function handle(req, res) {
     if (req.method === 'GET' && action === 'incident-export') return json(res, 200, trust.exportIncident(target, id, url.searchParams.get('id')));
     if (req.method === 'GET' && action === 'health-export') return json(res, 200, trust.healthReport(target, id));
     if (req.method === 'GET' && action === 'runtime-report') return json(res, 200, trust.runtimeReport(target, id));
+    if (req.method === 'GET' && action === 'consumer-report') return json(res, 200, trust.consumerReport(target, id));
     if (req.method === 'POST') {
       if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
       if (topologyAction && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');

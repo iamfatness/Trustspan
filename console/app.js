@@ -1117,6 +1117,13 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
   if (workflow.unreviewedPaths) put(article, 'p', workflow.unreviewedPaths + ' new paths need review before rollout.', 'meta');
   if (workflow.incident) paintIncident(article, row.target, workflow);
   if (workflow.telemetry?.length) paintRuntime(article, row.target, workflow);
+  if (workflow.policy && workflow.consumerState?.length) {
+    trustAction(put(article, 'form', '', 'trust-form'), 'Download signed consumer report', async credential => {
+      const route = '/' + encodeURIComponent(row.target) + '/' + encodeURIComponent(workflow.id) + '/consumer-report';
+      const report = await request(route, credential, undefined, workflowRoute);
+      if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-consumers', report.evidence);
+    }, false);
+  }
   const paths = put(article, 'ul', '', 'trust-paths');
   for (const { path, status, observedAt, owner, ownerSource, detail, detailSource, dns, locations, outcome, decisions } of workflow.health.paths) {
     const item = put(paths, 'li', '', 'trust-path');

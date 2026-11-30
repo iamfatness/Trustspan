@@ -1369,6 +1369,9 @@ try {
   await consumerStatus.click();
   await page.getByText('loaded · different digest', { exact: true }).waitFor();
   await page.getByText('exercised · unknown', { exact: true }).waitFor();
+  const processExport = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed consumer report' }).click();
+  assert.equal((await processExport).suggestedFilename(), 'checkout-consumers.json');
   const runtimeDetails = page.locator('details').filter({ has: page.locator('summary').getByText('Runtime telemetry', { exact: true }) });
   await runtimeDetails.locator('summary').click();
   await runtimeDetails.getByText('edge-listener · east-client · degraded').waitFor();
