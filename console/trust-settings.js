@@ -100,7 +100,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       return;
     }
     const form = node(block, 'form', '', 'trust-form');
-    const labels = { certificate: 'Certificate', dns: 'DNS hostname', service: 'Service' };
+    const labels = { certificate: 'Certificate', credential: 'Verifier credential', dns: 'DNS hostname', service: 'Service' };
     const kind = field(form, 'Dependency type', { choices: Object.entries(labels).filter(([id]) => subjects.some(item => item.kind === id)),
       value: subjects[0].kind });
     const subject = field(form, 'Dependency', { choices: [] });
@@ -109,7 +109,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     const message = node(form, 'p', '', 'meta');
     message.setAttribute('role', 'status');
     const output = node(block, 'div');
-    const display = item => item.kind === 'certificate' ? (item.name === item.id ? '' : item.name + ' · ') + item.id.slice(0, 16) + '…' : item.name;
+    const display = item => ['certificate', 'credential'].includes(item.kind) ?
+      (item.name === item.id ? '' : item.name + ' · ') + item.id.slice(0, 16) + '…' : item.name;
     function updateChoices() {
       subject.replaceChildren();
       for (const item of subjects.filter(item => item.kind === kind.value)) node(subject, 'option', display(item)).value = item.id;
@@ -132,7 +133,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         run.disabled = kind.disabled = subject.disabled = false;
         title.focus();
         message.textContent = '';
-        if (report.subject.kind === 'certificate') node(output, 'code', report.subject.id, 'trust-fingerprint');
+        if (['certificate', 'credential'].includes(report.subject.kind)) node(output, 'code', report.subject.id, 'trust-fingerprint');
         for (const workflow of report.workflows) {
           const item = node(output, 'details', '', 'trust-draft');
           const observed = workflow.matches.filter(match => match.confidence === 'observed').length;

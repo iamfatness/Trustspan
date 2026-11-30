@@ -541,7 +541,29 @@ function paintDraft(parent, row, draft) {
       put(provenance, 'option', 'Synthetic').value = 'synthetic';
       provenance.value = enrolled?.provenance ?? 'application';
       outcomeDetails.open = Boolean(enrolled);
-      required.push({ check, id: edge.id, list, assertion, source, signer, provenance });
+      const verifier = put(item, 'details', '', 'trust-draft');
+      put(verifier, 'summary', 'Verifier decision for ' + edge.to.name);
+      const decision = confirmed?.decisions?.[edge.id];
+      const profile = put(put(verifier, 'label', 'Verifier profile', 'trust-field'), 'select', '');
+      for (const [id, name] of [['', 'Optional'], ['delegated-action', 'Delegated action'], ['signed-webhook', 'Signed webhook'],
+        ['federated-session', 'Federated session'], ['artifact-signature', 'Artifact signature']]) put(profile, 'option', name).value = id;
+      profile.value = decision?.profile ?? '';
+      const action = field(verifier, 'Verifier action ID', 'text', decision?.action);
+      const verifierSource = field(verifier, 'Verifier source ID', 'text', decision?.source);
+      const verifierKey = field(verifier, 'Verifier signing key digest', 'text', decision?.signer);
+      const issuer = field(verifier, 'Expected issuer digest', 'text', decision?.issuerSha256);
+      const audience = field(verifier, 'Expected audience digest', 'text', decision?.audienceSha256);
+      const retired = field(verifier, 'Retired credential digest', 'text', decision?.retiredCredentialSha256);
+      issuer.required = audience.required = retired.required = false;
+      const setVerifier = () => {
+        for (const input of [action, verifierSource, verifierKey, issuer, audience, retired]) input.disabled = !profile.value || !check.checked;
+      };
+      setVerifier();
+      profile.addEventListener('change', setVerifier);
+      check.addEventListener('change', setVerifier);
+      verifier.open = Boolean(decision);
+      required.push({ check, id: edge.id, list, assertion, source, signer, provenance,
+        profile, action, verifierSource, verifierKey, issuer, audience, retired });
     }
     name.append(document.createTextNode(edge.from.name + ' → ' + edge.to.name));
     const sources = edge.sources.map(source =>
@@ -569,9 +591,14 @@ function paintDraft(parent, row, draft) {
     const outcomes = Object.fromEntries(included.filter(item => [item.assertion, item.source, item.signer].some(field => field.value.trim()))
       .map(item => [item.id, { assertion: item.assertion.value.trim(), source: item.source.value.trim(),
         signer: item.signer.value.trim(), provenance: item.provenance.value }]));
+    const decisions = Object.fromEntries(included.filter(item => item.profile.value).map(item => [item.id, {
+      profile: item.profile.value, action: item.action.value.trim(), source: item.verifierSource.value.trim(), signer: item.verifierKey.value.trim(),
+      issuerSha256: item.issuer.value.trim() || null, audienceSha256: item.audience.value.trim() || null,
+      retiredCredentialSha256: item.retired.value.trim() || null,
+    }]));
     return request('/' + row.target + '/' + draft.id + '/confirm', credential,
       { snapshot: row.snapshotHash, requiredPaths: included.map(item => item.id),
-        successCriterion: criterion.value, maxAgeSeconds: Number(freshness.value), vantages, outcomes }, workflowRoute);
+        successCriterion: criterion.value, maxAgeSeconds: Number(freshness.value), vantages, outcomes, decisions }, workflowRoute);
   });
 }
 
@@ -586,7 +613,7 @@ function paintWorkflow(parent, row, workflow) {
   if (workflow.unreviewedPaths) put(article, 'p', workflow.unreviewedPaths + ' new paths need review before rollout.', 'meta');
   if (workflow.incident) paintIncident(article, row.target, workflow);
   const paths = put(article, 'ul', '', 'trust-paths');
-  for (const { path, status, observedAt, owner, ownerSource, detail, detailSource, dns, locations, outcome } of workflow.health.paths) {
+  for (const { path, status, observedAt, owner, ownerSource, detail, detailSource, dns, locations, outcome, decisions } of workflow.health.paths) {
     const item = put(paths, 'li', '', 'trust-path');
     const line = put(item, 'div', '', 'trust-heading');
     put(line, 'strong', path.from.name + ' → ' + path.to.name);
@@ -594,13 +621,33 @@ function paintWorkflow(parent, row, workflow) {
     statusNode.dataset.health = status;
     put(item, 'p', owner.name + (ownerSource === 'workflow-fallback' ? ' (workflow support)' : '') +
       (observedAt ? ' · ' + new Date(observedAt).toLocaleString() : ' · No current check'), 'meta');
-    if (detail && detailSource !== 'application') put(item, 'p', detail, 'meta');
+    if (detail && !['application', 'verifier'].includes(detailSource)) put(item, 'p', detail, 'meta');
     const paintOutcome = (parent, outcome) => {
       if (!outcome) return;
       put(parent, 'p', [outcome.provenance === 'synthetic' ? 'Synthetic outcome' : 'Application outcome', label(outcome.status),
         outcome.assertion, outcome.source, outcome.observedAt && new Date(outcome.observedAt).toLocaleString()].filter(Boolean).join(' · '), 'meta');
     };
+    const paintDecisions = (parent, records) => {
+      for (const record of records ?? []) {
+        const decision = record.decision;
+        const details = put(parent, 'details', '', 'trust-draft');
+        const title = record.purpose === 'retirement' ? 'Retired credential check' : 'Verifier decision';
+        put(details, 'summary', [title, label(record.status), decision?.source].filter(Boolean).join(' · '));
+        if (!decision) {
+          put(details, 'p', 'Awaiting a signed decision for this operation.', 'meta');
+          continue;
+        }
+        put(details, 'p', [label(decision.profile), decision.action, label(decision.reason), new Date(record.observedAt).toLocaleString()].join(' · '), 'meta');
+        for (const [label, reference] of [['Credential', decision.credentialSha256], ['Agent', decision.actorSha256],
+          ['Customer', decision.principalSha256], ['Artifact', decision.artifactSha256]]) {
+          if (!reference) continue;
+          const line = put(details, 'p', label + ' ', 'meta');
+          put(line, 'code', reference, 'trust-fingerprint');
+        }
+      }
+    };
     if (!locations) paintOutcome(item, outcome);
+    if (!locations) paintDecisions(item, decisions);
     if (locations) {
       const list = put(item, 'ul', '', 'trust-paths');
       for (const check of locations) {
@@ -608,6 +655,7 @@ function paintWorkflow(parent, row, workflow) {
         const expiry = check.expiresAt ? 'Freshness deadline ' + new Date(check.expiresAt).toLocaleString() : null;
         const location = put(list, 'li', [check.vantage, healthLabels[check.status], freshness, expiry].filter(Boolean).join(' · '), 'meta');
         paintOutcome(location, check.outcome);
+        paintDecisions(location, check.decisions);
       }
     }
     if (dns) put(item, 'p', 'DNS · ' + dns.zone + ' · ' + label(dns.status) +

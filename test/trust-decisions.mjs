@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { evidenceKeyId, openSignedEnvelope, seal } from '../src/operator-evidence.mjs';
+import { hash } from '../src/release-state.mjs';
+import { signDecision } from '../src/trust-decisions.mjs';
+import { TrustOperations } from '../src/trust-operations.mjs';
+import { verifyTrustExport } from '../src/trust-verify.mjs';
+import { TrustRollouts } from '../src/trust-rollouts.mjs';
+
+const generate = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+const probe = generate();
+const verifier = generate();
+const coordinator = generate();
+const now = Date.now();
+const time = offset => new Date(now + offset).toISOString();
+const scope = { selected: { targetSha256: hash('checkout-stage') }, coordinator: coordinator.publicKey, privateKey: coordinator.privateKey,
+  trust: { evidenceKeys: [probe.publicKey, verifier.publicKey] } };
+const db = new DatabaseSync(':memory:');
+const trust = new TrustOperations(db, new Map([['checkout-stage', scope]]));
+const owner = { id: 'payments', name: 'Payments' };
+const entry = { id: 'gateway', name: 'Checkout', ci: { id: 'gateway-ci', owner, support: owner } };
+const from = { id: 'entry:checkout', name: 'Customer' };
+const path = { id: hash({ from: from.id, to: entry.id }), from, to: entry, sources: ['configured-entry'] };
+const graph = trust.discover('checkout-stage', { workflows: [{ id: 'checkout', name: 'Checkout', entry, edges: [path] }] }, now);
+const successor = hash('successor-grant');
+const retiredCredentialSha256 = hash('retired-grant');
+const issuerSha256 = hash('issuer');
+const audienceSha256 = hash('checkout-audience');
+const target = 'checkout-stage';
+const rule = { profile: 'delegated-action', action: 'settle-order', source: 'checkout-verifier', signer: evidenceKeyId(verifier.publicKey),
+  issuerSha256, audienceSha256, retiredCredentialSha256 };
+const initial = { snapshot: hash(graph), requiredPaths: [path.id], successCriterion: 'Order settled', maxAgeSeconds: 60 };
+assert.throws(() => trust.confirm(target, 'checkout', 'operator', { ...initial,
+  vantages: { [path.id]: [{ id: 'edge', signer: rule.signer }] }, decisions: { [path.id]: rule } }, now), /distinct enrolled signing key/);
+const workflow = trust.confirm(target, 'checkout', 'operator', { ...initial, decisions: { [path.id]: rule } }, now);
+const policy = hash('policy');
+trust.monitor(target, workflow.id, 'operator', { version: workflow.version, policy }, now);
+const binding = { targetSha256: scope.selected.targetSha256, workflow: workflow.id, version: workflow.version, path: path.id, policy };
+function check(operation, offset, lane = 'live', received = offset) {
+  return trust.observe(target, workflow.id, seal({ schemaVersion: 1, kind: 'workflow-check', ...binding, lane,
+    observedAt: time(offset), identitySha256: hash('tls-cert'), trust: 'accepted', operation: 'passed', detail: 'HTTPS passed',
+    operationSha256: hash(operation) }, probe.privateKey), now + received);
+}
+function publish(operation, offset, overrides = {}, key = verifier.privateKey) {
+  const event = { ...binding, lane: 'live', source: rule.source, profile: rule.profile, action: rule.action, issuerSha256, audienceSha256,
+    actorSha256: hash('agent'), principalSha256: hash('customer'), credentialSha256: successor, purpose: 'operation',
+    operationSha256: hash(operation), eventSha256: hash(`${operation}-${offset}`), observedAt: time(offset),
+    result: 'accepted', reason: 'authorized', ...overrides };
+  return trust.observeDecision(target, workflow.id, signDecision(event, key), now + offset);
+}
+const rejection = { purpose: 'retirement', credentialSha256: retiredCredentialSha256, result: 'denied', reason: 'revoked' };
+const health = offset => trust.view(target, now + offset).workflows[0];
+check('first', 1);
+assert.throws(() => publish('first', 2, {}, probe.privateKey), /enrolled source/);
+assert.throws(() => publish('first', 2, { ...rejection, credentialSha256: successor }), /negative control/);
+publish('first', 2);
+assert.equal(health(2).health.state, 'unverified');
+publish('first', 3, rejection);
+assert.equal(health(3).health.state, 'healthy');
+
+const release = { timeline: [{ at: time(0) }], state: { releaseId: 'a'.repeat(32), target, status: 'approved', proposalSha256: hash('proposal'),
+  proposal: { candidateGit: 'b'.repeat(40) } } };
+const rollouts = new TrustRollouts({ db, read: () => release }, trust);
+rollouts.create(target, workflow.id, { id: 'operator', targets: [target] },
+  { version: workflow.version, policy, since: time(0), waves: [release.state.releaseId], retiredIdentity: null }, now + 3);
+check('trial', 4, 'rehearsal');
+publish('trial', 5, { lane: 'rehearsal' });
+publish('trial', 6, rejection);
+assert.throws(() => rollouts.assertPromotion(release.state, now + 6), /fresh passing/);
+publish('trial', 7, { ...rejection, lane: 'rehearsal' });
+rollouts.assertPromotion(release.state, now + 7);
+assert.equal(verifyTrustExport(trust.rehearse(target, workflow.id, policy, time(0), now + 7), 'workflow-rehearsal', scope,
+  new Map(), now + 7).status, 'healthy');
+
+check('misconfigured', 8);
+publish('misconfigured', 9, { audienceSha256: hash('wrong-audience') });
+assert.equal(health(9).health.state, 'policy-violation');
+check('inconclusive', 10);
+publish('inconclusive', 11);
+publish('inconclusive', 12, { ...rejection, reason: 'invalid-signature' });
+assert.equal(health(12).health.paths[0].decisions[1].status, 'unverified');
+assert.ok(health(12).incident.open);
+check('retired-accepted', 13);
+publish('retired-accepted', 14);
+publish('retired-accepted', 15, { ...rejection, result: 'accepted', reason: 'authorized' });
+assert.equal(health(15).health.state, 'policy-violation');
+assert.throws(() => publish('retired-accepted', 16, rejection), /terminal decision/);
+check('late-probe', 14, 'live', 16);
+publish('late-probe', 17);
+publish('late-probe', 18, rejection);
+assert.equal(health(18).incident.affected[0].since, time(15));
+assert.ok(health(18).incident.open, 'A late probe cannot bypass the latest known failure');
+check('recover', 19);
+publish('recover', 20);
+publish('recover', 21, rejection);
+const recovered = health(21).incident;
+assert.equal(recovered.open, false);
+const incident = trust.exportIncident(target, workflow.id, recovered.id, now + 21);
+assert.equal(verifyTrustExport(incident, 'trust-incident', scope, new Map(), now + 21).recoveryVerified, true);
+const omitted = openSignedEnvelope(incident, 'trust-incident', [coordinator.publicKey]).payload;
+omitted.checks.at(-1).paths[0].decisions.pop();
+assert.throws(() => verifyTrustExport(seal(omitted, coordinator.privateKey), 'trust-incident', scope, new Map(), now + 21), /omits a required/);
+check('silent-source', 60025);
+assert.equal(health(60025).health.state, 'unverified');
+assert.ok(health(60025).incident.open);
+
+const partner = generate();
+const webhook = { ...rule, profile: 'signed-webhook', source: 'partner-webhook-verifier', action: 'receive-order',
+  issuerSha256: evidenceKeyId(partner.publicKey), retiredCredentialSha256: null };
+const webhookWorkflow = trust.confirm(target, workflow.id, 'operator', { ...initial, decisions: { [path.id]: webhook } }, now + 60026);
+const receipt = { schemaVersion: 1, kind: 'fixture-webhook', operationSha256: hash('partner-operation'), documentSha256: hash('partner-order') };
+const partnerRequest = seal(receipt, partner.privateKey);
+const parsed = openSignedEnvelope(partnerRequest, 'fixture-webhook', [partner.publicKey]).payload;
+const webhookBinding = { ...binding, version: webhookWorkflow.version, lane: 'live', operationSha256: parsed.operationSha256 };
+trust.observe(target, webhookWorkflow.id, seal({ ...webhookBinding, schemaVersion: 1, kind: 'workflow-check', observedAt: time(60027),
+  identitySha256: hash('tls-cert'), trust: 'accepted', operation: 'passed', detail: 'HTTPS passed' }, probe.privateKey), now + 60027);
+trust.observeDecision(target, webhookWorkflow.id, signDecision({ ...webhookBinding, source: webhook.source, profile: webhook.profile,
+  action: webhook.action, purpose: 'operation', credentialSha256: webhook.issuerSha256, issuerSha256: webhook.issuerSha256, audienceSha256,
+  eventSha256: hash('webhook-event-id'), observedAt: time(60028), result: 'accepted', reason: 'authorized' }, verifier.privateKey), now + 60028);
+assert.equal(health(60028).health.state, 'healthy');
+const webhookIncident = trust.exportIncident(target, webhookWorkflow.id, health(60028).incident.id, now + 60028);
+assert.equal(verifyTrustExport(webhookIncident, 'trust-incident', scope, new Map(), now + 60028).recoveryVerified, true);
+db.close();
+console.log('Verified delegated and webhook decisions, lane isolation, scoped negative controls, rollout holds, recovery, and verifier staleness.');

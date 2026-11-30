@@ -62,7 +62,7 @@ Under **Zone records and policy**, enable collection from the same trusted resol
 
 ### Assess impact before changing trust
 
-Open **Workflow impact**, choose a certificate, enrolled DNS name, or service, and select **Assess impact**. For each matching workflow, the report shows the dependency route from the entry when known, the support group, and the evidence for the match. A direct current observation supports an observed match. A declared link, historical association, or incomplete route appears as potential. Coverage gaps list required paths without fresh evidence and discovered paths outside confirmed monitoring for the target.
+Open **Workflow impact**, choose a certificate, verifier credential, enrolled DNS name, or service, and select **Assess impact**. For each matching workflow, the report shows the dependency route from the entry when known, the support group, and the evidence for the match. A direct current observation supports an observed match. A declared link, historical association, retirement policy or control, or incomplete route appears as potential. Credential reports pair the path check with a signed presentation to the enrolled verifier. Coverage gaps list required paths without fresh evidence and discovered paths outside confirmed monitoring for the target.
 
 Download the signed report to preserve the assessed graph revision and nested client observations. An independent reviewer can verify the export with the enrolled coordinator and observer keys.
 
@@ -214,6 +214,22 @@ An application adapter can sign or submit one normalized event with `node src/tr
 | `eventSha256`, `observedAt`, `result` | A stable source-event digest, the event's UTC ISO timestamp, and `passed`, `failed` or `unverified`. |
 
 Submit the same signed event again for a delivery retry. Each attempt accepts one terminal assertion. Supply opaque digests and normalized results to keep customer payloads and credentials out of the record. Trust Health shows the outcome source and evidence state. A valid application failure opens an incident even when HTTPS succeeds. Recovery requires a passing probe and application result observed after the failure. Signed incident, rehearsal, and rollout exports carry the independently signed result so an offline reviewer can check the correlation.
+
+### Require a signed verifier decision
+
+In the path editor, open **Verifier decision** and select Delegated action, Signed webhook, Federated session, or Artifact signature. Enroll the verifier's source ID, normalized action, and signing key digest. Use a target evidence key distinct from client probes and business-outcome publishers. Optional issuer and audience digests specify what the verifier should accept. A verifier can report accepted, denied, or unverified. Trustspan marks acceptance outside the enrolled issuer, audience, or retirement policy as a policy violation.
+
+Use the same `X-Trustspan-Operation` reference as the probe and, when enrolled, the application outcome. Send the actual verifier observation with `node src/trust-decisions.mjs verifier-config.json`. The JSON contains `signingKeyFile`, an `event` object, and optional `coordinator` settings with `origin`, `target`, and `tokenEnv`. With no coordinator settings, the command writes the signed decision to stdout.
+
+| Event fields | Content |
+| --- | --- |
+| `targetSha256`, `workflow`, `version`, `path`, `policy`, `lane`, `vantage` | The probe scope. Omit `vantage` on an unscoped path. |
+| `source`, `profile`, `action`, `purpose` | Source and selected profile and action. Set purpose to `operation` for the requested action and `retirement` for the negative control. |
+| `credentialSha256`, `issuerSha256`, `audienceSha256` | Opaque credential, issuer, and audience references. The issuer or audience may be `null` if the verifier did not observe it. |
+| `actorSha256`, `principalSha256`, `artifactSha256` | Delegated action reports separate acting agent and represented customer digests. Artifact signature reports the artifact digest. Include only the fields relevant to the selected profile. |
+| `operationSha256`, `eventSha256`, `observedAt`, `result`, `reason` | Correlated attempt, stable source event digest, UTC ISO observation time, and typed verifier result. For example, send `accepted` with `authorized`, `denied` with `revoked`, or `unverified` with `challenge-inconclusive`. |
+
+Use opaque digests and the normalized reason codes. The signed contract is for an adapter running alongside the actual verifier. A saved retired credential digest requires a separate negative control presenting that credential under the same operation reference. A verified rejection for revocation, expiry, or retirement completes that control. A signature error leaves it unverified. Live recovery requires fresh proof of the current action, the retired-credential check when enrolled, and the business outcome when enrolled. Qualification against a live identity provider remains pending.
 
 ## Rehearse, promote, recover, and verify
 

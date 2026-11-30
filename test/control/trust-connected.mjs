@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash, generateKeyPairSync, randomBytes, X509Certificate } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
@@ -13,6 +13,7 @@ import { digest, evidenceKeyId, openSignedEnvelope, seal, target } from '../../s
 import { hash } from '../../src/release-state.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { signAdcsInventory } from '../../src/trust-adcs.mjs';
+import { signDecision } from '../../src/trust-decisions.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
@@ -24,6 +25,8 @@ const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: '
 const coordinator = key();
 const observer = key();
 const application = key();
+const verifier = key();
+const grantIssuer = key();
 const approver = key();
 const access = randomBytes(32).toString('hex');
 const adminAccess = randomBytes(32).toString('hex');
@@ -32,7 +35,8 @@ const manifest = { schemaVersion: 1, targetId: 'checkout-stage', environment: 's
 const selected = target(manifest);
 const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey,
   trust: { schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256,
-    evidenceKeys: [observer.publicKey, application.publicKey], approvalKeys: [approver.publicKey], maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60 } };
+    evidenceKeys: [observer.publicKey, application.publicKey, verifier.publicKey], approvalKeys: [approver.publicKey],
+    maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60 } };
 const files = (name, value) => {
   const path = join(dir, name);
   if (value !== undefined) writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value));
@@ -58,6 +62,12 @@ const body = async request => {
 const workflowResponse = 'Checkout authorized and settlement queued';
 const expectedBodySha256 = createHash('sha256').update(workflowResponse).digest('hex');
 const applicationOperations = new Set();
+const delegatedAttempts = new Map();
+const checkoutGrant = { schemaVersion: 1, kind: 'fixture-grant', action: 'settle-order', actorSha256: hash('checkout-agent'),
+  principalSha256: hash('checkout-customer'), issuerSha256: evidenceKeyId(grantIssuer.publicKey), audienceSha256: hash('settlement-audience') };
+const retiredGrant = seal({ ...checkoutGrant, credentialSha256: hash('fixture-original-grant') }, grantIssuer.privateKey);
+const successorGrant = seal({ ...checkoutGrant, credentialSha256: hash('fixture-successor-grant') }, grantIssuer.privateKey);
+const retiredGrantDigest = hash('fixture-original-grant');
 let paymentsSupport = 'payments operations';
 const receipts = [];
 const teamsReceipts = [];
@@ -96,6 +106,24 @@ try {
       const send = value => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
       if (url.pathname === '/checkout') {
         if (req.headers['x-trustspan-operation']) applicationOperations.add(req.headers['x-trustspan-operation']);
+        return res.end(workflowResponse);
+      }
+      if (url.pathname === '/checkout-delegated') {
+        const operation = req.headers['x-trustspan-operation'];
+        const attempt = delegatedAttempts.get(operation);
+        assert.ok(attempt, 'Delegated operation reference was not carried in the HTTPS request');
+        const verifyGrant = (document, purpose) => {
+          const { payload } = openSignedEnvelope(document, 'fixture-grant', [createPublicKey(grantIssuer.publicKey)]);
+          assert.equal(payload.action, checkoutGrant.action);
+          assert.equal(payload.audienceSha256, checkoutGrant.audienceSha256);
+          assert.equal(payload.actorSha256, checkoutGrant.actorSha256);
+          assert.equal(payload.principalSha256, checkoutGrant.principalSha256);
+          const revoked = payload.credentialSha256 === retiredGrantDigest;
+          const { schemaVersion, kind, ...attributes } = payload;
+          return { ...attributes, purpose, result: revoked ? 'denied' : 'accepted', reason: revoked ? 'revoked' : 'authorized',
+            observedAt: new Date().toISOString() };
+        };
+        attempt.observed = [verifyGrant(attempt.presented, 'operation'), verifyGrant(retiredGrant, 'retirement')];
         return res.end(workflowResponse);
       }
       if (['/sso/oauth2/token', '/oauth_token.do'].includes(url.pathname)) {
@@ -521,6 +549,62 @@ try {
   tampered.checks.at(-1).paths.find(path => path.path.id === payments.id).outcome.evidence = unrelated;
   assert.throws(() => verifyTrustExport(seal(tampered, coordinator.privateKey), 'trust-incident', verifying), /another operation/);
 
+  const current = await api('');
+  const delegation = { profile: 'delegated-action', action: checkoutGrant.action, source: 'downstream-settlement-verifier',
+    signer: evidenceKeyId(verifier.publicKey), issuerSha256: checkoutGrant.issuerSha256, audienceSha256: checkoutGrant.audienceSha256,
+    retiredCredentialSha256: retiredGrantDigest };
+  const confirmedDelegation = await api('/checkout/confirm', { snapshot: current.snapshotHash, requiredPaths: workflow.paths.map(path => path.id),
+    successCriterion: workflowResponse, maxAgeSeconds: 90, decisions: { [payments.id]: delegation } });
+  const observeDelegated = async (path, operationSha256) => api('/checkout/check', await runTrustProbe({ workflow: workflow.id,
+    version: confirmedDelegation.version, targetSha256: selected.targetSha256, path, policy: oldPolicy, lane: 'live',
+    url: origin + (operationSha256 ? '/checkout-delegated' : '/checkout'), expectedStatus: 200, expectedBodySha256,
+    disallowedIdentities: [], caFile: trusted.cert, signingKeyFile, ...(operationSha256 && { dns, operationSha256 }),
+  }, { networkLookup }));
+  for (const path of workflow.paths.filter(path => path.id !== payments.id)) await observeDelegated(path.id);
+  const delegate = async presented => {
+    const operation = randomBytes(32).toString('hex');
+    const attempt = { presented };
+    delegatedAttempts.set(operation, attempt);
+    const probe = await observeDelegated(payments.id, operation);
+    assert.equal(probe.trust, 'accepted');
+    assert.equal(probe.operation, 'passed');
+    const shared = { targetSha256: selected.targetSha256, workflow: workflow.id, version: confirmedDelegation.version, path: payments.id,
+      policy: oldPolicy, lane: 'live', operationSha256: operation };
+    const events = attempt.observed.map(event => ({ ...shared, source: delegation.source, profile: delegation.profile,
+      eventSha256: randomBytes(32).toString('hex'), ...event }));
+    return { shared, events };
+  };
+  const deniedAction = await delegate(retiredGrant);
+  const beforeDelegationIncident = teamsReceipts.length;
+  await api('/checkout/verifier', signDecision(deniedAction.events[0], verifier.privateKey));
+  await api('/checkout/verifier', signDecision(deniedAction.events[1], verifier.privateKey));
+  const deniedWorkflow = (await api('')).workflows[0];
+  assert.equal(deniedWorkflow.health.state, 'broken');
+  assert.ok(deniedWorkflow.incident.open);
+  await until('Teams receiver got the delegated denial', () => teamsReceipts.slice(beforeDelegationIncident).some(card =>
+    card.attachments[0].content.body.some(block => block.text?.includes('Verifier denied · downstream-settlement-verifier · settle-order · revoked'))));
+  await delay(5);
+  const restoredAction = await delegate(successorGrant);
+  const accepted = signDecision(restoredAction.events[0], verifier.privateKey);
+  const verifierConfig = files('verifier-config.json', { event: restoredAction.events[0], signingKeyFile: files('verifier.pem', verifier.privateKey) });
+  const cliDecision = JSON.parse(execFileSync(process.execPath, ['src/trust-decisions.mjs', verifierConfig], { encoding: 'utf8' }));
+  assert.deepEqual(cliDecision, accepted);
+  await api('/checkout/verifier', cliDecision);
+  await api('/checkout/outcome', signWorkflowOutcome({ ...restoredAction.shared, assertion: outcomeRule.assertion, source: outcomeRule.source,
+    provenance: outcomeRule.provenance, eventSha256: randomBytes(32).toString('hex'), observedAt: new Date().toISOString(), result: 'passed',
+  }, application.privateKey));
+  assert.ok((await api('')).workflows[0].incident.open, 'A passing business outcome cannot waive a required negative control');
+  await api('/checkout/verifier', signDecision(restoredAction.events[1], verifier.privateKey));
+  await until('Teams receiver got the delegated recovery', () => teamsReceipts.slice(beforeDelegationIncident).some(card =>
+    card.attachments[0].content.body[0].text.includes('trust-incident-recovered')));
+  const delegationIncident = await api('/checkout/incident-export?id=' + deniedWorkflow.incident.id);
+  assert.equal(verifyTrustExport(delegationIncident, 'trust-incident', verifying).recoveryVerified, true);
+  const grantImpact = await impact('credential', restoredAction.events[0].credentialSha256);
+  assert.equal(verifyTrustExport(grantImpact.evidence, 'trust-impact', verifying).observed, 1);
+  const retiredImpact = await impact('credential', retiredGrantDigest);
+  assert.deepEqual(retiredImpact.workflows[0].matches[0].basis, ['retirement-control', 'retirement-policy']);
+  assert.equal(verifyTrustExport(retiredImpact.evidence, 'trust-impact', verifying).observed, 0);
+
   assert.deepEqual(fixtureErrors, []);
   if (process.env.TRUSTSPAN_CONNECTED_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_CONNECTED_EVIDENCE, JSON.stringify({
@@ -528,11 +612,13 @@ try {
       outcomes: { tracedPaymentPath: true, declaredSettlementPath: true, updatedSupportGroup: true,
         liveTlsFailure: true, incidentDelivered: true, recoveryDelivered: true, candidateRehearsalVerifiedOffline: true,
         signedDirectoryCaCompromiseDelivered: true, dnsFailureClassifiedAndRecoveryDelivered: true,
-        transitiveImpactWithCoverageGaps: true, windowsStoreInventoryJoinedAsPotentialImpact: true, independentApplicationRecovery: true },
+        transitiveImpactWithCoverageGaps: true, windowsStoreInventoryJoinedAsPotentialImpact: true, independentApplicationRecovery: true,
+        delegatedAuthorizationAndRetirement: true },
       verification, rehearsal: evidence, impact: observed.evidence, incident: incidentBundle, applicationIncident: recoveredOutcomeIncident,
+      delegationIncident, credentialImpact: grantImpact.evidence,
     }, null, 2) + '\n');
   }
-  console.log('Connected checkout verified discovery, inventory, DNS and TLS failures, independent application recovery, notifications, signed reports, and CBOM.');
+  console.log('Connected checkout verified discovery, inventory, DNS and TLS failures, application and delegated action recovery, notifications, signed reports, and CBOM.');
 } finally {
   if (child && child.exitCode === null && child.signalCode === null) child.kill();
   await childExit;

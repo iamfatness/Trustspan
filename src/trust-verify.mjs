@@ -6,6 +6,40 @@ import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { hash } from './release-state.mjs';
 import { pathChecks, summaryState, validateVantages, verifiedRetirement } from './trust-vantages.mjs';
 import { matchOutcomeRule, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
+import { evaluateDecision, matchDecisionRule, summarizeDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
+
+function verifyDecisions(item, probe, rule, scope, expected) {
+  if (!rule) {
+    assert.equal(item.decisions, undefined, 'Unexpected verifier evidence without a signed requirement');
+    return;
+  }
+  assert.deepEqual(item.decisions?.map(record => record.purpose), rule.retiredCredentialSha256 ? ['operation', 'retirement'] : ['operation'],
+    'Verifier evidence omits a required decision or negative control');
+  for (const record of item.decisions) {
+    if (!record.evidence) {
+      assert.equal(record.status, 'missing');
+      assert.equal(record.decision, null);
+      continue;
+    }
+    const { payload, signer } = openSignedEnvelope(record.evidence, 'workflow-verifier', scope.trust.evidenceKeys);
+    validateDecision(payload);
+    matchDecisionRule(payload, signer, rule);
+    assert.equal(payload.purpose, record.purpose);
+    assert.ok(probe?.operationSha256, 'Verifier evidence has no matching probe operation');
+    assert.equal(payload.operationSha256, probe.operationSha256, 'Verifier decision refers to another operation');
+    for (const field of ['targetSha256', 'workflow', 'version', 'path', 'policy', 'lane', 'vantage']) {
+      assert.equal(payload[field], probe[field], 'Verifier decision scope differs from its probe');
+    }
+    assert.equal(record.observedAt, payload.observedAt);
+    assert.equal(hash(record.decision), hash(payload), 'Verifier projection differs from the signed decision');
+    assert.ok(payload.observedAt >= expected.since && Date.parse(payload.observedAt) <= Date.parse(expected.at) + 5000,
+      'Verifier decision was outside the evidence window');
+    assert.ok(Number.isFinite(Date.parse(record.receivedAt)) && record.receivedAt <= expected.at, 'Verifier decision receipt is outside the evidence window');
+    assert.equal(record.expiresAt, new Date(Date.parse(payload.observedAt) + expected.maxAgeSeconds * 1000).toISOString());
+    assert.equal(record.status, evaluateDecision(rule, payload, Date.parse(expected.at), expected.maxAgeSeconds));
+  }
+  if (item.status === 'healthy') assert.equal(summarizeDecisions(item.decisions), 'healthy', 'Required verifier decisions did not pass');
+}
 
 function verifyOutcome(item, path, probe, rule, scope, expected) {
   if (!rule) {
@@ -46,11 +80,14 @@ function verifyPaths(paths, scope, expected) {
   const vantages = expected.requiredLocations ? validateVantages(expected.requiredLocations, paths.map(item => item.path), scope.trust.evidenceKeys) : {};
   const outcomes = expected.requiredOutcomes ? validateOutcomeRequirements(expected.requiredOutcomes, paths.map(item => item.path),
     scope.trust.evidenceKeys, vantages) : {};
+  const decisions = expected.requiredDecisions ? validateDecisionRequirements(expected.requiredDecisions, paths.map(item => item.path),
+    scope.trust.evidenceKeys, vantages, outcomes) : {};
   function verifyCheck(item, path, location) {
     assert.equal(item.vantage, location?.id, 'Location projection differs from the required location');
     if (!item.evidence) {
       assert.equal(item.status, 'unverified');
       verifyOutcome(item, path, null, outcomes[path.id], scope, expected);
+      verifyDecisions(item, null, decisions[path.id], scope, expected);
       return;
     }
     const { payload, signer } = openSignedEnvelope(item.evidence, 'workflow-check', scope.trust.evidenceKeys);
@@ -60,6 +97,7 @@ function verifyPaths(paths, scope, expected) {
     assert.equal(payload.path, path.id);
     assert.equal(payload.operationSha256, item.operationSha256);
     assert.ok(!Object.values(outcomes).some(rule => rule.signer === signer), 'An outcome key signed the workflow probe');
+    assert.ok(!Object.values(decisions).some(rule => rule.signer === signer), 'A verifier key signed the workflow probe');
     assert.equal(payload.vantage, location?.id);
     if (location) {
       assert.equal(signer, location.signer, 'Probe signer differs from the location enrollment');
@@ -75,6 +113,7 @@ function verifyPaths(paths, scope, expected) {
     assert.ok(payload.observedAt >= expected.since && Date.parse(payload.observedAt) <= Date.parse(expected.at) + 5000,
       'Probe was outside the evidence window');
     verifyOutcome(item, path, payload, outcomes[path.id], scope, expected);
+    verifyDecisions(item, payload, decisions[path.id], scope, expected);
     if (item.status === 'healthy') {
       assert.ok(Date.parse(expected.at) - Date.parse(payload.observedAt) <= expected.maxAgeSeconds * 1000,
         'Passing evidence had expired');
@@ -121,7 +160,10 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         const key = hash({ path: affected.path, vantage: affected.vantage ?? null });
         assert.ok(!eventPairs.has(key), 'Incident repeats an affected path or location');
         eventPairs.add(key);
-        if (event.open) affectedPairs.set(key, affected);
+        if (event.open) {
+          assert.ok(!affectedPairs.has(key) || affected.since >= affectedPairs.get(key).since, 'Incident moved the failure cutoff backwards');
+          affectedPairs.set(key, affected);
+        }
         else if (tracksIncidentScope) assert.deepEqual(affected, affectedPairs.get(key), 'Recovery scope changed');
       }
       const check = payload.checks[index];
@@ -134,7 +176,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         for (const affected of event.affected ?? []) {
           const path = check.paths.find(item => item.path.id === affected.path);
           assert.ok(path && pathChecks(path).some(item => item.vantage === affected.vantage && item.observedAt > affected.since &&
-            (!item.outcome || item.outcome.observedAt > affected.since)),
+            (!item.outcome || item.outcome.observedAt > affected.since) &&
+            (item.decisions ?? []).every(decision => decision.observedAt > affected.since)),
             'Recovery evidence predates an affected location or path');
         }
       }
@@ -152,7 +195,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       for (const match of matches) {
         assert.ok(['observed', 'potential'].includes(match.confidence));
         if (match.confidence === 'potential') continue;
-        const { payload: check } = openSignedEnvelope(match.evidence, 'workflow-check', scope.trust.evidenceKeys);
+        const { payload: check, signer: probeSigner } = openSignedEnvelope(match.evidence, 'workflow-check', scope.trust.evidenceKeys);
         assert.equal(check.targetSha256, payload.targetSha256);
         assert.equal(check.workflow, workflow);
         assert.equal(check.version, version);
@@ -167,6 +210,23 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         }
         if (payload.subject.kind === 'dns') assert.equal(check.dns?.name, payload.subject.id);
         if (payload.subject.kind === 'service') assert.equal(match.path.to.id, payload.subject.id);
+        if (payload.subject.kind === 'credential') {
+          const { payload: decision, signer } = openSignedEnvelope(match.verifierReceipt, 'workflow-verifier', scope.trust.evidenceKeys);
+          validateDecision(decision);
+          matchDecisionRule(decision, signer, match.verifierRule);
+          assert.notEqual(signer, probeSigner, 'Credential evidence requires a separate verifier signer');
+          assert.equal(decision.purpose, 'operation');
+          assert.equal(decision.credentialSha256, payload.subject.id);
+          for (const field of ['targetSha256', 'workflow', 'version', 'path', 'policy', 'lane', 'vantage', 'operationSha256']) {
+            assert.equal(decision[field], check[field], 'Credential verifier observation differs from its probe scope');
+          }
+          const at = Date.parse(payload.at);
+          assert.ok(Number.isSafeInteger(match.maxAgeSeconds) && match.maxAgeSeconds >= 60 && match.maxAgeSeconds <= 86400);
+          assert.ok(at - Date.parse(check.observedAt) < match.maxAgeSeconds * 1000 && Date.parse(decision.observedAt) <= at + 5000,
+            'Credential probe or verifier time is outside the evidence window');
+          assert.ok(['accepted', 'denied', 'policy-violation'].includes(match.verifierStatus));
+          assert.equal(match.verifierStatus, evaluateDecision(match.verifierRule, decision, at, match.maxAgeSeconds));
+        }
         observed++;
       }
     }
@@ -228,7 +288,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   }
   if (payload.evidence) {
     verifyPaths(payload.evidence.paths, scope, { ...payload, requiredLocations: payload.evidence.requiredLocations,
-      requiredOutcomes: payload.evidence.requiredOutcomes, workflow: payload.workflowId, lane: 'live',
+      requiredOutcomes: payload.evidence.requiredOutcomes, requiredDecisions: payload.evidence.requiredDecisions,
+      workflow: payload.workflowId, lane: 'live',
       since: released.at(-1).timeline.at(-1).at });
   }
   if (payload.status === 'verified') {

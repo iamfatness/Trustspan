@@ -137,7 +137,8 @@ export class TrustRollouts {
         maxAgeSeconds: workflow.maxAgeSeconds, proposalSha256: wave.proposalSha256, position: membership.position,
         at: new Date(now).toISOString(), paths: evidence.paths,
         ...(evidence.requiredLocations && { requiredLocations: evidence.requiredLocations }),
-        ...(evidence.requiredOutcomes && { requiredOutcomes: evidence.requiredOutcomes }) }, this.trust.scope(plan.target).privateKey);
+        ...(evidence.requiredOutcomes && { requiredOutcomes: evidence.requiredOutcomes }),
+        ...(evidence.requiredDecisions && { requiredDecisions: evidence.requiredDecisions }) }, this.trust.scope(plan.target).privateKey);
       this.db.prepare('INSERT INTO trust_wave_decisions (release_id,document) VALUES (?,?)').run(wave.id, JSON.stringify(decision));
     }
   }

@@ -51,7 +51,7 @@ export function matchOutcomeRule(payload, signer, rule) {
     payload.provenance === rule.provenance && signer === rule.signer, 'Outcome is outside its enrolled source, signer, or assertion');
 }
 
-function stream(payload) {
+export function operationBinding(payload) {
   return [payload.targetSha256, payload.workflow, payload.version, payload.path, checkStream(payload.policy, payload.lane, payload.vantage),
     payload.operationSha256];
 }
@@ -72,7 +72,7 @@ export class TrustOutcomes {
   }
 
   bindCheck(payload) {
-    const fields = stream(payload);
+    const fields = operationBinding(payload);
     const inserted = this.db.prepare('INSERT OR IGNORE INTO trust_operation_checks VALUES (?,?,?,?,?,?,?)').run(...fields, payload.observedAt);
     if (!inserted.changes) {
       const prior = this.db.prepare('SELECT observed_at FROM trust_operation_checks WHERE scope=? AND workflow=? AND version=? AND path=?' +
@@ -82,7 +82,7 @@ export class TrustOutcomes {
   }
 
   record(payload, document, now) {
-    const [scope, ...fields] = stream(payload);
+    const [scope, ...fields] = operationBinding(payload);
     const saved = this.db.prepare('SELECT document FROM trust_outcomes WHERE scope=? AND source=? AND event=?')
       .get(scope, payload.source, payload.eventSha256);
     if (saved) {
@@ -99,7 +99,7 @@ export class TrustOutcomes {
     const empty = { source: rule.source, assertion: rule.assertion, provenance: rule.provenance, status: 'missing',
       observedAt: null, receivedAt: null, expiresAt: null, coverageExpiresAt: expires(since), evidence: null };
     if (!check?.operationSha256) return empty;
-    const binding = stream(check);
+    const binding = operationBinding(check);
     const saved = this.db.prepare('SELECT document,received_at FROM trust_outcomes WHERE scope=? AND workflow=? AND version=? AND path=?' +
       " AND stream=? AND operation=? AND observed_at>=? AND received_at<=? ORDER BY result='unverified',observed_at DESC,event LIMIT 1")
       .get(...binding, since, date(now));

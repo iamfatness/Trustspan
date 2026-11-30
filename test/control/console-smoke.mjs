@@ -18,6 +18,7 @@ const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: '
 const observer = key();
 const partnerObserver = key();
 const outcomeObserver = key();
+const verifierObserver = key();
 const reviewer = key();
 const coordinator = key();
 const roles = { operator: randomBytes(32).toString('hex'), approver: randomBytes(32).toString('hex'), admin: randomBytes(32).toString('hex') };
@@ -25,7 +26,7 @@ const manifest = { schemaVersion: 1, targetId: 'console-fixture', environment: '
   profile: 'gateway-tls', policySha256: 'a'.repeat(64) };
 const selected = target(manifest);
 const trust = { schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256,
-  evidenceKeys: [observer.publicKey, partnerObserver.publicKey, outcomeObserver.publicKey], approvalKeys: [reviewer.publicKey],
+  evidenceKeys: [observer.publicKey, partnerObserver.publicKey, outcomeObserver.publicKey, verifierObserver.publicKey], approvalKeys: [reviewer.publicKey],
   maxObservationAgeSeconds: 600, maxApprovalAgeSeconds: 1200 };
 const verification = { manifest, trust, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey };
 function put(name, value) { const path = join(dir, name); writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value)); return path; }
@@ -317,10 +318,19 @@ try {
   await page.getByLabel('Outcome assertion ID').filter({ visible: true }).fill('payment-acknowledged');
   await page.getByLabel('Outcome source ID').filter({ visible: true }).fill('payment-service');
   await page.getByLabel('Outcome signing key digest').filter({ visible: true }).fill(signer(outcomeObserver.publicKey));
+  await page.getByText('Verifier decision for Checkout gateway', { exact: true }).click();
+  await page.getByLabel('Verifier profile').filter({ visible: true }).selectOption('delegated-action');
+  await page.getByLabel('Verifier action ID').filter({ visible: true }).fill('settle-order');
+  await page.getByLabel('Verifier source ID').filter({ visible: true }).fill('checkout-verifier');
+  await page.getByLabel('Verifier signing key digest').filter({ visible: true }).fill(signer(verifierObserver.publicKey));
+  await page.getByLabel('Retired credential digest').filter({ visible: true }).fill(hash('fixture-retired-grant'));
   await page.getByRole('button', { name: 'Confirm required paths' }).click();
   await page.getByText(/west-client · Unverified · Awaiting first check/).waitFor();
   await page.getByText(/east-client · Unverified · Awaiting first check/).waitFor();
   await page.getByText('Application outcome · missing · payment-acknowledged · payment-service', { exact: true }).last().waitFor();
+  await page.getByText('Verifier decision · missing', { exact: true }).last().waitFor();
+  await page.getByText('Retired credential check · missing', { exact: true }).last().click();
+  await page.getByText('Awaiting a signed decision for this operation.', { exact: true }).filter({ visible: true }).waitFor();
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 980 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -328,7 +338,7 @@ try {
       await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-observer-locations-' + width + '.png'), fullPage: true });
     }
   }
-  console.log('Chrome verified approvals, issuer, DNS and Windows store settings, impact, CBOM, incident response, observer locations, application outcome enrollment, and mobile layout.');
+  console.log('Chrome verified approvals, issuer and DNS settings, impact, CBOM, incident response, observer locations, application outcomes, verifier enrollment, and mobile layout.');
 } finally {
   await browser?.close();
   server.kill();

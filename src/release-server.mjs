@@ -136,7 +136,7 @@ async function handle(req, res) {
   const impactTarget = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/impact$/.exec(path)?.[1];
   if (impactTarget && (req.method === 'GET' || req.method === 'POST')) {
     allow(principal, impactTarget);
-    if (req.method === 'GET') return json(res, 200, { subjects: impactSubjects(topology.map(impactTarget)) });
+    if (req.method === 'GET') return json(res, 200, { subjects: impactSubjects(topology.map(impactTarget), trust.view(impactTarget).workflows) });
     return json(res, 200, impactReport(trust, topology, impactTarget, await body(req)));
   }
   const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|adcs-observation|windows-observation|cbom)$/.exec(path);
@@ -245,6 +245,7 @@ async function handle(req, res) {
       if (action === 'monitor') return json(res, 200, trust.monitor(target, id, principal.id, input));
       if (action === 'check') return json(res, 200, trust.observe(target, id, input));
       if (action === 'outcome') return json(res, 200, trust.observeOutcome(target, id, input));
+      if (action === 'verifier') return json(res, 200, trust.observeDecision(target, id, input));
       if (action === 'incident') return json(res, 200, trust.respond(target, id, principal.id, input));
       if (action === 'rollout') return json(res, 200, rollouts.create(target, id, principal, input));
       if (action === 'rehearse') {
