@@ -3,24 +3,45 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Interoperability evidence — Trustspan</title>
-  <meta name="description" content="Reproducible Trustspan evidence for a TLS trust-chain cutover, the public HTTPS path, and authenticated upload retries.">
+  <title>Release Evidence | Trustspan</title>
+  <meta name="description" content="Inspect signed staging histories, verify the results offline, and reproduce Trustspan’s TLS, upload, and synthetic payment checks.">
+  <meta name="theme-color" content="#0a1220">
   <link rel="canonical" href="https://trustspan.app/evidence/">
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/style.css?v=site-refresh">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <header class="top">
     <div class="wrap nav">
       <a class="brand" href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" alt="" width="165" height="44"></a>
-      <a class="repo" href="/#lab">Interop Lab</a>
+      <nav aria-label="Main navigation">
+        <a href="/#why">Platform</a>
+        <a href="/evidence/" aria-current="page">Evidence</a>
+        <a href="/rsa-readiness/">RSA Readiness</a>
+      </nav>
+      <a class="repo" href="https://github.com/iamfatness/Trustspan">GitHub</a>
     </div>
   </header>
-  <main id="main" class="section">
-    <div class="wrap report-body">
-      <h1>Interoperability evidence</h1>
-      <p>Each report records the connection and workload observations that support the release decision.</p>
+  <main id="main" tabindex="-1">
+    <section class="hero hero-page" aria-labelledby="evidence-title">
+      <div class="wrap hero-inner">
+        <h1 id="evidence-title">Release evidence</h1>
+        <p class="lead">See what blocked a rollout, what passed in staging, and how recovery was verified. Download the signed histories to check the release decisions offline.</p>
+        <div class="actions">
+          <a class="button primary" href="https://github.com/iamfatness/Trustspan/releases/download/v0.6.0/trustspan-v0.6.0-evidence.zip">Download v0.6 evidence</a>
+          <a class="button secondary" href="https://github.com/iamfatness/Trustspan/blob/v0.6.0/docs/release-v0.6.md">Verification guide</a>
+        </div>
+        <nav class="report-jump" aria-label="Evidence by release">
+          <a href="#release-control">v0.6 release control</a>
+          <a href="#operator-staging">v0.5 operator staging</a>
+          <a href="#staging-release">v0.4 release gate</a>
+          <a href="#cutover">v0.3 cutover</a>
+          <a href="#release-check-title">v0.2 release check</a>
+        </nav>
+      </div>
+    </section>
+    <div class="wrap report-body report-section">
 
       <section id="release-control" aria-labelledby="release-control-title">
         <h2 id="release-control-title">v0.6 release control plane</h2>
@@ -35,7 +56,7 @@
             </tbody>
           </table>
         </div>
-        <p>Three clean runner containers used the same two independently enrolled staging environments. During each lifecycle, the coordinator recovered from restart and duplicate delivery while Argo CD recorded one sync per approved operation. A separate runner downloaded and verified the public exports.</p>
+        <p>Three clean runner containers used two separately enrolled staging targets in one dedicated rehearsal cluster. During each lifecycle, the coordinator recovered from restart and duplicate delivery while Argo CD recorded one sync per approved operation. A separate runner downloaded and verified the public exports.</p>
         <div class="report-actions">
           <a href="https://github.com/iamfatness/Trustspan/blob/v0.6.0/docs/release-v0.6.md">Install and verify v0.6</a>
           <a href="https://github.com/iamfatness/Trustspan/blob/v0.6.0/docs/partner-kit-v0.6.md">Use the staging partner kit</a>
@@ -209,5 +230,15 @@
       </section>
     </div>
   </main>
+  <footer>
+    <div class="wrap foot">
+      <a class="brand" href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" alt="" width="165" height="44"></a>
+      <nav aria-label="Footer navigation">
+        <a href="/#lab">Interop Lab</a>
+        <a href="/rsa-readiness/">RSA Readiness Kit</a>
+        <a href="https://github.com/iamfatness/Trustspan">Source code</a>
+      </nav>
+    </div>
+  </footer>
 </body>
 </html>

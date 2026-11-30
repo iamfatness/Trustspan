@@ -20,7 +20,7 @@ assert.equal(delta.current.observed.commits, 1);
 console.log('Public baseline and regression are linked and refer to the same comparison.');
 
 const home = await get('/').text();
-assert.match(home, /Test cryptographic changes/);
+assert.match(home, /Change cryptography <em>with proof\./);
 assert.match(home, /href="\/evidence\/#cutover"/);
 assert.match(html, /id="cutover"/);
 assert.match(html, /tabindex="0".*Trust-chain cutover baseline/);
@@ -86,3 +86,34 @@ const nested = site.fetch(new Request('https://trustspan.iamfatness.us//elsewher
 assert.equal(nested.headers.get('Location'), 'https://trustspan.app//elsewhere.example/path');
 assert.equal(site.fetch(new Request('https://trustspan.iamfatness.us/', { method: 'POST' })).status, 405);
 console.log('Canonical URLs and legacy redirects preserve the approved hostname and path.');
+
+for (const pathname of ['/', '/evidence/', '/rsa-readiness/']) {
+  const response = get(pathname);
+  const policy = response.headers.get('Content-Security-Policy');
+  assert.match(policy, /default-src 'none'; script-src 'none'; style-src 'self'; font-src 'self'/);
+  assert.match(policy, /frame-ancestors 'none'/);
+  assert.equal(response.headers.get('X-Frame-Options'), 'DENY');
+  assert.equal(response.headers.get('Strict-Transport-Security'), 'max-age=31536000');
+  assert.equal(response.headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.match(response.headers.get('Permissions-Policy'), /geolocation=\(\)/);
+  if (pathname === '/evidence/') {
+    assert.match(policy, /media-src 'self' https:\/\/github\.com https:\/\/release-assets\.githubusercontent\.com/);
+  } else {
+    assert.doesNotMatch(policy, /https:\/\//);
+  }
+  assert.doesNotMatch(await response.text(), /<script\b/i);
+  const head = site.fetch(new Request('https://trustspan.app' + pathname, { method: 'HEAD' }));
+  assert.equal(head.headers.get('Content-Security-Policy'), policy);
+  assert.equal(await head.text(), '');
+}
+
+const css = await get('/style.css?v=site-refresh').text();
+assert.doesNotMatch(css, /@import|url\(['"]?https?:/i);
+for (const font of ['space-grotesk-latin.woff2', 'dm-sans-latin.woff2']) {
+  assert.ok(css.includes('/fonts/' + font));
+  const response = get('/fonts/' + font);
+  assert.equal(response.headers.get('Content-Type'), 'font/woff2');
+  assert.equal(Buffer.from(await response.arrayBuffer()).subarray(0, 4).toString(), 'wOF2');
+}
+assert.equal(get('/fonts/licenses.txt').status, 200);
+console.log('Document policies cover GET and HEAD, release media remains allowed, and fonts are served locally.');
