@@ -745,6 +745,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       'renewed-order-prior-certificate-observed': 'Renewed order · prior certificate still observed',
       'acm-renewal-failed': 'ACM managed renewal failed', 'acm-replaced-leaf-observed': 'ACM leaf replaced · prior certificate still observed',
       'key-vault-certificate-disabled': 'Certificate version disabled in Azure Key Vault',
+      'key-vault-issuance-failed': 'Azure Key Vault certificate issuance failed',
       'key-vault-prior-leaf-observed': 'Key Vault version changed · prior certificate still observed' };
     function actionAccess(parent, source) {
       if (source.kind === 'aws-acm') {
@@ -1146,6 +1147,18 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         if (resource.renewalStatus) node(details, 'p', 'Managed renewal · ' + resource.renewalStatus, 'meta');
         if (resource.renewalEligibility) node(details, 'p', 'Managed renewal eligibility · ' + resource.renewalEligibility, 'meta');
         if (Number.isInteger(resource.inUse)) node(details, 'p', resource.inUse + ' AWS attachments reported', 'meta');
+      }
+      if (source.kind === 'azure-key-vault') {
+        const operations = source.inventory.operations ?? [];
+        const operationStatus = { 'in-progress': 'In progress', completed: 'Completed', failed: 'Failed', canceled: 'Canceled', unverified: 'Unverified' };
+        const currentNames = new Set(source.inventory.certificates.filter(certificate => !certificate.historical && !certificate.azureUnverified)
+          .map(certificate => certificate.externalId));
+        for (const operation of operations) {
+          const item = node(block, 'details', '', 'trust-draft trust-path');
+          node(item, 'summary', 'Key Vault issuance · ' + operation.name + ' · ' + operationStatus[operation.status]);
+          if (operation.requestId) node(item, 'p', 'Request · ' + operation.requestId, 'meta');
+          if (!currentNames.has(operation.name)) node(item, 'p', 'Awaiting a verified public certificate.', 'meta');
+        }
       }
       const entries = [...source.inventory.certificates].sort((a, b) => b.findings.length - a.findings.length || a.remaining - b.remaining);
       node(block, 'p', entries.length + ' certificates in the latest scan. ' + (source.inventory.skipped ?

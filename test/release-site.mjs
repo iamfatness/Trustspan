@@ -35,6 +35,7 @@ assert.match(home, /href="\/evidence\/#operator-controls"/);
 assert.match(html, /id="operator-controls"/);
 assert.match(html, /Target admins grant integration management and topology editing separately/);
 assert.match(html, /Azure Key Vault fixture follows a provisioned certificate across versions/);
+assert.match(html, /failed certificate requests, including first issuance before a public leaf exists/);
 assert.match(html, /Live Azure tenant qualification remains open/);
 assert.match(html, /AD CS certificates.*roll back an enrolled IIS SNI binding/);
 assert.match(html, /same-algorithm ECDSA DNSSEC rollover.*removal of predecessor delegation records/);
