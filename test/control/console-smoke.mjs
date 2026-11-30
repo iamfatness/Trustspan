@@ -1068,17 +1068,17 @@ try {
     'east-client=' + signer(observer.publicKey) + '\nwest-client=' + signer(partnerObserver.publicKey));
   const ldapsEndpoint = page.getByLabel('LDAPS endpoint for Checkout gateway', { exact: true });
   await ldapsEndpoint.fill('ldaps://dc.corp.example:3269');
+  const oldLdapsField = await ldapsEndpoint.elementHandle();
   const savedLdaps = page.waitForResponse(response => response.url().endsWith('/checkout/confirm') && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Confirm required paths' }).click();
   const savedLdapsResponse = await savedLdaps;
   assert.equal(savedLdapsResponse.status(), 200);
   assert.deepEqual((await savedLdapsResponse.json()).vantages[edges[0].id][0].endpoint,
     { hostname: 'dc.corp.example', port: 3269, operation: 'ldaps-root-dse' });
+  await page.waitForFunction(element => !element.isConnected, oldLdapsField);
   await page.getByText(/west-client · Unverified · Awaiting first check/).waitFor();
-  if (!(await ldapsEndpoint.isVisible())) {
-    await page.locator('summary').getByText('Checkout', { exact: true }).click();
-  }
-  if (!(await ldapsEndpoint.isVisible())) await page.getByText('Observer locations for Checkout gateway', { exact: true }).click();
+  await page.locator('summary').getByText('Checkout', { exact: true }).click();
+  await ldapsEndpoint.waitFor({ state: 'visible' });
   assert.equal(await ldapsEndpoint.inputValue(), 'ldaps://dc.corp.example:3269');
   await ldapsEndpoint.fill('');
   const sshEndpoint = page.getByLabel('SSH endpoint for Checkout gateway', { exact: true });
@@ -1089,6 +1089,7 @@ try {
   await sshEndpoint.fill('ssh://gateway.corp.example');
   await sshHost.fill('SHA256:' + Buffer.from(sshHostFingerprint, 'hex').toString('base64').replace(/=+$/, ''));
   await sshCa.fill(sshCaFingerprint);
+  const oldSshField = await sshEndpoint.elementHandle();
   const savedSsh = page.waitForResponse(response => response.url().endsWith('/checkout/confirm') && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Confirm required paths' }).click();
   const savedSshResponse = await savedSsh;
@@ -1096,9 +1097,10 @@ try {
   assert.deepEqual((await savedSshResponse.json()).vantages[edges[0].id][0].endpoint,
     { hostname: 'gateway.corp.example', port: 22, operation: 'ssh-user-certificate',
       hostKeySha256: sshHostFingerprint, userCaSha256: sshCaFingerprint });
+  await page.waitForFunction(element => !element.isConnected, oldSshField);
   await page.getByText(/west-client · Unverified · Awaiting first check/).waitFor();
-  if (!(await sshEndpoint.isVisible())) await page.locator('summary').getByText('Checkout', { exact: true }).click();
-  if (!(await sshEndpoint.isVisible())) await page.getByText('Observer locations for Checkout gateway', { exact: true }).click();
+  await page.locator('summary').getByText('Checkout', { exact: true }).click();
+  await sshEndpoint.waitFor({ state: 'visible' });
   await sshEndpoint.fill('');
   await sshHost.fill('');
   await sshCa.fill('');
