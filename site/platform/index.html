@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Trust Observability Platform | Trustspan</title>
+  <meta name="description" content="Map the trust behind critical workflows, get the right people on a failure, and verify the fix before closing the incident or continuing a rollout.">
+  <meta name="theme-color" content="#0a1220">
+  <link rel="canonical" href="https://trustspan.app/platform/">
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css?v=product-pages">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="wrap nav">
+      <a class="brand" href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" alt="" width="165" height="44"></a>
+      <nav aria-label="Main navigation">
+        <a href="/platform/" aria-current="page">Platform</a>
+        <a href="/evidence/">How we prove it</a>
+        <a href="/rsa-readiness/">RSA Readiness</a>
+      </nav>
+      <a class="repo" href="https://github.com/iamfatness/Trustspan">GitHub</a>
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    <section class="hero hero-page" aria-labelledby="platform-title">
+      <div class="wrap hero-inner">
+        <p class="eyebrow">Trust Observability</p>
+        <h1 id="platform-title">See what broke. Know who to call. Verify the fix.</h1>
+        <p class="lead">When an agent or partner system acts for a customer, a certificate, key, identity policy, or DNS change can stop the work. Trustspan connects the failure to the customer workflow, the team that owns it, and the checks that tell you what to fix.</p>
+        <div class="actions">
+          <a class="button primary" href="#start">Start with one workflow</a>
+          <a class="button secondary" href="/evidence/#trust-operations">See how we prove recovery</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="wrap report-body report-section">
+      <section aria-labelledby="response-title">
+        <h2 id="response-title">From first alert to a verified fix</h2>
+        <ol class="trust-capabilities">
+          <li><h3>Map what customers rely on</h3><p>Start with an outcome like completing checkout. Use Dynatrace calls and ServiceNow CMDB relationships to find services, owners, and declared dependencies. Review and correct the map, including partner paths that recent traces haven’t covered.</p></li>
+          <li><h3>See the failing path and who owns it</h3><p>Check required paths from the client locations that use them. See what failed, the last good check, and where coverage is missing. Route the incident to the responsible team through Slack, Microsoft Teams, or a webhook.</p></li>
+          <li><h3>Decide what to change</h3><p>Compare what the provider reports, what the service has loaded, and what the client accepts. That tells you where to investigate a stale trust bundle, an unchanged listener, or a DNS mismatch. Review and approve supported changes, or roll back through the existing release workflow.</p></li>
+          <li><h3>Verify the customer can finish</h3><p>Rerun the required workflow checks to confirm the customer operation completes. For retirements, also check that the old credential is rejected where required. Export a signed record of what passed and which paths still need verification.</p></li>
+        </ol>
+      </section>
+
+      <section aria-labelledby="use-title">
+        <h2 id="use-title">When you’d use Trustspan</h2>
+        <div class="product-grid">
+          <article>
+            <h3>Checkout works for some customers</h3>
+            <p>Find the failing payment path and the responsible support group. Confirm the fix from the affected client location before closing the incident.</p>
+          </article>
+          <article>
+            <h3>A service still presents the old certificate after renewal</h3>
+            <p>Compare the issuer, the Windows listener, and the client check. See where the correct certificate stopped making it through before changing another system.</p>
+          </article>
+          <article>
+            <h3>You’re ready to retire a key</h3>
+            <p>Find the workflows that use it, hold the change while required checks are missing or failing, and verify that clients accept the replacement and reject the old key.</p>
+          </article>
+        </div>
+        <div class="report-actions"><a href="/evidence/#operator-controls">See supported integrations and controls</a></div>
+      </section>
+
+      <section id="start" aria-labelledby="start-title">
+        <h2 id="start-title">Start with one workflow you can verify</h2>
+        <p>Install the self-hosted coordinator, choose a customer operation, assign an owner, and set up a check that shows the operation completed. Use a staging target and a test alert destination to verify the response before connecting production.</p>
+        <div class="actions">
+          <a class="button primary" href="https://github.com/iamfatness/Trustspan/releases/tag/v1.1.0">Download Trustspan 1.1.0</a>
+          <a class="button secondary" href="https://github.com/iamfatness/Trustspan/blob/main/docs/trust-operations.md">Read the operator guide</a>
+        </div>
+      </section>
+    </div>
+  </main>
+  <footer>
+    <div class="wrap foot">
+      <a class="brand" href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" alt="" width="165" height="44"></a>
+      <nav aria-label="Footer navigation">
+        <a href="/evidence/">How we prove it</a>
+        <a href="https://github.com/iamfatness/Trustspan/issues">Get help on GitHub</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

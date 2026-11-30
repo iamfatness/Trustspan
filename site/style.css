@@ -315,6 +315,26 @@ details summary:focus-visible { outline-offset: -3px; }
 .report-jump { margin-block: 1.5rem 0; }
 .report-jump a, .report-actions a { display: inline-flex; align-items: center; min-height: 2.75rem; }
 
+.product-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: 1rem;
+  margin-block: 1.5rem;
+}
+
+.product-grid article {
+  padding: 1.2rem;
+  border: 1px solid var(--line);
+  border-radius: .65rem;
+  background: var(--panel);
+}
+
+.product-grid p { margin-bottom: 0; }
+.product-results { margin: 1.5rem 0 0; }
+.product-results > div { border-top: 1px solid var(--line); padding-block: 1rem; }
+.product-results dt { font-size: 1.125rem; font-weight: 700; }
+.product-results dd { margin: .3rem 0 0; color: var(--muted); max-width: 53rem; }
+
 .report-table {
   max-width: 100%;
   overflow: auto;

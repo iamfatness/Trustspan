@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const files = {
   '/': ['index.html', 'text/html; charset=utf-8'],
+  '/platform/': ['platform/index.html', 'text/html; charset=utf-8'],
   '/rsa-readiness/': ['rsa-readiness/index.html', 'text/html; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/fonts/space-grotesk-latin.woff2': ['fonts/space-grotesk-latin.woff2', 'font/woff2', true],
