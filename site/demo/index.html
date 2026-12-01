@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Checkout incident demo | Trustspan</title>
+  <meta name="description" content="Work a simulated checkout incident and verify recovery from two client locations.">
+  <meta name="theme-color" content="#0a1220">
+  <link rel="canonical" href="https://trustspan.app/demo/">
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css?v=product-pages">
+  <link rel="stylesheet" href="/demo/checkout.css">
+  <script type="module" src="/demo/checkout.mjs"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="wrap nav">
+      <a class="brand" href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" alt="" width="165" height="44"></a>
+      <nav aria-label="Main navigation">
+        <a href="/platform/">Platform</a>
+        <a href="/evidence/">How we prove it</a>
+        <a href="/demo/" aria-current="page">Demo</a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap demo" id="main" tabindex="-1">
+    <header class="demo-intro">
+      <h1>Recover customer checkout</h1>
+      <p class="lead">A revoked credential and a DNS mismatch are blocking checkout. Trace both failures and prove that customers can pay again.</p>
+      <p class="demo-note">Simulation with synthetic data and signed fixture evidence. Actions run in this browser.</p>
+    </header>
+    <div class="demo-grid">
+      <section class="demo-panel" aria-labelledby="incident-title">
+        <div class="demo-heading">
+          <h2 id="incident-title">Checkout incident</h2>
+          <p id="incident-state" class="demo-state" data-tone="blocked">Trust broken</p>
+        </div>
+        <dl class="demo-facts">
+          <div><dt>Business impact</dt><dd id="impact">Customers can't authorize payment.</dd></div>
+          <div><dt>Responsible team</dt><dd>Payments support</dd></div>
+          <div><dt>Failing trust check</dt><dd>Payment gateway rejected the revoked checkout credential.</dd></div>
+        </dl>
+        <div class="demo-next">
+          <h3>Next safe action</h3>
+          <p id="next-action">Apply the approved replacement in the simulation, then verify fresh checkout results.</p>
+          <div class="actions">
+            <button id="demo-action" class="button primary" type="button" disabled>Apply approved replacement</button>
+            <button id="check-recovery" class="button secondary" type="button" disabled>Check recovery</button>
+          </div>
+          <p id="demo-message" class="demo-message" role="status" aria-atomic="true">Loading the checkout simulation...</p>
+          <noscript><p>Enable JavaScript to run the simulation.</p></noscript>
+        </div>
+      </section>
+      <section class="demo-panel" aria-labelledby="evidence-title">
+        <div class="demo-heading">
+          <h2 id="evidence-title">Recovery evidence</h2>
+          <p id="progress" class="demo-state" data-tone="pending">0 of 3 verified</p>
+        </div>
+        <ul class="demo-checks">
+          <li><div><h3>East checkout</h3><p id="east-detail">Payment authorization failed.</p></div><strong id="east-state" data-tone="blocked">Failed</strong></li>
+          <li><div><h3>West DNS resolver</h3><p id="dns-detail">Waiting for signed DNS evidence.</p></div><strong id="dns-state" data-tone="blocked">Mismatch</strong></li>
+          <li><div><h3>West checkout</h3><p id="west-detail">Waiting for a fresh signed result.</p></div><strong id="west-state" data-tone="pending">Missing</strong></li>
+        </ul>
+        <div class="actions demo-footer">
+          <a id="demo-report" href="/demo/checkout-evidence.json" class="button secondary" download hidden>Download signed demo report</a>
+          <button id="reset-demo" class="button secondary" type="button" disabled>Reset demo</button>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { X509Certificate } from 'node:crypto';
+import { createPublicKey, verify, X509Certificate } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from '../src/operator-evidence.mjs';
@@ -66,6 +66,34 @@ assert.equal(delta.current.observed.commits, 1);
 console.log('Public baseline and regression are linked and refer to the same comparison.');
 
 const home = await get('/').text();
+assert.match(home, /href="\/demo\/">Try the demo<\/a>/);
+assert.equal(get('/demo').headers.get('location'), 'https://trustspan.app/demo/');
+const demo = get('/demo/');
+assert.equal(demo.status, 200);
+assert.match(demo.headers.get('Content-Security-Policy'), /script-src 'self'; connect-src 'self'/);
+assert.match(await demo.text(), /<script type="module" src="\/demo\/checkout\.mjs"><\/script>/);
+assert.match(get('/demo/checkout.css').headers.get('Content-Type'), /^text\/css/);
+const script = get('/demo/checkout.mjs');
+assert.match(script.headers.get('Content-Type'), /^text\/javascript/);
+const demoReport = await get('/demo/checkout-evidence.json').json();
+assert.equal(demoReport.data, 'synthetic');
+assert.ok((await script.text()).includes(demoReport.publicKeySpkiBase64));
+const publicKey = createPublicKey({ key: Buffer.from(demoReport.publicKeySpkiBase64, 'base64'), format: 'der', type: 'spki' });
+const results = demoReport.observations.map(({ payload, signature }) => {
+  const observation = Buffer.from(payload, 'base64');
+  assert.ok(verify(null, observation, publicKey, Buffer.from(signature, 'base64')));
+  return JSON.parse(observation.toString('utf8'));
+});
+assert.deepEqual(results.map(row => [row.location, row.operation, row.retiredCredential]), [
+  ['east', 'blocked', undefined],
+  ['west', undefined, undefined],
+  ['east', 'payment-authorized', 'rejected'],
+  ['west', undefined, undefined],
+  ['west', 'payment-authorized', 'rejected'],
+]);
+assert.deepEqual(results.filter(row => row.kind === 'dns').map(row => row.observedAddress), ['198.51.100.18', '203.0.113.42']);
+console.log('The public checkout demo and its pinned signed evidence are served with same-origin policy.');
+
 assert.match(home, /Know when trust breaks\. <em>Prove it.s restored\./);
 assert.match(home, /<title>Trustspan \| Trust Observability<\/title>/);
 assert.match(home, /Dynatrace.*ServiceNow/);
