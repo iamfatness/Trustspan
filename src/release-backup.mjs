@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util';
 import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { finished } from './release-state.mjs';
 import { restoreSchema } from './restore-guard.mjs';
+import { recoverInterruptedNotificationAttempts } from './trust-notification-status.mjs';
 
 async function fileDigest(path) {
   const hash = createHash('sha256');
@@ -83,13 +84,16 @@ export async function restoreDatabase(snapshot, expected, output) {
     copyFileSync(snapshot, file);
     const summary = await verifySnapshot(file, expected);
     const db = new DatabaseSync(file);
-    const restoredAt = new Date().toISOString();
+    const now = Date.now();
+    const restoredAt = new Date(now).toISOString();
     const holdId = randomBytes(16).toString('hex');
     try {
-      db.exec(restoreSchema);
+      db.exec('BEGIN IMMEDIATE;\n' + restoreSchema);
       db.prepare(`INSERT INTO restore_guard (singleton, snapshot_sha, hold_id, restored_at) VALUES (1, ?, ?, ?)
         ON CONFLICT(singleton) DO UPDATE SET snapshot_sha=excluded.snapshot_sha, hold_id=excluded.hold_id,
           restored_at=excluded.restored_at, reconciled_at=NULL, evidence=NULL`).run(expected, holdId, restoredAt);
+      recoverInterruptedNotificationAttempts(db, now);
+      db.exec('COMMIT');
     } finally {
       db.close();
     }

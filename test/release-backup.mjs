@@ -70,8 +70,8 @@ async function startCoordinator(config, db, integrations, cert, token) {
       KUBECONFIG: kubeconfig },
   });
   const closed = once(child, 'close');
-  const stop = async () => {
-    if (child.exitCode === null && child.signalCode === null) child.kill();
+  const stop = async signal => {
+    if (child.exitCode === null && child.signalCode === null) child.kill(signal);
     await closed;
   };
   let output = '';
@@ -166,7 +166,7 @@ try {
   execFileSync(process.env.TRUSTSPAN_OPENSSL ?? 'openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
     '-noenc', '-days', '1', '-subj', '/CN=trustspan-restore', '-addext', 'subjectAltName=IP:127.0.0.1',
     '-keyout', receiverKey, '-out', cert], { stdio: 'ignore' });
-  const destinationNames = ['helpdesk', 'on-call', 'operations-webhook'];
+  const destinationNames = ['helpdesk', 'on-call', 'operations-webhook', 'interrupted-webhook'];
   const deliveries = [];
   const receipts = new Map();
   let onCallUnavailable = true;
@@ -197,6 +197,7 @@ try {
         return;
       }
     }
+    if (destination === 'interrupted-webhook' && kind === 'trust-incident-opened' && onCallUnavailable) return;
     if (kind === 'trust-incident-opened' && !onCallUnavailable) await retryGate.promise;
     res.writeHead(204).end();
   });
@@ -228,7 +229,8 @@ try {
   const beforeRestore = await until('the primary notification attempt', async () => {
     const notification = (await primary.api(reportPath)).response.notification;
     const routes = notification.events?.[0]?.routes;
-    return notification.status === 'retrying' && routes?.length === 3 && routes.every(route => route.status !== 'sending')
+    return notification.status === 'retrying' && routes?.length === 4 &&
+      routes.slice(0, 3).every(route => route.status !== 'sending') && receipts.size === 3
       ? notification : null;
   });
   assert.equal(beforeRestore.events[0].kind, 'trust-incident-opened');
@@ -236,19 +238,20 @@ try {
     ['helpdesk', 'webhook', 'delivered', 1],
     ['on-call', 'webhook', 'destination-rejected', 1],
     ['operations-webhook', 'webhook', 'confirmation-missing', 1],
+    ['interrupted-webhook', 'webhook', 'sending', 1],
   ]);
   assert.ok(Date.parse(beforeRestore.events[0].routes[0].deliveredAt) >= monitoringAt);
   assert.doesNotMatch(JSON.stringify(beforeRestore), /https:\/\/|tokenEnv|connection closed/);
-  assert.equal(deliveries.length, 3);
+  assert.equal(deliveries.length, 4);
   assert.ok(deliveries.every(item => item.incidentUrl === configuredConsole + incidentPathname));
-  assert.equal(receipts.size, 2);
+  assert.equal(receipts.size, 3);
   const originalOpening = new Map(deliveries.map(item => [item.destination, item.id]));
 
   const settled = join(root, 'settled.sqlite');
   const restoredFile = join(root, 'restored.sqlite');
-  const openingRetryAt = store.db.prepare('SELECT next_attempt FROM trust_notifications WHERE sent_at IS NULL').get().next_attempt;
+  const primaryLease = store.db.prepare('SELECT next_attempt FROM trust_notifications WHERE sent_at IS NULL').get().next_attempt;
   const settledProof = await snapshotDatabase(database, settled);
-  await primary.stop();
+  await primary.stop('SIGKILL');
   primary = null;
   configureReceiver(recoveredConsole);
   store.close();
@@ -256,6 +259,11 @@ try {
   const restore = await restoreDatabase(settled, settledProof.sha256, restoredFile);
   const restored = new ReleaseStore(restoredFile, targets);
   try {
+    const openingRetryAt = restored.db.prepare('SELECT next_attempt FROM trust_notifications WHERE sent_at IS NULL').get().next_attempt;
+    assert.ok(openingRetryAt < primaryLease, 'The stopped primary cannot hold its original send lease');
+    assert.equal(openingRetryAt, Date.parse(restore.restoredAt));
+    const restoredNotification = structuredClone(beforeRestore);
+    restoredNotification.events[0].routes[3].status = 'confirmation-missing';
     standbyServer = await startCoordinator(configPath, restoredFile, integrations, cert, token);
     const { api } = standbyServer;
     assert.deepEqual(await api('/health'), { status: 'reconcile-only' });
@@ -264,7 +272,7 @@ try {
     assert.equal(heldIncident.response.windowsRollbacks, undefined);
     assert.deepEqual(heldIncident.actions.map(action => [action.type, action.note]),
       [['acknowledged', ''], ['mitigation', mitigation.note]]);
-    assert.deepEqual(heldIncident.response.notification, JSON.parse(JSON.stringify(beforeRestore)));
+    assert.deepEqual(heldIncident.response.notification, restoredNotification);
     const exportPath = incidentPath + '-export?id=' + opened.id;
     const exported = openSignedEnvelope(await api(exportPath), 'trust-incident', [scope.coordinator]).payload;
     assert.deepEqual(exported.events, heldIncident.events);
@@ -274,9 +282,10 @@ try {
     const recoveryCheck = signedCheck(Date.now(), true);
     assert.match((await api(workflowPath + '/check', recoveryCheck, 409)).error, /reconcile-only/);
     assert.deepEqual((await api(reportPath)).events, heldIncident.events);
-    await until('two scheduler ticks after the opening retry was due', () => Date.now() >= openingRetryAt + 2_100, 40_000);
-    assert.equal(deliveries.length, 3, 'The held standby must leave due notifications in the queue');
-    assert.deepEqual((await api(reportPath)).response.notification, beforeRestore);
+    assert.ok(Date.now() >= openingRetryAt);
+    await delay(2_100);
+    assert.equal(deliveries.length, 4, 'The held standby must leave due notifications in the queue');
+    assert.deepEqual((await api(reportPath)).response.notification, restoredNotification);
     const observation = proof('deployment', revision, new Date().toISOString());
     const app = { metadata: { name: argo.application, namespace: argo.namespace,
       annotations: { 'trustspan.iamfatness.us/operation': intent.operationId } },
@@ -311,15 +320,15 @@ try {
     assert.equal(waiting.status, 'queued');
     assert.equal(waiting.waitingForEarlierAlert, true);
     assert.equal(waiting.events[0].kind, 'trust-incident-opened');
-    await until('both opening retries', () => deliveries.length >= 5);
-    const openingRetries = deliveries.slice(3);
+    await until('all opening retries', () => deliveries.length >= 7);
+    const openingRetries = deliveries.slice(4);
     assert.deepEqual(openingRetries.map(item => item.destination).sort(),
-      ['on-call', 'operations-webhook']);
+      ['interrupted-webhook', 'on-call', 'operations-webhook']);
     for (const retry of openingRetries) {
       assert.equal(retry.id, originalOpening.get(retry.destination));
       assert.equal(retry.incidentUrl, configuredConsole + incidentPathname);
     }
-    assert.equal(receipts.size, 3, 'A lost response must not create a duplicate receiver record');
+    assert.equal(receipts.size, 4, 'A lost response or interrupted send must not create a duplicate receiver record');
     retryGate.resolve();
     const closed = await until('verified recovery and notification confirmation', async () => {
       const report = await api(reportPath);
@@ -327,7 +336,7 @@ try {
     });
     await delay(2_100);
     assert.equal(deliveries.filter(item => item.kind === 'trust-incident-opened' && item.destination === 'helpdesk').length, 1);
-    assert.equal(deliveries.filter(item => item.kind === 'trust-incident-recovered').length, 3);
+    assert.equal(deliveries.filter(item => item.kind === 'trust-incident-recovered').length, 4);
     assert.ok(deliveries.filter(item => item.kind === 'trust-incident-recovered')
       .every(item => item.incidentUrl === recoveredConsole + incidentPathname));
     for (const destination of originalOpening.keys()) {
@@ -342,8 +351,8 @@ try {
     const [opening, recovery] = closed.response.notification.events;
     assert.equal(recovery.kind, 'trust-incident-recovered');
     assert.ok([...opening.routes, ...recovery.routes].every(item => item.status === 'delivered'));
-    assert.deepEqual(opening.routes.map(item => item.attempts), [1, 2, 2]);
-    assert.deepEqual(recovery.routes.map(item => item.attempts), [1, 1, 1]);
+    assert.deepEqual(opening.routes.map(item => item.attempts), [1, 2, 2, 2]);
+    assert.deepEqual(recovery.routes.map(item => item.attempts), [1, 1, 1, 1]);
     await assert.rejects(resumeRestoration(restored, evidence, { read }), /No restoration/);
   } finally {
     retryGate.resolve();
@@ -355,7 +364,7 @@ try {
   damaged[0] ^= 1;
   writeFileSync(destination, damaged);
   await assert.rejects(verifySnapshot(destination, snapshot.sha256), /digest differs/);
-  console.log('A running standby served signed incident history and held due HTTPS webhook retries until signed reconciliation. After resume, stable delivery IDs preserved one opening and one recovery per idempotent destination. The incident retained its original actions and verified recovery evidence.');
+  console.log('After the primary was killed during an HTTPS send, the standby showed the delivery as unconfirmed and held retries until signed reconciliation. Stable delivery IDs preserved one opening and one recovery per idempotent destination. The incident retained its original actions and verified recovery evidence.');
 } finally {
   retryGate.resolve();
   await primary?.stop();
