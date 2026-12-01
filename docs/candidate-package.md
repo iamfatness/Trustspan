@@ -1,11 +1,12 @@
-# Verify and install Trustspan 1.1
+# Verify and install a Trustspan package
 
 The release contains the Linux amd64 coordinator image, Helm chart, CLI archive and SPDX inventory of locked CLI dependencies. The evidence archives contain the signed control-plane rehearsals, signed RSA cutover and rollback histories, and live trust overlap observations from the same source commit. A second runner verifies both signed histories offline and installs the packaged image and chart on a clean Kubernetes cluster.
 
-Download the assets from the [v1.1.0 release](https://github.com/iamfatness/Trustspan/releases/tag/v1.1.0) into one directory. Resolve the published tag to the expected source commit. Use GitHub CLI to verify the manifest signature and then verify every package against it.
+Download the assets for the intended version from [Trustspan releases](https://github.com/iamfatness/Trustspan/releases) into one directory. Set `release_tag` to the published tag. Use GitHub CLI to resolve that tag, verify the manifest provenance, and check each asset against the manifest.
 
 ```sh
-expected_commit="$(gh api repos/iamfatness/Trustspan/commits/v1.1.0 --jq .sha)"
+release_tag=v2.0.0-rc.1
+expected_commit="$(gh api "repos/iamfatness/Trustspan/commits/$release_tag" --jq .sha)"
 gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --repo iamfatness/Trustspan --signer-workflow iamfatness/Trustspan/.github/workflows/candidate-package.yml \
   --source-ref refs/heads/main --source-digest "$expected_commit" --deny-self-hosted-runners
@@ -16,6 +17,21 @@ test "$(cat SOURCE_COMMIT)" = "$expected_commit"
 Load the verified image and mirror it to the operator-approved registry. Use the registry digest in the Helm values. See [coordinator installation](coordinator-install.md) for OIDC, TLS, durable storage and Argo CD configuration. Extract the CLI archive and use Node.js 24 with `npm ci --ignore-scripts` to install the locked runtime dependencies before running a command.
 
 The coordinator uses one writer and a Recreate rollout. Plan for a brief interruption during pod replacement and follow the [backup and restore guide](coordinator-backup.md) before upgrading.
+
+## Enterprise operator candidate
+
+The 2.0 release candidate includes the branded incident inbox, a resettable local Dynatrace and ServiceNow demo, role-scoped estate search, and the operator guide. After extracting the CLI archive and installing locked dependencies, run these checks.
+
+```sh
+node fixtures/enterprise-operator-demo.mjs --verify
+node test/control/estate-search.mjs
+```
+
+The scripted Chrome check verified that a fresh browser can find the affected workflow, owner, and next safe action. The first-time human operator trial remains open. The mixed-estate fixture covers 320 external DNS zones, 180 matching public certificates, 260 internal certificates, 20,000 signed Windows hostnames, and 12 configured Kubernetes applications. A 60-second local run processed 35,064 signed observations across 24 workflows with a combined estate, Windows, and inbox read p95 of 4 ms in one SQLite process. Every open incident queued one alert. Production throughput and live customer-tenant validation remain open.
+
+The guarded restore rehearsal stops the primary after an explicit failure on one notification route. It verifies retained acknowledgment and mitigation, retry with the same delivery ID, and recovery evidence. Destinations must deduplicate with the delivery ID when an accepted response is lost. The rehearsal covers guarded restore and reconciliation.
+
+[Run the operator demo](trust-operations.md#run-the-enterprise-operator-demo) · [Search the enterprise inventory](trust-operations.md#search-enterprise-inventory) · [Coordinator backup and restore](coordinator-backup.md)
 
 ## Verify the partner outage in a candidate package
 

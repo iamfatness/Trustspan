@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 env:
-  RELEASE_VERSION: 1.1.0
+  RELEASE_VERSION: 2.0.0-rc.1
 jobs:
   control:
     uses: ./.github/workflows/release-control.yml
@@ -97,7 +97,7 @@ jobs:
         run: cp "$BUNDLE" dist/SHA256SUMS.sigstore.json
       - uses: actions/upload-artifact@v4
         with:
-          name: trustspan-v1-release-package
+          name: trustspan-release-package
           path: dist/
           if-no-files-found: error
   verify-install:
@@ -117,7 +117,7 @@ jobs:
           cache: false
       - uses: actions/download-artifact@v4
         with:
-          name: trustspan-v1-release-package
+          name: trustspan-release-package
           path: dist
       - name: Check package provenance
         if: github.ref == 'refs/heads/main'
