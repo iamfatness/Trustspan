@@ -16,6 +16,7 @@ let incidentDetailGeneration = 0;
 let incidentSelection = readIncidentLink();
 let incidentOffset = 0;
 let incidentNext = null;
+let incidentUpdateTimer;
 let estateGeneration = 0;
 let estatePage = { offset: 0, next: null, results: [] };
 let estateCriteria = new URLSearchParams();
@@ -52,9 +53,9 @@ navigation.addEventListener('click', event => {
   heading.focus();
 });
 
-async function request(path, credential = token, body, route = '/releases') {
+async function request(path, credential = token, body, route = '/releases', signal) {
   const headers = { authorization: 'Bearer ' + credential };
-  const options = { headers };
+  const options = { headers, signal };
   if (body !== undefined) {
     const key = new Uint8Array(32);
     crypto.getRandomValues(key);
@@ -243,6 +244,7 @@ function showView(next) {
   if (next !== 'retirement') retirementGeneration++;
   if (next !== 'trust-health') trustGeneration++;
   if (next !== 'incidents') {
+    clearTimeout(incidentUpdateTimer);
     incidentGeneration++;
     incidentDetailGeneration++;
   }
@@ -413,6 +415,7 @@ async function refresh(credential) {
     trustGeneration++;
     byId('trust-health').hidden = true;
     byId('trust-health-targets').replaceChildren();
+    clearTimeout(incidentUpdateTimer);
     incidentGeneration++;
     incidentDetailGeneration++;
     incidentOffset = 0;
@@ -1039,8 +1042,41 @@ function paintInboxDetail(incident, initialReport) {
   title.focus();
 }
 
+function incidentPageState({ offset, next, incidents }) {
+  // Repeated observations can reorder rows without changing their visible incident facts.
+  const rows = incidents.map(({ at, ...incident }) => incident).sort((left, right) => left.id.localeCompare(right.id));
+  return JSON.stringify([offset, next, rows]);
+}
+
+function watchIncidentPage(query, result, credential, version) {
+  const notice = byId('incident-notice');
+  const summary = notice.textContent;
+  const snapshot = incidentPageState(result);
+  const watching = () => version === incidentGeneration && credential === token && view === 'incidents';
+  function showUpdate(message) {
+    const text = message ? summary + (summary.endsWith('.') ? ' ' : '. ') + message : summary;
+    if (notice.textContent !== text) notice.textContent = text;
+  }
+  async function check() {
+    if (!watching()) return;
+    if (!document.hidden) {
+      try {
+        const latest = await request(query, credential, undefined, '/trust-incidents', AbortSignal.timeout(8_000));
+        if (watching() && !document.hidden) showUpdate(incidentPageState(latest) === snapshot ? '' :
+          'Incident list updates available. Refresh when ready.');
+      } catch {
+        if (watching() && !document.hidden) showUpdate('Unable to check for incident list updates.');
+      }
+    }
+    if (watching()) incidentUpdateTimer = setTimeout(check, 10_000);
+  }
+  incidentUpdateTimer = setTimeout(check, 10_000);
+}
+
 async function refreshIncidents(offset = 0) {
+  clearTimeout(incidentUpdateTimer);
   const version = ++incidentGeneration;
+  const credential = token;
   const detailVersion = ++incidentDetailGeneration;
   const notice = byId('incident-notice');
   const refresh = byId('refresh-incidents');
@@ -1049,6 +1085,7 @@ async function refreshIncidents(offset = 0) {
   const pages = byId('incident-pages');
   const params = new URLSearchParams(new FormData(byId('incident-filters')));
   params.set('offset', String(offset));
+  const query = '?' + params;
   refresh.disabled = true;
   pages.hidden = true;
   detail.hidden = true;
@@ -1056,7 +1093,7 @@ async function refreshIncidents(offset = 0) {
   list.replaceChildren();
   notice.textContent = 'Loading incidents…';
   try {
-    const result = await request('?' + params, token, undefined, '/trust-incidents');
+    const result = await request(query, credential, undefined, '/trust-incidents');
     if (version !== incidentGeneration) return;
     incidentOffset = result.offset;
     incidentNext = result.next;
@@ -1094,6 +1131,7 @@ async function refreshIncidents(offset = 0) {
     pages.hidden = result.offset === 0 && result.next === null;
     byId('incident-previous').disabled = result.offset === 0;
     byId('incident-next').disabled = result.next === null;
+    watchIncidentPage(query, result, credential, version);
     if (incidentSelection && detailVersion === incidentDetailGeneration) await openInboxIncident(incidentSelection);
   } catch (error) {
     if (version === incidentGeneration) notice.textContent = error.message;
