@@ -1,10 +1,10 @@
 name: Trustspan release package
 on:
   pull_request:
-    paths: ['.github/workflows/candidate-package.yml', '.github/workflows/rsa-cutover.yml', '.github/workflows/release-control.yml', 'deploy/**', 'docs/candidate-package.md', 'fixtures/partner-outage.v1.json', 'fixtures/shared-ca-retirement.v1.json', 'test/coordinator-install.sh', 'test/control/**', 'test/release-backup.mjs', 'console/**', 'src/trust-operations.mjs']
+    paths: ['.github/workflows/candidate-package.yml', '.github/workflows/rsa-cutover.yml', '.github/workflows/release-control.yml', 'deploy/**', 'docs/candidate-package.md', 'fixtures/partner-outage.v1.json', 'fixtures/shared-ca-retirement.v1.json', 'test/coordinator-install.sh', 'test/control/**', 'test/release-backup.mjs', 'console/**', 'src/release-server.mjs', 'src/trust-cbom.mjs', 'src/trust-operations.mjs', 'src/trust-verify.mjs']
   push:
     branches: [main]
-    paths: ['.github/workflows/candidate-package.yml', '.github/workflows/rsa-cutover.yml', '.github/workflows/release-control.yml', 'deploy/**', 'docs/candidate-package.md', 'fixtures/partner-outage.v1.json', 'fixtures/shared-ca-retirement.v1.json', 'test/coordinator-install.sh', 'test/control/**', 'test/release-backup.mjs', 'console/**', 'src/trust-operations.mjs']
+    paths: ['.github/workflows/candidate-package.yml', '.github/workflows/rsa-cutover.yml', '.github/workflows/release-control.yml', 'deploy/**', 'docs/candidate-package.md', 'fixtures/partner-outage.v1.json', 'fixtures/shared-ca-retirement.v1.json', 'test/coordinator-install.sh', 'test/control/**', 'test/release-backup.mjs', 'console/**', 'src/release-server.mjs', 'src/trust-cbom.mjs', 'src/trust-operations.mjs', 'src/trust-verify.mjs']
   workflow_dispatch:
 permissions:
   contents: read
@@ -85,7 +85,7 @@ jobs:
           )
           node test/control/verify-matrix.mjs rehearsal "$GITHUB_SHA"
           node test/control/verify-rsa-matrix.mjs rsa "$GITHUB_SHA"
-          node test/control/verify-partner-outage.mjs rehearsal/partner-order-outage.json "$GITHUB_SHA" --require-graph
+          node test/control/verify-partner-outage.mjs rehearsal/partner-order-outage.json "$GITHUB_SHA" --require-pilot-evidence
           node test/control/verify-delegated-action.mjs rehearsal/delegated-agent-action.json "$GITHUB_SHA"
           node test/control/verify-recovery-scenarios.mjs rehearsal "$GITHUB_SHA"
           (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json)
@@ -208,8 +208,8 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/rsa-evidence,dst=/rsa,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/installed-partner-outage.json,dst=/installed-partner-outage.json,readonly" \
             --workdir /kit --entrypoint sh "trustspan-coordinator:$RELEASE_VERSION" -ec '
-              node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-graph
-              node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-graph
+              node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-pilot-evidence
+              node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-pilot-evidence
               node test/control/verify-rsa-matrix.mjs /rsa "$1"
             ' offline-verification "$GITHUB_SHA"
   packaged-rsa:

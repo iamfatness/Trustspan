@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import assert from 'node:assert/strict';
+import { seal } from './operator-evidence.mjs';
 import { hash } from './release-state.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { sshOperation } from './trust-ssh.mjs';
@@ -144,7 +146,13 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       const workflowPath = ref('workflow-path', { id: workflow.id, version: workflow.version, path: check.path.id });
       if (!consumers.has(workflowPath)) consumers.set(workflowPath, []);
       consumers.get(workflowPath).push(pathRef);
-      const app = { name: 'Workflow path ' + pathRef.slice(-12), 'bom-ref': pathRef, properties: [] };
+      const app = { name: 'Workflow path ' + pathRef.slice(-12), 'bom-ref': pathRef, properties: [
+        property('workflow-revision', workflow.version),
+        property('observer', check.vantage ? ref('observer', { workflow: workflow.id, path: check.path.id, vantage: check.vantage }) : 'default'),
+        property('freshness-seconds', workflow.maxAgeSeconds),
+        property('path-status', check.status),
+        property('tls-coverage', transport ? 'observed' : ssh ? 'not-applicable' : 'unknown'),
+      ] };
       services.push(app);
       if (ssh) addSsh(app, enrollment, fresh ? check.ssh : null, check.observedAt);
       for (const bundle of bundles) {
@@ -256,4 +264,30 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       property('managed-key-sources', coverage.managedKeySources),
       property('current-managed-key-sources', coverage.managedKeySourcesCurrent)] },
     components: [...components.values()], services, dependencies: [...dependencies].map(([ref, values]) => ({ ref, dependsOn: [...values] })) } };
+}
+
+export function signCbom(bom, scope) {
+  return seal({ schemaVersion: 1, kind: 'trust-cbom', at: bom.metadata.timestamp,
+    targetSha256: scope.selected.targetSha256, environment: scope.selected.environment, bom }, scope.privateKey);
+}
+
+export function verifyCbom(payload, scope) {
+  const { bom } = payload;
+  assert.equal(payload.schemaVersion, 1);
+  assert.equal(payload.targetSha256, scope.selected.targetSha256);
+  assert.equal(payload.environment, scope.selected.environment);
+  assert.equal(bom.bomFormat, 'CycloneDX');
+  assert.equal(bom.specVersion, '1.6');
+  assert.equal(bom.metadata.timestamp, payload.at);
+  const metadata = new Map(bom.metadata.properties.map(({ name, value }) => [name, value]));
+  assert.equal(metadata.get('trustspan:target'), payload.targetSha256);
+  assert.equal(metadata.get('trustspan:required-paths'), String(bom.services.length));
+  const states = bom.services.map(service => service.properties.find(item => item.name === 'trustspan:tls-coverage')?.value);
+  assert.ok(states.every(state => ['observed', 'unknown', 'not-applicable'].includes(state)), 'Missing TLS coverage classification');
+  const covered = states.filter(state => state === 'observed').length;
+  assert.equal(metadata.get('trustspan:runtime-covered-paths'), String(covered));
+  assert.equal(metadata.get('trustspan:unobserved-paths'), String(bom.services.length - covered));
+  return { kind: payload.kind, targetSha256: payload.targetSha256, environment: payload.environment,
+    at: payload.at, required: bom.services.length, covered, tlsUnknown: states.filter(state => state === 'unknown').length,
+    bomSha256: hash(bom) };
 }

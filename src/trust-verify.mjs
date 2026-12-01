@@ -9,6 +9,7 @@ import { pathChecks, summaryState, validateVantages, verifiedRetirement } from '
 import { matchOutcomeRule, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { evaluateDecision, matchDecisionRule, summarizeDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { verifyTransition } from './trust-transitions.mjs';
+import { verifyCbom } from './trust-cbom.mjs';
 import { consumerAssociation, verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
 import { compliantRotationLive, exceptionRequest, orderRequest, rotationExposures, verifyRotationAuthorization } from './trust-emergency.mjs';
 import { verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
@@ -173,10 +174,12 @@ function verifyPaths(paths, scope, expected) {
 export function verifyTrustExport(document, kind, scope, waveScopes = new Map(), now = Date.now()) {
   assert.ok(['workflow-rehearsal', 'workflow-health', 'trust-rollout', 'trust-impact', 'trust-incident', 'trust-transition', 'trust-runtime-report',
     'trust-consumer-report', 'trust-graph-impact', 'trust-target-graph-impact', 'issuer-action-report', 'managed-key-action-report', 'dns-change-report',
-    'adcs-action-report', 'windows-fleet-report', 'windows-dns-report', 'iis-deployment-report', 'certificate-transparency-report', 'google-ca-report'].includes(kind),
+    'adcs-action-report', 'windows-fleet-report', 'windows-dns-report', 'iis-deployment-report', 'certificate-transparency-report', 'google-ca-report',
+    'trust-cbom'].includes(kind),
     'Unknown trust export kind');
   const { payload } = openSignedEnvelope(document, kind, [scope.coordinator]);
   assert.ok(Number.isFinite(Date.parse(payload.at)) && Date.parse(payload.at) <= now + 5000, 'Export time is invalid');
+  if (kind === 'trust-cbom') return verifyCbom(payload, scope);
   if (kind === 'certificate-transparency-report') return verifyCertificateTransparencyReport(payload, scope);
   if (kind === 'google-ca-report') return verifyGoogleCaReport(payload, scope);
   if (kind === 'trust-transition') return verifyTransition(payload, scope);

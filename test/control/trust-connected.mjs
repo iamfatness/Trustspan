@@ -918,6 +918,13 @@ try {
   assert.equal(pathImpactResponse.status, 200);
   const { evidence: dependencyGraph } = await pathImpactResponse.json();
   verifyTrustExport(dependencyGraph, 'trust-graph-impact', verifying);
+  const cbomResponse = await setup('cbom?format=signed', 'operator');
+  assert.equal(cbomResponse.status, 200);
+  const signedCbom = await cbomResponse.json();
+  const verifiedCbom = verifyTrustExport(signedCbom, 'trust-cbom', verifying);
+  assert.ok(verifiedCbom.tlsUnknown > 0);
+  const { payload: { bom: portableInventory } } = openSignedEnvelope(signedCbom, 'trust-cbom', [verifying.coordinator]);
+  assert.doesNotMatch(JSON.stringify(portableInventory), /internal-order-observer|partner on-call|localhost/);
   await partnerApi('check', await probeInternal());
   assert.equal(verifyHealth(await partnerApi('health-export')).status, 'healthy');
 
@@ -929,12 +936,12 @@ try {
         evidenceClass: partnerScenario.evidenceClass, manifestSha256: hash(partnerScenario),
         sourceRevision: process.env.GITHUB_SHA ?? null, workflowRevision: partnerWorkflow.version,
         evidenceSha256: hash({ transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
-          dependencyGraph }) }, coordinator.privateKey),
+          dependencyGraph, signedCbom }) }, coordinator.privateKey),
       verification, manifest: { workflow: partnerWorkflowId, version: partnerWorkflow.version, policy: partnerPolicy,
         paths: { gateway: gatewayPath.id, partner: partnerPath.id, control: controlPath.id, internal: internalPath.id },
         internalVantage, supportGroup: partnerOwner,
         outcome: partnerOutcome.assertion, verify: 'node src/trust-verify.mjs <kind> <report.json> <verification.json>' },
-      transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver, dependencyGraph,
+      transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver, dependencyGraph, signedCbom,
     }, null, 2) + '\n');
   }
 
