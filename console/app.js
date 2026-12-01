@@ -12,6 +12,8 @@ let retirementGeneration = 0;
 let retirementAnchor = null;
 let targetAccess = new Map();
 let incidentGeneration = 0;
+let incidentDetailGeneration = 0;
+let incidentSelection = readIncidentLink();
 let incidentOffset = 0;
 let incidentNext = null;
 let estateGeneration = 0;
@@ -240,7 +242,10 @@ byId('estate-export-results').addEventListener('click', () => void exportEstateA
 function showView(next) {
   if (next !== 'retirement') retirementGeneration++;
   if (next !== 'trust-health') trustGeneration++;
-  if (next !== 'incidents') incidentGeneration++;
+  if (next !== 'incidents') {
+    incidentGeneration++;
+    incidentDetailGeneration++;
+  }
   if (next !== 'inventory') estateGeneration++;
   view = next;
   byId('release-view').hidden = next !== 'releases';
@@ -409,6 +414,7 @@ async function refresh(credential) {
     byId('trust-health').hidden = true;
     byId('trust-health-targets').replaceChildren();
     incidentGeneration++;
+    incidentDetailGeneration++;
     incidentOffset = 0;
     byId('incidents').hidden = true;
     byId('incident-filters').reset();
@@ -632,7 +638,7 @@ function trustAction(form, title, run, refresh = true) {
 
 const incidentRestoreNotice = 'Coordinator restore in progress. Contact the responsible team and refresh after reconciliation to resume incident actions.';
 
-function paintIncident(parent, target, workflow, expanded = false, onReport) {
+function paintIncident(parent, target, workflow, expanded = false, onReport, initialReport) {
   const incident = workflow.incident;
   const details = put(parent, 'details', '', 'trust-draft');
   put(details, 'summary', expanded ? 'Response and history' : incident.open ?
@@ -648,7 +654,8 @@ function paintIncident(parent, target, workflow, expanded = false, onReport) {
     message.setAttribute('role', 'status');
     let report;
     try {
-      report = await request(base + query, credential, undefined, workflowRoute);
+      report = initialReport ?? await request(base + query, credential, undefined, workflowRoute);
+      initialReport = undefined;
     } catch (error) {
       message.textContent = error.message + ' Reopen the incident to retry.';
       onReport?.(null);
@@ -718,17 +725,92 @@ const sharedCauseLabels = {
   'retired-credential': 'Retired credential',
 };
 
-function paintInboxDetail(incident) {
+function readIncidentLink() {
+  if (location.pathname !== '/incidents') return null;
+  const params = new URLSearchParams(location.search);
+  const target = params.get('target');
+  const workflow = params.get('workflow');
+  const id = params.get('incident');
+  const name = /^[a-z][a-z0-9-]{0,62}$/;
+  return name.test(target ?? '') && name.test(workflow ?? '') && /^[a-f0-9]{64}$/.test(id ?? '') ? { target, workflow, id } : null;
+}
+
+function incidentLink({ target, workflow, id }) {
+  return '/incidents?' + new URLSearchParams({ target, workflow, incident: id });
+}
+
+function selectIncidentRow(id) {
+  const list = byId('incident-list');
+  list.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+  if (id) list.querySelector('[data-incident-id="' + id + '"]')?.setAttribute('aria-pressed', 'true');
+}
+
+async function openInboxIncident(reference, summary) {
+  const version = ++incidentDetailGeneration;
+  const credential = token;
+  incidentSelection = { target: reference.target, workflow: reference.workflow, id: reference.id };
+  selectIncidentRow(reference.id);
+  if (summary) {
+    paintInboxDetail(summary);
+    return;
+  }
+  const pane = byId('incident-detail');
+  pane.hidden = true;
+  pane.replaceChildren();
+  const notice = byId('incident-notice');
+  const listNotice = notice.textContent;
+  notice.textContent = 'Opening linked incident…';
+  const stillSelected = () => version === incidentDetailGeneration && view === 'incidents' && credential === token;
+  try {
+    const { target, workflow, id } = reference;
+    const report = await request('/' + target + '/' + workflow + '/incident?id=' + id, credential, undefined, workflowRoute);
+    if (!stillSelected()) return;
+    const latest = report.events.at(-1);
+    notice.textContent = listNotice;
+    paintInboxDetail({ ...latest, target, workflow, id, findingCount: latest.findings.length,
+      priority: !latest.open ? 'recovered' : latest.findings.some(item => item.status !== 'unverified') ? 'failure' : 'coverage' }, report);
+  } catch {
+    if (stillSelected()) notice.textContent = 'Unable to open this incident. Check the link and your access, then refresh to retry.';
+  }
+}
+
+function paintInboxDetail(incident, initialReport) {
   const pane = byId('incident-detail');
   pane.replaceChildren();
   pane.hidden = false;
-  const back = put(pane, 'button', 'Back to incidents', 'plain');
+  const navigation = put(pane, 'div', '', 'trust-heading incident-actions');
+  const back = put(navigation, 'button', 'Back to incidents', 'plain');
   back.type = 'button';
   back.addEventListener('click', () => {
     pane.hidden = true;
+    incidentSelection = null;
+    incidentDetailGeneration++;
+    if (readIncidentLink()) history.replaceState(history.state, '', '/incidents');
     const chosen = byId('incident-list').querySelector('[aria-pressed="true"]');
     chosen?.setAttribute('aria-pressed', 'false');
-    chosen?.focus();
+    (chosen ?? byId('refresh-incidents')).focus();
+  });
+  const copy = put(navigation, 'button', 'Copy link', 'plain');
+  copy.setAttribute('aria-label', 'Copy incident link');
+  copy.type = 'button';
+  const copyStatus = put(pane, 'p', '', 'meta');
+  copyStatus.hidden = true;
+  copyStatus.setAttribute('role', 'status');
+  copy.addEventListener('click', async () => {
+    const url = new URL(incidentLink(incident), location.origin).href;
+    try {
+      await navigator.clipboard.writeText(url);
+      copyStatus.textContent = 'Incident link copied.';
+    } catch {
+      copyStatus.textContent = '';
+      const input = put(put(copyStatus, 'label', 'Copy this incident link', 'trust-field'), 'input', '');
+      input.readOnly = true;
+      input.value = url;
+      copyStatus.hidden = false;
+      input.focus();
+      input.select();
+    }
+    copyStatus.hidden = false;
   });
   const title = put(pane, 'h2', incident.name);
   title.id = 'incident-detail-title';
@@ -741,7 +823,7 @@ function paintInboxDetail(incident) {
   put(facts, 'dt', 'Business impact');
   const impact = put(facts, 'dd', 'Loading business impact…');
   put(facts, 'dt', 'Who to call');
-  put(facts, 'dd', (groups.length ? groups : incident.recipients).join(', ') || 'Ownership needs review');
+  const owner = put(facts, 'dd', (groups.length ? groups : incident.recipients).join(', ') || 'Ownership needs review');
   put(facts, 'dt', 'Notification');
   const notification = put(facts, 'dd', 'Loading notification status…');
   put(facts, 'dt', 'Next safe action');
@@ -782,6 +864,9 @@ function paintInboxDetail(incident) {
     }
     const event = report.events.at(-1);
     outcome.textContent = response.successCriterion || incident.successCriterion || 'No business outcome recorded';
+    const ownerEvidence = event.open ? event : report.events.findLast(item => item.open) ?? event;
+    const ownerGroups = [...new Set(ownerEvidence.findings.map(item => item.supportGroup?.name).filter(Boolean))];
+    owner.textContent = (ownerGroups.length ? ownerGroups : ownerEvidence.recipients ?? []).join(', ') || 'Ownership needs review';
     const delivery = response.notification;
     notification.textContent = {
       'not-recorded': 'No delivery recorded',
@@ -877,12 +962,14 @@ function paintInboxDetail(incident) {
         const list = put(related, 'ul', '', 'trust-paths');
         for (const match of matches) {
           const row = put(list, 'li', '', 'trust-path');
-          const visible = byId('incident-list').querySelector('[data-incident-id="' + match.incident + '"]');
-          if (visible) {
-            const choose = put(row, 'button', match.name, 'plain');
-            choose.type = 'button';
-            choose.addEventListener('click', () => visible.click());
-          } else put(row, 'strong', match.name);
+          const reference = { target: incident.target, workflow: match.workflow, id: match.incident };
+          const choose = put(row, 'a', match.name);
+          choose.href = incidentLink(reference);
+          choose.addEventListener('click', event => {
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            void openInboxIncident(reference);
+          });
           put(row, 'p', confidence === 'confirmed' ? sharedCauseLabels[match.reason] :
             'Shared credential observed · cause unverified', 'meta');
         }
@@ -925,12 +1012,13 @@ function paintInboxDetail(incident) {
         check.rejectRetired && 'prove the retired credential is rejected'].filter(Boolean);
       put(item, 'p', expected.join(' · '), 'meta');
     }
-  });
+  }, initialReport);
   title.focus();
 }
 
 async function refreshIncidents(offset = 0) {
   const version = ++incidentGeneration;
+  const detailVersion = ++incidentDetailGeneration;
   const notice = byId('incident-notice');
   const refresh = byId('refresh-incidents');
   const list = byId('incident-list');
@@ -977,14 +1065,13 @@ async function refreshIncidents(offset = 0) {
       if (group) put(choose, 'span', group + (incident.acknowledged ? ' · Acknowledged' : ''));
       put(choose, 'time', 'Updated ' + new Date(incident.at).toLocaleString()).dateTime = incident.at;
       choose.addEventListener('click', () => {
-        list.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
-        choose.setAttribute('aria-pressed', 'true');
-        paintInboxDetail(incident);
+        void openInboxIncident(incident, incident);
       });
     }
     pages.hidden = result.offset === 0 && result.next === null;
     byId('incident-previous').disabled = result.offset === 0;
     byId('incident-next').disabled = result.next === null;
+    if (incidentSelection && detailVersion === incidentDetailGeneration) await openInboxIncident(incidentSelection);
   } catch (error) {
     if (version === incidentGeneration) notice.textContent = error.message;
   } finally {
@@ -994,6 +1081,8 @@ async function refreshIncidents(offset = 0) {
 
 byId('incident-filters').addEventListener('submit', event => {
   event.preventDefault();
+  incidentSelection = null;
+  if (readIncidentLink()) history.replaceState(history.state, '', '/incidents');
   void refreshIncidents();
 });
 byId('refresh-incidents').addEventListener('click', () => void refreshIncidents(incidentOffset));

@@ -5,7 +5,7 @@ The release contains the Linux amd64 coordinator image, Helm chart, CLI archive 
 Download the assets for the intended version from [Trustspan releases](https://github.com/iamfatness/Trustspan/releases) into one directory. Set `release_tag` to the published tag. Use GitHub CLI to resolve that tag, verify the manifest provenance, and check each asset against the manifest.
 
 ```sh
-release_tag=v2.0.0-rc.10
+release_tag=v2.0.0-rc.11
 expected_commit="$(gh api "repos/iamfatness/Trustspan/commits/$release_tag" --jq .sha)"
 gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --repo iamfatness/Trustspan --signer-workflow iamfatness/Trustspan/.github/workflows/candidate-package.yml \
@@ -45,6 +45,8 @@ RC 8 verifies a cross-page export of 1,000 selected assets through the running c
 RC 9 includes and independently runs the guarded restore rehearsal from the extracted CLI. It needs Node.js 24 and OpenSSL on your path and runs for about 40 seconds on loopback. A real coordinator sends HTTPS requests to three fixture destinations. One confirms delivery, one returns HTTP 503, and one records delivery and closes its connection before responding. A restored standby serves signed incident history and holds retries past their due time until an independent approval clears reconciliation. The fixture verifies that the two retries keep their original delivery IDs, no destination records a duplicate alert, and recovery notifications follow the opening alert. The receiver implements idempotency by delivery ID. Customer destination behavior remains open for validation.
 
 RC 10 verifies that confirmed incident grouping follows current signed verifier evidence. Its packaged test opens two incidents with the same signed revocation, changes one to a different denial while it stays open, and checks that the relationship becomes suspected. The original acknowledgment and timeline remain available. On upgrade, the monitoring loop rebuilds the grouping index from evaluated checks.
+
+RC 11 adds links to exact incident records. The scripted Chrome rehearsal follows a related incident outside the current results, refreshes it, and opens a copied link to the original record after verified recovery. It also checks that an authenticated operator cannot open an incident link for a target outside their access.
 
 [Run the operator demo](trust-operations.md#run-the-enterprise-operator-demo) · [Search the enterprise inventory](trust-operations.md#search-enterprise-inventory) · [Coordinator backup and restore](coordinator-backup.md)
 
