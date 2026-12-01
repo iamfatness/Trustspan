@@ -620,6 +620,8 @@ export class TrustOperations {
         status: !check ? 'missing' : passesAfter(check, since) ? 'verified' :
           check.status === 'healthy' ? 'needs-new-observation' : check.status,
         detail: check?.detail ?? previous?.detail ?? null,
+        outcomeStatus: check?.outcome?.status ?? null,
+        denialReason: check?.decisions?.find(item => item.purpose === 'operation' && item.status === 'denied')?.decision.reason ?? null,
         supportGroup: group?.owner?.name ?? previous?.supportGroup?.name ?? null,
         outcome: health?.requiredOutcomes?.[path]?.assertion ?? null,
         verifyDecision: Boolean(health?.requiredDecisions?.[path]),

@@ -618,6 +618,8 @@ function paintInboxDetail(incident) {
   put(facts, 'dt', 'Business operation');
   const outcome = put(facts, 'dd', incident.successCriterion || 'No business outcome recorded');
   const groups = [...new Set(incident.findings.map(item => item.supportGroup?.name).filter(Boolean))];
+  put(facts, 'dt', 'Business impact');
+  const impact = put(facts, 'dd', 'Loading business impact…');
   put(facts, 'dt', 'Who to call');
   put(facts, 'dd', (groups.length ? groups : incident.recipients).join(', ') || 'Ownership needs review');
   put(facts, 'dt', 'Notification');
@@ -646,6 +648,7 @@ function paintInboxDetail(incident) {
   paintIncident(pane, incident.target, { id: incident.workflow, incident }, true, report => {
     const response = report?.response;
     if (!response) {
+      impact.textContent = 'Business impact unavailable';
       notification.textContent = 'Notification status unavailable';
       next.textContent = 'Reopen response and history to load the current incident.';
       recovery.textContent = 'Recovery checks unavailable';
@@ -689,9 +692,15 @@ function paintInboxDetail(incident) {
       if (relationships.more) put(related, 'p', 'More related incidents are open. Use the inbox filters to narrow the list.', 'meta');
     }
     const waiting = response.requirements.filter(item => item.status !== 'verified');
+    impact.textContent = !event.open ? 'Recovered with passing workflow evidence' :
+      waiting.some(item => item.outcomeStatus === 'failed') ? 'A required business operation failed' :
+      waiting.some(item => item.status === 'broken') ? 'A required path failed. Business outcome unverified.' :
+      'Business impact unverified';
+    const credentialDenied = waiting.some(item => ['revoked', 'expired', 'retired-credential'].includes(item.denialReason));
     next.textContent = !event.open ? 'Review the passing checks and the actions that restored the operation.' :
       delivery.status === 'unrouted' ? 'Contact the support group directly and ask an integration admin to check its notification route.' :
       waiting.some(item => item.status === 'policy-violation') ? 'Keep the affected change on hold and review the policy violation with the support group.' :
+      credentialDenied ? 'Ask the support group to verify the credential denial and prepare an approved replacement.' :
       waiting.some(item => item.status === 'broken') ? 'Review the failing location with the support group before choosing a change or rollback.' :
       waiting.length ? 'Request a fresh signed check from each unverified location.' :
       'Check the remaining required paths and refresh the incident to confirm recovery.';

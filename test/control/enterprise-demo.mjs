@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+import { createEnterpriseDemo } from '../../fixtures/enterprise-operator-demo.mjs';
+
+assert.ok(process.env.TRUSTSPAN_PLAYWRIGHT, 'Set TRUSTSPAN_PLAYWRIGHT to the installed Playwright index.mjs');
+const { chromium } = await import(pathToFileURL(process.env.TRUSTSPAN_PLAYWRIGHT).href);
+const demo = await createEnterpriseDemo();
+let browser;
+try {
+  const { url, token, incidents } = await demo.reset();
+  browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const started = performance.now();
+  await page.goto(url);
+  await page.getByLabel('Role token').fill(token);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  const group = page.locator('.incident-confirmed-group');
+  await group.getByRole('heading', { name: 'Confirmed shared cause · Revoked credential' }).waitFor();
+  assert.equal(await group.getByRole('button').count(), incidents.length);
+  await group.getByRole('button', { name: /Customer checkout/ }).click();
+  const detail = page.locator('#incident-detail');
+  await detail.getByRole('heading', { name: 'Customer checkout', exact: true }).waitFor();
+  const facts = detail.locator('.incident-facts');
+  await facts.getByText('Payments support', { exact: true }).waitFor();
+  await facts.getByText('A required business operation failed', { exact: true }).waitFor();
+  await facts.getByText('Ask the support group to verify the credential denial and prepare an approved replacement.', { exact: true }).waitFor();
+  const triageMs = Math.round(performance.now() - started);
+  assert.ok(triageMs < 60_000, 'The automated triage path took ' + triageMs + ' ms');
+  await detail.getByRole('button', { name: 'Acknowledge incident' }).click();
+  await detail.getByText('Acknowledged by demo-operator', { exact: true }).waitFor();
+  await detail.getByLabel('Mitigation note').fill('Payments support verified the revoked grant. Prepare the approved replacement.');
+  await detail.getByRole('button', { name: 'Add mitigation note' }).click();
+  await detail.getByText('Mitigation by demo-operator', { exact: true }).waitFor();
+  assert.equal((await demo.recover()).verifiedRecoveries, 3);
+  await page.locator('#incident-filters select[name=state]').selectOption('recovered');
+  await page.getByRole('button', { name: 'Apply filters' }).click();
+  await page.getByRole('button', { name: /Customer checkout.*Verified recovery/ }).click();
+  await detail.getByText('Recovered with passing workflow evidence', { exact: true }).waitFor();
+  await detail.getByText('Verified after the break', { exact: false }).waitFor();
+  await demo.reset();
+  await page.locator('#incident-filters select[name=state]').selectOption('open');
+  await page.getByRole('button', { name: 'Apply filters' }).click();
+  await group.getByRole('button', { name: /Customer checkout/ }).click();
+  await detail.getByRole('button', { name: 'Acknowledge incident' }).waitFor();
+  assert.equal(await detail.getByText('Acknowledged by demo-operator', { exact: true }).count(), 0);
+  console.log('Scripted browser triage surfaced the workflow, support group, and safe action in ' + triageMs +
+    ' ms. Verified business recovery and a clean reset.');
+} finally {
+  await browser?.close();
+  await demo.close();
+}
