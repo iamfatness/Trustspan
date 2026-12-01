@@ -50,6 +50,14 @@ The public RC 22 evidence archives were checked against the release manifest and
 
 Live tenant validation remains open for Dynatrace and ServiceNow, production Slack and Teams destinations, and Windows and certificate or DNS provider changes. The measured throughput applies to the synthetic loopback estate, and duplicate suppression at the receiver depends on support for the delivery ID.
 
+## Enterprise maturity work
+
+Keep platform hardening moving while the first-time operator trial remains open. Use the same customer workflow to qualify detection, ownership, response, and recovery under failure.
+
+1. **Isolate operational failures.** Exercise slow or rejected notification destinations alongside healthy targets. Monitor trust and discover workflows while delivery is pending. Verify recovery ordering, fair scheduling, and bounded delivery concurrency under load and after restore.
+2. **Make deployment health visible.** Expose the most recent successful discovery, the latest failed attempt, and the affected target. Keep stale topology and delivery backlog identifiable during provider outages and restarts.
+3. **Rehearse production administration.** Verify failed upgrades and restore on deployed storage, then exercise scoped identity and integration credential rotation. Keep reviewable records for changes and document the customer environments still required for qualification.
+
 ## Current status
 
 - **Built and verified locally.** Trust Operations includes discovery, ownership review, monitoring and notifications, rehearsals, rollout controls, signed evidence, and the new homepage. Console checks cover connection setup, target-scoped access grants, editable service and certificate relationships, and credential handling. The connected checkout fixture exercises CMDB ownership changes, a client failure, incident and recovery delivery, and Teams card delivery. Automatic Dynatrace HTTP monitor discovery uses scoped Smartscape links and puts candidates into the operator review queue with their ServiceNow owners. A fixture covers enabled, disabled, and out-of-scope monitors and verifies that confirming a draft leaves health unverified until qualifying checks arrive. Separate tests cover Slack payloads, TLS and mTLS probes, rollout gating and recovery, a clean Kubernetes install, and Chrome. [Rehearsal record](../site/evidence/trust-operations-checkout.json)
