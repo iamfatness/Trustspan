@@ -178,7 +178,16 @@ try {
     const result = await runEstateHttp({ dir: directoryPath, database, targets, observer, coordinator, bindings, targetDigest, policy, seconds });
     const after = new DatabaseSync(database, { readOnly: true });
     try {
-      assert.equal(after.prepare('SELECT COUNT(*) AS pending FROM trust_notifications WHERE scope=?').get(targetDigest).pending, bindings.length);
+      const queued = after.prepare(`
+        SELECT json_extract(document,'$.workflow') AS workflow, json_extract(document,'$.kind') AS kind
+        FROM trust_notifications WHERE scope=? ORDER BY rowid
+      `).all(targetDigest);
+      const recoveries = new Set(bindings.slice(0, bindings.length / 2).map(row => row.workflow));
+      assert.equal(queued.length, bindings.length + recoveries.size);
+      for (const binding of bindings) {
+        assert.deepEqual(queued.filter(row => row.workflow === binding.workflow).map(row => row.kind),
+          recoveries.has(binding.workflow) ? ['trust-incident-opened', 'trust-incident-recovered'] : ['trust-incident-opened']);
+      }
     } finally {
       after.close();
     }
