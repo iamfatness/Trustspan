@@ -101,6 +101,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   assert.equal(staleCoverage.requiredPairs, 4);
   assert.equal(staleCoverage.coveredPercent, 75);
   assert.equal(staleCoverage.pairs.find(pair => pair.observer === manifest.internalVantage).staleEvidence, true);
+  let manualDeclarationReceiptVerified = false;
   if (report.dependencyGraph) {
     verifyTrustExport(report.dependencyGraph, 'trust-graph-impact', scope);
     const { payload: { graph, input } } = openSignedEnvelope(report.dependencyGraph, 'trust-graph-impact', [scope.coordinator]);
@@ -118,7 +119,14 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     const [from, to] = scenario.paths.partner.map(ref => graph.nodes.find(node => node.kind === 'service' && node.ref === ref));
     assert.equal(to.owner.id, manifest.supportGroup);
     const edge = graph.edges.find(item => item.from === from.id && item.to === to.id && item.relation === 'calls');
-    assert.ok(edge.sources.some(item => item.kind === 'manual' && item.status === 'declared'));
+    const manual = edge.sources.find(item => item.kind === 'manual' && item.status === 'declared');
+    assert.ok(manual);
+    if (manual.reference) {
+      const declaration = openSignedEnvelope(graph.documents[manual.reference], 'trust-path-declaration', [scope.coordinator]).payload;
+      assert.equal(declaration.path, manifest.paths.partner);
+      assert.ok(declaration.at <= waiting.at);
+      manualDeclarationReceiptVerified = true;
+    }
     assert.ok(edge.sources.some(item => item.kind === 'probe' && item.status === 'observed'));
     assert.ok(edge.sources.every(item => item.kind !== 'trace'));
     const internal = graph.nodes.find(node => node.kind === 'service' && node.ref === scenario.paths.internal[1]);
@@ -147,6 +155,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   }
   return { workflow: manifest.workflow, recoveryVerified: true, observerGapVerified: true,
     ...(report.dependencyGraph && { manualDependencyVerified: true }),
+    ...(manualDeclarationReceiptVerified && { manualDeclarationReceiptVerified }),
     ...(report.signedCbom && { cbomCoverageVerified: true }) };
 }
 
@@ -159,5 +168,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     assert.ok(evidence.dependencyGraph, 'Missing signed dependency graph');
   }
   if (flag === '--require-pilot-evidence') assert.ok(evidence.signedCbom, 'Missing signed CBOM');
-  console.log(JSON.stringify(verifyPartnerOutage(evidence, source, flag !== undefined)));
+  const result = verifyPartnerOutage(evidence, source, flag !== undefined);
+  if (flag === '--require-pilot-evidence') assert.ok(result.manualDeclarationReceiptVerified, 'Missing signed manual path declaration');
+  console.log(JSON.stringify(result));
 }
