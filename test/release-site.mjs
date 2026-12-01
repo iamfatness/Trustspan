@@ -93,6 +93,25 @@ assert.deepEqual(results.map(row => [row.location, row.operation, row.retiredCre
 ]);
 assert.deepEqual(results.filter(row => row.kind === 'dns').map(row => row.observedAddress), ['198.51.100.18', '203.0.113.42']);
 console.log('The public checkout demo and its pinned signed evidence are served with same-origin policy.');
+const advisoryPage = get('/demo/cirg/');
+assert.equal(advisoryPage.status, 200);
+assert.equal(get('/demo/cirg').headers.get('location'), 'https://trustspan.app/demo/cirg/');
+assert.match(advisoryPage.headers.get('Content-Security-Policy'), /script-src 'self'; connect-src 'self'/);
+assert.match(await advisoryPage.text(), /Review affected workflows/);
+assert.match(get('/demo/cirg.mjs').headers.get('Content-Type'), /^text\/javascript/);
+assert.deepEqual(Buffer.from(await get('/demo/console.css').arrayBuffer()), readFileSync(new URL('../console/style.css', import.meta.url)));
+assert.equal(get('/console-brand/dm-sans-latin.woff2').status, 200);
+const cirgSample = await get('/demo/cirg-report.json').json();
+assert.equal(cirgSample.data, 'synthetic');
+assert.equal(cirgSample.advisory.source, 'https://cirg.org/statements/1/');
+assert.equal(cirgSample.advisory.disposition, 'monitor');
+assert.deepEqual(cirgSample.results.map(row => [row.workflow, row.priority.confidence]),
+  [['checkout', 'observed'], ['declared-signing', 'declared']]);
+assert.deepEqual(cirgSample.results[0].checks.filter(row => row.state === 'observed').map(row => [row.algorithm, row.parameter]),
+  [['ML-KEM', '768'], ['ML-DSA', '65']]);
+assert.ok(cirgSample.results[0].checks.some(row => row.state === 'coverage-gap'));
+assert.ok(cirgSample.results.every(row => !row.emergencyActive && !row.canNotify));
+
 
 assert.match(home, /Know when trust breaks\. <em>Prove it.s restored\./);
 assert.match(home, /<title>Trustspan \| Trust Observability<\/title>/);

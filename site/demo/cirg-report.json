@@ -1,0 +1,220 @@
+{
+  "schemaVersion": 1,
+  "data": "synthetic",
+  "advisory": {
+    "id": "cirg-lattice-initial-assessment",
+    "title": "CIRG initial assessment of lattice cryptography",
+    "source": "https://cirg.org/statements/1/",
+    "publishedOn": "2026-11-30",
+    "disposition": "monitor",
+    "urgency": "planned",
+    "rationale": "The assessment describes a theoretical result that falls far short of compromising current NIST standards.",
+    "selectors": [
+      {
+        "purpose": "key-establishment",
+        "algorithm": "ML-KEM",
+        "parameters": [
+          "1024",
+          "512",
+          "768"
+        ]
+      },
+      {
+        "purpose": "certificate-signature",
+        "algorithm": "ML-DSA",
+        "parameters": [
+          "44",
+          "65",
+          "87"
+        ]
+      },
+      {
+        "purpose": "server-public-key",
+        "algorithm": "ML-DSA",
+        "parameters": [
+          "44",
+          "65",
+          "87"
+        ]
+      }
+    ],
+    "action": "Continue the post-quantum migration and check replacement readiness.",
+    "verification": [
+      "Collect fresh signed checks with the negotiated key exchange and certificate algorithms at each required client location.",
+      "Rehearse a scoped replacement and verify the business operation and supported rollback before proposing production changes."
+    ]
+  },
+  "total": 2,
+  "results": [
+    {
+      "workflow": "checkout",
+      "name": "Customer checkout",
+      "version": "0e5500448102d854c63a23dd75d3acd94b72b5fb4ffd8f916229d1412186cbf1",
+      "operation": "Authorize a checkout payment",
+      "owner": {
+        "id": "payments",
+        "name": "Payments support"
+      },
+      "recipients": [
+        {
+          "id": "payments",
+          "name": "Payments support"
+        }
+      ],
+      "priority": {
+        "urgency": "planned",
+        "criticality": "1 - Critical",
+        "weight": 4,
+        "confidence": "observed",
+        "score": 243
+      },
+      "checks": [
+        {
+          "path": "ab04e00502d339e65d7d3e867cec939f9110a0fcd44ca0cf60ec6512d323e127",
+          "from": "Customer",
+          "to": "checkout",
+          "location": null,
+          "purpose": "key-establishment",
+          "algorithm": "ML-KEM",
+          "parameter": "768",
+          "state": "observed",
+          "detail": "X25519MLKEM768",
+          "observedAt": "2026-11-30T23:55:00.001Z",
+          "evidenceSha256": "808b8e10648d1b837d92109afce07b5294b8f4193e6f5ab24d3fbc1c7eb2041d",
+          "owner": {
+            "id": "payments",
+            "name": "Payments support"
+          }
+        },
+        {
+          "path": "ab04e00502d339e65d7d3e867cec939f9110a0fcd44ca0cf60ec6512d323e127",
+          "from": "Customer",
+          "to": "checkout",
+          "location": null,
+          "purpose": "certificate-signature",
+          "algorithm": "ML-DSA",
+          "parameter": "65",
+          "state": "observed",
+          "detail": "2.16.840.1.101.3.4.3.18",
+          "observedAt": "2026-11-30T23:55:00.001Z",
+          "evidenceSha256": "808b8e10648d1b837d92109afce07b5294b8f4193e6f5ab24d3fbc1c7eb2041d",
+          "owner": {
+            "id": "payments",
+            "name": "Payments support"
+          }
+        },
+        {
+          "path": "ab04e00502d339e65d7d3e867cec939f9110a0fcd44ca0cf60ec6512d323e127",
+          "from": "Customer",
+          "to": "checkout",
+          "location": null,
+          "purpose": "server-public-key",
+          "algorithm": "ML-DSA",
+          "parameter": null,
+          "state": "coverage-gap",
+          "detail": "Parameter unverified",
+          "observedAt": "2026-11-30T23:55:00.001Z",
+          "evidenceSha256": "808b8e10648d1b837d92109afce07b5294b8f4193e6f5ab24d3fbc1c7eb2041d",
+          "owner": {
+            "id": "payments",
+            "name": "Payments support"
+          }
+        }
+      ],
+      "declarations": [],
+      "action": "Continue the post-quantum migration and check replacement readiness.",
+      "verification": [
+        "Collect fresh signed checks with the negotiated key exchange and certificate algorithms at each required client location.",
+        "Rehearse a scoped replacement and verify the business operation and supported rollback before proposing production changes."
+      ],
+      "emergencyActive": false,
+      "canNotify": false
+    },
+    {
+      "workflow": "declared-signing",
+      "name": "Document signing",
+      "version": "a297abb8f2f1c10c348f65d6903aec3d73862ba0fdfbb474a6bc85ca86012fa3",
+      "operation": "Complete document signing",
+      "owner": {
+        "id": "payments",
+        "name": "Payments support"
+      },
+      "recipients": [],
+      "priority": {
+        "urgency": "planned",
+        "criticality": "Low",
+        "weight": 1,
+        "confidence": "declared",
+        "score": 211
+      },
+      "checks": [
+        {
+          "path": "b3d34c949d5789ebfc7ed1001e071f6bac02f944d2e39d9d75e2b8f7600e57eb",
+          "from": "Customer",
+          "to": "declared-signing",
+          "location": null,
+          "purpose": "key-establishment",
+          "algorithm": "ML-KEM",
+          "parameter": null,
+          "state": "coverage-gap",
+          "detail": "Fresh purpose-specific observation unavailable",
+          "observedAt": null,
+          "evidenceSha256": null,
+          "owner": {
+            "id": "payments",
+            "name": "Payments support"
+          }
+        },
+        {
+          "path": "b3d34c949d5789ebfc7ed1001e071f6bac02f944d2e39d9d75e2b8f7600e57eb",
+          "from": "Customer",
+          "to": "declared-signing",
+          "location": null,
+          "purpose": "certificate-signature",
+          "algorithm": "ML-DSA",
+          "parameter": null,
+          "state": "coverage-gap",
+          "detail": "Fresh purpose-specific observation unavailable",
+          "observedAt": null,
+          "evidenceSha256": null,
+          "owner": {
+            "id": "payments",
+            "name": "Payments support"
+          }
+        },
+        {
+          "path": "b3d34c949d5789ebfc7ed1001e071f6bac02f944d2e39d9d75e2b8f7600e57eb",
+          "from": "Customer",
+          "to": "declared-signing",
+          "location": null,
+          "purpose": "server-public-key",
+          "algorithm": "ML-DSA",
+          "parameter": null,
+          "state": "coverage-gap",
+          "detail": "Fresh purpose-specific observation unavailable",
+          "observedAt": null,
+          "evidenceSha256": null,
+          "owner": {
+            "id": "payments",
+            "name": "Payments support"
+          }
+        }
+      ],
+      "declarations": [
+        {
+          "from": "Declared signing service",
+          "purpose": "certificate-signature",
+          "algorithm": "ML-DSA",
+          "parameter": "87"
+        }
+      ],
+      "action": "Continue the post-quantum migration and check replacement readiness.",
+      "verification": [
+        "Collect fresh signed checks with the negotiated key exchange and certificate algorithms at each required client location.",
+        "Rehearse a scoped replacement and verify the business operation and supported rollback before proposing production changes."
+      ],
+      "emergencyActive": false,
+      "canNotify": false
+    }
+  ]
+}

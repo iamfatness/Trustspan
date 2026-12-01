@@ -95,18 +95,22 @@ async function verifyApi(cirg) {
 }
 
 try {
-  const drafts = ['checkout', 'declared-signing', 'legacy-gateway'].map((id, index) => {
+  const drafts = [
+    ['checkout', 'Customer checkout', 'Authorize a checkout payment'],
+    ['declared-signing', 'Document signing', 'Complete document signing'],
+    ['legacy-gateway', 'Legacy gateway', 'Complete a gateway request'],
+  ].map(([id, name, operation], index) => {
     const ci = { id: 'ci-' + id, name: id, support: owner, owner, criticality: index === 1 ? 'Low' : '1 - Critical' };
     const entry = { id: 'service-' + id, name: id, ci };
     const from = { id: 'entry:' + id, name: 'Customer' };
     const path = { id: hash({ from: from.id, to: entry.id }), from, to: entry, sources: ['configured-entry'] };
-    return { id, name: id, entry, edges: [path] };
+    return { id, name, operation, entry, edges: [path] };
   });
   trust.discover(targetId, { workflows: drafts, services: drafts.map(row => row.entry), unmatched: [] }, now);
   const snapshot = hash(trust.snapshot(targetId));
   const workflows = drafts.map(draft => {
     const workflow = trust.confirm(targetId, draft.id, operator.id, {
-      snapshot, requiredPaths: [draft.edges[0].id], maxAgeSeconds: 300, successCriterion: 'Complete ' + draft.name,
+      snapshot, requiredPaths: [draft.edges[0].id], maxAgeSeconds: 300, successCriterion: draft.operation,
     }, now);
     trust.monitor(targetId, workflow.id, operator.id, { version: workflow.version, policy }, now);
     return workflow;
@@ -129,7 +133,8 @@ try {
 
   const cirg = risk.review(targetId, operator.id, cirgAdvisory(), now + 2);
   assert.throws(() => risk.review(targetId, operator.id, { ...cirgAdvisory(), disposition: 'actionable', urgency: 'urgent' }, now + 2), /monitoring advisory/);
-  const [observed, declaration] = risk.report(targetId, cirg.advisory.id, 0, now + 3).results;
+  const cirgReport = risk.report(targetId, cirg.advisory.id, 0, now + 3);
+  const [observed, declaration] = cirgReport.results;
   assert.equal(observed.workflow, checkout.id);
   assert.equal(observed.priority.confidence, 'observed');
   assert.equal(observed.priority.score, 243);
@@ -197,6 +202,12 @@ try {
   assert.equal(store.read(releaseId).state.status, 'approved');
   assert.equal(risk.report(targetId, actionable.advisory.id, 0, now + 9).results[0].notification, 'Delivered');
   await verifyApi(cirg);
+  if (process.env.TRUSTSPAN_CIRG_DEMO_REPORT) {
+    const { advisory, total, results } = cirgReport;
+    writeFileSync(process.env.TRUSTSPAN_CIRG_DEMO_REPORT, JSON.stringify({
+      schemaVersion: 1, data: 'synthetic', advisory, total, results,
+    }, null, 2) + '\n');
+  }
   console.log('Reviewed CIRG and actionable fixture verified observed and declared exposure, owner routing, and independent approval.');
 } finally {
   store.close();
