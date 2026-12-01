@@ -4,6 +4,8 @@ import { discoverWorkflows, fetchDiscovery } from './trust-discovery.mjs';
 import { identifier } from './release-state.mjs';
 import { normalizeIncidentOrigin } from './trust-notification-status.mjs';
 
+const parallelDeliveryTargets = 4;
+
 export function loadTrustIntegrations(filename, targets) {
   const integrations = new Map();
   if (!filename) return integrations;
@@ -33,9 +35,12 @@ export function loadTrustIntegrations(filename, targets) {
   return integrations;
 }
 
-export function discoveryWorker(trust, targetIds, integration, writable) {
+export function discoveryWorker(trust, targetIds, integration, writable, collect = fetchDiscovery) {
   const active = new Map();
   const states = new Map();
+  const delivering = new Set();
+  let deliveryCursor = 0;
+  let deliveryDeferred = false;
   async function refresh(target) {
     if (active.has(target)) return active.get(target);
     assert.ok(writable(), 'Restored coordinator is in reconcile-only mode');
@@ -43,7 +48,7 @@ export function discoveryWorker(trust, targetIds, integration, writable) {
     assert.ok(config, 'Configure Dynatrace and ServiceNow for this target');
     const operation = (async () => {
       try {
-        const data = await fetchDiscovery(config, { env: config.env ?? process.env });
+        const data = await collect(config, { env: config.env ?? process.env });
         assert.ok(writable(), 'Restored coordinator is in reconcile-only mode');
         if (integration(target)?.revision !== config.revision) return null;
         const bindings = { ...config.bindings, ...trust.bindings(target) };
@@ -61,7 +66,20 @@ export function discoveryWorker(trust, targetIds, integration, writable) {
     active.set(target, operation);
     return operation;
   }
-  let running = false;
+  function dispatch(targets) {
+    // Advance past each examined target so a busy target cannot monopolize the next free slot.
+    for (let checked = 0; checked < targets.length && delivering.size < parallelDeliveryTargets; checked++) {
+      const { target, notifications } = targets[deliveryCursor % targets.length];
+      deliveryCursor = (deliveryCursor + 1) % targets.length;
+      if (!notifications || delivering.has(target)) continue;
+      delivering.add(target);
+      void Promise.resolve().then(() => {
+        if (writable()) return trust.deliver(target, notifications);
+      }).catch(() => {
+        deliveryDeferred = true;
+      }).finally(() => delivering.delete(target));
+    }
+  }
   return {
     refresh,
     reconfigure(target) {
@@ -74,19 +92,27 @@ export function discoveryWorker(trust, targetIds, integration, writable) {
         lastAttempt: value ? new Date(value.lastAttempt).toISOString() : null, error: value?.error ?? null };
     },
     async tick() {
-      if (running || !writable()) return;
-      running = true;
-      try {
-        for (const target of targetIds()) {
+      if (!writable()) return;
+      const targets = [];
+      let monitoringDeferred = false;
+      for (const target of targetIds()) {
+        const row = { target, notifications: null };
+        targets.push(row);
+        try {
           const config = integration(target);
           trust.tick(target);
           if (!config) continue;
-          if (config.notifications) await trust.deliver(target, config.notifications);
           const due = (states.get(target)?.lastAttempt ?? 0) + config.refreshSeconds * 1000;
           if (Date.now() >= due) void refresh(target).catch(() => {});
+          if (config.notifications && !delivering.has(target) && trust.hasDueNotifications(target)) row.notifications = config.notifications;
+        } catch {
+          monitoringDeferred = true;
         }
-      } finally {
-        running = false;
+      }
+      dispatch(targets);
+      if (monitoringDeferred || deliveryDeferred) {
+        deliveryDeferred = false;
+        throw new Error('Trust monitoring or notification dispatch deferred');
       }
     },
   };
