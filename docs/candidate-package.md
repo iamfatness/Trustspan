@@ -5,7 +5,7 @@ The release contains the Linux amd64 coordinator image, Helm chart, CLI archive 
 Download the assets for the intended version from [Trustspan releases](https://github.com/iamfatness/Trustspan/releases) into one directory. Set `release_tag` to the published tag. Use GitHub CLI to resolve that tag, verify the manifest provenance, and check each asset against the manifest.
 
 ```sh
-release_tag=v2.0.0-rc.16
+release_tag=v2.0.0-rc.17
 expected_commit="$(gh api "repos/iamfatness/Trustspan/commits/$release_tag" --jq .sha)"
 gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --repo iamfatness/Trustspan --signer-workflow iamfatness/Trustspan/.github/workflows/candidate-package.yml \
@@ -61,6 +61,8 @@ RC 14 kills the primary while a fourth HTTPS fixture destination has recorded th
 RC 15 packages the facilitator command and the mixed-estate restore rehearsal. The independent installation job runs a facilitator practice session from the extracted archive, verifies its practice record, and replays three signed recoveries. It also takes an online snapshot during signed ingestion, restores the standby, and checks the full authorized asset ID set, signed incident history, and committed operator actions. The five-minute loopback rehearsal accepted 14,202 signed checks at a 607 ms p95 for the four-request read cycle across 1,776 samples. The restored standby served 20,832 authorized assets and 24 incidents while reconciliation was pending. The first-time human operator trial and live customer-tenant validation remain open.
 
 RC 16 verifies incident rollback through the browser against the real coordinator. An operator downloads the approval request, an independently enrolled approver submits the signed approval, and the incident panel shows **Approved** immediately. The fixture exercises the console at phone and desktop widths. It simulates the Windows binding change and verifies recovery using the predecessor certificate over loopback TLS.
+
+RC 17 checks for changes to the applied incident results while the inbox is visible. The scripted browser test runs the fixture through recovery, observes the update notice, and verifies that both the unsaved mitigation and the unapplied filter remain in the workspace.
 
 [Run the operator demo](trust-operations.md#run-the-enterprise-operator-demo) · [Search the enterprise inventory](trust-operations.md#search-enterprise-inventory) · [Coordinator backup and restore](coordinator-backup.md)
 

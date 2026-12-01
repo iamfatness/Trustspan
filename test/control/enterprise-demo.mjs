@@ -83,7 +83,36 @@ try {
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
   await detail.getByRole('heading', { name: 'Invoice approval', exact: true }).waitFor();
   assert.equal(await workflowFilter.inputValue(), 'checkout');
+  const draftFilter = 'editing without applying';
+  const draftNote = 'Waiting for the operator to finish writing this note.';
+  await workflowFilter.fill(draftFilter);
+  const mitigationDraft = detail.getByLabel('Mitigation note');
+  await mitigationDraft.fill(draftNote);
+  const updateRequest = page.waitForRequest(request => {
+    const url = new URL(request.url());
+    return url.pathname === '/api/v1/trust-incidents' && url.searchParams.get('search') === 'checkout';
+  });
   assert.equal((await demo.recover()).verifiedRecoveries, 3);
+  await updateRequest;
+  const update = page.locator('#incident-notice').filter({ hasText: 'Incident list updates available. Refresh when ready.' });
+  await update.waitFor();
+  assert.equal(await workflowFilter.inputValue(), draftFilter);
+  assert.equal(await mitigationDraft.inputValue(), draftNote);
+  assert.ok(await mitigationDraft.evaluate(node => node === document.activeElement));
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    const notice = page.locator('#incident-notice');
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await notice.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'incident-list-updates-' + width + '.png') });
+    }
+  }
+  await mitigationDraft.fill('');
+  await workflowFilter.fill('checkout');
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await page.getByText('No incidents match these filters.', { exact: true }).waitFor();
+  await detail.getByText('Recovered with passing workflow evidence', { exact: true }).waitFor();
+  assert.equal(await update.count(), 0);
   await page.goto(checkoutLink);
   await page.getByLabel('Role token').fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
