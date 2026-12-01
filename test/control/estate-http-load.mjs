@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { digest, openSignedEnvelope, seal } from '../../src/operator-evidence.mjs';
 import { restoreDatabase, snapshotDatabase } from '../../src/release-backup.mjs';
+import { hash } from '../../src/release-state.mjs';
 
 async function startEstateCoordinator(configPath, database, operatorToken) {
   const server = spawn(process.execPath, [fileURLToPath(new URL('../../src/release-server.mjs', import.meta.url)), configPath, database], {
@@ -51,6 +52,29 @@ async function readResponse(response) {
   return answer;
 }
 
+function readEstateSnapshot(path, scope) {
+  const snapshot = new DatabaseSync(path, { readOnly: true });
+  try {
+    const events = new Map();
+    const actions = new Map();
+    for (const { document } of snapshot.prepare('SELECT document FROM trust_incident_events WHERE scope=? ORDER BY rowid').iterate(scope)) {
+      const event = JSON.parse(document);
+      if (!events.has(event.id)) events.set(event.id, []);
+      events.get(event.id).push(event);
+    }
+    for (const { incident, document } of snapshot.prepare('SELECT incident, document FROM trust_incident_actions WHERE scope=? ORDER BY rowid').iterate(scope)) {
+      if (!actions.has(incident)) actions.set(incident, []);
+      actions.get(incident).push(JSON.parse(document));
+    }
+    const checks = new Map(snapshot.prepare('SELECT event, document FROM trust_incident_checks WHERE scope=?').all(scope)
+      .map(({ event, document }) => [event, JSON.parse(document)]));
+    const alerts = snapshot.prepare('SELECT id FROM trust_notifications WHERE scope=? ORDER BY id').all(scope).map(row => row.id);
+    return { events, actions, checks, alerts };
+  } finally {
+    snapshot.close();
+  }
+}
+
 async function verifyEstateStandby({ dir, backup, configPath, operatorToken, restrictedToken, inboxQuery, initial, heldPath,
   held, windowsQuery, indexedId, workloadId, acknowledgment, attemptedCheck, coordinatorKey, targetDigest, assetIdsSha256 }) {
   const began = performance.now();
@@ -59,14 +83,15 @@ async function verifyEstateStandby({ dir, backup, configPath, operatorToken, res
   const standby = await startEstateCoordinator(configPath, database, operatorToken);
   const readyMs = Math.round(performance.now() - began);
   try {
+    const expected = readEstateSnapshot(backup.path, targetDigest);
+    const verificationKey = createPublicKey(coordinatorKey);
     const { read, request } = standby;
     const reportQuery = '?id=' + held.id;
-    const [estate, windows, inbox, report, signed] = await Promise.all([
+    const [estate, windows, inbox, report] = await Promise.all([
       read('estate/export'),
       read(windowsQuery),
       read(inboxQuery),
       read(heldPath + reportQuery),
-      read(heldPath + '-export' + reportQuery),
     ]);
     assert.equal(estate.count, 20_832);
     assert.equal(new Set(estate.assets.map(row => row.id)).size, estate.count);
@@ -82,9 +107,29 @@ async function verifyEstateStandby({ dir, backup, configPath, operatorToken, res
     assert.equal(report.events.at(-1).open, true);
     assert.deepEqual(report.events, held.events.slice(0, report.events.length));
     assert.deepEqual(report.actions, held.actions);
-    const evidence = openSignedEnvelope(signed, 'trust-incident', [createPublicKey(coordinatorKey)]).payload;
-    assert.deepEqual(evidence.events, report.events);
-    assert.deepEqual(evidence.actions, report.actions);
+    assert.deepEqual(new Set(expected.events.keys()), new Set(initial.map(row => row.id)));
+    let signedIncidentEvents = 0;
+    for (const incident of initial) {
+      const path = 'trust-workflows/external/' + incident.workflow + '/incident';
+      const query = '?id=' + incident.id;
+      const [detail, signed] = await Promise.all([read(path + query), read(path + '-export' + query)]);
+      const evidence = openSignedEnvelope(signed, 'trust-incident', [verificationKey]).payload;
+      const events = expected.events.get(incident.id);
+      const actions = expected.actions.get(incident.id) ?? [];
+      assert.equal(evidence.id, incident.id);
+      assert.equal(evidence.workflow, incident.workflow);
+      assert.equal(evidence.targetSha256, targetDigest);
+      assert.equal(detail.response.reconcileOnly, true);
+      assert.equal(detail.events.at(-1).open, true);
+      assert.deepEqual(detail.events, events);
+      assert.deepEqual(detail.actions, actions);
+      assert.deepEqual(evidence.events, events);
+      assert.deepEqual(evidence.actions, actions);
+      const checks = events.map(event => expected.checks.get(hash(event)));
+      assert.ok(checks.every(Boolean), 'The snapshot is missing an incident evidence record');
+      assert.deepEqual(evidence.checks, checks);
+      signedIncidentEvents += events.length;
+    }
     for (const [path, document] of [[heldPath, acknowledgment], [heldPath.replace(/incident$/, 'check'), attemptedCheck]]) {
       const denied = await request(path, document);
       assert.equal(denied.status, 409);
@@ -96,9 +141,11 @@ async function verifyEstateStandby({ dir, backup, configPath, operatorToken, res
         json_extract(document,'$.kind') AS kind FROM trust_notifications WHERE scope=?`).all(targetDigest);
       assert.deepEqual(new Set(queued.map(row => row.workflow)), new Set(initial.map(row => row.workflow)));
       assert.equal(queued.length, initial.length);
+      assert.deepEqual(queued.map(row => row.id).sort(), expected.alerts, 'Opening alert delivery IDs changed on restore');
       assert.ok(queued.every(row => row.kind === 'trust-incident-opened' && row.sent_at === null));
       return { snapshotMs: backup.snapshotMs, standbyReadyMs: readyMs, restoredAssets: estate.count,
-        preservedIncidents: inbox.incidents.length, preservedOperatorActions: report.actions.length, openingAlertsQueued: queued.length };
+        preservedIncidents: inbox.incidents.length, signedIncidentEvents, preservedOperatorActions: report.actions.length,
+        openingAlertsQueued: queued.length };
     } finally {
       databaseView.close();
     }
