@@ -3,6 +3,7 @@ import { hash } from './release-state.mjs';
 import { checkApplication, readArgoApplication } from './release-argo.mjs';
 
 const pageSize = 25;
+const exportLimit = 25_000;
 const maximumWorkloads = 500;
 const workloadMaxAge = 300_000;
 const namespacedWorkloads = new Set(['apps/Deployment', 'apps/StatefulSet', 'apps/DaemonSet', 'batch/Job', 'batch/CronJob']);
@@ -84,7 +85,7 @@ export class EstateWorkloads {
   }
 }
 
-export function searchEstate(db, authorized, { target, kind, coverage, search, offset }, now = Date.now()) {
+function estateRows(db, authorized, { target, kind, coverage, search }, now, limit, offset) {
   assert.ok(target === '' || authorized.some(row => row.target === target), 'Choose an accessible target');
   assert.ok(['', 'domain', 'certificate', 'windows', 'kubernetes'].includes(kind), 'Choose an inventory type');
   assert.ok(['', 'current', 'stale', 'partial', 'unverified', 'enrolled'].includes(coverage), 'Choose a coverage state');
@@ -92,7 +93,7 @@ export function searchEstate(db, authorized, { target, kind, coverage, search, o
     'Invalid inventory filters or page');
   const scopes = JSON.stringify(authorized.filter(row => !target || row.target === target));
   const term = search.trim().toLowerCase();
-  const rows = db.prepare(`
+  return db.prepare(`
     WITH allowed AS (
       SELECT json_extract(value,'$.target') AS target, json_extract(value,'$.scope') AS scope,
         json_extract(value,'$.kubernetes') AS kubernetes
@@ -163,7 +164,20 @@ export function searchEstate(db, authorized, { target, kind, coverage, search, o
         ' ' || target || ' ' || source || ' ' || coalesce(reference,'')),?)>0)
     ORDER BY kind, lower(name), target, source, reference, fingerprint LIMIT ? OFFSET ?
   `).all(scopes, now, kind, new Date(now).toISOString(), new Date(now).toISOString(), term, term, term, term,
-    now - workloadMaxAge, kind, kind, kind, coverage, coverage, term, pageSize + 1, offset);
-  return { offset, next: rows.length > pageSize ? offset + pageSize : null,
-    results: rows.slice(0, pageSize).map(row => ({ ...row, id: hash([row.target, row.kind, row.source, row.reference, row.fingerprint]) })) };
+    now - workloadMaxAge, kind, kind, kind, coverage, coverage, term, limit, offset);
+}
+
+function asset(row) {
+  return { ...row, id: hash([row.target, row.kind, row.source, row.reference, row.fingerprint]) };
+}
+
+export function searchEstate(db, authorized, { offset, ...filters }, now = Date.now()) {
+  const rows = estateRows(db, authorized, filters, now, pageSize + 1, offset);
+  return { offset, next: rows.length > pageSize ? offset + pageSize : null, results: rows.slice(0, pageSize).map(asset) };
+}
+
+export function exportEstate(db, authorized, filters, now = Date.now()) {
+  const rows = estateRows(db, authorized, filters, now, exportLimit + 1, 0);
+  assert.ok(rows.length <= exportLimit, 'More than 25,000 assets match. Narrow the export by target or asset type.');
+  return { exportedAt: new Date(now).toISOString(), filters, count: rows.length, assets: rows.map(asset) };
 }

@@ -17,6 +17,8 @@ let incidentNext = null;
 let estateGeneration = 0;
 let estatePage = { offset: 0, next: null, results: [] };
 let estateCriteria = new URLSearchParams();
+let estateCanExport = false;
+let estateExporting = false;
 const estateSelected = new Map();
 const navigation = byId('console-views');
 const menuButton = byId('mobile-navigation');
@@ -139,11 +141,11 @@ function syncEstateSelection() {
   const count = estateSelected.size;
   byId('estate-selection').textContent = count + (count === 1 ? ' asset selected' : ' assets selected');
   byId('estate-export').disabled = byId('estate-clear').disabled = !count;
+  byId('estate-export-results').disabled = !estateCanExport || estateExporting;
   byId('estate-select-page').disabled = !estatePage.results.some(row => !estateSelected.has(row.id)) ||
     count + estatePage.results.filter(row => !estateSelected.has(row.id)).length > 1000;
   for (const input of byId('estate-results').querySelectorAll('input[type=checkbox]')) {
     input.checked = estateSelected.has(input.value);
-    input.disabled = !input.checked && count >= 1000;
     input.disabled = count >= 1000 && !input.checked;
   }
 }
@@ -160,10 +162,13 @@ async function searchEstatePage(offset = 0, applyFilters = true) {
   results.replaceChildren();
   pages.hidden = true;
   byId('estate-select-page').disabled = true;
+  estateCanExport = false;
+  byId('estate-export-results').disabled = true;
   try {
     const page = await request('?' + params, token, undefined, '/estate');
     if (version !== estateGeneration || view !== 'inventory') return;
     estatePage = page;
+    estateCanExport = Boolean(page.results.length);
     notice.textContent = page.results.length ? 'Showing assets ' + (offset + 1) + '–' + (offset + page.results.length) : 'No assets match these filters.';
     for (const asset of page.results) {
       const item = put(results, 'li', '', 'trust-path');
@@ -208,6 +213,27 @@ byId('estate-clear').addEventListener('click', () => {
 });
 byId('estate-export').addEventListener('click', () => {
   downloadTrustRecord('trustspan-estate-selection', { exportedAt: new Date().toISOString(), assets: [...estateSelected.values()] });
+});
+byId('estate-export-results').addEventListener('click', async () => {
+  if (estateExporting || !estateCanExport) return;
+  const credential = token;
+  const filters = estateCriteria.toString();
+  const notice = byId('estate-notice');
+  const stillViewing = () => view === 'inventory' && credential === token && filters === estateCriteria.toString();
+  estateExporting = true;
+  syncEstateSelection();
+  notice.textContent = 'Preparing the inventory export…';
+  try {
+    const result = await request('?' + filters, credential, undefined, '/estate/export');
+    if (!stillViewing()) return;
+    downloadTrustRecord('trustspan-estate-results', result);
+    notice.textContent = result.count + (result.count === 1 ? ' matching asset exported.' : ' matching assets exported.');
+  } catch (error) {
+    if (stillViewing()) notice.textContent = error.message;
+  } finally {
+    estateExporting = false;
+    syncEstateSelection();
+  }
 });
 
 function showView(next) {

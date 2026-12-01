@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { EstateWorkloads, searchEstate } from '../../src/trust-estate.mjs';
+import { EstateWorkloads, exportEstate, searchEstate } from '../../src/trust-estate.mjs';
 import { DnsProviders } from '../../src/trust-dns-providers.mjs';
 import { IssuerLifecycle } from '../../src/trust-issuers.mjs';
 import { hash } from '../../src/release-state.mjs';
@@ -186,6 +186,21 @@ try {
   assert.equal(desktop.kind, 'windows');
   assert.equal(desktop.source, 'desktop-29');
   assert.equal(desktop.details, internalDomain);
+  const filters = { target: '', kind: '', coverage: '', search: '' };
+  const exported = exportEstate(db, allowed, filters, now);
+  assert.equal(exported.count, 20_832);
+  assert.deepEqual(exported.filters, filters);
+  assert.deepEqual(exported.assets.slice(0, 25), search({}).results);
+  assert.equal(new Set(exported.assets.map(row => row.id)).size, exported.count);
+  assert.equal(exported.assets.filter(row => row.kind === 'windows').length, 20_000);
+  assert.ok(exported.assets.every(row => row.target !== 'restricted'));
+  const moreApplications = Array.from({ length: 4_169 }, (_, index) => ({
+    target: 'additional-' + index, scope: 'additional-' + index,
+    kubernetes: { application: 'additional-' + index, namespace: 'fixture' },
+  }));
+  assert.throws(() => exportEstate(db, allowed.concat(moreApplications), filters, now), /Narrow the export/);
+  const narrowExport = exportEstate(db, allowed.concat(moreApplications), { ...filters, kind: 'windows', target: 'external' }, now);
+  assert.equal(narrowExport.count, 20_000);
   assert.equal(search({ kind: 'windows', target: 'internal' }).results.length, 0);
   assert.equal(searchEstate(db, allowed, { ...options, kind: 'windows', coverage: 'stale', search: desktop.name },
     Date.parse(desktop.observed) + 3_600_001).results[0].id, desktop.id);
