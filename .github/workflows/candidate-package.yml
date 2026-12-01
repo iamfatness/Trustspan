@@ -19,6 +19,8 @@ jobs:
     runs-on: ubuntu-26.04
     needs: [control, rsa]
     timeout-minutes: 12
+    outputs:
+      package-version: ${{ steps.version.outputs.value }}
     permissions:
       contents: read
       id-token: write
@@ -30,6 +32,11 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
+      - name: Validate the package version
+        id: version
+        run: |
+          test "$(node -p 'require("./package.json").version')" = "$RELEASE_VERSION"
+          echo "value=$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           name: trustspan-release-rehearsals
@@ -53,7 +60,6 @@ jobs:
       - name: Build distributable assets and bind verified evidence
         run: |
           set -euo pipefail
-          test "$(node -p 'require("./package.json").version')" = "$RELEASE_VERSION"
           mkdir -p dist "$RUNNER_TEMP/cli"
           image="trustspan-coordinator:$RELEASE_VERSION"
           docker build --platform linux/amd64 -f deploy/coordinator.Dockerfile -t "$image" .
@@ -206,3 +212,8 @@ jobs:
               node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-binding
               node test/control/verify-rsa-matrix.mjs /rsa "$1"
             ' offline-verification "$GITHUB_SHA"
+  packaged-rsa:
+    needs: build
+    uses: ./.github/workflows/rsa-cutover.yml
+    with:
+      package-version: ${{ needs.build.outputs.package-version }}

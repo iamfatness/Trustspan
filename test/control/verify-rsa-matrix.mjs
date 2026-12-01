@@ -18,20 +18,26 @@ const trust = new Set();
 const challenges = new Set();
 const revisions = new Set();
 const anchors = new Set();
+const legacy = flag === '--allow-legacy';
+
+function evidencePath(name, values) {
+  return join(folder, scenario.evidenceFiles[name].replace(/\{(\w+)\}/g, (_, key) => values[key]));
+}
+
 for (const target of ids) {
   let independent;
   let overlapScope;
   for (const ordinal of scenario.rehearsals) {
-    const path = join(folder, target, String(ordinal));
-    const matrix = readJson(join(path, 'matrix.json'));
+    const location = { target, ordinal };
+    const matrix = readJson(evidencePath('matrix', location));
     assert.equal(matrix.ordinal, ordinal);
     assert.equal(matrix.sourceCommit, sourceCommit);
     assert.deepEqual(Object.keys(matrix.continuity), [target]);
     const { namespace, cluster, priorReleases } = matrix.continuity[target];
     assert.match(namespace, /^[a-f0-9]{64}$/);
     assert.match(cluster, /^[a-f0-9]{64}$/);
-    assert.equal(priorReleases, (ordinal - 1) * 2);
-    const scope = verificationScope(readJson(join(path, target + '-trust.json')));
+    assert.equal(priorReleases, (ordinal - 1) * (legacy ? 2 : 3));
+    const scope = verificationScope(readJson(evidencePath('scope', location)));
     assert.equal(scope.selected.targetId, target);
     assert.equal(scope.selected.profile, rsaRetirementProfile);
     assert.equal(scope.selected.policySha256, policySha256);
@@ -40,16 +46,31 @@ for (const target of ids) {
     const identity = { namespace, cluster, target: scope.selected.targetSha256, coordinator: scope.verification.coordinatorKey };
     independent ??= identity;
     assert.deepEqual(identity, independent, 'The staging system or its enrolled identity changed between runs');
-    const records = ['blocked', 'recovered'].map(status => {
-      const document = readJson(join(path, target + '-rsa-' + status + '.json'));
+    const readRelease = name => {
+      const document = readJson(evidencePath(name, location));
       const record = verifyReleaseExport(document, scope);
-      assert.equal(replay(document.events, scope).state.proposal.sourceCommit, sourceCommit);
-      return record;
-    });
-    assert.equal(records[0].status, 'blocked');
-    assert.equal(records[0].finding, 'upstream-rsa-retirement');
-    assert.equal(records[1].status, 'rolled-back');
-    assert.deepEqual(records[1].timeline.map(({ action }) => action),
+      const { proposal } = replay(document.events, scope).state;
+      assert.equal(proposal.sourceCommit, sourceCommit);
+      return { record, proposal };
+    };
+    const { record: blocked } = readRelease('blocked');
+    assert.equal(blocked.status, 'blocked');
+    assert.equal(blocked.finding, 'upstream-rsa-retirement');
+    const { record: recovered, proposal: corrected } = readRelease('recovered');
+    if (!legacy) {
+      const { record: stale, proposal } = readRelease('staleClient');
+      assert.equal(stale.status, 'blocked');
+      assert.equal(stale.finding, 'upstream-tls');
+      assert.deepEqual(stale.timeline.map(({ action }) => action), ['propose']);
+      const { payload: observation } = openSignedEnvelope(proposal.candidate, 'observation', scope.trust.evidenceKeys);
+      assert.equal(observation.checks.find(check => check.id === 'upstream-tls').reason, 'untrusted-chain');
+      assert.equal(observation.checks.find(check => check.id === 'client-tls').verdict, 'pass');
+      assert.equal(proposal.baselineGit, corrected.baselineGit);
+      assert.notEqual(proposal.candidateGit, corrected.candidateGit);
+      assert.ok(stale.timeline[0].at < recovered.timeline[0].at);
+    }
+    assert.equal(recovered.status, 'rolled-back');
+    assert.deepEqual(recovered.timeline.map(({ action }) => action),
       ['propose', 'approve', 'promote', 'receipt', 'observe', 'observe', 'rollback', 'receipt', 'observe']);
   }
   verifyOverlap(target, overlapScope);
@@ -60,14 +81,13 @@ assert.equal(clusters.size, ids.length, 'The targets share a Kubernetes control 
 assert.equal(trust.size, ids.length, 'The targets share a signing identity');
 
 function verifyOverlap(target, scope) {
-  const overlaps = join(folder, target, 'trust-overlap');
   const roots = new Map();
   let firstObservedAt;
   let lastObservedAt;
   for (const [phase, authentication, cohort] of scenario.phases) {
-    const document = readJson(join(overlaps, phase + '.json'));
+    const document = readJson(evidencePath('overlap', { target, phase }));
     let evidence = document;
-    if (flag !== '--allow-legacy' || Object.hasOwn(document, 'signature')) {
+    if (!legacy || Object.hasOwn(document, 'signature')) {
       const { payload } = openSignedEnvelope(document, 'acceptance-trust-overlap', scope.trust.evidenceKeys);
       assert.equal(payload.schemaVersion, 1);
       assert.equal(payload.evidenceClass, scenario.evidenceClass);
@@ -117,6 +137,6 @@ function verifyOverlap(target, scope) {
   }
 }
 
-console.log(flag === '--allow-legacy'
+console.log(legacy
   ? 'Verified signed rehearsals and checked trust-overlap observations in legacy mode for owned staging.'
   : 'Verified signed rehearsals and signed trust-overlap observations per independent owned staging cluster.');

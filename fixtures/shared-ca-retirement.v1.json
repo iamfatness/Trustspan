@@ -10,8 +10,10 @@
   "workloadOutcome": "The gateway returns the expected fixture workload response",
   "rehearsals": [1, 2, 3],
   "evidenceFiles": {
+    "matrix": "{target}/{ordinal}/matrix.json",
     "scope": "{target}/{ordinal}/{target}-trust.json",
     "blocked": "{target}/{ordinal}/{target}-rsa-blocked.json",
+    "staleClient": "{target}/{ordinal}/{target}-rsa-stale-client.json",
     "recovered": "{target}/{ordinal}/{target}-rsa-recovered.json",
     "overlap": "{target}/trust-overlap/{phase}.json"
   },

@@ -57,7 +57,7 @@
 
 Use the [packaged operator kit](candidate-package.md) with the [partner outage](../fixtures/partner-outage.v1.json) and [shared CA retirement](../fixtures/shared-ca-retirement.v1.json) manifests. The partner outage uses local fixtures. The CA cutover uses two independently provisioned owned staging clusters. The [pilot plan](trust-observability-plan.md#pilot-and-measurement) selects partner order acknowledgment for the first controlled run and records the read-only enrollment path. Live tenant evidence is pending an external workflow owner and scoped access.
 
-Record the exact candidate's clean-install job and offline verification results before moving Phase 0 to complete. For shared CA retirement, also record a single scenario joining the held stale consumer, resumed transition and recovery revision across the two environments. The current CA gateway rehearsals and isolated emergency rotation fixture provide separate evidence for these behaviors.
+Record the exact candidate's clean-install job and offline verification results before moving Phase 0 to complete. The shared CA rehearsal holds a gateway with a stale bundle, requires approval of a corrected revision, and verifies a recovery revision under the same policy in each staging environment. The candidate workflow repeats the cutover using the coordinator files and locked dependencies extracted from the verified image on fresh staging runners.
 
 ## How to Update This Agenda
 

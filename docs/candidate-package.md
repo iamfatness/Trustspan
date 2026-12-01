@@ -96,13 +96,15 @@ node test/control/verify-delegated-action.mjs /path/to/delegated-agent-action.js
 
 ## Verify the shared CA cutover on a current candidate
 
-The [shared CA retirement manifest](../fixtures/shared-ca-retirement.v1.json) defines the two observer locations, policy, expected checks, and evidence files. This is **owned staging** evidence from two independent disposable Kubernetes clusters. Each cluster has three signed policy and recovery rehearsals and five gateway observations in its `trust-overlap` directory. The enrolled observer signs each overlap observation along with its source commit, phase, collection time and manifest digest. The verifier checks acceptance of both chains during overlap, rejection of the retired upstream chain while ingress TLS still works, and successful workload delivery using the replacement chain.
+The [shared CA retirement manifest](../fixtures/shared-ca-retirement.v1.json) defines the two observer locations, policy, expected checks, and evidence files. This is **owned staging** evidence from two independent disposable Kubernetes clusters. Each cluster has three signed rehearsals that block a stale downstream trust bundle, approve a corrected revision, and exercise a recovery revision under the active retirement policy. Each cluster also has five gateway observations in its `trust-overlap` directory. The enrolled observer signs each overlap observation along with its source commit, phase, collection time and manifest digest. The verifier checks acceptance of both chains during overlap, rejection of the retired upstream chain while ingress TLS still works, and successful workload delivery using the replacement chain.
 
 Run from the extracted CLI after unpacking the RSA evidence archive. Use the authenticated release manifest to establish trust in the archive and its bundled public verification keys. The verification commands require local files only. The independent package job runs both scenario verifiers in a container with networking disabled.
 
 ```sh
 node test/control/verify-rsa-matrix.mjs /path/to/extracted-rsa-evidence "$(cat /path/to/SOURCE_COMMIT)"
 ```
+
+For release acceptance, the candidate workflow also extracts the exact coordinator image's application files and installed dependencies onto fresh staging runners and repeats all three cutovers per location. A separate job verifies those new exports with networking disabled. The Helm install job verifies the image and chart on a clean cluster.
 
 For archives through RC 23, use that release's source checkout and verifier. When using this kit to inspect those archives, add `--allow-legacy` to check the older overlap observations alongside the signed release histories.
 
