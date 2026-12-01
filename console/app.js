@@ -831,8 +831,15 @@ function paintInboxDetail(incident, initialReport) {
   const notification = put(facts, 'dd', 'Loading notification status…');
   put(facts, 'dt', 'Next safe action');
   const next = put(facts, 'dd', 'Loading response guidance…');
+  next.tabIndex = -1;
   put(facts, 'dt', 'Recovery requires');
   const recovery = put(facts, 'dd', 'Loading recovery checks…');
+  const rollbackUpdate = put(pane, 'div', '', 'incident-rollback-update');
+  const rollbackNotice = put(rollbackUpdate, 'p', '', 'notice');
+  rollbackNotice.setAttribute('role', 'status');
+  const reviewRollback = put(rollbackUpdate, 'button', 'Review rollback update', 'plain');
+  reviewRollback.type = 'button';
+  reviewRollback.hidden = true;
   const requirements = put(pane, 'section', '');
   requirements.hidden = true;
   const related = put(pane, 'section', '');
@@ -852,7 +859,11 @@ function paintInboxDetail(incident, initialReport) {
     if (incident.findingCount > incident.findings.length) put(findings, 'p',
       'See response and history for all ' + incident.findingCount + ' affected checks.', 'meta');
   }
+  let stopRollbackWatch;
   paintIncident(pane, incident.target, { id: incident.workflow, incident }, true, report => {
+    stopRollbackWatch?.();
+    rollbackNotice.textContent = '';
+    reviewRollback.hidden = true;
     const response = report?.response;
     if (!response) {
       impact.textContent = 'Business impact unavailable';
@@ -898,86 +909,108 @@ function paintInboxDetail(incident, initialReport) {
         }
       }
     }
-    changes.replaceChildren();
-    const rollbacks = response.windowsRollbacks ?? [];
-    const requests = response.rollbackRequests ?? [];
-    const canRequest = !response.reconcileOnly && role === 'operator' && rollbacks.length > 0;
-    changes.hidden = !canRequest && !requests.length;
-    if (!changes.hidden) {
-      const credential = token;
-      const downloadApproval = (parent, proposal) => {
-        const receipt = put(parent, 'button', 'Download rollback approval request', 'plain');
-        receipt.type = 'button';
-        receipt.addEventListener('click', () => downloadTrustRecord('iis-approval-' + proposal.id.slice(0, 12), proposal));
-        return receipt;
-      };
-      const rollbackStatus = status => status === 'pending' ? 'Awaiting independent approval' :
-        ({ approved: 'Approved', queued: 'Queued' })[status] ?? label(status);
-      put(changes, 'h3', 'Windows rollback approval');
-      for (const record of requests) {
-        const { proposal } = record;
-        const requestPanel = put(changes, 'details', '', 'trust-draft');
-        const summary = put(requestPanel, 'summary', proposal.binding.hostname + ' · ' + rollbackStatus(record.status));
-        put(requestPanel, 'p', proposal.reason, 'meta');
-        if (record.canQueue) {
-          put(requestPanel, 'p', 'Listener · ' + proposal.binding.hostname + ':' + proposal.binding.port, 'meta');
-          put(requestPanel, 'p', 'Configured certificate · ' + proposal.before, 'meta trust-fingerprint');
-          put(requestPanel, 'p', 'Rollback certificate · ' + proposal.after, 'meta trust-fingerprint');
-          const queueForm = put(requestPanel, 'form', '', 'trust-form');
-          trustAction(queueForm, 'Queue approved rollback', async () => {
-            const queued = await request('/' + incident.target + '/' + incident.workflow + '/incident-rollback-queue',
-              credential, { incident: incident.id, request: proposal.id }, workflowRoute);
-            record.status = queued.status;
-            record.canQueue = false;
-            summary.textContent = proposal.binding.hostname + ' · ' + rollbackStatus(record.status);
-            queueForm.replaceChildren();
-            put(queueForm, 'p', 'Rollback queued for the pinned Windows runner', 'meta').setAttribute('role', 'status');
+    let rollbacks = response.windowsRollbacks ?? [];
+    let requests = response.rollbackRequests ?? [];
+    let rollbackUpdateAction = '';
+    function paintRollbackPanel() {
+      changes.replaceChildren();
+      const canRequest = !response.reconcileOnly && role === 'operator' && rollbacks.length > 0;
+      changes.hidden = !canRequest && !requests.length;
+      if (!changes.hidden) {
+        const credential = token;
+        const downloadApproval = (parent, proposal) => {
+          const receipt = put(parent, 'button', 'Download rollback approval request', 'plain');
+          receipt.type = 'button';
+          receipt.addEventListener('click', () => downloadTrustRecord('iis-approval-' + proposal.id.slice(0, 12), proposal));
+          return receipt;
+        };
+        const rollbackStatus = status => status === 'pending' ? 'Awaiting independent approval' :
+          ({ approved: 'Approved', queued: 'Queued' })[status] ?? label(status);
+        put(changes, 'h3', 'Windows rollback approval');
+        for (const record of requests) {
+          const { proposal } = record;
+          const requestPanel = put(changes, 'details', '', 'trust-draft');
+          const summary = put(requestPanel, 'summary', proposal.binding.hostname + ' · ' + rollbackStatus(record.status));
+          put(requestPanel, 'p', proposal.reason, 'meta');
+          if (record.canQueue) {
+            put(requestPanel, 'p', 'Listener · ' + proposal.binding.hostname + ':' + proposal.binding.port, 'meta');
+            put(requestPanel, 'p', 'Configured certificate · ' + proposal.before, 'meta trust-fingerprint');
+            put(requestPanel, 'p', 'Rollback certificate · ' + proposal.after, 'meta trust-fingerprint');
+            const queueForm = put(requestPanel, 'form', '', 'trust-form');
+            trustAction(queueForm, 'Queue approved rollback', async () => {
+              const queued = await request('/' + incident.target + '/' + incident.workflow + '/incident-rollback-queue',
+                credential, { incident: incident.id, request: proposal.id }, workflowRoute);
+              record.status = queued.status;
+              record.canQueue = false;
+              summary.textContent = proposal.binding.hostname + ' · ' + rollbackStatus(record.status);
+              queueForm.replaceChildren();
+              put(queueForm, 'p', 'Rollback queued for the pinned Windows runner', 'meta').setAttribute('role', 'status');
+              updateNextAction();
+              summary.focus();
+            }, false);
+          }
+          const receipt = record.status === 'pending' ? downloadApproval(requestPanel, proposal) : null;
+          if (response.reconcileOnly || role !== 'approver' || record.status !== 'pending') continue;
+          const form = put(requestPanel, 'form', '', 'trust-form');
+          const signed = put(put(form, 'label', 'Signed rollback approval', 'trust-field'), 'input', '');
+          signed.type = 'file';
+          signed.accept = '.json,application/json';
+          signed.required = true;
+          trustAction(form, 'Submit signed rollback approval', async () => {
+            if (signed.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
+            const approved = await request('/' + incident.target + '/iis-deployment?id=' + proposal.id + '&operation=approve',
+              credential, JSON.parse(await signed.files[0].text()), '/trust-settings');
+            record.status = approved.status;
+            summary.textContent = proposal.binding.hostname + ' · ' + rollbackStatus(approved.status);
+            receipt.remove();
+            form.replaceChildren();
+            put(form, 'p', 'Independent approval recorded', 'meta').setAttribute('role', 'status');
             updateNextAction();
             summary.focus();
           }, false);
         }
-        const receipt = record.status === 'pending' ? downloadApproval(requestPanel, proposal) : null;
-        if (response.reconcileOnly || role !== 'approver' || record.status !== 'pending') continue;
-        const form = put(requestPanel, 'form', '', 'trust-form');
-        const signed = put(put(form, 'label', 'Signed rollback approval', 'trust-field'), 'input', '');
-        signed.type = 'file';
-        signed.accept = '.json,application/json';
-        signed.required = true;
-        trustAction(form, 'Submit signed rollback approval', async () => {
-          if (signed.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
-          const approved = await request('/' + incident.target + '/iis-deployment?id=' + proposal.id + '&operation=approve',
-            credential, JSON.parse(await signed.files[0].text()), '/trust-settings');
-          record.status = approved.status;
-          summary.textContent = proposal.binding.hostname + ' · ' + rollbackStatus(approved.status);
-          receipt.remove();
-          form.replaceChildren();
-          put(form, 'p', 'Independent approval recorded', 'meta').setAttribute('role', 'status');
-          updateNextAction();
-          summary.focus();
-        }, false);
+        if (canRequest) put(changes, 'p', 'Review the predecessor and request independent approval before any host change.', 'meta');
+        for (const candidate of canRequest ? rollbacks : []) {
+          const listener = { ldaps: 'AD DS', winrm: 'WinRM' }[candidate.listener] ?? 'IIS';
+          const option = put(changes, 'details', '', 'trust-draft');
+          put(option, 'summary', [listener, candidate.hostname, 'Port ' + candidate.port].join(' · '));
+          put(option, 'p', 'Configured certificate · ' + candidate.replacing, 'meta trust-fingerprint');
+          put(option, 'p', 'Rollback certificate · ' + candidate.restoring, 'meta trust-fingerprint');
+          const form = put(option, 'form', '', 'trust-form');
+          const reason = put(put(form, 'label', 'Rollback reason', 'trust-field'), 'textarea', '');
+          reason.required = true;
+          reason.minLength = 10;
+          reason.maxLength = 1100;
+          trustAction(form, 'Request rollback approval', async () => {
+            const result = await request('/' + incident.target + '/' + incident.workflow + '/incident-rollback',
+              credential, { incident: incident.id, deployment: candidate.id, reason: reason.value }, workflowRoute);
+            requests.unshift(result);
+            form.replaceChildren();
+            put(form, 'p', 'Rollback requested · Awaiting independent approval', 'meta').setAttribute('role', 'status');
+            downloadApproval(form, result.proposal);
+            updateNextAction();
+          }, false);
+        }
       }
-      if (canRequest) put(changes, 'p', 'Review the predecessor and request independent approval before any host change.', 'meta');
-      for (const candidate of canRequest ? rollbacks : []) {
-        const listener = { ldaps: 'AD DS', winrm: 'WinRM' }[candidate.listener] ?? 'IIS';
-        const option = put(changes, 'details', '', 'trust-draft');
-        put(option, 'summary', [listener, candidate.hostname, 'Port ' + candidate.port].join(' · '));
-        put(option, 'p', 'Configured certificate · ' + candidate.replacing, 'meta trust-fingerprint');
-        put(option, 'p', 'Rollback certificate · ' + candidate.restoring, 'meta trust-fingerprint');
-        const form = put(option, 'form', '', 'trust-form');
-        const reason = put(put(form, 'label', 'Rollback reason', 'trust-field'), 'textarea', '');
-        reason.required = true;
-        reason.minLength = 10;
-        reason.maxLength = 1100;
-        trustAction(form, 'Request rollback approval', async () => {
-          const result = await request('/' + incident.target + '/' + incident.workflow + '/incident-rollback',
-            credential, { incident: incident.id, deployment: candidate.id, reason: reason.value }, workflowRoute);
-          requests.unshift(result);
-          form.replaceChildren();
-          put(form, 'p', 'Rollback requested · Awaiting independent approval', 'meta').setAttribute('role', 'status');
-          downloadApproval(form, result.proposal);
+    }
+    paintRollbackPanel();
+    if (event.open && (role === 'operator' || role === 'approver' || requests.length)) {
+      stopRollbackWatch = watchIncidentRollback(incident, rollbackNotice, reviewRollback,
+        () => ({ open: event.open, reconcileOnly: response.reconcileOnly, requests: requests.map(({ proposal, status, canQueue }) =>
+          ({ id: proposal.id, status, canQueue: Boolean(canQueue) })) }),
+        updated => {
+          rollbacks = updated.windowsRollbacks ?? [];
+          requests = updated.rollbackRequests ?? [];
+          paintRollbackPanel();
           updateNextAction();
-        }, false);
-      }
+          const heading = changes.querySelector('h3');
+          if (heading) heading.tabIndex = -1;
+          (heading ?? next).focus();
+        }, action => {
+          if (rollbackUpdateAction === action) return;
+          rollbackUpdateAction = action;
+          updateNextAction();
+        });
     }
     related.replaceChildren();
     const relationships = response.relationships;
@@ -1032,7 +1065,7 @@ function paintInboxDetail(incident, initialReport) {
         !event.open ? 'Review the passing checks and the actions that restored the operation.' :
         waiting.some(item => item.status === 'policy-violation') ? 'Keep the affected change on hold and review the policy violation with the support group.' :
         credentialDenied ? 'Ask the support group to verify the credential denial and prepare an approved replacement.' :
-        rollbackStep || (delivery.status === 'unrouted' ? 'Contact the support group directly and ask an integration admin to check its notification route.' :
+        rollbackUpdateAction || rollbackStep || (delivery.status === 'unrouted' ? 'Contact the support group directly and ask an integration admin to check its notification route.' :
           waiting.some(item => item.status === 'broken') ? 'Review the failing location with the support group before choosing a change or rollback.' :
           waiting.length ? 'Request a fresh signed check from each unverified location.' :
           otherOwner ? 'Ask ' + otherOwner + ' for fresh passing evidence at the other required locations.' :
@@ -1076,6 +1109,70 @@ function paintInboxDetail(incident, initialReport) {
     }
   }, initialReport);
   title.focus();
+}
+
+function watchIncidentRollback(incident, notice, review, current, render, setNextAction) {
+  const version = incidentDetailGeneration;
+  const credential = token;
+  const base = '/' + incident.target + '/' + incident.workflow + '/incident';
+  const query = '?id=' + incident.id;
+  let stopped = false;
+  let busy = false;
+  const watching = () => !stopped && version === incidentDetailGeneration && credential === token && view === 'incidents';
+  function show(message, canReview, action = canReview ? 'Review the updated rollback status.' : '') {
+    review.hidden = !canReview;
+    if (notice.textContent !== message) notice.textContent = message;
+    setNextAction(action);
+  }
+  const stateChanged = (loaded, latest) => loaded.open !== latest.open || loaded.reconcileOnly !== latest.reconcileOnly;
+  const refreshNotice = () => show('Incident state changed.', false, 'Refresh the incident to review its current response.');
+  async function poll() {
+    if (!watching()) return;
+    if (!document.hidden && !busy) {
+      const loaded = current();
+      const baseline = JSON.stringify(loaded);
+      try {
+        const latest = await request(base + '-rollbacks' + query, credential, undefined, workflowRoute, AbortSignal.timeout(8_000));
+        if (watching() && !document.hidden && !busy && JSON.stringify(current()) === baseline) {
+          if (stateChanged(loaded, latest)) refreshNotice();
+          else if (JSON.stringify(latest.requests) === JSON.stringify(loaded.requests)) show('', false);
+          else {
+            const ready = latest.requests.some(row => row.canQueue && !loaded.requests.some(prior => prior.id === row.id && prior.canQueue));
+            show(ready ? 'Independent rollback approval received.' : 'Windows rollback status changed.', true);
+          }
+        }
+      } catch {
+        // A transient status check must leave the current incident and any drafts available.
+      }
+    }
+    if (watching()) timer = setTimeout(poll, 10_000);
+  }
+  review.onclick = async () => {
+    const loaded = current();
+    busy = true;
+    review.disabled = true;
+    try {
+      const report = await request(base + query, credential, undefined, workflowRoute, AbortSignal.timeout(8_000));
+      if (!watching()) return;
+      if (stateChanged(loaded, { open: report.events.at(-1).open, reconcileOnly: report.response.reconcileOnly })) refreshNotice();
+      else if (JSON.stringify(current()) === JSON.stringify(loaded)) {
+        render(report.response);
+        show('', false);
+      }
+    } catch {
+      if (watching()) show('Unable to load the rollback update. Try again.', true);
+    } finally {
+      if (watching()) review.disabled = false;
+      busy = false;
+    }
+  };
+  let timer = setTimeout(poll, 10_000);
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    review.disabled = false;
+    review.onclick = null;
+  };
 }
 
 function incidentPageState({ offset, next, incidents }) {

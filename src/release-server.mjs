@@ -663,6 +663,14 @@ async function handle(req, res) {
       }
       return json(res, 200, report);
     }
+    if (req.method === 'GET' && action === 'incident-rollbacks') {
+      const incident = trust.latestIncidentEvent(target, id, url.searchParams.get('id'));
+      const reconcileOnly = !writable();
+      const queueOperator = incident.open && !reconcileOnly ? principal : null;
+      const requests = iisDeployments.incidentRollbackRequests(target, incident.id, queueOperator)
+        .map(({ proposal, status, canQueue }) => ({ id: proposal.id, status, canQueue }));
+      return json(res, 200, { open: incident.open, reconcileOnly, requests });
+    }
     if (req.method === 'GET' && action === 'incident-export') return json(res, 200, trust.exportIncident(target, id, url.searchParams.get('id')));
     if (req.method === 'GET' && action === 'health-export') return json(res, 200, trust.healthReport(target, id));
     if (req.method === 'GET' && action === 'runtime-report') return json(res, 200, trust.runtimeReport(target, id));

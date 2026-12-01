@@ -41,6 +41,7 @@ export class TrustOperations {
       'CREATE TABLE IF NOT EXISTS trust_incidents (scope TEXT NOT NULL, workflow TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(scope,workflow));' +
       "CREATE INDEX IF NOT EXISTS trust_incidents_queue ON trust_incidents(scope,json_extract(document,'$.open'),json_extract(document,'$.at') DESC);" +
       'CREATE TABLE IF NOT EXISTS trust_incident_events (scope TEXT NOT NULL,workflow TEXT NOT NULL,document TEXT NOT NULL);' +
+      "CREATE INDEX IF NOT EXISTS trust_incident_history ON trust_incident_events(scope,workflow,json_extract(document,'$.id'));" +
       'CREATE TABLE IF NOT EXISTS trust_incident_checks (scope TEXT NOT NULL,event TEXT NOT NULL,document TEXT NOT NULL, PRIMARY KEY(scope,event));' +
       'CREATE TABLE IF NOT EXISTS trust_incident_actions (scope TEXT NOT NULL,incident TEXT NOT NULL,action TEXT NOT NULL,document TEXT NOT NULL,' +
       ' PRIMARY KEY(scope,incident,action));' +
@@ -602,6 +603,15 @@ export class TrustOperations {
       " WHERE scope=? AND json_extract(document,'$.id')=? ORDER BY rowid").all(scope, id)
       .map(({ id, attempts, sent_at, kind }) => ({ id, attempts, deliveredAt: sent_at, kind }));
     return { id, events, actions, deliveries };
+  }
+
+  latestIncidentEvent(target, workflow, id) {
+    assert.match(id, sha256, 'Choose an incident');
+    const scope = this.scope(target).selected.targetSha256;
+    const row = this.db.prepare("SELECT document FROM trust_incident_events WHERE scope=? AND workflow=? " +
+      "AND json_extract(document,'$.id')=? ORDER BY rowid DESC LIMIT 1").get(scope, workflow, id);
+    assert.ok(row, 'Incident is outside this workflow or target');
+    return parsed(row);
   }
 
   incidentResponse(target, id, incidentId, now = Date.now()) {

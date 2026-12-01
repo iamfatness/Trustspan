@@ -108,6 +108,7 @@ async function incidentRollbackBrowser(origin, incident, operatorToken, approver
         const downloaded = page.waitForEvent('download');
         await detail.getByRole('button', { name: 'Download rollback approval request' }).click();
         assert.deepEqual(JSON.parse(readFileSync(await (await downloaded).path(), 'utf8')), result.proposal);
+        await detail.getByLabel('Mitigation note').fill('Draft notes for the Windows team');
         return result;
       },
       async approve(signed) {
@@ -137,8 +138,21 @@ async function incidentRollbackBrowser(origin, incident, operatorToken, approver
             await detail.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'incident-approval-' + width + '.png') });
           }
         }
-        await requester.page.getByRole('button', { name: 'Refresh', exact: true }).click();
+        const draft = requester.detail.getByLabel('Mitigation note');
+        await requester.detail.getByText('Independent rollback approval received.', { exact: true }).waitFor();
+        await requester.detail.getByText('Review the updated rollback status.', { exact: true }).waitFor();
+        assert.equal(await draft.inputValue(), 'Draft notes for the Windows team');
+        assert.ok(await draft.evaluate(node => node === document.activeElement));
+        assert.equal(await requester.detail.getByRole('button', { name: 'Queue approved rollback', includeHidden: true }).count(), 0);
+        if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+          assert.ok(await requester.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+          await requester.detail.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'incident-approval-notice-390.png') });
+        }
+        await requester.detail.getByRole('button', { name: 'Review rollback update' }).click();
         await requester.detail.getByText(host + ' · Approved', { exact: true }).waitFor();
+        assert.equal(await draft.inputValue(), 'Draft notes for the Windows team');
+        const heading = requester.detail.getByRole('heading', { name: 'Windows rollback approval' });
+        assert.ok(await heading.evaluate(node => node === document.activeElement));
         assert.equal(await detail.getByRole('button', { name: 'Queue approved rollback', includeHidden: true }).count(), 0);
         return result;
       },
@@ -245,6 +259,11 @@ async function approveIncidentRollbackOverHttp(input) {
       const report = await request(roleToken, incidentRoute);
       assert.equal(report.response.rollbackRequests[0].canQueue, false);
     }
+    const pollRoute = workflowRoute + 'incident-rollbacks?id=' + input.incident;
+    assert.deepEqual(await request(operatorToken, pollRoute), { open: true, reconcileOnly: false,
+      requests: [{ id: rollback.id, status: 'approved', canQueue: true }] });
+    assert.equal((await request(otherOperatorToken, pollRoute)).requests[0].canQueue, false);
+    await request(operatorToken, workflowRoute + 'incident-rollbacks?id=' + hash('unrelated incident'), undefined, 409);
     await request(approverToken, queueRoute, queueInput, 403);
     assert.match((await request(otherOperatorToken, queueRoute, queueInput, 409)).error, /requesting deployment operator/);
     assert.match((await request(operatorToken, queueRoute, { ...queueInput, request: input.deployment }, 409)).error, /different incident/);
