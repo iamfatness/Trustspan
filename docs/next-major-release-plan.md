@@ -36,7 +36,7 @@ Measure coverage as the share of required paths for critical workflows that have
 
 ## Enterprise operator release acceptance
 
-The published candidate is Trustspan 2.0 RC 22, built from `e08f4032d8bf8a8a1a731cc320ed3e829f31ffb3`. The tagged download includes the branded console, resettable demo, facilitator tool, and operator guide. GitHub verified the package on a clean Kubernetes cluster. The live evidence site links to the same candidate. [Release and attestations](https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0-rc.22) · [Clean install run](https://github.com/iamfatness/Trustspan/actions/runs/46645188591) · [Live evidence](https://trustspan.app/evidence/)
+The prior acceptance baseline was Trustspan 2.0 RC 22, built from `e08f4032d8bf8a8a1a731cc320ed3e829f31ffb3`. The tagged download includes the branded console, resettable demo, facilitator tool, and operator guide. GitHub verified the package on a clean Kubernetes cluster. RC 23 includes the later notification-isolation and CertCentral setup changes. The live evidence site links to the packaged candidate. [RC 23 release and attestations](https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0-rc.23) · [Clean install run](https://github.com/iamfatness/Trustspan/actions/runs/46645188591) · [Live evidence](https://trustspan.app/evidence/)
 
 | Exit requirement | Status | Evidence |
 | --- | --- | --- |
