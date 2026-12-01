@@ -24,7 +24,7 @@ The coordinator uses one writer and a Recreate rollout. Plan for a brief interru
 | --- | --- | --- |
 | [Checked-in evidence JSON](../site/evidence/) other than `https-pilot-v1.json), and both [public demo JSON reports](../site/demo/) | Fixture | Local or CI-controlled workloads, identity providers, simulated provider APIs, and synthetic business outcomes. Real protocol handshakes inside these runs retain the fixture classification. |
 | `https-pilot-v1.json` | Owned staging | Requests to the project-controlled HTTPS test hostname. The upstream connection behind Cloudflare remains unknown. [HTTPS pilot report](../site/evidence/https-pilot-v1.json) |
-| `trustspan-release-evidence.zip` | Mixed | The numbered release-control histories use owned Kubernetes staging. The partner outage, delegated action, emergency rotation, artifact recovery, and Linux process reload reports use fixtures. |
+| `trustspan-release-evidence.zip` | Mixed | The numbered release-control histories use owned Kubernetes staging. The partner outage, delegated action, emergency rotation, artifact recovery, Linux process reload, and negotiated TLS transition reports use fixtures. |
 | `trustspan-rsa-evidence.zip` | Owned staging | Gateway workload and client observations from two independently provisioned Kubernetes clusters. |
 | Enterprise estate, notification and restore acceptance results | Fixture | Synthetic workloads and local receiver or browser tests. [Release acceptance record](next-major-release-plan.md#enterprise-operator-release-acceptance) |
 | Customer and tenant validation | Pending | The controlled pilot uses fixtures. External qualification requires a customer-owned target, scoped connector access and a workflow owner. |
@@ -130,6 +130,14 @@ node test/control/verify-reload-drill.mjs /path/to/process-reload-drill.json "$(
 ```
 
 The verifier reports the workflow revision, observer, freshness window, sample size, and observed intervals for distribution, reload, and first use. These intervals describe one fixture reload. The install runner repeats the drill and verifies both exports without network access.
+
+## Verify negotiated TLS transition counts
+
+The package carries `negotiated-transition.json` with 16 loopback TLS probes over two enrolled observer locations. Both observers exercise X25519, ML-KEM-768, and X25519+ML-KEM-768 against an HTTPS checkout. Each observer also records one rejected trust check and one inconclusive probe without a negotiated group. The verifier checks each reported sample against its signed probe receipt and reports the sample size, revision, observer locations, and freshness window.
+
+```sh
+node test/control/negotiated-transition.mjs --verify /path/to/negotiated-transition.json "$(cat /path/to/SOURCE_COMMIT)"
+```
 
 ## Verify emergency rotation and supply-chain recovery
 

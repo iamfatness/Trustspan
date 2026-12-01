@@ -54,13 +54,14 @@ jobs:
       - run: node test/trust-decisions.mjs
       - run: node test/trust-federated-access.mjs
       - run: node test/trust-telemetry.mjs --envoy
-      - name: Reproduce and verify the Linux process reload drill
+      - name: Reproduce the Linux reload and negotiated TLS transition drills
         env:
           TRUSTSPAN_RELOAD_DRILL_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/process-reload-drill.json
         run: |
           mkdir -p "$RUNNER_TEMP/recovery-scenarios"
           node test/control/process-consumer.mjs
           node test/control/verify-reload-drill.mjs "$TRUSTSPAN_RELOAD_DRILL_EVIDENCE" "$GITHUB_SHA"
+          node test/control/negotiated-transition.mjs --generate "$RUNNER_TEMP/recovery-scenarios/negotiated-transition.json" "$GITHUB_SHA"
       - run: node test/trust-graph.mjs
       - run: node test/trust-probe.mjs
       - run: node test/trust-dns.mjs

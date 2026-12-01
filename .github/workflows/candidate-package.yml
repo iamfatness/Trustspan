@@ -75,7 +75,7 @@ jobs:
             test/control/azure-dns.mjs test/control/azure-dnssec.mjs test/control/dnssec-proof.mjs test/control/windows-dns.mjs test/trust-dns.mjs \
             test/trust-federated-access.mjs test/control/certificate-transparency.mjs test/control/acme-protocol.mjs test/control/acme-retirement.mjs \
             test/control/google-ca.mjs \
-            test/trust-telemetry.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs test/control/verify-reload-drill.mjs \
+            test/trust-telemetry.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs test/control/verify-reload-drill.mjs test/control/negotiated-transition.mjs \
             | tar -xf - -C "$RUNNER_TEMP/cli"
           (
             cd "$RUNNER_TEMP/cli"
@@ -89,7 +89,8 @@ jobs:
           node test/control/verify-delegated-action.mjs rehearsal/delegated-agent-action.json "$GITHUB_SHA"
           node test/control/verify-recovery-scenarios.mjs rehearsal "$GITHUB_SHA"
           node test/control/verify-reload-drill.mjs rehearsal/process-reload-drill.json "$GITHUB_SHA"
-          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json process-reload-drill.json)
+          node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA"
+          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json process-reload-drill.json negotiated-transition.json)
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
           printf '%s\n' "$GITHUB_SHA" > dist/SOURCE_COMMIT
           (cd dist && sha256sum SOURCE_COMMIT *.tar.gz *.tgz *.zip *.spdx.json > SHA256SUMS)
@@ -214,6 +215,7 @@ jobs:
               node test/control/verify-rsa-matrix.mjs /rsa "$1"
               node test/control/verify-reload-drill.mjs /proof/process-reload-drill.json "$1"
               node test/control/verify-reload-drill.mjs /proof/installed-process-reload-drill.json "$1"
+              node test/control/negotiated-transition.mjs --verify /proof/negotiated-transition.json "$1"
             ' offline-verification "$GITHUB_SHA"
   packaged-rsa:
     needs: build
