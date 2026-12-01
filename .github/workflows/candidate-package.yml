@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 env:
-  RELEASE_VERSION: 2.0.0-rc.1
+  RELEASE_VERSION: 2.0.0-rc.2
 jobs:
   control:
     uses: ./.github/workflows/release-control.yml

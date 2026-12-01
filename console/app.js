@@ -133,7 +133,7 @@ function paintInventory(targets) {
   }
 }
 
-const estateNames = { domain: 'DNS zone', certificate: 'Certificate', kubernetes: 'Kubernetes application' };
+const estateNames = { domain: 'DNS zone', certificate: 'Certificate', windows: 'Windows host', kubernetes: 'Kubernetes application' };
 
 function syncEstateSelection() {
   const count = estateSelected.size;
@@ -143,6 +143,7 @@ function syncEstateSelection() {
     count + estatePage.results.filter(row => !estateSelected.has(row.id)).length > 1000;
   for (const input of byId('estate-results').querySelectorAll('input[type=checkbox]')) {
     input.checked = estateSelected.has(input.value);
+    input.disabled = !input.checked && count >= 1000;
     input.disabled = count >= 1000 && !input.checked;
   }
 }
@@ -176,7 +177,9 @@ async function searchEstatePage(offset = 0, applyFilters = true) {
         else estateSelected.delete(asset.id);
         syncEstateSelection();
       });
-      put(item, 'p', [estateNames[asset.kind], asset.target, asset.provider, asset.coverage, asset.details].filter(Boolean).join(' · '), 'meta');
+      const source = asset.kind === 'windows' ? asset.source : '';
+      put(item, 'p', [estateNames[asset.kind], asset.target, asset.provider, asset.coverage, asset.details, source]
+        .filter(Boolean).join(' · '), 'meta');
       if (asset.fingerprint) put(item, 'p', asset.fingerprint, 'meta trust-fingerprint');
     }
     byId('estate-bulk').hidden = !page.results.length && !estateSelected.size;

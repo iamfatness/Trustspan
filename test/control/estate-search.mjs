@@ -73,28 +73,6 @@ try {
   storeCertificates('external', 'public-acm', 'aws-acm', Array.from({ length: 180 }, (_, i) => leaf('public-' + i, domain(i))));
   storeCertificates('internal', 'private-ca', 'vault-pki', Array.from({ length: 260 }, (_, i) => leaf('internal-' + i, 'printer-' + i + '.corp.example')));
   storeCertificates('restricted', 'restricted-ca', 'vault-pki', [leaf('restricted', 'restricted.corp.example')]);
-  const started = performance.now();
-  const zones = all({ target: 'external', kind: 'domain' });
-  const publicCertificates = all({ target: 'external', kind: 'certificate' });
-  const privateCertificates = all({ target: 'internal', kind: 'certificate' });
-  const applications = all({ kind: 'kubernetes' });
-  assert.equal(zones.length, 320);
-  assert.equal(publicCertificates.length, 180);
-  assert.equal(privateCertificates.length, 260);
-  assert.equal(applications.length, 12);
-  assert.ok(zones.every(row => row.coverage === 'current'));
-  assert.deepEqual(search({ search: 'SITE-180.EXAMPLE' }).results.map(item => item.kind).sort(), ['certificate', 'domain']);
-  assert.deepEqual(search({ search: 'site-181.example' }).results.map(item => item.kind), ['domain']);
-  assert.deepEqual(search({ kind: 'certificate', search: hash('public-179') }).results.map(item => item.reference), ['public-179']);
-  assert.equal(search({ kind: 'kubernetes', coverage: 'enrolled', search: 'FULFILLMENT' }).results.length, 6);
-  assert.deepEqual(search({ search: 'restricted' }).results, []);
-  assert.throws(() => search({ target: 'restricted' }), /accessible target/);
-  db.prepare('UPDATE trust_issuer_snapshots SET error=? WHERE scope=? AND id=?')
-    .run('fixture unavailable', scopeFor('internal'), 'private-ca');
-  assert.equal(search({ kind: 'certificate', coverage: 'stale', search: 'printer-259.corp.example' }).results.length, 1);
-  console.log('Estate inventory verified 320 public zones, 180 public certificates, 260 internal certificates, and 12 enrolled Kubernetes applications in ' +
-    Math.round(performance.now() - started) + ' ms of in-process search checks.');
-
   const observer = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
     publicKeyEncoding: { type: 'spki', format: 'pem' } });
   const targetId = 'external';
@@ -122,6 +100,42 @@ try {
   }
   const directory = fleet.view(targetId, false, Date.now(), false);
   assert.equal(directory.sources.reduce((total, row) => total + row.hostCount, 0), 20_000);
+
+  const started = performance.now();
+  const zones = all({ target: 'external', kind: 'domain' });
+  const publicCertificates = all({ target: 'external', kind: 'certificate' });
+  const privateCertificates = all({ target: 'internal', kind: 'certificate' });
+  const applications = all({ kind: 'kubernetes' });
+  assert.equal(zones.length, 320);
+  assert.equal(publicCertificates.length, 180);
+  assert.equal(privateCertificates.length, 260);
+  assert.equal(applications.length, 12);
+  assert.ok(zones.every(row => row.coverage === 'current'));
+  assert.deepEqual(search({ search: 'SITE-180.EXAMPLE' }).results.map(item => item.kind).sort(), ['certificate', 'domain']);
+  assert.deepEqual(search({ search: 'site-181.example' }).results.map(item => item.kind), ['domain']);
+  assert.deepEqual(search({ kind: 'certificate', search: hash('public-179') }).results.map(item => item.reference), ['public-179']);
+  assert.equal(search({ kind: 'kubernetes', coverage: 'enrolled', search: 'FULFILLMENT' }).results.length, 6);
+  assert.deepEqual(search({ search: 'restricted' }).results, []);
+  assert.throws(() => search({ target: 'restricted' }), /accessible target/);
+  db.prepare('UPDATE trust_issuer_snapshots SET error=? WHERE scope=? AND id=?')
+    .run('fixture unavailable', scopeFor('internal'), 'private-ca');
+  assert.equal(search({ kind: 'certificate', coverage: 'stale', search: 'printer-259.corp.example' }).results.length, 1);
+  console.log('Estate inventory verified 320 public zones, 180 public certificates, 260 internal certificates, and 12 enrolled Kubernetes applications in ' +
+    Math.round(performance.now() - started) + ' ms of in-process search checks.');
+
+  const firstWindowsPage = search({ kind: 'windows' });
+  const secondWindowsPage = search({ kind: 'windows', offset: firstWindowsPage.next });
+  assert.equal(firstWindowsPage.results.length, 25);
+  assert.equal(firstWindowsPage.results[0].name, 'desktop-00001.internal.example');
+  assert.equal(secondWindowsPage.results[0].name, 'desktop-00026.internal.example');
+  const desktop = search({ search: 'DESKTOP-15000.INTERNAL.EXAMPLE', coverage: 'current' }).results[0];
+  assert.equal(desktop.kind, 'windows');
+  assert.equal(desktop.source, 'desktop-29');
+  assert.equal(desktop.details, internalDomain);
+  assert.equal(search({ kind: 'windows', target: 'internal' }).results.length, 0);
+  assert.equal(searchEstate(db, allowed, { ...options, kind: 'windows', coverage: 'stale', search: desktop.name },
+    Date.parse(desktop.observed) + 3_600_001).results[0].id, desktop.id);
+
 
   const owner = { id: 'payments', name: 'Payments support' };
   const entry = { id: 'checkout-service', name: 'Checkout service', ci: { id: 'checkout-service', owner, support: owner } };
@@ -155,6 +169,9 @@ try {
           maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60 } };
       return { ...row, configuration: { verification, argo } };
     });
+    // An upgraded database can have signed observations before the directory index exists.
+    db.prepare('DELETE FROM trust_windows_directory_indexed WHERE scope=? AND id=?').run(targetDigest, 'desktop-29');
+    db.prepare('DELETE FROM trust_windows_directory_hosts WHERE scope=? AND source=?').run(targetDigest, 'desktop-29');
     db.close();
     dbOpen = false;
     const { runEstateHttp } = await import('./estate-http-load.mjs');
