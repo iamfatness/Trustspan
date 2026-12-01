@@ -28,6 +28,7 @@
         <a href="/demo/dashboard/">Dashboard</a>
         <a href="/demo/dashboard/#incidents">Incidents and changes</a>
         <a href="/demo/dashboard/#inventory">Estate inventory</a>
+        <a href="/demo/dashboard/#integrations">Integrations</a>
         <a href="/demo/" aria-current="page">Checkout incident</a>
         <a href="/demo/cirg/">CIRG advisory</a>
       </div>
@@ -100,10 +101,12 @@
             <details open>
               <summary>Dynatrace · Which service is affected?</summary>
               <p>The <code>POST /checkout/authorize</code> trace connects Checkout API to Payment Gateway. Trustspan uses that dependency to associate the gateway rejection with the customer payment workflow.</p>
+              <p><a href="/demo/dashboard/#integrations?record=dynatrace-checkout">Inspect mock Dynatrace trace</a></p>
             </details>
             <details>
               <summary>ServiceNow CMDB · Who responds?</summary>
               <p>The Checkout API service maps to <code>CI-CKO-017</code> in this example. Its support group owns the incident. DNS operations owns the regional record correction, and Payments support remains accountable for recovery.</p>
+              <p><a href="/demo/dashboard/#integrations?record=servicenow-checkout">Inspect mock ServiceNow record</a></p>
             </details>
             <details>
               <summary>Slack or Teams · What reaches the team?</summary>
@@ -112,10 +115,12 @@
                 <p id="notification-copy">East rejected the checkout credential. West still resolves to the retired gateway. Assigned to Payments support.</p>
                 <a href="#incident-title">Open incident response</a>
               </div>
+              <p><a href="/demo/dashboard/#integrations?record=slack-checkout">Inspect mock Slack delivery</a> · <a href="/demo/dashboard/#integrations?record=teams-checkout">Inspect mock Teams delivery</a></p>
             </details>
             <details>
               <summary>Change review · What can the operator apply?</summary>
               <p><code>CHG004281</code> approves the replacement payment credential. <code>CHG004287</code> approves the West DNS address correction. In this walkthrough you replay those approved actions. The signed checks decide whether either change restored a customer's ability to pay.</p>
+              <p><a href="/demo/dashboard/#integrations?record=windows-dns">Inspect mock Windows DNS record</a></p>
             </details>
           </div>
         </section>

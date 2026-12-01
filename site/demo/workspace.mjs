@@ -1,14 +1,23 @@
 import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs';
 
+import { integrationRecords, integrationFields } from './integration-data.mjs';
+
 const byId = id => document.getElementById(id);
-const views = ['dashboard', 'incidents', 'inventory', 'scenario'];
-const titles = { dashboard: 'Trust dashboard', incidents: 'Incidents and changes', inventory: 'Estate inventory' };
+const views = ['dashboard', 'incidents', 'inventory', 'integrations', 'scenario'];
+const titles = { dashboard: 'Trust dashboard', incidents: 'Incidents and changes', inventory: 'Estate inventory', integrations: 'Integrations' };
 const kinds = [...new Set(assets.map(row => row.kind))].sort();
 const [search, kind, environment] = ['asset-search', 'asset-kind', 'asset-environment'].map(byId);
 let filter = 'all';
 let selectedAsset;
 let currentCase;
 let firstView = true;
+let activeView;
+const integrationSource = byId('integration-source');
+const integrationWorkflow = byId('integration-workflow');
+const integrationSources = [...new Set(integrationRecords.map(record => record.source))].sort();
+const integrationWorkflows = new Map(scenarios.map(item => [item.id, { name: item.workflow, title: item.title, href: item.href }]));
+integrationWorkflows.set('directory', { name: 'Directory access', title: 'Directory certificate inventory', href: '#inventory?asset=Directory+gateway+TLS' });
+let selectedIntegration;
 
 function add(parent, tag, text, className) {
   const node = document.createElement(tag);
@@ -151,6 +160,49 @@ function caseProgress() {
   return Number.isInteger(step) && step >= 0 && step <= length ? step : 0;
 }
 
+function integrationParams(record) {
+  const params = new URLSearchParams();
+  if (integrationSource.value) params.set('source', integrationSource.value);
+  if (integrationWorkflow.value) params.set('workflow', integrationWorkflow.value);
+  if (record) params.set('record', record.id);
+  return '#integrations' + (params.size ? '?' + params : '');
+}
+
+function showIntegrations(params) {
+  integrationSource.value = integrationSources.includes(params.get('source')) ? params.get('source') : '';
+  integrationWorkflow.value = integrationWorkflows.has(params.get('workflow')) ? params.get('workflow') : '';
+  const records = integrationRecords.filter(record =>
+    (!integrationSource.value || integrationSource.value === record.source) &&
+    (!integrationWorkflow.value || integrationWorkflow.value === record.workflow));
+  selectedIntegration = records.find(record => record.id === params.get('record')) ?? records[0];
+  byId('integration-count').textContent = records.length === 1 ? '1 mock record' : records.length + ' mock records';
+  const list = byId('integration-list');
+  list.replaceChildren();
+  for (const record of records) {
+    const row = add(list, 'li');
+    const link = add(row, 'a');
+    link.href = integrationParams(record);
+    if (selectedIntegration === record) link.setAttribute('aria-current', 'true');
+    add(link, 'strong', record.title);
+    add(link, 'span', record.source, 'notice');
+  }
+  const detail = byId('integration-detail');
+  detail.hidden = !selectedIntegration;
+  if (!selectedIntegration) return;
+  const record = selectedIntegration;
+  const workflow = integrationWorkflows.get(record.workflow);
+  byId('integration-meta').textContent = record.source + ' · ' + record.kind + ' · Mock record';
+  byId('integration-title').textContent = record.title;
+  factList(byId('integration-facts'), [
+    ['Workflow', workflow.name], ['Record time (UTC)', record.observedAt],
+    ...Object.entries(integrationFields(record, demoState())),
+  ]);
+  byId('integration-contribution').textContent = record.contribution;
+  const link = byId('integration-case');
+  link.textContent = 'Open ' + workflow.title;
+  link.href = workflow.href;
+}
+
 function showCase(feedback = '') {
   const step = caseProgress();
   const complete = step === currentCase.steps.length;
@@ -165,6 +217,7 @@ function showCase(feedback = '') {
     investigation.open = false;
     investigation.dataset.caseId = currentCase.id;
     factList(byId('case-investigation-facts'), currentCase.investigation);
+    byId('case-integrations').href = '#integrations?workflow=' + currentCase.id;
   }
   byId('case-next').textContent = complete ? 'Review the simulation report or return to the dashboard.' :
     step ? currentCase.steps[step - 1][1] : currentCase.firstAction;
@@ -221,6 +274,11 @@ function route() {
   if (view === 'scenario') showCase();
   if (view === 'inventory') {
     kind.value = kinds.includes(params.get('type')) ? params.get('type') : '';
+    const asset = assets.find(row => row.name === params.get('asset'));
+    if (asset) {
+      selectedAsset = asset.name;
+      search.value = environment.value = '';
+    }
     inventory();
   }
   if (view === 'incidents') {
@@ -228,9 +286,31 @@ function route() {
     incidents();
   }
   if (view === 'dashboard') dashboard();
-  if (!firstView) title.focus();
+  if (view === 'integrations') showIntegrations(params);
+  if (!firstView) {
+    if (view === 'integrations' && activeView === view && params.has('record') && selectedIntegration) {
+      byId('integration-title').focus();
+    } else if (activeView !== view || view !== 'integrations') {
+      title.focus();
+    }
+  }
+  activeView = view;
   firstView = false;
 }
+
+for (const source of integrationSources) integrationSource.add(new Option(source, source));
+for (const id of new Set(integrationRecords.map(record => record.workflow))) {
+  integrationWorkflow.add(new Option(integrationWorkflows.get(id).name, id));
+}
+integrationSource.addEventListener('change', () => { location.hash = integrationParams(); });
+integrationWorkflow.addEventListener('change', () => { location.hash = integrationParams(); });
+byId('integration-download').addEventListener('click', () => {
+  const { id, source, kind, title, workflow, observedAt } = selectedIntegration;
+  download('trustspan-demo-' + id + '.json', {
+    data: 'synthetic', id, source, kind, title, workflow, observedAt,
+    fields: integrationFields(selectedIntegration, demoState()),
+  });
+});
 
 for (const value of kinds) kind.add(new Option(value, value));
 search.addEventListener('input', inventory);
