@@ -608,7 +608,14 @@ async function handle(req, res) {
       const workflow = trust.workflow(target, id);
       return json(res, 200, trust.history(target, id, workflow.policy, url.searchParams.get('path')));
     }
-    if (req.method === 'GET' && action === 'incident') return json(res, 200, trust.incidentResponse(target, id, url.searchParams.get('id')));
+    if (req.method === 'GET' && action === 'incident') {
+      const report = trust.incidentResponse(target, id, url.searchParams.get('id'));
+      report.response.rollbackRequests = iisDeployments.incidentRollbackRequests(target, report.id);
+      if (principal.role === 'operator' && writable()) {
+        report.response.windowsRollbacks = iisDeployments.incidentRollbackCandidates(target, id, report);
+      }
+      return json(res, 200, report);
+    }
     if (req.method === 'GET' && action === 'incident-export') return json(res, 200, trust.exportIncident(target, id, url.searchParams.get('id')));
     if (req.method === 'GET' && action === 'health-export') return json(res, 200, trust.healthReport(target, id));
     if (req.method === 'GET' && action === 'runtime-report') return json(res, 200, trust.runtimeReport(target, id));
@@ -638,6 +645,10 @@ async function handle(req, res) {
       if (action === 'telemetry') return json(res, 200, trust.observeTelemetry(target, id, input));
       if (action === 'graph-source') return json(res, 200, graph.observe(target, id, input));
       if (action === 'incident') return json(res, 200, trust.respond(target, id, principal.id, input));
+      if (action === 'incident-rollback') {
+        allow(principal, target, 'operator');
+        return json(res, 201, iisDeployments.proposeIncidentRollback(target, id, principal, input));
+      }
       if (action === 'rollout') return json(res, 200, rollouts.create(target, id, principal, input));
       if (action === 'rehearse') {
         requireShape(input, ['policy', 'since']);
