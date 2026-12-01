@@ -1,6 +1,6 @@
 import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs';
 
-import { integrationRecords, integrationFields } from './integration-data.mjs';
+import { demoConnectors, integrationRecords, integrationFields } from './integration-data.mjs?v=connector-directory';
 
 const byId = id => document.getElementById(id);
 const views = ['dashboard', 'incidents', 'inventory', 'integrations', 'scenario'];
@@ -12,11 +12,10 @@ let selectedAsset;
 let currentCase;
 let firstView = true;
 let activeView;
-const integrationSource = byId('integration-source');
 const integrationWorkflow = byId('integration-workflow');
-const integrationSources = [...new Set(integrationRecords.map(record => record.source))].sort();
 const integrationWorkflows = new Map(scenarios.map(item => [item.id, { name: item.workflow, title: item.title, href: item.href }]));
 integrationWorkflows.set('directory', { name: 'Directory access', title: 'Directory certificate inventory', href: '#inventory?asset=Directory+gateway+TLS' });
+let selectedConnector;
 let selectedIntegration;
 
 function add(parent, tag, text, className) {
@@ -160,28 +159,58 @@ function caseProgress() {
   return Number.isInteger(step) && step >= 0 && step <= length ? step : 0;
 }
 
-function integrationParams(record) {
+function integrationLink(source, record) {
   const params = new URLSearchParams();
-  if (integrationSource.value) params.set('source', integrationSource.value);
+  if (source) params.set('source', source);
   if (integrationWorkflow.value) params.set('workflow', integrationWorkflow.value);
   if (record) params.set('record', record.id);
   return '#integrations' + (params.size ? '?' + params : '');
 }
 
 function showIntegrations(params) {
-  integrationSource.value = integrationSources.includes(params.get('source')) ? params.get('source') : '';
   integrationWorkflow.value = integrationWorkflows.has(params.get('workflow')) ? params.get('workflow') : '';
-  const records = integrationRecords.filter(record =>
-    (!integrationSource.value || integrationSource.value === record.source) &&
-    (!integrationWorkflow.value || integrationWorkflow.value === record.workflow));
+  const requestedRecord = integrationRecords.find(record => record.id === params.get('record'));
+  const requestedSource = params.get('source');
+  selectedConnector = Object.hasOwn(demoConnectors, requestedSource) ? requestedSource : requestedRecord?.source;
+  const scopedRecords = integrationRecords.filter(record =>
+    !integrationWorkflow.value || integrationWorkflow.value === record.workflow);
+  const directory = byId('connector-directory');
+  const profile = byId('connector-selected');
+  const summary = byId('integration-count');
+  directory.hidden = Boolean(selectedConnector);
+  profile.hidden = !selectedConnector;
+  directory.replaceChildren();
+  if (!selectedConnector) {
+    const sources = Object.keys(demoConnectors).filter(source => scopedRecords.some(record => record.source === source));
+    summary.textContent = sources.length === 1 ? '1 connector' : sources.length + ' connectors';
+    for (const source of sources) {
+      const row = add(directory, 'li');
+      const link = add(row, 'a');
+      link.href = integrationLink(source);
+      add(link, 'strong', source);
+      add(link, 'span', demoConnectors[source].purpose, 'notice');
+      const count = scopedRecords.filter(record => record.source === source).length;
+      add(link, 'span', count === 1 ? '1 mock record' : count + ' mock records', 'connector-record-count');
+    }
+    return;
+  }
+
+  const connector = demoConnectors[selectedConnector];
+  byId('connectors-back').href = integrationLink();
+  byId('connector-title').textContent = selectedConnector;
+  byId('connector-purpose').textContent = connector.purpose;
+  factList(byId('connector-facts'), [
+    ['Connection', 'Simulated'], ['Access', connector.direction], ['Scope', connector.scope],
+  ]);
+  const records = scopedRecords.filter(record => record.source === selectedConnector);
   selectedIntegration = records.find(record => record.id === params.get('record')) ?? records[0];
-  byId('integration-count').textContent = records.length === 1 ? '1 mock record' : records.length + ' mock records';
+  summary.textContent = records.length === 1 ? '1 mock record' : records.length + ' mock records';
   const list = byId('integration-list');
   list.replaceChildren();
   for (const record of records) {
     const row = add(list, 'li');
     const link = add(row, 'a');
-    link.href = integrationParams(record);
+    link.href = integrationLink(selectedConnector, record);
     if (selectedIntegration === record) link.setAttribute('aria-current', 'true');
     add(link, 'strong', record.title);
     add(link, 'span', record.source, 'notice');
@@ -287,23 +316,21 @@ function route() {
   }
   if (view === 'dashboard') dashboard();
   if (view === 'integrations') showIntegrations(params);
-  if (!firstView) {
-    if (view === 'integrations' && activeView === view && params.has('record') && selectedIntegration) {
-      byId('integration-title').focus();
-    } else if (activeView !== view || view !== 'integrations') {
-      title.focus();
-    }
+  if (view === 'integrations' && params.has('record') && selectedIntegration) {
+    byId('integration-title').focus();
+  } else if (!firstView && view === 'integrations' && document.activeElement !== integrationWorkflow) {
+    (selectedConnector ? byId('connector-title') : title).focus();
+  } else if (!firstView && (activeView !== view || view !== 'integrations')) {
+    title.focus();
   }
   activeView = view;
   firstView = false;
 }
 
-for (const source of integrationSources) integrationSource.add(new Option(source, source));
 for (const id of new Set(integrationRecords.map(record => record.workflow))) {
   integrationWorkflow.add(new Option(integrationWorkflows.get(id).name, id));
 }
-integrationSource.addEventListener('change', () => { location.hash = integrationParams(); });
-integrationWorkflow.addEventListener('change', () => { location.hash = integrationParams(); });
+integrationWorkflow.addEventListener('change', () => { location.hash = integrationLink(selectedConnector); });
 byId('integration-download').addEventListener('click', () => {
   const { id, source, kind, title, workflow, observedAt } = selectedIntegration;
   download('trustspan-demo-' + id + '.json', {

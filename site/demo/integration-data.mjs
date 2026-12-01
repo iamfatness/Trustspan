@@ -1,3 +1,14 @@
+export const demoConnectors = {
+  Dynatrace: { purpose: 'Map workflow dependencies from service traces.', direction: 'Read traces', scope: 'Checkout and partner orders' },
+  'ServiceNow CMDB': { purpose: 'Resolve service ownership and link change records.', direction: 'Read configuration items and changes', scope: 'Commerce service portfolio' },
+  Slack: { purpose: 'Notify the team that owns a trust incident.', direction: 'Send incident and recovery notices', scope: '#payments-on-call' },
+  'Microsoft Teams': { purpose: 'Share incident status with commerce operations.', direction: 'Send incident and recovery notices', scope: 'Commerce Operations / Trust alerts' },
+  'Windows DNS': { purpose: 'Show DNS inventory and the address returned by a regional resolver.', direction: 'Read DNS inventory and observations', scope: 'checkout.example' },
+  'Argo CD': { purpose: 'Map applications to the workloads and clusters where they run.', direction: 'Read application and resource inventory', scope: 'Commerce namespace in prod-east and prod-west' },
+  'Azure Key Vault': { purpose: 'Track certificate versions and expiration.', direction: 'Read certificate inventory', scope: 'harbor-commerce-prod vault' },
+  'Active Directory': { purpose: 'Find domain hosts and associate them with certificate inventory.', direction: 'Read directory inventory', scope: 'corporate.example' },
+};
+
 export const integrationRecords = [
   {
     id: 'dynatrace-checkout', source: 'Dynatrace', kind: 'Service trace', title: 'Payment authorization rejected',
