@@ -15,6 +15,7 @@ import { approvalRequest, hash } from '../src/release-state.mjs';
 import { approveRestoration, restorationRequest, resumeRestoration } from '../src/release-restore.mjs';
 import { ReleaseStore } from '../src/release-store.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
+import { startEstateNotificationReceiver } from './control/estate-restore.mjs';
 
 const keys = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   publicKeyEncoding: { type: 'spki', format: 'pem' } });
@@ -94,6 +95,158 @@ async function startCoordinator(config, db, integrations, cert, token) {
   } catch (error) {
     await stop();
     throw error;
+  }
+}
+
+async function verifyMonitoringRestore() {
+  const configPath = join(root, 'monitor-config.json');
+  const keyPath = join(root, 'monitor-coordinator.pem');
+  const databasePath = join(root, 'monitor-primary.sqlite');
+  const snapshotPath = join(root, 'monitor-snapshot.sqlite');
+  const standbyPath = join(root, 'monitor-standby.sqlite');
+  const monitorTargets = new Map(['external', 'internal'].map(id => {
+    const reportManifest = { ...manifest, targetId: id, topology: 'operator-runner' };
+    const enrolled = { ...verification, manifest: reportManifest, mode: 'report', deploymentBinding: null,
+      trust: { ...verification.trust, targetSha256: target(reportManifest).targetSha256 } };
+    return [id, { ...verificationScope(enrolled), argo: null, privateKey: coordinator.privateKey }];
+  }));
+  const token = randomBytes(32).toString('hex');
+  writeFileSync(keyPath, coordinator.privateKey, { mode: 0o600 });
+  writeFileSync(configPath, JSON.stringify({ schemaVersion: 1,
+    targets: [...monitorTargets.values()].map(scope => ({ verification: scope.verification, argo: null, coordinatorKeyPath: keyPath })),
+    principals: [{ id: 'operator', role: 'operator', targets: [...monitorTargets.keys()], tokenSha256: digest(token), approvalKeyId: null }],
+  }), { mode: 0o600 });
+  const reportStore = new ReleaseStore(databasePath, monitorTargets);
+  const checks = new Map();
+  let incident;
+  let acknowledgment;
+  let mitigation;
+  try {
+    const trust = new TrustOperations(reportStore.db, monitorTargets);
+    for (const [id, scope] of monitorTargets) {
+      const workflowId = 'checkout-01';
+      const team = { id: 'payments', name: 'Payments support' };
+      const entry = { id: 'checkout', name: 'Checkout', ci: { id: 'checkout', owner: team, support: team } };
+      const from = { id: 'entry:' + workflowId, name: 'Customer' };
+      const path = { id: hash({ from: from.id, to: entry.id }), from, to: entry, sources: ['configured-entry'] };
+      trust.discover(id, { workflows: [{ id: workflowId, name: 'Checkout', entry, edges: [path] }], services: [entry], unmatched: [] });
+      const now = Date.now() - 10;
+      const workflow = trust.confirm(id, workflowId, 'operator', { snapshot: hash(trust.snapshot(id)),
+        requiredPaths: [path.id], successCriterion: 'Authorize payment', maxAgeSeconds: 300 }, now);
+      const policy = hash('monitoring-only policy');
+      trust.monitor(id, workflowId, 'operator', { version: workflow.version, policy }, now);
+      const check = (time, passing = true, overrides = {}) => seal({
+        schemaVersion: 1, kind: 'workflow-check', targetSha256: scope.selected.targetSha256, workflow: workflowId,
+        path: path.id, version: workflow.version, policy, lane: 'live', observedAt: new Date(time).toISOString(),
+        identitySha256: passing ? hash('monitoring fixture certificate') : null, trust: passing ? 'accepted' : 'rejected',
+        operation: passing ? 'passed' : 'unverified', detail: passing ? 'Payment authorized' : 'Fixture certificate rejected',
+        ...overrides,
+      }, observer.privateKey);
+      checks.set(id, check);
+      trust.observe(id, workflowId, check(now + 1, id === 'internal'));
+      if (id !== 'external') continue;
+      trust.observe(id, workflowId, check(now + 2, false));
+      incident = trust.incidentInbox([id], { target: id, state: 'open', owner: '', search: '', offset: 0 }).incidents[0];
+      acknowledgment = { incident: incident.id, request: randomUUID(), type: 'acknowledged', note: '' };
+      mitigation = { ...acknowledgment, request: randomUUID(), type: 'mitigation', note: 'Staged the approved checkout certificate.' };
+      trust.respond(id, workflowId, 'operator', acknowledgment);
+      trust.respond(id, workflowId, 'operator', mitigation);
+    }
+  } finally {
+    reportStore.close();
+  }
+  const snapshot = await snapshotDatabase(databasePath, snapshotPath);
+  assert.equal(snapshot.releases, 0);
+  const restore = await restoreDatabase(snapshotPath, snapshot.sha256, standbyPath);
+  const receiver = await startEstateNotificationReceiver(root, hash('leave all responses intact'));
+  const hold = new ReleaseStore(standbyPath, monitorTargets);
+  let standby;
+  try {
+    standby = await startCoordinator(configPath, standbyPath, receiver.integrations, receiver.ca, token);
+    const { api } = standby;
+    const workflowPath = '/api/v1/trust-workflows/external/checkout-01';
+    const incidentPath = workflowPath + '/incident';
+    const reportPath = incidentPath + '?id=' + incident.id;
+    assert.deepEqual(await api('/health'), { status: 'reconcile-only' });
+    const original = await api(reportPath);
+    const originalNotification = hold.db.prepare('SELECT id FROM trust_notifications WHERE scope=?')
+      .get(monitorTargets.get('external').selected.targetSha256).id;
+    assert.equal((await api(incidentPath, mitigation, 409)).error, 'Restored coordinator is in reconcile-only mode');
+    await delay(1_100);
+    assert.equal(receiver.attempts.length, 0);
+    const now = Date.now();
+    const external = checks.get('external');
+    await assert.rejects(restorationRequest(hold, 'external', external(Date.parse(restore.restoredAt) - 1)), /after this restoration/);
+    await assert.rejects(restorationRequest(hold, 'external', external(now, false)), /canary must pass/);
+    await assert.rejects(restorationRequest(hold, 'external', external(now, true, { lane: 'rehearsal' })), /current live policy/);
+    await assert.rejects(restorationRequest(hold, 'external', checks.get('internal')(now)), /different target/);
+    const approvalPath = join(root, 'monitor-approver.pem');
+    writeFileSync(approvalPath, approver.privateKey, { mode: 0o600 });
+    const cli = (operation, args) => JSON.parse(execFileSync(process.execPath,
+      [fileURLToPath(new URL('../src/restore.mjs', import.meta.url)), operation, ...args], { encoding: 'utf8' }));
+    const storeArgs = ['--database', standbyPath, '--config', configPath];
+    const evidence = [];
+    for (const [id, check] of checks) {
+      const observation = check(Date.now());
+      const observationPath = join(root, 'monitor-' + id + '-observation.json');
+      const requestPath = join(root, 'monitor-' + id + '-request.json');
+      writeFileSync(observationPath, JSON.stringify(observation), { mode: 0o600 });
+      const request = cli('request', [...storeArgs, '--target', id, '--observation', observationPath]);
+      assert.equal(request.kind, 'restore-monitoring-confirmation');
+      assert.equal(request.holdId, restore.holdId);
+      assert.equal(request.snapshotSha256, snapshot.sha256);
+      assert.equal(request.workflow, 'checkout-01');
+      writeFileSync(requestPath, JSON.stringify(request), { mode: 0o600 });
+      evidence.push({ target: id, observation, approval: cli('sign', ['--request', requestPath, '--key', approvalPath]) });
+    }
+    await assert.rejects(resumeRestoration(hold, evidence.slice(0, 1)), /one signed canary confirmation per monitoring target/);
+    const incompleteConfig = new ReleaseStore(standbyPath, new Map([['external', monitorTargets.get('external')]]));
+    try {
+      await assert.rejects(resumeRestoration(incompleteConfig, evidence.slice(0, 1)), /snapshot is missing from the restoration configuration/);
+    } finally {
+      incompleteConfig.close();
+    }
+    const request = await restorationRequest(hold, 'internal', evidence[1].observation);
+    const invalid = approval => [evidence[0], { ...evidence[1], approval }];
+    await assert.rejects(resumeRestoration(hold, invalid(approveRestoration(request, observer.privateKey))), /Untrusted signer/);
+    await assert.rejects(resumeRestoration(hold, invalid(approveRestoration({ ...request, holdId: hash('old restore') }, approver.privateKey))),
+      /different restoration/);
+    const scope = monitorTargets.get('external').selected.targetSha256;
+    // A recorded key change cannot be reconciled using monitoring evidence alone.
+    hold.db.prepare('INSERT INTO trust_key_actions (scope,source,id,status,document) VALUES (?,?,?,?,?)')
+      .run(scope, 'fixture-source', 'fixture-key-change', 'approved', '{}');
+    await assert.rejects(resumeRestoration(hold, evidence), /without provider or deployment change records/);
+    hold.db.prepare('DELETE FROM trust_key_actions WHERE id=?').run('fixture-key-change');
+    assert.equal(hold.restoration().reconciled_at, null);
+    assert.equal(hold.db.prepare('SELECT count(*) AS count FROM observations').get().count, 0);
+    const evidencePath = join(root, 'monitor-evidence.json');
+    writeFileSync(evidencePath, JSON.stringify(evidence), { mode: 0o600 });
+    assert.deepEqual(cli('resume', [...storeArgs, '--evidence', evidencePath]).targets, [...monitorTargets.keys()]);
+    assert.deepEqual(await api('/health'), { status: 'ready' });
+    assert.deepEqual(JSON.parse(hold.restoration().evidence), evidence);
+    assert.deepEqual((await api(reportPath)).events, original.events, 'The canary must not close the incident');
+    await api(incidentPath, acknowledgment);
+    await api(incidentPath, mitigation);
+    await api(workflowPath + '/check', external(Date.now()));
+    const recovered = await until('the monitoring incident and recovery delivery', async () => {
+      const report = await api(reportPath);
+      return report.events.at(-1).open === false && report.response.notification.status === 'delivered' ? report : null;
+    });
+    assert.deepEqual(recovered.events.slice(0, -1), original.events);
+    assert.deepEqual(recovered.actions, original.actions);
+    assert.equal(recovered.response.requirements[0].status, 'verified');
+    assert.equal(receiver.errors.length, 0);
+    assert.equal(receiver.receipts.size, 2);
+    assert.deepEqual(receiver.attempts.map(item => item.kind), ['trust-incident-opened', 'trust-incident-recovered']);
+    assert.equal(receiver.attempts[0].id, hash({ event: originalNotification, destination: 'webhook:estate-receiver' }));
+    console.log('A report-only coordinator resumed with independently signed live canaries for both targets. It preserved actions and opening delivery identity through verified recovery.');
+  } finally {
+    try {
+      await standby?.stop();
+    } finally {
+      hold.close();
+      await receiver.stop();
+    }
   }
 }
 
@@ -366,6 +519,7 @@ try {
   writeFileSync(destination, damaged);
   await assert.rejects(verifySnapshot(destination, snapshot.sha256), /digest differs/);
   console.log('After the primary was killed during an HTTPS send, the standby showed the delivery as unconfirmed and held retries until signed reconciliation. Stable delivery IDs preserved one opening and one recovery per idempotent destination. The incident retained its original actions and verified recovery evidence.');
+  await verifyMonitoringRestore();
 } finally {
   retryGate.resolve();
   await primary?.stop();

@@ -27,6 +27,22 @@ The coordinator reads Argo CD again during resume. Each confirmation must match 
 
 Automated resume covers settled snapshots whose release history matches the live system. A snapshot with an active release, a missing journal, an unaccounted operation or observed drift stays in reconcile-only mode. Account for external changes using the operator incident process and restore a newer, settled snapshot when available. Preserve the held copy for review.
 
-Resume also requires at least one enrolled deployment target and a verified journal for every enrolled deployment target. A coordinator configured solely with report-mode targets can serve history from a held restore. It cannot complete the deployment-based resume procedure.
+Deployment reconciliation requires at least one enrolled deployment target and a verified journal for every enrolled deployment target.
+
+## Resume a monitoring-only coordinator
+
+Use this procedure when all targets are in report mode and the snapshot contains monitoring history only. A snapshot with deployment journals or provider and Windows change records stays on hold under this procedure. Review the restored target enrollment, confirm the previous writer is stopped, and account for changes since the snapshot before approving the resume.
+
+For each target, choose a confirmed workflow path that can pass a standalone client check. Use its current live policy and enrolled observer. Run the probe after restoring the database. Use a local copy of the probe configuration with its optional `coordinator` setting removed so the probe writes the signed check to standard output.
+
+```sh
+node src/trust-probe.mjs restore-canary.json > live.json
+node src/restore.mjs request --config config.json --database restored.sqlite --target checkout --observation live.json --out request.json
+node src/restore.mjs sign --request request.json --key approver.key --out approval.json
+```
+
+The person holding the independent approval key reviews the exact restored snapshot, target enrollment, workflow path, and fresh passing check before signing. Assemble one `{"target":"checkout","observation":{...},"approval":{...}}` entry per target and run `node src/restore.mjs resume --config config.json --database restored.sqlite --evidence confirmations.json`. Replace the example target ID with each real target ID. All entries must pass in the same resume attempt. Any missing, expired, or mismatched entry leaves the hold in place.
+
+Once the hold clears, submit new monitoring evidence through the usual intake to verify any open incidents. Incident actions and queued delivery IDs carry forward from the snapshot. The coordinator retains the canary evidence and approvals in the restore record.
 
 [Node.js SQLite backup API](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html#sqlitebackup-source-db-path-options)

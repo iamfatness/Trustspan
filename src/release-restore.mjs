@@ -8,6 +8,57 @@ import { hash, requireShape } from './release-state.mjs';
 import { ReleaseStore } from './release-store.mjs';
 import { freshness, openSignedEnvelope, readJson, rsaRetirementProfile, seal, validateObservation } from './operator-evidence.mjs';
 import { requireRestoreHold } from './restore-guard.mjs';
+import { TrustGraph } from './trust-graph.mjs';
+import { TrustOperations } from './trust-operations.mjs';
+import { TrustTopology } from './trust-topology.mjs';
+
+const monitoringConfirmation = 'restore-monitoring-confirmation';
+const confirmationFields = ['schemaVersion', 'kind', 'holdId', 'snapshotSha256', 'targetSha256', 'enrollmentSha256',
+  'observationSha256', 'observedAt'];
+
+function monitoringOnly(store) {
+  return [...store.targets.values()].every(scope => scope.mode === 'report');
+}
+
+function checkMonitoringSnapshot(store, targets) {
+  const { db } = store;
+  assert.ok(!db.prepare('SELECT 1 FROM releases LIMIT 1').get(), 'Use deployment reconciliation when release history is present');
+  const tableExists = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
+  // These ledgers can represent external writes that a monitoring probe cannot account for.
+  for (const table of ['trust_rollouts', 'trust_rotation_approvals', 'trust_issuer_actions', 'trust_dns_actions',
+    'trust_key_actions', 'trust_adcs_actions', 'trust_iis_deployments']) {
+    assert.ok(!tableExists.get(table) || !db.prepare('SELECT 1 FROM ' + table + ' LIMIT 1').get(),
+      'Monitoring reconciliation requires a snapshot without provider or deployment change records');
+  }
+  const scopes = new Set(targets.map(target => store.targets.get(target).selected.targetSha256));
+  assert.ok(db.prepare('SELECT target FROM policy_epochs').all().every(row => store.targets.has(row.target)),
+    'An enrolled target in the snapshot is missing from the restoration configuration');
+  for (const table of ['trust_workflows', 'trust_incident_events', 'trust_notifications']) {
+    if (!tableExists.get(table)) continue;
+    assert.ok(db.prepare('SELECT DISTINCT scope FROM ' + table).all().every(row => scopes.has(row.scope)),
+      'A monitored target in the snapshot is missing from the restoration configuration');
+  }
+}
+
+function monitoringTrust(store) {
+  const trust = new TrustOperations(store.db, store.targets);
+  trust.topology = new TrustTopology(trust, () => null);
+  trust.graph = new TrustGraph(trust, trust.topology, store);
+  return trust;
+}
+
+function monitoringRequest(trust, hold, target, observation, now) {
+  const scope = trust.scope(target);
+  const { payload, workflowSha256, maxAgeSeconds } = trust.restoreCanary(target, observation, now);
+  const observed = freshness(payload.observedAt, now, Math.min(maxAgeSeconds, scope.trust.maxObservationAgeSeconds));
+  assert.ok(payload.observedAt > hold.restored_at && observed <= now, 'Collect a fresh observation after this restoration');
+  return {
+    schemaVersion: 1, kind: monitoringConfirmation, holdId: hold.hold_id, snapshotSha256: hold.snapshot_sha,
+    targetSha256: scope.selected.targetSha256, enrollmentSha256: hash(scope.verification),
+    workflow: payload.workflow, workflowSha256, path: payload.path, vantage: payload.vantage ?? null,
+    observationSha256: hash(observation), observedAt: payload.observedAt,
+  };
+}
 
 function reviewedHistory(store, target) {
   const row = store.db.prepare("SELECT id FROM releases WHERE target=? AND status IN ('verified','rolled-back') ORDER BY rowid DESC LIMIT 1").get(target);
@@ -17,6 +68,11 @@ function reviewedHistory(store, target) {
 
 export async function restorationRequest(store, target, observation, { read = readArgoApplication, now = Date.now() } = {}) {
   const hold = requireRestoreHold(store.db);
+  if (monitoringOnly(store)) {
+    assert.ok(store.targets.has(target), 'Unknown monitoring target');
+    checkMonitoringSnapshot(store, [...store.targets.keys()]);
+    return monitoringRequest(monitoringTrust(store), hold, target, observation, now);
+  }
   assert.equal(store.db.prepare('SELECT count(*) AS count FROM releases WHERE active=1').get().count, 0,
     'The snapshot contains active releases; preserve the hold while accounting for their external operations');
   const scope = store.targets.get(target);
@@ -56,15 +112,17 @@ export async function restorationRequest(store, target, observation, { read = re
 }
 
 export function approveRestoration(request, key, now = Date.now()) {
-  requireShape(request, ['schemaVersion', 'kind', 'holdId', 'snapshotSha256', 'targetSha256', 'enrollmentSha256',
-    'releaseId', 'journalHead', 'git', 'operationId', 'observationSha256', 'observedAt']);
-  assert.equal(request.kind, 'restore-confirmation');
+  assert.ok(['restore-confirmation', monitoringConfirmation].includes(request?.kind), 'Unknown restoration confirmation');
+  const fields = request.kind === monitoringConfirmation ? ['workflow', 'workflowSha256', 'path', 'vantage'] :
+    ['releaseId', 'journalHead', 'git', 'operationId'];
+  requireShape(request, [...confirmationFields, ...fields]);
   assert.equal(request.schemaVersion, 1);
   return seal({ ...request, approvedAt: new Date(now).toISOString() }, key);
 }
 
 export async function resumeRestoration(store, evidence, { read = readArgoApplication, clock = Date.now } = {}) {
   const hold = requireRestoreHold(store.db);
+  if (monitoringOnly(store)) return resumeMonitoringRestoration(store, hold, evidence, clock());
   const targets = [...store.targets.values()].filter(scope => scope.mode === 'deploy').map(scope => scope.selected.targetId);
   const deployed = store.db.prepare("SELECT DISTINCT target FROM releases WHERE status IN ('verified','rolled-back')").all();
   assert.ok(deployed.every(row => targets.includes(row.target)), 'A deployed target is missing from the restoration configuration');
@@ -84,16 +142,46 @@ export async function resumeRestoration(store, evidence, { read = readArgoApplic
   }
 
   const now = clock();
+  return finishRestoration(store, hold, targets, evidence, now, target => {
+    const scope = store.targets.get(target);
+    const entry = unique.get(target);
+    const live = validateObservation(entry.observation, scope.selected, scope.trust, now);
+    const { payload } = openSignedEnvelope(entry.approval, 'restore-confirmation', scope.trust.approvalKeys);
+    freshness(payload.approvedAt, now, scope.trust.maxApprovalAgeSeconds);
+    return live.requestId;
+  });
+}
+
+function resumeMonitoringRestoration(store, hold, evidence, now) {
+  const targets = [...store.targets.keys()];
+  assert.ok(targets.length && Array.isArray(evidence) && evidence.length === targets.length,
+    'Supply one signed canary confirmation per monitoring target');
+  const approvals = new Map(evidence.map(entry => {
+    requireShape(entry, ['target', 'observation', 'approval']);
+    return [entry.target, entry];
+  }));
+  assert.ok(targets.every(target => approvals.has(target)), 'Restoration confirmations do not match monitoring enrollment');
+  const trust = monitoringTrust(store);
+  return finishRestoration(store, hold, targets, evidence, now, target => {
+    const { approval, observation } = approvals.get(target);
+    const scope = store.targets.get(target);
+    const request = monitoringRequest(trust, hold, target, observation, now);
+    const { payload } = openSignedEnvelope(approval, monitoringConfirmation, scope.trust.approvalKeys);
+    assert.deepEqual(payload, { ...request, approvedAt: payload.approvedAt }, 'Approval is for a different restoration');
+    freshness(payload.approvedAt, now, scope.trust.maxApprovalAgeSeconds);
+    assert.ok(payload.approvedAt >= request.observedAt && Date.parse(payload.approvedAt) <= now, 'Invalid restoration approval time');
+    return request.observationSha256;
+  }, () => checkMonitoringSnapshot(store, targets));
+}
+
+function finishRestoration(store, hold, targets, evidence, now, evidenceId, validateSnapshot) {
   const reconciledAt = new Date(now).toISOString();
   store.db.exec('BEGIN IMMEDIATE');
   try {
+    validateSnapshot?.();
+    const remember = store.db.prepare('INSERT OR IGNORE INTO observations (target, challenge) VALUES (?, ?)');
     for (const target of targets) {
-      const scope = store.targets.get(target);
-      const entry = unique.get(target);
-      const live = validateObservation(entry.observation, scope.selected, scope.trust, now);
-      const { payload } = openSignedEnvelope(entry.approval, 'restore-confirmation', scope.trust.approvalKeys);
-      freshness(payload.approvedAt, now, scope.trust.maxApprovalAgeSeconds);
-      const row = store.db.prepare('INSERT OR IGNORE INTO observations (target, challenge) VALUES (?, ?)').run(target, live.requestId);
+      const row = remember.run(target, evidenceId(target));
       assert.equal(row.changes, 1, 'Restoration observation was already used');
     }
     const result = store.db.prepare(`UPDATE restore_guard SET reconciled_at=?, evidence=?

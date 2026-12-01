@@ -192,7 +192,7 @@ export class TrustOperations {
     });
   }
 
-  observe(target, id, document, now = Date.now()) {
+  #signedCheck(target, document, now) {
     const scope = this.scope(target);
     const { payload, signer } = openSignedEnvelope(document, 'workflow-check', scope.trust.evidenceKeys);
     requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'version', 'path', 'policy', 'lane', 'observedAt',
@@ -265,7 +265,7 @@ export class TrustOperations {
         payload.retirement.reason === 'certificate-revoked', 'Invalid retirement rejection reason');
     } else assert.ok(!Object.hasOwn(payload, 'retirement'), 'Invalid retirement check');
     assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Observation is for a different target');
-    assert.equal(payload.workflow, id);
+    assert.match(payload.workflow, identifier, 'Choose an enrolled workflow');
     assert.match(payload.policy, sha256, 'Pin the applied trust policy');
     assert.ok(['live', 'rehearsal'].includes(payload.lane), 'Identify whether the check is live or a rehearsal');
     assert.ok(['accepted', 'rejected', 'disallowed', 'unknown'].includes(payload.trust), 'Invalid trust result');
@@ -276,31 +276,54 @@ export class TrustOperations {
     const observed = Date.parse(payload.observedAt);
     assert.ok(Number.isFinite(observed) && payload.observedAt === date(observed) &&
       observed <= now + 5000 && observed >= now - 86400000, 'Invalid observation time');
+    return { payload, signer };
+  }
+
+  #checkEnrollment(target, id, payload, signer) {
+    const ssh = payload.endpoint?.operation === sshOperation;
+    const workflow = this.workflow(target, id);
+    assert.equal(payload.version, workflow.version, 'Workflow changed since this check was issued');
+    assert.ok(workflow.paths.some(path => path.id === payload.path), 'Observation is outside required paths');
+    const required = workflow.vantages?.[payload.path];
+    if (ssh) assert.ok(required?.[0]?.endpoint?.operation === sshOperation, 'Enroll the SSH endpoint and fingerprints before submitting SSH checks');
+    if (required) {
+      const observer = required.find(item => item.id === payload.vantage && item.signer === signer);
+      assert.ok(observer, 'The check must be signed by the enrolled observer for this path and location');
+      if (observer.endpoint) assert.deepEqual(payload.endpoint, observer.endpoint, ssh ? 'The check must use the enrolled SSH endpoint' :
+        observer.endpoint.operation === sshOperation ? 'The check must use the enrolled SSH endpoint' : 'The check must use the enrolled LDAPS endpoint');
+    } else assert.ok(!Object.hasOwn(payload, 'vantage'), 'This path has no enrolled observer locations');
+    const sources = Object.values(workflow.outcomes ?? {});
+    assert.ok(!sources.some(rule => rule.signer === signer), 'An application outcome key cannot sign workflow probes');
+    assert.ok(!Object.values(workflow.decisions ?? {}).some(rule => rule.signer === signer), 'A verifier key cannot sign workflow probes');
+    assert.ok(!(workflow.consumers ?? []).some(rule => [rule.issuer, rule.distribution, rule.runtime].includes(signer)),
+      'A consumer evidence key cannot sign workflow probes');
+    assert.ok(!(workflow.telemetry ?? []).some(rule => rule.signer === signer), 'A passive runtime source cannot sign workflow probes');
+    assert.ok(!this.graph?.settings(target, id).sources.some(rule => rule.signer === signer), 'A graph source cannot sign workflow probes');
+    if (workflow.outcomes?.[payload.path] || workflow.decisions?.[payload.path]) {
+      assert.match(payload.operationSha256, sha256, 'This path requires an operation reference');
+    }
+    const enrollment = this.topology?.dnsEnrollment(target, id, payload.path);
+    assert.ok(!enrollment || matchesDnsPolicy(enrollment, payload), 'The check must use the current DNS policy for this path');
+    return workflow;
+  }
+
+  restoreCanary(target, document, now) {
+    const { payload, signer } = this.#signedCheck(target, document, now);
+    const workflow = this.#checkEnrollment(target, payload.workflow, payload, signer);
+    assert.ok(workflow.policy === payload.policy && payload.lane === 'live', 'Use the current live policy for the restoration canary');
+    assert.ok(!workflow.outcomes?.[payload.path] && !workflow.decisions?.[payload.path] && !payload.operationSha256,
+      'Choose a canary that can be verified by a standalone client check');
+    assert.ok(payload.trust === 'accepted' && payload.operation === 'passed' && payload.retirement?.outcome !== 'accepted',
+      'The restoration canary must pass');
+    return { payload, workflowSha256: hash(workflow), maxAgeSeconds: workflow.maxAgeSeconds };
+  }
+
+  observe(target, id, document, now = Date.now()) {
+    const { payload, signer } = this.#signedCheck(target, document, now);
+    assert.equal(payload.workflow, id);
     return this.transaction(() => {
-      const workflow = this.workflow(target, id);
-      assert.equal(payload.version, workflow.version, 'Workflow changed since this check was issued');
-      assert.ok(workflow.paths.some(path => path.id === payload.path), 'Observation is outside required paths');
-      const required = workflow.vantages?.[payload.path];
-      if (ssh) assert.ok(required?.[0]?.endpoint?.operation === sshOperation, 'Enroll the SSH endpoint and fingerprints before submitting SSH checks');
-      if (required) {
-        const observer = required.find(item => item.id === payload.vantage && item.signer === signer);
-        assert.ok(observer, 'The check must be signed by the enrolled observer for this path and location');
-        if (observer.endpoint) assert.deepEqual(payload.endpoint, observer.endpoint, ssh ? 'The check must use the enrolled SSH endpoint' :
-          observer.endpoint.operation === sshOperation ? 'The check must use the enrolled SSH endpoint' : 'The check must use the enrolled LDAPS endpoint');
-      } else assert.ok(!Object.hasOwn(payload, 'vantage'), 'This path has no enrolled observer locations');
-      const sources = Object.values(workflow.outcomes ?? {});
-      assert.ok(!sources.some(rule => rule.signer === signer), 'An application outcome key cannot sign workflow probes');
-      assert.ok(!Object.values(workflow.decisions ?? {}).some(rule => rule.signer === signer), 'A verifier key cannot sign workflow probes');
-      assert.ok(!(workflow.consumers ?? []).some(rule => [rule.issuer, rule.distribution, rule.runtime].includes(signer)),
-        'A consumer evidence key cannot sign workflow probes');
-      assert.ok(!(workflow.telemetry ?? []).some(rule => rule.signer === signer), 'A passive runtime source cannot sign workflow probes');
-      assert.ok(!this.graph?.settings(target, id).sources.some(rule => rule.signer === signer), 'A graph source cannot sign workflow probes');
-      if (workflow.outcomes?.[payload.path] || workflow.decisions?.[payload.path]) {
-        assert.match(payload.operationSha256, sha256, 'This path requires an operation reference');
-      }
+      const workflow = this.#checkEnrollment(target, id, payload, signer);
       if (payload.operationSha256) this.outcomes.bindCheck(payload);
-      const enrollment = this.topology?.dnsEnrollment(target, id, payload.path);
-      assert.ok(!enrollment || matchesDnsPolicy(enrollment, payload), 'The check must use the current DNS policy for this path');
       const params = [payload.targetSha256, id, payload.version, payload.path, checkStream(payload.policy, payload.lane, payload.vantage), payload.observedAt];
       const result = this.db.prepare('INSERT OR IGNORE INTO trust_checks VALUES (?,?,?,?,?,?,?)').run(...params, JSON.stringify(document));
       if (!result.changes) {
