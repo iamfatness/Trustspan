@@ -10,8 +10,8 @@
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/demo/console.css">
   <link rel="stylesheet" href="/demo/checkout.css?v=console">
-  <link rel="stylesheet" href="/demo/workspace.css?v=integration-records">
-  <script type="module" src="/demo/workspace.mjs?v=integration-records"></script>
+  <link rel="stylesheet" href="/demo/workspace.css?v=connector-directory">
+  <script type="module" src="/demo/workspace.mjs?v=connector-directory"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
@@ -90,26 +90,35 @@
         </div>
       </section>
       <section id="workspace-integrations" aria-labelledby="workspace-title" hidden>
-        <p>Browse mock records from Harbor &amp; Pine’s connected systems. See what each source tells Trustspan and where the information appears in the response.</p>
+        <p>Harbor &amp; Pine’s simulated integration setup. Open a connector to see its scope and the data Trustspan uses.</p>
         <div class="integration-filters">
-          <div class="trust-field"><label for="integration-source">Source</label><select id="integration-source"><option value="">All sources</option></select></div>
           <div class="trust-field"><label for="integration-workflow">Workflow</label><select id="integration-workflow"><option value="">All workflows</option></select></div>
         </div>
         <p id="integration-count" class="notice" role="status"></p>
-        <div class="incident-workbench">
-          <ul class="incident-list integration-list" id="integration-list" aria-label="Integration records"></ul>
-          <section class="incident-detail integration-detail" id="integration-detail" aria-labelledby="integration-title" hidden>
-            <p class="notice" id="integration-meta"></p>
-            <h2 id="integration-title" tabindex="-1"></h2>
-            <dl class="incident-facts" id="integration-facts"></dl>
-            <h3>How Trustspan uses it</h3>
-            <p id="integration-contribution"></p>
-            <div class="actions">
-              <a id="integration-case" href="#inventory">Open related workflow</a>
-              <button id="integration-download" class="plain" type="button">Download mock JSON</button>
-            </div>
-          </section>
-        </div>
+        <ul class="connector-directory" id="connector-directory" aria-label="Demo connectors"></ul>
+        <section id="connector-selected" aria-labelledby="connector-title" hidden>
+          <a id="connectors-back" href="#integrations">Back to connectors</a>
+          <header class="connector-profile">
+            <h2 id="connector-title" tabindex="-1"></h2>
+            <p id="connector-purpose"></p>
+            <dl class="incident-facts" id="connector-facts"></dl>
+          </header>
+          <h3>Mock records</h3>
+          <div class="incident-workbench">
+            <ul class="incident-list integration-list" id="integration-list" aria-label="Integration records"></ul>
+            <section class="incident-detail integration-detail" id="integration-detail" aria-labelledby="integration-title" hidden>
+              <p class="notice" id="integration-meta"></p>
+              <h2 id="integration-title" tabindex="-1"></h2>
+              <dl class="incident-facts" id="integration-facts"></dl>
+              <h3>How Trustspan uses it</h3>
+              <p id="integration-contribution"></p>
+              <div class="actions">
+                <a id="integration-case" href="#inventory">Open related workflow</a>
+                <button id="integration-download" class="plain" type="button">Download mock JSON</button>
+              </div>
+            </section>
+          </div>
+        </section>
       </section>
       <section id="workspace-scenario" aria-labelledby="workspace-title" hidden>
         <div class="demo-grid">
