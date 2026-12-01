@@ -97,7 +97,7 @@ const advisoryPage = get('/demo/cirg/');
 assert.equal(advisoryPage.status, 200);
 assert.equal(get('/demo/cirg').headers.get('location'), 'https://trustspan.app/demo/cirg/');
 assert.match(advisoryPage.headers.get('Content-Security-Policy'), /script-src 'self'; connect-src 'self'/);
-assert.match(await advisoryPage.text(), /Review affected workflows/);
+assert.match(await advisoryPage.text(), /id="run-advisory" type="button" disabled>Review affected workflows/);
 assert.match(get('/demo/cirg.mjs').headers.get('Content-Type'), /^text\/javascript/);
 assert.deepEqual(Buffer.from(await get('/demo/console.css').arrayBuffer()), readFileSync(new URL('../console/style.css', import.meta.url)));
 assert.equal(get('/console-brand/dm-sans-latin.woff2').status, 200);
