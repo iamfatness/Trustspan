@@ -3,10 +3,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { hash, identifier, requireShape } from './release-state.mjs';
 
 const sysId = /^[a-f0-9]{32}$/i;
+const smartscapeService = /^SERVICE-[a-f0-9]{16}$/i;
 const envName = /^[A-Z][A-Z0-9_]{1,100}$/;
 const fieldName = /^[a-z][a-z0-9_]{0,63}$/;
 const services = '/api/now/table/';
 const grail = '/platform/storage/query/v1/query:';
+
+const serviceCorrelation = value => typeof value === 'string' && smartscapeService.test(value) ? value.toUpperCase() : value;
 
 class IncompleteGrailResult extends Error {
   constructor(reason) {
@@ -130,7 +133,7 @@ export async function preflightDynatrace(config, { fetcher = fetch, env = proces
   const usesOAuth = Object.hasOwn(config, 'oauth');
   requireShape(config, ['schemaVersion', 'origin', 'entity', usesOAuth ? 'oauth' : 'tokenEnv']);
   assert.equal(config.schemaVersion, 1, 'Unsupported Dynatrace preflight configuration');
-  assert.match(config.entity, /^SERVICE-[A-Fa-f0-9]{16}$/, 'Set the Smartscape service ID of the pilot entry');
+  assert.match(config.entity, smartscapeService, 'Set the Smartscape service ID of the pilot entry');
   const base = origin(config.origin);
   if (usesOAuth) {
     const { oauth } = config;
@@ -138,7 +141,7 @@ export async function preflightDynatrace(config, { fetcher = fetch, env = proces
       ...(Object.hasOwn(oauth, 'origin') ? ['origin'] : [])]);
   }
   const token = await connectorToken(config, fetcher, env, true);
-  const entity = config.entity.toUpperCase();
+  const entity = serviceCorrelation(config.entity);
   const selector = 'toSmartscapeId(' + JSON.stringify(entity) + ')';
   const services = await queryGrail(config, 'smartscapeNodes SERVICE | filter id == ' + selector + ' | fields service = toString(id) | limit 2',
     token, fetcher);
@@ -215,7 +218,7 @@ export async function preflightServiceNow(config, { fetcher = fetch, env = proce
     requireShape(config.fields, ['owner', 'support'].filter(field => Object.hasOwn(config.fields ?? {}, field)));
     assert.ok(Object.values(config.fields).every(field => typeof field === 'string' && fieldName.test(field)), 'Invalid ServiceNow owner or support field');
   }
-  if (Object.hasOwn(config, 'entryEntity')) assert.match(config.entryEntity, /^SERVICE-[A-Fa-f0-9]{16}$/, 'Set the Smartscape service ID of the pilot entry');
+  if (Object.hasOwn(config, 'entryEntity')) assert.match(config.entryEntity, smartscapeService, 'Set the Smartscape service ID of the pilot entry');
   if (usesOAuth) requireShape(config.oauth, ['clientIdEnv', 'clientSecretEnv', ...(Object.hasOwn(config.oauth ?? {}, 'scope') ? ['scope'] : [])]);
   const { expectedLinks: inputLinks = [] } = config;
   assert.ok(Array.isArray(inputLinks) && inputLinks.length <= 200, 'Set up to 200 expected ServiceNow relationships');
@@ -230,11 +233,17 @@ export async function preflightServiceNow(config, { fetcher = fetch, env = proce
   const { cmdb, relationships } = await fetchCmdb({ ...config, ciIds, relationshipDepth: 0 }, fetcher, token);
   const byId = new Map(cmdb.map(ci => [ci.id, ci]));
   const entry = byId.get(ciIds[0]);
+  let entryCorrelation;
+  if (config.entryEntity) {
+    const entity = serviceCorrelation(config.entryEntity);
+    if (!entry?.externalId) entryCorrelation = 'unknown';
+    else if (serviceCorrelation(entry.externalId) !== entity) entryCorrelation = 'mismatch';
+    else entryCorrelation = cmdb.some(ci => ci.id !== entry.id && serviceCorrelation(ci.externalId) === entity) ? 'ambiguous' : 'matched';
+  }
   const observedLinks = new Set(relationships.map(link => hash([link.from, link.to, link.typeId])));
   return {
     schemaVersion: 1, origin: base, entryCiId: ciIds[0],
-    ...(config.entryEntity && { entryCorrelation: !entry?.externalId ? 'unknown' :
-      entry.externalId.toUpperCase() === config.entryEntity.toUpperCase() ? 'matched' : 'mismatch' }),
+    ...(entryCorrelation && { entryCorrelation }),
     ownershipReady: ciIds.every(id => byId.get(id)?.owner && byId.get(id)?.support),
     cis: ciIds.map(id => ({ id, visible: byId.has(id), ownerId: byId.get(id)?.owner?.id ?? null,
       supportGroupId: byId.get(id)?.support?.id ?? null })),
@@ -294,6 +303,14 @@ export async function fetchDiscovery(config, { fetcher = fetch, env = process.en
 
 export function discoverWorkflows(config, { topology, spans, cmdb, relationships, synthetics = [], traceCoverage }) {
   const cis = new Map(cmdb.map(ci => [ci.id, ci]));
+  const byCorrelation = new Map();
+  for (const ci of cmdb) {
+    if (!ci.externalId) continue;
+    const correlation = serviceCorrelation(ci.externalId);
+    const matches = byCorrelation.get(correlation) ?? [];
+    matches.push(ci);
+    byCorrelation.set(correlation, matches);
+  }
   const ciToEntity = new Map();
   const entityToCi = new Map();
   const unmatched = [];
@@ -302,7 +319,7 @@ export function discoverWorkflows(config, { topology, spans, cmdb, relationships
     if (!servicesById.has(id)) {
       const bound = config.bindings?.[id];
       const mapped = Object.hasOwn(config.bindings ?? {}, id) ? [cis.get(bound)].filter(Boolean) :
-        cmdb.filter(ci => ci.externalId === id);
+        byCorrelation.get(serviceCorrelation(id)) ?? [];
       const ci = mapped.length === 1 ? mapped[0] : null;
       servicesById.set(id, { id, name: text(name) || ci?.name || id, ci });
       if (ci) {

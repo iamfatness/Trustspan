@@ -60,7 +60,7 @@ For OAuth, use `oauth` in place of `tokenEnv`, with `clientIdEnv`, `clientSecret
 node src/trust-servicenow-preflight.mjs servicenow-preflight.json
 ```
 
-An observed link matches the configured direction and relationship type. A missing link is absent from the read results, and an unknown link has a CI endpoint the identity could not see. Review missing partner relationships with the workflow owner before adding a manual declaration. Confirm who will respond to alerts before enrolling the workflow. The preflight is a connection diagnostic. The pilot acceptance packet uses signed workflow and recovery evidence.
+An observed link matches the configured direction and relationship type. A missing link is absent from the read results, and an unknown link has a CI endpoint the identity could not see. The preflight and discovery compare Smartscape service correlations without regard to letter case. When multiple visible CIs claim the ingress service, the preflight reports `ambiguous` and discovery waits for an explicit CI binding before assigning ownership. Review missing partner relationships with the workflow owner before adding a manual declaration. Confirm who will respond to alerts before enrolling the workflow. The preflight is a connection diagnostic. The pilot acceptance packet uses signed workflow and recovery evidence.
 
 ### Set up integrations in the console
 

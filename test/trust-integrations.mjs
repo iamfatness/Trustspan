@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { discoveryWorker } from '../src/trust-integrations.mjs';
-import { fetchDiscovery, preflightDynatrace, preflightServiceNow } from '../src/trust-discovery.mjs';
+import { discoverWorkflows, fetchDiscovery, preflightDynatrace, preflightServiceNow } from '../src/trust-discovery.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 
 const targets = ['north', 'south', 'east', 'west', 'central', 'sandbox'];
@@ -225,7 +225,7 @@ const ci = (id, externalId = '', group = groupId) => ({
 });
 const relationship = (from, to, type) => ({ parent: reference(from), child: reference(to), type: reference(type) });
 let cmdbCalls = [];
-const cmdbFixture = ({ full = false, entryEntity = entity, status } = {}) => async (url, options) => {
+const cmdbFixture = ({ full = false, entryEntity = entity, partnerEntity = '', status } = {}) => async (url, options) => {
   const endpoint = new URL(url);
   cmdbCalls.push(endpoint.pathname);
   assert.equal(endpoint.origin, cmdbOrigin);
@@ -250,7 +250,7 @@ const cmdbFixture = ({ full = false, entryEntity = entity, status } = {}) => asy
   assert.equal(endpoint.searchParams.get('sysparm_query'), 'sys_idIN' + [ingress, partner, order].join(',') + '^ORDERBYsys_id');
   if (status) return new Response('provider response must not be printed', { status });
   return Response.json({ result: [
-    ci(ingress.toUpperCase(), entryEntity), ci(partner, '', full ? groupId : null), ci(outsideCi),
+    ci(ingress.toUpperCase(), entryEntity), ci(partner, partnerEntity, full ? groupId : null), ci(outsideCi),
     ...(full ? [ci(order)] : []),
   ] });
 };
@@ -275,5 +275,32 @@ assert.deepEqual(cmdbCalls, ['/oauth_token.do', '/api/now/table/cmdb_rel_ci', '/
 await assert.rejects(preflightServiceNow(cmdbPreflight, { env: preflightEnv, fetcher: cmdbFixture({ status: 403 }) }), /HTTP 403$/);
 await assert.rejects(preflightServiceNow({ ...cmdbPreflight, expectedLinks: [{ from: ingressCi, to: outsideCi, typeId: dependencyType }] },
   { env: preflightEnv, fetcher: async () => assert.fail('Out-of-scope relationships must stop before requesting the tenant') }), /scoped pilot CIs/);
+
+const pilotDiscovery = { ...discoveryConfig, serviceNow: { ...discoveryConfig.serviceNow, ciIds: cmdbPreflight.ciIds },
+  entries: [{ id: 'checkout', name: 'Checkout', entity }] };
+const pilotFixture = settings => {
+  const cmdb = cmdbFixture({ full: true, entryEntity: entity.toLowerCase(), ...settings });
+  const dynatrace = discoveryFixture();
+  return (url, options) => url.startsWith(cmdbOrigin) ? cmdb(url, options) : dynatrace(url, options);
+};
+const mixedCase = pilotFixture();
+const mixedPreflight = await preflightServiceNow(cmdbPreflight, { env: preflightEnv, fetcher: mixedCase });
+assert.equal(mixedPreflight.entryCorrelation, 'matched');
+const mixedData = await fetchDiscovery(pilotDiscovery, { env: preflightEnv, fetcher: mixedCase });
+const mixedGraph = discoverWorkflows(pilotDiscovery, mixedData);
+assert.equal(mixedGraph.workflows[0].entry.id, entity, 'The workflow keeps its original Dynatrace service identifier');
+assert.equal(mixedGraph.workflows[0].entry.ci.id, mixedPreflight.entryCiId);
+assert.equal(mixedGraph.workflows[0].entry.ci.support.id, groupId);
+assert.ok(mixedGraph.workflows[0].edges.some(edge => edge.sources.includes('cmdb') && edge.to.ci?.id === partnerCi));
+
+const duplicate = pilotFixture({ partnerEntity: entity });
+const duplicatePreflight = await preflightServiceNow(cmdbPreflight, { env: preflightEnv, fetcher: duplicate });
+assert.equal(duplicatePreflight.entryCorrelation, 'ambiguous');
+const duplicateData = await fetchDiscovery(pilotDiscovery, { env: preflightEnv, fetcher: duplicate });
+const duplicateGraph = discoverWorkflows(pilotDiscovery, duplicateData);
+assert.equal(duplicateGraph.workflows[0].entry.ci, null);
+assert.equal(duplicateGraph.unmatched.find(service => service.id === entity).reason, 'ambiguous-ci');
+const corrected = discoverWorkflows({ ...pilotDiscovery, bindings: { [entity]: ingressCi } }, duplicateData);
+assert.equal(corrected.workflows[0].entry.ci.id, ingressCi, 'An explicitly reviewed binding still takes precedence');
 
 console.log('Verified independent monitoring and discovery, read-only connector preflights, bounded fair delivery, guarded restore, and per-workflow notification ordering.');
