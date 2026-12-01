@@ -279,6 +279,7 @@ try {
     assert.deepEqual(exported.actions, heldIncident.actions);
     assert.match((await api(incidentPath, { ...mitigation, request: randomUUID() }, 409)).error, /reconcile-only/);
     assert.match((await api(incidentPath + '-rollback', {}, 409)).error, /reconcile-only/);
+    assert.match((await api(incidentPath + '-rollback-queue', {}, 409)).error, /reconcile-only/);
     const recoveryCheck = signedCheck(Date.now(), true);
     assert.match((await api(workflowPath + '/check', recoveryCheck, 409)).error, /reconcile-only/);
     assert.deepEqual((await api(reportPath)).events, heldIncident.events);
