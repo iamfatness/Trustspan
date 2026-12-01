@@ -106,3 +106,5 @@ reset.addEventListener('click', () => {
   run.disabled = run.hidden = false;
   run.focus();
 });
+
+run.disabled = false;
