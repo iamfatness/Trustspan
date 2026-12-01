@@ -22,7 +22,12 @@ const owner = { id: 'payments', name: 'Payments' };
 const entry = { id: 'gateway', name: 'Checkout', ci: { id: 'gateway-ci', owner, support: owner } };
 const from = { id: 'entry:checkout', name: 'Customer' };
 const path = { id: hash({ from: from.id, to: entry.id }), from, to: entry, sources: ['configured-entry'] };
-const graph = trust.discover('checkout-stage', { workflows: [{ id: 'checkout', name: 'Checkout', entry, edges: [path] }] }, now);
+const relatedWorkflows = ['payments-east', 'payments-west'].map(id => {
+  const ingress = { ...from, id: 'entry:' + id };
+  return { id, name: id, entry, edges: [{ ...path, from: ingress, id: hash({ from: ingress.id, to: entry.id }) }] };
+});
+const graph = trust.discover('checkout-stage', { workflows: [{ id: 'checkout', name: 'Checkout', entry, edges: [path] },
+  ...relatedWorkflows] }, now);
 const successor = hash('successor-grant');
 const retiredCredentialSha256 = hash('retired-grant');
 const issuerSha256 = hash('issuer');
@@ -37,17 +42,17 @@ const workflow = trust.confirm(target, 'checkout', 'operator', { ...initial, dec
 const policy = hash('policy');
 trust.monitor(target, workflow.id, 'operator', { version: workflow.version, policy }, now);
 const binding = { targetSha256: scope.selected.targetSha256, workflow: workflow.id, version: workflow.version, path: path.id, policy };
-function check(operation, offset, lane = 'live', received = offset) {
-  return trust.observe(target, workflow.id, seal({ schemaVersion: 1, kind: 'workflow-check', ...binding, lane,
+function check(operation, offset, lane = 'live', received = offset, selectedBinding = binding) {
+  return trust.observe(target, selectedBinding.workflow, seal({ schemaVersion: 1, kind: 'workflow-check', ...selectedBinding, lane,
     observedAt: time(offset), identitySha256: hash('tls-cert'), trust: 'accepted', operation: 'passed', detail: 'HTTPS passed',
     operationSha256: hash(operation) }, probe.privateKey), now + received);
 }
-function publish(operation, offset, overrides = {}, key = verifier.privateKey) {
-  const event = { ...binding, lane: 'live', source: rule.source, profile: rule.profile, action: rule.action, issuerSha256, audienceSha256,
+function publish(operation, offset, overrides = {}, key = verifier.privateKey, selectedBinding = binding) {
+  const event = { ...selectedBinding, lane: 'live', source: rule.source, profile: rule.profile, action: rule.action, issuerSha256, audienceSha256,
     actorSha256: hash('agent'), principalSha256: hash('customer'), credentialSha256: successor, purpose: 'operation',
     operationSha256: hash(operation), eventSha256: hash(`${operation}-${offset}`), observedAt: time(offset),
     result: 'accepted', reason: 'authorized', ...overrides };
-  return trust.observeDecision(target, workflow.id, signDecision(event, key), now + offset);
+  return trust.observeDecision(target, selectedBinding.workflow, signDecision(event, key), now + offset);
 }
 const rejection = { purpose: 'retirement', credentialSha256: retiredCredentialSha256, result: 'denied', reason: 'revoked' };
 const health = offset => trust.view(target, now + offset).workflows[0];
@@ -121,5 +126,38 @@ trust.observeDecision(target, webhookWorkflow.id, signDecision({ ...webhookBindi
 assert.equal(health(60028).health.state, 'healthy');
 const webhookIncident = trust.exportIncident(target, webhookWorkflow.id, health(60028).incident.id, now + 60028);
 assert.equal(verifyTrustExport(webhookIncident, 'trust-incident', scope, new Map(), now + 60028).recoveryVerified, true);
+
+const [east, west] = relatedWorkflows.map(({ id, edges: [edge] }) => {
+  const current = trust.confirm(target, id, 'operator', { ...initial, requiredPaths: [edge.id],
+    decisions: { [edge.id]: rule } }, now + 60030);
+  trust.monitor(target, id, 'operator', { version: current.version, policy }, now + 60030);
+  return { ...binding, workflow: id, version: current.version, path: edge.id };
+});
+const denied = { credentialSha256: retiredCredentialSha256, result: 'denied', reason: 'revoked' };
+for (const [current, offset] of [[east, 60031], [west, 60033]]) {
+  check(current.workflow, offset, 'live', offset, current);
+  publish(current.workflow, offset + 1, denied, verifier.privateKey, current);
+}
+const readInbox = () => trust.incidentInbox([target], { target, state: 'open', owner: '', search: 'payments-', offset: 0 }).incidents;
+const original = readInbox().find(row => row.workflow === east.workflow);
+const acknowledgment = { incident: original.id, request: '1d33b61b-8a84-4628-bdfb-ae0537249a96', type: 'acknowledged', note: '' };
+trust.respond(target, east.workflow, 'operator', acknowledgment, now + 60035);
+assert.ok(readInbox().every(row => row.sharedCause?.reason === 'revoked'));
+db.exec('CREATE TABLE trust_incident_signals AS SELECT * FROM trust_incident_current_signals;' +
+  'DELETE FROM trust_incident_current_signals;');
+const upgraded = new TrustOperations(db, new Map([[target, scope]]));
+assert.ok(readInbox().every(row => !row.sharedCause), 'Historic signals cannot confirm a relationship during an upgrade');
+upgraded.tick(target, now + 60035);
+assert.ok(readInbox().every(row => row.sharedCause?.reason === 'revoked'), 'A monitoring tick rebuilds the group from signed evidence');
+
+check('changed-denial', 60036, 'live', 60036, east);
+publish('changed-denial', 60037, { ...denied, reason: 'scope-denied' }, verifier.privateKey, east);
+assert.ok(readInbox().every(row => row.open && !row.sharedCause));
+const changed = trust.incidentResponse(target, east.workflow, original.id, now + 60037);
+assert.deepEqual(changed.response.relationships.matches.map(match => [match.workflow, match.confidence]), [[west.workflow, 'suspected']]);
+assert.deepEqual(changed.actions.map(action => action.type), ['acknowledged']);
+assert.ok(changed.events.some(event => event.findings.some(finding => finding.detail.includes('revoked'))));
+trust.tick(target, now + 121000);
+assert.deepEqual(trust.incidentResponse(target, east.workflow, original.id, now + 121000).response.relationships.matches, []);
 db.close();
-console.log('Verified delegated and webhook decisions, lane isolation, scoped negative controls, rollout holds, recovery, and verifier staleness.');
+console.log('Verified signed decisions, current shared causes across upgrade and changed denials, rollout holds, recovery, and verifier staleness.');

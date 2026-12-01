@@ -548,6 +548,7 @@ export class TrustOperations {
       ...(check.decisions ?? []).flatMap(item => [item.expiresAt, item.coverageExpiresAt])].filter(Boolean).sort()[0];
     const findings = pairs.filter(check => check.confirmedFailure ||
       (check.status === 'unverified' && Date.parse(expiry(check)) <= now));
+    if (!findings.length && prior?.open) this.relationships.replace(scope, prior, []);
     if (!findings.length && health.state !== 'healthy') return;
     if (!findings.length && !prior?.open) return;
     const previousScope = prior?.open ? incidentScope(prior) : [];
@@ -572,7 +573,7 @@ export class TrustOperations {
       recipients: findings.length ? [...new Set(findings.map(item => item.owner.id))].sort() : prior.recipients };
     const findingSummary = item => [item.path, item.vantage ?? null, item.status, item.supportGroup.id];
     const sameFindings = prior?.open === incident.open && hash(prior.findings.map(findingSummary)) === hash(incident.findings.map(findingSummary));
-    if (incident.open) this.relationships.record(scope, incident, incidentSignals(findings));
+    if (incident.open) this.relationships.replace(scope, incident, incidentSignals(findings));
     if (sameFindings && hash(previousScope) === hash(incident.affected)) return;
     if (prior?.open && incident.open) incident.recipients = [...new Set([...prior.recipients, ...incident.recipients])].sort();
     this.db.prepare('INSERT INTO trust_incidents VALUES (?,?,?) ON CONFLICT(scope,workflow) DO UPDATE SET document=excluded.document')
