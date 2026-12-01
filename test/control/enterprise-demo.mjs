@@ -10,7 +10,7 @@ let browser;
 try {
   const { url, token, incidents } = await demo.reset();
   browser = await chromium.launch({ channel: 'chrome', headless: true });
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, permissions: ['clipboard-read', 'clipboard-write'] });
   page.setDefaultTimeout(15_000);
   const started = performance.now();
   await page.goto(url);
@@ -36,7 +36,51 @@ try {
   await detail.getByLabel('Mitigation note').fill('Payments support verified the revoked grant. Prepare the approved replacement.');
   await detail.getByRole('button', { name: 'Add mitigation note' }).click();
   await detail.getByText('Mitigation by demo-operator', { exact: true }).waitFor();
+  await detail.getByRole('button', { name: 'Copy incident link' }).click();
+  await detail.getByText('Incident link copied.', { exact: true }).waitFor();
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await detail.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-incident-links-' + width + '.png') });
+    }
+  }
+  const checkoutLink = await page.evaluate(() => navigator.clipboard.readText());
+  const checkoutUrl = new URL(checkoutLink);
+  assert.equal(checkoutUrl.pathname, '/incidents');
+  assert.deepEqual(Object.fromEntries(checkoutUrl.searchParams), {
+    target: 'enterprise-demo', workflow: 'checkout', incident: incidents.find(row => row.workflow === 'checkout').id,
+  });
+  const scoped = await browser.newPage();
+  scoped.setDefaultTimeout(15_000);
+  try {
+    const deniedUrl = new URL(checkoutLink);
+    deniedUrl.searchParams.set('target', 'restricted');
+    await scoped.goto(deniedUrl.href);
+    await scoped.getByLabel('Role token').fill(token);
+    await scoped.getByRole('button', { name: 'Connect', exact: true }).click();
+    await scoped.getByText(/Unable to open this incident/).waitFor();
+    assert.equal(await scoped.locator('#incident-detail').isVisible(), false);
+  } finally {
+    await scoped.close();
+  }
+  const workflowFilter = page.locator('#incident-filters input[name=search]');
+  await workflowFilter.fill('checkout');
+  await page.getByRole('button', { name: 'Apply filters' }).click();
+  await group.getByRole('button', { name: /Customer checkout/ }).click();
+  assert.equal(await page.locator('#incident-list').getByRole('button', { name: /Invoice approval/ }).count(), 0);
+  await detail.getByRole('link', { name: 'Invoice approval', exact: true }).click();
+  await detail.getByRole('heading', { name: 'Invoice approval', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await detail.getByRole('heading', { name: 'Invoice approval', exact: true }).waitFor();
+  assert.equal(await workflowFilter.inputValue(), 'checkout');
   assert.equal((await demo.recover()).verifiedRecoveries, 3);
+  await page.goto(checkoutLink);
+  await page.getByLabel('Role token').fill(token);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await detail.getByRole('heading', { name: 'Customer checkout', exact: true }).waitFor();
+  await detail.getByText('Recovered with passing workflow evidence', { exact: true }).waitFor();
+  await detail.getByText('Mitigation by demo-operator', { exact: true }).waitFor();
   await page.locator('#incident-filters select[name=state]').selectOption('recovered');
   await page.getByRole('button', { name: 'Apply filters' }).click();
   await page.getByRole('button', { name: /Customer checkout.*Verified recovery/ }).click();
