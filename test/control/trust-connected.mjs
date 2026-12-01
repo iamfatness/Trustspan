@@ -176,9 +176,19 @@ try {
       if (url.pathname.endsWith('/query:poll')) {
         assert.equal(req.headers.authorization, 'Bearer dt-access');
         const supplied = url.searchParams.get('request-token');
-        const query = supplied.startsWith('smartscapeEdges') ? 'topology' : supplied.startsWith('fetch spans') ? 'traces' : supplied;
+        const query = supplied.startsWith('smartscapeEdges monitors') ? 'synthetics' :
+          supplied.startsWith('smartscapeEdges') ? 'topology' : supplied.startsWith('fetch spans') ? 'traces' : supplied;
+        if (query === 'synthetics') {
+          assert.match(supplied, /toString\(target_id\) == "SERVICE-(?:checkout|partner-gateway)"/);
+          assert.match(supplied, /getNodeField\(source_id, "deleted"\) == false/);
+        }
         const at = new Date().toISOString();
         const tables = {
+          synthetics: [
+            { id: 'HTTP_MONITOR-0123456789ABCDEF', entity: 'SERVICE-checkout', name: 'Checkout synthetic journey', enabled: true },
+            { id: 'HTTP_MONITOR-FEDCBA9876543210', entity: 'SERVICE-checkout', name: 'Disabled checkout monitor', enabled: false },
+            { id: 'HTTP_MONITOR-0123456789FEDCBA', entity: 'SERVICE-payments', name: 'Out-of-scope monitor', enabled: true },
+          ],
           topology: [{ from: 'SERVICE-checkout', to: 'SERVICE-payments', fromName: 'Checkout gateway', toName: 'Payments API' }],
           traces: [{ trace: 'request-1', span: 'checkout-span', entity: 'SERVICE-checkout', route: '/checkout', at },
             { trace: 'request-1', span: 'payments-span', parent: 'checkout-span', entity: 'SERVICE-payments', at }],
@@ -343,7 +353,8 @@ try {
   assert.equal((await setup('access', 'admin', { principal: 'operator', integrations: true, topology: true })).status, 200);
   const directConfig = {
     entry: { id: 'checkout', name: 'Directly configured checkout', entity: '', route: '/checkout' },
-    dynatrace: { origin, authMode: 'bearer', resource: '', topologyQuery: '', traceQuery: '', syntheticQuery: '' },
+    dynatrace: { origin, authMode: 'bearer', resource: '', topologyQuery: '', traceQuery: '', syntheticQuery: '',
+      discoverSynthetic: true },
     serviceNow: { origin, authMode: 'bearer', ciIds: ['checkout', 'payments', 'settlement'].map(ciId),
       relationshipDepth: 0, relationshipTypeIds: [], fields: { owner: 'owned_by', support: 'support_group',
         change: 'change_control', criticality: 'business_criticality' } },
@@ -354,7 +365,24 @@ try {
   const response = await activation.text();
   assert.equal(activation.status, 200, response);
   assert.doesNotMatch(response, /dt-access|sn-access|sig=fixture/);
-  await until('console-configured discovery', async () => (await api('')).snapshot.workflows[0].name === 'Directly configured checkout');
+  const configuredDiscovery = await until('console-configured service and synthetic discovery', async () => {
+    const state = await api('');
+    return state.snapshot?.workflows[0].name === 'Directly configured checkout' ? state : null;
+  });
+  const [syntheticDraft] = configuredDiscovery.snapshot.workflows.filter(item => item.synthetic);
+  assert.equal(configuredDiscovery.snapshot.workflows.filter(item => item.synthetic).length, 1);
+  assert.equal(syntheticDraft.synthetic, 'HTTP_MONITOR-0123456789ABCDEF');
+  assert.equal(syntheticDraft.entry.ci.support.id, ciId('checkout operations'));
+  const syntheticEntry = syntheticDraft.edges.find(edge => edge.from.id === 'entry:' + syntheticDraft.id);
+  assert.deepEqual(syntheticEntry.sources, ['synthetic']);
+  assert.ok(syntheticDraft.edges.every(edge => !edge.sources.includes('trace')));
+  assert.ok(!configuredDiscovery.workflows.some(item => item.id === syntheticDraft.id));
+  const confirmedSynthetic = await api('/' + syntheticDraft.id + '/confirm', {
+    snapshot: configuredDiscovery.snapshotHash, requiredPaths: [syntheticEntry.id], successCriterion: 'Checkout completes',
+    maxAgeSeconds: 60,
+  });
+  assert.equal(confirmedSynthetic.synthetic, syntheticDraft.synthetic);
+  assert.equal((await api('')).workflows.find(item => item.id === syntheticDraft.id).health.state, 'unverified');
   const firstMap = await (await setup('topology', 'operator')).json();
   assert.ok(firstMap.certificates.some(cert => cert.services.some(item => item.source === 'observed')));
   const edit = await setup('topology', 'operator', { revision: firstMap.revision, kind: 'service', id: 'manual:partner',

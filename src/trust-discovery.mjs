@@ -180,15 +180,26 @@ export async function fetchDiscovery(config, { fetcher = fetch, env = process.en
       ' | fields trace = toString(trace.id), span = toString(span.id), parent = toString(span.parent_id),' +
       ' entity = toString(dt.smartscape.service), name = dt.service.name, route = http.route, at = toString(start_time) | limit 10000';
   }
+  const syntheticQuery = dynatrace.syntheticQuery || (resolvedEntry && dynatrace.discoverSynthetic
+    ? 'smartscapeEdges monitors | filter source_type == "HTTP_MONITOR" and target_type == "SERVICE"' +
+      ' and toString(target_id) == ' + JSON.stringify(resolvedEntry.entity) +
+      ' | filter getNodeField(source_id, "enabled") == true and getNodeField(source_id, "deleted") == false' +
+      ' | fields id = toString(source_id), entity = toString(target_id), name = getNodeName(source_id),' +
+      ' enabled = getNodeField(source_id, "enabled") | dedup id | sort id asc | limit 251'
+    : '');
   const results = await Promise.allSettled([
     queryGrail(dynatrace, topologyQuery, dynatraceCredential, fetcher),
     queryGrail(dynatrace, traceQuery, dynatraceCredential, fetcher),
     cmdbResult,
-    dynatrace.syntheticQuery ? queryGrail(dynatrace, dynatrace.syntheticQuery, dynatraceCredential, fetcher) : Promise.resolve([]),
+    syntheticQuery ? queryGrail(dynatrace, syntheticQuery, dynatraceCredential, fetcher) : Promise.resolve([]),
   ]);
   const problem = results.find(item => item.status === 'rejected');
   if (problem) throw problem.reason;
-  const [topology, spans, cmdb, synthetics] = results.map(item => item.value);
+  const [topology, spans, cmdb, syntheticRows] = results.map(item => item.value);
+  const automatic = Boolean(syntheticQuery && !dynatrace.syntheticQuery);
+  const synthetics = automatic ? syntheticRows.filter(row => row.enabled === true &&
+    /^HTTP_MONITOR-[A-Fa-f0-9]{16}$/.test(row.id ?? '') && row.entity === resolvedEntry.entity)
+    .map(({ id, name, entity }) => ({ id, name, entity, automatic: true })) : syntheticRows;
   return { topology, spans, ...cmdb, synthetics, ...(resolvedEntry && { resolvedEntry }) };
 }
 
@@ -243,7 +254,8 @@ export function discoverWorkflows(config, { topology, spans, cmdb, relationships
     if (!valid(monitor.id) || !seedEntities.has(monitor.entity) || monitor.enabled === false || monitors.has(monitor.id)) continue;
     monitors.add(monitor.id);
     entries.push({ id: 'synthetic-' + hash(monitor.id).slice(0, 24), entity: monitor.entity,
-      name: text(monitor.name) || monitor.id, route: text(monitor.route), synthetic: monitor.id });
+      name: text(monitor.name) || monitor.id, route: text(monitor.route), synthetic: monitor.id,
+      automaticSynthetic: monitor.automatic === true });
   }
   assert.ok(entries.length <= 250, 'Workflow discovery is too broad; narrow the scope');
   const workflows = [];
@@ -266,7 +278,8 @@ export function discoverWorkflows(config, { topology, spans, cmdb, relationships
       edges.set(id, prior);
     }
 
-    for (const trace of traces.values()) {
+    // A Smartscape monitor-to-service association does not identify the monitor's request spans.
+    for (const trace of entry.automaticSynthetic ? [] : traces.values()) {
       const byParent = new Map();
       for (const span of trace.values()) {
         if (!byParent.has(span.parent)) byParent.set(span.parent, []);
@@ -327,7 +340,7 @@ export function discoverWorkflows(config, { topology, spans, cmdb, relationships
     // Ingress is required even for a single-service workflow.
     const ingress = 'entry:' + entry.id;
     servicesById.set(ingress, { id: ingress, name: entry.name, ci: root.ci });
-    edge(ingress, root.id, 'configured-entry');
+    edge(ingress, root.id, entry.synthetic ? 'synthetic' : 'configured-entry');
     assert.ok(edges.size <= 2000, 'Workflow contains too many links; narrow the discovery scope');
     workflows.push({ id: entry.id, name: entry.name, entry: root, ...(entry.synthetic && { synthetic: entry.synthetic }), edges: [...edges.values()].map(item =>
       ({ ...item, from: servicesById.get(item.from), to: servicesById.get(item.to) })) });
