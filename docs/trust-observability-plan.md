@@ -63,4 +63,4 @@ Use **Trust Observability for critical business workflows** as the category. Pub
 | First issuer and delegated-identity integrations | Before M2 and M3 implementation. Choose based on reproducible access, source decision visibility, and the ability to verify negative and positive controls. |
 | Initial proxy, mesh, and CBOM profiles | Begin with TLS and Envoy mTLS where available. Before M2 validation, pin the pilot gateway and collector versions and confirm which fields they expose. |
 | Capacity, retention, and service objectives | Before claiming production scale. Set them from pilot volumes, data handling needs, storage benchmarks, and restore exercises. |
-| Launch claim and supported scope | Before publication. Review each claim against reproducible evidence and the validated compatibility matrix. |
+| Launch claim and supported scope | Before publication. Review each claim against its scenario and evidence class in the [validation matrix](trust-observability-support.md). |

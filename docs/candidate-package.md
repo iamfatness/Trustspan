@@ -22,7 +22,7 @@ The coordinator uses one writer and a Recreate rollout. Plan for a brief interru
 
 | Evidence | Classification | Scope |
 | --- | --- | --- |
-| [Checked-in evidence JSON](../site/evidence/) other than `https-pilot-v1.json), and both [public demo JSON reports](../site/demo/) | Fixture | Local or CI-controlled workloads, identity providers, simulated provider APIs, and synthetic business outcomes. Real protocol handshakes inside these runs retain the fixture classification. |
+| [Checked-in evidence JSON](../site/evidence/) other than `https-pilot-v1.json`, and both [public demo JSON reports](../site/demo/) | Fixture | Local or CI-controlled workloads, identity providers, simulated provider APIs, and synthetic business outcomes. Real protocol handshakes inside these runs retain the fixture classification. |
 | `https-pilot-v1.json` | Owned staging | Requests to the project-controlled HTTPS test hostname. The upstream connection behind Cloudflare remains unknown. [HTTPS pilot report](../site/evidence/https-pilot-v1.json) |
 | `trustspan-release-evidence.zip` | Mixed | The numbered release-control histories use owned Kubernetes staging. The partner outage, delegated action, emergency rotation, artifact recovery, Linux process reload, and negotiated TLS transition reports use fixtures. |
 | `trustspan-rsa-evidence.zip` | Owned staging | Gateway workload and client observations from two independently provisioned Kubernetes clusters. |
@@ -30,6 +30,8 @@ The coordinator uses one writer and a Recreate rollout. Plan for a brief interru
 | Customer and tenant validation | Pending | The controlled pilot uses fixtures. External qualification requires a customer-owned target, scoped connector access and a workflow owner. |
 
 Keep these environment labels with exported results. The word “live” within a signed workflow check describes its execution lane. The environment identifies where that check ran.
+
+See the [validation matrix](trust-observability-support.md) for the tested scope of each integration and the remaining customer qualification.
 
 ## Enterprise operator candidate
 

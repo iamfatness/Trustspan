@@ -107,5 +107,6 @@ Establish baselines in the first pilot before setting targets.
 
 - [trust-observability-plan.md](trust-observability-plan.md)
 - [trust-observability-gap-analysis.md](trust-observability-gap-analysis.md)
+- [trust-observability-support.md](trust-observability-support.md)
 - [next-major-release-plan.md](next-major-release-plan.md)
 - [agenda.md](agenda.md)
