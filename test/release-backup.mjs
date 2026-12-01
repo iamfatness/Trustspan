@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -31,11 +32,17 @@ const verification = { manifest, mode: 'deploy', deploymentBinding: hash(argo), 
 } };
 const scope = verificationScope(verification);
 const root = mkdtempSync(join(tmpdir(), 'trustspan-backup-'));
+const kubeconfig = join(root, 'kubeconfig.json');
+writeFileSync(kubeconfig, JSON.stringify({ apiVersion: 'v1', kind: 'Config', clusters: [], contexts: [], users: [] }), { mode: 0o600 });
 const database = join(root, 'working.sqlite');
 const destination = join(root, 'snapshot.sqlite');
 const targets = new Map([[manifest.targetId, { ...scope, argo, privateKey: coordinator.privateKey }]]);
 const store = new ReleaseStore(database, targets);
 let primaryClosed = false;
+let primary;
+let standbyServer;
+let webhookServer;
+const retryGate = Promise.withResolvers();
 const sourceCommit = 'b'.repeat(40);
 const at = new Date().toISOString();
 const proof = (phase, revision, time = at) => {
@@ -44,6 +51,51 @@ const proof = (phase, revision, time = at) => {
     checks: ['client-tls', 'upstream-tls', 'workload'].map(id => ({ id, verdict: 'pass' })) };
   return seal(measurement(raw, selected, challenge, revision, time, sourceCommit, phase), observer.privateKey);
 };
+
+async function until(description, read, timeout = 10_000) {
+  const deadline = Date.now() + timeout;
+  do {
+    const result = await read();
+    if (result) return result;
+    await delay(75);
+  } while (Date.now() < deadline);
+  assert.fail('Timed out waiting for ' + description);
+}
+
+async function startCoordinator(config, db, integrations, cert, token) {
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../src/release-server.mjs', import.meta.url)), config, db], {
+    windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, TRUSTSPAN_HOST: '127.0.0.1', TRUSTSPAN_PORT: '0', TRUSTSPAN_TLS_CERT: '', TRUSTSPAN_TLS_KEY: '',
+      TRUSTSPAN_INTEGRATIONS_CONFIG: integrations, TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: '', NODE_EXTRA_CA_CERTS: cert,
+      KUBECONFIG: kubeconfig },
+  });
+  const closed = once(child, 'close');
+  const stop = async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+  };
+  let output = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output = (output + chunk).slice(-2000); });
+  try {
+    const port = await until('the coordinator listener', () => {
+      assert.equal(child.exitCode, null, output);
+      return /listening on port (\d+)/.exec(output)?.[1];
+    });
+    const api = async (route, input, status = 200) => {
+      const response = await fetch('http://127.0.0.1:' + port + route, {
+        headers: { authorization: 'Bearer ' + token, ...(input && { 'content-type': 'application/json' }) },
+        ...(input && { method: 'POST', body: JSON.stringify(input) }), signal: AbortSignal.timeout(5000),
+      });
+      const payload = await response.json();
+      assert.equal(response.status, status, payload.error);
+      return payload;
+    };
+    return { api, stop };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
 
 try {
   const revision = 'b'.repeat(64);
@@ -109,39 +161,79 @@ try {
   const mitigation = { incident: opened.id, request: randomUUID(), type: 'mitigation', note: 'Pinned a verified replacement for checkout.' };
   trust.respond(targetId, workflow.id, 'operator', ack, monitoringAt + 4);
   trust.respond(targetId, workflow.id, 'operator', mitigation, monitoringAt + 5);
-  const routes = { routes: ['helpdesk', 'on-call', 'operations-webhook'].map(id => ({ id, type: 'webhook', group: paymentTeam.id,
-    url: 'https://' + id + '.example/notifications' })) };
+  const cert = join(root, 'receiver.pem');
+  const receiverKey = join(root, 'receiver.key');
+  execFileSync(process.env.TRUSTSPAN_OPENSSL ?? 'openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
+    '-noenc', '-days', '1', '-subj', '/CN=trustspan-restore', '-addext', 'subjectAltName=IP:127.0.0.1',
+    '-keyout', receiverKey, '-out', cert], { stdio: 'ignore' });
+  const destinationNames = ['helpdesk', 'on-call', 'operations-webhook'];
   const deliveries = [];
   const receipts = new Map();
   let onCallUnavailable = true;
-  const receiver = async (url, options) => {
-    const { kind } = JSON.parse(options.body);
-    const id = options.headers['idempotency-key'];
-    const destination = url.hostname;
+  webhookServer = createServer({ key: readFileSync(receiverKey), cert: readFileSync(cert) }, async (req, res) => {
+    const destination = destinationNames.find(name => req.url === '/notifications/' + name);
+    if (req.method !== 'POST' || !destination) {
+      res.writeHead(404).end();
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks).toString('utf8');
+    const { kind } = JSON.parse(body);
+    const id = req.headers['idempotency-key'];
+    assert.match(id, /^[a-f0-9]{64}$/);
     deliveries.push({ destination, kind, id });
-    if (destination === 'on-call.example' && onCallUnavailable) return new Response(null, { status: 503 });
+    if (destination === 'on-call' && onCallUnavailable) {
+      res.writeHead(503).end();
+      return;
+    }
     const prior = receipts.get(id);
     if (prior) {
-      assert.deepEqual(prior, { destination, kind, body: options.body });
+      assert.deepEqual(prior, { destination, kind, body });
     } else {
-      receipts.set(id, { destination, kind, body: options.body });
-      if (destination === 'operations-webhook.example' && kind === 'trust-incident-opened') {
-        throw new TypeError('The receiver accepted the notification, then the connection closed before its response');
+      receipts.set(id, { destination, kind, body });
+      if (destination === 'operations-webhook' && kind === 'trust-incident-opened') {
+        res.destroy();
+        return;
       }
     }
-    return new Response(null, { status: 204 });
-  };
+    if (kind === 'trust-incident-opened' && !onCallUnavailable) await retryGate.promise;
+    res.writeHead(204).end();
+  });
+  webhookServer.listen(0, '127.0.0.1');
+  await once(webhookServer, 'listening');
+  const origin = 'https://127.0.0.1:' + webhookServer.address().port;
+  const token = randomBytes(32).toString('hex');
+  const keyPath = join(root, 'coordinator.pem');
+  const configPath = join(root, 'coordinator.json');
+  const integrations = join(root, 'integrations.json');
+  writeFileSync(keyPath, coordinator.privateKey, { mode: 0o600 });
+  writeFileSync(configPath, JSON.stringify({ schemaVersion: 1, targets: [{ verification, coordinatorKeyPath: keyPath, argo }],
+    principals: [{ id: 'operator', role: 'operator', targets: [targetId], tokenSha256: digest(token), approvalKeyId: null }],
+  }), { mode: 0o600 });
+  writeFileSync(integrations, JSON.stringify({ schemaVersion: 1, targets: { [targetId]: {
+    dynatrace: { origin }, serviceNow: { origin }, entries: [{ id: workflow.id, name: 'Checkout' }],
+    notifications: { routes: destinationNames.map(id => ({ id, type: 'webhook', group: paymentTeam.id,
+      url: origin + '/notifications/' + id })) },
+  } } }), { mode: 0o600 });
+  const workflowPath = '/api/v1/trust-workflows/' + targetId + '/' + workflow.id;
+  const incidentPath = workflowPath + '/incident';
+  const reportPath = incidentPath + '?id=' + opened.id;
   assert.equal(trust.incidentResponse(targetId, workflow.id, opened.id, monitoringAt + 5).response.notification.events, undefined);
-  await trust.deliver(targetId, routes, receiver, monitoringAt + 6);
-  const beforeRestore = trust.incidentResponse(targetId, workflow.id, opened.id, monitoringAt + 7).response.notification;
-  assert.equal(beforeRestore.status, 'retrying');
+  primary = await startCoordinator(configPath, database, integrations, cert, token);
+  const beforeRestore = await until('the primary notification attempt', async () => {
+    const notification = (await primary.api(reportPath)).response.notification;
+    const routes = notification.events?.[0]?.routes;
+    return notification.status === 'retrying' && routes?.length === 3 && routes.every(route => route.status !== 'sending')
+      ? notification : null;
+  });
   assert.equal(beforeRestore.events[0].kind, 'trust-incident-opened');
   assert.deepEqual(beforeRestore.events[0].routes.map(item => [item.name, item.kind, item.status, item.attempts]), [
     ['helpdesk', 'webhook', 'delivered', 1],
     ['on-call', 'webhook', 'destination-rejected', 1],
     ['operations-webhook', 'webhook', 'confirmation-missing', 1],
   ]);
-  assert.equal(beforeRestore.events[0].routes[0].deliveredAt, new Date(monitoringAt + 6).toISOString());
+  assert.ok(Date.parse(beforeRestore.events[0].routes[0].deliveredAt) >= monitoringAt);
   assert.doesNotMatch(JSON.stringify(beforeRestore), /https:\/\/|tokenEnv|connection closed/);
   assert.equal(deliveries.length, 3);
   assert.equal(receipts.size, 2);
@@ -149,47 +241,17 @@ try {
 
   const settled = join(root, 'settled.sqlite');
   const restoredFile = join(root, 'restored.sqlite');
+  const openingRetryAt = store.db.prepare('SELECT next_attempt FROM trust_notifications WHERE sent_at IS NULL').get().next_attempt;
   const settledProof = await snapshotDatabase(database, settled);
+  await primary.stop();
+  primary = null;
   store.close();
   primaryClosed = true;
   const restore = await restoreDatabase(settled, settledProof.sha256, restoredFile);
   const restored = new ReleaseStore(restoredFile, targets);
-  const token = randomBytes(32).toString('hex');
-  const keyPath = join(root, 'coordinator.pem');
-  const configPath = join(root, 'coordinator.json');
-  writeFileSync(keyPath, coordinator.privateKey, { mode: 0o600 });
-  writeFileSync(configPath, JSON.stringify({ schemaVersion: 1, targets: [{ verification, coordinatorKeyPath: keyPath, argo }],
-    principals: [{ id: 'operator', role: 'operator', targets: [targetId], tokenSha256: digest(token), approvalKeyId: null }],
-  }), { mode: 0o600 });
-  const server = spawn(process.execPath, [fileURLToPath(new URL('../src/release-server.mjs', import.meta.url)), configPath, restoredFile], {
-    windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, TRUSTSPAN_HOST: '127.0.0.1', TRUSTSPAN_PORT: '0', TRUSTSPAN_TLS_CERT: '', TRUSTSPAN_TLS_KEY: '',
-      TRUSTSPAN_INTEGRATIONS_CONFIG: '', TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: '' },
-  });
-  const serverClosed = once(server, 'close');
-  let output = '';
-  for (const stream of [server.stdout, server.stderr]) stream.on('data', chunk => { output = (output + chunk).slice(-2000); });
   try {
-    const deadline = Date.now() + 10_000;
-    let port;
-    do {
-      assert.equal(server.exitCode, null, output);
-      port = /listening on port (\d+)/.exec(output)?.[1];
-      if (!port) await delay(50);
-    } while (!port && Date.now() < deadline);
-    assert.ok(port, 'Standby failed to start: ' + output);
-    const api = async (route, input, status = 200) => {
-      const response = await fetch('http://127.0.0.1:' + port + route, {
-        headers: { authorization: 'Bearer ' + token, ...(input && { 'content-type': 'application/json' }) },
-        ...(input && { method: 'POST', body: JSON.stringify(input) }), signal: AbortSignal.timeout(5000),
-      });
-      const payload = await response.json();
-      assert.equal(response.status, status, payload.error);
-      return payload;
-    };
-    const workflowPath = '/api/v1/trust-workflows/' + targetId + '/' + workflow.id;
-    const incidentPath = workflowPath + '/incident';
-    const reportPath = incidentPath + '?id=' + opened.id;
+    standbyServer = await startCoordinator(configPath, restoredFile, integrations, cert, token);
+    const { api } = standbyServer;
     assert.deepEqual(await api('/health'), { status: 'reconcile-only' });
     const heldIncident = await api(reportPath);
     assert.equal(heldIncident.response.reconcileOnly, true);
@@ -206,6 +268,9 @@ try {
     const recoveryCheck = signedCheck(Date.now(), true);
     assert.match((await api(workflowPath + '/check', recoveryCheck, 409)).error, /reconcile-only/);
     assert.deepEqual((await api(reportPath)).events, heldIncident.events);
+    await until('two scheduler ticks after the opening retry was due', () => Date.now() >= openingRetryAt + 2_100, 40_000);
+    assert.equal(deliveries.length, 3, 'The held standby must leave due notifications in the queue');
+    assert.deepEqual((await api(reportPath)).response.notification, beforeRestore);
     const observation = proof('deployment', revision, new Date().toISOString());
     const app = { metadata: { name: argo.application, namespace: argo.namespace,
       annotations: { 'trustspan.iamfatness.us/operation': intent.operationId } },
@@ -226,37 +291,38 @@ try {
     assert.equal(restored.restoration().reconciled_at, null);
     assert.deepEqual(await api('/health'), { status: 'reconcile-only' });
     app.status.sync.revision = old;
+    onCallUnavailable = false;
     const result = await resumeRestoration(restored, evidence, { read });
     assert.equal(result.holdId, restore.holdId);
     assert.equal(result.status, 'ready');
     assert.equal(restored.restoration().reconciled_at, result.reconciledAt);
     assert.deepEqual(await api('/health'), { status: 'ready' });
-    const standby = new TrustOperations(restored.db, targets);
     await api(incidentPath, ack);
     await api(incidentPath, mitigation);
     assert.deepEqual((await api(reportPath)).actions, heldIncident.actions);
     await api(workflowPath + '/check', recoveryCheck);
-    const waiting = standby.incidentResponse(targetId, workflow.id, opened.id, monitoringAt + 30_008).response.notification;
+    const waiting = (await api(reportPath)).response.notification;
     assert.equal(waiting.status, 'queued');
     assert.equal(waiting.waitingForEarlierAlert, true);
-    assert.deepEqual(waiting.events, beforeRestore.events);
-    onCallUnavailable = false;
-    await standby.deliver(targetId, routes, receiver, monitoringAt + 30_009);
+    assert.equal(waiting.events[0].kind, 'trust-incident-opened');
+    await until('both opening retries', () => deliveries.length >= 5);
     const openingRetries = deliveries.slice(3);
     assert.deepEqual(openingRetries.map(item => item.destination).sort(),
-      ['on-call.example', 'operations-webhook.example']);
+      ['on-call', 'operations-webhook']);
     for (const retry of openingRetries) assert.equal(retry.id, originalOpening.get(retry.destination));
     assert.equal(receipts.size, 3, 'A lost response must not create a duplicate receiver record');
-    await standby.deliver(targetId, routes, receiver, monitoringAt + 30_010);
-    await standby.deliver(targetId, routes, receiver, monitoringAt + 30_012);
-    await standby.deliver(targetId, routes, receiver, monitoringAt + 30_013);
-    assert.equal(deliveries.filter(item => item.kind === 'trust-incident-opened' && item.destination === 'helpdesk.example').length, 1);
+    retryGate.resolve();
+    const closed = await until('verified recovery and notification confirmation', async () => {
+      const report = await api(reportPath);
+      return report.response.notification.status === 'delivered' ? report : null;
+    });
+    await delay(2_100);
+    assert.equal(deliveries.filter(item => item.kind === 'trust-incident-opened' && item.destination === 'helpdesk').length, 1);
     assert.equal(deliveries.filter(item => item.kind === 'trust-incident-recovered').length, 3);
     for (const destination of originalOpening.keys()) {
       assert.deepEqual([...receipts.values()].filter(item => item.destination === destination).map(item => item.kind),
         ['trust-incident-opened', 'trust-incident-recovered']);
     }
-    const closed = await api(reportPath);
     assert.equal(closed.response.reconcileOnly, false);
     assert.deepEqual(closed.events.slice(0, -1), heldIncident.events);
     assert.equal(closed.events.at(-1).open, false);
@@ -269,8 +335,8 @@ try {
     assert.deepEqual(recovery.routes.map(item => item.attempts), [1, 1, 1]);
     await assert.rejects(resumeRestoration(restored, evidence, { read }), /No restoration/);
   } finally {
-    if (server.exitCode === null && server.signalCode === null) server.kill();
-    await serverClosed;
+    retryGate.resolve();
+    await standbyServer?.stop();
     restored.close();
   }
 
@@ -278,8 +344,15 @@ try {
   damaged[0] ^= 1;
   writeFileSync(destination, damaged);
   await assert.rejects(verifySnapshot(destination, snapshot.sha256), /digest differs/);
-  console.log('The standby HTTP API served incident history during the restore hold and rejected writes until independent reconciliation. After resume, replays preserved the original response actions. Each idempotent destination recorded one opening alert and one verified recovery.');
+  console.log('A running standby served signed incident history and held due HTTPS webhook retries until signed reconciliation. After resume, stable delivery IDs preserved one opening and one recovery per idempotent destination. The incident retained its original actions and verified recovery evidence.');
 } finally {
+  retryGate.resolve();
+  await primary?.stop();
+  if (webhookServer?.listening) {
+    const closed = new Promise(resolve => webhookServer.close(resolve));
+    webhookServer.closeAllConnections();
+    await closed;
+  }
   if (!primaryClosed) store.close();
   rmSync(root, { recursive: true, force: true });
 }
