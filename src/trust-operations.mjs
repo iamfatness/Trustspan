@@ -11,7 +11,7 @@ import { prepareConsumerBundles } from './trust-bundles.mjs';
 import { runtimeAlerts, TrustTelemetry, validateTelemetry, validateTelemetryRules } from './trust-telemetry.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { incidentSignals, TrustIncidentRelationships } from './trust-incident-relationships.mjs';
-import { TrustNotificationStatus } from './trust-notification-status.mjs';
+import { notificationIncidentLink, TrustNotificationStatus } from './trust-notification-status.mjs';
 
 const date = time => new Date(time).toISOString();
 const parsed = row => row ? JSON.parse(row.document) : null;
@@ -815,10 +815,13 @@ export class TrustOperations {
       " AND prior.rowid<event.rowid AND json_extract(prior.document,'$.workflow')=json_extract(event.document,'$.workflow'))" +
       ' ORDER BY event.rowid LIMIT 10').all(scope, now);
     for (const item of ready) {
-      const leased = db.prepare('UPDATE trust_notifications SET next_attempt=?,attempts=attempts+1 WHERE id=? AND next_attempt<=? AND sent_at IS NULL')
-        .run(now + 120000, item.id, now);
-      if (!leased.changes) continue;
       const event = parsed(item);
+      const link = item.attempts === 0 ? notificationIncidentLink(config.incidentOrigin, target, event) : '';
+      if (link) event.incidentUrl = link;
+      const leased = db.prepare('UPDATE trust_notifications SET next_attempt=?,attempts=attempts+1,document=coalesce(?,document)' +
+        ' WHERE id=? AND next_attempt<=? AND sent_at IS NULL')
+        .run(now + 120000, link ? JSON.stringify(event) : null, item.id, now);
+      if (!leased.changes) continue;
       const destinations = [];
       const webhook = config.webhook ?? (config.url ? config : null);
       if (webhook) destinations.push({ ...webhook, id: 'webhook', kind: 'webhook', name: null, payload: event });
@@ -826,20 +829,25 @@ export class TrustOperations {
       const escapeSlack = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
       const lines = event.findings.map(item => [item.from + ' → ' + item.to, item.vantage, item.status, item.detail].filter(Boolean).join(' · '));
       const title = event.name + ' · ' + event.kind;
+      const slackText = [title, ...lines];
+      const slack = { text: [...slackText, ...(event.incidentUrl ? ['Open incident: ' + event.incidentUrl] : [])].map(escapeSlack).join('\n'),
+        mrkdwn: false, unfurl_links: false, unfurl_media: false,
+        ...(event.incidentUrl && { blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [
+          { type: 'text', text: slackText.join('\n') + '\n' }, { type: 'link', url: event.incidentUrl, text: 'Open incident' },
+        ] }] }] }),
+      };
       for (const variable of new Set(slackGroups)) {
-        destinations.push({ id: 'slack:' + variable, kind: 'slack', name: null, url: process.env[variable],
-          payload: { text: [title, ...lines].map(escapeSlack).join('\n'),
-            mrkdwn: false, unfurl_links: false, unfurl_media: false } });
+        destinations.push({ id: 'slack:' + variable, kind: 'slack', name: null, url: process.env[variable], payload: slack });
       }
       for (const route of config.routes ?? []) {
         if (route.group && !event.recipients.includes(route.group)) continue;
         let payload = event;
-        if (route.type === 'slack') payload = { text: [title, ...lines].map(escapeSlack).join('\n'), mrkdwn: false,
-          unfurl_links: false, unfurl_media: false };
+        if (route.type === 'slack') payload = slack;
         if (route.type === 'teams') payload = { type: 'message', attachments: [{
           contentType: 'application/vnd.microsoft.card.adaptive', contentUrl: null,
           content: { type: 'AdaptiveCard', version: '1.2', body: [{ type: 'TextBlock', text: title, weight: 'Bolder', wrap: true },
-            ...lines.map(text => ({ type: 'TextBlock', text, wrap: true }))] },
+            ...lines.map(text => ({ type: 'TextBlock', text, wrap: true }))],
+          ...(event.incidentUrl && { actions: [{ type: 'Action.OpenUrl', title: 'Open incident', url: event.incidentUrl }] }) },
         }] };
         destinations.push({ id: route.type + ':' + route.id, kind: route.type, name: route.id, url: route.url, payload });
       }

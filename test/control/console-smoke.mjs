@@ -446,6 +446,7 @@ try {
     await provider.getByLabel('Bearer token').fill(credential);
   }
   await page.getByLabel('Seed CI sys IDs').fill('1'.repeat(32));
+  await page.getByLabel('Incident console origin').fill('https://127.0.0.1:1');
   await page.getByLabel('Webhook URL').fill('https://127.0.0.1:1/teams?sig=browser-test-teams');
   const saved = page.waitForResponse(response => response.url().endsWith('/integrations') && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Save and discover' }).click();
@@ -453,10 +454,21 @@ try {
   assert.ok(response.ok(), await response.text());
   assert.doesNotMatch(await response.text(), /browser-test-dt|browser-test-sn|browser-test-teams/);
   assert.equal(response.request().postDataJSON().config.dynatrace.discoverSynthetic, true);
+  assert.equal(response.request().postDataJSON().config.incidentOrigin, 'https://127.0.0.1:1');
   await page.getByText('Stored. Leave blank to keep it.').first().waitFor();
   await page.setViewportSize({ width: 390, height: 840 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.ok(await discoverSynthetic.isChecked());
+  assert.equal(await page.getByLabel('Incident console origin').inputValue(), 'https://127.0.0.1:1');
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    const destinations = page.locator('section.trust-settings-section').filter({ has: page.getByRole('heading', { name: 'Incident destinations', exact: true }) });
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: 840 });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await destinations.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-alert-links-' + width + '.png') });
+    }
+    await page.setViewportSize({ width: 390, height: 840 });
+  }
   if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await dynatrace.screenshot({
     path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-dynatrace-discovery-390.png'),
   });

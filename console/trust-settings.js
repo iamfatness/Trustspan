@@ -695,6 +695,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       [key, field(snowAdvanced, key + ' field', { value: serviceNow.fields?.[key] ?? fallback })]));
 
     const deliveries = section(form, 'Incident destinations');
+    const incidentOrigin = field(deliveries, 'Incident console origin', { type: 'url', value: config.incidentOrigin ?? '',
+      optional: true, hint: 'Use the allowlisted HTTPS address of this console to add a link to incident alerts.' });
     const destinationList = node(deliveries, 'div', '', 'trust-notification-list');
     const rows = [];
     const add = node(deliveries, 'button', 'Add destination', 'plain');
@@ -728,6 +730,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       for (const row of rows) if (row.url.value) credentials['route:' + row.id] = row.url.value;
       await api('integrations', { revision: view.revision, credentials, config: {
         refreshSeconds: Number(interval.value),
+        incidentOrigin: incidentOrigin.value.trim(),
         entry: { id: workflowId.value.trim(), name: workflowName.value, entity: entryService.value.trim(), route: entryRoute.value.trim() },
         dynatrace: { origin: dt.origin.value.trim(), authMode: dt.mode.value, resource: resource.value.trim(),
           topologyQuery: topology.value, traceQuery: trace.value, syntheticQuery: synthetic.value,

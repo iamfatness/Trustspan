@@ -17,7 +17,10 @@ const scopes = new Map([east, west].map(id => [id, { selected: { targetSha256: h
 const admin = { id: 'admin', role: 'admin', targets: [east] };
 const operator = { id: 'operator', role: 'operator', targets: [east, west] };
 const reviewer = { id: 'reviewer', role: 'reviewer', targets: [west] };
-const setup = new TrustSetup(db, scopes, new Map(), { storageKey: randomBytes(32).toString('hex') });
+const consoleOrigin = 'https://trustspan.fixture.example';
+const webhookOrigin = 'https://events.fixture.example';
+const setup = new TrustSetup(db, scopes, new Map(), { storageKey: randomBytes(32).toString('hex'),
+  allowedOrigins: [consoleOrigin, webhookOrigin].join(',') });
 assert.equal(setup.can(admin, west, 'integrations'), false);
 assert.equal(setup.can(operator, east, 'topology'), true);
 assert.equal(setup.can(operator, east, 'integrations'), false);
@@ -106,5 +109,35 @@ await trust.deliver(east, setup.effective(east).notifications, async (url, reque
 });
 assert.equal(delivered.get('fixture.logic.azure.com').attachments[0].content.type, 'AdaptiveCard');
 assert.match(delivered.get('hooks.slack.com').text, /Fixture rejection/);
+assert.equal(delivered.get('hooks.slack.com').blocks, undefined);
+for (const bad of ['http://trustspan.fixture.example', consoleOrigin + '/wrong', consoleOrigin + '?token=wrong',
+  consoleOrigin + '#wrong', 'https://person:secret@trustspan.fixture.example', 'https://unlisted.example']) {
+  assert.throws(() => setup.save(east, operator.id, { revision: configured.revision, credentials: {},
+    config: { ...config, incidentOrigin: bad } }), /console origin|allowlist/);
+}
+const withLink = setup.save(east, operator.id, { revision: configured.revision,
+  credentials: { 'route:relay': webhookOrigin + '/alerts' },
+  config: { ...config, incidentOrigin: consoleOrigin + '/', notifications: [...config.notifications, { id: 'relay', type: 'webhook', group }] },
+});
+assert.equal(withLink.config.incidentOrigin, consoleOrigin);
+const savedByOlderConsole = setup.save(east, operator.id, { revision: withLink.revision, credentials: {},
+  config: { ...config, notifications: withLink.config.notifications } });
+assert.equal(savedByOlderConsole.config.incidentOrigin, consoleOrigin);
+
+const linkedEvent = { ...event, target: east, id: hash('incident') };
+const sentAt = Date.now();
+db.prepare('INSERT INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)')
+  .run(hash(linkedEvent), scopes.get(east).selected.targetSha256, sentAt, JSON.stringify(linkedEvent));
+const expectedUrl = consoleOrigin + '/incidents?target=' + east + '&workflow=checkout&incident=' + linkedEvent.id;
+await trust.deliver(east, setup.effective(east).notifications, async (url, request) => {
+  delivered.set(url.hostname, JSON.parse(request.body));
+  return new Response(null, { status: 202 });
+}, sentAt);
+assert.deepEqual(delivered.get('fixture.logic.azure.com').attachments[0].content.actions,
+  [{ type: 'Action.OpenUrl', title: 'Open incident', url: expectedUrl }]);
+assert.deepEqual(delivered.get('hooks.slack.com').blocks[0].elements[0].elements.at(-1),
+  { type: 'link', text: 'Open incident', url: expectedUrl });
+assert.equal(delivered.get('events.fixture.example').incidentUrl, expectedUrl);
+assert.doesNotMatch(JSON.stringify(delivered.get('hooks.slack.com')), /fixture-only|fixture-token|fixture-secret/);
 db.close();
-console.log('Verified scoped RBAC, encrypted connector settings, topology corrections, signed certificate links, and Slack and Teams payloads.');
+console.log('Verified scoped RBAC, encrypted connector settings, signed certificate links, and authenticated incident links in Slack, Teams, and generic webhook payloads.');

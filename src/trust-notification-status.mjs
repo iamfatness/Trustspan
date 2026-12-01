@@ -1,6 +1,30 @@
-import { hash } from './release-state.mjs';
+import assert from 'node:assert/strict';
+import { hash, identifier, sha256 } from './release-state.mjs';
 
 const routeName = /^[a-z0-9][a-z0-9-]{0,49}$/;
+const incidentKinds = new Set(['trust-incident-opened', 'trust-incident-updated', 'trust-incident-recovered']);
+
+export function normalizeIncidentOrigin(value = '') {
+  if (value === '') return '';
+  const message = 'Enter the HTTPS console origin without credentials, a path, query, or fragment';
+  assert.ok(typeof value === 'string' && value.length <= 512 && /^https:\/\/[^/?#\s\\]+\/?$/i.test(value), message);
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    assert.fail(message);
+  }
+  assert.ok(url.protocol === 'https:' && url.href === url.origin + '/', message);
+  return url.origin;
+}
+
+export function notificationIncidentLink(origin, target, event) {
+  if (!origin || !incidentKinds.has(event.kind) || !identifier.test(target) ||
+    !identifier.test(event.workflow ?? '') || !sha256.test(event.id ?? '')) return '';
+  const url = new URL('/incidents', origin);
+  url.search = new URLSearchParams({ target, workflow: event.workflow, incident: event.id });
+  return url.href;
+}
 
 export class TrustNotificationStatus {
   constructor(db) {

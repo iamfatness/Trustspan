@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { hash, identifier, requireShape } from './release-state.mjs';
+import { normalizeIncidentOrigin } from './trust-notification-status.mjs';
 
 const permissions = ['integrations', 'topology'];
 const ciId = /^[a-f0-9]{32}$/;
@@ -141,7 +142,8 @@ export class TrustSetup {
     const row = this.row(target);
     assert.equal(input.revision, row?.revision ?? null, 'Settings changed. Reload before saving.');
     const raw = input.config;
-    requireShape(raw, ['entry', 'dynatrace', 'serviceNow', 'notifications', 'refreshSeconds']);
+    const hasIncidentOrigin = Object.hasOwn(raw ?? {}, 'incidentOrigin');
+    requireShape(raw, ['entry', 'dynatrace', 'serviceNow', 'notifications', 'refreshSeconds', ...(hasIncidentOrigin ? ['incidentOrigin'] : [])]);
     const { entry, dynatrace, serviceNow, notifications } = raw;
     requireShape(entry, ['id', 'name', 'entity', 'route']);
     requireShape(dynatrace, ['origin', 'authMode', 'resource', 'topologyQuery', 'traceQuery', 'syntheticQuery',
@@ -179,6 +181,9 @@ export class TrustSetup {
       assert.ok(!route.group || ciId.test(route.group), 'Enter a valid ServiceNow support group sys ID');
       return { id: route.id, type: route.type, group: route.group || '' };
     });
+    const old = row ? JSON.parse(row.document) : null;
+    const incidentOrigin = normalizeIncidentOrigin(hasIncidentOrigin ? raw.incidentOrigin : old?.incidentOrigin);
+    assert.ok(!incidentOrigin || this.allowed.has(incidentOrigin), 'Incident console origin is outside the configured endpoint allowlist');
     const config = {
       entry: { id: entry.id, name: text(entry.name, 160, 'Enter a workflow name'), entity: entry.entity, route: entry.route },
       dynatrace: { origin: endpoint(dynatrace.origin, 'dynatrace', this.allowed, true),
@@ -187,10 +192,9 @@ export class TrustSetup {
         syntheticQuery: query(dynatrace.syntheticQuery, ''), discoverSynthetic: dynatrace.discoverSynthetic === true },
       serviceNow: { origin: endpoint(serviceNow.origin, 'serviceNow', this.allowed, true), authMode: serviceNow.authMode,
         ciIds, relationshipDepth: depth, relationshipTypeIds, fields: serviceNow.fields },
-      notifications: routes, refreshSeconds: raw.refreshSeconds,
+      notifications: routes, refreshSeconds: raw.refreshSeconds, ...(incidentOrigin && { incidentOrigin }),
     };
     const secrets = row ? this.open(target, row.secrets) : {};
-    const old = row ? JSON.parse(row.document) : null;
     assert.ok(input.credentials && typeof input.credentials === 'object' && !Array.isArray(input.credentials), 'Invalid credential fields');
     for (const provider of ['dynatrace', 'serviceNow']) {
       if (old && (old[provider].origin !== config[provider].origin || old[provider].authMode !== config[provider].authMode)) {
@@ -252,7 +256,8 @@ export class TrustSetup {
       dynatrace: { ...raw.dynatrace, ...authentication('dynatrace', 'TRUSTSPAN_UI_DT') },
       serviceNow: { ...raw.serviceNow, table: 'cmdb_ci', ...authentication('serviceNow', 'TRUSTSPAN_UI_SN') },
       env,
-      notifications: { routes: raw.notifications.map(route => ({ ...route, url: credentials['route:' + route.id] })) },
+      notifications: { ...(raw.incidentOrigin && this.allowed.has(raw.incidentOrigin) && { incidentOrigin: raw.incidentOrigin }),
+        routes: raw.notifications.map(route => ({ ...route, url: credentials['route:' + route.id] })) },
     };
   }
 }
