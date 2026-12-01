@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 env:
-  RELEASE_VERSION: 2.0.0-rc.11
+  RELEASE_VERSION: 2.0.0-rc.12
 jobs:
   control:
     uses: ./.github/workflows/release-control.yml
@@ -60,7 +60,7 @@ jobs:
           docker save "$image" | gzip -n > "dist/trustspan-coordinator-$RELEASE_VERSION-linux-amd64.tar.gz"
           helm package deploy/chart --version "$RELEASE_VERSION" --app-version "$RELEASE_VERSION" --destination dist
           git archive "$GITHUB_SHA" LICENSE THIRD_PARTY_NOTICES.md README.md console docs fixtures policies schemas src package.json package-lock.json \
-            test/release-backup.mjs test/trust-decisions.mjs \
+            test/release-backup.mjs test/trust-decisions.mjs test/trust-setup.mjs \
             test/control/estate-search.mjs test/control/estate-http-load.mjs test/control/trust-connected.mjs test/control/verify-partner-outage.mjs test/control/verify-delegated-action.mjs test/control/artifact-admission.mjs \
             test/control/emergency-rotation.mjs test/control/verify-recovery-scenarios.mjs \
             test/control/issuer-actions.mjs test/control/adcs-actions.mjs test/control/windows-fleet.mjs \
@@ -149,6 +149,7 @@ jobs:
             node test/control/estate-search.mjs
             node test/release-backup.mjs
             node test/trust-decisions.mjs
+            node test/trust-setup.mjs
             node test/control/verify-partner-outage.mjs "$RUNNER_TEMP/installed-partner-outage.json" "$GITHUB_SHA"
             node test/control/verify-partner-outage.mjs "$RUNNER_TEMP/evidence/partner-order-outage.json" "$GITHUB_SHA"
             node test/control/verify-delegated-action.mjs "$RUNNER_TEMP/installed-delegated-agent-action.json" "$GITHUB_SHA"

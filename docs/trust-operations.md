@@ -28,6 +28,8 @@ Open incidents on the same target are grouped when current, independently signed
 
 Open **Delivery by destination** under **Notification** to see the opening alert and the most recent incident update or recovery. Each attempted route shows its confirmation state, attempts, and time of delivery when confirmed. If a response was lost, the route remains unconfirmed until a retry succeeds. A queued recovery waits for earlier alerts on the same workflow. Older alerts sent before route details were recorded retain their overall delivery status.
 
+To include an **Open incident** link in Slack and Teams alerts, set **Incident console origin** under **Trust setup → Integrations → Incident destinations**. Use the HTTPS address for the console, such as `https://trustspan.example.com`, and add that origin to `TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS` or the matching Helm allowlist. Generic webhook incident payloads use the optional `incidentUrl` field. Recipients sign in with access to the incident's target. The link is fixed when delivery first starts, so retries keep the same link and delivery ID after a configuration change or restore.
+
 For coordinator failover, use the guarded snapshot and restore procedure. The local rehearsal stops the primary after three notification outcomes: a confirmed delivery, a known failure, and a delivery accepted by its webhook before the response is lost. The restored coordinator retains the acknowledgment and mitigation and retries both unconfirmed routes with their original delivery IDs. An idempotent webhook records one opening alert and one verified recovery per route. A destination must honor the delivery ID to deduplicate a retry after an accepted response is lost. [Restore procedure](coordinator-install.md)
 
 While the restored coordinator waits for reconciliation, the incident inbox shows the hold under **Next safe action**. Review the affected operation, contact the responsible team, and download the signed incident if needed. Incident responses and rollback approval actions resume after independent reconciliation. Refresh the inbox and reopen the incident to use them.
@@ -645,6 +647,7 @@ This example uses OAuth client credentials for Grail and ServiceNow. Each connec
         }
       ],
       "notifications": {
+        "incidentOrigin": "https://trustspan.example.com",
         "webhook": { "url": "https://incident-router.example/events", "tokenEnv": "TRUSTSPAN_WEBHOOK_TOKEN" },
         "slackByGroup": { "33333333333333333333333333333333": "TRUSTSPAN_PAYMENTS_SLACK_WEBHOOK" },
         "slackDefaultEnv": "TRUSTSPAN_FALLBACK_SLACK_WEBHOOK"

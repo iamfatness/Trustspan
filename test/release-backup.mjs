@@ -179,10 +179,10 @@ try {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = Buffer.concat(chunks).toString('utf8');
-    const { kind } = JSON.parse(body);
+    const { kind, incidentUrl } = JSON.parse(body);
     const id = req.headers['idempotency-key'];
     assert.match(id, /^[a-f0-9]{64}$/);
-    deliveries.push({ destination, kind, id });
+    deliveries.push({ destination, kind, id, incidentUrl });
     if (destination === 'on-call' && onCallUnavailable) {
       res.writeHead(503).end();
       return;
@@ -211,11 +211,15 @@ try {
   writeFileSync(configPath, JSON.stringify({ schemaVersion: 1, targets: [{ verification, coordinatorKeyPath: keyPath, argo }],
     principals: [{ id: 'operator', role: 'operator', targets: [targetId], tokenSha256: digest(token), approvalKeyId: null }],
   }), { mode: 0o600 });
-  writeFileSync(integrations, JSON.stringify({ schemaVersion: 1, targets: { [targetId]: {
+  const configureReceiver = incidentOrigin => writeFileSync(integrations, JSON.stringify({ schemaVersion: 1, targets: { [targetId]: {
     dynatrace: { origin }, serviceNow: { origin }, entries: [{ id: workflow.id, name: 'Checkout' }],
-    notifications: { routes: destinationNames.map(id => ({ id, type: 'webhook', group: paymentTeam.id,
+    notifications: { incidentOrigin, routes: destinationNames.map(id => ({ id, type: 'webhook', group: paymentTeam.id,
       url: origin + '/notifications/' + id })) },
   } } }), { mode: 0o600 });
+  const configuredConsole = 'https://trustspan-operations.example';
+  const recoveredConsole = 'https://next-operations.example';
+  const incidentPathname = '/incidents?' + new URLSearchParams({ target: targetId, workflow: workflow.id, incident: opened.id });
+  configureReceiver(configuredConsole);
   const workflowPath = '/api/v1/trust-workflows/' + targetId + '/' + workflow.id;
   const incidentPath = workflowPath + '/incident';
   const reportPath = incidentPath + '?id=' + opened.id;
@@ -236,6 +240,7 @@ try {
   assert.ok(Date.parse(beforeRestore.events[0].routes[0].deliveredAt) >= monitoringAt);
   assert.doesNotMatch(JSON.stringify(beforeRestore), /https:\/\/|tokenEnv|connection closed/);
   assert.equal(deliveries.length, 3);
+  assert.ok(deliveries.every(item => item.incidentUrl === configuredConsole + incidentPathname));
   assert.equal(receipts.size, 2);
   const originalOpening = new Map(deliveries.map(item => [item.destination, item.id]));
 
@@ -245,6 +250,7 @@ try {
   const settledProof = await snapshotDatabase(database, settled);
   await primary.stop();
   primary = null;
+  configureReceiver(recoveredConsole);
   store.close();
   primaryClosed = true;
   const restore = await restoreDatabase(settled, settledProof.sha256, restoredFile);
@@ -309,7 +315,10 @@ try {
     const openingRetries = deliveries.slice(3);
     assert.deepEqual(openingRetries.map(item => item.destination).sort(),
       ['on-call', 'operations-webhook']);
-    for (const retry of openingRetries) assert.equal(retry.id, originalOpening.get(retry.destination));
+    for (const retry of openingRetries) {
+      assert.equal(retry.id, originalOpening.get(retry.destination));
+      assert.equal(retry.incidentUrl, configuredConsole + incidentPathname);
+    }
     assert.equal(receipts.size, 3, 'A lost response must not create a duplicate receiver record');
     retryGate.resolve();
     const closed = await until('verified recovery and notification confirmation', async () => {
@@ -319,6 +328,8 @@ try {
     await delay(2_100);
     assert.equal(deliveries.filter(item => item.kind === 'trust-incident-opened' && item.destination === 'helpdesk').length, 1);
     assert.equal(deliveries.filter(item => item.kind === 'trust-incident-recovered').length, 3);
+    assert.ok(deliveries.filter(item => item.kind === 'trust-incident-recovered')
+      .every(item => item.incidentUrl === recoveredConsole + incidentPathname));
     for (const destination of originalOpening.keys()) {
       assert.deepEqual([...receipts.values()].filter(item => item.destination === destination).map(item => item.kind),
         ['trust-incident-opened', 'trust-incident-recovered']);
