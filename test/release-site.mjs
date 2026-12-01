@@ -603,6 +603,8 @@ assert.match(release, /an authorized handoff link reopens the same incident afte
 assert.match(release, /exact incident links in Slack, Teams, and webhook fixture payloads/);
 assert.match(release, /a required settlement check can hold the checkout incident open after the affected path passes/);
 assert.match(release, /a standby marks an interrupted alert unconfirmed after an abrupt primary stop/);
+assert.match(html, /a snapshot taken during ingestion, the held standby served 20,832 authorized assets and 24 incidents/);
+assert.ok(html.includes('/blob/main/docs/trust-operations.md#search-enterprise-inventory">Run the estate restore rehearsal from source'));
 assert.match(platform, /follow every required check in the recovery checklist/);
 console.log('The 2.0 candidate, stable 1.1 release, signed evidence, and verification guide are linked.');
 
