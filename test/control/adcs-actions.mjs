@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { generateKeyPairSync, X509Certificate } from 'node:crypto';
+import { execFileSync, spawn } from 'node:child_process';
+import { generateKeyPairSync, randomBytes, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { connect, createServer } from 'node:tls';
 import { setTimeout as delay } from 'node:timers/promises';
-import { evidenceKeyId, openSignedEnvelope, seal, target as selection } from '../../src/operator-evidence.mjs';
+import { digest, evidenceKeyId, openSignedEnvelope, seal, target as selection } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { signAdcsInventory } from '../../src/trust-adcs.mjs';
@@ -43,7 +43,9 @@ const verification = { manifest, mode: 'report', deploymentBinding: null, coordi
 } };
 const scope = { ...verificationScope(verification), privateKey: coordinator.privateKey };
 const targets = new Map([[target, scope]]);
-const db = new DatabaseSync(':memory:');
+const database = join(dir, 'coordinator.sqlite');
+const db = new DatabaseSync(database);
+db.exec('PRAGMA busy_timeout=5000');
 const trust = new TrustOperations(db, targets);
 const setup = new TrustSetup(db, targets, new Map(), { storageKey: 'a'.repeat(64) });
 const topology = new TrustTopology(trust, () => null);
@@ -71,6 +73,77 @@ const policy = hash('approved checkout policy');
 const namePolicy = { name: host, zone: 'ad.example', recordType: 'A', requireDnssec: false, resolverUrl: '', expectedAddresses: ['127.0.0.1'] };
 const location = 'branch-office';
 let submissions = 0;
+
+async function approveIncidentRollbackOverHttp(input) {
+  const operatorToken = randomBytes(32).toString('hex');
+  const approverToken = randomBytes(32).toString('hex');
+  const configPath = write('coordinator.json', JSON.stringify({ schemaVersion: 1,
+    targets: [{ verification, coordinatorKeyPath: write('coordinator.pem', coordinator.privateKey), argo: null }],
+    principals: [
+      { ...operator, targets: [target], tokenSha256: digest(operatorToken), approvalKeyId: null },
+      { ...approver, targets: [target], tokenSha256: digest(approverToken) },
+    ] }));
+  const kubeconfig = write('kubeconfig.json', JSON.stringify({ apiVersion: 'v1', kind: 'Config', clusters: [], contexts: [], users: [] }));
+  const server = spawn(process.execPath, [fileURLToPath(new URL('../../src/release-server.mjs', import.meta.url)), configPath, database], {
+    windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, TRUSTSPAN_HOST: '127.0.0.1', TRUSTSPAN_PORT: '0', TRUSTSPAN_TLS_CERT: '', TRUSTSPAN_TLS_KEY: '',
+      TRUSTSPAN_INTEGRATIONS_CONFIG: '', TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: 'a'.repeat(64), KUBECONFIG: kubeconfig },
+  });
+  const closed = once(server, 'close');
+  let output = '';
+  for (const stream of [server.stdout, server.stderr]) stream.on('data', chunk => { output = (output + chunk).slice(-2000); });
+  try {
+    let port;
+    const deadline = Date.now() + 10_000;
+    do {
+      if (server.exitCode !== null || server.signalCode !== null) throw new Error('Fixture coordinator exited: ' + output);
+      port = /listening on port (\d+)/.exec(output)?.[1];
+      if (!port) await delay(25);
+    } while (!port && Date.now() < deadline);
+    assert.ok(port, 'The fixture coordinator did not report its loopback port');
+    async function request(token, route, body, expected = 200) {
+      const result = await fetch('http://127.0.0.1:' + port + '/api/v1/' + route, {
+        headers: { authorization: 'Bearer ' + token, ...(body && { 'content-type': 'application/json' }) },
+        ...(body && { method: 'POST', body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      const data = await result.json();
+      assert.equal(result.status, expected, data.error);
+      return data;
+    }
+    const workflowRoute = 'trust-workflows/' + target + '/' + workflow + '/';
+    const incidentRoute = workflowRoute + 'incident?id=' + input.incident;
+    const candidate = (await request(operatorToken, incidentRoute)).response.windowsRollbacks;
+    assert.deepEqual(candidate.map(row => row.id), [input.deployment]);
+    assert.equal((await request(approverToken, incidentRoute)).response.windowsRollbacks, undefined);
+    await request(approverToken, workflowRoute + 'incident-rollback', input, 403);
+    const unrelated = await request(operatorToken, workflowRoute + 'incident-rollback',
+      { ...input, deployment: hash('unrelated deployment') }, 409);
+    assert.match(unrelated.error, /affected path/);
+    const pending = await request(operatorToken, workflowRoute + 'incident-rollback', input, 201);
+    assert.equal(pending.status, 'pending');
+    const rollback = pending.proposal;
+    const staged = (await request(approverToken, incidentRoute)).response.rollbackRequests;
+    assert.deepEqual(staged.map(row => [row.proposal.id, row.status]), [[rollback.id, 'pending']]);
+    const changeRoute = 'trust-settings/' + target + '/iis-deployment?id=' + rollback.id + '&operation=';
+    const held = await request(operatorToken, changeRoute + 'queue', {}, 409);
+    assert.match(held.error, /Independently approve/);
+    const payload = iisDeploymentApproval(rollback, at());
+    const signed = seal(payload, approvalKey.privateKey);
+    await request(operatorToken, changeRoute + 'approve', signed, 403);
+    await request(approverToken, changeRoute + 'approve', seal(payload, intruder.privateKey), 409);
+    const approved = await request(approverToken, changeRoute + 'approve', signed);
+    assert.equal(approved.status, 'approved');
+    assert.equal(approved.approval.actor, approver.id);
+    const recorded = (await request(operatorToken, incidentRoute)).response.rollbackRequests;
+    assert.deepEqual(recorded.map(row => [row.proposal.id, row.status]), [[rollback.id, 'approved']]);
+    assert.equal((await request(operatorToken, changeRoute + 'queue', {})).status, 'queued');
+    return rollback;
+  } finally {
+    if (server.exitCode === null && server.signalCode === null) server.kill();
+    await closed;
+  }
+}
 
 function tlsProfile(name, certificateTemplate) {
   const profile = write(name + '.ext', '[tls]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n' +
@@ -321,21 +394,13 @@ try {
     events: [{ open: true, affected: [{ path: path.id, vantage: 'different-location' }] }],
   }), []);
   const input = { incident: incident.id, deployment: deploy.id, reason: 'Return the listener to the prior certificate' };
-  assert.throws(() => deployments.proposeIncidentRollback(target, workflow, approver, input), /operator/);
-  assert.throws(() => deployments.proposeIncidentRollback(target, workflow, operator,
-    { ...input, deployment: hash('unrelated deployment') }), /affected path/);
-  const proposed = deployments.proposeIncidentRollback(target, workflow, operator, input);
-  assert.equal(proposed.status, 'pending');
-  assert.deepEqual(deployments.incidentRollbackRequests(target, incident.id).map(item => item.proposal.id), [proposed.proposal.id]);
+  const rollback = await approveIncidentRollbackOverHttp(input);
+  assert.deepEqual(deployments.incidentRollbackRequests(target, incident.id).map(item => item.proposal.id), [rollback.id]);
   assert.deepEqual(deployments.incidentRollbackRequests(target, hash('unrelated incident')), []);
-  const rollback = proposed.proposal;
   assert.ok(rollback.reason.includes(incident.id));
   assert.deepEqual(deployments.incidentRollbackCandidates(target, workflow, report), []);
-  assert.throws(() => deployments.control(target, rollback.id, operator, 'queue'), /Independently approve/);
   assert.equal(rollback.before, nextDigest);
   assert.equal(rollback.after, oldDigest);
-  approveDeployment(rollback);
-  deployments.control(target, rollback.id, operator, 'queue');
   await runIis('apply', rollback.id, intent => {
     writes++;
     assert.equal(intent.action, 'rollback');
@@ -346,6 +411,7 @@ try {
   await serveLeaf('initial', version);
   const rollbackProof = deployments.report(target, rollback.id);
   assert.equal(iisVerify(rollbackProof).client, 'verified');
+  console.log('Verified real incident rollback API requests, independent approval and signed loopback client recovery.');
   assert.equal(writes, 2);
   assert.equal(installed.length, 2, 'Deployment and rollback must preserve both local keys');
   if (process.env.TRUSTSPAN_IIS_DEPLOYMENT_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_IIS_DEPLOYMENT_EVIDENCE, JSON.stringify({
