@@ -94,7 +94,7 @@ const assetFinding = (row, state) => {
   return scenario && scenarioStatus(scenario, state).tone === 'verified' ? 'Verified after response' : row.finding;
 };
 
-const sorted = () => {
+const filteredAssets = () => {
   const query = search.value.trim().toLowerCase();
   const state = demoState();
   return assets.map(row => ({ ...row, finding: assetFinding(row, state) })).filter(row =>
@@ -115,7 +115,7 @@ function showAsset(row, button) {
 }
 
 function inventory() {
-  const rows = sorted();
+  const rows = filteredAssets();
   const list = byId('asset-list');
   list.replaceChildren();
   byId('asset-count').textContent = rows.length + (rows.length === 1 ? ' asset found' : ' assets found');
@@ -222,7 +222,7 @@ search.addEventListener('input', inventory);
 environment.addEventListener('change', inventory);
 kind.addEventListener('change', inventory);
 byId('asset-export').addEventListener('click', () =>
-  download('trustspan-demo-inventory.json', { data: 'synthetic', assets: sorted() }));
+  download('trustspan-demo-inventory.json', { data: 'synthetic', assets: filteredAssets() }));
 byId('case-filters').addEventListener('click', event => {
   const selected = event.target.closest('button[data-filter]');
   if (selected) {
