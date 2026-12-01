@@ -75,7 +75,7 @@ jobs:
             test/control/azure-dns.mjs test/control/azure-dnssec.mjs test/control/dnssec-proof.mjs test/control/windows-dns.mjs test/trust-dns.mjs \
             test/trust-federated-access.mjs test/control/certificate-transparency.mjs test/control/acme-protocol.mjs test/control/acme-retirement.mjs \
             test/control/google-ca.mjs \
-            test/trust-telemetry.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs \
+            test/trust-telemetry.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs test/control/verify-reload-drill.mjs \
             | tar -xf - -C "$RUNNER_TEMP/cli"
           (
             cd "$RUNNER_TEMP/cli"
@@ -88,7 +88,8 @@ jobs:
           node test/control/verify-partner-outage.mjs rehearsal/partner-order-outage.json "$GITHUB_SHA" --require-pilot-evidence
           node test/control/verify-delegated-action.mjs rehearsal/delegated-agent-action.json "$GITHUB_SHA"
           node test/control/verify-recovery-scenarios.mjs rehearsal "$GITHUB_SHA"
-          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json)
+          node test/control/verify-reload-drill.mjs rehearsal/process-reload-drill.json "$GITHUB_SHA"
+          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json process-reload-drill.json)
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
           printf '%s\n' "$GITHUB_SHA" > dist/SOURCE_COMMIT
           (cd dist && sha256sum SOURCE_COMMIT *.tar.gz *.tgz *.zip *.spdx.json > SHA256SUMS)
@@ -183,7 +184,7 @@ jobs:
             node test/trust-dns.mjs
             node test/trust-federated-access.mjs
             node test/trust-telemetry.mjs
-            node test/control/process-consumer.mjs
+            TRUSTSPAN_RELOAD_DRILL_EVIDENCE="$RUNNER_TEMP/evidence/installed-process-reload-drill.json" node test/control/process-consumer.mjs
             node test/control/certificate-transparency.mjs
             node test/control/acme-protocol.mjs
             node test/control/acme-retirement.mjs
@@ -199,7 +200,7 @@ jobs:
           TRUSTSPAN_IMAGE="trustspan-coordinator:$RELEASE_VERSION" \
           TRUSTSPAN_CHART="$PWD/dist/trustspan-coordinator-$RELEASE_VERSION.tgz" \
             bash test/coordinator-install.sh "$RUNNER_TEMP/fresh-install"
-      - name: Verify both acceptance scenarios offline from the installed kit
+      - name: Verify acceptance evidence offline from the installed kit
         run: |
           set -euo pipefail
           docker run --rm --pull never --network none --read-only \
@@ -211,6 +212,8 @@ jobs:
               node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-pilot-evidence
               node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-pilot-evidence
               node test/control/verify-rsa-matrix.mjs /rsa "$1"
+              node test/control/verify-reload-drill.mjs /proof/process-reload-drill.json "$1"
+              node test/control/verify-reload-drill.mjs /proof/installed-process-reload-drill.json "$1"
             ' offline-verification "$GITHUB_SHA"
   packaged-rsa:
     needs: build

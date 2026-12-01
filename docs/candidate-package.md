@@ -24,7 +24,7 @@ The coordinator uses one writer and a Recreate rollout. Plan for a brief interru
 | --- | --- | --- |
 | [Checked-in evidence JSON](../site/evidence/) other than `https-pilot-v1.json), and both [public demo JSON reports](../site/demo/) | Fixture | Local or CI-controlled workloads, identity providers, simulated provider APIs, and synthetic business outcomes. Real protocol handshakes inside these runs retain the fixture classification. |
 | `https-pilot-v1.json` | Owned staging | Requests to the project-controlled HTTPS test hostname. The upstream connection behind Cloudflare remains unknown. [HTTPS pilot report](../site/evidence/https-pilot-v1.json) |
-| `trustspan-release-evidence.zip` | Mixed | The numbered release-control histories use owned Kubernetes staging. The partner outage, delegated action, emergency rotation, and artifact recovery reports use fixtures. |
+| `trustspan-release-evidence.zip` | Mixed | The numbered release-control histories use owned Kubernetes staging. The partner outage, delegated action, emergency rotation, artifact recovery, and Linux process reload reports use fixtures. |
 | `trustspan-rsa-evidence.zip` | Owned staging | Gateway workload and client observations from two independently provisioned Kubernetes clusters. |
 | Enterprise estate, notification and restore acceptance results | Fixture | Synthetic workloads and local receiver or browser tests. [Release acceptance record](next-major-release-plan.md#enterprise-operator-release-acceptance) |
 | Customer and tenant validation | Pending | The controlled pilot uses fixtures. External qualification requires a customer-owned target, scoped connector access and a workflow owner. |
@@ -120,6 +120,16 @@ node test/control/verify-rsa-matrix.mjs /path/to/extracted-rsa-evidence "$(cat /
 For release acceptance, the candidate workflow also extracts the exact coordinator image's application files and installed dependencies onto fresh staging runners and repeats all three cutovers per location. A separate job verifies those new exports with networking disabled. The Helm install job verifies the image and chart on a clean cluster.
 
 For archives through RC 23, use that release's source checkout and verifier. When using this kit to inspect those archives, add `--allow-legacy` to check the older overlap observations alongside the signed release histories.
+
+## Verify a consumer reload and its remaining impact
+
+The package carries `process-reload-drill.json` from a disposable Linux mTLS checkout. The old bundle remains effective after the new file is delivered. Reload changes effective trust, and a new successful request supplies the evidence of use. A signed observation of an unavailable collector clears the resulting readiness. The same packet records the external partner and its owner before and after the local reload. That partner still has unknown runtime coverage.
+
+```sh
+node test/control/verify-reload-drill.mjs /path/to/process-reload-drill.json "$(cat /path/to/SOURCE_COMMIT)"
+```
+
+The verifier reports the workflow revision, observer, freshness window, sample size, and observed intervals for distribution, reload, and first use. These intervals describe one fixture reload. The install runner repeats the drill and verifies both exports without network access.
 
 ## Verify emergency rotation and supply-chain recovery
 
