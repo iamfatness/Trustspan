@@ -223,7 +223,9 @@ export async function fetchDiscovery(config, { fetcher = fetch, env = process.en
     : '');
   const results = await Promise.allSettled([
     queryGrail(dynatrace, topologyQuery, dynatraceCredential, fetcher),
-    queryGrail(dynatrace, traceQuery, dynatraceCredential, fetcher).then(spans => ({ spans }), error => {
+    queryGrail(dynatrace, traceQuery, dynatraceCredential, fetcher).then(spans => ({
+      spans, ...(!spans.length && { traceCoverage: { status: 'unknown', reason: 'empty' } }),
+    }), error => {
       if (!(error instanceof IncompleteGrailResult)) throw error;
       return { spans: [], traceCoverage: { status: 'unknown', reason: error.reason } };
     }),

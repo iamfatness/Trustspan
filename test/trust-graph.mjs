@@ -127,6 +127,16 @@ assert.equal(after.matches.find(match => match.node.ref === identity.ref).confid
 assert.equal(verifyTrustExport(after.evidence, 'trust-graph-impact', scope, new Map(), start + 16).rootAffected, true);
 send(sourceEvent('mesh-east', mesh, 17), runtime, 17);
 assert.equal(graph.view(target, workflow.id, start + 60_018).sources.find(source => source.id === 'mesh-east').status, 'stale');
+const limitedDiscovery = discover();
+limitedDiscovery.traceCoverage = { status: 'unknown', reason: 'empty' };
+limitedDiscovery.workflows[0].edges = [{ ...path, sources: [...path.sources, 'trace'], lastSeen: at(17) }];
+trust.discover(target, limitedDiscovery, start + 18);
+const limited = graph.view(target, workflow.id, start + 19);
+const trace = limited.edges.flatMap(item => item.sources).find(source => source.kind === 'trace');
+assert.equal(trace.status, 'unknown', 'An earlier trace within its freshness window cannot resolve incomplete discovery');
+const limitedReport = graph.report(target, workflow.id, { ...search, revision: limited.revision }, start + 19);
+assert.ok(limitedReport.gaps.some(item => item.node === limited.root && item.source === 'dynatrace-traces'));
+assert.equal(verifyTrustExport(limitedReport.evidence, 'trust-graph-impact', scope, new Map(), start + 19).rootAffected, true);
 if (process.env.TRUSTSPAN_GRAPH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_GRAPH_EVIDENCE, JSON.stringify({
   scope: 'Synthetic checkout service, queue, workload identity, federation verifier and partner graph',
   verification, study: study.evidence, acrossWorkflows: targetStudy.evidence, partialSource: after.evidence,

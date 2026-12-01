@@ -19,8 +19,12 @@ const validTime = value => Number.isFinite(Date.parse(value)) && value === date(
 const labelPattern = /^[^\u0000-\u001f\u007f]{1,100}$/u;
 const read = row => row ? JSON.parse(row.document) : null;
 const limits = { declarations: 100, sourceEdges: 120, sources: 8, collected: 1800, depth: 12, matches: 250 };
-const traceGap = (root, coverage) => ({ node: root, source: 'dynatrace-traces',
-  reason: coverage.reason === 'sampled' ? 'Dynatrace trace results were sampled' : 'Dynatrace trace results were incomplete' });
+const traceGapReasons = {
+  sampled: 'Dynatrace trace results were sampled',
+  partial: 'Dynatrace trace results were incomplete',
+  empty: 'Dynatrace returned no traces for the discovery scope',
+};
+const traceGap = (root, coverage) => ({ node: root, source: 'dynatrace-traces', reason: traceGapReasons[coverage.reason] });
 const targetLimits = { scanned: 25, included: 10, edges: 2500 };
 
 function validateEdges(edges, limit) {
@@ -409,7 +413,7 @@ export function verifyGraphImpact(payload, scope) {
   if (graph.traceCoverage) {
     requireShape(graph.traceCoverage, ['status', 'reason', 'at']);
     assert.equal(graph.traceCoverage.status, 'unknown');
-    assert.ok(['sampled', 'partial'].includes(graph.traceCoverage.reason));
+    assert.ok(Object.hasOwn(traceGapReasons, graph.traceCoverage.reason));
     assert.ok(validTime(graph.traceCoverage.at) && graph.traceCoverage.at <= at);
     assert.ok(graph.gaps.some(gap => hash(gap) === hash(traceGap(graph.root, graph.traceCoverage))), 'Trace coverage gap is missing');
   }

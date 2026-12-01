@@ -153,12 +153,12 @@ const discoveryConfig = {
   dynatrace: { origin: dynatraceOrigin, tokenEnv: 'PREFLIGHT_BEARER', topologyQuery: 'topology', traceQuery: 'traces' },
   serviceNow: { origin: 'https://cmdb.example.com', tokenEnv: 'PREFLIGHT_BEARER', ciIds: ['1'.repeat(32)] },
 };
-const discoveryFixture = ({ affected = 'traces', shortage, status } = {}) => async (url, options) => {
+const discoveryFixture = ({ affected = 'traces', shortage, status, empty = false } = {}) => async (url, options) => {
   if (url.startsWith(discoveryConfig.serviceNow.origin)) return Response.json({ result: [] });
   const { query } = JSON.parse(options.body);
   if (query === affected && status) return new Response(null, { status });
   return Response.json({ state: 'SUCCEEDED', result: {
-    records: [{ fixture: query }],
+    records: query === affected && empty ? [] : [{ fixture: query }],
     ...(query === affected && shortage && { metadata: { grail: shortage } }),
   } });
 };
@@ -171,6 +171,11 @@ for (const [reason, shortage] of [
   assert.deepEqual(partial.spans, []);
   assert.deepEqual(partial.traceCoverage, { status: 'unknown', reason });
 }
+const empty = await fetchDiscovery(discoveryConfig, { env: preflightEnv, fetcher: discoveryFixture({ empty: true }) });
+assert.deepEqual(empty.traceCoverage, { status: 'unknown', reason: 'empty' });
+const complete = await fetchDiscovery(discoveryConfig, { env: preflightEnv, fetcher: discoveryFixture() });
+assert.equal(complete.traceCoverage, undefined);
+assert.deepEqual(complete.spans, [{ fixture: 'traces' }]);
 await assert.rejects(fetchDiscovery(discoveryConfig, {
   env: preflightEnv, fetcher: discoveryFixture({ status: 403 }),
 }), /HTTP 403$/);
