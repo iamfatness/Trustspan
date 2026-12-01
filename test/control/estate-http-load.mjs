@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createPublicKey, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { digest, openSignedEnvelope, seal } from '../../src/operator-evidence.mjs';
 import { restoreDatabase, snapshotDatabase } from '../../src/release-backup.mjs';
 import { hash } from '../../src/release-state.mjs';
@@ -36,12 +36,13 @@ async function startEstateCoordinator(configPath, database, operatorToken, recei
       if (!port) await delay(50);
     } while (!port && Date.now() < deadline);
     assert.ok(port, 'The estate coordinator did not report its loopback port');
-    const request = (route, check, token = operatorToken) => fetch('http://127.0.0.1:' + port + '/api/v1/' + route, {
+    const origin = 'http://127.0.0.1:' + port;
+    const request = (route, check, token = operatorToken) => fetch(origin + '/api/v1/' + route, {
       headers: { authorization: 'Bearer ' + token,
         ...(check && { 'content-type': 'application/json' }) }, signal: AbortSignal.timeout(5000),
       ...(check && { method: 'POST', body: JSON.stringify(check) }),
     });
-    return { request, read: path => request(path).then(readResponse), stop };
+    return { origin, request, read: path => request(path).then(readResponse), stop };
   } catch (error) {
     await stop();
     throw error;
@@ -52,6 +53,90 @@ async function readResponse(response) {
   const answer = await response.json();
   assert.ok(response.ok, answer.error);
   return answer;
+}
+
+async function verifyEstateBrowser(origin, operatorToken, scopedToken) {
+  const { chromium } = await import(pathToFileURL(process.env.TRUSTSPAN_PLAYWRIGHT).href);
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  try {
+    async function open(token, width) {
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      page.setDefaultTimeout(15_000);
+      await page.goto(origin);
+      await page.getByLabel('Role token').fill(token);
+      await page.getByRole('button', { name: 'Connect', exact: true }).click();
+      if (width < 960) await page.getByRole('button', { name: 'Menu', exact: true }).click();
+      await page.getByRole('navigation', { name: 'Trustspan workspace' }).getByRole('button', { name: 'Estate inventory' }).click();
+      const inventory = page.locator('#inventory');
+      const filters = inventory.locator('#estate-filters');
+      const term = filters.getByLabel('Find assets');
+      const results = inventory.locator('#estate-results');
+      const target = filters.locator('select[name=target]');
+      const find = async (kind, value, targetId = '', coverage = '') => {
+        await filters.getByLabel('Asset type').selectOption(kind);
+        await target.selectOption(targetId);
+        await filters.locator('select[name=coverage]').selectOption(coverage);
+        await term.fill(value);
+        await term.press('Enter');
+      };
+      return { page, inventory, target, term, results, find };
+    }
+    const { page, inventory, term, results, find } = await open(operatorToken, 1440);
+    const selectedIds = [];
+    async function choose(kind, query, name, target, coverage) {
+      await find(kind, query, target, coverage);
+      const choice = results.getByRole('checkbox', { name, exact: true });
+      await choice.focus();
+      await choice.press('Space');
+      assert.ok(await choice.isChecked());
+      selectedIds.push(await choice.getAttribute('value'));
+    }
+    await choose('domain', 'site-180.example', 'site-180.example', 'external', 'current');
+    await choose('certificate', 'site-180.example', 'CN=site-180.example', 'external', 'current');
+    await choose('certificate', 'printer-259.corp.example', 'CN=printer-259.corp.example', 'internal');
+    await choose('windows', 'desktop-15000', 'desktop-15000.internal.example', 'external', 'current');
+    await choose('kubernetes', 'worker-7-job', 'worker-7-job', 'kube-7', 'current');
+    await results.getByText(/Job.*fulfillment.*OutOfSync.*Missing/).waitFor();
+    await find('windows', 'server-', 'external');
+    await results.getByRole('checkbox', { name: 'server-00001.internal.example', exact: true }).waitFor();
+    const firstPage = await results.getByRole('checkbox').evaluateAll(inputs => inputs.map(input => input.value));
+    assert.equal(firstPage.length, 25);
+    await inventory.getByRole('button', { name: 'Select all on page', exact: true }).click();
+    await term.fill('unapplied query');
+    await inventory.getByRole('navigation', { name: 'Inventory pages' }).getByRole('button', { name: 'Next', exact: true }).click();
+    const secondPage = results.getByRole('checkbox', { name: 'server-00026.internal.example', exact: true });
+    await secondPage.check();
+    assert.equal(await term.inputValue(), 'unapplied query');
+    selectedIds.push(...firstPage, await secondPage.getAttribute('value'));
+    await inventory.getByText('31 assets selected', { exact: true }).waitFor();
+    async function download(name) {
+      const started = page.waitForEvent('download');
+      await inventory.getByRole('button', { name, exact: true }).click();
+      return JSON.parse(readFileSync(await (await started).path(), 'utf8'));
+    }
+    const selected = await download('Export selected assets');
+    assert.equal(selected.count, 31);
+    assert.deepEqual(selected.assets.map(row => row.id), selectedIds);
+    assert.deepEqual(new Set(selected.assets.map(row => row.kind)), new Set(['domain', 'certificate', 'windows', 'kubernetes']));
+    await find('certificate', 'site-', 'external', 'current');
+    await inventory.getByText('Showing assets 1–25', { exact: true }).waitFor();
+    await term.fill('unapplied export query');
+    const filtered = await download('Export search results');
+    assert.equal(filtered.count, 180);
+    assert.equal(new Set(filtered.assets.map(row => row.id)).size, 180);
+    assert.ok(filtered.assets.every(row => row.target === 'external' && row.kind === 'certificate' && row.coverage === 'current'));
+    const phone = await open(scopedToken, 390);
+    const targets = await phone.target.locator('option').evaluateAll(options => options.map(option => option.value));
+    assert.deepEqual(targets, ['', 'external']);
+    await phone.find('certificate', 'printer-259.corp.example');
+    await phone.inventory.getByText('No assets match these filters.', { exact: true }).waitFor();
+    await phone.find('windows', 'desktop-15000', 'external');
+    await phone.results.getByRole('checkbox', { name: 'desktop-15000.internal.example', exact: true }).waitFor();
+    assert.ok(await phone.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    console.log('Chrome verified unmocked estate search, 31 selected exports across asset types and pages, 180 filtered certificates, and scoped phone access.');
+  } finally {
+    await browser.close();
+  }
 }
 
 function readEstateSnapshot(path, scope) {
@@ -280,6 +365,7 @@ export async function runEstateHttp({ dir, database, targets, observer, approver
     const inboxQuery = 'trust-incidents?target=external&owner=payments&search=checkout-';
     const initial = (await read(inboxQuery)).incidents;
     assert.equal(initial.length, bindings.length);
+    if (process.env.TRUSTSPAN_PLAYWRIGHT) await verifyEstateBrowser(primary.origin, operatorToken, probeTokens[0]);
     const recovering = new Set(bindings.slice(0, bindings.length / 2).map(row => row.workflow));
     const heldIncident = initial.find(row => !recovering.has(row.workflow));
     const heldPath = 'trust-workflows/external/' + heldIncident.workflow + '/incident';
