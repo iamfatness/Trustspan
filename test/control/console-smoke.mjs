@@ -333,6 +333,30 @@ try {
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-estate-search-' + width + '.png'),
     });
   }
+  let exportRequests = 0;
+  await page.route('**/api/v1/estate/export?*', route => {
+    const params = new URL(route.request().url()).searchParams;
+    assert.equal(params.get('kind'), 'kubernetes');
+    assert.equal(params.get('search'), 'StatefulSet');
+    assert.equal(params.get('coverage'), 'current');
+    assert.equal(params.has('offset'), false);
+    exportRequests++;
+    if (exportRequests === 1) return route.fulfill({ status: 409, json: { error: 'Narrow the export by target or asset type.' } });
+    return route.fulfill({ json: { exportedAt: '2026-11-30T00:00:00.000Z', filters: Object.fromEntries(params),
+      count: 1, assets: [workloadAsset] } });
+  });
+  await page.getByLabel('Find assets', { exact: true }).fill('Unsubmitted edit');
+  const exportResults = page.getByRole('button', { name: 'Export search results' });
+  await exportResults.click();
+  await page.getByText('Narrow the export by target or asset type.', { exact: true }).waitFor();
+  const filteredDownload = page.waitForEvent('download');
+  await exportResults.click();
+  const resultsDownload = await filteredDownload;
+  assert.equal(resultsDownload.suggestedFilename(), 'trustspan-estate-results.json');
+  assert.deepEqual(JSON.parse(readFileSync(await resultsDownload.path(), 'utf8')).assets, [workloadAsset]);
+  await page.getByText('1 matching asset exported.', { exact: true }).waitFor();
+  await page.getByText('4 assets selected', { exact: true }).waitFor();
+  await page.unroute('**/api/v1/estate/export?*');
   await page.unroute('**/api/v1/estate?*');
   await openView(page, 'Trust health');
   await page.locator('.trust-workflow').getByText('Customer browser → Checkout gateway', { exact: true }).waitFor();

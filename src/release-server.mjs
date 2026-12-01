@@ -27,7 +27,7 @@ import { Route53Dns } from './trust-route53.mjs';
 import { AwsAcmInventory } from './trust-aws-acm.mjs';
 import { AdcsActions } from './trust-adcs-actions.mjs';
 import { WindowsFleet } from './trust-windows-fleet.mjs';
-import { EstateWorkloads, searchEstate } from './trust-estate.mjs';
+import { EstateWorkloads, exportEstate, searchEstate } from './trust-estate.mjs';
 import { IisDeployments } from './trust-iis-deployment.mjs';
 import { ManagedKeyActions } from './trust-managed-key-actions.mjs';
 import { currentImpactSubjects, impactReport } from './trust-impact.mjs';
@@ -214,11 +214,12 @@ async function handle(req, res) {
     if (['submit', 'retrieve'].includes(operation)) return json(res, 200, adcsActions.grant(target, operation, input));
     problem(404, 'Unknown AD CS runner operation');
   }
-  if (path === '/api/v1/estate' && req.method === 'GET') {
+  if ((path === '/api/v1/estate' || path === '/api/v1/estate/export') && req.method === 'GET') {
     const target = url.searchParams.get('target') ?? '';
     if (target) allow(principal, target);
     const offset = url.searchParams.get('offset') ?? '0';
     if (!/^\d{1,8}$/.test(offset)) problem(400, 'Invalid inventory page');
+    if (path.endsWith('/export') && url.searchParams.has('offset')) problem(400, 'Exports use filters without a page offset');
     const kind = url.searchParams.get('kind') ?? '';
     if (!kind || kind === 'windows') {
       for (const scopedTarget of target ? [target] : principal.targets) windowsFleet.ensureDirectoryIndex(scopedTarget);
@@ -228,9 +229,10 @@ async function handle(req, res) {
       return { target, scope: selected.targetSha256,
         ...(argo && { kubernetes: { application: argo.application, namespace: argo.destinationNamespace, binding: deploymentBinding } }) };
     });
-    return json(res, 200, searchEstate(store.db, authorized, { target, offset: Number(offset),
-      kind, coverage: url.searchParams.get('coverage') ?? '',
-      search: url.searchParams.get('search') ?? '' }));
+    const filters = { target, kind, coverage: url.searchParams.get('coverage') ?? '',
+      search: url.searchParams.get('search') ?? '' };
+    if (path.endsWith('/export')) return json(res, 200, exportEstate(store.db, authorized, filters));
+    return json(res, 200, searchEstate(store.db, authorized, { ...filters, offset: Number(offset) }));
   }
   if (path === '/api/v1/inventory' && req.method === 'GET') {
     return json(res, 200, { targets: principal.targets.map(target => getInventory(store.db, targets.get(target))) });

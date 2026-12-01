@@ -70,6 +70,13 @@ export async function runEstateHttp({ dir, database, targets, observer, coordina
     await postBatch(bindings);
     await postBatch(bindings);
     assert.equal((await request('estate?target=restricted')).status, 403);
+    assert.equal((await request('estate/export?target=restricted')).status, 403);
+    assert.equal((await request('estate/export?offset=25')).status, 400);
+    const scopedReply = await request('estate/export?kind=certificate&coverage=current&search=site-', undefined, probeTokens[0]);
+    assert.equal(scopedReply.status, 200);
+    const scopedExport = await scopedReply.json();
+    assert.equal(scopedExport.count, 180);
+    assert.ok(scopedExport.assets.every(row => row.target === 'external' && row.kind === 'certificate' && row.coverage === 'current'));
     assert.equal((await read('estate?search=restricted')).results.length, 0);
     assert.equal((await read('estate?kind=kubernetes&coverage=enrolled&search=fulfillment')).results.length, 6);
     const workload = await read('estate?kind=kubernetes&target=kube-7&search=worker-7-job');
@@ -135,7 +142,17 @@ export async function runEstateHttp({ dir, database, targets, observer, coordina
       await send(heldPath, { ...response, request: randomUUID(), type: 'mitigation', note: mitigation });
       await send(heldPath, response);
     }
-    const outcomes = await Promise.allSettled([0, 1, 2, 3].map(collect).concat([0, 1, 2].map(observe), respond()));
+    async function exportDuringTriage() {
+      const began = performance.now();
+      const result = await read('estate/export');
+      const exportMs = Math.round(performance.now() - began);
+      assert.equal(result.count, 20_832);
+      assert.equal(result.assets.length, result.count);
+      assert.equal(new Set(result.assets.map(row => row.id)).size, result.count);
+      assert.ok(result.assets.every(row => row.target !== 'restricted'));
+      return { exportMs, exportedAssets: result.count };
+    }
+    const outcomes = await Promise.allSettled([0, 1, 2, 3].map(collect).concat([0, 1, 2].map(observe), respond(), exportDuringTriage()));
     const checks = outcomes.slice(0, 4).reduce((total, item) => {
       if (item.status === 'rejected') throw item.reason;
       return total + item.value;
@@ -158,7 +175,8 @@ export async function runEstateHttp({ dir, database, targets, observer, coordina
     timings.sort((a, b) => a - b);
     const p95 = Math.round(timings[Math.ceil(timings.length * 0.95) - 1]);
     return { checks, samples: timings.length, elapsedMs, readP95Ms: p95,
-      recovered: recovered.incidents.length, visibleRecoveries, open: open.incidents.length, operatorActions: held.actions.length };
+      recovered: recovered.incidents.length, visibleRecoveries, open: open.incidents.length, operatorActions: held.actions.length,
+      ...outcomes.at(-1).value };
   } finally {
     if (server.exitCode === null && server.signalCode === null) server.kill();
     await closed;
