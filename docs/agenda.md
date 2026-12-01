@@ -25,7 +25,7 @@
 
 4. **Pilot readiness**  
    - Identify one critical workflow (public ingress + internal dependency + business acknowledgment) for first external or controlled pilot.  
-   - Confirm scoped read-only connector access path.
+   - Run the [Dynatrace preflight](trust-operations.md#check-dynatrace-access-before-enrollment) when the read connection and Smartscape ingress service ID are available. Confirm ServiceNow ownership and partner approval before the end-to-end qualification.
 
 ## Standing Agent Instructions
 
@@ -60,6 +60,10 @@ Use the [packaged operator kit](candidate-package.md) with the [partner outage](
 The candidate at `0adc8c9` passed a clean Helm install, an independent partner outage run and offline verification of both scenarios. Fresh staging runners repeated the CA cutover using the coordinator files and locked dependencies extracted from the verified image. The signed records show the stale gateway bundle blocking promotion, approval of the corrected revision, and recovery under the same retirement policy in each environment. [Candidate run and artifact downloads](https://github.com/iamfatness/Trustspan/actions/runs/46735292533)
 
 The controlled partner order run at `b822d6c` exercised incomplete telemetry, the manually confirmed partner dependency, owner routing and verified recovery. The signed graph preserves the missing internal observer. [Controlled pilot run](https://github.com/iamfatness/Trustspan/actions/runs/46736097454)
+
+## Phase 2 fixture evidence
+
+The Linux checkout drill captures delivery, effective reload, first verified use and loss of collector readiness. It retains the external partner and its owner as a runtime coverage gap. The negotiated transition drill verifies 16 signed TLS attempts across two observers, including legacy, successor, hybrid, rejected and inconclusive attempts. [Candidate artifacts](https://github.com/iamfatness/Trustspan/actions/runs/46740299019)
 
 ## How to Update This Agenda
 

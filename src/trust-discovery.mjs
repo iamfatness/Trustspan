@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
-import { hash, identifier } from './release-state.mjs';
+import { hash, identifier, requireShape } from './release-state.mjs';
 
 const sysId = /^[a-f0-9]{32}$/i;
 const envName = /^[A-Z][A-Z0-9_]{1,100}$/;
@@ -112,6 +112,32 @@ async function connectorToken(config, fetcher, env, dynatrace = false) {
     headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' }, body: params });
   assert.ok(typeof data.access_token === 'string' && data.access_token && !/[\r\n]/.test(data.access_token), 'OAuth token was unavailable');
   return data.access_token;
+}
+
+export async function preflightDynatrace(config, { fetcher = fetch, env = process.env } = {}) {
+  const usesOAuth = Object.hasOwn(config, 'oauth');
+  requireShape(config, ['schemaVersion', 'origin', 'entity', usesOAuth ? 'oauth' : 'tokenEnv']);
+  assert.equal(config.schemaVersion, 1, 'Unsupported Dynatrace preflight configuration');
+  assert.match(config.entity, /^SERVICE-[A-Fa-f0-9]{16}$/, 'Set the Smartscape service ID of the pilot entry');
+  const base = origin(config.origin);
+  if (usesOAuth) {
+    const { oauth } = config;
+    requireShape(oauth, ['clientIdEnv', 'clientSecretEnv', ...(Object.hasOwn(oauth, 'resource') ? ['resource'] : []),
+      ...(Object.hasOwn(oauth, 'origin') ? ['origin'] : [])]);
+  }
+  const token = await connectorToken(config, fetcher, env, true);
+  const entity = config.entity.toUpperCase();
+  const selector = 'toSmartscapeId(' + JSON.stringify(entity) + ')';
+  const services = await queryGrail(config, 'smartscapeNodes SERVICE | filter id == ' + selector + ' | fields service = toString(id) | limit 2',
+    token, fetcher);
+  assert.ok(services.length === 1 && services[0].service === entity,
+    'The pilot service is not visible. Check the Smartscape ID and identity scope.');
+  const spans = await queryGrail(config, 'fetch spans, from: -30m | filter dt.smartscape.service == ' + selector +
+    ' | summarize count = count()', token, fetcher);
+  assert.ok(spans.length === 1 && Number.isSafeInteger(spans[0].count) && spans[0].count >= 0,
+    'Dynatrace did not return a span count');
+  return { schemaVersion: 1, origin: base, entity, serviceVisible: true,
+    traceCoverage: spans[0].count > 0 ? 'observed' : 'unknown', windowMinutes: 30 };
 }
 
 async function fetchCmdb(serviceNow, fetcher, token) {

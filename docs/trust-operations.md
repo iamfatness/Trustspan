@@ -6,6 +6,27 @@ For the planned live trust graph, cryptographic inventory, impact queries, runti
 
 ## Pilot setup
 
+### Check Dynatrace access before enrollment
+
+The standalone preflight reads one Smartscape service and checks whether it has spans in the last 30 minutes. It can run before ServiceNow is ready. Use the Smartscape service ID of the pilot ingress and a read-only identity scoped to its environment and telemetry. The preflight returns the tenant origin, service reference, and whether coverage was observed or is unknown. It leaves workflow enrollment and incident routing to Trust setup. [Dynatrace Smartscape service queries](https://docs.dynatrace.com/docs/semantic-dictionary/model/smartscape/core#service) · [Grail query API](https://developer.dynatrace.com/develop/sdks/client-query/v1/)
+
+```json
+{
+  "schemaVersion": 1,
+  "origin": "https://your-environment.apps.dynatrace.com",
+  "entity": "SERVICE-0123456789ABCDEF",
+  "tokenEnv": "TRUSTSPAN_DYNATRACE_READ_TOKEN"
+}
+```
+
+For client credentials, use `oauth` in place of `tokenEnv`. Set `clientIdEnv` and `clientSecretEnv` to the environment variable names and provide the approved OAuth resource if required. Supply credential values through the local environment or secret manager.
+
+```sh
+node src/trust-dynatrace-preflight.mjs dynatrace-preflight.json
+```
+
+Unknown coverage means the query completed and found no recent spans for that service. Use an approved test order to collect new telemetry when the partner arrangement is ready. Save signed workflow, ownership, and acknowledgment evidence during the end-to-end pilot.
+
 ### Set up integrations in the console
 
 Enroll a scoped bootstrap principal with role admin in the coordinator identity configuration. The bootstrap administrator can grant or revoke integration management and topology editing for existing identities on that target. Operator, approver, and reviewer release permissions continue to come from their enrolled release roles.

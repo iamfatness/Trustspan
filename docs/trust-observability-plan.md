@@ -35,6 +35,10 @@ Use partner order acknowledgment as the first controlled pilot workflow. The can
 
 Use one Dynatrace read identity scoped to the selected environment and service telemetry and one ServiceNow read identity scoped to the entry, partner, and acknowledgment CIs and their relationships and owner records. Enroll those CIs through [Trust setup](trust-operations.md#set-up-integrations-in-the-console), then confirm the draft's paths and add a manual relationship when the partner dependency needs owner verification. Run the signed application assertion alongside transport and verifier checks. Keep issuer actions, deployment changes, and writes to the pilot systems outside initial enrollment. Record the observed operations, connector access, manual verification source, and any coverage gaps in the pilot evidence packet.
 
+Run the Dynatrace preflight as soon as the read connection and ingress service ID are available. Use the resulting service visibility and trace coverage to prepare enrollment while ServiceNow and partner approval are pending. The pilot exit still requires the linked owner and evidence of partner order acknowledgment. [Dynatrace preflight](trust-operations.md#check-dynatrace-access-before-enrollment)
+
+Start the pilot CBOM profile with server TLS and, where the selected ingress or internal dependency uses Envoy, verified mTLS client and issuer fingerprints. Maintain separate fields for the TLS group, server certificate signature, and server public-key algorithm. Track the effective and exercised CA bundle digest at each enrolled process. Keep manually declared partner dependencies visible when runtime evidence is unavailable. The reload and negotiated TLS drills establish the fixture baseline for these measurements. [Reload evidence](candidate-package.md#verify-a-consumer-reload-and-its-remaining-impact) · [Transition evidence](candidate-package.md#verify-negotiated-tls-transition-counts)
+
 | Measure | Definition |
 | --- | --- |
 | Verified coverage | Required path and vantage pairs with an owner and fresh eligible evidence divided by all required pairs. Report unknown and stale counts alongside the percentage. |
@@ -57,6 +61,6 @@ Use **Trust Observability for critical business workflows** as the category. Pub
 | --- | --- |
 | First external pilot and workflow owner | Before M1 pilot enrollment. Select a team that can exercise both a trust failure and a real business acknowledgment in a controlled environment. |
 | First issuer and delegated-identity integrations | Before M2 and M3 implementation. Choose based on reproducible access, source decision visibility, and the ability to verify negative and positive controls. |
-| Initial proxy, mesh, and CBOM profiles | Before M2. Pick metadata available from the pilot gateways and runtime sources, pin the relevant schema versions, and document unobserved fields. |
+| Initial proxy, mesh, and CBOM profiles | Begin with TLS and Envoy mTLS where available. Before M2 validation, pin the pilot gateway and collector versions and confirm which fields they expose. |
 | Capacity, retention, and service objectives | Before claiming production scale. Set them from pilot volumes, data handling needs, storage benchmarks, and restore exercises. |
 | Launch claim and supported scope | Before publication. Review each claim against reproducible evidence and the validated compatibility matrix. |

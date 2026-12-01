@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { setImmediate } from 'node:timers/promises';
 import { discoveryWorker } from '../src/trust-integrations.mjs';
+import { preflightDynatrace } from '../src/trust-discovery.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 
 const targets = ['north', 'south', 'east', 'west', 'central', 'sandbox'];
@@ -108,4 +109,44 @@ try {
   db.close();
 }
 
-console.log('Verified independent monitoring and discovery, bounded fair delivery, guarded restore, and per-workflow notification ordering.');
+const entity = 'SERVICE-0123456789ABCDEF';
+const dynatraceOrigin = 'https://example.apps.dynatrace.com';
+const preflight = { schemaVersion: 1, origin: dynatraceOrigin, entity, tokenEnv: 'PREFLIGHT_BEARER' };
+const preflightEnv = { PREFLIGHT_BEARER: 'fixture-bearer', PREFLIGHT_CLIENT: 'fixture-client', PREFLIGHT_SECRET: 'fixture-secret' };
+const preflightCalls = [];
+const queryFixture = ({ visible = true, count = 0, sampled = false } = {}) => async (url, options) => {
+  preflightCalls.push(String(url));
+  assert.equal(options.redirect, 'error');
+  if (String(url) === 'https://sso.dynatrace.com/sso/oauth2/token') {
+    assert.equal(options.method, 'POST');
+    assert.equal(options.body.get('scope'), 'storage:smartscape:read storage:spans:read storage:buckets:read');
+    assert.equal(options.body.get('client_id'), preflightEnv.PREFLIGHT_CLIENT);
+    return Response.json({ access_token: preflightEnv.PREFLIGHT_BEARER });
+  }
+  assert.equal(url, dynatraceOrigin + '/platform/storage/query/v1/query:execute');
+  assert.equal(options.method, 'POST');
+  assert.equal(options.headers.authorization, 'Bearer ' + preflightEnv.PREFLIGHT_BEARER);
+  const { query } = JSON.parse(options.body);
+  assert.ok(query.includes('toSmartscapeId("' + entity + '")'));
+  const records = query.startsWith('smartscapeNodes SERVICE') ? (visible ? [{ service: entity }] : []) : [{ count }];
+  return Response.json({ state: 'SUCCEEDED', result: { records, metadata: { grail: { sampled } } } });
+};
+const preflightResult = await preflightDynatrace(preflight, { env: preflightEnv, fetcher: queryFixture() });
+assert.deepEqual(preflightResult, {
+  schemaVersion: 1, origin: dynatraceOrigin, entity, serviceVisible: true, traceCoverage: 'unknown', windowMinutes: 30,
+});
+assert.equal(preflightCalls.length, 2);
+const { tokenEnv, ...connection } = preflight;
+const oauthResult = await preflightDynatrace({
+  ...connection, oauth: { clientIdEnv: 'PREFLIGHT_CLIENT', clientSecretEnv: 'PREFLIGHT_SECRET' },
+}, { env: preflightEnv, fetcher: queryFixture({ count: 5 }) });
+assert.equal(oauthResult.traceCoverage, 'observed');
+assert.equal(preflightCalls.length, 5);
+await assert.rejects(preflightDynatrace(preflight, { env: preflightEnv, fetcher: queryFixture({ visible: false }) }), /not visible/);
+await assert.rejects(preflightDynatrace(preflight, { env: preflightEnv, fetcher: queryFixture({ sampled: true }) }), /sampled data/);
+await assert.rejects(preflightDynatrace(preflight, { env: preflightEnv,
+  fetcher: async () => new Response('never print the provider response', { status: 403 }) }), /HTTP 403$/);
+await assert.rejects(preflightDynatrace({ ...preflight, entity: 'invalid' }, { env: preflightEnv,
+  fetcher: async () => assert.fail('Invalid service IDs must stop before requesting the tenant') }), /Smartscape service ID/);
+
+console.log('Verified independent monitoring and discovery, read-only Dynatrace preflight, bounded fair delivery, guarded restore, and per-workflow notification ordering.');
