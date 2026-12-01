@@ -76,6 +76,104 @@ export function mountTrustSettings(request, downloadTrustRecord) {
   let nextRoute = 0;
   const api = (action, data) => request('/' + select.value + '/' + action, undefined, data, '/trust-settings');
 
+  function renderRiskAdvisories(parent, data, current) {
+    const block = section(parent, 'Risk recommendations');
+    if (data.reviewTemplate) {
+      const review = node(block, 'details', '', 'trust-draft');
+      review.open = !data.reviewed.length;
+      node(review, 'summary', 'Review an advisory');
+      const form = node(review, 'form', '', 'trust-settings-form');
+      const document = field(form, 'Advisory JSON', { type: 'textarea',
+        hint: 'Review the source, applicability, recommended action, and verification checks before saving.' });
+      const cirg = node(form, 'button', 'Load CIRG assessment', 'plain');
+      cirg.type = 'button';
+      cirg.addEventListener('click', () => {
+        document.value = JSON.stringify(data.reviewTemplate, null, 2);
+        document.focus();
+      });
+      perform(form, 'Save reviewed advisory', async () => {
+        await api('risk-advisories?operation=review', JSON.parse(document.value));
+        await render();
+      });
+    }
+    if (!data.reviewed.length) {
+      node(block, 'p', 'This target has no reviewed advisories.', 'meta');
+      return;
+    }
+    const choose = field(block, 'Reviewed advisory', { value: data.reviewed[0].advisory.id,
+      choices: data.reviewed.map(({ advisory }) => [advisory.id,
+        advisory.id === 'cirg-lattice-initial-assessment' ? 'CIRG lattice assessment' :
+          advisory.title.length > 40 ? advisory.title.slice(0, 39).trimEnd() + '…' : advisory.title]) });
+    const notice = node(block, 'p', '', 'meta');
+    notice.setAttribute('role', 'status');
+    const output = node(block, 'div');
+    let latest = 0;
+    async function load(offset = 0) {
+      const version = ++latest;
+      notice.textContent = 'Evaluating signed observations…';
+      try {
+        const report = await api('risk-advisories?' + new URLSearchParams({ advisory: choose.value, offset: String(offset) }));
+        if (current !== generation || version !== latest) return;
+        output.replaceChildren();
+        const { advisory } = report;
+        const source = node(output, 'a', advisory.title);
+        source.href = advisory.source;
+        source.target = '_blank';
+        source.rel = 'noreferrer';
+        node(output, 'p', ['Published ' + advisory.publishedOn, 'Reviewed by ' + report.reviewer,
+          advisory.disposition === 'monitor' ? 'Monitoring guidance' : 'Actionable finding'].join(' · '), 'meta');
+        node(output, 'p', advisory.rationale);
+        notice.textContent = report.total === 0 ? 'No matching workflows or evidence gaps.' :
+          report.total === 1 ? '1 workflow to review' : report.total + ' workflows to review';
+        const results = node(output, 'ul', '', 'trust-paths');
+        for (const row of report.results) {
+          const result = node(results, 'li', '', 'trust-path');
+          node(result, 'h3', row.name);
+          node(result, 'p', row.operation);
+          const ownerNames = row.recipients.length ? row.recipients.map(owner => owner.name).join(', ') : row.owner?.name;
+          node(result, 'p', 'Owner · ' + (ownerNames ?? 'Unassigned'), 'meta');
+          node(result, 'p', ['Priority ' + row.priority.score, words(row.priority.urgency) + ' urgency',
+            row.priority.criticality + ' criticality', words(row.priority.confidence) + ' evidence'].join(' · '), 'meta');
+          node(result, 'p', row.action);
+          const verify = node(result, 'ul');
+          for (const check of row.verification) node(verify, 'li', check);
+          const evidence = node(result, 'details', '', 'trust-draft');
+          node(evidence, 'summary', 'Algorithm matches and coverage');
+          for (const check of row.checks) {
+            node(evidence, 'p', [check.from + ' → ' + check.to, check.location, words(check.purpose), check.algorithm,
+              check.parameter, words(check.state), check.detail].filter(Boolean).join(' · '), 'meta');
+          }
+          for (const declaration of row.declarations) node(evidence, 'p', [declaration.from, words(declaration.purpose),
+            declaration.algorithm, declaration.parameter, 'Declared dependency'].filter(Boolean).join(' · '), 'meta');
+          if (row.notification) node(result, 'p', 'Owner notification · ' + row.notification, 'meta');
+          if (data.notify && row.canNotify && !row.notification) {
+            const form = node(result, 'form', '', 'trust-form');
+            perform(form, 'Notify responsible team', async () => {
+              await api('risk-advisories?operation=notify', { advisory: advisory.id, revision: report.revision, workflow: row.workflow });
+              await load(offset);
+            });
+          }
+        }
+        if (offset || report.next !== null) {
+          const pages = node(output, 'div', '', 'trust-heading');
+          for (const [label, position] of [['Previous recommendations', offset ? offset - 25 : null], ['Next recommendations', report.next]]) {
+            if (position === null) continue;
+            const button = node(pages, 'button', label, 'plain');
+            button.type = 'button';
+            button.addEventListener('click', () => void load(position));
+          }
+        }
+      } catch (error) {
+        if (current === generation && version === latest) {
+          output.replaceChildren();
+          notice.textContent = error.message;
+        }
+      }
+    }
+    choose.addEventListener('change', () => void load());
+    void load();
+  }
+
   function renderCbom(parent, { coverage, rows, artifactReleases, bom }) {
     const block = section(parent, 'Cryptographic inventory');
     node(block, 'p', `${coverage.covered} of ${coverage.tlsRequired ?? coverage.required} required paths have current TLS metadata · ${coverage.inventoryCertificates} inventoried certificates`, 'meta');
@@ -3200,7 +3298,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     const options = [['topology', 'Service and certificate map'], ['graph', 'Directed trust graph'], ['impact', 'Workflow impact'],
       ['issuers', 'Issuer lifecycle'], ['managed-keys', 'Managed keys'], ['dns-providers', 'DNS providers'], ['windows-fleet', 'Windows fleet'],
       ['iis-deployments', 'Windows certificate deployment'],
-      ['cbom', 'Cryptographic inventory'], ['transitions', 'Cryptographic transitions']];
+      ['cbom', 'Cryptographic inventory'], ['transitions', 'Cryptographic transitions'], ['risk-advisories', 'Risk recommendations']];
     if (selected.integrations) options.push(['integrations', 'Integrations']);
     if (selected.access) options.push(['access', 'Access controls']);
     for (const [id, label] of options) node(menu, 'option', label).value = id;
@@ -3221,6 +3319,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       else if (menu.value === 'graph') renderGraph(root, data, selected, current);
       else if (menu.value === 'cbom') renderCbom(root, data);
       else if (menu.value === 'transitions') renderTransitions(root, data, current);
+      else if (menu.value === 'risk-advisories') renderRiskAdvisories(root, data, current);
       else renderTopology(root, data, selected);
       status.textContent = '';
     } catch (error) {

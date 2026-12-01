@@ -75,6 +75,8 @@ An individual CA fingerprint now traces through a registered or runtime-observed
 
 ### Risk and recommendation engine
 
+The initial implementation matches TLS algorithm evidence and graph declarations against reviewed advisories. The CIRG fixture exercises observed use and coverage gaps. A separate actionable fixture verifies owner notification followed by the existing independent approval gate. Broader evidence-source and live tenant qualification remain open.
+
 Start with advisories reviewed by an authorized operator. Record the source, publication date, affected algorithm or parameter range, cryptographic use, and applicability. Use the workflow graph, ServiceNow ownership and criticality, and signed observations to trace exposure by target, path, and client location. Distinguish observed matches, declared dependencies, and stale or missing evidence. Rank workflows using documented rules and show the factors that determined priority.
 
 In the console, show the affected operation, owner, evidence and gaps, recommended action, and what would verify the result. Support monitoring, evidence collection, and rehearsal as recommendations. Route actionable findings to the responsible team and use the existing independent approval and signed verification gates for production changes. Preserve the advisory and recommendation rationale in the audit record.

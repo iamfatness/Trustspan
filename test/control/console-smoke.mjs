@@ -2808,7 +2808,61 @@ try {
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-windows-fleet-search-' + width + '.png'),
     });
   }
-  console.log('Chrome verified trust and source enrollment, graph queries, issuer actions, signed reports, and emergency approval.');
+  const { cirgAdvisory } = await import('../../src/trust-risk.mjs');
+  const cirg = cirgAdvisory();
+  const actionable = { ...cirg, id: 'fixture-actionable', title: 'Fixture key retirement',
+    source: 'https://example.invalid/fixture-policy', disposition: 'actionable', urgency: 'urgent' };
+  let reviewed = false;
+  let notified = false;
+  await page.route('**/risk-advisories*', async route => {
+    const query = new URL(route.request().url()).searchParams;
+    if (query.get('operation') === 'review') {
+      assert.equal(route.request().postDataJSON().id, cirg.id);
+      reviewed = true;
+      return route.fulfill({ json: { advisory: cirg } });
+    }
+    if (query.get('operation') === 'notify') {
+      assert.equal(route.request().postDataJSON().advisory, actionable.id);
+      notified = true;
+      return route.fulfill({ json: { id: 'fixture-notification' } });
+    }
+    const selected = query.get('advisory');
+    if (!selected) return route.fulfill({ json: { reviewed: reviewed ? [{ advisory: cirg }, { advisory: actionable }] : [],
+      reviewTemplate: cirg, notify: true } });
+    const advisory = selected === cirg.id ? cirg : actionable;
+    return route.fulfill({ json: { advisory, reviewer: 'operator', total: 1, revision: 'fixture-review', next: null,
+      offset: 0, results: [{ name: 'Checkout', workflow: 'checkout', operation: 'Settle the customer order',
+        owner: { name: 'Payments support' }, recipients: [],
+        priority: { score: 243, urgency: advisory.urgency, criticality: 'Critical', confidence: 'observed' },
+        checks: [{ from: 'Customer', to: 'Checkout', purpose: 'key-establishment', algorithm: 'ML-KEM', parameter: '768', state: 'observed' },
+          { from: 'Customer', to: 'Checkout', purpose: 'certificate-signature', algorithm: 'ML-DSA', state: 'coverage-gap', detail: 'Parameter unverified' }],
+        declarations: [], action: advisory.action, verification: advisory.verification,
+        canNotify: selected === actionable.id, ...(notified && selected === actionable.id && { notification: 'Queued' }),
+      }] } });
+  });
+  await settingsView.selectOption('risk-advisories');
+  const riskSection = page.locator('section.trust-settings-section').filter({ has: page.getByRole('heading', { name: 'Risk recommendations', exact: true }) });
+  await riskSection.getByRole('button', { name: 'Load CIRG assessment' }).click();
+  assert.match(await riskSection.getByLabel('Advisory JSON').inputValue(), /cirg-lattice-initial-assessment/);
+  await riskSection.getByRole('button', { name: 'Save reviewed advisory' }).click();
+  await riskSection.getByText('Owner · Payments support', { exact: true }).waitFor();
+  await riskSection.getByText('Algorithm matches and coverage', { exact: true }).click();
+  await riskSection.getByText(/ML-KEM.*768.*observed/).waitFor();
+  await riskSection.getByText(/ML-DSA.*coverage gap.*Parameter unverified/).waitFor();
+  assert.equal(await riskSection.getByRole('button', { name: 'Notify responsible team' }).count(), 0);
+  assert.equal(await riskSection.getByRole('link', { name: cirg.title }).getAttribute('href'), cirg.source);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await riskSection.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-risk-advisory-' + width + '.png'),
+    });
+  }
+  await riskSection.getByLabel('Reviewed advisory', { exact: true }).selectOption(actionable.id);
+  await riskSection.getByRole('button', { name: 'Notify responsible team' }).click();
+  await riskSection.getByText('Owner notification · Queued', { exact: true }).waitFor();
+  assert.ok(reviewed && notified);
+  console.log('Chrome verified trust and source enrollment, advisory review, owner notification, graph queries, issuer actions, signed reports, and emergency approval.');
 } finally {
   await browser?.close();
   server.kill();

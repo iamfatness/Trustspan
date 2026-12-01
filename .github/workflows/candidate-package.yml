@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 env:
-  RELEASE_VERSION: 2.0.0-rc.3
+  RELEASE_VERSION: 2.0.0-rc.4
 jobs:
   control:
     uses: ./.github/workflows/release-control.yml
@@ -144,6 +144,7 @@ jobs:
             TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE="$RUNNER_TEMP/installed-partner-outage.json" \
               TRUSTSPAN_DELEGATED_ACTION_EVIDENCE="$RUNNER_TEMP/installed-delegated-agent-action.json" node test/control/trust-connected.mjs
             node fixtures/enterprise-operator-demo.mjs --verify
+            node fixtures/enterprise-risk-recommendation.mjs
             node test/control/estate-search.mjs
             node test/control/verify-partner-outage.mjs "$RUNNER_TEMP/installed-partner-outage.json" "$GITHUB_SHA"
             node test/control/verify-partner-outage.mjs "$RUNNER_TEMP/evidence/partner-order-outage.json" "$GITHUB_SHA"

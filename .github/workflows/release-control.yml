@@ -119,6 +119,7 @@ jobs:
           node test/control/estate-search.mjs
           TRUSTSPAN_ESTATE_SOAK_SECONDS=2 node test/control/estate-search.mjs --http
           node test/control/enterprise-demo.mjs
+          node fixtures/enterprise-risk-recommendation.mjs
   staging:
     runs-on: ubuntu-26.04
     timeout-minutes: 22
