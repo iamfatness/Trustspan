@@ -656,7 +656,8 @@ async function handle(req, res) {
     if (req.method === 'GET' && action === 'incident') {
       const report = trust.incidentResponse(target, id, url.searchParams.get('id'));
       report.response.reconcileOnly = !writable();
-      report.response.rollbackRequests = iisDeployments.incidentRollbackRequests(target, report.id);
+      const queueOperator = report.events.at(-1).open && !report.response.reconcileOnly ? principal : null;
+      report.response.rollbackRequests = iisDeployments.incidentRollbackRequests(target, report.id, queueOperator);
       if (principal.role === 'operator' && !report.response.reconcileOnly) {
         report.response.windowsRollbacks = iisDeployments.incidentRollbackCandidates(target, id, report);
       }
@@ -694,6 +695,10 @@ async function handle(req, res) {
       if (action === 'incident-rollback') {
         allow(principal, target, 'operator');
         return json(res, 201, iisDeployments.proposeIncidentRollback(target, id, principal, input));
+      }
+      if (action === 'incident-rollback-queue') {
+        allow(principal, target, 'operator');
+        return json(res, 200, iisDeployments.queueIncidentRollback(target, id, principal, input));
       }
       if (action === 'rollout') return json(res, 200, rollouts.create(target, id, principal, input));
       if (action === 'rehearse') {

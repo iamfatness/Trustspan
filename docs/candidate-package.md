@@ -5,7 +5,7 @@ The release contains the Linux amd64 coordinator image, Helm chart, CLI archive 
 Download the assets for the intended version from [Trustspan releases](https://github.com/iamfatness/Trustspan/releases) into one directory. Set `release_tag` to the published tag. Use GitHub CLI to resolve that tag, verify the manifest provenance, and check each asset against the manifest.
 
 ```sh
-release_tag=v2.0.0-rc.17
+release_tag=v2.0.0-rc.18
 expected_commit="$(gh api "repos/iamfatness/Trustspan/commits/$release_tag" --jq .sha)"
 gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --repo iamfatness/Trustspan --signer-workflow iamfatness/Trustspan/.github/workflows/candidate-package.yml \
@@ -63,6 +63,8 @@ RC 15 packages the facilitator command and the mixed-estate restore rehearsal. T
 RC 16 verifies incident rollback through the browser against the real coordinator. An operator downloads the approval request, an independently enrolled approver submits the signed approval, and the incident panel shows **Approved** immediately. The fixture exercises the console at phone and desktop widths. It simulates the Windows binding change and verifies recovery using the predecessor certificate over loopback TLS.
 
 RC 17 checks for changes to the applied incident results while the inbox is visible. The scripted browser test runs the fixture through recovery, observes the update notice, and verifies that both the unsaved mitigation and the unapplied filter remain in the workspace.
+
+RC 18 extends the Windows rollback browser rehearsal through queuing. The requesting operator reviews the approved listener and predecessor, queues the rollback in the incident workspace, and sees the handoff to the pinned Windows runner. The coordinator rejects premature requests, other operators, and requests outside the incident. The fixture exercises a simulated Windows binding and verifies the predecessor over loopback TLS.
 
 [Run the operator demo](trust-operations.md#run-the-enterprise-operator-demo) · [Search the enterprise inventory](trust-operations.md#search-enterprise-inventory) · [Coordinator backup and restore](coordinator-backup.md)
 

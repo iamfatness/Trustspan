@@ -25,8 +25,7 @@ export function windowsBindings(inventory, includeDisabled = false) {
   }
   return supported;
 }
-const owns = (record, principal) => assert.ok(principal.role === 'operator' && principal.id === record.proposal.operator,
-  'Use the requesting deployment operator');
+const owns = (record, principal) => principal.role === 'operator' && principal.id === record.proposal.operator;
 
 export function iisDeploymentApproval(proposal, at) {
   const { id, ...body } = proposal;
@@ -272,12 +271,29 @@ export class IisDeployments {
       rollbackOf: candidate.id, reason: 'Incident ' + input.incident + ' - ' + input.reason.trim() }, now, input.incident);
   }
 
-  incidentRollbackRequests(target, incidentId) {
+  incidentRollbackRequests(target, incidentId, queueOperator = null) {
+    const generation = this.#generation();
     return this.db.prepare(`
       SELECT d.document FROM trust_iis_incident_requests i
       JOIN trust_iis_deployments d ON d.scope=i.scope AND d.id=i.request
       WHERE i.scope=? AND i.incident=? ORDER BY d.rowid DESC LIMIT 10
-    `).all(this.topology.scope(target), incidentId).map(row => this.#summary(JSON.parse(row.document)));
+    `).all(this.topology.scope(target), incidentId).map(row => {
+      const record = JSON.parse(row.document);
+      return { ...this.#summary(record), canQueue: queueOperator !== null && owns(record, queueOperator) &&
+        record.status === 'approved' && record.proposal.generation === generation };
+    });
+  }
+
+  queueIncidentRollback(target, workflow, principal, input, now = Date.now()) {
+    requireShape(input, ['incident', 'request']);
+    return this.trust.transaction(() => {
+      const report = this.trust.incident(target, workflow, input.incident);
+      assert.ok(report.events.at(-1).open, 'This incident has already recovered');
+      const record = this.#read(target, input.request);
+      assert.ok(this.db.prepare('SELECT 1 FROM trust_iis_incident_requests WHERE scope=? AND incident=? AND request=?')
+        .get(record.proposal.targetSha256, report.id, record.proposal.id), 'This rollback belongs to a different incident');
+      return this.#queue(target, record, principal, now);
+    });
   }
 
   #read(target, id) {
@@ -312,15 +328,21 @@ export class IisDeployments {
   control(target, id, principal, operation, now = Date.now()) {
     return this.trust.transaction(() => {
       const record = this.#read(target, id);
-      owns(record, principal);
       if (operation === 'cancel') {
+        assert.ok(owns(record, principal), 'Use the requesting deployment operator');
         assert.ok(cancellable.includes(record.status), 'The Windows runner may already have started');
         return this.#summary(this.#save(record, { status: 'cancelled' }));
       }
-      assert.ok(operation === 'queue' && record.status === 'approved', 'Independently approve the listener change before queuing it');
-      this.#prepare(target, record, now);
-      return this.#summary(this.#save(record, { status: 'queued', queuedAt: date(now) }));
+      assert.equal(operation, 'queue');
+      return this.#queue(target, record, principal, now);
     });
+  }
+
+  #queue(target, record, principal, now) {
+    assert.ok(owns(record, principal), 'Use the requesting deployment operator');
+    assert.equal(record.status, 'approved', 'Independently approve the listener change before queuing it');
+    this.#prepare(target, record, now);
+    return this.#summary(this.#save(record, { status: 'queued', queuedAt: date(now) }));
   }
 
   #prepare(target, record, now) {
