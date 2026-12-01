@@ -26,6 +26,23 @@ export function notificationIncidentLink(origin, target, event) {
   return url.href;
 }
 
+export function recoverInterruptedNotificationAttempts(db, now) {
+  const tables = db.prepare(`SELECT count(*) AS count FROM sqlite_schema WHERE type='table' AND name IN
+    ('trust_notification_routes', 'trust_notifications', 'trust_notification_deliveries')`).get();
+  if (tables.count !== 3) return;
+  const interrupted = db.prepare(`
+    UPDATE trust_notification_routes AS route SET state='confirmation-missing'
+    WHERE state='sending'
+      AND EXISTS (SELECT 1 FROM trust_notifications event WHERE event.id=route.event_id AND event.sent_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM trust_notification_deliveries receipt WHERE receipt.id=route.delivery_id)
+    RETURNING event_id
+  `).all();
+  if (!interrupted.length) return;
+  const eventIds = [...new Set(interrupted.map(row => row.event_id))];
+  db.prepare(`UPDATE trust_notifications SET next_attempt=min(next_attempt, ?)
+    WHERE id IN (SELECT value FROM json_each(?))`).run(now, JSON.stringify(eventIds));
+}
+
 export class TrustNotificationStatus {
   constructor(db) {
     this.db = db;

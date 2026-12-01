@@ -11,6 +11,8 @@ node src/restore.mjs status --config config.json --database restored.sqlite
 
 Keep the emitted snapshot SHA-256, deployment enrollment and signer recovery materials in their independent operator channels. A restored database has a durable reconciliation hold. The coordinator can show signed histories and serve verification exports while the hold is active. New proposals, approvals, dispatch and retries wait for reconciliation. Stop the previous writer before starting service from a restored database.
 
+The restored copy marks a notification that was in flight without a recorded receipt as unconfirmed. It can retry after independent reconciliation without waiting for the stopped writer's send lease to expire. The retry keeps the original delivery ID and incident link. A destination that deduplicates using the delivery ID can recognize a request it accepted before the interruption.
+
 Collect fresh, signed observations for each deployed target using the last approved source checkout and the appropriate `deployment` or `rollback` phase. Generate a request from the operator network with the enrolled Argo CD read credentials. A separate approver reviews each request and signs it over the enrolled deployment, exact Git revision, journal head, restored snapshot and new observation.
 
 ```sh

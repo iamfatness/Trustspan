@@ -5,7 +5,7 @@ The release contains the Linux amd64 coordinator image, Helm chart, CLI archive 
 Download the assets for the intended version from [Trustspan releases](https://github.com/iamfatness/Trustspan/releases) into one directory. Set `release_tag` to the published tag. Use GitHub CLI to resolve that tag, verify the manifest provenance, and check each asset against the manifest.
 
 ```sh
-release_tag=v2.0.0-rc.13
+release_tag=v2.0.0-rc.14
 expected_commit="$(gh api "repos/iamfatness/Trustspan/commits/$release_tag" --jq .sha)"
 gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --repo iamfatness/Trustspan --signer-workflow iamfatness/Trustspan/.github/workflows/candidate-package.yml \
@@ -44,7 +44,7 @@ A repeat with the RC 7 standby and console code at `9dce91f8da08432a4f07f29fe2e9
 
 RC 8 verifies a cross-page export of 1,000 selected assets through the running coordinator while checks are ingested. The coordinator returns current inventory and coverage in the original selection order. A missing asset or an asset outside the caller's targets prevents the entire export. The browser fixture verifies error feedback and a successful retry with updated coverage.
 
-RC 9 includes and independently runs the guarded restore rehearsal from the extracted CLI. It needs Node.js 24 and OpenSSL on your path and runs for about 40 seconds on loopback. A real coordinator sends HTTPS requests to three fixture destinations. One confirms delivery, one returns HTTP 503, and one records delivery and closes its connection before responding. A restored standby serves signed incident history and holds retries past their due time until an independent approval clears reconciliation. The fixture verifies that the two retries keep their original delivery IDs, no destination records a duplicate alert, and recovery notifications follow the opening alert. The receiver implements idempotency by delivery ID. Customer destination behavior remains open for validation.
+Since RC 9, the package includes and independently runs the guarded restore rehearsal from the extracted CLI. It needs Node.js 24 and OpenSSL on your path and runs on loopback. The rehearsal covers confirmed delivery, HTTP 503, and a receiver that records delivery and closes its connection before responding. A restored standby serves signed incident history and holds retries past their due time until an independent approval clears reconciliation. The retries keep their original delivery IDs, and recovery notifications follow the opening alert. The receiver implements idempotency by delivery ID. Customer destination behavior remains open for validation.
 
 RC 10 verifies that confirmed incident grouping follows current signed verifier evidence. Its packaged test opens two incidents with the same signed revocation, changes one to a different denial while it stays open, and checks that the relationship becomes suspected. The original acknowledgment and timeline remain available. On upgrade, the monitoring loop rebuilds the grouping index from evaluated checks.
 
@@ -53,6 +53,8 @@ RC 11 adds links to exact incident records. The scripted Chrome rehearsal follow
 RC 12 verifies links from Slack, Teams, and generic webhook alert payloads to the same incident record. The HTTPS failover rehearsal changes the configured console origin between the primary and standby. It verifies that opening retries preserve both the link and delivery ID while the newly dispatched recovery alert uses the new origin. Slack and Teams payloads are tested locally. Live customer destinations remain open for validation.
 
 RC 13 adds the remaining required workflow checks to the incident recovery checklist. The packaged test restores the failed checkout path while the required settlement result is unverified. The incident stays open and the response identifies the blocking path and its support group. A passing settlement check completes recovery. Reopening the recovered record shows the checks recorded at closure.
+
+RC 14 kills the primary while a fourth HTTPS fixture destination has recorded the opening alert and is still holding its response. The restored standby shows the interrupted route as unconfirmed and holds all due retries until independent reconciliation. The interrupted route then retries without waiting for the old lease to expire. The four idempotent fixture destinations each record one opening and one recovery. The incident retains its original acknowledgment and mitigation.
 
 [Run the operator demo](trust-operations.md#run-the-enterprise-operator-demo) · [Search the enterprise inventory](trust-operations.md#search-enterprise-inventory) · [Coordinator backup and restore](coordinator-backup.md)
 
