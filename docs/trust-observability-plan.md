@@ -51,7 +51,7 @@ Start the pilot CBOM profile with server TLS and, where the selected ingress or 
 | Time to verified retirement | Measure from approved policy activation to observed replacement acceptance and retired trust rejection on every required path, with unresolved pairs listed. |
 | Operator and reviewer success | Record whether a responder can identify the affected operation and owner and whether an independent reviewer can validate the outcome using the shipped export and verifier. |
 
-Derive detection, confirmed routing, verified recovery, and path coverage from the signed incident export. Record the environment class alongside those results and use separate traffic and process evidence for transition and reload metrics. [Offline incident measurements](trust-operations.md#measure-a-verified-incident-offline)
+Measure baseline path coverage from a signed workflow-health export. Derive detection, confirmed routing, verified recovery, and coverage at incident checkpoints from the signed incident export. Record the environment class alongside those results and use separate traffic and process evidence for transition and reload metrics. [Offline workflow coverage](trust-operations.md#measure-workflow-coverage-offline) · [Offline incident measurements](trust-operations.md#measure-a-verified-incident-offline)
 
 Derive retirement timing from the signed emergency rollout. Record when the candidate policy entered monitoring, when its release was verified, and when the last required observation was recorded for each target. Report paths and consumers without verified retirement evidence alongside the timing. [Offline retirement measurements](candidate-package.md#measure-emergency-retirement-offline)
 

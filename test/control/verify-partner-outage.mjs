@@ -5,6 +5,7 @@ import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { verifyWorkflowCoverage } from '../../src/trust-workflow-coverage.mjs';
 import scenario from '../../fixtures/partner-outage.v1.json' with { type: 'json' };
 
 export function verifyPartnerOutage(report, source, requireBinding = false) {
@@ -94,6 +95,12 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   assert.equal(observer.status, 'unverified');
   assert.ok(observer.evidence && Date.parse(observer.observedAt) + gap.maxAgeSeconds * 1000 <= Date.parse(gap.at),
     'The missed internal observation did not expire');
+  const pendingCoverage = verifyWorkflowCoverage(report.waitingForOrder, scope);
+  assert.equal(pendingCoverage.pairs.find(pair => pair.path === manifest.paths.partner).missingEvidence, true);
+  const staleCoverage = verifyWorkflowCoverage(report.missingObserver, scope);
+  assert.equal(staleCoverage.requiredPairs, 4);
+  assert.equal(staleCoverage.coveredPercent, 75);
+  assert.equal(staleCoverage.pairs.find(pair => pair.observer === manifest.internalVantage).staleEvidence, true);
   if (report.dependencyGraph) {
     verifyTrustExport(report.dependencyGraph, 'trust-graph-impact', scope);
     const { payload: { graph, input } } = openSignedEnvelope(report.dependencyGraph, 'trust-graph-impact', [scope.coordinator]);
