@@ -1,10 +1,10 @@
 name: Trustspan release package
 on:
   pull_request:
-    paths: ['.github/workflows/candidate-package.yml', 'deploy/**', 'docs/candidate-package.md', 'test/coordinator-install.sh', 'test/control/runner.Dockerfile', 'console/**', 'src/trust-operations.mjs']
+    paths: ['.github/workflows/candidate-package.yml', 'deploy/**', 'docs/candidate-package.md', 'test/coordinator-install.sh', 'test/control/runner.Dockerfile', 'test/release-backup.mjs', 'console/**', 'src/trust-operations.mjs']
   push:
     branches: [main]
-    paths: ['.github/workflows/candidate-package.yml', 'deploy/**', 'docs/candidate-package.md', 'test/coordinator-install.sh', 'test/control/runner.Dockerfile', 'console/**', 'src/trust-operations.mjs']
+    paths: ['.github/workflows/candidate-package.yml', 'deploy/**', 'docs/candidate-package.md', 'test/coordinator-install.sh', 'test/control/runner.Dockerfile', 'test/release-backup.mjs', 'console/**', 'src/trust-operations.mjs']
   workflow_dispatch:
 permissions:
   contents: read
