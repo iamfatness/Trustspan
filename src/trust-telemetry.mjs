@@ -95,6 +95,15 @@ function classification(rule, item) {
   return { result: 'passed', reason: item.reason };
 }
 
+function coverageStatus(at, expiresAt, coverage, incomplete, known, rate, rule) {
+  if (expiresAt <= at) return 'stale';
+  if (coverage === null) return 'awaiting-source';
+  if (coverage === 'unavailable') return 'unavailable';
+  if (incomplete) return 'partial';
+  if (known < rule.minSamples) return 'insufficient';
+  return rate > rule.maxFailurePercent ? 'degraded' : 'within-threshold';
+}
+
 export class TrustTelemetry {
   constructor(db) {
     this.db = db;
@@ -152,11 +161,14 @@ export class TrustTelemetry {
       const keys = [scope.selected.targetSha256, workflow.id, workflow.version, rule.source, stream];
       const batchFilter = ' FROM trust_runtime_batches WHERE scope=? AND workflow=? AND version=? AND source=? AND stream=? AND observed_at>=?' +
         ' AND observed_at<=? AND received_at<=?';
-      const last = this.db.prepare('SELECT observed_at, coverage' + batchFilter + ' ORDER BY observed_at DESC LIMIT 1').get(...keys, since, at, at);
-      const tainted = this.db.prepare('SELECT 1' + batchFilter + " AND coverage<>'complete' LIMIT 1").get(...keys, start, at, at);
+      const batchFields = 'SELECT observed_at, coverage' + (detail ? ', document' : '');
+      const last = this.db.prepare(batchFields + batchFilter + ' ORDER BY observed_at DESC LIMIT 1').get(...keys, since, at, at);
+      const tainted = this.db.prepare(batchFields + batchFilter + " AND coverage<>'complete' ORDER BY observed_at DESC LIMIT 1")
+        .get(...keys, start, at, at);
       const oldest = date(Math.max(Date.parse(since), Date.parse(start) - rule.heartbeatSeconds * 1000));
-      const gap = this.db.prepare("SELECT 1 FROM (SELECT observed_at, lag(observed_at, 1, ?) OVER (ORDER BY observed_at) AS prior" +
-        batchFilter + ") WHERE observed_at>=? AND observed_at>strftime('%Y-%m-%dT%H:%M:%fZ',prior,?) LIMIT 1")
+      const gap = this.db.prepare("SELECT prior AS previousAt, observed_at AS nextAt FROM (SELECT observed_at, " +
+        "lag(observed_at, 1, ?) OVER (ORDER BY observed_at) AS prior" +
+        batchFilter + ") WHERE observed_at>=? AND observed_at>strftime('%Y-%m-%dT%H:%M:%fZ',prior,?) ORDER BY observed_at LIMIT 1")
         .get(start, ...keys, oldest, at, at, start, '+' + rule.heartbeatSeconds + ' seconds');
       const eventFilter = ' FROM trust_runtime_events WHERE scope=? AND workflow=? AND version=? AND source=? AND stream=? AND occurred_at>=?' +
         ' AND occurred_at<=? AND received_at<=?';
@@ -169,13 +181,17 @@ export class TrustTelemetry {
       }
       const known = counts.passed + counts.failed;
       const rate = known ? counts.failed * 100 / known : null;
-      const deadline = Date.parse(last?.observed_at ?? since) + rule.heartbeatSeconds * 1000;
-      const status = deadline <= now ? 'stale' : !last ? 'awaiting-source' : last.coverage === 'unavailable' ? 'unavailable' : tainted || gap ? 'partial' :
-        known < rule.minSamples ? 'insufficient' : rate > rule.maxFailurePercent ? 'degraded' : 'within-threshold';
+      const expiresAt = date(Date.parse(last?.observed_at ?? since) + rule.heartbeatSeconds * 1000);
+      const status = coverageStatus(at, expiresAt, last?.coverage ?? null, Boolean(tainted || gap), known, rate, rule);
       const recent = detail ? this.db.prepare('SELECT document,result,reason' + eventFilter + ' ORDER BY occurred_at DESC,event LIMIT 20')
         .all(...params).map(row => ({ event: JSON.parse(row.document), result: row.result, reason: row.reason })) : null;
+      const coverageEvidence = detail ? {
+        latest: last ? JSON.parse(last.document) : null,
+        incomplete: tainted && tainted.observed_at !== last.observed_at ? JSON.parse(tainted.document) : null,
+        gap: gap ? { ...gap } : null,
+      } : null;
       return { rule, path: workflow.paths.find(item => item.id === rule.path), status, start, counts, findings, failurePercent: rate,
-        lastHeartbeat: last?.observed_at ?? null, expiresAt: date(deadline), ...(recent && { recent }) };
+        lastHeartbeat: last?.observed_at ?? null, expiresAt, ...(detail && { recent, coverageEvidence }) };
     });
   }
 
@@ -270,6 +286,20 @@ export function verifyPeerAssociation(proof, binding, subject, scope, at) {
   assert.equal(role === 'client' ? event.tlsPeer.certificateSha256 : event.tlsPeer.verifiedIssuerSha256, subject);
 }
 
+function verifyCoverageReceipt(document, report, rule, scope) {
+  if (document === null) return null;
+  const { payload, signer } = openSignedEnvelope(document, 'workflow-telemetry', scope.trust.evidenceKeys);
+  validateTelemetry(payload);
+  assert.equal(signer, rule.signer, 'Runtime coverage receipt uses a different collector');
+  const binding = { targetSha256: report.targetSha256, workflow: report.workflow, version: report.version, policy: report.policy,
+    lane: 'live', path: rule.path, vantage: rule.vantage, profile: rule.profile, source: rule.source };
+  for (const [field, value] of Object.entries(binding)) {
+    assert.equal(payload[field], value, 'Runtime coverage receipt is outside the report scope');
+  }
+  assert.ok(payload.observedAt >= report.since && payload.observedAt <= report.at, 'Runtime coverage receipt is outside the monitoring interval');
+  return payload;
+}
+
 export function verifyRuntimeReport(report, scope) {
   assert.equal(report.targetSha256, scope.selected.targetSha256);
   assert.match(report.workflow, identifier);
@@ -282,7 +312,10 @@ export function verifyRuntimeReport(report, scope) {
     assert.match(report.policy, sha256);
     assert.ok(validTime(report.since) && report.since <= report.at);
   }
+  const includesCoverage = Object.hasOwn(report, 'sourceEvidenceVersion');
+  if (includesCoverage) assert.equal(report.sourceEvidenceVersion, 1, 'Unsupported runtime source evidence version');
   const sources = new Set();
+  let sourcesWithReceipts = 0;
   for (const row of report.sources) {
     const { rule, path, counts, findings } = row;
     assert.equal(path.id, rule.path);
@@ -298,6 +331,28 @@ export function verifyRuntimeReport(report, scope) {
     assert.ok(Object.values(counts).every(value => bounded(value, 0, Number.MAX_SAFE_INTEGER)));
     const known = counts.passed + counts.failed;
     assert.equal(row.failurePercent, known ? counts.failed * 100 / known : null);
+    if (includesCoverage) {
+      const evidence = row.coverageEvidence;
+      requireShape(evidence, ['latest', 'incomplete', 'gap']);
+      assert.ok(bounded(rule.heartbeatSeconds, 30, 3600) && bounded(rule.windowSeconds, rule.heartbeatSeconds, 3600) &&
+        bounded(rule.minSamples, 1, 10_000) && bounded(rule.maxFailurePercent, 0, 100));
+      const latest = verifyCoverageReceipt(evidence.latest, report, rule, scope);
+      const incomplete = verifyCoverageReceipt(evidence.incomplete, report, rule, scope);
+      assert.equal(latest?.observedAt ?? null, row.lastHeartbeat, 'Runtime heartbeat differs from the collector receipt');
+      if (latest) sourcesWithReceipts++;
+      if (incomplete) assert.ok(latest && incomplete.observedAt < latest.observedAt && incomplete.observedAt >= row.start &&
+        incomplete.coverage !== 'complete', 'Invalid incomplete coverage receipt');
+      const gap = evidence.gap;
+      if (gap !== null) {
+        requireShape(gap, ['previousAt', 'nextAt']);
+        assert.ok(latest && validTime(gap.previousAt) && validTime(gap.nextAt) && gap.previousAt >= report.since &&
+          gap.nextAt >= row.start && gap.nextAt <= latest.observedAt &&
+          Date.parse(gap.nextAt) - Date.parse(gap.previousAt) > rule.heartbeatSeconds * 1000, 'Invalid runtime heartbeat gap');
+      }
+      const touched = incomplete || gap || (latest && latest.observedAt >= row.start && latest.coverage !== 'complete');
+      assert.equal(row.status, coverageStatus(report.at, deadline, latest?.coverage ?? null,
+        Boolean(touched), known, row.failurePercent, rule), 'Runtime coverage status differs from the receipts');
+    }
     assert.ok(findings.every(item => bounded(item.count, 1, counts.failed + counts.unknown)));
     assert.equal(findings.reduce((sum, item) => sum + item.count, 0), counts.failed + counts.unknown);
     assert.ok(row.recent.length <= Math.min(20, known + counts.unknown));
@@ -311,5 +366,6 @@ export function verifyRuntimeReport(report, scope) {
     }
   }
   return { kind: report.kind, workflow: report.workflow, cohorts: sources.size,
-    degraded: report.sources.filter(row => row.status === 'degraded').length, at: report.at };
+    degraded: report.sources.filter(row => row.status === 'degraded').length, at: report.at,
+    ...(includesCoverage && { sourcesWithReceipts }) };
 }
