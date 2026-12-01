@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { mkdtempSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { evidenceKeyId, openSignedEnvelope, seal, target as enrollment } from '../src/operator-evidence.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
@@ -79,8 +83,24 @@ const mesh = [edge(gateway, queue, 'publishes-to'), edge(queue, worker, 'calls')
   edge(worker, queue, 'reads-from')];
 const federated = [edge(identity, issuer, 'federates-with'), edge(issuer, signingKey, 'trusts'), edge(issuer, replacement, 'alternative')];
 const send = (event, key, offset) => graph.observe(target, workflow.id, signGraphSnapshot(event, key.privateKey), start + offset);
+const refreshMesh = (edges, offset, coverage) => {
+  const directory = mkdtempSync(join(tmpdir(), 'trustspan-graph-collector-'));
+  const signingKeyFile = join(directory, 'collector-key.pem');
+  const config = join(directory, 'collector.json');
+  try {
+    writeFileSync(signingKeyFile, runtime.privateKey, { mode: 0o600 });
+    writeFileSync(config, JSON.stringify({ signingKeyFile, snapshot: sourceEvent('mesh-east', edges, offset, coverage) }), { mode: 0o600 });
+    const collector = fileURLToPath(new URL('../src/trust-graph-collector.mjs', import.meta.url));
+    const document = JSON.parse(execFileSync(process.execPath, [collector, config], { encoding: 'utf8' }));
+    return graph.observe(target, workflow.id, document, start + offset);
+  } finally {
+    rmSync(signingKeyFile, { force: true });
+    rmSync(config, { force: true });
+    rmdirSync(directory);
+  }
+};
 assert.throws(() => send(sourceEvent('mesh-east', mesh, 4), federation, 4), /enrolled source or signer/);
-assert.equal(send(sourceEvent('mesh-east', mesh, 4), runtime, 4).applied, true);
+assert.equal(refreshMesh(mesh, 4).applied, true);
 assert.equal(send(sourceEvent('mesh-east', mesh, 4), runtime, 5).applied, false);
 assert.throws(() => send(sourceEvent('mesh-east', [], 4), runtime, 5), /Conflicting graph source/);
 send(sourceEvent('verifier-east', federated, 5), federation, 5);
@@ -90,6 +110,7 @@ assert.equal(active.edges.find(edge => edge.relation === 'publishes-to' && edge.
 const entryNode = value => active.nodes.find(item => item.kind === value.kind && item.ref === value.ref);
 const search = { revision: active.revision, subject: entryNode(signingKey).id, direction: 'consumers', action: 'revoke' };
 const study = graph.report(target, workflow.id, search, start + 10);
+const forward = graph.report(target, workflow.id, { ...search, subject: active.root, direction: 'dependencies' }, start + 10);
 assert.deepEqual(study.matches.find(match => match.node.id === active.root).route.length, 6);
 assert.equal(study.rootAffected, true);
 assert.equal(study.matches.find(match => match.node.id === active.root).confidence, 'confirmed');
@@ -113,11 +134,16 @@ configuration = graph.configure(target, workflow.id, 'operator', { version: work
   sources: rules, declared: [...declarations, edge(worker, issuer, 'trusts')] }, start + 11);
 assert.ok(graph.view(target, workflow.id, start + 11).sources.every(source => source.status === 'current'));
 send(sourceEvent('deploy-manifest', [], 12), inventory, 12);
-assert.equal(graph.view(target, workflow.id, start + 13).nodes.some(node => node.ref === artifact.ref), false);
-assert.ok(graph.view(target, workflow.id, start + 13).edges.some(edge => edge.relation === 'publishes-to' &&
+const reviewAt = offset => graph.report(target, workflow.id, {
+  ...search, revision: graph.view(target, workflow.id, start + offset).revision,
+}, start + offset);
+const refreshed = graph.view(target, workflow.id, start + 13);
+const afterRefresh = reviewAt(13);
+assert.equal(refreshed.nodes.some(node => node.ref === artifact.ref), false);
+assert.ok(refreshed.edges.some(edge => edge.relation === 'publishes-to' &&
   edge.sources.some(source => source.name === 'mesh-east' && source.status === 'observed')));
 assert.equal(send(sourceEvent('mesh-east', [], 2), runtime, 13).applied, false);
-send(sourceEvent('mesh-east', [], 14, 'partial'), runtime, 14);
+assert.equal(refreshMesh([], 14, 'partial').applied, true);
 trust.discover(target, discover(), start + 15);
 const partial = graph.view(target, workflow.id, start + 16);
 assert.throws(() => graph.report(target, workflow.id, search, start + 16), /graph changed/);
@@ -137,6 +163,20 @@ assert.equal(trace.status, 'unknown', 'An earlier trace within its freshness win
 const limitedReport = graph.report(target, workflow.id, { ...search, revision: limited.revision }, start + 19);
 assert.ok(limitedReport.gaps.some(item => item.node === limited.root && item.source === 'dynatrace-traces'));
 assert.equal(verifyTrustExport(limitedReport.evidence, 'trust-graph-impact', scope, new Map(), start + 19).rootAffected, true);
+const stale = reviewAt(60_018);
+assert.equal(stale.matches.find(match => match.node.id === active.root).confidence, 'unknown');
+assert.equal(refreshMesh(mesh, 60_020).applied, true);
+const restored = reviewAt(60_021);
+assert.equal(restored.matches.find(match => match.node.id === active.root).confidence, 'confirmed');
+if (process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE) {
+  const sourceRevision = process.env.GITHUB_SHA;
+  assert.match(sourceRevision, /^[a-f0-9]{40}$/, 'Set GITHUB_SHA to the source revision of the fixture');
+  const evidence = seal({ schemaVersion: 1, kind: 'graph-source-refresh', evidenceClass: 'fixture', sourceRevision,
+    study: study.evidence, forward: forward.evidence, acrossWorkflows: targetStudy.evidence,
+    afterRefresh: afterRefresh.evidence, partial: after.evidence, stale: stale.evidence, restored: restored.evidence,
+  }, coordinator.privateKey);
+  writeFileSync(process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');
+}
 if (process.env.TRUSTSPAN_GRAPH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_GRAPH_EVIDENCE, JSON.stringify({
   scope: 'Synthetic checkout service, queue, workload identity, federation verifier and partner graph',
   verification, study: study.evidence, acrossWorkflows: targetStudy.evidence, partialSource: after.evidence,
