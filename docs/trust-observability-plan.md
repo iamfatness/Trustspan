@@ -10,7 +10,7 @@ The entry point is a critical business workflow with an accountable owner and a 
 
 ## Starting point
 
-Trustspan 1.1 packages the coordinator, console, Helm chart, and signed staging histories. Current source includes signed workflow outcomes, directed impact queries, issuer and managed-key lifecycle controls, and scoped Windows and DNS integrations. The active release strategy records what the fixtures demonstrate and the tenant qualification that remains. [Operator guide](trust-operations.md) · [Release status](next-major-release-plan.md#current-status) · [1.1 release](https://github.com/iamfatness/Trustspan/releases/tag/v1.1.0)
+Trustspan 2.0 RC 23 is the packaged baseline for the [enterprise transition](project-planning.md). It includes the coordinator, console, Helm chart, CLI, and signed evidence histories. The release strategy records fixture and owned staging validation and the tenant qualification that remains. [Operator guide](trust-operations.md) · [Release status](next-major-release-plan.md#current-status) · [RC 23 release](https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0-rc.23)
 
 ## Delivery sequence
 
@@ -27,6 +27,10 @@ M1 depends on the M0 packaging and scenario baseline. M2 and M3 share the workfl
 ## Pilot and measurement
 
 Start with a platform security team, an application owner, and a responder who can exercise the workflow. Enroll one customer or partner operation with public ingress, an internal dependency, and a business acknowledgment. Use scoped read-only sources and dedicated synthetic operations for initial enrollment. Establish the pilot baseline before setting numerical targets. Record the workflow revision, sample size, observer locations, and freshness windows with every reported measure.
+
+Use partner order acknowledgment as the first controlled pilot workflow. The candidate path starts at public order ingress, follows the partner verifier to internal order intake, and closes only when the same order is acknowledged. Retain a healthy control partner and record an observer gap separately from recovery. The fixture assigns incident routing to the partner's support group. Before enrolling an external target, confirm the corresponding application owner, responder, support group, and permission to run a dedicated test order.
+
+Use one Dynatrace read identity scoped to the selected environment and service telemetry and one ServiceNow read identity scoped to the entry, partner, and acknowledgment CIs and their relationships and owner records. Enroll those CIs through [Trust setup](trust-operations.md#set-up-integrations-in-the-console), then confirm the draft's paths and add a manual relationship when the partner dependency needs owner verification. Run the signed application assertion alongside transport and verifier checks. Keep issuer actions, deployment changes, and writes to the pilot systems outside initial enrollment. Record the observed operations, connector access, manual verification source, and any coverage gaps in the pilot evidence packet.
 
 | Measure | Definition |
 | --- | --- |

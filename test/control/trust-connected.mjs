@@ -18,6 +18,7 @@ import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { signWindowsStores } from '../../src/trust-windows-store.mjs';
+import partnerScenario from '../../fixtures/partner-outage.v1.json' with { type: 'json' };
 
 const dir = mkdtempSync(join(tmpdir(), 'trustspan-connected-'));
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
@@ -65,7 +66,7 @@ const expectedBodySha256 = createHash('sha256').update(workflowResponse).digest(
 const delegatedResponse = 'Settlement verifier received the request';
 const delegatedBodySha256 = createHash('sha256').update(delegatedResponse).digest('hex');
 const applicationOperations = new Set();
-const partnerWorkflowId = 'partner-orders';
+const partnerWorkflowId = partnerScenario.workflow;
 const partnerAttempts = new Map();
 const partnerGrant = { schemaVersion: 1, kind: 'fixture-partner-grant', action: 'submit-order',
   issuerSha256: evidenceKeyId(grantIssuer.publicKey), audienceSha256: hash('order-intake') };
@@ -767,7 +768,7 @@ try {
   }
 
   const integrationState = await (await setup('integrations', 'operator')).json();
-  const partnerOwner = ciId('partner on-call');
+  const partnerOwner = ciId(partnerScenario.supportGroup);
   const partnerConfig = await setup('integrations', 'operator', { revision: integrationState.revision, config: {
     ...directConfig, entry: { id: partnerWorkflowId, name: 'Partner order acknowledgment', entity: '', route: '/partner-orders' },
     serviceNow: { ...directConfig.serviceNow, ciIds: ['order-gateway', 'trading-partner', 'control-partner', 'order-intake'].map(ciId) },
@@ -779,11 +780,11 @@ try {
     const draft = state.snapshot.workflows.find(item => item.id === partnerWorkflowId);
     return !state.discovery.refreshing && draft ? { snapshotHash: state.snapshotHash, draft } : null;
   });
-  const edge = id => partnerDiscovery.draft.edges.find(row => row.to.id === id);
-  const gatewayPath = edge('SERVICE-partner-gateway');
-  const partnerPath = edge('SERVICE-partner');
-  const controlPath = edge('SERVICE-control-partner');
-  const internalPath = edge('SERVICE-order-intake');
+  const edge = ([from, to]) => partnerDiscovery.draft.edges.find(row => row.from.id === from && row.to.id === to);
+  const gatewayPath = edge(partnerScenario.paths.gateway);
+  const partnerPath = edge(partnerScenario.paths.partner);
+  const controlPath = edge(partnerScenario.paths.control);
+  const internalPath = edge(partnerScenario.paths.internal);
   assert.ok(gatewayPath.sources.includes('configured-entry') && partnerPath.sources.includes('trace') &&
     controlPath.sources.includes('trace') && internalPath.sources.includes('trace'));
   assert.equal(internalPath.from.id, partnerPath.to.id);
@@ -791,16 +792,16 @@ try {
   const partnerDecision = { profile: 'signed-webhook', action: partnerGrant.action, source: 'partner-request-verifier',
     signer: evidenceKeyId(verifier.publicKey), issuerSha256: partnerGrant.issuerSha256, audienceSha256: partnerGrant.audienceSha256,
     retiredCredentialSha256: null };
-  const partnerOutcome = { assertion: 'order-acknowledged', source: 'internal-order-intake', provenance: 'application',
+  const partnerOutcome = { assertion: partnerScenario.outcome.assertion, source: partnerScenario.outcome.source, provenance: 'application',
     signer: evidenceKeyId(application.publicKey) };
-  const internalVantage = 'internal-order-observer';
+  const [internalVantage] = partnerScenario.observerLocations.internal;
   const partnerWorkflow = await api('/' + partnerWorkflowId + '/confirm', { snapshot: partnerDiscovery.snapshotHash,
     requiredPaths: [gatewayPath.id, partnerPath.id, controlPath.id, internalPath.id],
-    successCriterion: 'Partner order acknowledged by internal order intake',
-    maxAgeSeconds: 60, vantages: { [internalPath.id]: [{ id: internalVantage, signer: evidenceKeyId(internalObserver.publicKey) }] },
+    successCriterion: partnerScenario.outcome.criterion,
+    maxAgeSeconds: partnerScenario.maxAgeSeconds, vantages: { [internalPath.id]: [{ id: internalVantage, signer: evidenceKeyId(internalObserver.publicKey) }] },
     decisions: { [partnerPath.id]: partnerDecision, [controlPath.id]: partnerDecision },
     outcomes: { [partnerPath.id]: partnerOutcome, [controlPath.id]: partnerOutcome } });
-  const partnerPolicy = hash('partner-order-policy');
+  const partnerPolicy = hash(partnerScenario.policyId);
   const partnerApi = (action, input) => api('/' + partnerWorkflowId + '/' + action, input);
   await partnerApi('monitor', { version: partnerWorkflow.version, policy: partnerPolicy });
   const internalKey = files('internal-observer.pem', internalObserver.privateKey);
@@ -904,6 +905,10 @@ try {
     writeFileSync(process.env.TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE, JSON.stringify({
       schemaVersion: 1, scenario: 'unexpected-partner-trust-break', environment: 'Local HTTPS coordinator and connector fixtures',
       ...(process.env.GITHUB_SHA && { sourceRevision: process.env.GITHUB_SHA }),
+      scenarioBinding: seal({ kind: 'acceptance-scenario', schemaVersion: 1, scenario: partnerScenario.scenario,
+        evidenceClass: partnerScenario.evidenceClass, manifestSha256: hash(partnerScenario),
+        sourceRevision: process.env.GITHUB_SHA ?? null, workflowRevision: partnerWorkflow.version,
+        evidenceSha256: hash({ transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver }) }, coordinator.privateKey),
       verification, manifest: { workflow: partnerWorkflowId, version: partnerWorkflow.version, policy: partnerPolicy,
         paths: { gateway: gatewayPath.id, partner: partnerPath.id, control: controlPath.id, internal: internalPath.id },
         internalVantage, supportGroup: partnerOwner,

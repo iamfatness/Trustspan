@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "scenario": "shared-ca-retirement",
+  "evidenceClass": "owned-staging",
+  "workflow": "staged gateway request to internal fixture workload",
+  "observerLocations": ["stage-east", "stage-west"],
+  "policyFile": "policies/operator-rsa-retirement.v1.json",
+  "maxObservationAgeSeconds": 86400,
+  "requiredChecks": ["client-tls", "upstream-tls", "workload"],
+  "workloadOutcome": "The gateway returns the expected fixture workload response",
+  "rehearsals": [1, 2, 3],
+  "evidenceFiles": {
+    "scope": "{target}/{ordinal}/{target}-trust.json",
+    "blocked": "{target}/{ordinal}/{target}-rsa-blocked.json",
+    "recovered": "{target}/{ordinal}/{target}-rsa-recovered.json",
+    "overlap": "{target}/trust-overlap/{phase}.json"
+  },
+  "phases": [
+    ["initial", "rsa-observed", "old"],
+    ["overlap-old", "rsa-observed", "old"],
+    ["overlap-new", "no-rsa-observed", "new"],
+    ["retired-origin", null, null],
+    ["retired-trust", "no-rsa-observed", "new"]
+  ]
+}

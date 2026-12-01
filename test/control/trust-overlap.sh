@@ -14,6 +14,7 @@ kube=(kubectl --context kind-trustspan-release -n "$target")
 pki="$state/$target/pki"
 target_hash="$(jq -er '.trust.targetSha256' "$state/$target/verification.json")"
 gate="$state/build/https-gate"
+source_commit="${GITHUB_SHA:-$(git rev-parse HEAD)}"
 scratch="$(mktemp -d)"
 forward=
 
@@ -81,6 +82,19 @@ observe() {
       (.checks | any(.id == "workload" and .verdict == "fail"))
     end)
   ' "$proof/$phase.json"
+
+  node --input-type=module - "$proof/$phase.json" "$state/$target/observer.key" "$target" "$phase" "$source_commit" <<'JS'
+import { readFileSync, writeFileSync } from 'node:fs';
+import { readJson, seal } from './src/operator-evidence.mjs';
+import { hash } from './src/release-state.mjs';
+import scenario from './fixtures/shared-ca-retirement.v1.json' with { type: 'json' };
+
+const [path, key, location, phase, sourceRevision] = process.argv.slice(2);
+const envelope = seal({ kind: 'acceptance-trust-overlap', schemaVersion: 1, evidenceClass: scenario.evidenceClass,
+  manifestSha256: hash(scenario), location, phase, sourceRevision, observedAt: new Date().toISOString(),
+  observation: readJson(path) }, readFileSync(key));
+writeFileSync(path, JSON.stringify(envelope) + '\n');
+JS
   stop_forward
 }
 

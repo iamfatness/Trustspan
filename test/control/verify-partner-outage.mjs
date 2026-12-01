@@ -3,9 +3,11 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
+import { hash } from '../../src/release-state.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import scenario from '../../fixtures/partner-outage.v1.json' with { type: 'json' };
 
-export function verifyPartnerOutage(report, source) {
+export function verifyPartnerOutage(report, source, requireBinding = false) {
   assert.equal(report.schemaVersion, 1);
   assert.equal(report.scenario, 'unexpected-partner-trust-break');
   if (source !== undefined) {
@@ -14,6 +16,20 @@ export function verifyPartnerOutage(report, source) {
   }
   const scope = verificationScope(report.verification);
   const { manifest } = report;
+  if (requireBinding || report.scenarioBinding) {
+    const binding = openSignedEnvelope(report.scenarioBinding, 'acceptance-scenario', [scope.coordinator]).payload;
+    assert.deepEqual(binding, {
+      kind: 'acceptance-scenario', schemaVersion: 1, scenario: scenario.scenario, evidenceClass: scenario.evidenceClass,
+      manifestSha256: hash(scenario), sourceRevision: report.sourceRevision ?? null, workflowRevision: manifest.version,
+      evidenceSha256: hash({ transportFailed: report.transportFailed, deniedPartner: report.deniedPartner,
+        waitingForOrder: report.waitingForOrder, partnerRecovery: report.partnerRecovery, missingObserver: report.missingObserver }),
+    });
+  }
+  assert.equal(manifest.workflow, scenario.workflow);
+  assert.equal(manifest.policy, hash(scenario.policyId));
+  assert.equal(manifest.supportGroup, hash(scenario.supportGroup).slice(0, 32));
+  assert.equal(manifest.outcome, scenario.outcome.assertion);
+  assert.equal(manifest.internalVantage, scenario.observerLocations.internal[0]);
   const requiredPaths = Object.values(manifest.paths).sort();
   assert.equal(new Set(requiredPaths).size, 4);
   const snapshots = [report.transportFailed, report.deniedPartner, report.waitingForOrder, report.missingObserver];
@@ -24,6 +40,12 @@ export function verifyPartnerOutage(report, source) {
     assert.equal(payload.version, manifest.version);
     assert.equal(payload.policy, manifest.policy);
     assert.deepEqual(payload.paths.map(item => item.path.id).sort(), requiredPaths);
+    assert.equal(payload.maxAgeSeconds, scenario.maxAgeSeconds);
+    for (const [role, directions] of Object.entries(scenario.paths)) {
+      const item = payload.paths.find(row => row.path.id === manifest.paths[role]);
+      assert.deepEqual([item.path.from.id, item.path.to.id], directions);
+      assert.deepEqual(item.locations?.map(location => location.vantage) ?? [null], scenario.observerLocations[role]);
+    }
     return payload;
   });
   const path = (snapshot, role) => snapshot.paths.find(item => item.path.id === manifest.paths[role]);
@@ -74,7 +96,8 @@ export function verifyPartnerOutage(report, source) {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const [report, source, ...extra] = process.argv.slice(2);
-  assert.ok(report && !extra.length, 'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit]');
-  console.log(JSON.stringify(verifyPartnerOutage(JSON.parse(readFileSync(report, 'utf8')), source)));
+  const [report, source, flag, ...extra] = process.argv.slice(2);
+  assert.ok(report && !extra.length && (flag === undefined || flag === '--require-binding'),
+    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-binding]');
+  console.log(JSON.stringify(verifyPartnerOutage(JSON.parse(readFileSync(report, 'utf8')), source, flag === '--require-binding')));
 }

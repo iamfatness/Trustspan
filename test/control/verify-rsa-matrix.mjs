@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readJson, rsaRetirementProfile } from '../../src/operator-evidence.mjs';
-import { verificationScope, verifyReleaseExport } from '../../src/release-journal.mjs';
+import { digest, openSignedEnvelope, readJson, rsaRetirementProfile } from '../../src/operator-evidence.mjs';
+import { replay, verificationScope, verifyReleaseExport } from '../../src/release-journal.mjs';
+import { hash } from '../../src/release-state.mjs';
+import scenario from '../../fixtures/shared-ca-retirement.v1.json' with { type: 'json' };
 
-const [folder, sourceCommit] = process.argv.slice(2);
+const [folder, sourceCommit, flag, ...extra] = process.argv.slice(2);
+assert.ok(folder && !extra.length && (flag === undefined || flag === '--allow-legacy'),
+  'Usage: node test/control/verify-rsa-matrix.mjs rsa-directory source-commit [--allow-legacy]');
 assert.match(sourceCommit, /^[a-f0-9]{40}$/);
-const ids = ['stage-east', 'stage-west'];
+const ids = scenario.observerLocations;
+const policySha256 = digest(readFileSync(new URL('../../' + scenario.policyFile, import.meta.url)));
+const manifestSha256 = hash(scenario);
 const clusters = new Set();
 const trust = new Set();
 const challenges = new Set();
@@ -13,7 +20,8 @@ const revisions = new Set();
 const anchors = new Set();
 for (const target of ids) {
   let independent;
-  for (const ordinal of [1, 2, 3]) {
+  let overlapScope;
+  for (const ordinal of scenario.rehearsals) {
     const path = join(folder, target, String(ordinal));
     const matrix = readJson(join(path, 'matrix.json'));
     assert.equal(matrix.ordinal, ordinal);
@@ -26,37 +34,56 @@ for (const target of ids) {
     const scope = verificationScope(readJson(join(path, target + '-trust.json')));
     assert.equal(scope.selected.targetId, target);
     assert.equal(scope.selected.profile, rsaRetirementProfile);
+    assert.equal(scope.selected.policySha256, policySha256);
+    assert.equal(scope.trust.maxObservationAgeSeconds, scenario.maxObservationAgeSeconds);
+    overlapScope ??= scope;
     const identity = { namespace, cluster, target: scope.selected.targetSha256, coordinator: scope.verification.coordinatorKey };
     independent ??= identity;
     assert.deepEqual(identity, independent, 'The staging system or its enrolled identity changed between runs');
-    const records = ['blocked', 'recovered'].map(status => verifyReleaseExport(
-      readJson(join(path, target + '-rsa-' + status + '.json')), scope));
+    const records = ['blocked', 'recovered'].map(status => {
+      const document = readJson(join(path, target + '-rsa-' + status + '.json'));
+      const record = verifyReleaseExport(document, scope);
+      assert.equal(replay(document.events, scope).state.proposal.sourceCommit, sourceCommit);
+      return record;
+    });
     assert.equal(records[0].status, 'blocked');
     assert.equal(records[0].finding, 'upstream-rsa-retirement');
     assert.equal(records[1].status, 'rolled-back');
     assert.deepEqual(records[1].timeline.map(({ action }) => action),
       ['propose', 'approve', 'promote', 'receipt', 'observe', 'observe', 'rollback', 'receipt', 'observe']);
   }
-  verifyOverlap(target, independent.target);
+  verifyOverlap(target, overlapScope);
   clusters.add(independent.cluster);
   trust.add(independent.coordinator);
 }
 assert.equal(clusters.size, ids.length, 'The targets share a Kubernetes control plane');
 assert.equal(trust.size, ids.length, 'The targets share a signing identity');
 
-function verifyOverlap(target, targetSha256) {
+function verifyOverlap(target, scope) {
   const overlaps = join(folder, target, 'trust-overlap');
   const roots = new Map();
-  for (const [phase, authentication, cohort] of [
-    ['initial', 'rsa-observed', 'old'],
-    ['overlap-old', 'rsa-observed', 'old'],
-    ['overlap-new', 'no-rsa-observed', 'new'],
-    ['retired-origin', null, null],
-    ['retired-trust', 'no-rsa-observed', 'new'],
-  ]) {
-    const evidence = readJson(join(overlaps, phase + '.json'));
+  let firstObservedAt;
+  let lastObservedAt;
+  for (const [phase, authentication, cohort] of scenario.phases) {
+    const document = readJson(join(overlaps, phase + '.json'));
+    let evidence = document;
+    if (flag !== '--allow-legacy' || Object.hasOwn(document, 'signature')) {
+      const { payload } = openSignedEnvelope(document, 'acceptance-trust-overlap', scope.trust.evidenceKeys);
+      assert.equal(payload.schemaVersion, 1);
+      assert.equal(payload.evidenceClass, scenario.evidenceClass);
+      assert.equal(payload.manifestSha256, manifestSha256);
+      assert.equal(payload.location, target);
+      assert.equal(payload.phase, phase);
+      assert.equal(payload.sourceRevision, sourceCommit);
+      const observedAt = Date.parse(payload.observedAt);
+      assert.ok(Number.isFinite(observedAt) && (lastObservedAt === undefined || lastObservedAt < observedAt));
+      firstObservedAt ??= observedAt;
+      lastObservedAt = observedAt;
+      assert.ok(lastObservedAt - firstObservedAt <= scenario.maxObservationAgeSeconds * 1000);
+      evidence = payload.observation;
+    }
     assert.equal(evidence.schemaVersion, 1);
-    assert.equal(evidence.targetSha256, targetSha256);
+    assert.equal(evidence.targetSha256, scope.selected.targetSha256);
     assert.match(evidence.challenge, /^[a-f0-9]{32}$/);
     assert.match(evidence.revision, /^[a-f0-9]{64}$/);
     assert.ok(!challenges.has(evidence.challenge), target + ' reused an observation challenge');
@@ -64,6 +91,8 @@ function verifyOverlap(target, targetSha256) {
     challenges.add(evidence.challenge);
     revisions.add(evidence.revision);
     const checks = new Map(evidence.checks.map(check => [check.id, check]));
+    assert.equal(evidence.checks.length, scenario.requiredChecks.length);
+    assert.deepEqual([...checks.keys()].sort(), [...scenario.requiredChecks].sort());
     assert.equal(checks.get('client-tls')?.verdict, 'pass');
     if (authentication === null) {
       assert.equal(checks.get('upstream-tls')?.verdict, 'fail');
@@ -88,4 +117,6 @@ function verifyOverlap(target, targetSha256) {
   }
 }
 
-console.log('Verified three signed rehearsals and five live trust-overlap observations per independent staging cluster.');
+console.log(flag === '--allow-legacy'
+  ? 'Verified signed rehearsals and checked trust-overlap observations in legacy mode for owned staging.'
+  : 'Verified signed rehearsals and signed trust-overlap observations per independent owned staging cluster.');

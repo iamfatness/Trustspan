@@ -53,6 +53,12 @@
 - Capacity, retention, and service objectives (before claiming production scale).
 - Public claims and supported scope (only against releasable evidence).
 
+## Phase 0 acceptance evidence
+
+Use the [packaged operator kit](candidate-package.md) with the [partner outage](../fixtures/partner-outage.v1.json) and [shared CA retirement](../fixtures/shared-ca-retirement.v1.json) manifests. The partner outage uses local fixtures. The CA cutover uses two independently provisioned owned staging clusters. The [pilot plan](trust-observability-plan.md#pilot-and-measurement) selects partner order acknowledgment for the first controlled run and records the read-only enrollment path. Live tenant evidence is pending an external workflow owner and scoped access.
+
+Record the exact candidate's clean-install job and offline verification results before moving Phase 0 to complete. For shared CA retirement, also record a single scenario joining the held stale consumer, resumed transition and recovery revision across the two environments. The current CA gateway rehearsals and isolated emergency rotation fixture provide separate evidence for these behaviors.
+
 ## How to Update This Agenda
 
 When a phase exit is met or priorities shift, update the Immediate Priorities section and the checkpoint table. Link the evidence that justified the change.

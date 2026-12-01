@@ -80,11 +80,13 @@ RC 23 includes notification isolation and CertCentral-specific setup. Slow deliv
 
 ## Verify the partner outage in a candidate package
 
-Candidate builds include `partner-order-outage.json` in `trustspan-release-evidence.zip`. The package job repeats the scenario using the extracted CLI and verifies both reports against the candidate's source commit. The report captures the order path, its healthy control, the support group's incident delivery, the correlated acknowledgment and the later observer gap. The run uses a disposable coordinator and local HTTPS connector fixtures.
+The [partner outage manifest](../fixtures/partner-outage.v1.json) fixes the order path, healthy control, owner, observer locations and freshness window. Candidate builds include `partner-order-outage.json` in `trustspan-release-evidence.zip`. The package job repeats the scenario using the extracted CLI. A signed record binds the manifest, workflow revision, source commit and evidence set. This is **fixture** evidence from a disposable coordinator and local HTTPS connectors. After validating the package manifest and installing the locked CLI dependencies, run the following command without network access.
 
 ```sh
-node test/control/verify-partner-outage.mjs /path/to/partner-order-outage.json "$(cat /path/to/SOURCE_COMMIT)"
+node test/control/verify-partner-outage.mjs /path/to/partner-order-outage.json "$(cat /path/to/SOURCE_COMMIT)" --require-binding
 ```
+
+For archived candidates through RC 23, omit `--require-binding` to verify the earlier signed snapshots and incident export.
 
 The same connected fixture generation also records `delegated-agent-action.json`. An independent runner reproduces the authorized action, revocation, unaffected authorized control, and recovery from the extracted CLI. This fixture uses a local HTTPS verifier and application outcome signer.
 
@@ -94,17 +96,19 @@ node test/control/verify-delegated-action.mjs /path/to/delegated-agent-action.js
 
 ## Verify the shared CA cutover on a current candidate
 
-The RSA evidence directory contains three signed policy and recovery rehearsals per staging target. Current candidates also include five live gateway observations in each target’s `trust-overlap` directory. The independent verifier checks that each cluster uses its own coordinator signing key and trust anchors. It checks acceptance of both chains during overlap, rejection of the retired upstream chain while ingress TLS still works, and successful workload delivery using the replacement chain.
+The [shared CA retirement manifest](../fixtures/shared-ca-retirement.v1.json) defines the two observer locations, policy, expected checks, and evidence files. This is **owned staging** evidence from two independent disposable Kubernetes clusters. Each cluster has three signed policy and recovery rehearsals and five gateway observations in its `trust-overlap` directory. The enrolled observer signs each overlap observation along with its source commit, phase, collection time and manifest digest. The verifier checks acceptance of both chains during overlap, rejection of the retired upstream chain while ingress TLS still works, and successful workload delivery using the replacement chain.
 
-Run from the candidate source checkout after extracting the RSA evidence archive. The directory passed to the verifier must contain both `stage-east` and `stage-west`.
+Run from the extracted CLI after unpacking the RSA evidence archive. Use the authenticated release manifest to establish trust in the archive and its bundled public verification keys. The verification commands require local files only. The independent package job runs both scenario verifiers in a container with networking disabled.
 
 ```sh
 node test/control/verify-rsa-matrix.mjs /path/to/extracted-rsa-evidence "$(cat /path/to/SOURCE_COMMIT)"
 ```
 
+For archives through RC 23, use that release's source checkout and verifier. When using this kit to inspect those archives, add `--allow-legacy` to check the older overlap observations alongside the signed release histories.
+
 ## Verify emergency rotation and supply-chain recovery
 
-The candidate evidence archive also includes `emergency-rotation.json` and `artifact-recovery.json`. An independent install runner reproduces both scenarios from the extracted CLI and verifies the installed and packaged reports against the source commit. The emergency drill uses two isolated target fixtures, and artifact recovery uses local HTTPS and a file-backed deployment. The signed reports carry the hold, the affected paths and consumer state, the manual response, and the recovery evidence.
+The candidate evidence archive also includes `emergency-rotation.json` and `artifact-recovery.json`. An independent install runner reproduces both scenarios from the extracted CLI and verifies the installed and packaged reports against the source commit. Both are **fixture** evidence. The emergency drill uses two isolated targets, and artifact recovery uses local HTTPS and a file-backed deployment. The signed reports carry the hold, the affected paths and consumer state, the manual response, and the recovery evidence.
 
 ```sh
 node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(cat /path/to/SOURCE_COMMIT)"
