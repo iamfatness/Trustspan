@@ -1,3 +1,5 @@
+import { demoState, setProgress } from './workspace-data.mjs';
+
 const keyPin = 'MCowBQYDK2VwAyEApZBdM53CMuVDstENHKA8akU0V3jbS5rmC7OP+i5T2ts=';
 const scenario = 'synthetic-checkout-recovery';
 const decoder = new TextDecoder();
@@ -61,7 +63,8 @@ const steps = [
     blocked: 'West still needs a passing checkout check. A correct DNS answer does not verify payment.' },
   { action: '', next: 'Share the signed fixture report or reset the demo to replay the incident.' },
 ];
-let step = 0;
+const savedStep = demoState().checkout;
+let step = Number.isInteger(savedStep) && savedStep >= 0 && savedStep < steps.length ? savedStep : 0;
 
 function status(id, text, tone) {
   const target = element(id);
@@ -102,9 +105,10 @@ try {
   }
 
   for (const control of [action, check, reset]) control.disabled = false;
-  render('Check recovery to see why the incident is still open.');
+  render(step ? 'Resumed your checkout walkthrough.' : 'Check recovery to see why the incident is still open.');
   action.addEventListener('click', () => {
     step++;
+    setProgress('checkout', step);
     render([
       '',
       'Replacement applied in the simulation. Checkout still needs fresh evidence.',
@@ -121,6 +125,7 @@ try {
   });
   reset.addEventListener('click', () => {
     step = 0;
+    setProgress('checkout', 0);
     render('Demo reset. Checkout is blocked again.');
     action.focus();
   });

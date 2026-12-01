@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Trustspan interactive workspace</title>
+  <meta name="description" content="Explore trust health, incidents, estate inventory and crypto advisory recommendations using a synthetic estate.">
+  <meta name="theme-color" content="#0a1220">
+  <link rel="canonical" href="https://trustspan.app/demo/dashboard/">
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/demo/console.css">
+  <link rel="stylesheet" href="/demo/checkout.css?v=console">
+  <link rel="stylesheet" href="/demo/workspace.css">
+  <script type="module" src="/demo/workspace.mjs"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to workspace</a>
+  <header class="masthead">
+    <div class="wordmark">
+      <a href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" width="165" height="44" alt=""></a>
+      <span>Trust Observability</span>
+    </div>
+    <a class="demo-site-link" href="/platform/">Explore the platform</a>
+  </header>
+  <div class="console-shell">
+    <nav class="console-views demo-navigation" aria-label="Demo workspace">
+      <div class="nav-group">
+        <p>Workspace</p>
+        <a href="#dashboard" aria-current="page">Dashboard</a>
+        <a href="#incidents">Incidents and changes</a>
+        <a href="#inventory">Estate inventory</a>
+        <a href="/demo/cirg/">Risk recommendations</a>
+      </div>
+    </nav>
+    <main class="demo" id="main" tabindex="-1">
+      <div class="demo-heading">
+        <h1 id="workspace-title" tabindex="-1">Trust dashboard</h1>
+        <button id="reset-workspace" type="button" class="plain" disabled>Reset workspace</button>
+      </div>
+      <p class="notice">Synthetic estate / All actions stay in this browser.</p>
+      <p class="notice" id="workspace-status" role="status" hidden></p>
+      <section id="workspace-dashboard" aria-labelledby="workspace-title">
+        <div class="workspace-metrics" id="metrics" aria-label="Trust summary"></div>
+        <div class="workspace-home">
+          <section class="incident-detail" aria-labelledby="queue-title">
+            <div class="demo-heading"><h2 id="queue-title">Work queue</h2><a href="#incidents">View all work</a></div>
+            <ul class="workspace-queue" id="dashboard-queue"></ul>
+          </section>
+          <section class="incident-detail" aria-labelledby="estate-title">
+            <div class="demo-heading"><h2 id="estate-title">Estate coverage</h2><a href="#inventory">Browse inventory</a></div>
+            <p class="notice">Assets in the synthetic estate by type.</p>
+            <ul class="workspace-breakdown" id="estate-breakdown"></ul>
+          </section>
+        </div>
+      </section>
+      <section id="workspace-incidents" aria-labelledby="workspace-title" hidden>
+        <div class="actions workspace-filters" aria-label="Case filters" id="case-filters">
+          <button type="button" class="plain" data-filter="all" aria-pressed="true">All work</button>
+          <button type="button" class="plain" data-filter="open" aria-pressed="false">Needs attention</button>
+          <button type="button" class="plain" data-filter="verified" aria-pressed="false">Verified</button>
+        </div>
+        <ul class="workspace-queue incident-detail" id="full-queue"></ul>
+      </section>
+      <section id="workspace-inventory" aria-labelledby="workspace-title" hidden>
+        <div class="incident-filters" id="inventory-filters">
+          <label class="trust-field" for="asset-search"><span>Find an asset</span><input id="asset-search" type="search" placeholder="Name, owner, or finding"></label>
+          <div class="trust-field"><label for="asset-kind">Asset type</label><select id="asset-kind"><option value="">All types</option></select></div>
+          <div class="trust-field"><label for="asset-environment">Environment</label><select id="asset-environment"><option value="">All environments</option><option>Production</option><option>Staging</option></select></div>
+          <button id="asset-export" class="plain" type="button">Export filtered assets</button>
+        </div>
+        <p id="asset-count" class="notice" role="status"></p>
+        <div class="incident-workbench">
+          <ul class="incident-list" id="asset-list" aria-label="Assets"></ul>
+          <section class="incident-detail" id="asset-details" aria-labelledby="asset-title" hidden>
+            <h2 id="asset-title"></h2>
+            <dl class="incident-facts" id="asset-facts"></dl>
+            <a id="asset-case" href="#incidents" hidden>Open related case</a>
+          </section>
+        </div>
+      </section>
+      <section id="workspace-scenario" aria-labelledby="workspace-title" hidden>
+        <div class="demo-grid">
+          <section class="incident-detail" aria-labelledby="case-title">
+            <div class="demo-heading"><h2 id="case-title">Response</h2><strong id="case-status"></strong></div>
+            <dl class="incident-facts" id="case-facts"></dl>
+            <h3>Next action</h3>
+            <p id="case-next"></p>
+            <div class="demo actions">
+              <button id="case-action" type="button"></button>
+              <button id="case-check" class="plain" type="button">Check recovery</button>
+              <button id="case-reset" class="plain" type="button">Reset scenario</button>
+            </div>
+            <p id="case-feedback" class="notice" role="status" aria-atomic="true"></p>
+          </section>
+          <section class="incident-detail" aria-labelledby="case-evidence-title">
+            <h2 id="case-evidence-title">Verification evidence</h2>
+            <ul class="demo-evidence" id="case-evidence"></ul>
+            <a id="case-export" href="" class="demo-link-button" hidden>Download simulation report</a>
+            <section class="workspace-history" id="case-history" aria-labelledby="case-history-title" hidden>
+              <h3 id="case-history-title">Response history</h3>
+              <ol id="case-timeline"></ol>
+            </section>
+          </section>
+        </div>
+      </section>
+      <noscript><p>Enable JavaScript to use the interactive workspace. <a href="/demo/">Open the checkout scenario</a>.</p></noscript>
+    </main>
+  </div>
+</body>
+</html>
