@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 env:
-  RELEASE_VERSION: 2.0.0-rc.14
+  RELEASE_VERSION: 2.0.0-rc.15
 jobs:
   control:
     uses: ./.github/workflows/release-control.yml
@@ -61,7 +61,8 @@ jobs:
           helm package deploy/chart --version "$RELEASE_VERSION" --app-version "$RELEASE_VERSION" --destination dist
           git archive "$GITHUB_SHA" LICENSE THIRD_PARTY_NOTICES.md README.md console docs fixtures policies schemas src package.json package-lock.json \
             test/release-backup.mjs test/trust-decisions.mjs test/trust-operations.mjs test/trust-setup.mjs \
-            test/control/estate-search.mjs test/control/estate-http-load.mjs test/control/trust-connected.mjs test/control/verify-partner-outage.mjs test/control/verify-delegated-action.mjs test/control/artifact-admission.mjs \
+            test/control/enterprise-trial.mjs test/control/estate-search.mjs test/control/estate-http-load.mjs \
+            test/control/trust-connected.mjs test/control/verify-partner-outage.mjs test/control/verify-delegated-action.mjs test/control/artifact-admission.mjs \
             test/control/emergency-rotation.mjs test/control/verify-recovery-scenarios.mjs \
             test/control/issuer-actions.mjs test/control/adcs-actions.mjs test/control/windows-fleet.mjs \
             test/control/managed-keys.mjs test/control/aws-kms.mjs test/control/aws-acm.mjs test/control/azure-key-vault.mjs test/control/dns-providers.mjs test/control/route53.mjs \
@@ -145,8 +146,10 @@ jobs:
             TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE="$RUNNER_TEMP/installed-partner-outage.json" \
               TRUSTSPAN_DELEGATED_ACTION_EVIDENCE="$RUNNER_TEMP/installed-delegated-agent-action.json" node test/control/trust-connected.mjs
             node fixtures/enterprise-operator-demo.mjs --verify
+            node test/control/enterprise-trial.mjs
             node fixtures/enterprise-risk-recommendation.mjs
             node test/control/estate-search.mjs
+            TRUSTSPAN_ESTATE_SOAK_SECONDS=6 node test/control/estate-search.mjs --http --failover
             node test/release-backup.mjs
             node test/trust-decisions.mjs
             node test/trust-operations.mjs
