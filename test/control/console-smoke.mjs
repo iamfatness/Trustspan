@@ -267,8 +267,16 @@ try {
     source: 'public-dns', provider: 'route53', coverage: 'current', details: 'public' };
   const leafAsset = { id: 'sample-leaf', target: selected.targetId, kind: 'certificate', name: 'CN=site-180.example',
     source: 'public-issuer', provider: 'aws-acm', coverage: 'current', fingerprint: 'e'.repeat(64) };
+  const windowsAsset = { id: 'sample-windows', target: selected.targetId, kind: 'windows',
+    name: 'desktop-15000.west.region01.operations.corporate.example',
+    source: 'desktop-29', provider: 'Active Directory', coverage: 'current', details: 'corporate.example' };
   await page.route('**/api/v1/estate?*', async route => {
     const params = new URL(route.request().url()).searchParams;
+    if (params.get('kind') === 'windows') {
+      assert.equal(params.get('search'), 'desktop-15000');
+      await route.fulfill({ json: { offset: 0, next: null, results: [windowsAsset] } });
+      return;
+    }
     assert.equal(params.get('search'), 'site-180');
     assert.equal(params.get('coverage'), 'current');
     const offset = Number(params.get('offset'));
@@ -282,12 +290,29 @@ try {
   await page.locator('#estate-pages').getByRole('button', { name: 'Next' }).click();
   await page.getByRole('checkbox', { name: 'CN=site-180.example', exact: true }).check();
   await page.getByText('2 assets selected', { exact: true }).waitFor();
+  const type = page.getByLabel('Asset type', { exact: true });
+  await type.selectOption('windows');
+  await page.getByLabel('Find assets', { exact: true }).fill('desktop-15000');
+  await page.getByRole('button', { name: 'Search inventory' }).click();
+  const windowsChoice = page.getByRole('checkbox', { name: windowsAsset.name });
+  await windowsChoice.focus();
+  await windowsChoice.press('Space');
+  await page.getByText('3 assets selected', { exact: true }).waitFor();
+  assert.match(await page.locator('#estate-results').innerText(), /Windows host.*current.*desktop-29/);
   const selectedAssetsDownload = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Export selected assets' }).click();
-  assert.deepEqual(JSON.parse(readFileSync(await (await selectedAssetsDownload).path(), 'utf8')).assets, [zoneAsset, leafAsset]);
+  assert.deepEqual(JSON.parse(readFileSync(await (await selectedAssetsDownload).path(), 'utf8')).assets, [zoneAsset, leafAsset, windowsAsset]);
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.ok(await windowsChoice.isChecked());
+    const controlFit = await type.evaluate(select => {
+      const canvas = document.createElement('canvas').getContext('2d');
+      const style = getComputedStyle(select);
+      canvas.font = style.font;
+      return canvas.measureText(select.selectedOptions[0].textContent).width + 32 < select.clientWidth;
+    });
+    assert.ok(controlFit);
     if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await page.locator('#inventory').screenshot({
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-estate-search-' + width + '.png'),
     });

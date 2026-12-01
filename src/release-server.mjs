@@ -216,13 +216,17 @@ async function handle(req, res) {
     if (target) allow(principal, target);
     const offset = url.searchParams.get('offset') ?? '0';
     if (!/^\d{1,8}$/.test(offset)) problem(400, 'Invalid inventory page');
+    const kind = url.searchParams.get('kind') ?? '';
+    if (!kind || kind === 'windows') {
+      for (const scopedTarget of target ? [target] : principal.targets) windowsFleet.ensureDirectoryIndex(scopedTarget);
+    }
     const authorized = principal.targets.map(target => {
       const { selected, argo } = targets.get(target);
       return { target, scope: selected.targetSha256,
         ...(argo && { kubernetes: { application: argo.application, namespace: argo.destinationNamespace } }) };
     });
     return json(res, 200, searchEstate(store.db, authorized, { target, offset: Number(offset),
-      kind: url.searchParams.get('kind') ?? '', coverage: url.searchParams.get('coverage') ?? '',
+      kind, coverage: url.searchParams.get('coverage') ?? '',
       search: url.searchParams.get('search') ?? '' }));
   }
   if (path === '/api/v1/inventory' && req.method === 'GET') {

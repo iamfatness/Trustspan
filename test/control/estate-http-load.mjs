@@ -68,6 +68,15 @@ export async function runEstateHttp({ dir, database, targets, observer, coordina
     assert.equal((await request('estate?target=restricted')).status, 403);
     assert.equal((await read('estate?search=restricted')).results.length, 0);
     assert.equal((await read('estate?kind=kubernetes&search=fulfillment')).results.length, 6);
+    const desktop = 'desktop-15000.internal.example';
+    const windowsQuery = 'estate?kind=windows&coverage=current&search=' + desktop;
+    const indexed = await read(windowsQuery);
+    assert.deepEqual(indexed.results.map(row => [row.name, row.source]), [[desktop, 'desktop-29']]);
+    const first = await read('estate?kind=windows&search=server-');
+    const second = await read('estate?kind=windows&search=server-&offset=' + first.next);
+    assert.equal(first.results.length, 25);
+    assert.equal(second.results[0].name, 'server-00026.internal.example');
+    assert.equal((await read(windowsQuery + '&target=internal')).results.length, 0);
     const started = performance.now();
     const until = started + seconds * 1000;
     const timings = [];
@@ -84,13 +93,15 @@ export async function runEstateHttp({ dir, database, targets, observer, coordina
     async function observe() {
       do {
         const before = performance.now();
-        const [estate, windows, inbox] = await Promise.all([
+        const [estate, windows, fleet, inbox] = await Promise.all([
           read('estate?search=site-180.example'),
+          read(windowsQuery),
           read('trust-settings/external/windows-fleet-search?search=desktop-15000'),
           read('trust-incidents?target=external&owner=payments&search=checkout-'),
         ]);
         assert.equal(estate.results.length, 2);
-        assert.equal(windows.results[0].source, 'desktop-29');
+        assert.equal(windows.results[0].id, indexed.results[0].id);
+        assert.equal(fleet.results[0].source, 'desktop-29');
         assert.equal(inbox.incidents.length, bindings.length);
         timings.push(performance.now() - before);
         await delay(25);

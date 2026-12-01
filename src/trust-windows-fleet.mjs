@@ -155,21 +155,17 @@ export class WindowsFleet {
       .run(scope, id, revision, observedAt, inventory.state);
   }
 
-  searchHosts(target, { search, source, offset }, now = Date.now()) {
-    assert.ok(typeof search === 'string' && search.length <= 253 && /^[a-z0-9.-]*$/.test(search),
-      'Enter all or part of a Windows hostname');
-    assert.ok(!source || identifier.test(source), 'Choose a Windows directory scope');
-    assert.ok(Number.isSafeInteger(offset) && offset >= 0 && offset % hostPageSize === 0, 'Choose a valid Windows host page');
+  ensureDirectoryIndex(target, source = '') {
     const scope = this.topology.scope(target);
-    const sources = new Map(this.#sources(target).map(row => [row.id, row]));
-    assert.ok(!source || sources.has(source), 'Choose an enrolled Windows directory scope');
     const unindexed = this.db.prepare(`
       SELECT o.id,o.revision,o.observed_at,o.evidence FROM trust_windows_fleet_observations o
       JOIN trust_windows_fleet s USING(scope,id)
       LEFT JOIN trust_windows_directory_indexed i ON i.scope=o.scope AND i.id=o.id AND i.revision=o.revision AND i.observed_at=o.observed_at
       WHERE o.scope=? AND (?='' OR o.id=?) AND o.revision=json_extract(s.document,'$.revision') AND i.id IS NULL
     `).all(scope, source, source);
-    if (unindexed.length) this.trust.transaction(() => {
+    if (!unindexed.length) return;
+    const sources = new Map(this.#sources(target).map(row => [row.id, row]));
+    this.trust.transaction(() => {
       for (const row of unindexed) {
         const { payload, signer } = openSignedEnvelope(JSON.parse(row.evidence), 'windows-fleet-directory', this.trust.scope(target).trust.evidenceKeys);
         const enrollment = sources.get(row.id);
@@ -184,6 +180,17 @@ export class WindowsFleet {
         this.#indexDirectory(scope, row.id, row.revision, row.observed_at, inventory);
       }
     });
+  }
+
+  searchHosts(target, { search, source, offset }, now = Date.now()) {
+    assert.ok(typeof search === 'string' && search.length <= 253 && /^[a-z0-9.-]*$/.test(search),
+      'Enter all or part of a Windows hostname');
+    assert.ok(!source || identifier.test(source), 'Choose a Windows directory scope');
+    assert.ok(Number.isSafeInteger(offset) && offset >= 0 && offset % hostPageSize === 0, 'Choose a valid Windows host page');
+    const scope = this.topology.scope(target);
+    const sources = new Map(this.#sources(target).map(row => [row.id, row]));
+    assert.ok(!source || sources.has(source), 'Choose an enrolled Windows directory scope');
+    this.ensureDirectoryIndex(target, source);
     const conditions = `FROM trust_windows_directory_hosts h
       JOIN trust_windows_directory_indexed i ON i.scope=h.scope AND i.id=h.source
       JOIN trust_windows_fleet s ON s.scope=h.scope AND s.id=h.source AND json_extract(s.document,'$.revision')=i.revision
