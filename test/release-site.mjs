@@ -591,9 +591,9 @@ assert.ok(release, 'Missing 1.1 release section');
 assert.match(release, /\/releases\/tag\/v1\.1\.0/);
 assert.match(release, /\/releases\/download\/v1\.1\.0\/trustspan-release-evidence\.zip/);
 assert.match(release, /\/blob\/v1\.1\.0\/docs\/candidate-package\.md/);
-const candidateDownload = /href="https:\/\/github\.com\/iamfatness\/Trustspan\/releases\/tag\/v2\.0\.0-rc\.17">Download Trustspan 2\.0 RC 17<\/a>/;
+const candidateDownload = /href="https:\/\/github\.com\/iamfatness\/Trustspan\/releases\/tag\/v2\.0\.0-rc\.18">Download Trustspan 2\.0 RC 18<\/a>/;
 for (const page of [home, platform, release]) assert.match(page, candidateDownload);
-assert.match(release, /v2\.0\.0-rc\.17\/docs\/candidate-package\.md#enterprise-operator-candidate/);
+assert.match(release, /v2\.0\.0-rc\.18\/docs\/candidate-package\.md#enterprise-operator-candidate/);
 assert.match(release, /standby serves signed incident history during a guarded restore/);
 assert.match(release, /five-minute synthetic load run accepted 18,252 signed checks/);
 assert.match(release, /refreshes selected inventory at export time and verifies target access/);
@@ -608,7 +608,7 @@ assert.match(release, /the request and independent signed rollback approval thro
 assert.match(release, /the inbox detects changes to applied incident results and keeps the open incident/);
 assert.match(html, /a snapshot taken during ingestion, the held standby served 20,832 authorized assets and 24 incidents/);
 assert.match(html, /Windows loopback run from the public RC 15 archive accepted 13,722 signed checks/);
-assert.ok(html.includes('/blob/v2.0.0-rc.17/docs/trust-operations.md#search-enterprise-inventory">Run the estate restore rehearsal'));
+assert.ok(html.includes('/blob/v2.0.0-rc.18/docs/trust-operations.md#search-enterprise-inventory">Run the estate restore rehearsal'));
 assert.match(platform, /follow every required check in the recovery checklist/);
 console.log('The 2.0 candidate, stable 1.1 release, signed evidence, and verification guide are linked.');
 
