@@ -73,6 +73,7 @@ const partnerGrant = { schemaVersion: 1, kind: 'fixture-partner-grant', action: 
 const partnerCredential = id => seal({ ...partnerGrant, credentialSha256: hash(id) }, grantIssuer.privateKey);
 let partnerRevoked = false;
 let acknowledgeOrders = true;
+let sampledPartnerTraces = false;
 const delegatedAttempts = new Map();
 const checkoutGrant = { schemaVersion: 1, kind: 'fixture-grant', action: 'settle-order', actorSha256: hash('checkout-agent'),
   principalSha256: hash('checkout-customer'), issuerSha256: evidenceKeyId(grantIssuer.publicKey), audienceSha256: hash('settlement-audience') };
@@ -200,7 +201,9 @@ try {
         tables.traces.push({ trace: 'partner-order', span: 'order-gateway', entity: 'SERVICE-partner-gateway', route: '/partner-orders', at },
           { trace: 'partner-order', span: 'control-partner', parent: 'order-gateway', entity: 'SERVICE-control-partner', at });
         assert.ok(Object.hasOwn(tables, query));
-        return send({ state: 'SUCCEEDED', result: { records: tables[query] } });
+        const sampled = sampledPartnerTraces && query === 'traces' && supplied.includes('SERVICE-partner-gateway');
+        return send({ state: 'SUCCEEDED', result: { records: tables[query],
+          ...(sampled && { metadata: { grail: { sampled: true } } }) } });
       }
       if (url.pathname.startsWith('/api/now/table/')) {
         assert.equal(req.headers.authorization, 'Bearer sn-access');
@@ -881,6 +884,14 @@ try {
   await delay(5);
   acknowledgeOrders = false;
   const acknowledge = await submitOrder(partnerPath, 'replacement-partner');
+  sampledPartnerTraces = true;
+  assert.equal((await setup('discover', 'operator', {})).status, 202);
+  const partial = await until('partner topology refreshed with sampled traces', async () => {
+    const state = await api('');
+    return state.snapshot?.traceCoverage ? partnerDraft(state, 'manual') : null;
+  });
+  assert.deepEqual([...partial.edge.sources].sort(), ['manual', 'topology']);
+  assert.equal(partial.edge.to.ci.support.id, partnerOwner);
   const waitingForOrder = await partnerApi('health-export');
   assert.deepEqual(verifyHealth(waitingForOrder).incident, { id: incidentIdForPartner, open: true });
   assert.equal(verifyHealth(waitingForOrder).status, 'unverified');
@@ -912,6 +923,9 @@ try {
   assert.equal(currentCheck(missingObserver, partnerPath).status, 'healthy');
   assert.equal(currentCheck(missingObserver, controlPath).status, 'healthy');
   const impactGraph = await (await setup('graph?workflow=' + partnerWorkflowId, 'operator')).json();
+  assert.equal(impactGraph.traceCoverage.reason, 'sampled');
+  assert.ok(impactGraph.gaps.some(gap => gap.source === 'dynatrace-traces'));
+  assert.ok(impactGraph.edges.every(edge => edge.sources.every(source => source.kind !== 'trace' || source.status === 'unknown')));
   const pathImpactResponse = await setup('graph-impact?workflow=' + partnerWorkflowId, 'operator', {
     revision: impactGraph.revision, subject: impactGraph.root, direction: 'dependencies', action: 'rotate',
   });
@@ -927,6 +941,12 @@ try {
   assert.doesNotMatch(JSON.stringify(portableInventory), /internal-order-observer|partner on-call|localhost/);
   await partnerApi('check', await probeInternal());
   assert.equal(verifyHealth(await partnerApi('health-export')).status, 'healthy');
+  sampledPartnerTraces = false;
+  assert.equal((await setup('discover', 'operator', {})).status, 202);
+  await until('complete partner trace refresh after sampling', async () => {
+    const state = await api('');
+    return state.snapshot?.traceCoverage ? null : partnerDraft(state, 'manual');
+  });
 
   if (process.env.TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE, JSON.stringify({

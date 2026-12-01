@@ -8,6 +8,13 @@ const fieldName = /^[a-z][a-z0-9_]{0,63}$/;
 const services = '/api/now/table/';
 const grail = '/platform/storage/query/v1/query:';
 
+class IncompleteGrailResult extends Error {
+  constructor(reason) {
+    super(reason === 'sampled' ? 'Grail returned sampled data' : 'Grail returned a partial result');
+    this.reason = reason;
+  }
+}
+
 function origin(value) {
   const parsed = new URL(value);
   assert.equal(parsed.protocol, 'https:', 'Connector URLs must use HTTPS');
@@ -61,10 +68,11 @@ export async function queryGrail(config, query, token, fetcher) {
   assert.equal(data.state, 'SUCCEEDED', 'Grail query did not complete successfully');
   assert.ok(Array.isArray(data.result?.records), 'Grail returned no tabular result');
   const metadata = data.result.metadata?.grail;
-  assert.ok(!metadata?.sampled, 'Grail returned sampled data');
+  if (metadata?.sampled) throw new IncompleteGrailResult('sampled');
   const notifications = metadata?.notifications ?? [];
-  assert.ok(!notifications.some(item => /truncat|limit|partial|sampl/i.test([item.notificationType, item.message].join(' '))),
-    'Grail returned a partial result');
+  if (notifications.some(item => /truncat|limit|partial|sampl/i.test([item.notificationType, item.message].join(' ')))) {
+    throw new IncompleteGrailResult('partial');
+  }
   return data.result.records;
 }
 
@@ -215,21 +223,24 @@ export async function fetchDiscovery(config, { fetcher = fetch, env = process.en
     : '');
   const results = await Promise.allSettled([
     queryGrail(dynatrace, topologyQuery, dynatraceCredential, fetcher),
-    queryGrail(dynatrace, traceQuery, dynatraceCredential, fetcher),
+    queryGrail(dynatrace, traceQuery, dynatraceCredential, fetcher).then(spans => ({ spans }), error => {
+      if (!(error instanceof IncompleteGrailResult)) throw error;
+      return { spans: [], traceCoverage: { status: 'unknown', reason: error.reason } };
+    }),
     cmdbResult,
     syntheticQuery ? queryGrail(dynatrace, syntheticQuery, dynatraceCredential, fetcher) : Promise.resolve([]),
   ]);
   const problem = results.find(item => item.status === 'rejected');
   if (problem) throw problem.reason;
-  const [topology, spans, cmdb, syntheticRows] = results.map(item => item.value);
+  const [topology, traces, cmdb, syntheticRows] = results.map(item => item.value);
   const automatic = Boolean(syntheticQuery && !dynatrace.syntheticQuery);
   const synthetics = automatic ? syntheticRows.filter(row => row.enabled === true &&
     /^HTTP_MONITOR-[A-Fa-f0-9]{16}$/.test(row.id ?? '') && row.entity === resolvedEntry.entity)
     .map(({ id, name, entity }) => ({ id, name, entity, automatic: true })) : syntheticRows;
-  return { topology, spans, ...cmdb, synthetics, ...(resolvedEntry && { resolvedEntry }) };
+  return { topology, ...traces, ...cmdb, synthetics, ...(resolvedEntry && { resolvedEntry }) };
 }
 
-export function discoverWorkflows(config, { topology, spans, cmdb, relationships, synthetics = [] }) {
+export function discoverWorkflows(config, { topology, spans, cmdb, relationships, synthetics = [], traceCoverage }) {
   const cis = new Map(cmdb.map(ci => [ci.id, ci]));
   const ciToEntity = new Map();
   const entityToCi = new Map();
@@ -373,7 +384,7 @@ export function discoverWorkflows(config, { topology, spans, cmdb, relationships
   }
   const enrolledEntities = new Set(workflows.flatMap(workflow => [workflow.entry.id,
     ...workflow.edges.flatMap(edge => [edge.from.id, edge.to.id])]));
-  return { workflows, unmatched: unmatched.filter(item => enrolledEntities.has(item.id)),
+  return { workflows, ...(traceCoverage && { traceCoverage }), unmatched: unmatched.filter(item => enrolledEntities.has(item.id)),
     services: [...servicesById.values()].filter(item => enrolledEntities.has(item.id)), ciRecords: cmdb,
     ciOptions: cmdb.map(ci => ({ id: ci.id, name: ci.name })) };
 }

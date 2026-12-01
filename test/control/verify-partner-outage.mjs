@@ -103,6 +103,11 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     assert.ok(graph.at >= gap.at && Date.parse(graph.at) - Date.parse(gap.at) < graph.maxAgeSeconds * 1000);
     assert.equal(input.subject, graph.root);
     assert.equal(input.direction, 'dependencies');
+    if (graph.traceCoverage) {
+      assert.equal(graph.traceCoverage.reason, 'sampled');
+      assert.ok(graph.traceCoverage.at <= waiting.at, 'Trace gap must predate the partial-recovery snapshot');
+      assert.ok(graph.gaps.some(item => item.node === graph.root && item.source === 'dynatrace-traces'));
+    }
     const [from, to] = scenario.paths.partner.map(ref => graph.nodes.find(node => node.kind === 'service' && node.ref === ref));
     assert.equal(to.owner.id, manifest.supportGroup);
     const edge = graph.edges.find(item => item.from === from.id && item.to === to.id && item.relation === 'calls');

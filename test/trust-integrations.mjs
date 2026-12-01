@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { setImmediate } from 'node:timers/promises';
 import { discoveryWorker } from '../src/trust-integrations.mjs';
-import { preflightDynatrace } from '../src/trust-discovery.mjs';
+import { fetchDiscovery, preflightDynatrace } from '../src/trust-discovery.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 
 const targets = ['north', 'south', 'east', 'west', 'central', 'sandbox'];
@@ -148,5 +148,34 @@ await assert.rejects(preflightDynatrace(preflight, { env: preflightEnv,
   fetcher: async () => new Response('never print the provider response', { status: 403 }) }), /HTTP 403$/);
 await assert.rejects(preflightDynatrace({ ...preflight, entity: 'invalid' }, { env: preflightEnv,
   fetcher: async () => assert.fail('Invalid service IDs must stop before requesting the tenant') }), /Smartscape service ID/);
+
+const discoveryConfig = {
+  dynatrace: { origin: dynatraceOrigin, tokenEnv: 'PREFLIGHT_BEARER', topologyQuery: 'topology', traceQuery: 'traces' },
+  serviceNow: { origin: 'https://cmdb.example.com', tokenEnv: 'PREFLIGHT_BEARER', ciIds: ['1'.repeat(32)] },
+};
+const discoveryFixture = ({ affected = 'traces', shortage, status } = {}) => async (url, options) => {
+  if (url.startsWith(discoveryConfig.serviceNow.origin)) return Response.json({ result: [] });
+  const { query } = JSON.parse(options.body);
+  if (query === affected && status) return new Response(null, { status });
+  return Response.json({ state: 'SUCCEEDED', result: {
+    records: [{ fixture: query }],
+    ...(query === affected && shortage && { metadata: { grail: shortage } }),
+  } });
+};
+for (const [reason, shortage] of [
+  ['sampled', { sampled: true }],
+  ['partial', { notifications: [{ message: 'Result was truncated' }] }],
+]) {
+  const partial = await fetchDiscovery(discoveryConfig, { env: preflightEnv, fetcher: discoveryFixture({ shortage }) });
+  assert.deepEqual(partial.topology, [{ fixture: 'topology' }]);
+  assert.deepEqual(partial.spans, []);
+  assert.deepEqual(partial.traceCoverage, { status: 'unknown', reason });
+}
+await assert.rejects(fetchDiscovery(discoveryConfig, {
+  env: preflightEnv, fetcher: discoveryFixture({ status: 403 }),
+}), /HTTP 403$/);
+await assert.rejects(fetchDiscovery(discoveryConfig, {
+  env: preflightEnv, fetcher: discoveryFixture({ affected: 'topology', shortage: { sampled: true } }),
+}), /sampled data/);
 
 console.log('Verified independent monitoring and discovery, read-only Dynatrace preflight, bounded fair delivery, guarded restore, and per-workflow notification ordering.');

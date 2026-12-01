@@ -27,6 +27,8 @@ node src/trust-dynatrace-preflight.mjs dynatrace-preflight.json
 
 Unknown coverage means the query completed and found no recent spans for that service. Use an approved test order to collect new telemetry when the partner arrangement is ready. Save signed workflow, ownership, and acknowledgment evidence during the end-to-end pilot.
 
+If Dynatrace returns sampled or truncated traces during paired discovery, Trustspan refreshes from the complete topology and CMDB results. The signed graph marks trace coverage Unknown and records when the refresh encountered the gap. Manually confirmed dependencies and independently signed probes remain visible. A subsequent complete trace refresh clears that coverage gap. The standalone preflight requires a complete query result.
+
 ### Set up integrations in the console
 
 Enroll a scoped bootstrap principal with role admin in the coordinator identity configuration. The bootstrap administrator can grant or revoke integration management and topology editing for existing identities on that target. Operator, approver, and reviewer release permissions continue to come from their enrolled release roles.
