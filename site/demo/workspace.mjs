@@ -44,6 +44,15 @@ function queue(container, items, state) {
 
 function dashboard() {
   const state = demoState();
+  const checkoutRecovered = state.checkout === 5;
+  const checkoutFeature = byId('checkout-feature');
+  const checkoutSummary = byId('checkout-feature-summary');
+  checkoutFeature.textContent = checkoutRecovered ? 'Shoppers can pay again in both regions.' : 'A shopper can’t pay. Find out why.';
+  checkoutSummary.textContent = checkoutRecovered ?
+    'Review how Harbor & Pine’s Payments support team verified recovery after a revoked credential and a regional DNS mismatch.' :
+    'At Harbor & Pine, a fictional retailer, checkout is blocked. Follow the payment path to see how Dynatrace identifies the affected service, ServiceNow supplies the owner, and signed checks prove shoppers can pay again.';
+  byId('checkout-feature-action').textContent = checkoutRecovered ? 'Review checkout recovery' :
+    state.checkout > 0 ? 'Continue the checkout incident' : 'Work the checkout incident';
   const verified = scenarios.filter(item => scenarioStatus(item, state).tone === 'verified');
   const open = scenarios.filter(item => item.type !== 'Advisory' && !verified.includes(item));
   const metrics = byId('metrics');
@@ -151,8 +160,14 @@ function showCase(feedback = '') {
   factList(byId('case-facts'), [
     ['Workflow', currentCase.workflow], ['Responsible team', currentCase.owner], ['Business impact', currentCase.impact],
   ]);
+  const investigation = byId('case-investigation');
+  if (investigation.dataset.caseId !== currentCase.id) {
+    investigation.open = false;
+    investigation.dataset.caseId = currentCase.id;
+    factList(byId('case-investigation-facts'), currentCase.investigation);
+  }
   byId('case-next').textContent = complete ? 'Review the simulation report or return to the dashboard.' :
-    step ? currentCase.steps[step - 1][1] : 'Follow the steps to collect all required evidence.';
+    step ? currentCase.steps[step - 1][1] : currentCase.firstAction;
   byId('case-check').textContent = currentCase.type === 'Change' ? 'Check change' : 'Check recovery';
   const action = byId('case-action');
   action.hidden = complete;

@@ -40,6 +40,13 @@
       <p class="notice">Synthetic estate / All actions stay in this browser.</p>
       <p class="notice" id="workspace-status" role="status" hidden></p>
       <section id="workspace-dashboard" aria-labelledby="workspace-title">
+        <section class="workspace-feature" aria-labelledby="checkout-feature">
+          <div>
+            <h2 id="checkout-feature">A shopper can’t pay. Find out why.</h2>
+            <p id="checkout-feature-summary">At Harbor &amp; Pine, a fictional retailer, checkout is blocked. Follow the payment path to see how Dynatrace identifies the affected service, ServiceNow supplies the owner, and signed checks prove shoppers can pay again.</p>
+          </div>
+          <a class="demo-link-button" href="/demo/" id="checkout-feature-action">Work the checkout incident</a>
+        </section>
         <div class="workspace-metrics" id="metrics" aria-label="Trust summary"></div>
         <div class="workspace-home">
           <section class="incident-detail" aria-labelledby="queue-title">
@@ -91,6 +98,12 @@
               <button id="case-reset" class="plain" type="button">Reset scenario</button>
             </div>
             <p id="case-feedback" class="notice" role="status" aria-atomic="true"></p>
+            <div class="case-source-list">
+              <details id="case-investigation">
+                <summary>See what Trustspan connected</summary>
+                <dl class="incident-facts" id="case-investigation-facts"></dl>
+              </details>
+            </div>
           </section>
           <section class="incident-detail" aria-labelledby="case-evidence-title">
             <h2 id="case-evidence-title">Verification evidence</h2>

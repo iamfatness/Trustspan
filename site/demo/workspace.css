@@ -15,6 +15,21 @@
 .workspace-metric strong { color: var(--teal); font: 700 1.9rem/1.15 var(--heading); }
 .workspace-metric > span { font-size: .875rem; }
 .workspace-home { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); align-items: start; gap: 1.15rem; }
+.workspace-feature {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .9rem 2rem;
+  padding: 1.2rem 1.35rem;
+  background: var(--selected);
+  border: 1px solid var(--line);
+  border-radius: .65rem;
+}
+.workspace-feature h2 { margin: .25rem 0 .45rem; }
+.workspace-feature p { max-width: 63ch; margin: 0; }
+.workspace-feature .demo-link-button { color: var(--canvas); background: var(--teal); border-color: var(--teal); }
+.workspace-feature .demo-link-button:hover { background: var(--ink); border-color: var(--ink); }
 .workspace-queue, .workspace-breakdown { margin: 0; padding: 0; list-style: none; }
 .workspace-queue > li { display: flex; align-items: start; justify-content: space-between; gap: .8rem; padding-block: .9rem; }
 .workspace-queue > li + li { border-top: 1px solid var(--line); }

@@ -42,7 +42,7 @@ async function verifyFixture() {
         Date.parse(dnsAfter.changeAt) < recoveredAt(dnsAfter) && recoveredAt(dnsAfter) < recoveredAt(west))) {
     throw new Error('Evidence does not prove DNS recovery');
   }
-  return { dnsBefore, dnsAfter };
+  return { failure, dnsBefore, east, dnsAfter, west };
 }
 
 const element = id => document.getElementById(id);
@@ -63,6 +63,15 @@ const steps = [
     blocked: 'West still needs a passing checkout check. A correct DNS answer does not verify payment.' },
   { action: '', next: 'Share the signed fixture report or reset the demo to replay the incident.' },
 ];
+const holdingChecks = [
+  'East payment failed. West DNS still points to a retired address.',
+  'East needs a passing payment check. West DNS still points to a retired address.',
+  'East passed. The last West DNS answer still points to a retired address.',
+  'A fresh West resolver check must confirm the DNS correction.',
+  'West resolves the approved address. A shopper’s payment still needs to succeed.',
+  'All three required checks passed. Both locations rejected the revoked credential.',
+];
+const utcTime = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', hour: '2-digit', minute: '2-digit' });
 const savedStep = demoState().checkout;
 let step = Number.isInteger(savedStep) && savedStep >= 0 && savedStep < steps.length ? savedStep : 0;
 
@@ -73,18 +82,62 @@ function status(id, text, tone) {
 }
 
 try {
-  const { dnsBefore, dnsAfter } = await verifyFixture();
+  const { failure, dnsBefore, east, dnsAfter, west } = await verifyFixture();
+  const timeline = [
+    [0, failure.observedAt, 'Checkout fails in East', 'Signed checkout check · The gateway rejects the revoked credential.'],
+    [0, dnsBefore.observedAt, 'West resolves the retired address', 'Signed resolver check · ' + dnsBefore.observedAddress + ' returned for ' + dnsBefore.hostname + '.'],
+    [1, east.replacedAt, 'Replacement credential applied', 'Simulated change · CHG004281. Client verification is still pending.'],
+    [2, east.observedAt, 'East authorizes payment', 'Signed checkout check · The replacement works and the retired credential is rejected.'],
+    [3, dnsAfter.changeAt, 'West DNS correction applied', 'Simulated change · CHG004287. Wait for the resolver to confirm.'],
+    [4, dnsAfter.observedAt, 'West resolves the approved address', 'Signed resolver check · ' + dnsAfter.observedAddress + ' matches the approved answer.'],
+    [5, west.observedAt, 'West authorizes payment', 'Signed checkout check · Payment succeeds through the approved address. Recovery is verified.'],
+  ];
+  function renderTimeline() {
+    const list = element('checkout-timeline');
+    list.replaceChildren();
+    for (const [required, at, title, detail] of timeline) {
+      if (required > step) break;
+      const entry = document.createElement('li');
+      const time = document.createElement('time');
+      const heading = document.createElement('strong');
+      const description = document.createElement('p');
+      time.dateTime = at;
+      time.textContent = utcTime.format(new Date(at));
+      heading.textContent = title;
+      description.textContent = detail;
+      entry.append(time, heading, description);
+      list.append(entry);
+    }
+  }
   function render(feedback) {
     const eastVerified = step >= 2;
     const dnsVerified = step >= 4;
     const recovered = step === 5;
     const count = Number(eastVerified) + Number(dnsVerified) + Number(recovered);
+    element('checkout-title').textContent = recovered ? 'Checkout recovery verified' : 'Checkout can’t authorize payment';
+    element('holding-label').textContent = recovered ? 'Closure evidence' : 'What keeps it open';
     status('incident-state', recovered ? 'Recovery verified' : step ? 'Verification pending' : 'Trust broken',
       recovered ? 'verified' : step ? 'pending' : 'blocked');
     status('progress', count + ' of 3 verified', recovered ? 'verified' : 'pending');
     element('impact').textContent = recovered ? 'Customers can authorize payment at both locations.' :
       eastVerified ? 'East can authorize payments. West checkout is still unverified.' : 'Customers cannot authorize payment.';
     element('next-action').textContent = steps[step].next;
+    element('holding-check').textContent = holdingChecks[step];
+    element('first-failure').textContent = utcTime.format(new Date(failure.observedAt)) + ' UTC · East checkout used a revoked payment credential.';
+    status('path-status', recovered ? 'Payment verified in both regions' : eastVerified ? 'East verified · West pending' : 'Payment blocked',
+      recovered ? 'verified' : eastVerified ? 'pending' : 'blocked');
+    element('path-browser').textContent = recovered ? 'Payment completes in East and West' :
+      eastVerified ? 'East payment succeeds' : 'Shopper can’t complete payment';
+    element('path-dns').textContent = dnsVerified ? 'West resolves the approved address' :
+      step >= 3 ? 'Correction applied · awaiting check' : 'West resolves to retired address';
+    element('path-api').textContent = step ? 'Uses the replacement credential' : 'Uses the revoked credential';
+    element('path-gateway').textContent = recovered ? 'Authorizes payment in both regions' :
+      eastVerified ? 'Authorizes East payment' : 'Revoked credential rejected';
+    element('notification-title').textContent = recovered ? 'TS-1042 · Checkout recovery verified' : 'TS-1042 · Checkout authorization blocked';
+    element('notification-copy').textContent = recovered ?
+      'East and West authorized payment. West returned the approved DNS address. Both locations rejected the revoked credential.' :
+      'Opening alert · East rejected the checkout credential. West still resolves to the retired gateway. Assigned to Payments support.';
+    renderTimeline();
 
     status('east-state', eastVerified ? 'Verified' : step ? 'Pending' : 'Failed', eastVerified ? 'verified' : step ? 'pending' : 'blocked');
     status('dns-state', dnsVerified ? 'Verified' : step >= 3 ? 'Pending' : 'Mismatch',
