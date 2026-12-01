@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CIRG advisory demo | Trustspan</title>
+  <meta name="description" content="Review the CIRG advisory and see how Trustspan ranks cryptographic exposure for critical workflows.">
+  <meta name="theme-color" content="#0a1220">
+  <link rel="canonical" href="https://trustspan.app/demo/cirg/">
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/demo/console.css">
+  <link rel="stylesheet" href="/demo/checkout.css?v=console">
+  <script type="module" src="/demo/cirg.mjs"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to workspace</a>
+  <header class="masthead">
+    <div class="wordmark">
+      <a href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" width="165" height="44" alt=""></a>
+      <span>Trust Observability</span>
+    </div>
+    <a class="demo-site-link" href="/platform/">Explore the platform</a>
+  </header>
+  <div class="console-shell">
+    <nav class="console-views demo-navigation" aria-label="Demo workspace">
+      <div class="nav-group">
+        <p>Demo scenarios</p>
+        <a href="/demo/">Checkout incident</a>
+        <a href="/demo/cirg/" aria-current="page">CIRG advisory</a>
+      </div>
+    </nav>
+    <main class="demo" id="main" tabindex="-1">
+      <header class="demo-intro">
+        <h1>Risk recommendations</h1>
+        <p class="notice">Explore the reviewed CIRG advisory against synthetic workflow evidence from the Trustspan engine.</p>
+      </header>
+      <section class="incident-detail demo-advisory" aria-labelledby="advisory-title">
+        <div class="demo-heading">
+          <h2 id="advisory-title">CIRG initial assessment of lattice cryptography</h2>
+          <strong class="demo-state" data-tone="pending">Monitor</strong>
+        </div>
+        <p>CIRG's assessment finds that the reported research falls far short of compromising the current NIST standards.</p>
+        <p class="notice"><time datetime="2026-11-30">November 30, 2026</time> / <a href="https://cirg.org/statements/1/">Read the CIRG assessment</a></p>
+        <div class="actions">
+          <button id="run-advisory" type="button">Review affected workflows</button>
+          <button id="reset-advisory" class="plain" type="button" hidden>Reset demo</button>
+          <a id="download-advisory" class="demo-link-button" href="/demo/cirg-report.json" download hidden>Download sample assessment</a>
+        </div>
+        <p id="advisory-status" class="notice" role="status" aria-atomic="true"></p>
+        <noscript><p>Enable JavaScript to review the sample workflows.</p></noscript>
+      </section>
+      <div id="assessment" class="incident-workbench" hidden>
+        <section aria-labelledby="workflows-title">
+          <h2 id="workflows-title">Ranked workflows</h2>
+          <ul class="incident-list" id="advisory-workflows"></ul>
+        </section>
+        <section class="incident-detail" id="recommendation" aria-labelledby="recommendation-title">
+          <h2 id="recommendation-title"></h2>
+          <div id="recommendation-body"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+</body>
+</html>
