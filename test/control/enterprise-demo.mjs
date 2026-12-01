@@ -2,6 +2,15 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createEnterpriseDemo } from '../../fixtures/enterprise-operator-demo.mjs';
+import { scoreOperatorTrial } from '../../fixtures/enterprise-operator-trial.mjs';
+
+const correct = { workflow: true, owner: true, nextAction: true };
+assert.equal(scoreOperatorTrial(59_999, true, correct), true);
+assert.equal(scoreOperatorTrial(60_000, true, correct), false);
+assert.equal(scoreOperatorTrial(1, false, correct), false);
+for (const item of Object.keys(correct)) {
+  assert.equal(scoreOperatorTrial(1, true, { ...correct, [item]: false }), false);
+}
 
 assert.ok(process.env.TRUSTSPAN_PLAYWRIGHT, 'Set TRUSTSPAN_PLAYWRIGHT to the installed Playwright index.mjs');
 const { chromium } = await import(pathToFileURL(process.env.TRUSTSPAN_PLAYWRIGHT).href);
