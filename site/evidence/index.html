@@ -64,7 +64,7 @@
             <dt>From a cryptographic advisory to a workflow recommendation</dt>
             <dd>The CIRG fixture matches observed ML-KEM and ML-DSA use to signed TLS checks, flags missing parameters, and recommends continuing migration and checking replacement readiness. Emergency actions stay inactive.</dd>
             <dd>A separate actionable fixture routes a finding to the support team. The existing rollout gate requires independent signed approval before accepting the proposed change.</dd>
-            <dd class="report-actions"><a href="https://github.com/iamfatness/Trustspan/blob/v2.0.0-rc.10/docs/trust-operations.md#review-cryptographic-risk">Run the advisory fixtures</a><a href="https://cirg.org/statements/1/">Read the CIRG assessment</a></dd>
+            <dd class="report-actions"><a href="https://github.com/iamfatness/Trustspan/blob/v2.0.0-rc.11/docs/trust-operations.md#review-cryptographic-risk">Run the advisory fixtures</a><a href="https://cirg.org/statements/1/">Read the CIRG assessment</a></dd>
           </div>
           <div id="partner-order-outage">
             <dt>From a failed partner order to verified recovery</dt>
@@ -187,21 +187,21 @@
         <p>Compare Cloudflare, Route 53, and Azure DNS records with signed resolver checks. Approve parent DNSSEC delegation changes when the enrolled child supports the rollover. For ECDSA P-256 and P-384 algorithm changes, verify both signatures on the workflow address records during overlap and check the successor after the cache wait. Azure DNS also supports independently approved changes to public and private address sets and public CAA records.</p>
         <p>Discover AD-integrated Windows DNS zones or enroll a specific scope. Compare the selected scope with signed resolver checks, notify workflow owners when records change, and approve supported static address changes on the enrolled Windows server.</p>
         <div class="report-actions">
-          <a href="https://github.com/iamfatness/Trustspan/blob/v2.0.0-rc.10/docs/trust-operations.md">Read the operator guide</a>
+          <a href="https://github.com/iamfatness/Trustspan/blob/v2.0.0-rc.11/docs/trust-operations.md">Read the operator guide</a>
           <a href="https://github.com/iamfatness/Trustspan/tree/main">View current Trustspan source</a>
         </div>
       </section>
 
       <section id="release-candidate" aria-labelledby="candidate-title">
         <h2 id="candidate-title">Trustspan release downloads</h2>
-        <p>The <code>1.1.0</code> release includes a Linux amd64 coordinator image, a Helm chart, a CLI archive, a dependency inventory, and signed staging histories tied to the same source commit. The 2.0 release candidate adds the enterprise operator console and resettable demo. RC 7 verifies that a standby serves signed incident history during a guarded restore and resumes response actions after independent reconciliation. A five-minute synthetic load run accepted 18,252 signed checks alongside incident triage and exported 20,832 inventory rows. RC 8 refreshes selected inventory at export time and verifies target access for every asset. RC 9 packages the guarded restore rehearsal, including real HTTPS retries and a receiver that deduplicates delivery IDs. RC 10 verifies that confirmed incident groups follow current signed evidence as failures change. The validation guide records the test conditions, the pending timed operator trial, and open tenant validation.</p>
+        <p>The <code>1.1.0</code> release includes a Linux amd64 coordinator image, a Helm chart, a CLI archive, a dependency inventory, and signed staging histories tied to the same source commit. The 2.0 release candidate adds the enterprise operator console and resettable demo. RC 7 verifies that a standby serves signed incident history during a guarded restore and resumes response actions after independent reconciliation. A five-minute synthetic load run accepted 18,252 signed checks alongside incident triage and exported 20,832 inventory rows. RC 8 refreshes selected inventory at export time and verifies target access for every asset. RC 9 packages the guarded restore rehearsal, including real HTTPS retries and a receiver that deduplicates delivery IDs. RC 10 verifies that confirmed incident groups follow current signed evidence as failures change. RC 11 verifies that an authorized handoff link reopens the same incident after recovery. The validation guide records the test conditions, the pending timed operator trial, and open tenant validation.</p>
         <p>A separate CI runner verified the package provenance and installed the packaged image and chart on a clean Kubernetes cluster.</p>
         <div class="report-actions">
-          <a href="https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0-rc.10">Download Trustspan 2.0 RC 10</a>
+          <a href="https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0-rc.11">Download Trustspan 2.0 RC 11</a>
           <a href="https://github.com/iamfatness/Trustspan/releases/tag/v1.1.0">Download Trustspan 1.1.0</a>
           <a href="https://github.com/iamfatness/Trustspan/releases/download/v1.1.0/trustspan-release-evidence.zip">Download signed release histories</a>
           <a href="https://github.com/iamfatness/Trustspan/blob/v1.1.0/docs/candidate-package.md">Verify and install 1.1</a>
-          <a href="https://github.com/iamfatness/Trustspan/blob/v2.0.0-rc.10/docs/candidate-package.md#enterprise-operator-candidate">Read the enterprise candidate validation guide</a>
+          <a href="https://github.com/iamfatness/Trustspan/blob/v2.0.0-rc.11/docs/candidate-package.md#enterprise-operator-candidate">Read the enterprise candidate validation guide</a>
         </div>
       </section>
 
