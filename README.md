@@ -4,9 +4,11 @@
 
 Trustspan is a self-hosted Trust Observability platform. See which customer workflows depend on digital trust, what breaks, who should respond, and what needs to change. Verify recovery with signed workflow evidence. The Trustspan Interop Lab exercises post-quantum transport and application behavior through reproducible CLI and CI checks. [Profile roadmap](docs/profiles.md)
 
-## Trustspan 1.1
+## Trustspan 2.0 enterprise release candidate
 
-Run the self-hosted coordinator on Kubernetes with HTTPS, OIDC, and persistent release history. The release includes a Linux amd64 image, Helm chart, CLI, and signed staging evidence. [Download 2.0 RC 12](https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0-rc.12) · [Download stable 1.1.0](https://github.com/iamfatness/Trustspan/releases/tag/v1.1.0) · [Install the coordinator](docs/coordinator-install.md) · [Verify the release](docs/candidate-package.md)
+Run the self-hosted coordinator on Kubernetes with HTTPS, OIDC, and persistent release history. The release includes a Linux amd64 image, Helm chart, CLI, and signed staging evidence. [Download 2.0 RC 23](https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0-rc.23) · [Download stable 1.1.0](https://github.com/iamfatness/Trustspan/releases/tag/v1.1.0) · [Install the coordinator](docs/coordinator-install.md) · [Verify the release](docs/candidate-package.md)
+
+Explore workflow discovery and ownership, scoped incident response, issuer lifecycle, advisory recommendations, and signed recovery evidence. [Interactive demo](https://trustspan.app/demo/dashboard/) · [Operator guide](docs/trust-operations.md)
 
 ## RSA Readiness Kit
 

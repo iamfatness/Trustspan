@@ -624,9 +624,9 @@ assert.ok(release, 'Missing 1.1 release section');
 assert.match(release, /\/releases\/tag\/v1\.1\.0/);
 assert.match(release, /\/releases\/download\/v1\.1\.0\/trustspan-release-evidence\.zip/);
 assert.match(release, /\/blob\/v1\.1\.0\/docs\/candidate-package\.md/);
-const candidateDownload = /href="https:\/\/github\.com\/iamfatness\/Trustspan\/releases\/tag\/v2\.0\.0-rc\.22">Download Trustspan 2\.0 RC 22<\/a>/;
+const candidateDownload = /href="https:\/\/github\.com\/iamfatness\/Trustspan\/releases\/tag\/v2\.0\.0-rc\.23">Download Trustspan 2\.0 RC 23<\/a>/;
 for (const page of [home, platform, release]) assert.match(page, candidateDownload);
-assert.match(release, /v2\.0\.0-rc\.22\/docs\/candidate-package\.md#enterprise-operator-candidate/);
+assert.match(release, /v2\.0\.0-rc\.23\/docs\/candidate-package\.md#enterprise-operator-candidate/);
 assert.match(release, /standby serves signed incident history during a guarded restore/);
 assert.match(release, /five-minute synthetic load run accepted 18,252 signed checks/);
 assert.match(release, /refreshes selected inventory at export time and verifies target access/);
@@ -644,8 +644,15 @@ assert.match(html, /615 ms p95 across 1,763 samples/);
 assert.match(html, /RC 20 extends the mixed-estate rehearsal through signed reconciliation of 13 simulated Argo CD deployment targets/);
 assert.match(html, /RC 21 adds signed resume for monitoring-only snapshots/);
 assert.match(html, /RC 22 packages an automatic one-minute cutoff for the operator trial/);
+const enterpriseCopy = await get('/platform/').text();
+assert.match(enterpriseCopy, /id="enterprise-controls"/);
+for (const feature of ['OIDC and role-based access', 'Windows DNS zones', 'Match cryptographic advisories', 'signed reconciliation']) {
+  assert.ok(enterpriseCopy.includes(feature), feature);
+}
+assert.match(html, /RC 23 prevents slow notification delivery/);
+assert.match(html, /operator trial is an optional usability benchmark/);
 assert.match(html, /served 20,832 authorized assets and 24 open incidents while awaiting reconciliation/);
-assert.ok(html.includes('/blob/v2.0.0-rc.22/docs/trust-operations.md#search-enterprise-inventory">Run the estate restore rehearsal'));
+assert.ok(html.includes('/blob/v2.0.0-rc.23/docs/trust-operations.md#search-enterprise-inventory">Run the estate restore rehearsal'));
 assert.match(platform, /follow every required check in the recovery checklist/);
 console.log('The 2.0 candidate, stable 1.1 release, signed evidence, and verification guide are linked.');
 
