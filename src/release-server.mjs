@@ -31,7 +31,7 @@ import { EstateWorkloads, exportEstate, exportEstateSelection, searchEstate } fr
 import { IisDeployments } from './trust-iis-deployment.mjs';
 import { ManagedKeyActions } from './trust-managed-key-actions.mjs';
 import { currentImpactSubjects, impactReport } from './trust-impact.mjs';
-import { inventoryCbom } from './trust-cbom.mjs';
+import { inventoryCbom, signCbom } from './trust-cbom.mjs';
 import { transitionReport } from './trust-transitions.mjs';
 import { cirgAdvisory, RiskRecommendations } from './trust-risk.mjs';
 
@@ -348,7 +348,9 @@ async function handle(req, res) {
       if (action === 'managed-key-action') return json(res, 200, keyActions.report(target, url.searchParams.get('id')));
       if (action === 'cbom') {
         const now = Date.now();
-        return json(res, 200, inventoryCbom(trust, topology, target, now, store.artifactInventory(target, now), managedKeys.view(target, now).sources));
+        const inventory = inventoryCbom(trust, topology, target, now, store.artifactInventory(target, now), managedKeys.view(target, now).sources);
+        if (url.searchParams.get('format') === 'signed') return json(res, 200, signCbom(inventory.bom, trust.scope(target)));
+        return json(res, 200, inventory);
       }
       if (action === 'issuers') {
         const canEdit = setup.can(principal, target, 'integrations');

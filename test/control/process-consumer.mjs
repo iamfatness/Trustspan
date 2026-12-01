@@ -8,6 +8,7 @@ import { createServer as httpsServer, request } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { evidenceKeyId, openSignedEnvelope, seal, target as enrolledTarget } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
@@ -226,6 +227,25 @@ try {
   assert.throws(() => trust.observeConsumerRuntime(target, binding.workflow, missing.map((event, index) =>
     signed(index ? { ...event, vantage: 'other-location' } : event))), /share one enrollment/);
   assert.equal(assess(newDigest).status, 'ready');
+  await new Promise((resolve, reject) => stateService.close(error => error ? reject(error) : resolve()));
+  servers.pop();
+  await delay(2);
+  const unavailable = await collect();
+  assert.ok(unavailable.every(event => event.digest === null && event.stateAt === null));
+  assert.equal(assess(newDigest).status, 'loaded-unknown');
+  const lostCollector = report(0);
+  if (process.env.TRUSTSPAN_RELOAD_DRILL_EVIDENCE) {
+    const sourceRevision = process.env.GITHUB_SHA;
+    assert.match(sourceRevision, /^[a-f0-9]{40}$/, 'Set GITHUB_SHA to the source revision of the fixture');
+    const evidence = seal({
+      schemaVersion: 1, kind: 'process-reload-drill', evidenceClass: 'fixture', sourceRevision,
+      process: 'Linux Node.js loopback mTLS checkout', workflow: binding.workflow, version: binding.version,
+      policy: binding.policy, consumer: rule.id, partner: partnerRule.id, oldDigest, newDigest,
+      states: { awaitingLoad, awaitingUse, ready, lostCollector },
+      impact: { before: beforeImpact.evidence, after: afterImpact.evidence },
+    }, coordinator.privateKey);
+    writeFileSync(process.env.TRUSTSPAN_RELOAD_DRILL_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');
+  }
   if (process.env.TRUSTSPAN_PROCESS_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_PROCESS_EVIDENCE, JSON.stringify({
     scope: 'Loopback Linux Node.js mTLS application with manual verifier bundle reload and a private runtime socket',
     verification, awaitingLoad, awaitingUse, ready,

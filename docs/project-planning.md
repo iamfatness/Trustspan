@@ -58,6 +58,8 @@ One IdP/gateway + one downstream verifier. Model service accounts, delegated age
 
 **Exit:** Signing-key or grant transition identifies stale verifier, failed business operation, and healthy control. Recovery under valid trust. Offline sequence verification.
 
+The candidate now rehearses the signing-key transition in a local checkout fixture and ships a signed sequence an operator can verify offline. The fixture covers a stale verifier, an independent healthy control, and closure after the signed order acknowledgment and correlated predecessor rejection. [Verify the fixture](candidate-package.md#verify-recovery-from-a-stale-federated-verifier)
+
 ### Phase 4 — Platform Coverage & Enterprise Maturity (12–18 months)
 Versioned adapter and evidence contracts. Qualify AD CS, DNS, then SSH, code/artifact signing, additional partners. Signed artifact policy in CI/CD. Scope isolation, collector health, retention, backup/restore, upgrades, HA. Capacity and retention objectives set from pilot data.
 
@@ -107,5 +109,6 @@ Establish baselines in the first pilot before setting targets.
 
 - [trust-observability-plan.md](trust-observability-plan.md)
 - [trust-observability-gap-analysis.md](trust-observability-gap-analysis.md)
+- [trust-observability-support.md](trust-observability-support.md)
 - [next-major-release-plan.md](next-major-release-plan.md)
 - [agenda.md](agenda.md)

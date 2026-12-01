@@ -3,9 +3,11 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
+import { hash } from '../../src/release-state.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import scenario from '../../fixtures/partner-outage.v1.json' with { type: 'json' };
 
-export function verifyPartnerOutage(report, source) {
+export function verifyPartnerOutage(report, source, requireBinding = false) {
   assert.equal(report.schemaVersion, 1);
   assert.equal(report.scenario, 'unexpected-partner-trust-break');
   if (source !== undefined) {
@@ -14,6 +16,22 @@ export function verifyPartnerOutage(report, source) {
   }
   const scope = verificationScope(report.verification);
   const { manifest } = report;
+  if (requireBinding || report.scenarioBinding) {
+    const binding = openSignedEnvelope(report.scenarioBinding, 'acceptance-scenario', [scope.coordinator]).payload;
+    assert.deepEqual(binding, {
+      kind: 'acceptance-scenario', schemaVersion: 1, scenario: scenario.scenario, evidenceClass: scenario.evidenceClass,
+      manifestSha256: hash(scenario), sourceRevision: report.sourceRevision ?? null, workflowRevision: manifest.version,
+      evidenceSha256: hash({ transportFailed: report.transportFailed, deniedPartner: report.deniedPartner,
+        waitingForOrder: report.waitingForOrder, partnerRecovery: report.partnerRecovery, missingObserver: report.missingObserver,
+        ...(report.dependencyGraph && { dependencyGraph: report.dependencyGraph }),
+        ...(report.signedCbom && { signedCbom: report.signedCbom }) }),
+    });
+  }
+  assert.equal(manifest.workflow, scenario.workflow);
+  assert.equal(manifest.policy, hash(scenario.policyId));
+  assert.equal(manifest.supportGroup, hash(scenario.supportGroup).slice(0, 32));
+  assert.equal(manifest.outcome, scenario.outcome.assertion);
+  assert.equal(manifest.internalVantage, scenario.observerLocations.internal[0]);
   const requiredPaths = Object.values(manifest.paths).sort();
   assert.equal(new Set(requiredPaths).size, 4);
   const snapshots = [report.transportFailed, report.deniedPartner, report.waitingForOrder, report.missingObserver];
@@ -24,6 +42,12 @@ export function verifyPartnerOutage(report, source) {
     assert.equal(payload.version, manifest.version);
     assert.equal(payload.policy, manifest.policy);
     assert.deepEqual(payload.paths.map(item => item.path.id).sort(), requiredPaths);
+    assert.equal(payload.maxAgeSeconds, scenario.maxAgeSeconds);
+    for (const [role, directions] of Object.entries(scenario.paths)) {
+      const item = payload.paths.find(row => row.path.id === manifest.paths[role]);
+      assert.deepEqual([item.path.from.id, item.path.to.id], directions);
+      assert.deepEqual(item.locations?.map(location => location.vantage) ?? [null], scenario.observerLocations[role]);
+    }
     return payload;
   });
   const path = (snapshot, role) => snapshot.paths.find(item => item.path.id === manifest.paths[role]);
@@ -70,11 +94,63 @@ export function verifyPartnerOutage(report, source) {
   assert.equal(observer.status, 'unverified');
   assert.ok(observer.evidence && Date.parse(observer.observedAt) + gap.maxAgeSeconds * 1000 <= Date.parse(gap.at),
     'The missed internal observation did not expire');
-  return { workflow: manifest.workflow, recoveryVerified: true, observerGapVerified: true };
+  if (report.dependencyGraph) {
+    verifyTrustExport(report.dependencyGraph, 'trust-graph-impact', scope);
+    const { payload: { graph, input } } = openSignedEnvelope(report.dependencyGraph, 'trust-graph-impact', [scope.coordinator]);
+    assert.equal(graph.workflow, manifest.workflow);
+    assert.equal(graph.version, manifest.version);
+    assert.equal(graph.policy, manifest.policy);
+    assert.ok(graph.at >= gap.at && Date.parse(graph.at) - Date.parse(gap.at) < graph.maxAgeSeconds * 1000);
+    assert.equal(input.subject, graph.root);
+    assert.equal(input.direction, 'dependencies');
+    if (graph.traceCoverage) {
+      assert.equal(graph.traceCoverage.reason, 'sampled');
+      assert.ok(graph.traceCoverage.at <= waiting.at, 'Trace gap must predate the partial-recovery snapshot');
+      assert.ok(graph.gaps.some(item => item.node === graph.root && item.source === 'dynatrace-traces'));
+    }
+    const [from, to] = scenario.paths.partner.map(ref => graph.nodes.find(node => node.kind === 'service' && node.ref === ref));
+    assert.equal(to.owner.id, manifest.supportGroup);
+    const edge = graph.edges.find(item => item.from === from.id && item.to === to.id && item.relation === 'calls');
+    assert.ok(edge.sources.some(item => item.kind === 'manual' && item.status === 'declared'));
+    assert.ok(edge.sources.some(item => item.kind === 'probe' && item.status === 'observed'));
+    assert.ok(edge.sources.every(item => item.kind !== 'trace'));
+    const internal = graph.nodes.find(node => node.kind === 'service' && node.ref === scenario.paths.internal[1]);
+    assert.ok(graph.gaps.some(item => item.node === internal.id && item.vantage === manifest.internalVantage &&
+      item.source === 'workflow-probe'));
+  }
+  if (report.signedCbom) {
+    const summary = verifyTrustExport(report.signedCbom, 'trust-cbom', scope);
+    assert.ok(summary.tlsUnknown > 0);
+    const { payload: { bom } } = openSignedEnvelope(report.signedCbom, 'trust-cbom', [scope.coordinator]);
+    assert.ok(bom.metadata.timestamp >= gap.at && Date.parse(bom.metadata.timestamp) - Date.parse(gap.at) < gap.maxAgeSeconds * 1000);
+    const properties = (role, vantage) => {
+      const ref = 'urn:trustspan:path:' + hash({ scope: scope.selected.targetSha256,
+        value: { workflow: manifest.workflow, path: manifest.paths[role], ...(vantage && { vantage }) } });
+      const row = bom.services.find(service => service['bom-ref'] === ref);
+      assert.ok(row, 'The signed CBOM is missing a required path');
+      return new Map(row.properties.map(({ name, value }) => [name, value]));
+    };
+    const internal = properties('internal', manifest.internalVantage);
+    assert.equal(internal.get('trustspan:workflow-revision'), manifest.version);
+    assert.equal(internal.get('trustspan:freshness-seconds'), String(gap.maxAgeSeconds));
+    assert.equal(internal.get('trustspan:tls-coverage'), 'unknown');
+    const partner = properties('partner');
+    assert.equal(partner.get('trustspan:tls-coverage'), 'observed');
+    assert.equal(partner.get('trustspan:source'), 'signed-live-client-check');
+  }
+  return { workflow: manifest.workflow, recoveryVerified: true, observerGapVerified: true,
+    ...(report.dependencyGraph && { manualDependencyVerified: true }),
+    ...(report.signedCbom && { cbomCoverageVerified: true }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const [report, source, ...extra] = process.argv.slice(2);
-  assert.ok(report && !extra.length, 'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit]');
-  console.log(JSON.stringify(verifyPartnerOutage(JSON.parse(readFileSync(report, 'utf8')), source)));
+  const [report, source, flag, ...extra] = process.argv.slice(2);
+  assert.ok(report && !extra.length && (flag === undefined || ['--require-binding', '--require-graph', '--require-pilot-evidence'].includes(flag)),
+    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-binding|--require-graph|--require-pilot-evidence]');
+  const evidence = JSON.parse(readFileSync(report, 'utf8'));
+  if (flag === '--require-graph' || flag === '--require-pilot-evidence') {
+    assert.ok(evidence.dependencyGraph, 'Missing signed dependency graph');
+  }
+  if (flag === '--require-pilot-evidence') assert.ok(evidence.signedCbom, 'Missing signed CBOM');
+  console.log(JSON.stringify(verifyPartnerOutage(evidence, source, flag !== undefined)));
 }

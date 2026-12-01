@@ -52,9 +52,22 @@ jobs:
       - run: node test/trust-integrations.mjs
       - run: node test/trust-outcomes.mjs
       - run: node test/trust-decisions.mjs
-      - run: node test/trust-federated-access.mjs
+      - name: Reproduce and verify stale federated verifier recovery
+        env:
+          TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/federated-verifier-refresh.json
+        run: |
+          mkdir -p "$RUNNER_TEMP/recovery-scenarios"
+          node test/trust-federated-access.mjs
+          node test/control/verify-federated-refresh.mjs "$TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE" "$GITHUB_SHA"
       - run: node test/trust-telemetry.mjs --envoy
-      - run: node test/control/process-consumer.mjs
+      - name: Reproduce the Linux reload and negotiated TLS transition drills
+        env:
+          TRUSTSPAN_RELOAD_DRILL_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/process-reload-drill.json
+        run: |
+          mkdir -p "$RUNNER_TEMP/recovery-scenarios"
+          node test/control/process-consumer.mjs
+          node test/control/verify-reload-drill.mjs "$TRUSTSPAN_RELOAD_DRILL_EVIDENCE" "$GITHUB_SHA"
+          node test/control/negotiated-transition.mjs --generate "$RUNNER_TEMP/recovery-scenarios/negotiated-transition.json" "$GITHUB_SHA"
       - run: node test/trust-graph.mjs
       - run: node test/trust-probe.mjs
       - run: node test/trust-dns.mjs
@@ -67,7 +80,7 @@ jobs:
           TRUSTSPAN_DELEGATED_ACTION_EVIDENCE: ${{ runner.temp }}/delegated-agent-action.json
         run: |
           node test/control/trust-connected.mjs
-          node test/control/verify-partner-outage.mjs "$TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE" "$GITHUB_SHA"
+          node test/control/verify-partner-outage.mjs "$TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE" "$GITHUB_SHA" --require-pilot-evidence
           node test/control/verify-delegated-action.mjs "$TRUSTSPAN_DELEGATED_ACTION_EVIDENCE" "$GITHUB_SHA"
       - uses: actions/upload-artifact@v4
         with:

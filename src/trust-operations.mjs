@@ -48,12 +48,15 @@ export class TrustOperations {
       'CREATE TABLE IF NOT EXISTS trust_incident_actions (scope TEXT NOT NULL,incident TEXT NOT NULL,action TEXT NOT NULL,document TEXT NOT NULL,' +
       ' PRIMARY KEY(scope,incident,action));' +
       'CREATE TABLE IF NOT EXISTS trust_notifications (id TEXT PRIMARY KEY,scope TEXT NOT NULL,next_attempt INTEGER NOT NULL,' +
-      ' attempts INTEGER NOT NULL DEFAULT 0, sent_at TEXT,document TEXT NOT NULL);' +
+      ' attempts INTEGER NOT NULL DEFAULT 0, sent_at TEXT,confirmed_at TEXT,document TEXT NOT NULL);' +
       'CREATE INDEX IF NOT EXISTS trust_notifications_due ON trust_notifications(scope,next_attempt) WHERE sent_at IS NULL;' +
       "CREATE INDEX IF NOT EXISTS trust_notifications_workflow ON trust_notifications(scope,json_extract(document,'$.workflow')) WHERE sent_at IS NULL;" +
       'CREATE TABLE IF NOT EXISTS trust_notification_deliveries (id TEXT PRIMARY KEY,sent_at TEXT NOT NULL);' +
       'CREATE TABLE IF NOT EXISTS trust_notification_failures (id TEXT PRIMARY KEY, reason TEXT NOT NULL);'
     );
+    if (!db.prepare('PRAGMA table_info(trust_notifications)').all().some(column => column.name === 'confirmed_at')) {
+      db.exec('ALTER TABLE trust_notifications ADD COLUMN confirmed_at TEXT');
+    }
     this.#dueNotifications = db.prepare('SELECT event.id,event.attempts,event.document FROM trust_notifications event' +
       ' WHERE event.scope=? AND event.sent_at IS NULL AND event.next_attempt<=?' +
       " AND NOT EXISTS (SELECT 1 FROM trust_notifications prior WHERE prior.scope=event.scope AND prior.sent_at IS NULL" +
@@ -631,9 +634,11 @@ export class TrustOperations {
     assert.ok(events.length, 'Incident is outside this workflow or target');
     const actions = this.db.prepare('SELECT document FROM trust_incident_actions WHERE scope=? AND incident=? ORDER BY rowid')
       .all(scope, id).map(parsed);
-    const deliveries = this.db.prepare("SELECT id,attempts,sent_at,json_extract(document,'$.kind') AS kind FROM trust_notifications" +
+    const deliveries = this.db.prepare("SELECT id,attempts,sent_at,confirmed_at,json_extract(document,'$.kind') AS kind FROM trust_notifications" +
       " WHERE scope=? AND json_extract(document,'$.id')=? ORDER BY rowid").all(scope, id)
-      .map(({ id, attempts, sent_at, kind }) => ({ id, attempts, deliveredAt: sent_at, kind }));
+      .map(({ id, attempts, sent_at, confirmed_at, kind }) => ({
+        id, attempts, deliveredAt: sent_at, kind, ...(confirmed_at && { confirmedAt: confirmed_at }),
+      }));
     return { id, events, actions, deliveries };
   }
 
@@ -861,12 +866,14 @@ export class TrustOperations {
     return Boolean(this.#dueNotifications.get(this.scope(target).selected.targetSha256, now, 1));
   }
 
-  async deliver(target, config, fetcher = fetch, now = Date.now()) {
+  async deliver(target, config, fetcher = fetch, now) {
     const scope = this.scope(target).selected.targetSha256;
-    const ready = this.#dueNotifications.all(scope, now, 10);
+    const clock = now === undefined ? Date.now : () => now;
+    const attemptedAt = clock();
+    const ready = this.#dueNotifications.all(scope, attemptedAt, 10);
     let next = 0;
     const drain = async () => {
-      while (next < ready.length) await this.#deliverNotification(target, config, fetcher, now, ready[next++]);
+      while (next < ready.length) await this.#deliverNotification(target, config, fetcher, attemptedAt, ready[next++], clock);
     };
     // The query selects one outstanding event per workflow. A slow workflow uses only one lane.
     const results = await Promise.allSettled([drain(), drain()]);
@@ -874,7 +881,7 @@ export class TrustOperations {
     if (failed) throw failed.reason;
   }
 
-  async #deliverNotification(target, config, fetcher, now, item) {
+  async #deliverNotification(target, config, fetcher, now, item, clock) {
     const db = this.db;
     const event = parsed(item);
     const link = item.attempts === 0 ? notificationIncidentLink(config.incidentOrigin, target, event) : '';
@@ -942,7 +949,7 @@ export class TrustOperations {
       }));
       assert.ok(results.every(result => result.status === 'fulfilled'), 'A notification route was unavailable');
       this.transaction(() => {
-        db.prepare('UPDATE trust_notifications SET sent_at=? WHERE id=?').run(date(now), item.id);
+        db.prepare('UPDATE trust_notifications SET sent_at=?,confirmed_at=? WHERE id=?').run(date(now), date(clock()), item.id);
         db.prepare('DELETE FROM trust_notification_failures WHERE id=?').run(item.id);
       });
     } catch {

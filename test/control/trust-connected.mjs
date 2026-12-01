@@ -17,7 +17,9 @@ import { signDecision } from '../../src/trust-decisions.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
 import { signWindowsStores } from '../../src/trust-windows-store.mjs';
+import partnerScenario from '../../fixtures/partner-outage.v1.json' with { type: 'json' };
 
 const dir = mkdtempSync(join(tmpdir(), 'trustspan-connected-'));
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
@@ -65,13 +67,14 @@ const expectedBodySha256 = createHash('sha256').update(workflowResponse).digest(
 const delegatedResponse = 'Settlement verifier received the request';
 const delegatedBodySha256 = createHash('sha256').update(delegatedResponse).digest('hex');
 const applicationOperations = new Set();
-const partnerWorkflowId = 'partner-orders';
+const partnerWorkflowId = partnerScenario.workflow;
 const partnerAttempts = new Map();
 const partnerGrant = { schemaVersion: 1, kind: 'fixture-partner-grant', action: 'submit-order',
   issuerSha256: evidenceKeyId(grantIssuer.publicKey), audienceSha256: hash('order-intake') };
 const partnerCredential = id => seal({ ...partnerGrant, credentialSha256: hash(id) }, grantIssuer.privateKey);
 let partnerRevoked = false;
 let acknowledgeOrders = true;
+let sampledPartnerTraces = false;
 const delegatedAttempts = new Map();
 const checkoutGrant = { schemaVersion: 1, kind: 'fixture-grant', action: 'settle-order', actorSha256: hash('checkout-agent'),
   principalSha256: hash('checkout-customer'), issuerSha256: evidenceKeyId(grantIssuer.publicKey), audienceSha256: hash('settlement-audience') };
@@ -197,11 +200,11 @@ try {
           { from: 'SERVICE-partner-gateway', to: 'SERVICE-control-partner', fromName: 'Order intake', toName: 'Control partner' },
           { from: 'SERVICE-partner', to: 'SERVICE-order-intake', fromName: 'Trading partner', toName: 'Internal order acknowledgment' });
         tables.traces.push({ trace: 'partner-order', span: 'order-gateway', entity: 'SERVICE-partner-gateway', route: '/partner-orders', at },
-          { trace: 'partner-order', span: 'trading-partner', parent: 'order-gateway', entity: 'SERVICE-partner', at },
-          { trace: 'partner-order', span: 'order-ack', parent: 'trading-partner', entity: 'SERVICE-order-intake', at },
           { trace: 'partner-order', span: 'control-partner', parent: 'order-gateway', entity: 'SERVICE-control-partner', at });
         assert.ok(Object.hasOwn(tables, query));
-        return send({ state: 'SUCCEEDED', result: { records: tables[query] } });
+        const sampled = sampledPartnerTraces && query === 'traces' && supplied.includes('SERVICE-partner-gateway');
+        return send({ state: 'SUCCEEDED', result: { records: tables[query],
+          ...(sampled && { metadata: { grail: { sampled: true } } }) } });
       }
       if (url.pathname.startsWith('/api/now/table/')) {
         assert.equal(req.headers.authorization, 'Bearer sn-access');
@@ -767,40 +770,55 @@ try {
   }
 
   const integrationState = await (await setup('integrations', 'operator')).json();
-  const partnerOwner = ciId('partner on-call');
+  const partnerOwner = ciId(partnerScenario.supportGroup);
   const partnerConfig = await setup('integrations', 'operator', { revision: integrationState.revision, config: {
     ...directConfig, entry: { id: partnerWorkflowId, name: 'Partner order acknowledgment', entity: '', route: '/partner-orders' },
     serviceNow: { ...directConfig.serviceNow, ciIds: ['order-gateway', 'trading-partner', 'control-partner', 'order-intake'].map(ciId) },
     notifications: [{ id: 'partner-on-call', type: 'teams', group: partnerOwner }],
   }, credentials: { 'route:partner-on-call': origin + '/teams?sig=fixture-partner' } });
   assert.equal(partnerConfig.status, 200, await partnerConfig.text());
-  const partnerDiscovery = await until('partner dependency discovery', async () => {
-    const state = await api('');
-    const draft = state.snapshot.workflows.find(item => item.id === partnerWorkflowId);
-    return !state.discovery.refreshing && draft ? { snapshotHash: state.snapshotHash, draft } : null;
+  const [partnerFrom, partnerTo] = partnerScenario.paths.partner;
+  const partnerDraft = (state, source) => {
+    const draft = state.snapshot?.workflows.find(item => item.id === partnerWorkflowId);
+    const edge = draft?.edges.find(row => row.from.id === partnerFrom && row.to.id === partnerTo);
+    return !state.discovery.refreshing && edge?.sources.includes(source) ? { snapshotHash: state.snapshotHash, draft, edge } : null;
+  };
+  const suggestedPartner = await until('partner topology without spans', async () => partnerDraft(await api(''), 'topology'));
+  assert.deepEqual(suggestedPartner.edge.sources, ['topology']);
+  const partnerMap = await (await setup('topology', 'operator')).json();
+  const confirmedPartner = await setup('topology', 'operator', {
+    revision: partnerMap.revision, kind: 'path', id: '',
+    value: { workflow: partnerWorkflowId, from: partnerFrom, to: partnerTo, hidden: false },
   });
-  const edge = id => partnerDiscovery.draft.edges.find(row => row.to.id === id);
-  const gatewayPath = edge('SERVICE-partner-gateway');
-  const partnerPath = edge('SERVICE-partner');
-  const controlPath = edge('SERVICE-control-partner');
-  const internalPath = edge('SERVICE-order-intake');
-  assert.ok(gatewayPath.sources.includes('configured-entry') && partnerPath.sources.includes('trace') &&
-    controlPath.sources.includes('trace') && internalPath.sources.includes('trace'));
+  assert.equal(confirmedPartner.status, 200, await confirmedPartner.text());
+  assert.equal((await setup('discover', 'operator', {})).status, 202);
+  const partnerDiscovery = await until('operator-verified partner dependency after refresh', async () => {
+    const state = await api('');
+    return partnerDraft(state, 'manual');
+  });
+  const edge = ([from, to]) => partnerDiscovery.draft.edges.find(row => row.from.id === from && row.to.id === to);
+  const gatewayPath = edge(partnerScenario.paths.gateway);
+  const partnerPath = edge(partnerScenario.paths.partner);
+  const controlPath = edge(partnerScenario.paths.control);
+  const internalPath = edge(partnerScenario.paths.internal);
+  assert.ok(gatewayPath.sources.includes('configured-entry') && controlPath.sources.includes('trace') &&
+    internalPath.sources.includes('topology'));
+  assert.deepEqual([...partnerPath.sources].sort(), ['manual', 'topology']);
   assert.equal(internalPath.from.id, partnerPath.to.id);
   assert.equal(partnerPath.to.ci.support.id, partnerOwner);
   const partnerDecision = { profile: 'signed-webhook', action: partnerGrant.action, source: 'partner-request-verifier',
     signer: evidenceKeyId(verifier.publicKey), issuerSha256: partnerGrant.issuerSha256, audienceSha256: partnerGrant.audienceSha256,
     retiredCredentialSha256: null };
-  const partnerOutcome = { assertion: 'order-acknowledged', source: 'internal-order-intake', provenance: 'application',
+  const partnerOutcome = { assertion: partnerScenario.outcome.assertion, source: partnerScenario.outcome.source, provenance: 'application',
     signer: evidenceKeyId(application.publicKey) };
-  const internalVantage = 'internal-order-observer';
+  const [internalVantage] = partnerScenario.observerLocations.internal;
   const partnerWorkflow = await api('/' + partnerWorkflowId + '/confirm', { snapshot: partnerDiscovery.snapshotHash,
     requiredPaths: [gatewayPath.id, partnerPath.id, controlPath.id, internalPath.id],
-    successCriterion: 'Partner order acknowledged by internal order intake',
-    maxAgeSeconds: 60, vantages: { [internalPath.id]: [{ id: internalVantage, signer: evidenceKeyId(internalObserver.publicKey) }] },
+    successCriterion: partnerScenario.outcome.criterion,
+    maxAgeSeconds: partnerScenario.maxAgeSeconds, vantages: { [internalPath.id]: [{ id: internalVantage, signer: evidenceKeyId(internalObserver.publicKey) }] },
     decisions: { [partnerPath.id]: partnerDecision, [controlPath.id]: partnerDecision },
     outcomes: { [partnerPath.id]: partnerOutcome, [controlPath.id]: partnerOutcome } });
-  const partnerPolicy = hash('partner-order-policy');
+  const partnerPolicy = hash(partnerScenario.policyId);
   const partnerApi = (action, input) => api('/' + partnerWorkflowId + '/' + action, input);
   await partnerApi('monitor', { version: partnerWorkflow.version, policy: partnerPolicy });
   const internalKey = files('internal-observer.pem', internalObserver.privateKey);
@@ -867,6 +885,14 @@ try {
   await delay(5);
   acknowledgeOrders = false;
   const acknowledge = await submitOrder(partnerPath, 'replacement-partner');
+  sampledPartnerTraces = true;
+  assert.equal((await setup('discover', 'operator', {})).status, 202);
+  const partial = await until('partner topology refreshed with sampled traces', async () => {
+    const state = await api('');
+    return state.snapshot?.traceCoverage ? partnerDraft(state, 'manual') : null;
+  });
+  assert.deepEqual([...partial.edge.sources].sort(), ['manual', 'topology']);
+  assert.equal(partial.edge.to.ci.support.id, partnerOwner);
   const waitingForOrder = await partnerApi('health-export');
   assert.deepEqual(verifyHealth(waitingForOrder).incident, { id: incidentIdForPartner, open: true });
   assert.equal(verifyHealth(waitingForOrder).status, 'unverified');
@@ -881,12 +907,17 @@ try {
     return payload.deliveries.some(delivery => delivery.kind === 'trust-incident-recovered' && delivery.deliveredAt) ? report : null;
   });
   assert.equal(verifyTrustExport(partnerRecovery, 'trust-incident', verifying).recoveryVerified, true);
+  const measures = verifyIncidentMetrics(partnerRecovery, verifying);
+  assert.equal(measures.openingNotice, 'confirmed');
+  assert.ok(measures.routingMs !== null && measures.recoveryMs !== null);
+  assert.equal(measures.openingCoverage.missingEvidencePairs, 1);
+  assert.equal(measures.recoveryCoverage.coveredPairs, 4);
   const recoveredPartner = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]).payload;
   assert.deepEqual(recoveredPartner.events[0].recipients, [partnerOwner]);
   assert.deepEqual(recoveredPartner.actions.map(action => action.type), ['acknowledged', 'mitigation']);
   assert.ok(recoveredPartner.deliveries.some(delivery => delivery.kind === 'trust-incident-opened' && delivery.deliveredAt));
   assert.ok(recoveredPartner.deliveries.some(delivery => delivery.kind === 'trust-incident-recovered' && delivery.deliveredAt));
-  const internalExpiry = Date.parse(lastInternalCheck.observedAt) + 60_010;
+  const internalExpiry = Date.parse(lastInternalCheck.observedAt) + partnerScenario.maxAgeSeconds * 1000 + 10;
   await delay(Math.max(0, internalExpiry - 15_000 - Date.now()));
   await partnerApi('check', await probeGateway());
   await (await submitOrder(controlPath, 'control-partner'))();
@@ -897,18 +928,46 @@ try {
   assert.equal(currentCheck(missingObserver, internalPath).locations[0].status, 'unverified');
   assert.equal(currentCheck(missingObserver, partnerPath).status, 'healthy');
   assert.equal(currentCheck(missingObserver, controlPath).status, 'healthy');
+  const impactGraph = await (await setup('graph?workflow=' + partnerWorkflowId, 'operator')).json();
+  assert.equal(impactGraph.traceCoverage.reason, 'sampled');
+  assert.ok(impactGraph.gaps.some(gap => gap.source === 'dynatrace-traces'));
+  assert.ok(impactGraph.edges.every(edge => edge.sources.every(source => source.kind !== 'trace' || source.status === 'unknown')));
+  const pathImpactResponse = await setup('graph-impact?workflow=' + partnerWorkflowId, 'operator', {
+    revision: impactGraph.revision, subject: impactGraph.root, direction: 'dependencies', action: 'rotate',
+  });
+  assert.equal(pathImpactResponse.status, 200);
+  const { evidence: dependencyGraph } = await pathImpactResponse.json();
+  verifyTrustExport(dependencyGraph, 'trust-graph-impact', verifying);
+  const cbomResponse = await setup('cbom?format=signed', 'operator');
+  assert.equal(cbomResponse.status, 200);
+  const signedCbom = await cbomResponse.json();
+  const verifiedCbom = verifyTrustExport(signedCbom, 'trust-cbom', verifying);
+  assert.ok(verifiedCbom.tlsUnknown > 0);
+  const { payload: { bom: portableInventory } } = openSignedEnvelope(signedCbom, 'trust-cbom', [verifying.coordinator]);
+  assert.doesNotMatch(JSON.stringify(portableInventory), /internal-order-observer|partner on-call|localhost/);
   await partnerApi('check', await probeInternal());
   assert.equal(verifyHealth(await partnerApi('health-export')).status, 'healthy');
+  sampledPartnerTraces = false;
+  assert.equal((await setup('discover', 'operator', {})).status, 202);
+  await until('complete partner trace refresh after sampling', async () => {
+    const state = await api('');
+    return state.snapshot?.traceCoverage ? null : partnerDraft(state, 'manual');
+  });
 
   if (process.env.TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE, JSON.stringify({
       schemaVersion: 1, scenario: 'unexpected-partner-trust-break', environment: 'Local HTTPS coordinator and connector fixtures',
       ...(process.env.GITHUB_SHA && { sourceRevision: process.env.GITHUB_SHA }),
+      scenarioBinding: seal({ kind: 'acceptance-scenario', schemaVersion: 1, scenario: partnerScenario.scenario,
+        evidenceClass: partnerScenario.evidenceClass, manifestSha256: hash(partnerScenario),
+        sourceRevision: process.env.GITHUB_SHA ?? null, workflowRevision: partnerWorkflow.version,
+        evidenceSha256: hash({ transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
+          dependencyGraph, signedCbom }) }, coordinator.privateKey),
       verification, manifest: { workflow: partnerWorkflowId, version: partnerWorkflow.version, policy: partnerPolicy,
         paths: { gateway: gatewayPath.id, partner: partnerPath.id, control: controlPath.id, internal: internalPath.id },
         internalVantage, supportGroup: partnerOwner,
         outcome: partnerOutcome.assertion, verify: 'node src/trust-verify.mjs <kind> <report.json> <verification.json>' },
-      transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
+      transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver, dependencyGraph, signedCbom,
     }, null, 2) + '\n');
   }
 

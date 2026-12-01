@@ -73,7 +73,7 @@ roles=(a b)
 variants=(baseline:a:a stale:b:a candidate:b:b)
 if [[ "$mode" == rsa ]]; then
   roles+=(c)
-  variants=(baseline:a:a affected:rsa:a candidate:b:b recovery:c:b)
+  variants=(baseline:a:a affected:rsa:a stale:b:a candidate:b:b recovery:c:b)
 fi
 for env in stage-east stage-west; do
   dir="$work/$env"
@@ -141,9 +141,9 @@ EOF
     gateway "$env" preview-affected affected | "${kube[@]}" -n "$env" apply -f -
     gateway "$env" preview-recovery recovery | "${kube[@]}" -n "$env" apply -f -
   else
-    gateway "$env" preview-stale stale | "${kube[@]}" -n "$env" apply -f -
     gateway "$env" preview-missing candidate | "${kube[@]}" -n "$env" apply -f -
   fi
+  gateway "$env" preview-stale stale | "${kube[@]}" -n "$env" apply -f -
   gateway "$env" preview-candidate candidate | "${kube[@]}" -n "$env" apply -f -
   for role in "${roles[@]}"; do
     "${kube[@]}" -n "$env" rollout status deployment/origin-"$role" --timeout=90s

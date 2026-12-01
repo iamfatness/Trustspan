@@ -19,6 +19,12 @@ const validTime = value => Number.isFinite(Date.parse(value)) && value === date(
 const labelPattern = /^[^\u0000-\u001f\u007f]{1,100}$/u;
 const read = row => row ? JSON.parse(row.document) : null;
 const limits = { declarations: 100, sourceEdges: 120, sources: 8, collected: 1800, depth: 12, matches: 250 };
+const traceGapReasons = {
+  sampled: 'Dynatrace trace results were sampled',
+  partial: 'Dynatrace trace results were incomplete',
+  empty: 'Dynatrace returned no traces for the discovery scope',
+};
+const traceGap = (root, coverage) => ({ node: root, source: 'dynatrace-traces', reason: traceGapReasons[coverage.reason] });
 const targetLimits = { scanned: 25, included: 10, edges: 2500 };
 
 function validateEdges(edges, limit) {
@@ -196,12 +202,14 @@ export class TrustGraph {
     const root = draft?.edges.find(edge => edge.from.id === 'entry:' + id)?.from ?? workflow.paths.find(edge => edge.from.id === 'entry:' + id)?.from;
     const service = item => added('service', item.id, item.name);
     const rootId = node(service(root), draft?.entry.ci?.support ?? workflow.entry.ci.support);
+    const traceCoverage = topology.traceCoverage;
+    if (traceCoverage) gaps.push(traceGap(rootId, traceCoverage));
     const paths = new Map((draft?.edges ?? []).map(item => [item.id, item]));
     for (const { path } of workflow.health.paths) if (!paths.has(path.id)) paths.set(path.id, path);
     for (const item of paths.values()) {
       for (const name of item.sources) {
         const at = name === 'trace' ? item.lastSeen ?? null : null;
-        const freshTrace = name === 'trace' && Date.parse(at) + workflow.maxAgeSeconds * 1000 > now;
+        const freshTrace = name === 'trace' && !traceCoverage && Date.parse(at) + workflow.maxAgeSeconds * 1000 > now;
         attach({ from: service(item.from), to: service(item.to), relation: 'calls' },
           { name, kind: name, status: freshTrace ? 'observed' : name === 'trace' ? 'unknown' : 'declared', at },
           [item.from.ci?.support ?? null, item.to.ci?.support ?? null]);
@@ -310,6 +318,7 @@ export class TrustGraph {
     const nodeIds = new Set([rootId, ...selected.flatMap(edge => [edge.from, edge.to])]);
     const published = { targetSha256: context.targetSha256, workflow: id, version: workflow.version, policy: context.policy, root: rootId,
       maxAgeSeconds: workflow.maxAgeSeconds, monitoringSince: workflow.monitoringSince ?? null,
+      ...(traceCoverage && { traceCoverage }),
       owner: draft?.entry.ci?.support ?? workflow.entry.ci.support,
       nodes: [...nodes.values()].filter(node => nodeIds.has(node.id)).sort((a, b) => a.id.localeCompare(b.id)),
       edges: selected, sources: sources.map(({ receipt, completeReceipt, ...state }) => state), gaps: gaps.filter(gap => !gap.node || nodeIds.has(gap.node)),
@@ -401,6 +410,13 @@ export function verifyGraphImpact(payload, scope) {
   assert.match(graph.version, sha256);
   const now = Date.parse(at);
   assert.ok(validTime(at) && graph.edges.length <= limits.collected);
+  if (graph.traceCoverage) {
+    requireShape(graph.traceCoverage, ['status', 'reason', 'at']);
+    assert.equal(graph.traceCoverage.status, 'unknown');
+    assert.ok(Object.hasOwn(traceGapReasons, graph.traceCoverage.reason));
+    assert.ok(validTime(graph.traceCoverage.at) && graph.traceCoverage.at <= at);
+    assert.ok(graph.gaps.some(gap => hash(gap) === hash(traceGap(graph.root, graph.traceCoverage))), 'Trace coverage gap is missing');
+  }
   assert.ok(Number.isSafeInteger(graph.maxAgeSeconds) && graph.maxAgeSeconds >= 60 && graph.maxAgeSeconds <= 86400);
   if (graph.policy !== null) {
     assert.match(graph.policy, sha256);
@@ -537,8 +553,9 @@ export function verifyGraphImpact(payload, scope) {
         if (source.kind === 'manual' && source.name === 'operator') {
           assert.ok(configuration.declared.some(item => edgeId(item) === edge.id), 'Graph declaration is missing');
         }
-        if (source.kind === 'trace') assert.equal(source.status, Date.parse(source.at) + graph.maxAgeSeconds * 1000 > now ? 'observed' : 'unknown');
-        else if (source.kind !== 'artifact-release') assert.equal(source.status, 'declared');
+        if (source.kind === 'trace') {
+          assert.equal(source.status, !graph.traceCoverage && Date.parse(source.at) + graph.maxAgeSeconds * 1000 > now ? 'observed' : 'unknown');
+        } else if (source.kind !== 'artifact-release') assert.equal(source.status, 'declared');
       }
     }
   }

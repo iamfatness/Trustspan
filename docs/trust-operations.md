@@ -6,6 +6,62 @@ For the planned live trust graph, cryptographic inventory, impact queries, runti
 
 ## Pilot setup
 
+### Check Dynatrace access before enrollment
+
+The standalone preflight reads one Smartscape service and checks whether it has spans in the last 30 minutes. It can run before ServiceNow is ready. Use the Smartscape service ID of the pilot ingress and a read-only identity scoped to its environment and telemetry. The preflight returns the tenant origin, service reference, and whether coverage was observed or is unknown. It leaves workflow enrollment and incident routing to Trust setup. [Dynatrace Smartscape service queries](https://docs.dynatrace.com/docs/semantic-dictionary/model/smartscape/core#service) · [Grail query API](https://developer.dynatrace.com/develop/sdks/client-query/v1/)
+
+```json
+{
+  "schemaVersion": 1,
+  "origin": "https://your-environment.apps.dynatrace.com",
+  "entity": "SERVICE-0123456789ABCDEF",
+  "tokenEnv": "TRUSTSPAN_DYNATRACE_READ_TOKEN"
+}
+```
+
+For client credentials, use `oauth` in place of `tokenEnv`. Set `clientIdEnv` and `clientSecretEnv` to the environment variable names and provide the approved OAuth resource if required. Supply credential values through the local environment or secret manager.
+
+```sh
+node src/trust-dynatrace-preflight.mjs dynatrace-preflight.json
+```
+
+Unknown coverage means the query completed and found no recent spans for that service. Use an approved test order to collect new telemetry when the partner arrangement is ready. Save signed workflow, ownership, and acknowledgment evidence during the end-to-end pilot.
+
+If Dynatrace returns sampled, truncated, or empty trace results during paired discovery, Trustspan refreshes from the complete topology and CMDB results. The signed graph marks trace coverage Unknown and records when the refresh encountered the gap. Manually confirmed dependencies and independently signed probes remain visible. A subsequent complete refresh with traces clears that coverage gap. The standalone preflight requires a complete query result.
+
+### Check ServiceNow ownership before enrollment
+
+Run the ServiceNow preflight independently when the read connection is available. Put the ingress CI first, followed by the explicitly scoped partner and order acknowledgment CIs. Provide the ingress Smartscape service ID to check the configured CMDB correlation. The preflight uses the same Table API reads as workflow discovery and reports which CI, owner, support group, and directed relationship references the read identity can see. [ServiceNow Table API](https://www.servicenow.com/docs/r/api-reference/rest-apis/c_TableAPI.html)
+
+```json
+{
+  "schemaVersion": 1,
+  "origin": "https://your-instance.service-now.com",
+  "tokenEnv": "TRUSTSPAN_SERVICENOW_READ_TOKEN",
+  "entryEntity": "SERVICE-0123456789ABCDEF",
+  "ciIds": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "cccccccccccccccccccccccccccccccc"
+  ],
+  "expectedLinks": [
+    {
+      "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "to": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "typeId": "dddddddddddddddddddddddddddddddd"
+    }
+  ]
+}
+```
+
+For OAuth, use `oauth` in place of `tokenEnv`, with `clientIdEnv`, `clientSecretEnv`, and the approved `scope` if required. Supply credentials through the local environment or secret manager. Omit `expectedLinks` to check CI ownership and ingress correlation alone. Set `table` or the `fields.owner` and `fields.support` overrides when the pilot uses custom CMDB mappings.
+
+```sh
+node src/trust-servicenow-preflight.mjs servicenow-preflight.json
+```
+
+An observed link matches the configured direction and relationship type. A missing link is absent from the read results, and an unknown link has a CI endpoint the identity could not see. Review missing partner relationships with the workflow owner before adding a manual declaration. Confirm who will respond to alerts before enrolling the workflow. The preflight is a connection diagnostic. The pilot acceptance packet uses signed workflow and recovery evidence.
+
 ### Set up integrations in the console
 
 Enroll a scoped bootstrap principal with role admin in the coordinator identity configuration. The bootstrap administrator can grant or revoke integration management and topology editing for existing identities on that target. Operator, approver, and reviewer release permissions continue to come from their enrolled release roles.
@@ -24,7 +80,7 @@ Use **Copy link** to hand off an exact record. The recipient signs in to the sam
 
 While **Incidents** is visible, the console checks the current page of applied results about every ten seconds. **Incident list updates available** means those results have changed. Save any response you are writing, then refresh when ready. The check leaves the incident and draft in place, and it pauses while the tab is hidden.
 
-The incident shows the enrolled business operation, who to call, affected client checks, notification delivery, and the next safe action. A queued or retrying notification remains visible. When a delivery attempt finds no matching route, the console directs the operator to contact the team and have an integration administrator check the route. The recovery checklist lists each affected path and location, including enrolled business assertions and retired credential rejection. An affected check is verified only when the same location provides qualifying evidence collected after the break. The checklist also shows the current status and support team for every other required check. A check without passing evidence can still hold recovery open after the affected checks pass. Recovered records show the checks recorded at closure. Operators acknowledge the incident and record mitigation in the same view. Readers can download the signed incident report.
+The incident shows the enrolled business operation, who to call, affected client checks, notification delivery, and the next safe action. A queued or retrying notification remains visible. When a delivery attempt finds no matching route, the console directs the operator to contact the team and have an integration administrator check the route. The recovery checklist lists each affected path and location, including enrolled business assertions and retired credential rejection. An affected check is verified only when the same location provides qualifying evidence collected after the break. The checklist also shows the current status and support team for every other required check. A check without passing evidence can still hold recovery open after the affected checks pass. Recovered records show the checks recorded at closure. Operators acknowledge the incident and record mitigation in the same view. Readers can download the signed incident report and [measure it offline](#measure-a-verified-incident-offline).
 
 Open incidents on the same target are grouped when current, independently signed verifier observations show the same credential and issuer rejected for the same revocation, expiry, or retirement reason. If a continuing failure changes, the inbox reevaluates the group and retains the incident history. A shared credential fingerprint without matching current verifier evidence appears as a suspected relationship. A related alert does not change another incident's response history or recovery checks. After an upgrade, grouping is rebuilt on the next monitoring pass when the coordinator can write.
 
@@ -530,6 +586,14 @@ The signed reports preserve graph revisions, proposed action, traversal and sour
 
 Open **Cryptographic inventory** for an enrolled target. A current TLS probe reports the observed protocol, cipher suite, key establishment group when exposed by the runtime, server public-key algorithm and RSA modulus size or curve, and certificate-signature OID. Scope coverage is shown over required paths. Certificate inventory records retain their collection sources. The CycloneDX 1.6 JSON export uses opaque workflow path references and records the extent of live coverage. [CycloneDX 1.6 reference](https://cyclonedx.org/docs/1.6/json/)
 
+For an offline evidence packet, request the signed CycloneDX export with a token for the enrolled target. Use the verification configuration from target enrollment. The verifier checks the coordinator signature, target, export time and TLS coverage counts. The envelope contains the exact portable CycloneDX document. Each required path records its workflow revision, opaque observer reference, freshness window and observed or unknown TLS coverage. SSH paths with no TLS requirement report that TLS coverage is inapplicable.
+
+```sh
+curl -fsS -H "Authorization: Bearer $TRUSTSPAN_TOKEN" \
+  "$TRUSTSPAN_ORIGIN/api/v1/trust-settings/$TRUSTSPAN_TARGET/cbom?format=signed" > cbom-evidence.json
+node src/trust-verify.mjs trust-cbom cbom-evidence.json verification.json
+```
+
 The inventory also shows separately signed verifier decisions, including denials, stale evidence, and retired-credential checks. Accepted operational credentials are listed as path dependencies. Artifact releases show candidate and recovery admission decisions alongside independently observed installed bytes. A current matching installed digest is linked to its enrolled workflow revision and path. The portable BOM uses opaque references for credential and artifact identifiers.
 
 ### Measure cryptographic transitions
@@ -774,7 +838,7 @@ For a Node.js resource server, import `createFederatedAccessVerifier` from `src/
 
 Pass the bearer header and the workflow operation reference to the returned verifier. Use the authorization result for the protected request and send its signed evidence through the existing verifier endpoint. The export includes the verified key's RFC 7638 SHA-256 digest and opaque issuer and audience references. Tokens, subjects, and scope values stay in the resource server. A resolver failure or unavailable signing key remains unverified. For a negative retirement control, retain the public key in the pinned key set long enough to prove that the gateway rejects it under the current policy. Run the check with the same operation reference and the retirement purpose.
 
-Replay the local gateway with `node test/trust-federated-access.mjs`. The fixture issues real access tokens, returns a failed checkout for the retired key, and completes the replacement checkout before the signed negative control closes the incident.
+Replay the local gateway with `node test/trust-federated-access.mjs`. One verifier's stale key set blocks checkout with a valid successor token while an independent checkout stays healthy. After the key set refreshes, the incident waits for the signed order acknowledgment and the correlated rejection of the predecessor token. The [candidate package guide](candidate-package.md#verify-recovery-from-a-stale-federated-verifier) shows how to verify the signed sequence offline.
 
 ## Rehearse, promote, recover, and verify
 
@@ -802,6 +866,18 @@ Verify a downloaded record with previously trusted verification files. A rollout
 node src/trust-verify.mjs workflow-rehearsal rehearsal.json east-verification.json
 node src/trust-verify.mjs trust-rollout rollout.json east-verification.json west-verification.json
 ~~~
+
+### Measure a verified incident offline
+
+Download the signed incident and use the target's verification file to calculate pilot measurements locally.
+
+```sh
+node src/trust-incident-metrics.mjs checkout-incident.json verification.json
+```
+
+Detection and recovery durations start at the earliest affected cutoff recorded in the opening evidence. The cutoff can be a qualifying failure or an expired coverage deadline. For routing, the coordinator records when all configured destinations confirm the opening notice. Older delivery records retain their delivery status and report an unknown routing duration when that confirmation timestamp is unavailable.
+
+The result includes the incident digest, workflow revision, freshness window and counts of required path and observer pairs at opening and verified recovery. Current failure receipts can contribute to coverage. Missing owners, missing evidence, stale evidence, and inconclusive checks appear separately. Keep the original signed incident with the measurements and record whether it came from a fixture, owned staging, or a customer environment.
 
 ### Run an emergency rotation
 

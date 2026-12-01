@@ -1,10 +1,10 @@
 name: Trustspan release package
 on:
   pull_request:
-    paths: ['.github/workflows/candidate-package.yml', 'deploy/**', 'docs/candidate-package.md', 'test/coordinator-install.sh', 'test/control/runner.Dockerfile', 'test/release-backup.mjs', 'console/**', 'src/trust-operations.mjs']
+    paths: ['.github/workflows/candidate-package.yml', '.github/workflows/rsa-cutover.yml', '.github/workflows/release-control.yml', 'deploy/**', 'docs/candidate-package.md', 'fixtures/partner-outage.v1.json', 'fixtures/shared-ca-retirement.v1.json', 'test/coordinator-install.sh', 'test/control/**', 'test/release-backup.mjs', 'console/**', 'src/release-server.mjs', 'src/trust-cbom.mjs', 'src/trust-incident-metrics.mjs', 'src/trust-operations.mjs', 'src/trust-verify.mjs']
   push:
     branches: [main]
-    paths: ['.github/workflows/candidate-package.yml', 'deploy/**', 'docs/candidate-package.md', 'test/coordinator-install.sh', 'test/control/runner.Dockerfile', 'test/release-backup.mjs', 'console/**', 'src/trust-operations.mjs']
+    paths: ['.github/workflows/candidate-package.yml', '.github/workflows/rsa-cutover.yml', '.github/workflows/release-control.yml', 'deploy/**', 'docs/candidate-package.md', 'fixtures/partner-outage.v1.json', 'fixtures/shared-ca-retirement.v1.json', 'test/coordinator-install.sh', 'test/control/**', 'test/release-backup.mjs', 'console/**', 'src/release-server.mjs', 'src/trust-cbom.mjs', 'src/trust-incident-metrics.mjs', 'src/trust-operations.mjs', 'src/trust-verify.mjs']
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,6 +19,8 @@ jobs:
     runs-on: ubuntu-26.04
     needs: [control, rsa]
     timeout-minutes: 12
+    outputs:
+      package-version: ${{ steps.version.outputs.value }}
     permissions:
       contents: read
       id-token: write
@@ -30,6 +32,11 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
+      - name: Validate the package version
+        id: version
+        run: |
+          test "$(node -p 'require("./package.json").version')" = "$RELEASE_VERSION"
+          echo "value=$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           name: trustspan-release-rehearsals
@@ -53,7 +60,6 @@ jobs:
       - name: Build distributable assets and bind verified evidence
         run: |
           set -euo pipefail
-          test "$(node -p 'require("./package.json").version')" = "$RELEASE_VERSION"
           mkdir -p dist "$RUNNER_TEMP/cli"
           image="trustspan-coordinator:$RELEASE_VERSION"
           docker build --platform linux/amd64 -f deploy/coordinator.Dockerfile -t "$image" .
@@ -62,14 +68,14 @@ jobs:
           git archive "$GITHUB_SHA" LICENSE THIRD_PARTY_NOTICES.md README.md console docs fixtures policies schemas src package.json package-lock.json \
             test/release-backup.mjs test/trust-decisions.mjs test/trust-operations.mjs test/trust-setup.mjs \
             test/control/enterprise-trial.mjs test/control/estate-search.mjs test/control/estate-http-load.mjs test/control/estate-restore.mjs \
-            test/control/trust-connected.mjs test/control/verify-partner-outage.mjs test/control/verify-delegated-action.mjs test/control/artifact-admission.mjs \
+            test/control/trust-connected.mjs test/control/verify-partner-outage.mjs test/control/verify-rsa-matrix.mjs test/control/verify-delegated-action.mjs test/control/artifact-admission.mjs \
             test/control/emergency-rotation.mjs test/control/verify-recovery-scenarios.mjs \
             test/control/issuer-actions.mjs test/control/adcs-actions.mjs test/control/windows-fleet.mjs \
             test/control/managed-keys.mjs test/control/aws-kms.mjs test/control/aws-acm.mjs test/control/azure-key-vault.mjs test/control/dns-providers.mjs test/control/route53.mjs \
             test/control/azure-dns.mjs test/control/azure-dnssec.mjs test/control/dnssec-proof.mjs test/control/windows-dns.mjs test/trust-dns.mjs \
-            test/trust-federated-access.mjs test/control/certificate-transparency.mjs test/control/acme-protocol.mjs test/control/acme-retirement.mjs \
+            test/trust-federated-access.mjs test/control/verify-federated-refresh.mjs test/control/certificate-transparency.mjs test/control/acme-protocol.mjs test/control/acme-retirement.mjs \
             test/control/google-ca.mjs \
-            test/trust-telemetry.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs \
+            test/trust-telemetry.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs test/control/verify-reload-drill.mjs test/control/negotiated-transition.mjs \
             | tar -xf - -C "$RUNNER_TEMP/cli"
           (
             cd "$RUNNER_TEMP/cli"
@@ -79,10 +85,13 @@ jobs:
           )
           node test/control/verify-matrix.mjs rehearsal "$GITHUB_SHA"
           node test/control/verify-rsa-matrix.mjs rsa "$GITHUB_SHA"
-          node test/control/verify-partner-outage.mjs rehearsal/partner-order-outage.json "$GITHUB_SHA"
+          node test/control/verify-partner-outage.mjs rehearsal/partner-order-outage.json "$GITHUB_SHA" --require-pilot-evidence
           node test/control/verify-delegated-action.mjs rehearsal/delegated-agent-action.json "$GITHUB_SHA"
           node test/control/verify-recovery-scenarios.mjs rehearsal "$GITHUB_SHA"
-          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json)
+          node test/control/verify-reload-drill.mjs rehearsal/process-reload-drill.json "$GITHUB_SHA"
+          node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA"
+          node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA"
+          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json process-reload-drill.json negotiated-transition.json federated-verifier-refresh.json)
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
           printf '%s\n' "$GITHUB_SHA" > dist/SOURCE_COMMIT
           (cd dist && sha256sum SOURCE_COMMIT *.tar.gz *.tgz *.zip *.spdx.json > SHA256SUMS)
@@ -154,8 +163,6 @@ jobs:
             node test/trust-decisions.mjs
             node test/trust-operations.mjs
             node test/trust-setup.mjs
-            node test/control/verify-partner-outage.mjs "$RUNNER_TEMP/installed-partner-outage.json" "$GITHUB_SHA"
-            node test/control/verify-partner-outage.mjs "$RUNNER_TEMP/evidence/partner-order-outage.json" "$GITHUB_SHA"
             node test/control/verify-delegated-action.mjs "$RUNNER_TEMP/installed-delegated-agent-action.json" "$GITHUB_SHA"
             node test/control/verify-delegated-action.mjs "$RUNNER_TEMP/evidence/delegated-agent-action.json" "$GITHUB_SHA"
             mkdir -p "$RUNNER_TEMP/installed-recovery-scenarios"
@@ -177,9 +184,9 @@ jobs:
             node test/control/azure-dnssec.mjs --algorithm-change
             node test/control/windows-dns.mjs
             node test/trust-dns.mjs
-            node test/trust-federated-access.mjs
+            TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE="$RUNNER_TEMP/evidence/installed-federated-verifier-refresh.json" node test/trust-federated-access.mjs
             node test/trust-telemetry.mjs
-            node test/control/process-consumer.mjs
+            TRUSTSPAN_RELOAD_DRILL_EVIDENCE="$RUNNER_TEMP/evidence/installed-process-reload-drill.json" node test/control/process-consumer.mjs
             node test/control/certificate-transparency.mjs
             node test/control/acme-protocol.mjs
             node test/control/acme-retirement.mjs
@@ -188,7 +195,6 @@ jobs:
             node test/control/acme-retirement.mjs --google-ca --issue
           )
           node test/control/verify-matrix.mjs "$RUNNER_TEMP/evidence" "$GITHUB_SHA"
-          node test/control/verify-rsa-matrix.mjs "$RUNNER_TEMP/rsa-evidence" "$GITHUB_SHA"
           go install sigs.k8s.io/kind@v0.33.0
           export PATH="$(go env GOPATH)/bin:$PATH"
           npm ci --ignore-scripts
@@ -196,3 +202,26 @@ jobs:
           TRUSTSPAN_IMAGE="trustspan-coordinator:$RELEASE_VERSION" \
           TRUSTSPAN_CHART="$PWD/dist/trustspan-coordinator-$RELEASE_VERSION.tgz" \
             bash test/coordinator-install.sh "$RUNNER_TEMP/fresh-install"
+      - name: Verify acceptance evidence offline from the installed kit
+        run: |
+          set -euo pipefail
+          docker run --rm --pull never --network none --read-only \
+            --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/evidence,dst=/proof,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/rsa-evidence,dst=/rsa,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/installed-partner-outage.json,dst=/installed-partner-outage.json,readonly" \
+            --workdir /kit --entrypoint sh "trustspan-coordinator:$RELEASE_VERSION" -ec '
+              node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-pilot-evidence
+              node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-pilot-evidence
+              node test/control/verify-rsa-matrix.mjs /rsa "$1"
+              node test/control/verify-reload-drill.mjs /proof/process-reload-drill.json "$1"
+              node test/control/verify-reload-drill.mjs /proof/installed-process-reload-drill.json "$1"
+              node test/control/negotiated-transition.mjs --verify /proof/negotiated-transition.json "$1"
+              node test/control/verify-federated-refresh.mjs /proof/federated-verifier-refresh.json "$1"
+              node test/control/verify-federated-refresh.mjs /proof/installed-federated-verifier-refresh.json "$1"
+            ' offline-verification "$GITHUB_SHA"
+  packaged-rsa:
+    needs: build
+    uses: ./.github/workflows/rsa-cutover.yml
+    with:
+      package-version: ${{ needs.build.outputs.package-version }}

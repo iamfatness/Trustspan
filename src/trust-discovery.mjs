@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
-import { hash, identifier } from './release-state.mjs';
+import { hash, identifier, requireShape } from './release-state.mjs';
 
 const sysId = /^[a-f0-9]{32}$/i;
 const envName = /^[A-Z][A-Z0-9_]{1,100}$/;
 const fieldName = /^[a-z][a-z0-9_]{0,63}$/;
 const services = '/api/now/table/';
 const grail = '/platform/storage/query/v1/query:';
+
+class IncompleteGrailResult extends Error {
+  constructor(reason) {
+    super(reason === 'sampled' ? 'Grail returned sampled data' : 'Grail returned a partial result');
+    this.reason = reason;
+  }
+}
 
 function origin(value) {
   const parsed = new URL(value);
@@ -61,10 +68,11 @@ export async function queryGrail(config, query, token, fetcher) {
   assert.equal(data.state, 'SUCCEEDED', 'Grail query did not complete successfully');
   assert.ok(Array.isArray(data.result?.records), 'Grail returned no tabular result');
   const metadata = data.result.metadata?.grail;
-  assert.ok(!metadata?.sampled, 'Grail returned sampled data');
+  if (metadata?.sampled) throw new IncompleteGrailResult('sampled');
   const notifications = metadata?.notifications ?? [];
-  assert.ok(!notifications.some(item => /truncat|limit|partial|sampl/i.test([item.notificationType, item.message].join(' '))),
-    'Grail returned a partial result');
+  if (notifications.some(item => /truncat|limit|partial|sampl/i.test([item.notificationType, item.message].join(' ')))) {
+    throw new IncompleteGrailResult('partial');
+  }
   return data.result.records;
 }
 
@@ -92,6 +100,10 @@ async function cmdbRows(config, table, query, fields, fetcher, token) {
 const value = field => field && typeof field === 'object' ? field.value : field;
 const label = field => field && typeof field === 'object' ? field.display_value : field;
 const text = (field, max = 200) => typeof field === 'string' ? field.slice(0, max) : '';
+const normalizedSysId = field => {
+  const raw = value(field);
+  return typeof raw === 'string' && sysId.test(raw) ? raw.toLowerCase() : null;
+};
 function reference(field) {
   return sysId.test(value(field) ?? '') ? { id: value(field), name: text(label(field)) } : null;
 }
@@ -114,6 +126,32 @@ async function connectorToken(config, fetcher, env, dynatrace = false) {
   return data.access_token;
 }
 
+export async function preflightDynatrace(config, { fetcher = fetch, env = process.env } = {}) {
+  const usesOAuth = Object.hasOwn(config, 'oauth');
+  requireShape(config, ['schemaVersion', 'origin', 'entity', usesOAuth ? 'oauth' : 'tokenEnv']);
+  assert.equal(config.schemaVersion, 1, 'Unsupported Dynatrace preflight configuration');
+  assert.match(config.entity, /^SERVICE-[A-Fa-f0-9]{16}$/, 'Set the Smartscape service ID of the pilot entry');
+  const base = origin(config.origin);
+  if (usesOAuth) {
+    const { oauth } = config;
+    requireShape(oauth, ['clientIdEnv', 'clientSecretEnv', ...(Object.hasOwn(oauth, 'resource') ? ['resource'] : []),
+      ...(Object.hasOwn(oauth, 'origin') ? ['origin'] : [])]);
+  }
+  const token = await connectorToken(config, fetcher, env, true);
+  const entity = config.entity.toUpperCase();
+  const selector = 'toSmartscapeId(' + JSON.stringify(entity) + ')';
+  const services = await queryGrail(config, 'smartscapeNodes SERVICE | filter id == ' + selector + ' | fields service = toString(id) | limit 2',
+    token, fetcher);
+  assert.ok(services.length === 1 && services[0].service === entity,
+    'The pilot service is not visible. Check the Smartscape ID and identity scope.');
+  const spans = await queryGrail(config, 'fetch spans, from: -30m | filter dt.smartscape.service == ' + selector +
+    ' | summarize count = count()', token, fetcher);
+  assert.ok(spans.length === 1 && Number.isSafeInteger(spans[0].count) && spans[0].count >= 0,
+    'Dynatrace did not return a span count');
+  return { schemaVersion: 1, origin: base, entity, serviceVisible: true,
+    traceCoverage: spans[0].count > 0 ? 'observed' : 'unknown', windowMinutes: 30 };
+}
+
 async function fetchCmdb(serviceNow, fetcher, token) {
   const field = { owner: 'owned_by', support: 'support_group', change: 'change_control',
     criticality: 'business_criticality', ...serviceNow.fields };
@@ -123,8 +161,8 @@ async function fetchCmdb(serviceNow, fetcher, token) {
   const depth = serviceNow.relationshipDepth ?? 0;
   assert.ok(Number.isSafeInteger(depth) && depth >= 0 && depth <= 5, 'CMDB expansion depth must be 0–5');
   const relationFields = ['parent', 'child', 'type', 'sys_id'];
-  const allowedTypes = new Set(serviceNow.relationshipTypeIds ?? []);
-  assert.ok(!depth || (allowedTypes.size > 0 && allowedTypes.size <= 20 && [...allowedTypes].every(id => sysId.test(id))),
+  const allowedTypes = new Set((serviceNow.relationshipTypeIds ?? []).map(normalizedSysId));
+  assert.ok(!depth || (allowedTypes.size > 0 && allowedTypes.size <= 20 && !allowedTypes.has(null)),
     'Select ServiceNow dependency relationship types before expanding the CI scope');
   const relationships = [];
   let frontier = [...ciIds];
@@ -135,28 +173,74 @@ async function fetchCmdb(serviceNow, fetcher, token) {
     const rows = await cmdbRows(serviceNow, 'cmdb_rel_ci', query, relationFields, fetcher, token);
     frontier = [];
     for (const row of rows) {
-      const from = value(row.parent);
-      const to = value(row.child);
-      if (!parents.has(from) || !sysId.test(to ?? '') || (depth && !allowedTypes.has(value(row.type)))) continue;
+      const from = normalizedSysId(row.parent);
+      const to = normalizedSysId(row.child);
+      const typeId = normalizedSysId(row.type);
+      if (!parents.has(from) || !to || (depth && !allowedTypes.has(typeId))) continue;
       if (!ciIds.has(to)) {
         if (level >= depth) continue;
         ciIds.add(to);
         assert.ok(ciIds.size <= 200, 'CMDB dependency scope exceeds 200 configuration items');
         frontier.push(to);
       }
-      relationships.push({ from, to, type: text(label(row.type)) });
+      relationships.push({ from, to, type: text(label(row.type)), typeId });
     }
   }
   const records = await cmdbRows(serviceNow, serviceNow.table ?? 'cmdb_ci_service', 'sys_idIN' + [...ciIds].join(','),
     [...new Set(['sys_id', 'name', 'correlation_id', 'fqdn', ...Object.values(field)])], fetcher, token);
-  const cmdb = records.filter(row => ciIds.has(value(row.sys_id))).map(row => ({
-    id: value(row.sys_id), name: text(label(row.name)), externalId: text(value(row.correlation_id)),
+  const cmdb = records.filter(row => ciIds.has(normalizedSysId(row.sys_id))).map(row => ({
+    id: normalizedSysId(row.sys_id), name: text(label(row.name)), externalId: text(value(row.correlation_id)),
     owner: reference(row[field.owner]), support: reference(row[field.support]), change: reference(row[field.change]),
     criticality: text(label(row[field.criticality])),
     ...(typeof value(row.fqdn) === 'string' && value(row.fqdn).trim() && { fqdn: value(row.fqdn).trim().toLowerCase().replace(/\.$/, '') }),
   }));
   const recordIds = new Set(cmdb.map(ci => ci.id));
   return { cmdb, relationships: relationships.filter(row => recordIds.has(row.from) && recordIds.has(row.to)) };
+}
+
+export async function preflightServiceNow(config, { fetcher = fetch, env = process.env } = {}) {
+  const usesOAuth = Object.hasOwn(config, 'oauth');
+  const optional = ['table', 'fields', 'entryEntity', 'expectedLinks'];
+  requireShape(config, ['schemaVersion', 'origin', 'ciIds', usesOAuth ? 'oauth' : 'tokenEnv',
+    ...optional.filter(field => Object.hasOwn(config, field))]);
+  assert.equal(config.schemaVersion, 1, 'Unsupported ServiceNow preflight configuration');
+  const base = origin(config.origin);
+  assert.ok(Array.isArray(config.ciIds) && config.ciIds.length && config.ciIds.length <= 200 &&
+    config.ciIds.every(id => typeof id === 'string' && sysId.test(id)), 'Set scoped ServiceNow CI sys IDs in ingress-first order');
+  const ciIds = config.ciIds.map(id => id.toLowerCase());
+  const scoped = new Set(ciIds);
+  assert.equal(ciIds.length, scoped.size, 'List each pilot CI only once');
+  if (Object.hasOwn(config, 'table')) assert.match(config.table, fieldName, 'Invalid ServiceNow CI table');
+  if (Object.hasOwn(config, 'fields')) {
+    requireShape(config.fields, ['owner', 'support'].filter(field => Object.hasOwn(config.fields ?? {}, field)));
+    assert.ok(Object.values(config.fields).every(field => typeof field === 'string' && fieldName.test(field)), 'Invalid ServiceNow owner or support field');
+  }
+  if (Object.hasOwn(config, 'entryEntity')) assert.match(config.entryEntity, /^SERVICE-[A-Fa-f0-9]{16}$/, 'Set the Smartscape service ID of the pilot entry');
+  if (usesOAuth) requireShape(config.oauth, ['clientIdEnv', 'clientSecretEnv', ...(Object.hasOwn(config.oauth ?? {}, 'scope') ? ['scope'] : [])]);
+  const { expectedLinks: inputLinks = [] } = config;
+  assert.ok(Array.isArray(inputLinks) && inputLinks.length <= 200, 'Set up to 200 expected ServiceNow relationships');
+  const expectedLinks = inputLinks.map(link => {
+    requireShape(link, ['from', 'to', 'typeId']);
+    assert.ok(Object.values(link).every(id => typeof id === 'string' && sysId.test(id)), 'Use CI and relationship type sys IDs');
+    const [from, to, typeId] = [link.from, link.to, link.typeId].map(id => id.toLowerCase());
+    assert.ok(from !== to && scoped.has(from) && scoped.has(to), 'Expected relationships must connect two scoped pilot CIs');
+    return { from, to, typeId };
+  });
+  const token = await connectorToken(config, fetcher, env);
+  const { cmdb, relationships } = await fetchCmdb({ ...config, ciIds, relationshipDepth: 0 }, fetcher, token);
+  const byId = new Map(cmdb.map(ci => [ci.id, ci]));
+  const entry = byId.get(ciIds[0]);
+  const observedLinks = new Set(relationships.map(link => hash([link.from, link.to, link.typeId])));
+  return {
+    schemaVersion: 1, origin: base, entryCiId: ciIds[0],
+    ...(config.entryEntity && { entryCorrelation: !entry?.externalId ? 'unknown' :
+      entry.externalId.toUpperCase() === config.entryEntity.toUpperCase() ? 'matched' : 'mismatch' }),
+    ownershipReady: ciIds.every(id => byId.get(id)?.owner && byId.get(id)?.support),
+    cis: ciIds.map(id => ({ id, visible: byId.has(id), ownerId: byId.get(id)?.owner?.id ?? null,
+      supportGroupId: byId.get(id)?.support?.id ?? null })),
+    links: expectedLinks.map(({ from, to, typeId }) => ({ from, to, typeId,
+      status: !byId.has(from) || !byId.has(to) ? 'unknown' : observedLinks.has(hash([from, to, typeId])) ? 'observed' : 'missing' })),
+  };
 }
 
 export async function fetchDiscovery(config, { fetcher = fetch, env = process.env } = {}) {
@@ -189,21 +273,26 @@ export async function fetchDiscovery(config, { fetcher = fetch, env = process.en
     : '');
   const results = await Promise.allSettled([
     queryGrail(dynatrace, topologyQuery, dynatraceCredential, fetcher),
-    queryGrail(dynatrace, traceQuery, dynatraceCredential, fetcher),
+    queryGrail(dynatrace, traceQuery, dynatraceCredential, fetcher).then(spans => ({
+      spans, ...(!spans.length && { traceCoverage: { status: 'unknown', reason: 'empty' } }),
+    }), error => {
+      if (!(error instanceof IncompleteGrailResult)) throw error;
+      return { spans: [], traceCoverage: { status: 'unknown', reason: error.reason } };
+    }),
     cmdbResult,
     syntheticQuery ? queryGrail(dynatrace, syntheticQuery, dynatraceCredential, fetcher) : Promise.resolve([]),
   ]);
   const problem = results.find(item => item.status === 'rejected');
   if (problem) throw problem.reason;
-  const [topology, spans, cmdb, syntheticRows] = results.map(item => item.value);
+  const [topology, traces, cmdb, syntheticRows] = results.map(item => item.value);
   const automatic = Boolean(syntheticQuery && !dynatrace.syntheticQuery);
   const synthetics = automatic ? syntheticRows.filter(row => row.enabled === true &&
     /^HTTP_MONITOR-[A-Fa-f0-9]{16}$/.test(row.id ?? '') && row.entity === resolvedEntry.entity)
     .map(({ id, name, entity }) => ({ id, name, entity, automatic: true })) : syntheticRows;
-  return { topology, spans, ...cmdb, synthetics, ...(resolvedEntry && { resolvedEntry }) };
+  return { topology, ...traces, ...cmdb, synthetics, ...(resolvedEntry && { resolvedEntry }) };
 }
 
-export function discoverWorkflows(config, { topology, spans, cmdb, relationships, synthetics = [] }) {
+export function discoverWorkflows(config, { topology, spans, cmdb, relationships, synthetics = [], traceCoverage }) {
   const cis = new Map(cmdb.map(ci => [ci.id, ci]));
   const ciToEntity = new Map();
   const entityToCi = new Map();
@@ -347,7 +436,7 @@ export function discoverWorkflows(config, { topology, spans, cmdb, relationships
   }
   const enrolledEntities = new Set(workflows.flatMap(workflow => [workflow.entry.id,
     ...workflow.edges.flatMap(edge => [edge.from.id, edge.to.id])]));
-  return { workflows, unmatched: unmatched.filter(item => enrolledEntities.has(item.id)),
+  return { workflows, ...(traceCoverage && { traceCoverage }), unmatched: unmatched.filter(item => enrolledEntities.has(item.id)),
     services: [...servicesById.values()].filter(item => enrolledEntities.has(item.id)), ciRecords: cmdb,
     ciOptions: cmdb.map(ci => ({ id: ci.id, name: ci.name })) };
 }

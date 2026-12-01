@@ -181,6 +181,7 @@ export class TrustTopology {
       } else certificate.services.push({ id: value.service, source: 'manual', correction: id });
     }
     return { revision: hash({ snapshot, corrections }), services: snapshot?.services ?? [],
+      ...(snapshot?.traceCoverage && { traceCoverage: { ...snapshot.traceCoverage, at: snapshot.refreshedAt } }),
       workflows: snapshot?.workflows ?? [], cis: snapshot?.ciOptions ?? [], certificates: [...certificates.values()], corrections,
       targetSha256: this.scope(target), windowsStores };
   }

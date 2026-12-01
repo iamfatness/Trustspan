@@ -54,7 +54,8 @@ async function until(label, check, timeout = 80000) {
 }
 
 async function startCoordinator(database = 'release.sqlite') {
-  coordinator = child(process.execPath, ['src/release-server.mjs', join(location, 'coordinator.json'), join(location, database)], true,
+  const coordinatorSource = process.env.TRUSTSPAN_PACKAGED_COORDINATOR ?? '.';
+  coordinator = child(process.execPath, [join(coordinatorSource, 'src/release-server.mjs'), join(location, 'coordinator.json'), join(location, database)], true,
     { ...process.env, KUBECONFIG: join(location, 'coordinator-kubeconfig') });
   await until('the release coordinator', async () => {
     const response = await fetch(service + '/health', { signal: AbortSignal.timeout(1200) }).catch(() => null);
@@ -243,7 +244,7 @@ async function rsaGateway(target) {
   const namespace = JSON.parse((await kubectl('get', 'namespace', target, '-o', 'json')).stdout);
   const cluster = JSON.parse((await kubectl('get', 'namespace', 'kube-system', '-o', 'json')).stdout);
   const { releases } = await request(target, 'reviewer');
-  assert.equal(releases.length, (Number(ordinal) - 1) * 2, 'RSA release history did not persist between rehearsals');
+  assert.equal(releases.length, (Number(ordinal) - 1) * 3, 'RSA release history did not persist between rehearsals');
   continuity[target] = { namespace: digest(namespace.metadata.uid), cluster: digest(cluster.metadata.uid), priorReleases: releases.length };
   const count = (app, revision) => (app.status?.history ?? []).filter(item => item.revision === revision).length;
   const baseline = async () => {
@@ -254,7 +255,7 @@ async function rsaGateway(target) {
   };
   const preview = async (variant, phase) => {
     const observation = await gatewayObserve(target, 'preview-' + variant, variant, phase);
-    if (variant !== 'affected') expectPassingObservation(observation, target + ' ' + variant + ' preview');
+    if (variant !== 'affected' && variant !== 'stale') expectPassingObservation(observation, target + ' ' + variant + ' preview');
     return observation;
   };
   const candidate = async (variant, recovery = 'recovery') => ({
@@ -271,6 +272,14 @@ async function rsaGateway(target) {
   assert.equal(blocked.finding, 'upstream-rsa-retirement');
   await request(target, 'operator', '/' + blocked.releaseId + '/promote', {}, undefined, 409);
   await save(target, blocked, 'blocked', 'rsa-blocked');
+  const stale = await candidate('stale');
+  assert.equal(payload(stale.candidate).checks.find(check => check.id === 'upstream-tls').reason, 'untrusted-chain');
+  const staleClient = await propose(target, stale);
+  assert.equal(staleClient.status, 'blocked');
+  assert.equal(staleClient.finding, 'upstream-tls');
+  await request(target, 'operator', '/' + staleClient.releaseId + '/promote', {}, undefined, 409);
+  assert.equal((await application(target)).spec.source.targetRevision, git('baseline'));
+  await save(target, staleClient, 'blocked', 'rsa-stale-client');
   const unsafe = await candidate('candidate', 'affected');
   await request(target, 'operator', '', { target, proposal: unsafe }, undefined, 409);
 

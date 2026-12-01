@@ -17,6 +17,7 @@ elif [[ "$operation" =~ ^[123]$ ]]; then
     -v "$PWD:$PWD:ro" -v "$state:$state" -v "$proof:$proof" -w "$PWD" \
     --env "KUBECONFIG=$state/kubeconfig" --env "TRUSTSPAN_HTTPS_GATE=$state/build/https-gate" \
     --env "TRUSTSPAN_BC_CLASSPATH=$PWD/java/target/dependency/*" \
+    --env TRUSTSPAN_PACKAGED_COORDINATOR \
     --env "GITHUB_SHA=${GITHUB_SHA:-$(git rev-parse HEAD)}" \
     trustspan-release-runner:v06 test/control/rehearse.mjs "$state" "$proof" "$operation" "${@:4}"
 else
