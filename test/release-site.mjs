@@ -606,8 +606,9 @@ assert.match(release, /a standby marks an interrupted alert unconfirmed after an
 assert.match(release, /includes the operator trial facilitator and mixed-estate restore rehearsal in the verified CLI archive/);
 assert.match(release, /the request and independent signed rollback approval through separate sessions in the incident console/);
 assert.match(release, /the inbox detects changes to applied incident results and keeps the open incident/);
-assert.match(html, /a snapshot taken during ingestion, the held standby served 20,832 authorized assets and 24 incidents/);
-assert.match(html, /Windows loopback run from the public RC 15 archive accepted 13,722 signed checks/);
+assert.match(html, /Windows loopback run from the public RC 18 archive accepted 14,118 signed checks/);
+assert.match(html, /615 ms p95 across 1,763 samples/);
+assert.match(html, /served 20,832 authorized assets and 24 open incidents while awaiting reconciliation/);
 assert.ok(html.includes('/blob/v2.0.0-rc.18/docs/trust-operations.md#search-enterprise-inventory">Run the estate restore rehearsal'));
 assert.match(platform, /follow every required check in the recovery checklist/);
 console.log('The 2.0 candidate, stable 1.1 release, signed evidence, and verification guide are linked.');
