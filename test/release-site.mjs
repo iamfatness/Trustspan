@@ -605,6 +605,7 @@ assert.match(release, /a required settlement check can hold the checkout inciden
 assert.match(release, /a standby marks an interrupted alert unconfirmed after an abrupt primary stop/);
 assert.match(release, /includes the operator trial facilitator and mixed-estate restore rehearsal in the verified CLI archive/);
 assert.match(html, /a snapshot taken during ingestion, the held standby served 20,832 authorized assets and 24 incidents/);
+assert.match(html, /Windows loopback run from the public RC 15 archive accepted 13,722 signed checks/);
 assert.ok(html.includes('/blob/v2.0.0-rc.15/docs/trust-operations.md#search-enterprise-inventory">Run the estate restore rehearsal'));
 assert.match(platform, /follow every required check in the recovery checklist/);
 console.log('The 2.0 candidate, stable 1.1 release, signed evidence, and verification guide are linked.');
