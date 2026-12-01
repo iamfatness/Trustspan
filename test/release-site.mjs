@@ -71,14 +71,21 @@ const dashboard = get('/demo/dashboard/');
 assert.equal(dashboard.status, 200);
 assert.equal(get('/demo/dashboard').headers.get('location'), 'https://trustspan.app/demo/dashboard/');
 assert.match(dashboard.headers.get('Content-Security-Policy'), /script-src 'self'; connect-src 'self'/);
-assert.match(await dashboard.text(), /id="workspace-title" tabindex="-1">Trust dashboard/);
+const dashboardHtml = await dashboard.text();
+assert.match(dashboardHtml, /id="workspace-title" tabindex="-1">Trust dashboard/);
+assert.match(dashboardHtml, /href="\/demo\/" id="checkout-feature-action">Work the checkout incident/);
 assert.match(get('/demo/workspace.mjs').headers.get('Content-Type'), /^text\/javascript/);
 assert.match(get('/demo/workspace-data.mjs').headers.get('Content-Type'), /^text\/javascript/);
 assert.equal(get('/demo').headers.get('location'), 'https://trustspan.app/demo/');
 const demo = get('/demo/');
 assert.equal(demo.status, 200);
 assert.match(demo.headers.get('Content-Security-Policy'), /script-src 'self'; connect-src 'self'/);
-assert.match(await demo.text(), /<script type="module" src="\/demo\/checkout\.mjs"><\/script>/);
+const checkoutHtml = await demo.text();
+assert.match(checkoutHtml, /<script type="module" src="\/demo\/checkout\.mjs"><\/script>/);
+for (const detail of ['Customer payment path', 'Dynatrace · Which service is affected?', 'ServiceNow CMDB · Who responds?',
+  'Slack or Teams · What reaches the team?', 'Incident timeline', 'The integration records below are illustrative.']) {
+  assert.ok(checkoutHtml.includes(detail), detail);
+}
 assert.match(get('/demo/checkout.css').headers.get('Content-Type'), /^text\/css/);
 const script = get('/demo/checkout.mjs');
 assert.match(script.headers.get('Content-Type'), /^text\/javascript/);

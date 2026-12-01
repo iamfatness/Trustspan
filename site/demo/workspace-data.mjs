@@ -7,6 +7,13 @@ export const scenarios = [
     environment: 'Production', status: 'Change needed', tone: 'pending',
     impact: 'The current ingress certificate expires soon. Customers can still sign in.',
     href: '#certificate', type: 'Change',
+    firstAction: 'Rehearse the replacement against the portal hostname and full certificate chain before requesting approval.',
+    investigation: [
+      ['Customer path', 'Customer browser → portal TLS ingress → identity provider → account home.'],
+      ['Certificate inventory', 'Illustrative record CERT-0187 tracks the certificate for portal.example. It expires in 48 hours, while customer sign-in still works.'],
+      ['ServiceNow ownership', 'Illustrative CMDB record CI-PORTAL-021 assigns portal ingress to Edge platform. Change CHG004294 requires independent approval before rollout.'],
+      ['What proves the change', 'East and West both see the replacement certificate, accept its chain, and complete customer sign-in.'],
+    ],
     steps: [
       ['Rehearse replacement', 'The candidate certificate matches the portal hostname and presents the complete chain.'],
       ['Record independent approval', 'The staged replacement and verification plan have been approved in the simulation.'],
@@ -21,6 +28,13 @@ export const scenarios = [
     environment: 'Production', status: 'Open incident', tone: 'blocked',
     impact: 'The order verifier rejects the retired signing key. New partner orders are waiting.',
     href: '#partner', type: 'Incident',
+    firstAction: 'Acknowledge the incident so the team that owns order intake can review the rejected signature and confirm the approved successor key.',
+    investigation: [
+      ['Order path', 'Partner sends POST /partner/orders → intake gateway → Orders verifier → order acknowledgment.'],
+      ['Dynatrace observation', 'Illustrative trace TR-ORD-042 reaches the verifier over healthy HTTPS. The verifier rejects the order signature because the retired key is still in use.'],
+      ['ServiceNow ownership', 'Illustrative CMDB record CI-ORD-042 routes the case to Partner integrations.'],
+      ['What proves recovery', 'An order signed by the successor is accepted and acknowledged. A control check confirms the retired key is rejected.'],
+    ],
     steps: [
       ['Acknowledge incident', 'Partner integrations is reviewing the rejected order signature.'],
       ['Load approved key', 'The verifier loaded the approved successor. An HTTPS success alone does not verify order intake.'],

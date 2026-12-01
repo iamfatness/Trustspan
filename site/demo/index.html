@@ -34,22 +34,35 @@
     </nav>
     <main class="demo" id="main" tabindex="-1">
       <header class="demo-intro">
-        <h1>Incidents</h1>
-        <p class="notice">Recover customer checkout using simulated actions and signed fixture evidence.</p>
+        <h1 id="checkout-title">Checkout can’t authorize payment</h1>
+        <p class="notice">Harbor &amp; Pine · Production checkout · Incident TS-1042 · Simulated environment</p>
+        <p class="case-intro">A shopper reaches the payment screen, but the order never completes. You’re on the Payments support team. Find which dependency failed, work through the approved changes, and prove checkout works from both regions.</p>
+        <a href="#incident-title">Jump to incident response</a>
       </header>
+      <section class="case-path" aria-labelledby="path-title">
+        <div class="demo-heading"><h2 id="path-title">Customer payment path</h2><p class="notice" id="path-status">Payment blocked</p></div>
+        <ol class="case-dependencies">
+          <li><strong>Customer browser</strong><span id="path-browser">Checkout opened</span></li>
+          <li><strong>Regional DNS</strong><span id="path-dns">West resolves to retired address</span></li>
+          <li><strong>Checkout API</strong><span id="path-api">Passes credential to gateway</span></li>
+          <li><strong>Payment gateway</strong><span id="path-gateway">Revoked credential rejected</span></li>
+        </ol>
+      </section>
       <div class="demo-grid">
         <section class="incident-detail" aria-labelledby="incident-title">
           <div class="demo-heading">
-            <h2 id="incident-title">Checkout incident</h2>
+            <h2 id="incident-title" tabindex="-1">Checkout incident</h2>
             <p id="incident-state" class="demo-state" data-tone="blocked">Trust broken</p>
           </div>
           <dl class="incident-facts demo-facts">
             <dt>Business impact</dt>
             <dd id="impact">Customers can't authorize payment.</dd>
             <dt>Responsible team</dt>
-            <dd>Payments support</dd>
-            <dt>Failing trust check</dt>
-            <dd>Payment gateway rejected the revoked checkout credential.</dd>
+            <dd>Payments support · ServiceNow checkout service</dd>
+            <dt>First confirmed failure</dt>
+            <dd id="first-failure">East checkout used a revoked payment credential.</dd>
+            <dt id="holding-label">What keeps it open</dt>
+            <dd id="holding-check">East payment failed. West DNS still points to a retired address.</dd>
           </dl>
           <div class="demo-next">
             <h3>Next safe action</h3>
@@ -72,10 +85,44 @@
             <li><div><h3>West DNS resolver</h3><p id="dns-detail">Waiting for signed DNS evidence.</p></div><strong id="dns-state" data-tone="blocked">Mismatch</strong></li>
             <li><div><h3>West checkout</h3><p id="west-detail">Waiting for a fresh signed result.</p></div><strong id="west-state" data-tone="pending">Missing</strong></li>
           </ul>
+          <p class="demo-proof-rule">Close this incident after both locations authorize payment, West resolves the approved address, and both locations reject the revoked credential.</p>
           <div class="actions demo-footer">
             <a id="demo-report" href="/demo/checkout-evidence.json" class="demo-link-button" download hidden>Download signed demo report</a>
             <button id="reset-demo" class="plain" type="button" disabled>Reset demo</button>
           </div>
+        </section>
+      </div>
+      <div class="demo-grid case-investigation">
+        <section class="incident-detail" aria-labelledby="sources-title">
+          <h2 id="sources-title">How Trustspan connected the evidence</h2>
+          <p class="notice">The integration records below are illustrative. The recovery checks use the signed demo fixture.</p>
+          <div class="case-source-list">
+            <details open>
+              <summary>Dynatrace · Which service is affected?</summary>
+              <p>The <code>POST /checkout/authorize</code> trace connects Checkout API to Payment Gateway. Trustspan uses that dependency to associate the gateway rejection with the customer payment workflow.</p>
+            </details>
+            <details>
+              <summary>ServiceNow CMDB · Who responds?</summary>
+              <p>The Checkout API service maps to <code>CI-CKO-017</code> in this example. Its support group owns the incident. DNS operations owns the regional record correction, and Payments support remains accountable for recovery.</p>
+            </details>
+            <details>
+              <summary>Slack or Teams · What reaches the team?</summary>
+              <div class="case-notification">
+                <strong id="notification-title">TS-1042 · Checkout authorization blocked</strong>
+                <p id="notification-copy">East rejected the checkout credential. West still resolves to the retired gateway. Assigned to Payments support.</p>
+                <a href="#incident-title">Open incident response</a>
+              </div>
+            </details>
+            <details>
+              <summary>Change review · What can the operator apply?</summary>
+              <p><code>CHG004281</code> approves the replacement payment credential. <code>CHG004287</code> approves the West DNS address correction. In this walkthrough you replay those approved actions. The signed checks decide whether either change restored a customer's ability to pay.</p>
+            </details>
+          </div>
+        </section>
+        <section class="incident-detail" aria-labelledby="timeline-title">
+          <h2 id="timeline-title">Incident timeline</h2>
+          <p class="notice">Times are UTC. Entries appear as you collect evidence or replay an approved change.</p>
+          <ol id="checkout-timeline" class="case-timeline"></ol>
         </section>
       </div>
     </main>
