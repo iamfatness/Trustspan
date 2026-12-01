@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { setImmediate } from 'node:timers/promises';
+import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { discoveryWorker } from '../src/trust-integrations.mjs';
 import { fetchDiscovery, preflightDynatrace, preflightServiceNow } from '../src/trust-discovery.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
@@ -67,7 +67,12 @@ assert.equal(attempts.length, 6, 'A held coordinator cannot start another batch'
 
 const db = new DatabaseSync(':memory:');
 try {
+  db.exec('CREATE TABLE trust_notifications (id TEXT PRIMARY KEY,scope TEXT NOT NULL,next_attempt INTEGER NOT NULL,' +
+    ' attempts INTEGER NOT NULL DEFAULT 0,sent_at TEXT,document TEXT NOT NULL)');
+  db.prepare('INSERT INTO trust_notifications (id,scope,next_attempt,sent_at,document) VALUES (?,?,?,?,?)')
+    .run('historical', 'north', 0, '2026-01-01T00:00:00.000Z', JSON.stringify({ workflow: 'historical' }));
   const operations = new TrustOperations(db, new Map(targets.map(id => [id, { selected: { targetSha256: id } }])));
+  assert.equal(db.prepare('SELECT confirmed_at FROM trust_notifications WHERE id=?').get('historical').confirmed_at, null);
   const record = db.prepare('INSERT INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)');
   record.run('opening', 'north', 1200, JSON.stringify({ workflow: 'checkout' }));
   record.run('recovery', 'north', 1000, JSON.stringify({ workflow: 'checkout' }));
@@ -105,6 +110,25 @@ try {
   }
   await operations.deliver('north', notifications, receiver, 2001);
   assert.deepEqual(events, [['checkout', 'opened'], ['returns', 'opened'], ['checkout', 'recovered']]);
+
+  record.run('confirmed-later', 'north', 0, event('delayed-checkout', 'opened'));
+  const started = Promise.withResolvers();
+  const respond = Promise.withResolvers();
+  const batchWithClock = operations.deliver('north', notifications, async () => {
+    started.resolve();
+    await respond.promise;
+    return new Response(null, { status: 204 });
+  });
+  await started.promise;
+  const getConfirmation = db.prepare('SELECT sent_at,confirmed_at FROM trust_notifications WHERE id=?');
+  assert.equal(getConfirmation.get('confirmed-later').confirmed_at, null);
+  await delay(15);
+  const responseTime = Date.now();
+  respond.resolve();
+  await batchWithClock;
+  const saved = getConfirmation.get('confirmed-later');
+  assert.ok(Date.parse(saved.confirmed_at) >= responseTime);
+  assert.ok(saved.confirmed_at > saved.sent_at);
 } finally {
   db.close();
 }

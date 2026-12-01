@@ -80,7 +80,7 @@ Use **Copy link** to hand off an exact record. The recipient signs in to the sam
 
 While **Incidents** is visible, the console checks the current page of applied results about every ten seconds. **Incident list updates available** means those results have changed. Save any response you are writing, then refresh when ready. The check leaves the incident and draft in place, and it pauses while the tab is hidden.
 
-The incident shows the enrolled business operation, who to call, affected client checks, notification delivery, and the next safe action. A queued or retrying notification remains visible. When a delivery attempt finds no matching route, the console directs the operator to contact the team and have an integration administrator check the route. The recovery checklist lists each affected path and location, including enrolled business assertions and retired credential rejection. An affected check is verified only when the same location provides qualifying evidence collected after the break. The checklist also shows the current status and support team for every other required check. A check without passing evidence can still hold recovery open after the affected checks pass. Recovered records show the checks recorded at closure. Operators acknowledge the incident and record mitigation in the same view. Readers can download the signed incident report.
+The incident shows the enrolled business operation, who to call, affected client checks, notification delivery, and the next safe action. A queued or retrying notification remains visible. When a delivery attempt finds no matching route, the console directs the operator to contact the team and have an integration administrator check the route. The recovery checklist lists each affected path and location, including enrolled business assertions and retired credential rejection. An affected check is verified only when the same location provides qualifying evidence collected after the break. The checklist also shows the current status and support team for every other required check. A check without passing evidence can still hold recovery open after the affected checks pass. Recovered records show the checks recorded at closure. Operators acknowledge the incident and record mitigation in the same view. Readers can download the signed incident report and [measure it offline](#measure-a-verified-incident-offline).
 
 Open incidents on the same target are grouped when current, independently signed verifier observations show the same credential and issuer rejected for the same revocation, expiry, or retirement reason. If a continuing failure changes, the inbox reevaluates the group and retains the incident history. A shared credential fingerprint without matching current verifier evidence appears as a suspected relationship. A related alert does not change another incident's response history or recovery checks. After an upgrade, grouping is rebuilt on the next monitoring pass when the coordinator can write.
 
@@ -866,6 +866,18 @@ Verify a downloaded record with previously trusted verification files. A rollout
 node src/trust-verify.mjs workflow-rehearsal rehearsal.json east-verification.json
 node src/trust-verify.mjs trust-rollout rollout.json east-verification.json west-verification.json
 ~~~
+
+### Measure a verified incident offline
+
+Download the signed incident and use the target's verification file to calculate pilot measurements locally.
+
+```sh
+node src/trust-incident-metrics.mjs checkout-incident.json verification.json
+```
+
+Detection and recovery durations start at the earliest affected cutoff recorded in the opening evidence. The cutoff can be a qualifying failure or an expired coverage deadline. For routing, the coordinator records when all configured destinations confirm the opening notice. Older delivery records retain their delivery status and report an unknown routing duration when that confirmation timestamp is unavailable.
+
+The result includes the incident digest, workflow revision, freshness window and counts of required path and observer pairs at opening and verified recovery. Current failure receipts can contribute to coverage. Missing owners, missing evidence, stale evidence, and inconclusive checks appear separately. Keep the original signed incident with the measurements and record whether it came from a fixture, owned staging, or a customer environment.
 
 ### Run an emergency rotation
 

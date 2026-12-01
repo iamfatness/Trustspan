@@ -17,6 +17,7 @@ import { signDecision } from '../../src/trust-decisions.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
 import { signWindowsStores } from '../../src/trust-windows-store.mjs';
 import partnerScenario from '../../fixtures/partner-outage.v1.json' with { type: 'json' };
 
@@ -906,6 +907,11 @@ try {
     return payload.deliveries.some(delivery => delivery.kind === 'trust-incident-recovered' && delivery.deliveredAt) ? report : null;
   });
   assert.equal(verifyTrustExport(partnerRecovery, 'trust-incident', verifying).recoveryVerified, true);
+  const measures = verifyIncidentMetrics(partnerRecovery, verifying);
+  assert.equal(measures.openingNotice, 'confirmed');
+  assert.ok(measures.routingMs !== null && measures.recoveryMs !== null);
+  assert.equal(measures.openingCoverage.missingEvidencePairs, 1);
+  assert.equal(measures.recoveryCoverage.coveredPairs, 4);
   const recoveredPartner = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]).payload;
   assert.deepEqual(recoveredPartner.events[0].recipients, [partnerOwner]);
   assert.deepEqual(recoveredPartner.actions.map(action => action.type), ['acknowledged', 'mitigation']);

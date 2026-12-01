@@ -305,6 +305,12 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.equal(payload.targetSha256, scope.selected.targetSha256);
     assert.ok(payload.events.length > 0 && payload.events[0].open && payload.events.length === payload.checks.length,
       'Incident timeline is incomplete');
+    for (const delivery of payload.deliveries ?? []) {
+      if (!Object.hasOwn(delivery, 'confirmedAt')) continue;
+      assert.ok(Number.isSafeInteger(delivery.attempts) && delivery.attempts > 0 &&
+        Number.isFinite(Date.parse(delivery.deliveredAt)) && Number.isFinite(Date.parse(delivery.confirmedAt)) &&
+        delivery.deliveredAt <= delivery.confirmedAt && delivery.confirmedAt <= payload.at, 'Invalid notification confirmation time');
+    }
     let previous = '';
     const affectedPairs = new Map();
     const tracksIncidentScope = payload.events.filter(event => event.open).every(event => Array.isArray(event.affected));
