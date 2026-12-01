@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { connect, createServer } from 'node:tls';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -74,6 +74,81 @@ const namePolicy = { name: host, zone: 'ad.example', recordType: 'A', requireDns
 const location = 'branch-office';
 let submissions = 0;
 
+async function incidentRollbackBrowser(origin, incident, operatorToken, approverToken) {
+  const { chromium } = await import(pathToFileURL(process.env.TRUSTSPAN_PLAYWRIGHT).href);
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  try {
+    const url = new URL('/incidents', origin);
+    url.search = new URLSearchParams({ target, workflow, incident });
+    async function open(token, width) {
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      page.setDefaultTimeout(15_000);
+      await page.goto(url.href);
+      await page.getByLabel('Role token').fill(token);
+      await page.getByRole('button', { name: 'Connect', exact: true }).click();
+      const detail = page.locator('#incident-detail');
+      await detail.getByRole('heading', { name: 'Windows rollback approval' }).waitFor();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      return { page, detail };
+    }
+    function posted(page, suffix) {
+      return page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith(suffix));
+    }
+    const requester = await open(operatorToken, 390);
+    return {
+      async propose(reason) {
+        const { page, detail } = requester;
+        await detail.getByText('IIS · ' + host + ' · Port 443', { exact: true }).click();
+        await detail.getByLabel('Rollback reason').fill(reason);
+        const response = posted(page, '/incident-rollback');
+        await detail.getByRole('button', { name: 'Request rollback approval' }).click();
+        const pending = await response;
+        const result = await pending.json();
+        assert.equal(pending.status(), 201, result.error);
+        const downloaded = page.waitForEvent('download');
+        await detail.getByRole('button', { name: 'Download rollback approval request' }).click();
+        assert.deepEqual(JSON.parse(readFileSync(await (await downloaded).path(), 'utf8')), result.proposal);
+        return result;
+      },
+      async approve(signed) {
+        const { page, detail } = await open(approverToken, 1440);
+        const changes = detail.locator('section').filter({ has: page.getByRole('heading', { name: 'Windows rollback approval' }) });
+        const panel = changes.locator('details');
+        const summary = panel.locator('summary');
+        assert.equal(await summary.innerText(), host + ' · Awaiting independent approval');
+        await summary.focus();
+        await summary.press('Enter');
+        const reviewFile = panel.getByLabel('Signed rollback approval');
+        await reviewFile.setInputFiles({ name: 'signed-approval.json', mimeType: 'application/json',
+          buffer: Buffer.from(JSON.stringify(signed)) });
+        const response = posted(page, '&operation=approve');
+        await panel.getByRole('button', { name: 'Submit signed rollback approval' }).click();
+        const approved = await response;
+        const result = await approved.json();
+        assert.equal(approved.status(), 200, result.error);
+        await panel.getByText('Independent approval recorded', { exact: true }).waitFor();
+        assert.equal(await summary.innerText(), host + ' · Approved');
+        assert.equal(await panel.getByRole('button', { name: 'Download rollback approval request' }).count(), 0);
+        assert.ok(await summary.evaluate(node => node === document.activeElement));
+        if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+          for (const width of [390, 1440]) {
+            await page.setViewportSize({ width, height: 900 });
+            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+            await detail.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'incident-approval-' + width + '.png') });
+          }
+        }
+        await requester.page.getByRole('button', { name: 'Refresh', exact: true }).click();
+        await requester.detail.getByText(host + ' · Approved', { exact: true }).waitFor();
+        return result;
+      },
+      close: () => browser.close(),
+    };
+  } catch (error) {
+    await browser.close();
+    throw error;
+  }
+}
+
 async function approveIncidentRollbackOverHttp(input) {
   const operatorToken = randomBytes(32).toString('hex');
   const approverToken = randomBytes(32).toString('hex');
@@ -90,6 +165,7 @@ async function approveIncidentRollbackOverHttp(input) {
       TRUSTSPAN_INTEGRATIONS_CONFIG: '', TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: 'a'.repeat(64), KUBECONFIG: kubeconfig },
   });
   const closed = once(server, 'close');
+  let browser;
   let output = '';
   for (const stream of [server.stdout, server.stderr]) stream.on('data', chunk => { output = (output + chunk).slice(-2000); });
   try {
@@ -120,7 +196,10 @@ async function approveIncidentRollbackOverHttp(input) {
     const unrelated = await request(operatorToken, workflowRoute + 'incident-rollback',
       { ...input, deployment: hash('unrelated deployment') }, 409);
     assert.match(unrelated.error, /affected path/);
-    const pending = await request(operatorToken, workflowRoute + 'incident-rollback', input, 201);
+    if (process.env.TRUSTSPAN_PLAYWRIGHT) {
+      browser = await incidentRollbackBrowser('http://127.0.0.1:' + port, input.incident, operatorToken, approverToken);
+    }
+    const pending = browser ? await browser.propose(input.reason) : await request(operatorToken, workflowRoute + 'incident-rollback', input, 201);
     assert.equal(pending.status, 'pending');
     const rollback = pending.proposal;
     const staged = (await request(approverToken, incidentRoute)).response.rollbackRequests;
@@ -132,7 +211,7 @@ async function approveIncidentRollbackOverHttp(input) {
     const signed = seal(payload, approvalKey.privateKey);
     await request(operatorToken, changeRoute + 'approve', signed, 403);
     await request(approverToken, changeRoute + 'approve', seal(payload, intruder.privateKey), 409);
-    const approved = await request(approverToken, changeRoute + 'approve', signed);
+    const approved = browser ? await browser.approve(signed) : await request(approverToken, changeRoute + 'approve', signed);
     assert.equal(approved.status, 'approved');
     assert.equal(approved.approval.actor, approver.id);
     const recorded = (await request(operatorToken, incidentRoute)).response.rollbackRequests;
@@ -140,8 +219,12 @@ async function approveIncidentRollbackOverHttp(input) {
     assert.equal((await request(operatorToken, changeRoute + 'queue', {})).status, 'queued');
     return rollback;
   } finally {
-    if (server.exitCode === null && server.signalCode === null) server.kill();
-    await closed;
+    try {
+      await browser?.close();
+    } finally {
+      if (server.exitCode === null && server.signalCode === null) server.kill();
+      await closed;
+    }
   }
 }
 

@@ -82,7 +82,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/recovery-scenarios"
           node test/control/artifact-admission.mjs
       - run: node test/control/issuer-actions.mjs
-      - run: node test/control/adcs-actions.mjs
       - run: node test/control/windows-fleet.mjs
       - run: node test/control/managed-keys.mjs
       - run: node test/control/aws-kms.mjs
@@ -115,6 +114,7 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/trustspan-browser" --ignore-scripts playwright@1.60.0
           export TRUSTSPAN_PLAYWRIGHT="$RUNNER_TEMP/trustspan-browser/node_modules/playwright/index.mjs"
+          node test/control/adcs-actions.mjs
           node test/control/console-smoke.mjs
           node test/control/estate-search.mjs
           TRUSTSPAN_ESTATE_SOAK_SECONDS=6 node test/control/estate-search.mjs --http --failover
