@@ -4,35 +4,12 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash } from './release-state.mjs';
-import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
+import { measureWorkflowCoverage } from './trust-workflow-coverage.mjs';
 
 function elapsed(from, to) {
   const duration = Date.parse(to) - Date.parse(from);
   return Number.isFinite(duration) && duration >= 0 ? duration : null;
-}
-
-function measuredCoverage(snapshot, at) {
-  if (!snapshot || !Number.isSafeInteger(snapshot.maxAgeSeconds) || snapshot.maxAgeSeconds <= 0) return null;
-  const freshnessSeconds = snapshot.maxAgeSeconds;
-  const pairs = snapshot.paths.flatMap(({ path, owner, ...item }) => pathChecks(item).map(check => {
-    const durations = [check, ...(check.outcome ? [check.outcome] : []), ...(check.decisions ?? [])]
-      .map(receipt => receipt.evidence ? elapsed(receipt.observedAt, at) : null);
-    const ownerRecorded = Boolean(owner?.id);
-    const missingEvidence = durations.some(value => value === null);
-    const staleEvidence = durations.some(value => value !== null && value >= freshnessSeconds * 1000);
-    const inconclusive = !missingEvidence && !staleEvidence && check.status === 'unverified';
-    return { path: path.id, observer: check.vantage ?? null, ownerRecorded, missingEvidence, staleEvidence, inconclusive };
-  }));
-  return {
-    at, workflowRevision: snapshot.version, freshnessSeconds, requiredPairs: pairs.length,
-    coveredPairs: pairs.filter(pair => pair.ownerRecorded && !pair.missingEvidence && !pair.staleEvidence && !pair.inconclusive).length,
-    missingOwnerPairs: pairs.filter(pair => !pair.ownerRecorded).length,
-    missingEvidencePairs: pairs.filter(pair => pair.missingEvidence).length,
-    staleEvidencePairs: pairs.filter(pair => pair.staleEvidence).length,
-    inconclusivePairs: pairs.filter(pair => pair.inconclusive).length,
-    pairs,
-  };
 }
 
 export function verifyIncidentMetrics(document, scope, now = Date.now()) {
@@ -60,8 +37,8 @@ export function verifyIncidentMetrics(document, scope, now = Date.now()) {
     openedAt: opening.at, routingConfirmedAt: confirmedAt, verifiedRecoveryAt: recoveredAt,
     detectionMs: elapsed(cutoff?.since, opening.at), routingMs: elapsed(opening.at, confirmedAt),
     recoveryMs: elapsed(cutoff?.since, recoveredAt),
-    openingCoverage: measuredCoverage(openingSnapshot, opening.at),
-    recoveryCoverage: recoveredAt ? measuredCoverage(payload.checks.at(-1), recoveredAt) : null,
+    openingCoverage: measureWorkflowCoverage(openingSnapshot, opening.at),
+    recoveryCoverage: recoveredAt ? measureWorkflowCoverage(payload.checks.at(-1), recoveredAt) : null,
   };
 }
 

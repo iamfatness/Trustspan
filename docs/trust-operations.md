@@ -872,6 +872,16 @@ node src/trust-verify.mjs workflow-rehearsal rehearsal.json east-verification.js
 node src/trust-verify.mjs trust-rollout rollout.json east-verification.json west-verification.json
 ~~~
 
+### Measure workflow coverage offline
+
+Download the signed workflow-health export and the trusted verification configuration for its target. Use the same command before a pilot fault and after its recovery.
+
+```sh
+node src/trust-workflow-coverage.mjs checkout-live-health.json verification.json
+```
+
+The report records the workflow revision, freshness window, and coverage denominator. A required path and observer pair counts as covered when it has a recorded support owner and fresh, conclusive evidence for its required checks. A fresh, verified failure can supply coverage. Unknown and stale evidence are reported separately and can overlap when a pair needs several receipts. The output also identifies pairs that inherit support ownership from the workflow.
+
 ### Measure a verified incident offline
 
 Download the signed incident and use the target's verification file to calculate pilot measurements locally.
