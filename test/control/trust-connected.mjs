@@ -198,8 +198,6 @@ try {
           { from: 'SERVICE-partner-gateway', to: 'SERVICE-control-partner', fromName: 'Order intake', toName: 'Control partner' },
           { from: 'SERVICE-partner', to: 'SERVICE-order-intake', fromName: 'Trading partner', toName: 'Internal order acknowledgment' });
         tables.traces.push({ trace: 'partner-order', span: 'order-gateway', entity: 'SERVICE-partner-gateway', route: '/partner-orders', at },
-          { trace: 'partner-order', span: 'trading-partner', parent: 'order-gateway', entity: 'SERVICE-partner', at },
-          { trace: 'partner-order', span: 'order-ack', parent: 'trading-partner', entity: 'SERVICE-order-intake', at },
           { trace: 'partner-order', span: 'control-partner', parent: 'order-gateway', entity: 'SERVICE-control-partner', at });
         assert.ok(Object.hasOwn(tables, query));
         return send({ state: 'SUCCEEDED', result: { records: tables[query] } });
@@ -775,18 +773,33 @@ try {
     notifications: [{ id: 'partner-on-call', type: 'teams', group: partnerOwner }],
   }, credentials: { 'route:partner-on-call': origin + '/teams?sig=fixture-partner' } });
   assert.equal(partnerConfig.status, 200, await partnerConfig.text());
-  const partnerDiscovery = await until('partner dependency discovery', async () => {
+  const [partnerFrom, partnerTo] = partnerScenario.paths.partner;
+  const partnerDraft = (state, source) => {
+    const draft = state.snapshot?.workflows.find(item => item.id === partnerWorkflowId);
+    const edge = draft?.edges.find(row => row.from.id === partnerFrom && row.to.id === partnerTo);
+    return !state.discovery.refreshing && edge?.sources.includes(source) ? { snapshotHash: state.snapshotHash, draft, edge } : null;
+  };
+  const suggestedPartner = await until('partner topology without spans', async () => partnerDraft(await api(''), 'topology'));
+  assert.deepEqual(suggestedPartner.edge.sources, ['topology']);
+  const partnerMap = await (await setup('topology', 'operator')).json();
+  const confirmedPartner = await setup('topology', 'operator', {
+    revision: partnerMap.revision, kind: 'path', id: '',
+    value: { workflow: partnerWorkflowId, from: partnerFrom, to: partnerTo, hidden: false },
+  });
+  assert.equal(confirmedPartner.status, 200, await confirmedPartner.text());
+  assert.equal((await setup('discover', 'operator', {})).status, 202);
+  const partnerDiscovery = await until('operator-verified partner dependency after refresh', async () => {
     const state = await api('');
-    const draft = state.snapshot.workflows.find(item => item.id === partnerWorkflowId);
-    return !state.discovery.refreshing && draft ? { snapshotHash: state.snapshotHash, draft } : null;
+    return partnerDraft(state, 'manual');
   });
   const edge = ([from, to]) => partnerDiscovery.draft.edges.find(row => row.from.id === from && row.to.id === to);
   const gatewayPath = edge(partnerScenario.paths.gateway);
   const partnerPath = edge(partnerScenario.paths.partner);
   const controlPath = edge(partnerScenario.paths.control);
   const internalPath = edge(partnerScenario.paths.internal);
-  assert.ok(gatewayPath.sources.includes('configured-entry') && partnerPath.sources.includes('trace') &&
-    controlPath.sources.includes('trace') && internalPath.sources.includes('trace'));
+  assert.ok(gatewayPath.sources.includes('configured-entry') && controlPath.sources.includes('trace') &&
+    internalPath.sources.includes('topology'));
+  assert.deepEqual([...partnerPath.sources].sort(), ['manual', 'topology']);
   assert.equal(internalPath.from.id, partnerPath.to.id);
   assert.equal(partnerPath.to.ci.support.id, partnerOwner);
   const partnerDecision = { profile: 'signed-webhook', action: partnerGrant.action, source: 'partner-request-verifier',
@@ -887,7 +900,7 @@ try {
   assert.deepEqual(recoveredPartner.actions.map(action => action.type), ['acknowledged', 'mitigation']);
   assert.ok(recoveredPartner.deliveries.some(delivery => delivery.kind === 'trust-incident-opened' && delivery.deliveredAt));
   assert.ok(recoveredPartner.deliveries.some(delivery => delivery.kind === 'trust-incident-recovered' && delivery.deliveredAt));
-  const internalExpiry = Date.parse(lastInternalCheck.observedAt) + 60_010;
+  const internalExpiry = Date.parse(lastInternalCheck.observedAt) + partnerScenario.maxAgeSeconds * 1000 + 10;
   await delay(Math.max(0, internalExpiry - 15_000 - Date.now()));
   await partnerApi('check', await probeGateway());
   await (await submitOrder(controlPath, 'control-partner'))();
@@ -898,6 +911,13 @@ try {
   assert.equal(currentCheck(missingObserver, internalPath).locations[0].status, 'unverified');
   assert.equal(currentCheck(missingObserver, partnerPath).status, 'healthy');
   assert.equal(currentCheck(missingObserver, controlPath).status, 'healthy');
+  const impactGraph = await (await setup('graph?workflow=' + partnerWorkflowId, 'operator')).json();
+  const pathImpactResponse = await setup('graph-impact?workflow=' + partnerWorkflowId, 'operator', {
+    revision: impactGraph.revision, subject: impactGraph.root, direction: 'dependencies', action: 'rotate',
+  });
+  assert.equal(pathImpactResponse.status, 200);
+  const { evidence: dependencyGraph } = await pathImpactResponse.json();
+  verifyTrustExport(dependencyGraph, 'trust-graph-impact', verifying);
   await partnerApi('check', await probeInternal());
   assert.equal(verifyHealth(await partnerApi('health-export')).status, 'healthy');
 
@@ -908,12 +928,13 @@ try {
       scenarioBinding: seal({ kind: 'acceptance-scenario', schemaVersion: 1, scenario: partnerScenario.scenario,
         evidenceClass: partnerScenario.evidenceClass, manifestSha256: hash(partnerScenario),
         sourceRevision: process.env.GITHUB_SHA ?? null, workflowRevision: partnerWorkflow.version,
-        evidenceSha256: hash({ transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver }) }, coordinator.privateKey),
+        evidenceSha256: hash({ transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
+          dependencyGraph }) }, coordinator.privateKey),
       verification, manifest: { workflow: partnerWorkflowId, version: partnerWorkflow.version, policy: partnerPolicy,
         paths: { gateway: gatewayPath.id, partner: partnerPath.id, control: controlPath.id, internal: internalPath.id },
         internalVantage, supportGroup: partnerOwner,
         outcome: partnerOutcome.assertion, verify: 'node src/trust-verify.mjs <kind> <report.json> <verification.json>' },
-      transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
+      transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver, dependencyGraph,
     }, null, 2) + '\n');
   }
 

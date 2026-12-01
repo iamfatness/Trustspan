@@ -22,7 +22,8 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
       kind: 'acceptance-scenario', schemaVersion: 1, scenario: scenario.scenario, evidenceClass: scenario.evidenceClass,
       manifestSha256: hash(scenario), sourceRevision: report.sourceRevision ?? null, workflowRevision: manifest.version,
       evidenceSha256: hash({ transportFailed: report.transportFailed, deniedPartner: report.deniedPartner,
-        waitingForOrder: report.waitingForOrder, partnerRecovery: report.partnerRecovery, missingObserver: report.missingObserver }),
+        waitingForOrder: report.waitingForOrder, partnerRecovery: report.partnerRecovery, missingObserver: report.missingObserver,
+        ...(report.dependencyGraph && { dependencyGraph: report.dependencyGraph }) }),
     });
   }
   assert.equal(manifest.workflow, scenario.workflow);
@@ -92,12 +93,34 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   assert.equal(observer.status, 'unverified');
   assert.ok(observer.evidence && Date.parse(observer.observedAt) + gap.maxAgeSeconds * 1000 <= Date.parse(gap.at),
     'The missed internal observation did not expire');
-  return { workflow: manifest.workflow, recoveryVerified: true, observerGapVerified: true };
+  if (report.dependencyGraph) {
+    verifyTrustExport(report.dependencyGraph, 'trust-graph-impact', scope);
+    const { payload: { graph, input } } = openSignedEnvelope(report.dependencyGraph, 'trust-graph-impact', [scope.coordinator]);
+    assert.equal(graph.workflow, manifest.workflow);
+    assert.equal(graph.version, manifest.version);
+    assert.equal(graph.policy, manifest.policy);
+    assert.ok(graph.at >= gap.at && Date.parse(graph.at) - Date.parse(gap.at) < graph.maxAgeSeconds * 1000);
+    assert.equal(input.subject, graph.root);
+    assert.equal(input.direction, 'dependencies');
+    const [from, to] = scenario.paths.partner.map(ref => graph.nodes.find(node => node.kind === 'service' && node.ref === ref));
+    assert.equal(to.owner.id, manifest.supportGroup);
+    const edge = graph.edges.find(item => item.from === from.id && item.to === to.id && item.relation === 'calls');
+    assert.ok(edge.sources.some(item => item.kind === 'manual' && item.status === 'declared'));
+    assert.ok(edge.sources.some(item => item.kind === 'probe' && item.status === 'observed'));
+    assert.ok(edge.sources.every(item => item.kind !== 'trace'));
+    const internal = graph.nodes.find(node => node.kind === 'service' && node.ref === scenario.paths.internal[1]);
+    assert.ok(graph.gaps.some(item => item.node === internal.id && item.vantage === manifest.internalVantage &&
+      item.source === 'workflow-probe'));
+  }
+  return { workflow: manifest.workflow, recoveryVerified: true, observerGapVerified: true,
+    ...(report.dependencyGraph && { manualDependencyVerified: true }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [report, source, flag, ...extra] = process.argv.slice(2);
-  assert.ok(report && !extra.length && (flag === undefined || flag === '--require-binding'),
-    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-binding]');
-  console.log(JSON.stringify(verifyPartnerOutage(JSON.parse(readFileSync(report, 'utf8')), source, flag === '--require-binding')));
+  assert.ok(report && !extra.length && (flag === undefined || ['--require-binding', '--require-graph'].includes(flag)),
+    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-binding|--require-graph]');
+  const evidence = JSON.parse(readFileSync(report, 'utf8'));
+  if (flag === '--require-graph') assert.ok(evidence.dependencyGraph, 'Missing signed dependency graph');
+  console.log(JSON.stringify(verifyPartnerOutage(evidence, source, flag !== undefined)));
 }

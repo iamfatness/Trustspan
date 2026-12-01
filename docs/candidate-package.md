@@ -83,10 +83,10 @@ RC 23 includes notification isolation and CertCentral-specific setup. Slow deliv
 The [partner outage manifest](../fixtures/partner-outage.v1.json) fixes the order path, healthy control, owner, observer locations and freshness window. Candidate builds include `partner-order-outage.json` in `trustspan-release-evidence.zip`. The package job repeats the scenario using the extracted CLI. A signed record binds the manifest, workflow revision, source commit and evidence set. This is **fixture** evidence from a disposable coordinator and local HTTPS connectors. After validating the package manifest and installing the locked CLI dependencies, run the following command without network access.
 
 ```sh
-node test/control/verify-partner-outage.mjs /path/to/partner-order-outage.json "$(cat /path/to/SOURCE_COMMIT)" --require-binding
+node test/control/verify-partner-outage.mjs /path/to/partner-order-outage.json "$(cat /path/to/SOURCE_COMMIT)" --require-graph
 ```
 
-For archived candidates through RC 23, omit `--require-binding` to verify the earlier signed snapshots and incident export.
+The graph export verifies that the explicitly declared partner dependency retained its owner during discovery refresh, and that the missing internal observer remained a coverage gap. For archived candidates through RC 23, omit the flag to verify the earlier signed snapshots and incident export.
 
 The same connected fixture generation also records `delegated-agent-action.json`. An independent runner reproduces the authorized action, revocation, unaffected authorized control, and recovery from the extracted CLI. This fixture uses a local HTTPS verifier and application outcome signer.
 
