@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -50,17 +50,21 @@ export async function runEstateHttp({ dir, database, targets, observer, coordina
       assert.ok(result.ok, answer.error);
       return answer;
     };
-    const post = async (binding, time, token) => {
-      const check = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: targetDigest,
-        ...binding, policy, lane: 'live', observedAt: new Date(time).toISOString(), identitySha256: null,
-        trust: 'rejected', operation: 'unverified', detail: 'Fixture client rejected the connection' }, observer.privateKey);
-      const response = await request('trust-workflows/external/' + binding.workflow + '/check', check, token);
+    const send = async (path, document, token) => {
+      const response = await request(path, document, token);
       const payload = await response.json();
       assert.ok(response.ok, payload.error);
     };
-    async function postBatch(eligible, token = probeTokens[0]) {
+    const post = async (binding, time, token, passing) => {
+      const check = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: targetDigest,
+        ...binding, policy, lane: 'live', observedAt: new Date(time).toISOString(), identitySha256: passing ? targetDigest : null,
+        trust: passing ? 'accepted' : 'rejected', operation: passing ? 'passed' : 'unverified',
+        detail: passing ? 'Fixture checkout completed' : 'Fixture client rejected the connection' }, observer.privateKey);
+      await send('trust-workflows/external/' + binding.workflow + '/check', check, token);
+    };
+    async function postBatch(eligible, token = probeTokens[0], recovery = new Set()) {
       const time = Date.now();
-      const results = await Promise.allSettled(eligible.map(binding => post(binding, time, token)));
+      const results = await Promise.allSettled(eligible.map(binding => post(binding, time, token, recovery.has(binding.workflow))));
       for (const result of results) if (result.status === 'rejected') throw result.reason;
     }
     await postBatch(bindings);
@@ -77,45 +81,81 @@ export async function runEstateHttp({ dir, database, targets, observer, coordina
     assert.equal(first.results.length, 25);
     assert.equal(second.results[0].name, 'server-00026.internal.example');
     assert.equal((await read(windowsQuery + '&target=internal')).results.length, 0);
+    const inboxQuery = 'trust-incidents?target=external&owner=payments&search=checkout-';
+    const initial = (await read(inboxQuery)).incidents;
+    assert.equal(initial.length, bindings.length);
+    const recovering = new Set(bindings.slice(0, bindings.length / 2).map(row => row.workflow));
+    const heldIncident = initial.find(row => !recovering.has(row.workflow));
+    const heldPath = 'trust-workflows/external/' + heldIncident.workflow + '/incident';
+    const mitigation = 'Operator staged the approved replacement and is waiting for a passing check.';
     const started = performance.now();
+    const recoverAt = started + seconds * 500;
     const until = started + seconds * 1000;
     const timings = [];
+    let visibleRecoveries = 0;
     async function collect(index) {
       const own = bindings.filter((_, position) => position % 4 === index);
       let checks = 0;
+      let recoverySent = false;
       do {
-        await postBatch(own, probeTokens[index]);
+        const recoveringNow = performance.now() >= recoverAt;
+        await postBatch(own, probeTokens[index], recoveringNow ? recovering : undefined);
+        recoverySent ||= recoveringNow;
         checks += own.length;
         await delay(15);
-      } while (performance.now() < until);
+      } while (performance.now() < until || !recoverySent);
       return checks;
     }
-    async function observe() {
+    async function observe(index) {
       do {
         const before = performance.now();
+        const recovered = index === 2 && before >= recoverAt;
         const [estate, windows, fleet, inbox] = await Promise.all([
           read('estate?search=site-180.example'),
           read(windowsQuery),
           read('trust-settings/external/windows-fleet-search?search=desktop-15000'),
-          read('trust-incidents?target=external&owner=payments&search=checkout-'),
+          read(inboxQuery + (recovered ? '&state=recovered' : '')),
         ]);
         assert.equal(estate.results.length, 2);
         assert.equal(windows.results[0].id, indexed.results[0].id);
         assert.equal(fleet.results[0].source, 'desktop-29');
-        assert.equal(inbox.incidents.length, bindings.length);
+        assert.ok(inbox.incidents.length <= (recovered ? recovering.size : bindings.length));
+        assert.ok(inbox.incidents.every(row => recovered ? recovering.has(row.workflow) && !row.open : row.open));
+        if (recovered) visibleRecoveries = Math.max(visibleRecoveries, inbox.incidents.length);
         timings.push(performance.now() - before);
         await delay(25);
       } while (performance.now() < until);
     }
-    const outcomes = await Promise.allSettled([0, 1, 2, 3].map(collect).concat([observe(), observe(), observe()]));
+    async function respond() {
+      const response = { incident: heldIncident.id, request: randomUUID(), type: 'acknowledged', note: '' };
+      await send(heldPath, response);
+      await send(heldPath, { ...response, request: randomUUID(), type: 'mitigation', note: mitigation });
+      await send(heldPath, response);
+    }
+    const outcomes = await Promise.allSettled([0, 1, 2, 3].map(collect).concat([0, 1, 2].map(observe), respond()));
     const checks = outcomes.slice(0, 4).reduce((total, item) => {
       if (item.status === 'rejected') throw item.reason;
       return total + item.value;
     }, 0);
     for (const item of outcomes.slice(4)) if (item.status === 'rejected') throw item.reason;
+    const elapsedMs = Math.round(performance.now() - started);
+    const [open, recovered, held] = await Promise.all([
+      read(inboxQuery), read(inboxQuery + '&state=recovered'), read(heldPath + '?id=' + heldIncident.id),
+    ]);
+    assert.deepEqual(new Set(recovered.incidents.map(row => row.workflow)), recovering);
+    assert.deepEqual(new Set(open.incidents.map(row => row.workflow)),
+      new Set(bindings.filter(row => !recovering.has(row.workflow)).map(row => row.workflow)));
+    assert.equal(open.incidents.find(row => row.id === heldIncident.id).acknowledged, true);
+    assert.deepEqual(held.actions.map(row => [row.type, row.note]), [['acknowledged', ''], ['mitigation', mitigation]]);
+    for (const row of recovered.incidents) {
+      const report = await read('trust-workflows/external/' + row.workflow + '/incident?id=' + row.id);
+      assert.equal(report.events.at(-1).open, false);
+      assert.ok(report.response.requirements.length && report.response.requirements.every(item => item.status === 'verified'));
+    }
     timings.sort((a, b) => a - b);
     const p95 = Math.round(timings[Math.ceil(timings.length * 0.95) - 1]);
-    return { checks, samples: timings.length, elapsedMs: Math.round(performance.now() - started), readP95Ms: p95 };
+    return { checks, samples: timings.length, elapsedMs, readP95Ms: p95,
+      recovered: recovered.incidents.length, visibleRecoveries, open: open.incidents.length, operatorActions: held.actions.length };
   } finally {
     if (server.exitCode === null && server.signalCode === null) server.kill();
     await closed;
