@@ -65,6 +65,8 @@ The controlled partner order run at `b822d6c` exercised incomplete telemetry, th
 
 The Linux checkout drill captures delivery, effective reload, first verified use and loss of collector readiness. It retains the external partner and its owner as a runtime coverage gap. The negotiated transition drill verifies 16 signed TLS attempts across two observers, including legacy, successor, hybrid, rejected and inconclusive attempts. [Candidate artifacts](https://github.com/iamfatness/Trustspan/actions/runs/46740299019)
 
+The emergency-rotation fixture connects each target's signed before-and-after cryptographic inventory to the checkout certificate observations used to verify retirement. [Offline rotation evidence](candidate-package.md#verify-emergency-rotation-and-supply-chain-recovery)
+
 ## How to Update This Agenda
 
 When a phase exit is met or priorities shift, update the Immediate Priorities section and the checkpoint table. Link the evidence that justified the change.

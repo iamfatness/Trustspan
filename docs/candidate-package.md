@@ -153,6 +153,8 @@ node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refre
 
 The candidate evidence archive also includes `emergency-rotation.json` and `artifact-recovery.json`. An independent install runner reproduces both scenarios from the extracted CLI and verifies the installed and packaged reports against the source commit. Both are **fixture** evidence. The emergency drill uses two isolated targets, and artifact recovery uses local HTTPS and a file-backed deployment. The signed reports carry the hold, the affected paths and consumer state, the manual response, and the recovery evidence.
 
+Each target's signed CycloneDX snapshots tie the predecessor and successor certificates to the same workflow path and revision. The offline verifier checks source attribution and freshness against the signed observations before the hold and after retirement. It verifies both the packaged and independently reproduced reports with networking disabled.
+
 ```sh
-node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(cat /path/to/SOURCE_COMMIT)"
+node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(cat /path/to/SOURCE_COMMIT)" --require-signed-cbom
 ```

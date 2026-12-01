@@ -87,7 +87,7 @@ jobs:
           node test/control/verify-rsa-matrix.mjs rsa "$GITHUB_SHA"
           node test/control/verify-partner-outage.mjs rehearsal/partner-order-outage.json "$GITHUB_SHA" --require-pilot-evidence
           node test/control/verify-delegated-action.mjs rehearsal/delegated-agent-action.json "$GITHUB_SHA"
-          node test/control/verify-recovery-scenarios.mjs rehearsal "$GITHUB_SHA"
+          node test/control/verify-recovery-scenarios.mjs rehearsal "$GITHUB_SHA" --require-signed-cbom
           node test/control/verify-reload-drill.mjs rehearsal/process-reload-drill.json "$GITHUB_SHA"
           node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA"
           node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA"
@@ -165,11 +165,9 @@ jobs:
             node test/trust-setup.mjs
             node test/control/verify-delegated-action.mjs "$RUNNER_TEMP/installed-delegated-agent-action.json" "$GITHUB_SHA"
             node test/control/verify-delegated-action.mjs "$RUNNER_TEMP/evidence/delegated-agent-action.json" "$GITHUB_SHA"
-            mkdir -p "$RUNNER_TEMP/installed-recovery-scenarios"
-            TRUSTSPAN_ARTIFACT_EVIDENCE="$RUNNER_TEMP/installed-recovery-scenarios/artifact-recovery.json" node test/control/artifact-admission.mjs
-            TRUSTSPAN_ROTATION_EVIDENCE="$RUNNER_TEMP/installed-recovery-scenarios/emergency-rotation.json" node test/control/emergency-rotation.mjs
-            node test/control/verify-recovery-scenarios.mjs "$RUNNER_TEMP/installed-recovery-scenarios" "$GITHUB_SHA"
-            node test/control/verify-recovery-scenarios.mjs "$RUNNER_TEMP/evidence" "$GITHUB_SHA"
+            mkdir -p "$RUNNER_TEMP/evidence/installed-recovery-scenarios"
+            TRUSTSPAN_ARTIFACT_EVIDENCE="$RUNNER_TEMP/evidence/installed-recovery-scenarios/artifact-recovery.json" node test/control/artifact-admission.mjs
+            TRUSTSPAN_ROTATION_EVIDENCE="$RUNNER_TEMP/evidence/installed-recovery-scenarios/emergency-rotation.json" node test/control/emergency-rotation.mjs
             node test/control/issuer-actions.mjs
             node test/control/adcs-actions.mjs
             node test/control/windows-fleet.mjs
@@ -219,6 +217,8 @@ jobs:
               node test/control/negotiated-transition.mjs --verify /proof/negotiated-transition.json "$1"
               node test/control/verify-federated-refresh.mjs /proof/federated-verifier-refresh.json "$1"
               node test/control/verify-federated-refresh.mjs /proof/installed-federated-verifier-refresh.json "$1"
+              node test/control/verify-recovery-scenarios.mjs /proof "$1" --require-signed-cbom
+              node test/control/verify-recovery-scenarios.mjs /proof/installed-recovery-scenarios "$1" --require-signed-cbom
             ' offline-verification "$GITHUB_SHA"
   packaged-rsa:
     needs: build
