@@ -34,6 +34,8 @@ The guarded restore rehearsal preserves incident acknowledgment and mitigation a
 
 RC 7 verifies incident reads and signed incident export from a running standby during the reconciliation hold. The standby rejects incident responses, rollback requests, and new passing evidence until the hold clears. After independently approved reconciliation, it accepts the passing evidence, preserves the original incident actions on replay, and serves the verified recovery. The browser fixture verifies that the console explains the hold and makes response actions available after refresh.
 
+The five-minute loopback run at source commit `44ff3841cefbbb89f374c761cfa9769d702f9f1a` accepted 18,252 signed checks from four observation clients while three readers polled the estate and incident inbox. Across 2,280 four-request read cycles, p95 was 560 ms. A full export returned 20,832 scoped rows in 420 ms. All 12 expected recoveries appeared before the run stopped, 12 incidents stayed open, and the test verified two persisted operator actions and one queued alert per opening and recovery. This was a local synthetic run with one coordinator. Reproduce it from the source checkout with `TRUSTSPAN_ESTATE_SOAK_SECONDS=300 node test/control/estate-search.mjs --http`.
+
 [Run the operator demo](trust-operations.md#run-the-enterprise-operator-demo) · [Search the enterprise inventory](trust-operations.md#search-enterprise-inventory) · [Coordinator backup and restore](coordinator-backup.md)
 
 ## Verify the partner outage in a candidate package
