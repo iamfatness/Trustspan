@@ -90,7 +90,7 @@ try {
     const passed = 'Replacement accepted, payment authorized, revoked credential rejected.';
     element('east-detail').textContent = eastVerified ? passed : step ? 'Waiting for a post-change checkout result.' : 'Payment authorization failed.';
     const dns = dnsVerified ? dnsAfter : dnsBefore;
-    const answer = dns.hostname + '  /  ' + dns.recordType + '  /  ' + dns.observedAddress;
+    const answer = dns.recordType + ' record for ' + dns.hostname + ' returned ' + dns.observedAddress;
     element('dns-detail').textContent = dnsVerified ? answer + ' matches the intended address.' :
       (step >= 3 ? 'Last signed answer ' : 'Signed answer ') + answer + '. Expected ' + dns.expectedAddress + '.';
     element('west-detail').textContent = recovered ? passed :
