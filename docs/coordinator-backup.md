@@ -27,4 +27,6 @@ The coordinator reads Argo CD again during resume. Each confirmation must match 
 
 Automated resume covers settled snapshots whose release history matches the live system. A snapshot with an active release, a missing journal, an unaccounted operation or observed drift stays in reconcile-only mode. Account for external changes using the operator incident process and restore a newer, settled snapshot when available. Preserve the held copy for review.
 
+Resume also requires at least one enrolled deployment target and a verified journal for every enrolled deployment target. A coordinator configured solely with report-mode targets can serve history from a held restore. It cannot complete the deployment-based resume procedure.
+
 [Node.js SQLite backup API](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html#sqlitebackup-source-db-path-options)

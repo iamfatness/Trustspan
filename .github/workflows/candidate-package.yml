@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 env:
-  RELEASE_VERSION: 2.0.0-rc.19
+  RELEASE_VERSION: 2.0.0-rc.20
 jobs:
   control:
     uses: ./.github/workflows/release-control.yml
@@ -61,7 +61,7 @@ jobs:
           helm package deploy/chart --version "$RELEASE_VERSION" --app-version "$RELEASE_VERSION" --destination dist
           git archive "$GITHUB_SHA" LICENSE THIRD_PARTY_NOTICES.md README.md console docs fixtures policies schemas src package.json package-lock.json \
             test/release-backup.mjs test/trust-decisions.mjs test/trust-operations.mjs test/trust-setup.mjs \
-            test/control/enterprise-trial.mjs test/control/estate-search.mjs test/control/estate-http-load.mjs \
+            test/control/enterprise-trial.mjs test/control/estate-search.mjs test/control/estate-http-load.mjs test/control/estate-restore.mjs \
             test/control/trust-connected.mjs test/control/verify-partner-outage.mjs test/control/verify-delegated-action.mjs test/control/artifact-admission.mjs \
             test/control/emergency-rotation.mjs test/control/verify-recovery-scenarios.mjs \
             test/control/issuer-actions.mjs test/control/adcs-actions.mjs test/control/windows-fleet.mjs \
