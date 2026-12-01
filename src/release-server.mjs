@@ -650,8 +650,9 @@ async function handle(req, res) {
     }
     if (req.method === 'GET' && action === 'incident') {
       const report = trust.incidentResponse(target, id, url.searchParams.get('id'));
+      report.response.reconcileOnly = !writable();
       report.response.rollbackRequests = iisDeployments.incidentRollbackRequests(target, report.id);
-      if (principal.role === 'operator' && writable()) {
+      if (principal.role === 'operator' && !report.response.reconcileOnly) {
         report.response.windowsRollbacks = iisDeployments.incidentRollbackCandidates(target, id, report);
       }
       return json(res, 200, report);

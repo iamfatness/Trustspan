@@ -629,6 +629,8 @@ function trustAction(form, title, run, refresh = true) {
   });
 }
 
+const incidentRestoreNotice = 'Coordinator restore in progress. Contact the responsible team and refresh after reconciliation to resume incident actions.';
+
 function paintIncident(parent, target, workflow, expanded = false, onReport) {
   const incident = workflow.incident;
   const details = put(parent, 'details', '', 'trust-draft');
@@ -655,6 +657,9 @@ function paintIncident(parent, target, workflow, expanded = false, onReport) {
     if (!details.isConnected || credential !== token) return;
     message.remove();
     onReport?.(report);
+    if (!expanded && report.response.reconcileOnly) {
+      put(content, 'p', incidentRestoreNotice, 'meta').setAttribute('role', 'status');
+    }
     const timeline = put(content, 'ol', '', 'trust-paths');
     const changes = report.events.map((event, index) => ({ ...event, label: !event.open ? 'Workflow recovered' : index ? 'Incident updated' : 'Monitoring incident opened' }));
     const actions = report.actions.map(action => ({ ...action,
@@ -670,7 +675,7 @@ function paintIncident(parent, target, workflow, expanded = false, onReport) {
     const delivery = report.deliveries.at(-1);
     if (delivery && !expanded) put(content, 'p', delivery.deliveredAt ? 'Latest notification delivered ' + new Date(delivery.deliveredAt).toLocaleString() :
       'Latest notification pending · ' + delivery.attempts + ' attempts', 'meta');
-    if (role === 'operator') {
+    if (role === 'operator' && !report.response.reconcileOnly) {
       const response = put(content, 'div', '', 'incident-response');
       if (expanded) content.insertBefore(response, timeline);
       const respond = (type, note) => request(base, credential, { incident: incident.id, request: crypto.randomUUID(), type, note }, workflowRoute);
@@ -807,7 +812,7 @@ function paintInboxDetail(incident) {
     changes.replaceChildren();
     const rollbacks = response.windowsRollbacks ?? [];
     const requests = response.rollbackRequests ?? [];
-    const canRequest = role === 'operator' && rollbacks.length > 0;
+    const canRequest = !response.reconcileOnly && role === 'operator' && rollbacks.length > 0;
     changes.hidden = !canRequest && !requests.length;
     if (!changes.hidden) {
       const credential = token;
@@ -824,7 +829,7 @@ function paintInboxDetail(incident) {
           (record.status === 'pending' ? 'Awaiting independent approval' : label(record.status)));
         put(requestPanel, 'p', proposal.reason, 'meta');
         if (record.status === 'pending') downloadApproval(requestPanel, proposal);
-        if (role !== 'approver' || record.status !== 'pending') continue;
+        if (response.reconcileOnly || role !== 'approver' || record.status !== 'pending') continue;
         const form = put(requestPanel, 'form', '', 'trust-form');
         const signed = put(put(form, 'label', 'Signed rollback approval', 'trust-field'), 'input', '');
         signed.type = 'file';
@@ -889,7 +894,8 @@ function paintInboxDetail(incident) {
       waiting.some(item => item.status === 'broken') ? 'A required path failed. Business outcome unverified.' :
       'Business impact unverified';
     const credentialDenied = waiting.some(item => ['revoked', 'expired', 'retired-credential'].includes(item.denialReason));
-    next.textContent = !event.open ? 'Review the passing checks and the actions that restored the operation.' :
+    next.textContent = response.reconcileOnly ? incidentRestoreNotice :
+      !event.open ? 'Review the passing checks and the actions that restored the operation.' :
       delivery.status === 'unrouted' ? 'Contact the support group directly and ask an integration admin to check its notification route.' :
       waiting.some(item => item.status === 'policy-violation') ? 'Keep the affected change on hold and review the policy violation with the support group.' :
       credentialDenied ? 'Ask the support group to verify the credential denial and prepare an approved replacement.' :
