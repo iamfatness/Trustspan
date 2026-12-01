@@ -188,6 +188,8 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .incident-choice[data-priority="recovered"] .incident-kind { color: var(--teal); }
 .incident-detail { border: 1px solid var(--line); border-radius: .65rem; padding: clamp(1rem, 3vw, 1.5rem); overflow-wrap: anywhere; }
 .incident-actions { margin-bottom: 1rem; }
+.incident-rollback-update .notice:empty { margin: 0; }
+.incident-rollback-update button { margin-bottom: 1rem; }
 .incident-confirmed-group h2 { font-size: 1rem; margin: .25rem 0 .55rem; }
 .incident-confirmed-group > .incident-list { padding-inline-start: .75rem; border-inline-start: 2px solid var(--line); }
 .incident-facts { display: grid; grid-template-columns: minmax(0, 9rem) minmax(0, 1fr); gap: .55rem 1rem; }
