@@ -24,6 +24,8 @@ The incident shows the enrolled business operation, who to call, affected client
 
 Open incidents on the same target are grouped when independently signed verifier observations show the same credential and issuer rejected for the same revocation, expiry, or retirement reason. A shared credential fingerprint without matching verifier evidence appears as a suspected relationship. A related alert does not change another incident's response history or recovery checks.
 
+For coordinator failover, use the guarded snapshot and restore procedure. The local rehearsal stops the primary after one notification route succeeds and a second route fails. The restored coordinator retains the acknowledgment and mitigation, resumes only the failed route with the same delivery ID, and sends one recovery notification per route after fresh client evidence. This test uses a known delivery failure. If a destination accepts a request but its response is lost, delivery can be retried with the same ID. The destination must honor that ID to deduplicate the ambiguous attempt. [Restore procedure](coordinator-install.md)
+
 ### Connect a certificate issuer
 
 In **Trust setup**, choose **Issuer lifecycle**. Integration managers can add multiple connections with separate credentials, scopes, refresh intervals, and renewal warnings. Readers on the target can review records and workflow impact. Credentials use the same encrypted storage as other console integrations.

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,7 @@ import { verificationScope } from '../src/release-journal.mjs';
 import { approvalRequest, hash } from '../src/release-state.mjs';
 import { approveRestoration, restorationRequest, resumeRestoration } from '../src/release-restore.mjs';
 import { ReleaseStore } from '../src/release-store.mjs';
+import { TrustOperations } from '../src/trust-operations.mjs';
 
 const keys = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   publicKeyEncoding: { type: 'spki', format: 'pem' } });
@@ -30,6 +31,7 @@ const database = join(root, 'working.sqlite');
 const destination = join(root, 'snapshot.sqlite');
 const targets = new Map([[manifest.targetId, { ...scope, argo, privateKey: coordinator.privateKey }]]);
 const store = new ReleaseStore(database, targets);
+let primaryClosed = false;
 const sourceCommit = 'b'.repeat(40);
 const at = new Date().toISOString();
 const proof = (phase, revision, time = at) => {
@@ -76,9 +78,51 @@ try {
     observedGit: sourceCommit, outcome: 'applied' }, id, 'deployment-worker');
   append('observe', { observation: proof('deployment', revision, new Date().toISOString()) }, id);
   append('complete', {}, id);
+  const targetId = manifest.targetId;
+  const trust = new TrustOperations(store.db, targets);
+  const paymentTeam = { id: 'payments', name: 'Payments support' };
+  const entry = { id: 'SERVICE-checkout', name: 'Checkout gateway', ci: { id: 'checkout', owner: paymentTeam, support: paymentTeam } };
+  const from = { id: 'entry:checkout', name: 'Customer', ci: entry.ci };
+  const path = { id: hash({ from: from.id, to: entry.id }), from, to: entry, sources: ['configured-entry'] };
+  trust.discover(targetId, { workflows: [{ id: 'checkout', name: 'Checkout', entry, edges: [path] }], services: [entry] });
+  const monitoringAt = Date.now();
+  const workflow = trust.confirm(targetId, 'checkout', 'operator', { snapshot: hash(trust.snapshot(targetId)),
+    requiredPaths: [path.id], successCriterion: 'Authorize payment', maxAgeSeconds: 300 }, monitoringAt);
+  const policy = hash('checkout monitor policy');
+  trust.monitor(targetId, workflow.id, 'operator', { version: workflow.version, policy }, monitoringAt);
+  const observe = (engine, timestamp, passing) => engine.observe(targetId, workflow.id, seal({
+    schemaVersion: 1, kind: 'workflow-check', targetSha256: selected.targetSha256, workflow: workflow.id,
+    version: workflow.version, path: path.id, policy, lane: 'live', observedAt: new Date(timestamp).toISOString(),
+    identitySha256: passing ? hash('checkout certificate') : null, trust: passing ? 'accepted' : 'rejected',
+    operation: passing ? 'passed' : 'unverified', detail: passing ? 'Payment authorized' : 'TLS certificate rejected',
+  }, observer.privateKey), timestamp);
+  observe(trust, monitoringAt + 1, true);
+  observe(trust, monitoringAt + 2, false);
+  observe(trust, monitoringAt + 3, false);
+  const opened = trust.incidentInbox([targetId], { target: '', state: 'open', owner: '', search: 'checkout', offset: 0 }).incidents[0];
+  assert.ok(opened);
+  const ack = { incident: opened.id, request: randomUUID(), type: 'acknowledged', note: '' };
+  const mitigation = { incident: opened.id, request: randomUUID(), type: 'mitigation', note: 'Pinned a verified replacement for checkout.' };
+  trust.respond(targetId, workflow.id, 'operator', ack, monitoringAt + 4);
+  trust.respond(targetId, workflow.id, 'operator', mitigation, monitoringAt + 5);
+  const routes = { routes: ['helpdesk', 'on-call'].map(id => ({ id, type: 'webhook', group: paymentTeam.id,
+    url: 'https://' + id + '.example/notifications' })) };
+  const deliveries = [];
+  let onCallUnavailable = true;
+  const receiver = async (url, options) => {
+    const { kind } = JSON.parse(options.body);
+    deliveries.push({ destination: url.hostname, kind, id: options.headers['idempotency-key'] });
+    return new Response(null, { status: url.hostname === 'on-call.example' && onCallUnavailable ? 503 : 204 });
+  };
+  await trust.deliver(targetId, routes, receiver, monitoringAt + 6);
+  assert.equal(trust.incidentResponse(targetId, workflow.id, opened.id, monitoringAt + 7).response.notification.status, 'retrying');
+  assert.equal(deliveries.length, 2);
+
   const settled = join(root, 'settled.sqlite');
   const restoredFile = join(root, 'restored.sqlite');
   const settledProof = await snapshotDatabase(database, settled);
+  store.close();
+  primaryClosed = true;
   const restore = await restoreDatabase(settled, settledProof.sha256, restoredFile);
   const restored = new ReleaseStore(restoredFile, targets);
   try {
@@ -105,6 +149,27 @@ try {
     assert.equal(result.holdId, restore.holdId);
     assert.equal(result.status, 'ready');
     assert.equal(restored.restoration().reconciled_at, result.reconciledAt);
+    const standby = new TrustOperations(restored.db, targets);
+    const openedOnStandby = standby.incidentResponse(targetId, workflow.id, opened.id, monitoringAt + 30_007);
+    assert.deepEqual(openedOnStandby.actions.map(action => [action.type, action.note]),
+      [['acknowledged', ''], ['mitigation', mitigation.note]]);
+    assert.equal(openedOnStandby.response.notification.status, 'retrying');
+    standby.respond(targetId, workflow.id, 'operator', mitigation, monitoringAt + 30_008);
+    assert.equal(standby.incident(targetId, workflow.id, opened.id).actions.length, 2);
+    onCallUnavailable = false;
+    await standby.deliver(targetId, routes, receiver, monitoringAt + 30_009);
+    assert.equal(deliveries.length, 3, 'Standby retries only the failed destination');
+    assert.equal(deliveries[2].id, deliveries.find(item => item.destination === 'on-call.example').id);
+    await standby.deliver(targetId, routes, receiver, monitoringAt + 30_010);
+    observe(standby, monitoringAt + 30_011, true);
+    await standby.deliver(targetId, routes, receiver, monitoringAt + 30_012);
+    await standby.deliver(targetId, routes, receiver, monitoringAt + 30_013);
+    assert.equal(deliveries.filter(item => item.kind === 'trust-incident-opened' && item.destination === 'helpdesk.example').length, 1);
+    assert.equal(deliveries.filter(item => item.kind === 'trust-incident-recovered').length, 2);
+    const closed = standby.incidentResponse(targetId, workflow.id, opened.id, monitoringAt + 30_014);
+    assert.equal(closed.events.at(-1).open, false);
+    assert.equal(closed.response.requirements[0].status, 'verified');
+    assert.equal(closed.response.notification.status, 'delivered');
     await assert.rejects(resumeRestoration(restored, evidence, { read }), /No restoration/);
   } finally {
     restored.close();
@@ -114,8 +179,8 @@ try {
   damaged[0] ^= 1;
   writeFileSync(destination, damaged);
   await assert.rejects(verifySnapshot(destination, snapshot.sha256), /digest differs/);
-  console.log('Online SQLite snapshot retains committed WAL evidence, refuses overwrite, detects corruption, and holds dispatch until a settled restore is signed and reconciled.');
+  console.log('Guarded restore preserved the incident acknowledgment, mitigation, and delivery ID. The standby retried only the failed route and delivered one verified recovery to each destination.');
 } finally {
-  store.close();
+  if (!primaryClosed) store.close();
   rmSync(root, { recursive: true, force: true });
 }
