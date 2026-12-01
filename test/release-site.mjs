@@ -591,9 +591,9 @@ assert.ok(release, 'Missing 1.1 release section');
 assert.match(release, /\/releases\/tag\/v1\.1\.0/);
 assert.match(release, /\/releases\/download\/v1\.1\.0\/trustspan-release-evidence\.zip/);
 assert.match(release, /\/blob\/v1\.1\.0\/docs\/candidate-package\.md/);
-const candidateDownload = /href="https:\/\/github\.com\/iamfatness\/Trustspan\/releases\/tag\/v2\.0\.0-rc\.21">Download Trustspan 2\.0 RC 21<\/a>/;
+const candidateDownload = /href="https:\/\/github\.com\/iamfatness\/Trustspan\/releases\/tag\/v2\.0\.0-rc\.22">Download Trustspan 2\.0 RC 22<\/a>/;
 for (const page of [home, platform, release]) assert.match(page, candidateDownload);
-assert.match(release, /v2\.0\.0-rc\.21\/docs\/candidate-package\.md#enterprise-operator-candidate/);
+assert.match(release, /v2\.0\.0-rc\.22\/docs\/candidate-package\.md#enterprise-operator-candidate/);
 assert.match(release, /standby serves signed incident history during a guarded restore/);
 assert.match(release, /five-minute synthetic load run accepted 18,252 signed checks/);
 assert.match(release, /refreshes selected inventory at export time and verifies target access/);
@@ -610,8 +610,9 @@ assert.match(html, /Windows loopback run from the public RC 18 archive accepted 
 assert.match(html, /615 ms p95 across 1,763 samples/);
 assert.match(html, /RC 20 extends the mixed-estate rehearsal through signed reconciliation of 13 simulated Argo CD deployment targets/);
 assert.match(html, /RC 21 adds signed resume for monitoring-only snapshots/);
+assert.match(html, /RC 22 packages an automatic one-minute cutoff for the operator trial/);
 assert.match(html, /served 20,832 authorized assets and 24 open incidents while awaiting reconciliation/);
-assert.ok(html.includes('/blob/v2.0.0-rc.21/docs/trust-operations.md#search-enterprise-inventory">Run the estate restore rehearsal'));
+assert.ok(html.includes('/blob/v2.0.0-rc.22/docs/trust-operations.md#search-enterprise-inventory">Run the estate restore rehearsal'));
 assert.match(platform, /follow every required check in the recovery checklist/);
 console.log('The 2.0 candidate, stable 1.1 release, signed evidence, and verification guide are linked.');
 
