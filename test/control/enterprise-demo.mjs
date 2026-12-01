@@ -8,7 +8,7 @@ const demo = await createEnterpriseDemo();
 let browser;
 try {
   const { url, token, incidents } = await demo.reset();
-  browser = await chromium.launch();
+  browser = await chromium.launch({ channel: 'chrome', headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const started = performance.now();
   await page.goto(url);
