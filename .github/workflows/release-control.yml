@@ -116,6 +116,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/trustspan-browser" --ignore-scripts playwright@1.60.0
           export TRUSTSPAN_PLAYWRIGHT="$RUNNER_TEMP/trustspan-browser/node_modules/playwright/index.mjs"
           node test/control/console-smoke.mjs
+          node test/control/estate-search.mjs
           node test/control/enterprise-demo.mjs
   staging:
     runs-on: ubuntu-26.04

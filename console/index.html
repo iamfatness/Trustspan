@@ -34,7 +34,7 @@
       <div class="nav-group" role="group" aria-labelledby="nav-change">
         <p id="nav-change">Manage changes</p>
         <button id="show-releases" type="button" aria-pressed="true">Releases</button>
-        <button id="show-inventory" type="button" aria-pressed="false">Certificate inventory</button>
+        <button id="show-inventory" type="button" aria-pressed="false">Estate inventory</button>
         <button id="show-retirement" type="button" aria-pressed="false">CA retirement</button>
       </div>
       <div class="nav-group" role="group" aria-labelledby="nav-configure">
@@ -81,9 +81,31 @@
     </section>
     <section id="inventory" aria-labelledby="inventory-title" hidden>
       <div class="title-row">
-        <h1 id="inventory-title">Certificate inventory</h1>
+        <h1 id="inventory-title">Estate inventory</h1>
         <button id="refresh-inventory" type="button" class="plain">Refresh</button>
       </div>
+      <section aria-label="Asset search">
+        <form id="estate-filters" class="incident-filters">
+          <label class="trust-field">Find assets<input name="search" type="search" maxlength="253"></label>
+          <label class="trust-field">Target<select name="target"><option value="">All targets</option></select></label>
+          <label class="trust-field">Asset type<select name="kind"><option value="">All types</option><option value="domain">DNS zones</option><option value="certificate">Certificates</option><option value="kubernetes">Kubernetes applications</option></select></label>
+          <label class="trust-field">Coverage<select name="coverage"><option value="">Any coverage</option><option value="current">Current</option><option value="stale">Stale</option><option value="partial">Partial</option><option value="unverified">Unverified</option><option value="enrolled">Enrolled</option></select></label>
+          <button type="submit">Search inventory</button>
+        </form>
+        <p id="estate-notice" class="notice" role="status"></p>
+        <div class="trust-heading" id="estate-bulk" hidden>
+          <button id="estate-select-page" type="button" class="plain">Select all on page</button>
+          <button id="estate-export" type="button" class="plain">Export selected assets</button>
+          <button id="estate-clear" type="button" class="plain">Clear selection</button>
+          <span id="estate-selection" class="meta" role="status"></span>
+        </div>
+        <ul id="estate-results" class="trust-paths"></ul>
+        <nav id="estate-pages" class="incident-pages" aria-label="Inventory pages" hidden>
+          <button id="estate-previous" type="button" class="plain">Previous</button>
+          <button id="estate-next" type="button" class="plain">Next</button>
+        </nav>
+      </section>
+      <h2>Deployed certificate evidence</h2>
       <div id="inventory-targets" class="inventory-targets"></div>
     </section>
     <section id="retirement" aria-labelledby="retirement-title" hidden>
