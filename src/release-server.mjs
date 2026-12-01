@@ -128,7 +128,7 @@ const dnsProviders = new DnsProviders(trust, setup, topology, writable, fetch,
   new Route53Dns(process.env.TRUSTSPAN_ROUTE53_READ_ROLES, process.env.TRUSTSPAN_ROUTE53_WRITE_ROLES));
 const dnsActions = new DnsActions(trust, setup, dnsProviders, writable);
 const port = Number(process.env.TRUSTSPAN_PORT ?? 8788);
-assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid listener port');
+assert.ok(Number.isInteger(port) && port >= 0 && port <= 65535, 'Invalid listener port');
 
 async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
@@ -743,7 +743,7 @@ server.on('request', async (req, res) => {
     json(res, error.status ?? (expected ? 409 : 500), { error: expected ? error.message.split('\n')[0] : 'Internal coordinator error' });
   }
 });
-server.listen(port, host, () => process.stdout.write('Trustspan release coordinator listening on port ' + port + '\n'));
+server.listen(port, host, () => process.stdout.write('Trustspan release coordinator listening on port ' + server.address().port + '\n'));
 const interval = setInterval(() => {
   reconcile().catch(() => process.stderr.write('Release reconciliation deferred\n'));
   discovery.tick().catch(() => process.stderr.write('Trust monitoring reconciliation deferred\n'));
