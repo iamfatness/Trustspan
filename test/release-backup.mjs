@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { approvalFor, measurement, nonce, seal, target } from '../src/operator-evidence.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { approvalFor, digest, measurement, nonce, openSignedEnvelope, seal, target } from '../src/operator-evidence.mjs';
 import { restoreDatabase, snapshotDatabase, verifySnapshot } from '../src/release-backup.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { approvalRequest, hash } from '../src/release-state.mjs';
@@ -84,21 +88,21 @@ try {
   const entry = { id: 'SERVICE-checkout', name: 'Checkout gateway', ci: { id: 'checkout', owner: paymentTeam, support: paymentTeam } };
   const from = { id: 'entry:checkout', name: 'Customer', ci: entry.ci };
   const path = { id: hash({ from: from.id, to: entry.id }), from, to: entry, sources: ['configured-entry'] };
-  trust.discover(targetId, { workflows: [{ id: 'checkout', name: 'Checkout', entry, edges: [path] }], services: [entry] });
+  trust.discover(targetId, { workflows: [{ id: 'checkout', name: 'Checkout', entry, edges: [path] }], services: [entry], unmatched: [] });
   const monitoringAt = Date.now();
   const workflow = trust.confirm(targetId, 'checkout', 'operator', { snapshot: hash(trust.snapshot(targetId)),
     requiredPaths: [path.id], successCriterion: 'Authorize payment', maxAgeSeconds: 300 }, monitoringAt);
   const policy = hash('checkout monitor policy');
   trust.monitor(targetId, workflow.id, 'operator', { version: workflow.version, policy }, monitoringAt);
-  const observe = (engine, timestamp, passing) => engine.observe(targetId, workflow.id, seal({
+  const signedCheck = (timestamp, passing) => seal({
     schemaVersion: 1, kind: 'workflow-check', targetSha256: selected.targetSha256, workflow: workflow.id,
     version: workflow.version, path: path.id, policy, lane: 'live', observedAt: new Date(timestamp).toISOString(),
     identitySha256: passing ? hash('checkout certificate') : null, trust: passing ? 'accepted' : 'rejected',
     operation: passing ? 'passed' : 'unverified', detail: passing ? 'Payment authorized' : 'TLS certificate rejected',
-  }, observer.privateKey), timestamp);
-  observe(trust, monitoringAt + 1, true);
-  observe(trust, monitoringAt + 2, false);
-  observe(trust, monitoringAt + 3, false);
+  }, observer.privateKey);
+  trust.observe(targetId, workflow.id, signedCheck(monitoringAt + 1, true), monitoringAt + 1);
+  trust.observe(targetId, workflow.id, signedCheck(monitoringAt + 2, false), monitoringAt + 2);
+  trust.observe(targetId, workflow.id, signedCheck(monitoringAt + 3, false), monitoringAt + 3);
   const opened = trust.incidentInbox([targetId], { target: '', state: 'open', owner: '', search: 'checkout', offset: 0 }).incidents[0];
   assert.ok(opened);
   const ack = { incident: opened.id, request: randomUUID(), type: 'acknowledged', note: '' };
@@ -150,7 +154,58 @@ try {
   primaryClosed = true;
   const restore = await restoreDatabase(settled, settledProof.sha256, restoredFile);
   const restored = new ReleaseStore(restoredFile, targets);
+  const token = randomBytes(32).toString('hex');
+  const keyPath = join(root, 'coordinator.pem');
+  const configPath = join(root, 'coordinator.json');
+  writeFileSync(keyPath, coordinator.privateKey, { mode: 0o600 });
+  writeFileSync(configPath, JSON.stringify({ schemaVersion: 1, targets: [{ verification, coordinatorKeyPath: keyPath, argo }],
+    principals: [{ id: 'operator', role: 'operator', targets: [targetId], tokenSha256: digest(token), approvalKeyId: null }],
+  }), { mode: 0o600 });
+  const server = spawn(process.execPath, [fileURLToPath(new URL('../src/release-server.mjs', import.meta.url)), configPath, restoredFile], {
+    windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, TRUSTSPAN_HOST: '127.0.0.1', TRUSTSPAN_PORT: '0', TRUSTSPAN_TLS_CERT: '', TRUSTSPAN_TLS_KEY: '',
+      TRUSTSPAN_INTEGRATIONS_CONFIG: '', TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: '' },
+  });
+  const serverClosed = once(server, 'close');
+  let output = '';
+  for (const stream of [server.stdout, server.stderr]) stream.on('data', chunk => { output = (output + chunk).slice(-2000); });
   try {
+    const deadline = Date.now() + 10_000;
+    let port;
+    do {
+      assert.equal(server.exitCode, null, output);
+      port = /listening on port (\d+)/.exec(output)?.[1];
+      if (!port) await delay(50);
+    } while (!port && Date.now() < deadline);
+    assert.ok(port, 'Standby failed to start: ' + output);
+    const api = async (route, input, status = 200) => {
+      const response = await fetch('http://127.0.0.1:' + port + route, {
+        headers: { authorization: 'Bearer ' + token, ...(input && { 'content-type': 'application/json' }) },
+        ...(input && { method: 'POST', body: JSON.stringify(input) }), signal: AbortSignal.timeout(5000),
+      });
+      const payload = await response.json();
+      assert.equal(response.status, status, payload.error);
+      return payload;
+    };
+    const workflowPath = '/api/v1/trust-workflows/' + targetId + '/' + workflow.id;
+    const incidentPath = workflowPath + '/incident';
+    const reportPath = incidentPath + '?id=' + opened.id;
+    assert.deepEqual(await api('/health'), { status: 'reconcile-only' });
+    const heldIncident = await api(reportPath);
+    assert.equal(heldIncident.response.reconcileOnly, true);
+    assert.equal(heldIncident.response.windowsRollbacks, undefined);
+    assert.deepEqual(heldIncident.actions.map(action => [action.type, action.note]),
+      [['acknowledged', ''], ['mitigation', mitigation.note]]);
+    assert.deepEqual(heldIncident.response.notification, JSON.parse(JSON.stringify(beforeRestore)));
+    const exportPath = incidentPath + '-export?id=' + opened.id;
+    const exported = openSignedEnvelope(await api(exportPath), 'trust-incident', [scope.coordinator]).payload;
+    assert.deepEqual(exported.events, heldIncident.events);
+    assert.deepEqual(exported.actions, heldIncident.actions);
+    assert.match((await api(incidentPath, { ...mitigation, request: randomUUID() }, 409)).error, /reconcile-only/);
+    assert.match((await api(incidentPath + '-rollback', {}, 409)).error, /reconcile-only/);
+    const recoveryCheck = signedCheck(Date.now(), true);
+    assert.match((await api(workflowPath + '/check', recoveryCheck, 409)).error, /reconcile-only/);
+    assert.deepEqual((await api(reportPath)).events, heldIncident.events);
     const observation = proof('deployment', revision, new Date().toISOString());
     const app = { metadata: { name: argo.application, namespace: argo.namespace,
       annotations: { 'trustspan.iamfatness.us/operation': intent.operationId } },
@@ -169,20 +224,18 @@ try {
     app.status.sync.revision = 'e'.repeat(40);
     await assert.rejects(resumeRestoration(restored, evidence, { read }), /observed Git revision differs/);
     assert.equal(restored.restoration().reconciled_at, null);
+    assert.deepEqual(await api('/health'), { status: 'reconcile-only' });
     app.status.sync.revision = old;
     const result = await resumeRestoration(restored, evidence, { read });
     assert.equal(result.holdId, restore.holdId);
     assert.equal(result.status, 'ready');
     assert.equal(restored.restoration().reconciled_at, result.reconciledAt);
+    assert.deepEqual(await api('/health'), { status: 'ready' });
     const standby = new TrustOperations(restored.db, targets);
-    const openedOnStandby = standby.incidentResponse(targetId, workflow.id, opened.id, monitoringAt + 30_007);
-    assert.deepEqual(openedOnStandby.actions.map(action => [action.type, action.note]),
-      [['acknowledged', ''], ['mitigation', mitigation.note]]);
-    assert.deepEqual(openedOnStandby.response.notification, beforeRestore);
-    standby.respond(targetId, workflow.id, 'operator', ack, monitoringAt + 30_008);
-    standby.respond(targetId, workflow.id, 'operator', mitigation, monitoringAt + 30_008);
-    assert.equal(standby.incident(targetId, workflow.id, opened.id).actions.length, 2);
-    observe(standby, monitoringAt + 30_008, true);
+    await api(incidentPath, ack);
+    await api(incidentPath, mitigation);
+    assert.deepEqual((await api(reportPath)).actions, heldIncident.actions);
+    await api(workflowPath + '/check', recoveryCheck);
     const waiting = standby.incidentResponse(targetId, workflow.id, opened.id, monitoringAt + 30_008).response.notification;
     assert.equal(waiting.status, 'queued');
     assert.equal(waiting.waitingForEarlierAlert, true);
@@ -203,7 +256,9 @@ try {
       assert.deepEqual([...receipts.values()].filter(item => item.destination === destination).map(item => item.kind),
         ['trust-incident-opened', 'trust-incident-recovered']);
     }
-    const closed = standby.incidentResponse(targetId, workflow.id, opened.id, monitoringAt + 30_014);
+    const closed = await api(reportPath);
+    assert.equal(closed.response.reconcileOnly, false);
+    assert.deepEqual(closed.events.slice(0, -1), heldIncident.events);
     assert.equal(closed.events.at(-1).open, false);
     assert.equal(closed.response.requirements[0].status, 'verified');
     assert.equal(closed.response.notification.status, 'delivered');
@@ -214,6 +269,8 @@ try {
     assert.deepEqual(recovery.routes.map(item => item.attempts), [1, 1, 1]);
     await assert.rejects(resumeRestoration(restored, evidence, { read }), /No restoration/);
   } finally {
+    if (server.exitCode === null && server.signalCode === null) server.kill();
+    await serverClosed;
     restored.close();
   }
 
@@ -221,7 +278,7 @@ try {
   damaged[0] ^= 1;
   writeFileSync(destination, damaged);
   await assert.rejects(verifySnapshot(destination, snapshot.sha256), /digest differs/);
-  console.log('Guarded restore preserved the incident acknowledgment, mitigation, and delivery ID. The standby retried the known failure and the lost response with the original delivery IDs. Each idempotent destination recorded one opening alert and one verified recovery.');
+  console.log('The standby HTTP API served incident history during the restore hold and rejected writes until independent reconciliation. After resume, replays preserved the original response actions. Each idempotent destination recorded one opening alert and one verified recovery.');
 } finally {
   if (!primaryClosed) store.close();
   rmSync(root, { recursive: true, force: true });
