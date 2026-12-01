@@ -61,6 +61,8 @@ The candidate at `0adc8c9` passed a clean Helm install, an independent partner o
 
 The controlled partner order run at `b822d6c` exercised incomplete telemetry, the manually confirmed partner dependency, owner routing and verified recovery. The signed graph preserves the missing internal observer. [Controlled pilot run](https://github.com/iamfatness/Trustspan/actions/runs/46736097454)
 
+The directed-graph fixture verifies forward and reverse impact through a queue and federation boundary. It also verifies the confidence changes after a source refresh, partial report, and expiry while the external partner remains Unknown. [Offline graph source refresh](candidate-package.md#verify-a-graph-source-refresh)
+
 ## Phase 2 fixture evidence
 
 The Linux checkout drill captures delivery, effective reload, first verified use and loss of collector readiness. It retains the external partner and its owner as a runtime coverage gap. The negotiated transition drill verifies 16 signed TLS attempts across two observers, including legacy, successor, hybrid, rejected and inconclusive attempts. [Candidate artifacts](https://github.com/iamfatness/Trustspan/actions/runs/46740299019)

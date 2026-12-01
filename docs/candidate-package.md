@@ -24,7 +24,7 @@ The coordinator uses one writer and a Recreate rollout. Plan for a brief interru
 | --- | --- | --- |
 | [Checked-in evidence JSON](../site/evidence/) other than `https-pilot-v1.json`, and both [public demo JSON reports](../site/demo/) | Fixture | Local or CI-controlled workloads, identity providers, simulated provider APIs, and synthetic business outcomes. Real protocol handshakes inside these runs retain the fixture classification. |
 | `https-pilot-v1.json` | Owned staging | Requests to the project-controlled HTTPS test hostname. The upstream connection behind Cloudflare remains unknown. [HTTPS pilot report](../site/evidence/https-pilot-v1.json) |
-| `trustspan-release-evidence.zip` | Mixed | The numbered release-control histories use owned Kubernetes staging. The partner outage, delegated action, emergency rotation, artifact recovery, Linux process reload, negotiated TLS transition, and federated verifier refresh reports use fixtures. |
+| `trustspan-release-evidence.zip` | Mixed | The numbered release-control histories use owned Kubernetes staging. The partner outage, delegated action, emergency rotation, artifact recovery, Linux process reload, negotiated TLS transition, federated verifier refresh, and graph source refresh reports use fixtures. |
 | `trustspan-rsa-evidence.zip` | Owned staging | Gateway workload and client observations from two independently provisioned Kubernetes clusters. |
 | Enterprise estate, notification and restore acceptance results | Fixture | Synthetic workloads and local receiver or browser tests. [Release acceptance record](next-major-release-plan.md#enterprise-operator-release-acceptance) |
 | Customer and tenant validation | Pending | The controlled pilot uses fixtures. External qualification requires a customer-owned target, scoped connector access and a workflow owner. |
@@ -107,6 +107,14 @@ The same connected fixture generation also records `delegated-agent-action.json`
 
 ```sh
 node test/control/verify-delegated-action.mjs /path/to/delegated-agent-action.json "$(cat /path/to/SOURCE_COMMIT)"
+```
+
+## Verify a graph source refresh
+
+The signed fixture `graph-source-refresh.json` traces checkout through a queue, a workload, a service account, and a federation issuer. It also traces consumers of the issuer key across checkout and returns. Refreshing the deployment inventory removes its old artifact link while retaining the queue relationship from the mesh collector. Partial and stale mesh reports lower confidence in the checkout route. A complete refresh restores it while independent federation evidence remains current and the external partner remains Unknown.
+
+```sh
+node test/control/verify-graph-source-refresh.mjs /path/to/graph-source-refresh.json "$(cat /path/to/SOURCE_COMMIT)"
 ```
 
 ## Verify the shared CA cutover on a current candidate
