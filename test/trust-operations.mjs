@@ -89,6 +89,8 @@ assert.equal(trust.bind(target, 'operator', { snapshot: hash(snapshot), entity: 
   cmdbId('payments'));
 assert.equal(trust.bindings(target)['SERVICE-edge'], cmdbId('payments'));
 const requiredPaths = draft.edges.filter(edge => edge.to.name !== 'Tax service').map(edge => edge.id);
+const settlementPath = draft.edges.find(edge => edge.to.ci?.name === 'settlement').id;
+const otherPaths = requiredPaths.filter(path => path !== payment.id);
 const input = { snapshot: hash(snapshot), requiredPaths, successCriterion: 'Payment was authorized and settlement queued', maxAgeSeconds: 60 };
 assert.throws(() => trust.confirm(target, 'checkout', 'operator', { ...input, snapshot: hash('old') }, now), /Discovery changed/);
 const workflow = trust.confirm(target, 'checkout', 'operator', input, now);
@@ -99,7 +101,7 @@ const observe = (path, offset, { lane = 'live', check = 'healthy', retirement, k
   const record = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: scope.selected.targetSha256,
     workflow: 'checkout', version: workflow.version, path, policy, lane, observedAt: time(offset),
     identitySha256: hash('replacement'), trust: check === 'broken' ? 'rejected' : 'accepted',
-    operation: check === 'broken' ? 'unverified' : 'passed', detail: 'Fixture check', ...(retirement && { retirement }) }, key);
+    operation: check === 'healthy' ? 'passed' : 'unverified', detail: 'Fixture check', ...(retirement && { retirement }) }, key);
   return trust.observe(target, 'checkout', record, now + offset);
 };
 trust.monitor(target, 'checkout', 'operator', { version: workflow.version, policy }, now);
@@ -117,11 +119,25 @@ observe(payment.id, 8, { check: 'broken' });
 const incident = trust.view(target, now + 9).workflows[0].incident;
 assert.ok(incident.open);
 assert.deepEqual(incident.recipients, [cmdbId('payments support')]);
+const { response: opened } = trust.incidentResponse(target, 'checkout', incident.id, now + 9);
+assert.deepEqual(opened.requirements.map(row => [row.path, row.status]), [[payment.id, 'broken']]);
+assert.deepEqual(opened.otherRequirements.map(row => [row.path, row.status]), otherPaths.map(path => [path, 'healthy']));
 observe(payment.id, 8, { check: 'broken' });
 assert.equal(db.prepare('SELECT count(*) AS count FROM trust_notifications').get().count, 1);
+observe(settlementPath, 9, { check: 'unverified' });
 observe(payment.id, 10);
-assert.equal(trust.view(target, now + 11).workflows[0].incident.open, false);
-assert.equal(trust.history(target, 'checkout', policy, payment.id, now + 11).incidents.length, 2);
+const { response: held, events: heldEvents } = trust.incidentResponse(target, 'checkout', incident.id, now + 10);
+assert.equal(heldEvents.at(-1).open, true);
+assert.deepEqual(held.requirements.map(row => [row.path, row.status]), [[payment.id, 'verified']]);
+assert.deepEqual(held.otherRequirements.map(row => [row.path, row.status]),
+  otherPaths.map(path => [path, path === settlementPath ? 'unverified' : 'healthy']));
+assert.equal(held.otherRequirements.find(row => row.path === settlementPath).supportGroup, 'settlement support');
+observe(settlementPath, 11);
+assert.equal(trust.view(target, now + 12).workflows[0].incident.open, false);
+assert.equal(trust.history(target, 'checkout', policy, payment.id, now + 12).incidents.length, 2);
+const { response: recovered } = trust.incidentResponse(target, 'checkout', incident.id, now + 70_000);
+assert.deepEqual(recovered.requirements.map(row => [row.path, row.status]), [[payment.id, 'verified']]);
+assert.deepEqual(recovered.otherRequirements.map(row => [row.path, row.status]), otherPaths.map(path => [path, 'healthy']));
 const events = [];
 await trust.deliver(target, { url: 'https://notify.example/trust' }, async () => new Response(null, { status: 503 }), now + 12);
 const accept = async (_, options) => {

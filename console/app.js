@@ -977,6 +977,10 @@ function paintInboxDetail(incident, initialReport) {
       if (relationships.more) put(related, 'p', 'More related incidents are open. Use the inbox filters to narrow the list.', 'meta');
     }
     const waiting = response.requirements.filter(item => item.status !== 'verified');
+    const otherRequirements = response.otherRequirements ?? [];
+    const otherWaiting = otherRequirements.filter(item => item.status !== 'healthy');
+    const otherOwners = new Set(otherWaiting.map(item => item.supportGroup));
+    const otherOwner = otherOwners.size === 1 ? otherWaiting[0]?.supportGroup : null;
     impact.textContent = !event.open ? 'Recovered with passing workflow evidence' :
       waiting.some(item => item.outcomeStatus === 'failed') ? 'A required business operation failed' :
       waiting.some(item => item.status === 'broken') ? 'A required path failed. Business outcome unverified.' :
@@ -989,28 +993,42 @@ function paintInboxDetail(incident, initialReport) {
       credentialDenied ? 'Ask the support group to verify the credential denial and prepare an approved replacement.' :
       waiting.some(item => item.status === 'broken') ? 'Review the failing location with the support group before choosing a change or rollback.' :
       waiting.length ? 'Request a fresh signed check from each unverified location.' :
+      otherOwner ? 'Ask ' + otherOwner + ' for fresh passing evidence at the other required locations.' :
+      otherWaiting.length ? 'Check the other required locations below. Ask their support teams for fresh passing evidence.' :
       'Check the remaining required paths and refresh the incident to confirm recovery.';
     recovery.textContent = response.requirements.length
-      ? (response.requirements.length - waiting.length) + ' of ' + response.requirements.length + ' affected checks verified. Every required workflow path must pass.'
+      ? (response.requirements.length - waiting.length) + ' of ' + response.requirements.length + ' affected checks verified. ' +
+        (otherRequirements.length ? (otherRequirements.length - otherWaiting.length) + ' of ' + otherRequirements.length +
+          ' other required checks passing.' : 'Every required workflow path must pass.')
       : 'No affected location checks were recorded.';
     requirements.replaceChildren();
-    requirements.hidden = !response.requirements.length;
+    requirements.hidden = !response.requirements.length && !otherRequirements.length;
     findings.hidden = !requirements.hidden || !incident.findings.length;
     if (requirements.hidden) return;
     put(requirements, 'h3', 'Recovery checklist');
-    const checks = put(requirements, 'ul', '', 'trust-paths');
-    for (const check of response.requirements) {
-      const item = put(checks, 'li', '', 'trust-path');
-      put(item, 'strong', [check.from, check.to].filter(Boolean).join(' → '));
-      const label = { ...healthLabels, verified: 'Verified after the break', missing: 'Location or path missing',
-        'needs-new-observation': 'Waiting for evidence after the break' }[check.status];
-      put(item, 'p', [check.vantage, label, check.supportGroup].filter(Boolean).join(' · '), 'meta');
-      if (check.detail && check.status !== 'verified') put(item, 'p', check.detail);
-      const expected = ['Pass the enrolled client check',
-        check.outcome && 'confirm the ' + check.outcome + ' business assertion',
-        check.verifyDecision && 'verify the authorized operation',
-        check.rejectRetired && 'prove the retired credential is rejected'].filter(Boolean);
-      put(item, 'p', expected.join(' · '), 'meta');
+    function showChecks(rows) {
+      const checks = put(requirements, 'ul', '', 'trust-paths');
+      for (const check of rows) {
+        const item = put(checks, 'li', '', 'trust-path');
+        put(item, 'strong', [check.from, check.to].filter(Boolean).join(' → '));
+        const label = { ...healthLabels, healthy: 'Passing', verified: 'Verified after the break', missing: 'Location or path missing',
+          'needs-new-observation': 'Waiting for evidence after the break' }[check.status];
+        put(item, 'p', [check.vantage, label, check.supportGroup].filter(Boolean).join(' · '), 'meta');
+        if (check.detail && !['verified', 'healthy'].includes(check.status)) put(item, 'p', check.detail);
+        const expected = ['Pass the enrolled client check',
+          check.outcome && 'confirm the ' + check.outcome + ' business assertion',
+          check.verifyDecision && 'verify the authorized operation',
+          check.rejectRetired && 'prove the retired credential is rejected'].filter(Boolean);
+        put(item, 'p', expected.join(' · '), 'meta');
+      }
+    }
+    if (response.requirements.length) {
+      if (otherRequirements.length) put(requirements, 'h4', 'Affected checks');
+      showChecks(response.requirements);
+    }
+    if (otherRequirements.length) {
+      put(requirements, 'h4', 'Other required checks');
+      showChecks([...otherWaiting, ...otherRequirements.filter(item => item.status === 'healthy')]);
     }
   }, initialReport);
   title.focus();

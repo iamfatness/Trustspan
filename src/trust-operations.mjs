@@ -615,15 +615,15 @@ export class TrustOperations {
     const health = latest.open
       ? this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince)
       : stored;
+    const paths = new Map(health?.paths.map(group => [group.path.id, group]));
     const affected = incidentScope(lastOpen ?? latest);
-    const requirements = affected.map(({ path, vantage, since }) => {
-      const group = health?.paths.find(item => item.path.id === path);
-      const check = group && pathChecks(group).find(item => item.vantage === vantage);
-      const previous = lastOpen?.findings.find(item => item.path === path && item.vantage === vantage);
+    const locationKey = (path, vantage) => JSON.stringify([path, vantage ?? null]);
+    const affectedLocations = new Set(affected.map(({ path, vantage }) => locationKey(path, vantage)));
+    const requirement = (path, group, check, vantage, since, previous) => {
       return { path, vantage: vantage ?? null, since,
         from: group?.path.from.name ?? previous?.from ?? path, to: group?.path.to.name ?? previous?.to ?? '',
-        status: !check ? 'missing' : passesAfter(check, since) ? 'verified' :
-          check.status === 'healthy' ? 'needs-new-observation' : check.status,
+        status: !check ? 'missing' : check.status !== 'healthy' ? check.status :
+          since === null ? 'healthy' : passesAfter(check, since) ? 'verified' : 'needs-new-observation',
         detail: check?.detail ?? previous?.detail ?? null,
         outcomeStatus: check?.outcome?.status ?? null,
         denialReason: check?.decisions?.find(item => item.purpose === 'operation' && item.status === 'denied')?.decision.reason ?? null,
@@ -631,7 +631,16 @@ export class TrustOperations {
         outcome: health?.requiredOutcomes?.[path]?.assertion ?? null,
         verifyDecision: Boolean(health?.requiredDecisions?.[path]),
         rejectRetired: Boolean(health?.requiredDecisions?.[path]?.retiredCredentialSha256) };
+    };
+    const requirements = affected.map(({ path, vantage, since }) => {
+      const group = paths.get(path);
+      const check = group && pathChecks(group).find(item => item.vantage === vantage);
+      const previous = lastOpen?.findings.find(item => item.path === path && item.vantage === vantage);
+      return requirement(path, group, check, vantage, since, previous);
     });
+    const otherRequirements = [...paths.values()].flatMap(group => pathChecks(group)
+      .filter(check => !affectedLocations.has(locationKey(group.path.id, check.vantage)))
+      .map(check => requirement(group.path.id, group, check, check.vantage, null)));
     const sent = report.deliveries.at(-1);
     const opening = report.deliveries.find(item => item.kind === 'trust-incident-opened');
     const routeEvents = [...new Set([opening, sent].filter(Boolean))].map(item => ({
@@ -642,7 +651,7 @@ export class TrustOperations {
     const failure = sent && !sent.deliveredAt && this.db.prepare('SELECT reason FROM trust_notification_failures WHERE id=?').get(sent.id);
     return { ...report, response: {
       successCriterion: stored?.successCriterion ?? workflow.successCriterion,
-      currentWorkflowState: health?.state ?? 'unverified', requirements,
+      currentWorkflowState: health?.state ?? 'unverified', requirements, otherRequirements,
       relationships: latest.open ? this.relationships.related(scope, incidentId) : { matches: [], more: false },
       notification: { status: !sent ? 'not-recorded' : sent.deliveredAt ? 'delivered' :
         failure?.reason ?? (sent.attempts ? 'retrying' : 'queued'),
