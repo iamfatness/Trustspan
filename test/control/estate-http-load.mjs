@@ -95,7 +95,9 @@ async function verifyEstateBrowser(origin, operatorToken, scopedToken) {
     await choose('certificate', 'site-180.example', 'CN=site-180.example', 'external', 'current');
     await choose('certificate', 'printer-259.corp.example', 'CN=printer-259.corp.example', 'internal');
     await choose('windows', 'desktop-15000', 'desktop-15000.internal.example', 'external', 'current');
-    await choose('kubernetes', 'worker-7-job', 'worker-7-job', 'kube-7', 'current');
+    // The loopback coordinator has cached fixture workloads and an empty kubeconfig.
+    // A background refresh can mark the cached workload stale before the browser reaches it.
+    await choose('kubernetes', 'worker-7-job', 'worker-7-job', 'kube-7');
     await results.getByText(/Job.*fulfillment.*OutOfSync.*Missing/).waitFor();
     await find('windows', 'server-', 'external');
     await results.getByRole('checkbox', { name: 'server-00001.internal.example', exact: true }).waitFor();
