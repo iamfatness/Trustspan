@@ -24,7 +24,7 @@ The coordinator uses one writer and a Recreate rollout. Plan for a brief interru
 | --- | --- | --- |
 | [Checked-in evidence JSON](../site/evidence/) other than `https-pilot-v1.json`, and both [public demo JSON reports](../site/demo/) | Fixture | Local or CI-controlled workloads, identity providers, simulated provider APIs, and synthetic business outcomes. Real protocol handshakes inside these runs retain the fixture classification. |
 | `https-pilot-v1.json` | Owned staging | Requests to the project-controlled HTTPS test hostname. The upstream connection behind Cloudflare remains unknown. [HTTPS pilot report](../site/evidence/https-pilot-v1.json) |
-| `trustspan-release-evidence.zip` | Mixed | The numbered release-control histories use owned Kubernetes staging. The partner outage, delegated action, emergency rotation, artifact recovery, Linux process reload, and negotiated TLS transition reports use fixtures. |
+| `trustspan-release-evidence.zip` | Mixed | The numbered release-control histories use owned Kubernetes staging. The partner outage, delegated action, emergency rotation, artifact recovery, Linux process reload, negotiated TLS transition, and federated verifier refresh reports use fixtures. |
 | `trustspan-rsa-evidence.zip` | Owned staging | Gateway workload and client observations from two independently provisioned Kubernetes clusters. |
 | Enterprise estate, notification and restore acceptance results | Fixture | Synthetic workloads and local receiver or browser tests. [Release acceptance record](next-major-release-plan.md#enterprise-operator-release-acceptance) |
 | Customer and tenant validation | Pending | The controlled pilot uses fixtures. External qualification requires a customer-owned target, scoped connector access and a workflow owner. |
@@ -139,6 +139,14 @@ The package carries `negotiated-transition.json` with 16 loopback TLS probes ove
 
 ```sh
 node test/control/negotiated-transition.mjs --verify /path/to/negotiated-transition.json "$(cat /path/to/SOURCE_COMMIT)"
+```
+
+## Verify recovery from a stale federated verifier
+
+The signed fixture `federated-verifier-refresh.json` records a checkout blocked when the verifier's key set lacks a valid successor key. An independent checkout stays healthy throughout. After the key set refreshes, the affected incident closes once the order acknowledgment is signed and the predecessor token is rejected on the same operation.
+
+```sh
+node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refresh.json "$(cat /path/to/SOURCE_COMMIT)"
 ```
 
 ## Verify emergency rotation and supply-chain recovery

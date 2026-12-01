@@ -73,7 +73,7 @@ jobs:
             test/control/issuer-actions.mjs test/control/adcs-actions.mjs test/control/windows-fleet.mjs \
             test/control/managed-keys.mjs test/control/aws-kms.mjs test/control/aws-acm.mjs test/control/azure-key-vault.mjs test/control/dns-providers.mjs test/control/route53.mjs \
             test/control/azure-dns.mjs test/control/azure-dnssec.mjs test/control/dnssec-proof.mjs test/control/windows-dns.mjs test/trust-dns.mjs \
-            test/trust-federated-access.mjs test/control/certificate-transparency.mjs test/control/acme-protocol.mjs test/control/acme-retirement.mjs \
+            test/trust-federated-access.mjs test/control/verify-federated-refresh.mjs test/control/certificate-transparency.mjs test/control/acme-protocol.mjs test/control/acme-retirement.mjs \
             test/control/google-ca.mjs \
             test/trust-telemetry.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs test/control/verify-reload-drill.mjs test/control/negotiated-transition.mjs \
             | tar -xf - -C "$RUNNER_TEMP/cli"
@@ -90,7 +90,8 @@ jobs:
           node test/control/verify-recovery-scenarios.mjs rehearsal "$GITHUB_SHA"
           node test/control/verify-reload-drill.mjs rehearsal/process-reload-drill.json "$GITHUB_SHA"
           node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA"
-          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json process-reload-drill.json negotiated-transition.json)
+          node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA"
+          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json process-reload-drill.json negotiated-transition.json federated-verifier-refresh.json)
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
           printf '%s\n' "$GITHUB_SHA" > dist/SOURCE_COMMIT
           (cd dist && sha256sum SOURCE_COMMIT *.tar.gz *.tgz *.zip *.spdx.json > SHA256SUMS)
@@ -183,7 +184,7 @@ jobs:
             node test/control/azure-dnssec.mjs --algorithm-change
             node test/control/windows-dns.mjs
             node test/trust-dns.mjs
-            node test/trust-federated-access.mjs
+            TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE="$RUNNER_TEMP/evidence/installed-federated-verifier-refresh.json" node test/trust-federated-access.mjs
             node test/trust-telemetry.mjs
             TRUSTSPAN_RELOAD_DRILL_EVIDENCE="$RUNNER_TEMP/evidence/installed-process-reload-drill.json" node test/control/process-consumer.mjs
             node test/control/certificate-transparency.mjs
@@ -216,6 +217,8 @@ jobs:
               node test/control/verify-reload-drill.mjs /proof/process-reload-drill.json "$1"
               node test/control/verify-reload-drill.mjs /proof/installed-process-reload-drill.json "$1"
               node test/control/negotiated-transition.mjs --verify /proof/negotiated-transition.json "$1"
+              node test/control/verify-federated-refresh.mjs /proof/federated-verifier-refresh.json "$1"
+              node test/control/verify-federated-refresh.mjs /proof/installed-federated-verifier-refresh.json "$1"
             ' offline-verification "$GITHUB_SHA"
   packaged-rsa:
     needs: build

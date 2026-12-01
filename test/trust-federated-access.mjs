@@ -9,18 +9,23 @@ import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
 import { createFederatedAccessVerifier } from '../src/trust-federated-access.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
+import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
 
 const evidenceKey = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
-const [probe, gateway, coordinator] = Array.from({ length: 3 }, evidenceKey);
+const [probe, gateway, application, coordinator] = Array.from({ length: 4 }, evidenceKey);
 const signingKey = kid => {
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   return { privateKey, jwk: { ...publicKey.export({ format: 'jwk' }), kid, alg: 'ES256', use: 'sig' } };
 };
 const retired = signingKey('old');
 const next = signingKey('new');
-const keySet = createLocalJWKSet({ keys: [retired.jwk, next.jwk] });
-const retiredCredentialSha256 = Buffer.from(await calculateJwkThumbprint(retired.jwk), 'base64url').toString('hex');
+const controlKey = signingKey('control');
+const fingerprint = async key => Buffer.from(await calculateJwkThumbprint(key.jwk), 'base64url').toString('hex');
+const [retiredCredentialSha256, successorCredentialSha256, controlCredentialSha256] =
+  await Promise.all([retired, next, controlKey].map(fingerprint));
+const currentKeySet = createLocalJWKSet({ keys: [retired.jwk, next.jwk] });
+let gatewayKeySet = currentKeySet;
 const issuer = 'https://idp.example/oidc';
 const audience = 'urn:checkout';
 const target = 'checkout';
@@ -30,7 +35,7 @@ const verification = { manifest, mode: 'report', deploymentBinding: null,
   coordinatorKey: coordinator.publicKey.export({ type: 'spki', format: 'pem' }),
   trust: { schemaVersion: 1, environment: 'stage', targetSha256: enrollmentTarget(manifest).targetSha256,
     maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60,
-    evidenceKeys: [probe.publicKey, gateway.publicKey].map(key => key.export({ type: 'spki', format: 'pem' })),
+    evidenceKeys: [probe.publicKey, gateway.publicKey, application.publicKey].map(key => key.export({ type: 'spki', format: 'pem' })),
     approvalKeys: [evidenceKey().publicKey.export({ type: 'spki', format: 'pem' })] } };
 const scope = { ...verificationScope(verification), privateKey: coordinator.privateKey };
 const now = Date.now();
@@ -49,32 +54,42 @@ try {
   const from = { id: 'entry:checkout', name: 'Checkout' };
   const to = { id: 'payment-service', name: 'Payment service', ci: { id: 'payment-ci', owner, support: owner } };
   const path = { id: hash({ from: from.id, to: to.id }), from, to, sources: ['configured-entry'] };
-  const graph = trust.discover(target, { workflows: [{ id: 'checkout', name: 'Checkout', entry: to, edges: [path] }] }, now);
+  const controlService = { id: 'control-service', name: 'Control order service', ci: { id: 'control-ci', owner, support: owner } };
+  const controlPath = { id: hash({ from: to.id, to: controlService.id }), from: to, to: controlService, sources: ['manual'] };
+  const graph = trust.discover(target, { workflows: [{ id: 'checkout', name: 'Checkout', entry: to, edges: [path, controlPath] }] }, now);
   const rule = { profile: 'federated-session', action: 'submit-order', source: 'payments-gateway', signer: evidenceKeyId(gateway.publicKey),
     issuerSha256: hash(issuer), audienceSha256: hash(audience), retiredCredentialSha256 };
-  const { version } = trust.confirm(target, 'checkout', 'operator', { snapshot: hash(graph), requiredPaths: [path.id],
-    maxAgeSeconds: 60, successCriterion: 'Order accepted', decisions: { [path.id]: rule } }, now);
+  const controlRule = { ...rule, source: 'control-gateway', retiredCredentialSha256: null };
+  const outcome = { assertion: 'order-recorded', source: 'order-ledger', signer: evidenceKeyId(application.publicKey), provenance: 'application' };
+  const { version } = trust.confirm(target, 'checkout', 'operator', { snapshot: hash(graph), requiredPaths: [path.id, controlPath.id],
+    maxAgeSeconds: 60, successCriterion: 'Order accepted', decisions: { [path.id]: rule, [controlPath.id]: controlRule },
+    outcomes: { [path.id]: outcome, [controlPath.id]: outcome } }, now);
   const policy = hash('checkout policy');
   trust.monitor(target, target, 'operator', { version, policy }, now);
   const enrollment = { targetSha256: scope.selected.targetSha256, workflow: target, version, policy, path: path.id, lane: 'live' };
-  const verifier = createFederatedAccessVerifier({ oidc: { issuer, audience, jwksURL: 'https://idp.example/keys', algorithm: 'ES256' },
-    binding: { ...enrollment, source: rule.source, action: rule.action }, requiredScopes: ['orders:submit'],
-    maxLifetimeSeconds: 600, retiredCredentialSha256 }, gateway.privateKey, { keySet, now: () => ++clock });
+  const controlEnrollment = { ...enrollment, path: controlPath.id };
+  const makeVerifier = (binding, config, keySet) =>
+    createFederatedAccessVerifier({ oidc: { issuer, audience, jwksURL: 'https://idp.example/keys', algorithm: 'ES256' },
+      binding: { ...binding, source: config.source, action: config.action }, requiredScopes: ['orders:submit'],
+      maxLifetimeSeconds: 600, retiredCredentialSha256: config.retiredCredentialSha256 }, gateway.privateKey, { keySet, now: () => ++clock });
+  const verifier = makeVerifier(enrollment, rule, (...args) => gatewayKeySet(...args));
+  const controlVerifier = makeVerifier(controlEnrollment, controlRule, createLocalJWKSet({ keys: [controlKey.jwk] }));
   const verdict = async (token, operation, purpose) => {
     const result = await verifier('Bearer ' + token, hash(operation), purpose);
     const { payload } = openSignedEnvelope(result.evidence, 'workflow-verifier', [gateway.publicKey]);
     assert.ok(!JSON.stringify(payload).includes('fixture-workload') && !JSON.stringify(payload).includes(token));
     return { ...result, payload };
   };
-  const observe = (operation, response, body) => {
+  const observe = (operation, response, body, binding) => {
     ++clock;
-    trust.observe(target, target, seal({ schemaVersion: 1, kind: 'workflow-check', ...enrollment,
+    trust.observe(target, target, seal({ schemaVersion: 1, kind: 'workflow-check', ...binding,
       observedAt: date(), identitySha256: hash('gateway fixture'), trust: 'accepted',
       operation: response.ok && body === 'Order accepted' ? 'passed' : 'failed',
       detail: response.ok ? 'Fixture checkout returned the expected result' : 'Gateway rejected the fixture checkout',
       operationSha256: hash(operation) }, probe.privateKey), clock);
   };
   const health = () => trust.view(target, clock).workflows[0];
+  const snapshot = () => trust.healthReport(target, target, clock);
   const unsupported = await verdict(await issue(signingKey('missing')), 'unknown-key');
   assert.equal(unsupported.payload.result, 'unverified');
   assert.equal(unsupported.authorized, false);
@@ -93,44 +108,85 @@ try {
     assert.equal(denied.authorized, false);
     assert.equal(denied.payload.reason, reason);
   }
-  const acceptedOrders = [];
+  const acceptedOrders = new Set();
   service = createServer(async (request, response) => {
     try {
       const operation = request.headers['x-trustspan-operation'];
-      const { authorized, evidence } = await verifier(request.headers.authorization, operation);
+      const check = request.url === '/control' ? controlVerifier : verifier;
+      const { authorized, evidence } = await check(request.headers.authorization, operation);
       trust.observeDecision(target, target, evidence, clock);
       if (!authorized) return response.writeHead(403).end('Authorization denied');
-      acceptedOrders.push(operation);
+      acceptedOrders.add(operation);
       return response.writeHead(200).end('Order accepted');
     } catch {
       return response.writeHead(500).end('Fixture gateway unavailable');
     }
   });
   await new Promise(resolve => service.listen(0, '127.0.0.1', resolve));
-  const submit = async (key, operation, expectedStatus) => {
-    const response = await fetch('http://127.0.0.1:' + service.address().port + '/checkout', { method: 'POST', headers: {
+  const acknowledge = (operation, binding) => {
+    const operationSha256 = hash(operation);
+    ++clock;
+    trust.observeOutcome(target, target, signWorkflowOutcome({ ...binding, source: outcome.source, assertion: outcome.assertion,
+      provenance: outcome.provenance, operationSha256, eventSha256: hash('ledger:' + operation), observedAt: date(),
+      result: acceptedOrders.has(operationSha256) ? 'passed' : 'failed' }, application.privateKey), clock);
+  };
+  const submit = async (key, operation, expectedStatus, { control = false, withAcknowledgment = true } = {}) => {
+    const binding = control ? controlEnrollment : enrollment;
+    const response = await fetch('http://127.0.0.1:' + service.address().port + (control ? '/control' : '/checkout'), { method: 'POST', headers: {
       authorization: 'Bearer ' + await issue(key), 'x-trustspan-operation': hash(operation),
     } });
     assert.equal(response.status, expectedStatus);
-    observe(operation, response, await response.text());
+    observe(operation, response, await response.text(), binding);
+    if (withAcknowledgment) acknowledge(operation, binding);
   };
-  await submit(retired, 'failed-payment', 403);
-  assert.deepEqual(acceptedOrders, []);
+  const negativeControl = async operation => {
+    const control = await verdict(await issue(retired), operation, 'retirement');
+    assert.equal(control.authorized, false);
+    assert.equal(control.payload.credentialSha256, retiredCredentialSha256);
+    trust.observeDecision(target, target, control.evidence, clock);
+  };
+  await submit(next, 'initial-payment', 200);
+  await negativeControl('initial-payment');
+  await submit(controlKey, 'control-before-refresh', 200, { control: true });
+  assert.equal(health().health.state, 'healthy');
+  const baseline = snapshot();
+  gatewayKeySet = createLocalJWKSet({ keys: [retired.jwk] });
+  const staleAt = date();
+  await submit(next, 'failed-payment', 403);
+  assert.ok(!acceptedOrders.has(hash('failed-payment')));
   assert.ok(health().incident.open);
-  await submit(next, 'restored-payment', 200);
-  assert.deepEqual(acceptedOrders, [hash('restored-payment')]);
+  await submit(controlKey, 'control-during-refresh', 200, { control: true });
+  const stale = snapshot();
+  ++clock;
+  gatewayKeySet = currentKeySet;
+  const refreshedAt = date();
+  await submit(next, 'restored-payment', 200, { withAcknowledgment: false });
+  assert.ok(acceptedOrders.has(hash('restored-payment')));
+  const awaitingOutcome = snapshot();
   assert.ok(health().incident.open);
-  const control = await verdict(await issue(retired), 'restored-payment', 'retirement');
-  assert.equal(control.authorized, false);
-  assert.equal(control.payload.credentialSha256, retiredCredentialSha256);
-  trust.observeDecision(target, target, control.evidence, clock);
+  acknowledge('restored-payment', enrollment);
+  assert.ok(health().incident.open);
+  const awaitingRetirement = snapshot();
+  await negativeControl('restored-payment');
   const recovered = health().incident;
   assert.equal(recovered.open, false);
   const report = trust.exportIncident(target, target, recovered.id, clock);
   assert.equal(verifyTrustExport(report, 'trust-incident', scope, new Map(), clock).recoveryVerified, true);
   if (process.env.TRUSTSPAN_FEDERATED_ACCESS_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_FEDERATED_ACCESS_EVIDENCE,
     JSON.stringify({ source: 'Local access token issuer and loopback checkout gateway', verification, verifiedAt: date(), report }, null, 2) + '\n');
-  console.log('Verified federated access token rejection, signed recovery, and correlated predecessor denial.');
+  if (process.env.TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE) {
+    const sourceRevision = process.env.GITHUB_SHA;
+    assert.match(sourceRevision, /^[a-f0-9]{40}$/);
+    const evidence = seal({ schemaVersion: 1, kind: 'federated-verifier-refresh', evidenceClass: 'fixture',
+      sourceRevision, version, policy, workflow: target, affected: path.id, control: controlPath.id,
+      retiredCredentialSha256, successorCredentialSha256, controlCredentialSha256,
+      staleCache: { at: staleAt, credentials: [retiredCredentialSha256] },
+      refreshedCache: { at: refreshedAt, credentials: [retiredCredentialSha256, successorCredentialSha256] },
+      baseline, stale, awaitingOutcome, awaitingRetirement, recovered: report,
+    }, coordinator.privateKey);
+    writeFileSync(process.env.TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');
+  }
+  console.log('Verified a stale federated verifier, a healthy control, a signed order acknowledgment, and correlated predecessor denial.');
 } finally {
   if (service) await new Promise(resolve => service.close(resolve));
   db.close();

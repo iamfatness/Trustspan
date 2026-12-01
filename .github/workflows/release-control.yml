@@ -52,7 +52,13 @@ jobs:
       - run: node test/trust-integrations.mjs
       - run: node test/trust-outcomes.mjs
       - run: node test/trust-decisions.mjs
-      - run: node test/trust-federated-access.mjs
+      - name: Reproduce and verify stale federated verifier recovery
+        env:
+          TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/federated-verifier-refresh.json
+        run: |
+          mkdir -p "$RUNNER_TEMP/recovery-scenarios"
+          node test/trust-federated-access.mjs
+          node test/control/verify-federated-refresh.mjs "$TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE" "$GITHUB_SHA"
       - run: node test/trust-telemetry.mjs --envoy
       - name: Reproduce the Linux reload and negotiated TLS transition drills
         env:
