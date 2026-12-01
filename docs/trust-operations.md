@@ -677,7 +677,7 @@ node src/trust-verify.mjs trust-runtime-report checkout-runtime.json verificatio
 
 Run collection on a schedule faster than the configured heartbeat deadline. Trust Health shows counts, threshold breaches, incomplete input, and collector outages per source. Slack, Teams and generic webhook routes use the affected path's support group. The reported rate uses known results, with unknowns counted separately. The signed snapshot preserves current source summaries and up to twenty recent events per source.
 
-The offline verifier checks the coordinator signature and report arithmetic. For current exports, it also checks the latest collector-signed heartbeat and the most recent separately retained incomplete batch in the reporting window. A missed interval is recorded by the coordinator. The verifier checks its duration and derives the coverage status from the receipts, interval, and enrolled thresholds. It reports how many sources supplied signed receipts. Passive telemetry surfaces degradation and missing coverage separately from signed workflow recovery.
+The offline verifier checks the coordinator signature and report arithmetic. For current exports, it also checks the latest collector-signed heartbeat and the most recent separately retained incomplete batch in the reporting window. These receipts include the normalized events in their original signed batches. A missed interval is recorded by the coordinator. The verifier checks its duration and derives the coverage status from the receipts, interval, and enrolled thresholds. It reports how many sources supplied signed receipts. Passive telemetry surfaces degradation and missing coverage separately from signed workflow recovery.
 
 ### File-based installation
 
