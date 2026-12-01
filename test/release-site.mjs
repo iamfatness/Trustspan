@@ -537,7 +537,7 @@ assert.ok(release, 'Missing 1.1 release section');
 assert.match(release, /\/releases\/tag\/v1\.1\.0/);
 assert.match(release, /\/releases\/download\/v1\.1\.0\/trustspan-release-evidence\.zip/);
 assert.match(release, /\/blob\/v1\.1\.0\/docs\/candidate-package\.md/);
-const candidateDownload = /href="https:\/\/github\.com\/iamfatness\/Trustspan\/releases\/tag\/v2\.0\.0-rc\.4">Download Trustspan 2\.0 RC 4<\/a>/;
+const candidateDownload = /href="https:\/\/github\.com\/iamfatness\/Trustspan\/releases\/tag\/v2\.0\.0-rc\.5">Download Trustspan 2\.0 RC 5<\/a>/;
 for (const page of [home, platform, release]) assert.match(page, candidateDownload);
 console.log('The 2.0 candidate, stable 1.1 release, signed evidence, and verification guide are linked.');
 
