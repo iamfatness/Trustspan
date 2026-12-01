@@ -10,8 +10,8 @@
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/demo/console.css">
   <link rel="stylesheet" href="/demo/checkout.css?v=console">
-  <link rel="stylesheet" href="/demo/workspace.css">
-  <script type="module" src="/demo/workspace.mjs"></script>
+  <link rel="stylesheet" href="/demo/workspace.css?v=integration-records">
+  <script type="module" src="/demo/workspace.mjs?v=integration-records"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
@@ -29,6 +29,7 @@
         <a href="#dashboard" aria-current="page">Dashboard</a>
         <a href="#incidents">Incidents and changes</a>
         <a href="#inventory">Estate inventory</a>
+        <a href="#integrations">Integrations</a>
         <a href="/demo/cirg/">Risk recommendations</a>
       </div>
     </nav>
@@ -45,7 +46,10 @@
             <h2 id="checkout-feature">A shopper can’t pay. Find out why.</h2>
             <p id="checkout-feature-summary">At Harbor &amp; Pine, a fictional retailer, checkout is blocked. Follow the payment path to see how Dynatrace identifies the affected service, ServiceNow supplies the owner, and signed checks prove shoppers can pay again.</p>
           </div>
-          <a class="demo-link-button" href="/demo/" id="checkout-feature-action">Work the checkout incident</a>
+          <div class="workspace-feature-actions">
+            <a class="demo-link-button" href="/demo/" id="checkout-feature-action">Work the checkout incident</a>
+            <a href="#integrations">Explore integration records</a>
+          </div>
         </section>
         <div class="workspace-metrics" id="metrics" aria-label="Trust summary"></div>
         <div class="workspace-home">
@@ -85,6 +89,28 @@
           </section>
         </div>
       </section>
+      <section id="workspace-integrations" aria-labelledby="workspace-title" hidden>
+        <p>Browse mock records from Harbor &amp; Pine’s connected systems. See what each source tells Trustspan and where the information appears in the response.</p>
+        <div class="integration-filters">
+          <div class="trust-field"><label for="integration-source">Source</label><select id="integration-source"><option value="">All sources</option></select></div>
+          <div class="trust-field"><label for="integration-workflow">Workflow</label><select id="integration-workflow"><option value="">All workflows</option></select></div>
+        </div>
+        <p id="integration-count" class="notice" role="status"></p>
+        <div class="incident-workbench">
+          <ul class="incident-list integration-list" id="integration-list" aria-label="Integration records"></ul>
+          <section class="incident-detail integration-detail" id="integration-detail" aria-labelledby="integration-title" hidden>
+            <p class="notice" id="integration-meta"></p>
+            <h2 id="integration-title" tabindex="-1"></h2>
+            <dl class="incident-facts" id="integration-facts"></dl>
+            <h3>How Trustspan uses it</h3>
+            <p id="integration-contribution"></p>
+            <div class="actions">
+              <a id="integration-case" href="#inventory">Open related workflow</a>
+              <button id="integration-download" class="plain" type="button">Download mock JSON</button>
+            </div>
+          </section>
+        </div>
+      </section>
       <section id="workspace-scenario" aria-labelledby="workspace-title" hidden>
         <div class="demo-grid">
           <section class="incident-detail" aria-labelledby="case-title">
@@ -102,6 +128,7 @@
               <details id="case-investigation">
                 <summary>See what Trustspan connected</summary>
                 <dl class="incident-facts" id="case-investigation-facts"></dl>
+                <p><a id="case-integrations" href="#integrations">Inspect the mock integration records</a></p>
               </details>
             </div>
           </section>

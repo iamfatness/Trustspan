@@ -76,6 +76,21 @@ assert.match(dashboardHtml, /id="workspace-title" tabindex="-1">Trust dashboard/
 assert.match(dashboardHtml, /href="\/demo\/" id="checkout-feature-action">Work the checkout incident/);
 assert.match(get('/demo/workspace.mjs').headers.get('Content-Type'), /^text\/javascript/);
 assert.match(get('/demo/workspace-data.mjs').headers.get('Content-Type'), /^text\/javascript/);
+assert.match(dashboardHtml, /href="#integrations">Explore integration records<\/a>/);
+const integrationData = get('/demo/integration-data.mjs');
+assert.match(integrationData.headers.get('Content-Type'), /^text\/javascript/);
+const integrationModule = await integrationData.text();
+assert.equal(integrationModule, readFileSync(new URL('../site/demo/integration-data.mjs', import.meta.url), 'utf8'));
+const { integrationRecords, integrationFields } = await import('data:text/javascript;base64,' + Buffer.from(integrationModule).toString('base64'));
+assert.equal(new Set(integrationRecords.map(record => record.id)).size, integrationRecords.length);
+assert.ok(integrationRecords.some(record => record.fields['Configuration item'] === 'CI-CKO-017'));
+const notificationRecords = integrationRecords.filter(record => record.recoveryDeliveryId);
+assert.deepEqual(notificationRecords.map(record => record.source), ['Slack', 'Microsoft Teams']);
+for (const record of notificationRecords) {
+  assert.equal(integrationFields(record, { checkout: 4 })['Recovery delivery'], 'Waiting for verified recovery');
+  assert.equal(integrationFields(record, { checkout: 5 })['Recovery delivery ID'], record.recoveryDeliveryId);
+  assert.equal(integrationFields(record, { checkout: 5 })['Opening delivery ID'], record.fields['Opening delivery ID']);
+}
 assert.equal(get('/demo').headers.get('location'), 'https://trustspan.app/demo/');
 const demo = get('/demo/');
 assert.equal(demo.status, 200);
@@ -85,6 +100,9 @@ assert.match(checkoutHtml, /<script type="module" src="\/demo\/checkout\.mjs"><\
 for (const detail of ['Customer payment path', 'Dynatrace · Which service is affected?', 'ServiceNow CMDB · Who responds?',
   'Slack or Teams · What reaches the team?', 'Incident timeline', 'The integration records below are illustrative.']) {
   assert.ok(checkoutHtml.includes(detail), detail);
+}
+for (const [, id] of checkoutHtml.matchAll(/#integrations\?record=([a-z-]+)/g)) {
+  assert.ok(integrationRecords.some(record => record.id === id), id);
 }
 assert.match(get('/demo/checkout.css').headers.get('Content-Type'), /^text\/css/);
 const script = get('/demo/checkout.mjs');

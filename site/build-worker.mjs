@@ -9,6 +9,7 @@ const files = {
   '/demo/dashboard/': ['demo/dashboard/index.html', 'text/html; charset=utf-8'],
   '/demo/workspace.css': ['demo/workspace.css', 'text/css; charset=utf-8'],
   '/demo/workspace.mjs': ['demo/workspace.mjs', 'text/javascript; charset=utf-8'],
+  '/demo/integration-data.mjs': ['demo/integration-data.mjs', 'text/javascript; charset=utf-8'],
   '/demo/workspace-data.mjs': ['demo/workspace-data.mjs', 'text/javascript; charset=utf-8'],
   '/demo/cirg/': ['demo/cirg/index.html', 'text/html; charset=utf-8'],
   '/demo/cirg.mjs': ['demo/cirg.mjs', 'text/javascript; charset=utf-8'],
