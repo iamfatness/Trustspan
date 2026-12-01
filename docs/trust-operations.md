@@ -216,7 +216,7 @@ This collector reads public certificates from `LocalMachine\My` and `LocalMachin
 
 ### Discover Windows hosts and find certificates still in use
 
-Open **Trust setup → Windows fleet**. An integration manager enrolls a directory DNS domain, search base and directory signing key. Export the collector configuration to a domain-joined runner and set its target-scoped collector bearer and signing key. The runner reads enabled AD computer accounts with DNS names from the selected subtree, capped at 500 entries. It reports unavailable or partial coverage when applicable. [Microsoft DirectorySearcher](https://learn.microsoft.com/en-us/dotnet/api/system.directoryservices.directorysearcher)
+Open **Trust setup → Windows fleet**. An integration manager enrolls a directory DNS domain, search base and directory signing key. Export the collector configuration to a domain-joined runner and set its target-scoped collector bearer and signing key. The runner reads enabled AD computer accounts with DNS names from the selected subtree, capped at 500 entries per scope. A target can enroll up to 48 scopes. Split large estates across nonoverlapping AD subtrees. Use hostname search across scopes, or open a scope to review and enroll up to 50 selected hosts at a time. Search returns 25 results per page and shows whether directory evidence is current, partial, or stale. It reports unavailable or partial coverage when applicable. [Microsoft DirectorySearcher](https://learn.microsoft.com/en-us/dotnet/api/system.directoryservices.directorysearcher)
 
 ~~~powershell
 pwsh -File src/trust-windows-directory.ps1 -Domain corp.example -SearchBase 'OU=Web,DC=corp,DC=example' |

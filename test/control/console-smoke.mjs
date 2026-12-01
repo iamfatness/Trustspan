@@ -2694,6 +2694,37 @@ try {
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-emergency-review-' + width + '.png'),
     });
   }
+  const windowsHost = 'desktop-15000.corp.example';
+  const directorySource = { id: 'desktop-29', domain: 'corp.example', searchBase: 'ou=desktop-29,dc=corp,dc=example',
+    state: 'current', observedAt: new Date().toISOString(), revision: 'f'.repeat(64), signer: 'e'.repeat(64),
+    maxAgeSeconds: 86400, hostCount: 500 };
+  await page.route('**/windows-fleet?summary=1', route => route.fulfill({ json: { targetSha256: selected.targetSha256,
+    revision: 'a'.repeat(64), services: [], enrolled: [], sources: [directorySource], keys: [] } }));
+  const directoryCalls = [];
+  await page.route('**/windows-fleet-search?*', route => {
+    const params = new URL(route.request().url()).searchParams;
+    directoryCalls.push({ search: params.get('search'), source: params.get('source') });
+    return route.fulfill({ json: { offset: 0, next: null, results: [{ host: windowsHost, source: directorySource.id,
+      domain: directorySource.domain, observedAt: directorySource.observedAt, state: 'current', candidates: [], enrolled: [] }] } });
+  });
+  await openView(page, 'Trust setup');
+  await settingsView.selectOption('windows-fleet');
+  await page.getByLabel('Search all Windows hostnames', { exact: true }).fill('desktop-15000');
+  await page.getByRole('button', { name: 'Search Windows hosts' }).click();
+  await page.getByRole('button', { name: windowsHost, exact: true }).click();
+  const filter = page.getByLabel('Filter Windows hostnames', { exact: true });
+  await filter.waitFor();
+  assert.equal(await filter.inputValue(), windowsHost);
+  await page.getByText(windowsHost, { exact: true }).nth(1).waitFor();
+  assert.deepEqual(directoryCalls, [{ search: 'desktop-15000', source: '' },
+    { search: windowsHost, source: directorySource.id }]);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await page.locator('section.trust-settings-section').filter({ has: page.getByRole('heading', { name: 'Active Directory discovery', exact: true }) }).screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-windows-fleet-search-' + width + '.png'),
+    });
+  }
   console.log('Chrome verified trust and source enrollment, graph queries, issuer actions, signed reports, and emergency approval.');
 } finally {
   await browser?.close();

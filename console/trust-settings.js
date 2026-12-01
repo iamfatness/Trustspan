@@ -2847,6 +2847,39 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       { pending: 'Reading fleet evidence…', success: '' });
 
     const directories = section(parent, 'Active Directory discovery');
+    const finder = node(directories, 'form', '', 'trust-settings-form');
+    const hostname = field(finder, 'Search all Windows hostnames', { optional: true,
+      hint: 'Enter any part of a hostname. Leave blank to browse all enrolled scopes.' });
+    hostname.maxLength = 253;
+    const sourceFilter = field(finder, 'Directory scope', { choices: [['', 'All directory scopes'], ...view.sources.map(item => [item.id, item.id])] });
+    sourceFilter.required = false;
+    const panels = new Map();
+    const searchResults = node(directories, 'div');
+    const searchDirectory = async (offset = 0) => {
+      const params = new URLSearchParams({ search: hostname.value.trim().toLowerCase(), source: sourceFilter.value, offset: String(offset) });
+      const page = await api('windows-fleet-search?' + params);
+      if (!searchResults.isConnected) return;
+      searchResults.replaceChildren();
+      const resultCount = page.results.length;
+      node(searchResults, 'p', resultCount ? 'Showing hosts ' + (offset + 1) + '–' + (offset + resultCount) : 'No hosts match the search.', 'meta');
+      for (const item of page.results) {
+        const row = node(searchResults, 'div', '', 'trust-path');
+        const choose = node(row, 'button', item.host, 'plain');
+        choose.type = 'button';
+        choose.addEventListener('click', () => panels.get(item.source)?.(item.host));
+        node(row, 'p', [item.source, words(item.state), item.enrolled.length ? 'Enrolled' : ''].filter(Boolean).join(' · '), 'meta');
+      }
+      const controls = node(searchResults, 'div', '', 'trust-heading');
+      const go = (name, position) => {
+        const form = node(controls, 'form', '', 'trust-form');
+        perform(form, name, () => searchDirectory(position), { pending: 'Searching…', success: '' });
+      };
+      if (offset) go('Previous search results', offset - 25);
+      if (page.next !== null) go('Next search results', page.next);
+    };
+    if (view.sources.some(source => (source.hostCount ?? source.hosts?.length) > 0)) {
+      perform(finder, 'Search Windows hosts', () => searchDirectory(), { pending: 'Searching…', success: '' });
+    } else finder.hidden = true;
     const services = [['', 'Choose a service'], ...view.services.map(row => [row.id, row.name + (row.owner ? ' · ' + row.owner.name : '')])];
     const keys = [['', 'Choose an enrolled signing key'], ...(view.keys ?? []).map(key => [key, key])];
     const collector = (source, tokenEnv = 'TRUSTSPAN_COLLECTOR_TOKEN') => ({ ...source, signingKeyFile: 'observer.pem',
@@ -2875,7 +2908,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const panel = node(directories, 'details', '', 'trust-draft');
       node(panel, 'summary', [source.id, source.domain, words(source.state)].join(' · '));
       node(panel, 'p', source.searchBase, 'meta');
-      node(panel, 'p', source.observedAt ? source.hosts.length + ' computer accounts · ' + new Date(source.observedAt).toLocaleString() :
+      const hostCount = source.hostCount ?? source.hosts?.length ?? 0;
+      node(panel, 'p', source.observedAt ? hostCount + ' computer accounts · ' + new Date(source.observedAt).toLocaleString() :
         'Awaiting signed directory collection', 'meta');
       if (target.integrations) {
         const config = node(panel, 'details', '', 'trust-draft');
@@ -2886,7 +2920,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         node(edit, 'summary', 'Edit Windows directory scope');
         directoryEditor(edit, source);
       }
-      if (!source.hosts.length) continue;
+      if (!hostCount) continue;
       const review = node(panel, 'details', '', 'trust-draft');
       node(review, 'summary', 'Review discovered hosts');
       const filter = field(review, 'Filter Windows hostnames', { optional: true });
@@ -2894,53 +2928,84 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const pages = node(review, 'div', '', 'trust-heading');
       const previous = node(pages, 'button', 'Previous hosts', 'plain');
       const pagination = node(pages, 'span', '', 'meta');
+      pagination.setAttribute('role', 'status');
       const next = node(pages, 'button', 'Next hosts', 'plain');
+      previous.type = next.type = 'button';
+      previous.disabled = next.disabled = true;
       const canEnroll = target.topology && ['current', 'partial'].includes(source.state);
       const form = canEnroll ? node(review, 'form', '', 'trust-form') : null;
       const count = canEnroll ? node(form, 'p', '0 hosts selected', 'meta') : null;
       count?.setAttribute('role', 'status');
       const selected = new Map();
-      let page = 0;
-      function showHosts() {
-        entries.replaceChildren();
-        const matched = source.hosts.filter(row => row.host.includes(filter.value.trim().toLowerCase()));
-        const size = 20;
-        pagination.textContent = matched.length ? (page * size + 1) + '–' + Math.min((page + 1) * size, matched.length) + ' of ' + matched.length : 'No matches';
-        previous.disabled = page === 0;
-        next.disabled = (page + 1) * size >= matched.length;
-        for (const row of matched.slice(page * size, (page + 1) * size)) {
-          const card = node(entries, 'details', '', 'trust-draft');
-          node(card, 'summary', row.host + (row.enrolled.length ? ' · Enrolled' : ''));
-          for (const candidate of row.candidates) node(card, 'p', (names.get(candidate.service)?.name ?? candidate.service) +
-            ' · ' + candidate.basis.join(', '), 'meta');
-          if (!canEnroll || row.enrolled.length) continue;
-          const prior = selected.get(row.host);
-          const service = field(card, 'Service for ' + row.host, { choices: services,
-            value: prior?.service ?? (row.candidates.length === 1 ? row.candidates[0].service : '') });
-          const key = field(card, 'Signing key for ' + row.host, { choices: keys, value: prior?.signer });
-          const choose = node(card, 'button', prior ? 'Remove from enrollment' : 'Select host for enrollment', 'plain');
-          choose.type = 'button';
-          const message = node(card, 'p', '', 'meta');
-          message.setAttribute('role', 'status');
-          const sync = () => {
-            choose.textContent = selected.has(row.host) ? 'Remove from enrollment' : 'Select host for enrollment';
-            count.textContent = selected.size + ' hosts selected';
-          };
-          choose.addEventListener('click', () => {
-            message.textContent = '';
-            if (selected.has(row.host)) selected.delete(row.host);
-            else if (!service.value || !key.value) { message.textContent = 'Select a service and signing key.'; return; }
-            else if (selected.size >= 50) { message.textContent = 'Enroll up to 50 hosts at a time.'; return; }
-            else selected.set(row.host, { host: row.host, service: service.value, signer: key.value, maxAgeSeconds: source.maxAgeSeconds });
-            sync();
-          });
-          for (const control of [service, key]) control.addEventListener('change', () => { selected.delete(row.host); sync(); });
+      let offset = 0;
+      let nextOffset = null;
+      let requestId = 0;
+      async function showHosts() {
+        const current = ++requestId;
+        const search = filter.value.trim().toLowerCase();
+        pagination.textContent = 'Loading hosts…';
+        previous.disabled = next.disabled = true;
+        try {
+          const page = await api('windows-fleet-search?' + new URLSearchParams({ search, source: source.id, offset: String(offset) }));
+          if (current !== requestId || !entries.isConnected) return;
+          entries.replaceChildren();
+          pagination.textContent = page.results.length ? (offset + 1) + '–' + (offset + page.results.length) : 'No matches';
+          previous.disabled = offset === 0;
+          nextOffset = page.next;
+          next.disabled = nextOffset === null;
+          for (const row of page.results) paintHost(row);
+        } catch (error) {
+          if (current !== requestId || !entries.isConnected) return;
+          entries.replaceChildren();
+          pagination.textContent = error.message;
         }
       }
-      filter.addEventListener('input', () => { page = 0; showHosts(); });
-      previous.addEventListener('click', () => { page--; showHosts(); });
-      next.addEventListener('click', () => { page++; showHosts(); });
-      showHosts();
+      function paintHost(row) {
+        const card = node(entries, 'details', '', 'trust-draft');
+        node(card, 'summary', row.host + (row.enrolled.length ? ' · Enrolled' : ''));
+        for (const candidate of row.candidates) node(card, 'p', (names.get(candidate.service)?.name ?? candidate.service) +
+          ' · ' + candidate.basis.join(', '), 'meta');
+        if (!canEnroll || row.enrolled.length || !['current', 'partial'].includes(row.state)) return;
+        const prior = selected.get(row.host);
+        const service = field(card, 'Service for ' + row.host, { choices: services,
+          value: prior?.service ?? (row.candidates.length === 1 ? row.candidates[0].service : '') });
+        const key = field(card, 'Signing key for ' + row.host, { choices: keys, value: prior?.signer });
+        const choose = node(card, 'button', prior ? 'Remove from enrollment' : 'Select host for enrollment', 'plain');
+        choose.type = 'button';
+        const message = node(card, 'p', '', 'meta');
+        message.setAttribute('role', 'status');
+        const sync = () => {
+          choose.textContent = selected.has(row.host) ? 'Remove from enrollment' : 'Select host for enrollment';
+          count.textContent = selected.size + ' hosts selected';
+        };
+        choose.addEventListener('click', () => {
+          message.textContent = '';
+          if (selected.has(row.host)) selected.delete(row.host);
+          else if (!service.value || !key.value) { message.textContent = 'Select a service and signing key.'; return; }
+          else if (selected.size >= 50) { message.textContent = 'Enroll up to 50 hosts at a time.'; return; }
+          else selected.set(row.host, { host: row.host, service: service.value, signer: key.value, maxAgeSeconds: source.maxAgeSeconds });
+          sync();
+        });
+        for (const control of [service, key]) control.addEventListener('change', () => { selected.delete(row.host); sync(); });
+      }
+      let filterTimer;
+      filter.addEventListener('input', () => {
+        offset = 0;
+        requestId++;
+        clearTimeout(filterTimer);
+        filterTimer = setTimeout(showHosts, 180);
+      });
+      previous.addEventListener('click', () => { offset -= 25; void showHosts(); });
+      next.addEventListener('click', () => { if (nextOffset !== null) { offset = nextOffset; void showHosts(); } });
+      review.addEventListener('toggle', () => { if (review.open) void showHosts(); });
+      panels.set(source.id, host => {
+        panel.open = true;
+        filter.value = host;
+        offset = 0;
+        if (review.open) void showHosts();
+        else review.open = true;
+        filter.focus();
+      });
       if (form) perform(form, 'Enroll selected Windows hosts', async () => {
         if (!selected.size) throw new Error('Select at least one host.');
         await api('windows-fleet-enroll', { source: source.id, revision: source.revision, observedAt: source.observedAt,
@@ -3138,7 +3203,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     menu.dataset.view = menu.value;
     status.textContent = 'Loading…';
     try {
-      const data = await api(menu.value);
+      const data = await api(menu.value === 'windows-fleet' ? 'windows-fleet?summary=1' : menu.value);
       if (current !== generation) return;
       if (menu.value === 'integrations') renderIntegrations(root, data);
       else if (menu.value === 'access') renderAccess(root, data);
