@@ -127,8 +127,18 @@ try {
     }
     return new Response(null, { status: 204 });
   };
+  assert.equal(trust.incidentResponse(targetId, workflow.id, opened.id, monitoringAt + 5).response.notification.events, undefined);
   await trust.deliver(targetId, routes, receiver, monitoringAt + 6);
-  assert.equal(trust.incidentResponse(targetId, workflow.id, opened.id, monitoringAt + 7).response.notification.status, 'retrying');
+  const beforeRestore = trust.incidentResponse(targetId, workflow.id, opened.id, monitoringAt + 7).response.notification;
+  assert.equal(beforeRestore.status, 'retrying');
+  assert.equal(beforeRestore.events[0].kind, 'trust-incident-opened');
+  assert.deepEqual(beforeRestore.events[0].routes.map(item => [item.name, item.kind, item.status, item.attempts]), [
+    ['helpdesk', 'webhook', 'delivered', 1],
+    ['on-call', 'webhook', 'destination-rejected', 1],
+    ['operations-webhook', 'webhook', 'confirmation-missing', 1],
+  ]);
+  assert.equal(beforeRestore.events[0].routes[0].deliveredAt, new Date(monitoringAt + 6).toISOString());
+  assert.doesNotMatch(JSON.stringify(beforeRestore), /https:\/\/|tokenEnv|connection closed/);
   assert.equal(deliveries.length, 3);
   assert.equal(receipts.size, 2);
   const originalOpening = new Map(deliveries.map(item => [item.destination, item.id]));
@@ -168,10 +178,15 @@ try {
     const openedOnStandby = standby.incidentResponse(targetId, workflow.id, opened.id, monitoringAt + 30_007);
     assert.deepEqual(openedOnStandby.actions.map(action => [action.type, action.note]),
       [['acknowledged', ''], ['mitigation', mitigation.note]]);
-    assert.equal(openedOnStandby.response.notification.status, 'retrying');
+    assert.deepEqual(openedOnStandby.response.notification, beforeRestore);
     standby.respond(targetId, workflow.id, 'operator', ack, monitoringAt + 30_008);
     standby.respond(targetId, workflow.id, 'operator', mitigation, monitoringAt + 30_008);
     assert.equal(standby.incident(targetId, workflow.id, opened.id).actions.length, 2);
+    observe(standby, monitoringAt + 30_008, true);
+    const waiting = standby.incidentResponse(targetId, workflow.id, opened.id, monitoringAt + 30_008).response.notification;
+    assert.equal(waiting.status, 'queued');
+    assert.equal(waiting.waitingForEarlierAlert, true);
+    assert.deepEqual(waiting.events, beforeRestore.events);
     onCallUnavailable = false;
     await standby.deliver(targetId, routes, receiver, monitoringAt + 30_009);
     const openingRetries = deliveries.slice(3);
@@ -180,7 +195,6 @@ try {
     for (const retry of openingRetries) assert.equal(retry.id, originalOpening.get(retry.destination));
     assert.equal(receipts.size, 3, 'A lost response must not create a duplicate receiver record');
     await standby.deliver(targetId, routes, receiver, monitoringAt + 30_010);
-    observe(standby, monitoringAt + 30_011, true);
     await standby.deliver(targetId, routes, receiver, monitoringAt + 30_012);
     await standby.deliver(targetId, routes, receiver, monitoringAt + 30_013);
     assert.equal(deliveries.filter(item => item.kind === 'trust-incident-opened' && item.destination === 'helpdesk.example').length, 1);
@@ -193,6 +207,11 @@ try {
     assert.equal(closed.events.at(-1).open, false);
     assert.equal(closed.response.requirements[0].status, 'verified');
     assert.equal(closed.response.notification.status, 'delivered');
+    const [opening, recovery] = closed.response.notification.events;
+    assert.equal(recovery.kind, 'trust-incident-recovered');
+    assert.ok([...opening.routes, ...recovery.routes].every(item => item.status === 'delivered'));
+    assert.deepEqual(opening.routes.map(item => item.attempts), [1, 2, 2]);
+    assert.deepEqual(recovery.routes.map(item => item.attempts), [1, 1, 1]);
     await assert.rejects(resumeRestoration(restored, evidence, { read }), /No restoration/);
   } finally {
     restored.close();

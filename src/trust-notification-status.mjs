@@ -1,0 +1,48 @@
+import { hash } from './release-state.mjs';
+
+const routeName = /^[a-z0-9][a-z0-9-]{0,49}$/;
+
+export class TrustNotificationStatus {
+  constructor(db) {
+    this.db = db;
+    db.exec('CREATE TABLE IF NOT EXISTS trust_notification_routes (event_id TEXT NOT NULL, delivery_id TEXT NOT NULL,' +
+      ' kind TEXT NOT NULL, name TEXT, attempts INTEGER NOT NULL, last_attempt TEXT, state TEXT NOT NULL,' +
+      ' PRIMARY KEY(event_id,delivery_id));');
+  }
+
+  deliveries(event, destinations) {
+    const routes = destinations.map(route => ({ ...route, deliveryId: hash({ event, destination: route.id }) }));
+    this.db.prepare(`
+      UPDATE trust_notification_routes SET state='route-removed'
+      WHERE event_id=? AND delivery_id NOT IN (SELECT value FROM json_each(?))
+        AND NOT EXISTS (SELECT 1 FROM trust_notification_deliveries receipt WHERE receipt.id=trust_notification_routes.delivery_id)
+    `).run(event, JSON.stringify(routes.map(route => route.deliveryId)));
+    return routes;
+  }
+
+  begin(event, { deliveryId, kind, name }, at) {
+    const sent = Boolean(this.db.prepare('SELECT 1 FROM trust_notification_deliveries WHERE id=?').get(deliveryId));
+    const publicName = typeof name === 'string' && routeName.test(name) ? name : null;
+    this.db.prepare(`
+      INSERT INTO trust_notification_routes VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(event_id,delivery_id) DO UPDATE SET
+        attempts=trust_notification_routes.attempts+excluded.attempts,
+        last_attempt=coalesce(excluded.last_attempt,trust_notification_routes.last_attempt),state=excluded.state
+    `).run(event, deliveryId, kind, publicName, sent ? 0 : 1, sent ? null : at, sent ? 'delivered' : 'sending');
+    return !sent;
+  }
+
+  failed(event, deliveryId, state) {
+    this.db.prepare('UPDATE trust_notification_routes SET state=? WHERE event_id=? AND delivery_id=?').run(state, event, deliveryId);
+  }
+
+  forEvent(event) {
+    return this.db.prepare(`
+      SELECT route.kind,route.name,route.attempts,route.last_attempt AS lastAttemptAt,receipt.sent_at AS deliveredAt,
+        CASE WHEN receipt.sent_at IS NOT NULL THEN 'delivered' ELSE route.state END AS status
+      FROM trust_notification_routes route
+      LEFT JOIN trust_notification_deliveries receipt ON receipt.id=route.delivery_id
+      WHERE route.event_id=? ORDER BY route.rowid
+    `).all(event);
+  }
+}
