@@ -6,7 +6,7 @@ Trustspan is a self-hosted Trust Observability platform. See which customer work
 
 ## Trustspan 1.1
 
-Run the self-hosted coordinator on Kubernetes with HTTPS, OIDC, and persistent release history. The release includes a Linux amd64 image, Helm chart, CLI, and signed staging evidence. [Download 2.0 RC 1](https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0-rc.1) · [Download stable 1.1.0](https://github.com/iamfatness/Trustspan/releases/tag/v1.1.0) · [Install the coordinator](docs/coordinator-install.md) · [Verify the release](docs/candidate-package.md)
+Run the self-hosted coordinator on Kubernetes with HTTPS, OIDC, and persistent release history. The release includes a Linux amd64 image, Helm chart, CLI, and signed staging evidence. [Download 2.0 RC 2](https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0-rc.2) · [Download stable 1.1.0](https://github.com/iamfatness/Trustspan/releases/tag/v1.1.0) · [Install the coordinator](docs/coordinator-install.md) · [Verify the release](docs/candidate-package.md)
 
 ## RSA Readiness Kit
 
