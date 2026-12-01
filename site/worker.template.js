@@ -17,6 +17,10 @@ export default {
     }
 
     const { pathname } = url;
+    if (pathname === '/demo') {
+      url.pathname = '/demo/';
+      return Response.redirect(url.href, 308);
+    }
     if (!Object.hasOwn(assets, pathname)) return new Response('Not found', { status: 404 });
 
     const { mime, content, encoding } = assets[pathname];
@@ -35,8 +39,9 @@ export default {
       const mediaPolicy = pathname === '/evidence/'
         ? `img-src 'self' ${githubAssets}; media-src 'self' ${githubAssets}`
         : "img-src 'self'";
+      const scriptPolicy = pathname === '/demo/' ? "script-src 'self'; connect-src 'self'" : "script-src 'none'";
       headers['Content-Security-Policy'] =
-        `default-src 'none'; script-src 'none'; style-src 'self'; font-src 'self'; ${mediaPolicy}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+        `default-src 'none'; ${scriptPolicy}; style-src 'self'; font-src 'self'; ${mediaPolicy}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
       headers['X-Frame-Options'] = 'DENY';
       headers['Permissions-Policy'] = 'camera=(), geolocation=(), microphone=(), payment=(), usb=()';
     }
