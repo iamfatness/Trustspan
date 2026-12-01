@@ -906,15 +906,17 @@ function paintInboxDetail(incident, initialReport) {
         const receipt = put(parent, 'button', 'Download rollback approval request', 'plain');
         receipt.type = 'button';
         receipt.addEventListener('click', () => downloadTrustRecord('iis-approval-' + proposal.id.slice(0, 12), proposal));
+        return receipt;
       };
+      const rollbackStatus = status => status === 'pending' ? 'Awaiting independent approval' :
+        status === 'approved' ? 'Approved' : label(status);
       put(changes, 'h3', 'Windows rollback approval');
       for (const record of requests) {
         const { proposal } = record;
         const requestPanel = put(changes, 'details', '', 'trust-draft');
-        put(requestPanel, 'summary', proposal.binding.hostname + ' · ' +
-          (record.status === 'pending' ? 'Awaiting independent approval' : label(record.status)));
+        const summary = put(requestPanel, 'summary', proposal.binding.hostname + ' · ' + rollbackStatus(record.status));
         put(requestPanel, 'p', proposal.reason, 'meta');
-        if (record.status === 'pending') downloadApproval(requestPanel, proposal);
+        const receipt = record.status === 'pending' ? downloadApproval(requestPanel, proposal) : null;
         if (response.reconcileOnly || role !== 'approver' || record.status !== 'pending') continue;
         const form = put(requestPanel, 'form', '', 'trust-form');
         const signed = put(put(form, 'label', 'Signed rollback approval', 'trust-field'), 'input', '');
@@ -923,10 +925,13 @@ function paintInboxDetail(incident, initialReport) {
         signed.required = true;
         trustAction(form, 'Submit signed rollback approval', async () => {
           if (signed.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
-          await request('/' + incident.target + '/iis-deployment?id=' + proposal.id + '&operation=approve',
+          const approved = await request('/' + incident.target + '/iis-deployment?id=' + proposal.id + '&operation=approve',
             credential, JSON.parse(await signed.files[0].text()), '/trust-settings');
+          summary.textContent = proposal.binding.hostname + ' · ' + rollbackStatus(approved.status);
+          receipt.remove();
           form.replaceChildren();
           put(form, 'p', 'Independent approval recorded', 'meta').setAttribute('role', 'status');
+          summary.focus();
         }, false);
       }
       if (canRequest) put(changes, 'p', 'Review the predecessor and request independent approval before any host change.', 'meta');
