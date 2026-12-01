@@ -6,6 +6,7 @@ import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { replay, verificationScope, verifyReleaseExport } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { pathChecks } from '../../src/trust-vantages.mjs';
+import { verifyRetirementMetrics } from '../../src/trust-retirement-metrics.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 function checkManifest(report, scenario, expectedSource, versions = [1]) {
@@ -83,6 +84,23 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
   assert.equal(intervening.retired, false);
   assert.equal(intervening.rotationLive[0].consumerProof.find(row => row.rule.id === reload).status, 'loaded-different-digest');
   assert.equal(completed.retired, true);
+  const measuredHold = verifyRetirementMetrics(report.interveningHold, first, scopes);
+  assert.equal(measuredHold.verifiedAt, null);
+  assert.equal(measuredHold.waves[0].verifiedPairs, 1);
+  assert.equal(measuredHold.waves[0].timeToRetirementEvidenceMs, null);
+  assert.ok(measuredHold.waves[0].unresolvedConsumers.some(row => row.consumer === reload && row.status === 'loaded-different-digest'));
+  assert.equal(measuredHold.waves[1].requiredPairs, null);
+  const measuredCompletion = verifyRetirementMetrics(report.completed, first, scopes);
+  assert.equal(measuredCompletion.verifiedAt, completed.at);
+  for (const wave of measuredCompletion.waves) {
+    assert.equal(wave.verifiedPairs, wave.requiredPairs);
+    assert.equal(wave.unresolvedConsumers.length, 0);
+    assert.equal(wave.eligibleSince, [wave.monitoringSince, wave.releaseVerifiedAt].sort().at(-1));
+    assert.ok(wave.orderReceivedAt <= wave.promotedAt && wave.latestRequiredObservationAt <= wave.verifiedAt);
+    assert.equal(wave.timeToRetirementEvidenceMs, Date.parse(wave.latestRequiredObservationAt) - Date.parse(wave.eligibleSince));
+    assert.ok(wave.timeFromMonitoringToRetirementEvidenceMs >= wave.timeToRetirementEvidenceMs);
+    assert.ok(wave.timeToRetirementEvidenceMs >= 0);
+  }
   assert.ok(completed.usedExceptions.length && completed.usedExceptions.every(item => item.target === manifest.targets[0]));
   for (const [index, proof] of completed.rotationLive.entries()) {
     for (const check of proof.evidence.paths.flatMap(pathChecks)) {

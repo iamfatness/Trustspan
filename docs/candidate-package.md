@@ -166,3 +166,13 @@ Each target's signed CycloneDX snapshots tie the predecessor and successor certi
 ```sh
 node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(cat /path/to/SOURCE_COMMIT)" --require-signed-cbom
 ```
+
+## Measure emergency retirement offline
+
+Use the signed rollout export and the trusted verification configuration for each target. Pass the coordinator that signed the rollout first.
+
+```sh
+node src/trust-retirement-metrics.mjs rollout.json primary-verification.json other-target-verification.json
+```
+
+The output records the independent order receipt, promotion, candidate monitoring, and release verification times when available. It reports elapsed time from candidate monitoring and from the start of the eligible evidence window. That window begins after both candidate monitoring and release verification are in place. Both measures end at the latest required path or consumer observation present in a passing proof. The output also records when the coordinator assembled the proof and identifies path and observer pairs and consumers that still lack verified retirement. A held target may have all its path checks verified while a consumer still needs a reload.
