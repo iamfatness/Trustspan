@@ -94,7 +94,7 @@ function enrollmentResponse(url, input) {
   }
 }
 
-async function serveLeaf(name, version, endpoint = null, binding = { workflow, path: path.id, policy, vantage: location }) {
+async function serveLeaf(name, version, endpoint = null, binding = { workflow, path: path.id, policy, vantage: location }, passed = true) {
   const server = createServer({ key: read(name + '.key'), cert: read(name + '.pem') });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -108,7 +108,8 @@ async function serveLeaf(name, version, endpoint = null, binding = { workflow, p
     await delay(5);
     const observation = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: scope.selected.targetSha256,
       ...binding, version, lane: 'live', observedAt: at(), identitySha256: presented,
-      trust: 'accepted', operation: 'passed', detail: 'Local TLS exposed the exact leaf', ...(endpoint && { endpoint }),
+      trust: 'accepted', operation: passed ? 'passed' : 'failed',
+      detail: passed ? 'Local TLS exposed the exact leaf' : 'Checkout failed after the Windows deployment', ...(endpoint && { endpoint }),
       dns: { zone: 'ad.example', name: host, type: 'A', resolver: 'system', resolverSha256, policySha256,
         status: 'resolved', authenticated: false, addresses: ['127.0.0.1'], detail: 'Fixture loopback address' },
     }, observer.privateKey);
@@ -309,7 +310,28 @@ try {
   tampered.readback.local = 'verified';
   assert.throws(() => iisVerify({ evidence: seal(tampered, coordinator.privateKey) }), /differs from the signed host observation/);
   publishHost();
-  const rollback = deployments.propose(target, operator, { ...deployRequest, rollbackOf: deploy.id, reason: 'Return the listener to the prior certificate' }).proposal;
+  await serveLeaf('renewed', version, null, undefined, false);
+  await serveLeaf('renewed', version, null, undefined, false);
+  const incident = trust.incidentInbox([target], { target, state: 'open', owner: '', search: workflow, offset: 0 }).incidents[0];
+  assert.ok(incident);
+  const report = trust.incident(target, workflow, incident.id);
+  const [candidate] = deployments.incidentRollbackCandidates(target, workflow, report);
+  assert.equal(candidate.id, deploy.id);
+  assert.deepEqual(deployments.incidentRollbackCandidates(target, workflow, {
+    events: [{ open: true, affected: [{ path: path.id, vantage: 'different-location' }] }],
+  }), []);
+  const input = { incident: incident.id, deployment: deploy.id, reason: 'Return the listener to the prior certificate' };
+  assert.throws(() => deployments.proposeIncidentRollback(target, workflow, approver, input), /operator/);
+  assert.throws(() => deployments.proposeIncidentRollback(target, workflow, operator,
+    { ...input, deployment: hash('unrelated deployment') }), /affected path/);
+  const proposed = deployments.proposeIncidentRollback(target, workflow, operator, input);
+  assert.equal(proposed.status, 'pending');
+  assert.deepEqual(deployments.incidentRollbackRequests(target, incident.id).map(item => item.proposal.id), [proposed.proposal.id]);
+  assert.deepEqual(deployments.incidentRollbackRequests(target, hash('unrelated incident')), []);
+  const rollback = proposed.proposal;
+  assert.ok(rollback.reason.includes(incident.id));
+  assert.deepEqual(deployments.incidentRollbackCandidates(target, workflow, report), []);
+  assert.throws(() => deployments.control(target, rollback.id, operator, 'queue'), /Independently approve/);
   assert.equal(rollback.before, nextDigest);
   assert.equal(rollback.after, oldDigest);
   approveDeployment(rollback);

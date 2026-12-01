@@ -632,6 +632,8 @@ function paintInboxDetail(incident) {
   requirements.hidden = true;
   const related = put(pane, 'section', '');
   related.hidden = true;
+  const changes = put(pane, 'section', '');
+  changes.hidden = true;
   const findings = put(pane, 'section', '');
   findings.hidden = !incident.findings.length;
   if (incident.findings.length) {
@@ -654,6 +656,7 @@ function paintInboxDetail(incident) {
       recovery.textContent = 'Recovery checks unavailable';
       requirements.hidden = true;
       related.hidden = true;
+      changes.hidden = true;
       findings.hidden = !incident.findings.length;
       return;
     }
@@ -667,6 +670,61 @@ function paintInboxDetail(incident) {
       retrying: 'Delivery failed · retry pending · ' + delivery.attempts + (delivery.attempts === 1 ? ' attempt' : ' attempts'),
       unrouted: 'No notification route for this team',
     }[delivery.status];
+    changes.replaceChildren();
+    const rollbacks = response.windowsRollbacks ?? [];
+    const requests = response.rollbackRequests ?? [];
+    const canRequest = role === 'operator' && rollbacks.length > 0;
+    changes.hidden = !canRequest && !requests.length;
+    if (!changes.hidden) {
+      const credential = token;
+      const downloadApproval = (parent, proposal) => {
+        const receipt = put(parent, 'button', 'Download rollback approval request', 'plain');
+        receipt.type = 'button';
+        receipt.addEventListener('click', () => downloadTrustRecord('iis-approval-' + proposal.id.slice(0, 12), proposal));
+      };
+      put(changes, 'h3', 'Windows rollback approval');
+      for (const record of requests) {
+        const { proposal } = record;
+        const requestPanel = put(changes, 'details', '', 'trust-draft');
+        put(requestPanel, 'summary', proposal.binding.hostname + ' · ' +
+          (record.status === 'pending' ? 'Awaiting independent approval' : label(record.status)));
+        put(requestPanel, 'p', proposal.reason, 'meta');
+        if (record.status === 'pending') downloadApproval(requestPanel, proposal);
+        if (role !== 'approver' || record.status !== 'pending') continue;
+        const form = put(requestPanel, 'form', '', 'trust-form');
+        const signed = put(put(form, 'label', 'Signed rollback approval', 'trust-field'), 'input', '');
+        signed.type = 'file';
+        signed.accept = '.json,application/json';
+        signed.required = true;
+        trustAction(form, 'Submit signed rollback approval', async () => {
+          if (signed.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
+          await request('/' + incident.target + '/iis-deployment?id=' + proposal.id + '&operation=approve',
+            credential, JSON.parse(await signed.files[0].text()), '/trust-settings');
+          form.replaceChildren();
+          put(form, 'p', 'Independent approval recorded', 'meta').setAttribute('role', 'status');
+        }, false);
+      }
+      if (canRequest) put(changes, 'p', 'Review the predecessor and request independent approval before any host change.', 'meta');
+      for (const candidate of canRequest ? rollbacks : []) {
+        const listener = { ldaps: 'AD DS', winrm: 'WinRM' }[candidate.listener] ?? 'IIS';
+        const option = put(changes, 'details', '', 'trust-draft');
+        put(option, 'summary', [listener, candidate.hostname, 'Port ' + candidate.port].join(' · '));
+        put(option, 'p', 'Configured certificate · ' + candidate.replacing, 'meta trust-fingerprint');
+        put(option, 'p', 'Rollback certificate · ' + candidate.restoring, 'meta trust-fingerprint');
+        const form = put(option, 'form', '', 'trust-form');
+        const reason = put(put(form, 'label', 'Rollback reason', 'trust-field'), 'textarea', '');
+        reason.required = true;
+        reason.minLength = 10;
+        reason.maxLength = 1100;
+        trustAction(form, 'Request rollback approval', async () => {
+          const result = await request('/' + incident.target + '/' + incident.workflow + '/incident-rollback',
+            credential, { incident: incident.id, deployment: candidate.id, reason: reason.value }, workflowRoute);
+          form.replaceChildren();
+          put(form, 'p', 'Rollback requested · Awaiting independent approval', 'meta').setAttribute('role', 'status');
+          downloadApproval(form, result.proposal);
+        }, false);
+      }
+    }
     related.replaceChildren();
     const relationships = response.relationships;
     related.hidden = !relationships?.matches.length;

@@ -157,7 +157,10 @@ export class IisDeployments {
     this.db = trust.db;
     this.db.exec('CREATE TABLE IF NOT EXISTS trust_iis_deployments (scope TEXT NOT NULL,id TEXT NOT NULL,authority TEXT NOT NULL,' +
       'status TEXT NOT NULL,document TEXT NOT NULL,PRIMARY KEY(scope,id));' +
-      "CREATE UNIQUE INDEX IF NOT EXISTS trust_iis_active ON trust_iis_deployments(authority) WHERE status IN ('pending','approved','queued','dispatching','uncertain');");
+      "CREATE UNIQUE INDEX IF NOT EXISTS trust_iis_active ON trust_iis_deployments(authority) WHERE status IN ('pending','approved','queued','dispatching','uncertain');" +
+      'CREATE INDEX IF NOT EXISTS trust_iis_deployment_authority ON trust_iis_deployments(scope,authority);' +
+      'CREATE TABLE IF NOT EXISTS trust_iis_incident_requests (scope TEXT NOT NULL,incident TEXT NOT NULL,request TEXT NOT NULL,' +
+      ' PRIMARY KEY(scope,incident,request));');
   }
 
   #generation() {
@@ -191,7 +194,7 @@ export class IisDeployments {
     return impact.sort((a, b) => hash(a).localeCompare(hash(b)));
   }
 
-  propose(target, principal, input, now = Date.now()) {
+  propose(target, principal, input, now = Date.now(), incidentId = null) {
     requireShape(input, ['host', 'binding', 'issuance', 'rollbackOf', 'reason']);
     assert.equal(principal.role, 'operator');
     assert.match(input.binding, sha256);
@@ -223,8 +226,58 @@ export class IisDeployments {
         .get(authority), 'An active IIS request already covers this listener');
       const record = { proposal, status: 'pending', issued, prepared: evidence, ...(forward && { forward: { ...forward, at: date(now) } }) };
       this.db.prepare('INSERT INTO trust_iis_deployments VALUES (?,?,?,?,?)').run(body.targetSha256, proposal.id, authority, record.status, JSON.stringify(record));
+      if (incidentId) this.db.prepare('INSERT INTO trust_iis_incident_requests VALUES (?,?,?)')
+        .run(body.targetSha256, incidentId, proposal.id);
       return this.#summary(record);
     });
+  }
+
+  incidentRollbackCandidates(target, workflowId, incident, deployment = null) {
+    const latest = incident.events.at(-1);
+    if (!latest.open) return [];
+    const affected = latest.affected ?? latest.findings;
+    if (!affected.length) return [];
+    const workflow = this.trust.workflow(target, workflowId);
+    const rows = this.db.prepare(`
+      SELECT d.document FROM trust_iis_deployments d
+      WHERE d.scope=? AND d.status='configured' AND json_extract(d.document,'$.proposal.action')='deploy'
+        AND (? IS NULL OR d.id=?)
+        AND NOT EXISTS (SELECT 1 FROM trust_iis_deployments newer WHERE newer.scope=d.scope AND newer.authority=d.authority
+          AND newer.rowid>d.rowid AND newer.status NOT IN ('held','cancelled'))
+        AND EXISTS (SELECT 1 FROM json_each(d.document,'$.proposal.impact') AS witness
+          JOIN json_each(?) AS affected ON json_extract(affected.value,'$.path')=json_extract(witness.value,'$.path')
+            AND json_extract(affected.value,'$.vantage') IS json_extract(witness.value,'$.vantage')
+          WHERE json_extract(witness.value,'$.workflow')=? AND json_extract(witness.value,'$.version')=?
+            AND json_extract(witness.value,'$.policy')=?)
+      ORDER BY d.rowid DESC LIMIT 10
+    `).all(this.topology.scope(target), deployment, deployment, JSON.stringify(affected), workflow.id, workflow.version, workflow.policy);
+    return rows.map(({ document }) => {
+      const { proposal, result } = JSON.parse(document);
+      return { id: proposal.id, host: proposal.host.id, binding: proposal.bindingId, issuance: proposal.issuanceId,
+        hostname: proposal.binding.hostname, port: proposal.binding.port, listener: proposal.binding.listener,
+        replacing: proposal.after, restoring: proposal.before, configuredAt: result.at };
+    });
+  }
+
+  proposeIncidentRollback(target, workflow, principal, input, now = Date.now()) {
+    requireShape(input, ['incident', 'deployment', 'reason']);
+    assert.equal(principal.role, 'operator');
+    assert.match(input.deployment, sha256);
+    assert.ok(typeof input.reason === 'string' && input.reason.trim().length >= 10 && input.reason.length <= 1100,
+      'Record why this incident needs a rollback');
+    const report = this.trust.incident(target, workflow, input.incident);
+    const [candidate] = this.incidentRollbackCandidates(target, workflow, report, input.deployment);
+    assert.ok(candidate, 'Choose a current Windows deployment for an affected path of this open incident');
+    return this.propose(target, principal, { host: candidate.host, binding: candidate.binding, issuance: candidate.issuance,
+      rollbackOf: candidate.id, reason: 'Incident ' + input.incident + ' - ' + input.reason.trim() }, now, input.incident);
+  }
+
+  incidentRollbackRequests(target, incidentId) {
+    return this.db.prepare(`
+      SELECT d.document FROM trust_iis_incident_requests i
+      JOIN trust_iis_deployments d ON d.scope=i.scope AND d.id=i.request
+      WHERE i.scope=? AND i.incident=? ORDER BY d.rowid DESC LIMIT 10
+    `).all(this.topology.scope(target), incidentId).map(row => this.#summary(JSON.parse(row.document)));
   }
 
   #read(target, id) {

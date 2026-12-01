@@ -37,12 +37,40 @@ try {
   await page.getByRole('button', { name: /Customer checkout.*Verified recovery/ }).click();
   await detail.getByText('Recovered with passing workflow evidence', { exact: true }).waitFor();
   await detail.getByText('Verified after the break', { exact: false }).waitFor();
-  await demo.reset();
+  const reset = await demo.reset();
+  const checkout = reset.incidents.find(row => row.workflow === 'checkout');
+  const candidate = { id: 'f'.repeat(64), hostname: 'checkout.demo.example', port: 443, listener: 'iis',
+    replacing: 'b'.repeat(64), restoring: 'a'.repeat(64) };
+  const rollback = { id: 'd'.repeat(64), binding: { hostname: candidate.hostname },
+    reason: 'Return the checkout listener to its approved certificate.' };
+  let proposal;
+  await page.route('**/trust-workflows/enterprise-demo/checkout/incident?id=' + checkout.id, async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    await route.fulfill({ response, json: { ...data, response: { ...data.response,
+      windowsRollbacks: proposal ? [] : [candidate], rollbackRequests: proposal ? [{ status: 'pending', proposal: rollback }] : [],
+    } } });
+  });
+  await page.route('**/trust-workflows/enterprise-demo/checkout/incident-rollback', async route => {
+    proposal = route.request().postDataJSON();
+    await route.fulfill({ status: 201, json: { proposal: rollback, status: 'pending' } });
+  });
   await page.locator('#incident-filters select[name=state]').selectOption('open');
   await page.getByRole('button', { name: 'Apply filters' }).click();
   await group.getByRole('button', { name: /Customer checkout/ }).click();
   await detail.getByRole('button', { name: 'Acknowledge incident' }).waitFor();
   assert.equal(await detail.getByText('Acknowledged by demo-operator', { exact: true }).count(), 0);
+  await detail.getByText('IIS · checkout.demo.example · Port 443', { exact: true }).click();
+  await detail.getByLabel('Rollback reason').fill('Return the checkout listener to its approved certificate.');
+  await detail.getByRole('button', { name: 'Request rollback approval' }).click();
+  await detail.getByText('Rollback requested · Awaiting independent approval', { exact: true }).waitFor();
+  assert.deepEqual(proposal, { incident: checkout.id, deployment: candidate.id, reason: 'Return the checkout listener to its approved certificate.' });
+  const download = page.waitForEvent('download');
+  await detail.getByRole('button', { name: 'Download rollback approval request' }).click();
+  assert.equal((await download).suggestedFilename(), 'iis-approval-' + rollback.id.slice(0, 12) + '.json');
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await group.getByRole('button', { name: /Customer checkout/ }).click();
+  await detail.getByText(candidate.hostname + ' · Awaiting independent approval', { exact: true }).waitFor();
   console.log('Scripted browser triage surfaced the workflow, support group, and safe action in ' + triageMs +
     ' ms. Verified business recovery and a clean reset.');
 } finally {

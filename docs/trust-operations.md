@@ -26,6 +26,8 @@ Open incidents on the same target are grouped when independently signed verifier
 
 For coordinator failover, use the guarded snapshot and restore procedure. The local rehearsal stops the primary after one notification route succeeds and a second route fails. The restored coordinator retains the acknowledgment and mitigation, resumes only the failed route with the same delivery ID, and sends one recovery notification per route after fresh client evidence. This test uses a known delivery failure. If a destination accepts a request but its response is lost, delivery can be retried with the same ID. The destination must honor that ID to deduplicate the ambiguous attempt. [Restore procedure](coordinator-install.md)
 
+If the open incident includes the exact monitored path and location of a configured Windows certificate deployment, the inbox offers **Windows rollback approval**. Review the configured and predecessor fingerprints and enter a reason. The saved proposal records the incident ID and uses the existing independent approval and signed host preflight. The request stays linked to the incident. The approver can download the request and submit signed approval from the same workspace. The operator still queues the approved action through Windows certificate changes before the pinned Windows runner can apply it.
+
 ### Run the enterprise operator demo
 
 Run the demo from the verified CLI archive or a checkout with Node.js 24 and OpenSSL on your path. On Windows, set `TRUSTSPAN_OPENSSL` to the executable if it is outside PATH.
