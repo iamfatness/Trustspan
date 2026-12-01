@@ -100,6 +100,10 @@ async function cmdbRows(config, table, query, fields, fetcher, token) {
 const value = field => field && typeof field === 'object' ? field.value : field;
 const label = field => field && typeof field === 'object' ? field.display_value : field;
 const text = (field, max = 200) => typeof field === 'string' ? field.slice(0, max) : '';
+const normalizedSysId = field => {
+  const raw = value(field);
+  return typeof raw === 'string' && sysId.test(raw) ? raw.toLowerCase() : null;
+};
 function reference(field) {
   return sysId.test(value(field) ?? '') ? { id: value(field), name: text(label(field)) } : null;
 }
@@ -157,8 +161,8 @@ async function fetchCmdb(serviceNow, fetcher, token) {
   const depth = serviceNow.relationshipDepth ?? 0;
   assert.ok(Number.isSafeInteger(depth) && depth >= 0 && depth <= 5, 'CMDB expansion depth must be 0–5');
   const relationFields = ['parent', 'child', 'type', 'sys_id'];
-  const allowedTypes = new Set(serviceNow.relationshipTypeIds ?? []);
-  assert.ok(!depth || (allowedTypes.size > 0 && allowedTypes.size <= 20 && [...allowedTypes].every(id => sysId.test(id))),
+  const allowedTypes = new Set((serviceNow.relationshipTypeIds ?? []).map(normalizedSysId));
+  assert.ok(!depth || (allowedTypes.size > 0 && allowedTypes.size <= 20 && !allowedTypes.has(null)),
     'Select ServiceNow dependency relationship types before expanding the CI scope');
   const relationships = [];
   let frontier = [...ciIds];
@@ -169,28 +173,74 @@ async function fetchCmdb(serviceNow, fetcher, token) {
     const rows = await cmdbRows(serviceNow, 'cmdb_rel_ci', query, relationFields, fetcher, token);
     frontier = [];
     for (const row of rows) {
-      const from = value(row.parent);
-      const to = value(row.child);
-      if (!parents.has(from) || !sysId.test(to ?? '') || (depth && !allowedTypes.has(value(row.type)))) continue;
+      const from = normalizedSysId(row.parent);
+      const to = normalizedSysId(row.child);
+      const typeId = normalizedSysId(row.type);
+      if (!parents.has(from) || !to || (depth && !allowedTypes.has(typeId))) continue;
       if (!ciIds.has(to)) {
         if (level >= depth) continue;
         ciIds.add(to);
         assert.ok(ciIds.size <= 200, 'CMDB dependency scope exceeds 200 configuration items');
         frontier.push(to);
       }
-      relationships.push({ from, to, type: text(label(row.type)) });
+      relationships.push({ from, to, type: text(label(row.type)), typeId });
     }
   }
   const records = await cmdbRows(serviceNow, serviceNow.table ?? 'cmdb_ci_service', 'sys_idIN' + [...ciIds].join(','),
     [...new Set(['sys_id', 'name', 'correlation_id', 'fqdn', ...Object.values(field)])], fetcher, token);
-  const cmdb = records.filter(row => ciIds.has(value(row.sys_id))).map(row => ({
-    id: value(row.sys_id), name: text(label(row.name)), externalId: text(value(row.correlation_id)),
+  const cmdb = records.filter(row => ciIds.has(normalizedSysId(row.sys_id))).map(row => ({
+    id: normalizedSysId(row.sys_id), name: text(label(row.name)), externalId: text(value(row.correlation_id)),
     owner: reference(row[field.owner]), support: reference(row[field.support]), change: reference(row[field.change]),
     criticality: text(label(row[field.criticality])),
     ...(typeof value(row.fqdn) === 'string' && value(row.fqdn).trim() && { fqdn: value(row.fqdn).trim().toLowerCase().replace(/\.$/, '') }),
   }));
   const recordIds = new Set(cmdb.map(ci => ci.id));
   return { cmdb, relationships: relationships.filter(row => recordIds.has(row.from) && recordIds.has(row.to)) };
+}
+
+export async function preflightServiceNow(config, { fetcher = fetch, env = process.env } = {}) {
+  const usesOAuth = Object.hasOwn(config, 'oauth');
+  const optional = ['table', 'fields', 'entryEntity', 'expectedLinks'];
+  requireShape(config, ['schemaVersion', 'origin', 'ciIds', usesOAuth ? 'oauth' : 'tokenEnv',
+    ...optional.filter(field => Object.hasOwn(config, field))]);
+  assert.equal(config.schemaVersion, 1, 'Unsupported ServiceNow preflight configuration');
+  const base = origin(config.origin);
+  assert.ok(Array.isArray(config.ciIds) && config.ciIds.length && config.ciIds.length <= 200 &&
+    config.ciIds.every(id => typeof id === 'string' && sysId.test(id)), 'Set scoped ServiceNow CI sys IDs in ingress-first order');
+  const ciIds = config.ciIds.map(id => id.toLowerCase());
+  const scoped = new Set(ciIds);
+  assert.equal(ciIds.length, scoped.size, 'List each pilot CI only once');
+  if (Object.hasOwn(config, 'table')) assert.match(config.table, fieldName, 'Invalid ServiceNow CI table');
+  if (Object.hasOwn(config, 'fields')) {
+    requireShape(config.fields, ['owner', 'support'].filter(field => Object.hasOwn(config.fields ?? {}, field)));
+    assert.ok(Object.values(config.fields).every(field => typeof field === 'string' && fieldName.test(field)), 'Invalid ServiceNow owner or support field');
+  }
+  if (Object.hasOwn(config, 'entryEntity')) assert.match(config.entryEntity, /^SERVICE-[A-Fa-f0-9]{16}$/, 'Set the Smartscape service ID of the pilot entry');
+  if (usesOAuth) requireShape(config.oauth, ['clientIdEnv', 'clientSecretEnv', ...(Object.hasOwn(config.oauth ?? {}, 'scope') ? ['scope'] : [])]);
+  const { expectedLinks: inputLinks = [] } = config;
+  assert.ok(Array.isArray(inputLinks) && inputLinks.length <= 200, 'Set up to 200 expected ServiceNow relationships');
+  const expectedLinks = inputLinks.map(link => {
+    requireShape(link, ['from', 'to', 'typeId']);
+    assert.ok(Object.values(link).every(id => typeof id === 'string' && sysId.test(id)), 'Use CI and relationship type sys IDs');
+    const [from, to, typeId] = [link.from, link.to, link.typeId].map(id => id.toLowerCase());
+    assert.ok(from !== to && scoped.has(from) && scoped.has(to), 'Expected relationships must connect two scoped pilot CIs');
+    return { from, to, typeId };
+  });
+  const token = await connectorToken(config, fetcher, env);
+  const { cmdb, relationships } = await fetchCmdb({ ...config, ciIds, relationshipDepth: 0 }, fetcher, token);
+  const byId = new Map(cmdb.map(ci => [ci.id, ci]));
+  const entry = byId.get(ciIds[0]);
+  const observedLinks = new Set(relationships.map(link => hash([link.from, link.to, link.typeId])));
+  return {
+    schemaVersion: 1, origin: base, entryCiId: ciIds[0],
+    ...(config.entryEntity && { entryCorrelation: !entry?.externalId ? 'unknown' :
+      entry.externalId.toUpperCase() === config.entryEntity.toUpperCase() ? 'matched' : 'mismatch' }),
+    ownershipReady: ciIds.every(id => byId.get(id)?.owner && byId.get(id)?.support),
+    cis: ciIds.map(id => ({ id, visible: byId.has(id), ownerId: byId.get(id)?.owner?.id ?? null,
+      supportGroupId: byId.get(id)?.support?.id ?? null })),
+    links: expectedLinks.map(({ from, to, typeId }) => ({ from, to, typeId,
+      status: !byId.has(from) || !byId.has(to) ? 'unknown' : observedLinks.has(hash([from, to, typeId])) ? 'observed' : 'missing' })),
+  };
 }
 
 export async function fetchDiscovery(config, { fetcher = fetch, env = process.env } = {}) {

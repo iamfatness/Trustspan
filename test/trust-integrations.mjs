@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { setImmediate } from 'node:timers/promises';
 import { discoveryWorker } from '../src/trust-integrations.mjs';
-import { fetchDiscovery, preflightDynatrace } from '../src/trust-discovery.mjs';
+import { fetchDiscovery, preflightDynatrace, preflightServiceNow } from '../src/trust-discovery.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 
 const targets = ['north', 'south', 'east', 'west', 'central', 'sandbox'];
@@ -183,4 +183,73 @@ await assert.rejects(fetchDiscovery(discoveryConfig, {
   env: preflightEnv, fetcher: discoveryFixture({ affected: 'topology', shortage: { sampled: true } }),
 }), /sampled data/);
 
-console.log('Verified independent monitoring and discovery, read-only Dynatrace preflight, bounded fair delivery, guarded restore, and per-workflow notification ordering.');
+const [ingressCi, partnerCi, orderCi, outsideCi, ownerId, groupId, dependencyType, otherType] =
+  ['a', 'b', 'c', 'd', 'e', 'f', '1', '2'].map(char => char.repeat(32));
+const cmdbOrigin = discoveryConfig.serviceNow.origin;
+const cmdbPreflight = {
+  schemaVersion: 1, origin: cmdbOrigin, tokenEnv: 'PREFLIGHT_BEARER', entryEntity: entity,
+  ciIds: [ingressCi.toUpperCase(), partnerCi, orderCi],
+  expectedLinks: [
+    { from: ingressCi, to: partnerCi, typeId: dependencyType },
+    { from: partnerCi, to: orderCi, typeId: dependencyType },
+  ],
+};
+const reference = id => ({ value: id, display_value: 'Internal record' });
+const ci = (id, externalId = '', group = groupId) => ({
+  sys_id: reference(id), correlation_id: externalId, owned_by: reference(ownerId),
+  support_group: group ? reference(group) : null,
+});
+const relationship = (from, to, type) => ({ parent: reference(from), child: reference(to), type: reference(type) });
+let cmdbCalls = [];
+const cmdbFixture = ({ full = false, entryEntity = entity, status } = {}) => async (url, options) => {
+  const endpoint = new URL(url);
+  cmdbCalls.push(endpoint.pathname);
+  assert.equal(endpoint.origin, cmdbOrigin);
+  assert.equal(options.redirect, 'error');
+  if (endpoint.pathname === '/oauth_token.do') {
+    assert.equal(options.method, 'POST');
+    assert.equal(options.body.get('scope'), 'cmdb-read');
+    return Response.json({ access_token: preflightEnv.PREFLIGHT_BEARER });
+  }
+  assert.equal(options.method ?? 'GET', 'GET');
+  assert.equal(options.headers.authorization, 'Bearer ' + preflightEnv.PREFLIGHT_BEARER);
+  const [ingress, partner, order] = cmdbPreflight.ciIds.map(id => id.toLowerCase());
+  if (endpoint.pathname.endsWith('/cmdb_rel_ci')) {
+    assert.equal(endpoint.searchParams.get('sysparm_query'),
+      'parentIN' + [ingress, partner, order].join(',') + '^childIN' + [ingress, partner, order].join(',') + '^ORDERBYsys_id');
+    return Response.json({ result: [
+      relationship(ingress, partner, dependencyType), relationship(partner, order, full ? dependencyType : otherType),
+      relationship(ingress, outsideCi, dependencyType),
+    ] });
+  }
+  assert.equal(endpoint.pathname, '/api/now/table/cmdb_ci_service');
+  assert.equal(endpoint.searchParams.get('sysparm_query'), 'sys_idIN' + [ingress, partner, order].join(',') + '^ORDERBYsys_id');
+  if (status) return new Response('provider response must not be printed', { status });
+  return Response.json({ result: [
+    ci(ingress.toUpperCase(), entryEntity), ci(partner, '', full ? groupId : null), ci(outsideCi),
+    ...(full ? [ci(order)] : []),
+  ] });
+};
+const limitedCmdb = await preflightServiceNow(cmdbPreflight, { env: preflightEnv, fetcher: cmdbFixture() });
+assert.equal(limitedCmdb.ownershipReady, false);
+assert.equal(limitedCmdb.entryCorrelation, 'matched');
+assert.deepEqual(limitedCmdb.cis.map(row => [row.id, row.visible, row.supportGroupId]), [
+  [ingressCi, true, groupId], [partnerCi, true, null], [orderCi, false, null],
+]);
+assert.deepEqual(limitedCmdb.links.map(link => link.status), ['observed', 'unknown']);
+assert.equal(cmdbCalls.length, 2);
+cmdbCalls = [];
+const { tokenEnv: serviceNowTokenEnv, ...cmdbConnection } = cmdbPreflight;
+const fullCmdb = await preflightServiceNow({
+  ...cmdbConnection, expectedLinks: [...cmdbConnection.expectedLinks, { from: ingressCi, to: partnerCi, typeId: otherType }],
+  oauth: { clientIdEnv: 'PREFLIGHT_CLIENT', clientSecretEnv: 'PREFLIGHT_SECRET', scope: 'cmdb-read' },
+}, { env: preflightEnv, fetcher: cmdbFixture({ full: true, entryEntity: 'SERVICE-0000000000000000' }) });
+assert.equal(fullCmdb.ownershipReady, true);
+assert.equal(fullCmdb.entryCorrelation, 'mismatch');
+assert.deepEqual(fullCmdb.links.map(link => link.status), ['observed', 'observed', 'missing']);
+assert.deepEqual(cmdbCalls, ['/oauth_token.do', '/api/now/table/cmdb_rel_ci', '/api/now/table/cmdb_ci_service']);
+await assert.rejects(preflightServiceNow(cmdbPreflight, { env: preflightEnv, fetcher: cmdbFixture({ status: 403 }) }), /HTTP 403$/);
+await assert.rejects(preflightServiceNow({ ...cmdbPreflight, expectedLinks: [{ from: ingressCi, to: outsideCi, typeId: dependencyType }] },
+  { env: preflightEnv, fetcher: async () => assert.fail('Out-of-scope relationships must stop before requesting the tenant') }), /scoped pilot CIs/);
+
+console.log('Verified independent monitoring and discovery, read-only connector preflights, bounded fair delivery, guarded restore, and per-workflow notification ordering.');

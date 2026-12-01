@@ -25,7 +25,7 @@
 
 4. **Pilot readiness**  
    - Identify one critical workflow (public ingress + internal dependency + business acknowledgment) for first external or controlled pilot.  
-   - Run the [Dynatrace preflight](trust-operations.md#check-dynatrace-access-before-enrollment) when the read connection and Smartscape ingress service ID are available. Confirm ServiceNow ownership and partner approval before the end-to-end qualification.
+   - Run the [Dynatrace preflight](trust-operations.md#check-dynatrace-access-before-enrollment) when the read connection and Smartscape ingress service ID are available. Run the [ServiceNow preflight](trust-operations.md#check-servicenow-ownership-before-enrollment) when the scoped CI list and read connection are available. Confirm the workflow owner and partner approval before end-to-end qualification.
 
 ## Standing Agent Instructions
 

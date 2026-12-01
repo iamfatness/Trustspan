@@ -29,6 +29,39 @@ Unknown coverage means the query completed and found no recent spans for that se
 
 If Dynatrace returns sampled, truncated, or empty trace results during paired discovery, Trustspan refreshes from the complete topology and CMDB results. The signed graph marks trace coverage Unknown and records when the refresh encountered the gap. Manually confirmed dependencies and independently signed probes remain visible. A subsequent complete refresh with traces clears that coverage gap. The standalone preflight requires a complete query result.
 
+### Check ServiceNow ownership before enrollment
+
+Run the ServiceNow preflight independently when the read connection is available. Put the ingress CI first, followed by the explicitly scoped partner and order acknowledgment CIs. Provide the ingress Smartscape service ID to check the configured CMDB correlation. The preflight uses the same Table API reads as workflow discovery and reports which CI, owner, support group, and directed relationship references the read identity can see. [ServiceNow Table API](https://www.servicenow.com/docs/r/api-reference/rest-apis/c_TableAPI.html)
+
+```json
+{
+  "schemaVersion": 1,
+  "origin": "https://your-instance.service-now.com",
+  "tokenEnv": "TRUSTSPAN_SERVICENOW_READ_TOKEN",
+  "entryEntity": "SERVICE-0123456789ABCDEF",
+  "ciIds": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "cccccccccccccccccccccccccccccccc"
+  ],
+  "expectedLinks": [
+    {
+      "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "to": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "typeId": "dddddddddddddddddddddddddddddddd"
+    }
+  ]
+}
+```
+
+For OAuth, use `oauth` in place of `tokenEnv`, with `clientIdEnv`, `clientSecretEnv`, and the approved `scope` if required. Supply credentials through the local environment or secret manager. Omit `expectedLinks` to check CI ownership and ingress correlation alone. Set `table` or the `fields.owner` and `fields.support` overrides when the pilot uses custom CMDB mappings.
+
+```sh
+node src/trust-servicenow-preflight.mjs servicenow-preflight.json
+```
+
+An observed link matches the configured direction and relationship type. A missing link is absent from the read results, and an unknown link has a CI endpoint the identity could not see. Review missing partner relationships with the workflow owner before adding a manual declaration. Confirm who will respond to alerts before enrolling the workflow. The preflight is a connection diagnostic. The pilot acceptance packet uses signed workflow and recovery evidence.
+
 ### Set up integrations in the console
 
 Enroll a scoped bootstrap principal with role admin in the coordinator identity configuration. The bootstrap administrator can grant or revoke integration management and topology editing for existing identities on that target. Operator, approver, and reviewer release permissions continue to come from their enrolled release roles.
