@@ -481,7 +481,12 @@ try {
   await page.getByLabel('Connection ID', { exact: true }).fill('vault-fixture');
   await page.getByLabel('Connection name', { exact: true }).fill('Vault test connection');
   await page.getByLabel('Issuer URL').fill('https://127.0.0.1:1');
-  await page.getByLabel(/PKI mount, DigiCert division ID/).fill('test-pki');
+  await page.getByLabel('Issuer provider').selectOption('digicert');
+  assert.equal(await page.getByLabel('CertCentral origin').getAttribute('placeholder'), 'https://www.digicert.com');
+  assert.equal(await page.getByLabel('CertCentral division ID').getAttribute('pattern'), '[1-9][0-9]{0,14}');
+  assert.ok(await page.getByLabel('CertCentral inventory API key').isVisible());
+  await page.getByLabel('Issuer provider').selectOption('vault-pki');
+  await page.getByLabel('PKI mount').fill('test-pki');
   await page.getByLabel('Provider credential', { exact: true }).fill('fixture-vault-secret');
   const providerSaved = page.waitForResponse(response => response.url().endsWith('/issuers') && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Save issuer connection' }).click();
@@ -495,7 +500,7 @@ try {
   await addIssuer.getByLabel('Connection name').fill('Windows CA');
   await addIssuer.getByLabel('Issuer provider').selectOption('adcs');
   assert.ok(await addIssuer.getByLabel('Provider credential', { exact: true }).isHidden());
-  await addIssuer.getByLabel(/PKI mount, DigiCert division ID/).fill('ca.corp.example\\Corp CA');
+  await addIssuer.getByLabel('CA configuration name').fill('ca.corp.example\\Corp CA');
   const directorySaved = page.waitForResponse(response => response.url().endsWith('/issuers') && response.request().method() === 'POST');
   await addIssuer.getByRole('button', { name: 'Save issuer connection' }).click();
   const directoryResponse = await directorySaved;

@@ -1593,8 +1593,10 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const choices = Object.entries(labels).filter(([id]) => !['aws-acm', 'acme', 'certificate-transparency', 'google-ca'].includes(id) &&
         (view.storageReady || id === 'adcs' || id === current?.kind));
       const kind = field(form, 'Issuer provider', { choices, value: current?.kind ?? choices[0][0] });
+      const certCentralOrigin = 'https://www.digicert.com';
       const origin = field(form, 'Issuer URL', { type: 'url', value: current?.origin ?? '', optional: true });
-      const scope = field(form, 'PKI mount, DigiCert division ID, or machine\\CA name', { value: current?.scope ?? '' });
+      const scope = field(form, 'Issuer scope', { value: current?.scope ?? '',
+        hint: 'Enter the scope used for certificate inventory.' });
       const namespace = field(form, 'Vault namespace', { value: current?.namespace ?? '', optional: true });
       const tenantId = field(form, 'Microsoft Entra tenant ID', { value: current?.azure?.tenantId ?? '', optional: true });
       const clientId = field(form, 'Microsoft Entra application ID', { value: current?.azure?.clientId ?? '', optional: true });
@@ -1610,23 +1612,34 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       renewal.max = '90';
       const showKind = () => {
         const azure = kind.value === 'azure-key-vault';
+        const digicert = kind.value === 'digicert';
+        const directory = kind.value === 'adcs';
+        origin.parentElement.firstElementChild.textContent = digicert ? 'CertCentral origin' : 'Issuer URL';
+        scope.parentElement.firstElementChild.textContent = digicert ? 'CertCentral division ID' : directory ? 'CA configuration name' : 'PKI mount';
+        scope.parentElement.querySelector('.meta').textContent = digicert ?
+          'Use the division ID assigned to the read-only API key. Configure a separate action key after saving.' :
+          directory ? 'Use the Windows machine and CA name separated by a backslash.' : 'Enter the Vault PKI secrets engine mount.';
+        token.parentElement.firstElementChild.textContent = digicert ? 'CertCentral inventory API key' : 'Provider credential';
+        if (digicert) scope.pattern = '[1-9][0-9]{0,14}';
+        else scope.removeAttribute('pattern');
         for (const control of [tenantId, clientId, vaultNames]) control.parentElement.hidden = !azure;
         tenantId.required = clientId.required = azure;
         scope.parentElement.hidden = azure;
         scope.required = !azure;
         const hint = token.parentElement.querySelector('.meta');
         hint.textContent = azure ? (current ? 'Leave blank to keep the Entra application secret.' : 'Enter the Entra application client secret.') :
-          (current ? 'Leave blank to keep the stored credential.' : 'Use a read-only token or API key.');
+          (current ? 'Leave blank to keep the stored credential.' : digicert ? 'Use a read-only key for the selected division.' : 'Use a read-only token or API key.');
         namespace.parentElement.hidden = kind.value !== 'vault-pki';
         origin.parentElement.hidden = token.parentElement.hidden = kind.value === 'adcs';
-        origin.required = kind.value !== 'adcs';
-        token.required = kind.value !== 'adcs' && !current;
+        origin.placeholder = digicert ? certCentralOrigin : '';
+        origin.required = !directory && !digicert;
+        token.required = !directory && !current;
       };
       kind.addEventListener('change', showKind);
       showKind();
       perform(form, 'Save issuer connection', async () => {
         await api('issuers', { id: id.value.trim(), revision: current?.revision ?? null, token: kind.value === 'adcs' ? '' : token.value,
-          provider: { kind: kind.value, label: label.value, origin: kind.value === 'adcs' ? '' : origin.value, scope: kind.value === 'azure-key-vault' ? '' : scope.value.trim(),
+          provider: { kind: kind.value, label: label.value, origin: kind.value === 'adcs' ? '' : origin.value || (kind.value === 'digicert' ? certCentralOrigin : ''), scope: kind.value === 'azure-key-vault' ? '' : scope.value.trim(),
             namespace: kind.value === 'vault-pki' ? namespace.value.trim() : '', intervalMinutes: Number(interval.value),
             renewalDays: Number(renewal.value), ...(kind.value === 'azure-key-vault' && { azure: {
               tenantId: tenantId.value.trim(), clientId: clientId.value.trim(),

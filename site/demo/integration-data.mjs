@@ -5,6 +5,7 @@ export const demoConnectors = {
   'Microsoft Teams': { purpose: 'Share incident status with commerce operations.', direction: 'Send incident and recovery notices', scope: 'Commerce Operations / Trust alerts' },
   'Windows DNS': { purpose: 'Show DNS inventory and the address returned by a regional resolver.', direction: 'Read DNS inventory and observations', scope: 'checkout.example' },
   'Argo CD': { purpose: 'Map applications to the workloads and clusters where they run.', direction: 'Read application and resource inventory', scope: 'Commerce namespace in prod-east and prod-west' },
+  'DigiCert CertCentral': { purpose: 'Match issuer records to certificates customers see and review certificate changes.', direction: 'Read orders and certificates. Approved reissue and leaf revocation use a separate action key.', scope: 'Division 41 / Supplier portal' },
   'Azure Key Vault': { purpose: 'Track certificate versions and expiration.', direction: 'Read certificate inventory', scope: 'harbor-commerce-prod vault' },
   'Active Directory': { purpose: 'Find domain hosts and associate them with certificate inventory.', direction: 'Read directory inventory', scope: 'corporate.example' },
 };
@@ -61,6 +62,25 @@ export const integrationRecords = [
     recoveryDeliveryId: 'TS-1042-recovery-teams',
   },
   {
+    id: 'digicert-supplier-order', source: 'DigiCert CertCentral', kind: 'Order and issued certificate', title: 'Supplier portal TLS order',
+    workflow: 'digicert', observedAt: '2026-11-30T20:45:00Z',
+    contribution: 'Trustspan matches the issued leaf to the certificate fingerprint observed by clients. This connects the issuer order to the supplier sign-in workflow.',
+    fields: { 'Division': '41', 'Order': '14268', 'Certificate': '782415', 'Serial': '07:F4:21',
+      'Hostname': 'supplier.example', 'Order status': 'Issued', 'Client match': 'Same leaf fingerprint in East and West' },
+  },
+  {
+    id: 'digicert-supplier-actions', source: 'DigiCert CertCentral', kind: 'Certificate lifecycle', title: 'Supplier portal reissue and exact-leaf retirement',
+    workflow: 'digicert', observedAt: '2026-11-30T20:45:00Z',
+    contribution: 'Approval, issuance, deployment, and client verification are tracked separately. Retirement is gated on both regions completing sign-in with the replacement.',
+    fields: { 'Division': '41', 'Order': '14268', 'Change request': 'CHG004306', 'Predecessor certificate': '782415' },
+  },
+  {
+    id: 'servicenow-supplier', source: 'ServiceNow CMDB', kind: 'Configuration item and change reference', title: 'Supplier portal certificate ownership',
+    workflow: 'digicert', observedAt: '2026-11-30T20:40:00Z',
+    contribution: 'The CMDB connects the certificate change to supplier sign-in and identifies the group responsible for keeping it available.',
+    fields: { 'Configuration item': 'CI-SUP-041', 'Service': 'Supplier portal', 'Support group': 'Supplier platform', 'Change request': 'CHG004306' },
+  },
+  {
     id: 'key-vault-portal', source: 'Azure Key Vault', kind: 'Certificate inventory observation', title: 'Customer portal certificate expires in 48 hours',
     workflow: 'certificate', observedAt: '2026-11-30T20:30:00Z',
     contribution: 'The inventory identifies the certificate version behind the portal. The change rehearses the replacement chain and verifies sign-in from both regions before the case is complete.',
@@ -108,6 +128,18 @@ export const integrationRecords = [
 ];
 
 export function integrationFields(record, state) {
+  if (record.id === 'digicert-supplier-actions') {
+    const step = state.digicert ?? 0;
+    return {
+      ...record.fields,
+      'Trustspan reissue review': step >= 2 ? 'Independently approved' : 'Awaiting independent approval',
+      'CertCentral issuance': step >= 3 ? 'Request 51021 approved · certificate 782416 issued' : 'Awaiting CertCentral review',
+      'Replacement on client path': step >= 5 ? 'Both regions signed in using the new leaf' : 'Awaiting East and West sign-in',
+      'Trustspan revocation review': step >= 6 ? 'Independently approved for 782415' : 'Awaiting independent approval',
+      'CertCentral revocation': step >= 7 ? 'Request 51022 approved · CRL lists 07:F4:21' : 'Awaiting issuer revocation evidence',
+      'Client verification': step >= 8 ? 'Old leaf rejected and sign-in passed in both regions' : 'Awaiting final client checks',
+    };
+  }
   if (!record.recoveryDeliveryId) return record.fields;
   const recovered = state.checkout === 5;
   return {
