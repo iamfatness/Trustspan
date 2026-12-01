@@ -65,6 +65,8 @@ Versioned adapter and evidence contracts. Qualify AD CS, DNS, then SSH, code/art
 
 **Exit:** Independent team adds an adapter, enrolls a workflow, investigates a controlled failure, and verifies the export. Published support matrix with fixture/staging/customer validation labeled.
 
+The first public adapter contract covers read-only graph source snapshots. The release kit includes the v1 schema, a keyless payload check, and a signed refresh fixture with an offline verifier. Independent team qualification remains open. [Graph source setup](trust-operations.md#trace-directed-trust-across-service-boundaries)
+
 ### Phase 5 — Scale & Continuous Operations (18+ months)
 Multi-environment orchestration, advanced policy, broader telemetry, AI-agent specific models, customer-managed evidence stores, measured production SLOs.
 

@@ -1,7 +1,7 @@
 name: Release control plane
 on:
   pull_request:
-    paths: ['src/release-*.mjs', 'src/ca-retirement.mjs', 'src/trust-*.mjs', 'src/trust-*.ps1', 'src/trust-*.cs', 'src/operator-evidence.mjs', 'console/**', 'test/ca-retirement-preview.mjs', 'test/trust-*.mjs', 'test/release-control*', 'test/release-backup.mjs', 'test/control/**', 'package.json', 'package-lock.json', '.github/workflows/release-control.yml']
+    paths: ['src/release-*.mjs', 'src/ca-retirement.mjs', 'src/trust-*.mjs', 'src/trust-graph-source.v1.schema.json', 'fixtures/graph-source.v1.json', 'src/trust-*.ps1', 'src/trust-*.cs', 'src/operator-evidence.mjs', 'console/**', 'test/ca-retirement-preview.mjs', 'test/trust-*.mjs', 'test/release-control*', 'test/release-backup.mjs', 'test/control/**', 'package.json', 'package-lock.json', '.github/workflows/release-control.yml']
   workflow_dispatch:
   workflow_call:
 permissions:
