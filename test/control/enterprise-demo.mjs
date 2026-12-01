@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createEnterpriseDemo } from '../../fixtures/enterprise-operator-demo.mjs';
 
@@ -26,6 +27,9 @@ try {
   await facts.getByText('Ask the support group to verify the credential denial and prepare an approved replacement.', { exact: true }).waitFor();
   const triageMs = Math.round(performance.now() - started);
   assert.ok(triageMs < 60_000, 'The automated triage path took ' + triageMs + ' ms');
+  await facts.getByText('Delivery by destination', { exact: true }).click();
+  await facts.getByText('Opening alert', { exact: true }).waitFor();
+  await facts.getByText(/Webhook.*Delivered/).waitFor();
   await detail.getByRole('button', { name: 'Acknowledge incident' }).click();
   await detail.getByText('Acknowledged by demo-operator', { exact: true }).waitFor();
   await detail.getByLabel('Mitigation note').fill('Payments support verified the revoked grant. Prepare the approved replacement.');
@@ -37,6 +41,8 @@ try {
   await page.getByRole('button', { name: /Customer checkout.*Verified recovery/ }).click();
   await detail.getByText('Recovered with passing workflow evidence', { exact: true }).waitFor();
   await detail.getByText('Verified after the break', { exact: false }).waitFor();
+  await facts.getByText('Delivery by destination', { exact: true }).click();
+  await facts.getByText('Recovery alert', { exact: true }).waitFor();
   const reset = await demo.reset();
   const checkout = reset.incidents.find(row => row.workflow === 'checkout');
   const candidate = { id: 'f'.repeat(64), hostname: 'checkout.demo.example', port: 443, listener: 'iis',
@@ -48,6 +54,11 @@ try {
     const response = await route.fetch();
     const data = await response.json();
     await route.fulfill({ response, json: { ...data, response: { ...data.response,
+      notification: { status: 'retrying', attempts: 1, events: [{ kind: 'trust-incident-opened', routes: [
+        { kind: 'webhook', name: 'helpdesk', status: 'delivered', attempts: 1 },
+        { kind: 'webhook', name: 'on-call', status: 'destination-rejected', attempts: 1 },
+        { kind: 'teams', name: 'payments', status: 'confirmation-missing', attempts: 1 },
+      ] }] },
       windowsRollbacks: proposal ? [] : [candidate], rollbackRequests: proposal ? [{ status: 'pending', proposal: rollback }] : [],
     } } });
   });
@@ -60,6 +71,18 @@ try {
   await group.getByRole('button', { name: /Customer checkout/ }).click();
   await detail.getByRole('button', { name: 'Acknowledge incident' }).waitFor();
   assert.equal(await detail.getByText('Acknowledged by demo-operator', { exact: true }).count(), 0);
+  const destinationDetails = facts.getByText('Delivery by destination', { exact: true });
+  await destinationDetails.focus();
+  await destinationDetails.press('Enter');
+  await facts.getByText('Webhook · on-call · Rejected by destination · 1 attempt', { exact: true }).waitFor();
+  await facts.getByText('Microsoft Teams · payments · Delivery unconfirmed · 1 attempt', { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await facts.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-notification-routes-' + width + '.png'),
+    });
+  }
   await detail.getByText('IIS · checkout.demo.example · Port 443', { exact: true }).click();
   await detail.getByLabel('Rollback reason').fill('Return the checkout listener to its approved certificate.');
   await detail.getByRole('button', { name: 'Request rollback approval' }).click();

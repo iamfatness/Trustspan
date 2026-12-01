@@ -11,6 +11,7 @@ import { prepareConsumerBundles } from './trust-bundles.mjs';
 import { runtimeAlerts, TrustTelemetry, validateTelemetry, validateTelemetryRules } from './trust-telemetry.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { incidentSignals, TrustIncidentRelationships } from './trust-incident-relationships.mjs';
+import { TrustNotificationStatus } from './trust-notification-status.mjs';
 
 const date = time => new Date(time).toISOString();
 const parsed = row => row ? JSON.parse(row.document) : null;
@@ -29,6 +30,7 @@ export class TrustOperations {
     this.consumers = new TrustConsumers(db);
     this.telemetry = new TrustTelemetry(db);
     this.relationships = new TrustIncidentRelationships(db);
+    this.notificationStatus = new TrustNotificationStatus(db);
     this.db.exec(
       'CREATE TABLE IF NOT EXISTS trust_discovery (scope TEXT PRIMARY KEY, document TEXT NOT NULL);' +
       'CREATE TABLE IF NOT EXISTS trust_ci_bindings (scope TEXT NOT NULL, entity TEXT NOT NULL, ci TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL,' +
@@ -630,6 +632,12 @@ export class TrustOperations {
         rejectRetired: Boolean(health?.requiredDecisions?.[path]?.retiredCredentialSha256) };
     });
     const sent = report.deliveries.at(-1);
+    const opening = report.deliveries.find(item => item.kind === 'trust-incident-opened');
+    const routeEvents = [...new Set([opening, sent].filter(Boolean))].map(item => ({
+      kind: item.kind, routes: this.notificationStatus.forEvent(item.id),
+    })).filter(item => item.routes.length);
+    const waitingForEarlierAlert = sent && !sent.deliveredAt && !sent.attempts &&
+      report.deliveries.slice(0, -1).some(item => !item.deliveredAt);
     const failure = sent && !sent.deliveredAt && this.db.prepare('SELECT reason FROM trust_notification_failures WHERE id=?').get(sent.id);
     return { ...report, response: {
       successCriterion: stored?.successCriterion ?? workflow.successCriterion,
@@ -637,7 +645,8 @@ export class TrustOperations {
       relationships: latest.open ? this.relationships.related(scope, incidentId) : { matches: [], more: false },
       notification: { status: !sent ? 'not-recorded' : sent.deliveredAt ? 'delivered' :
         failure?.reason ?? (sent.attempts ? 'retrying' : 'queued'),
-      attempts: sent?.attempts ?? 0, deliveredAt: sent?.deliveredAt ?? null },
+      attempts: sent?.attempts ?? 0, deliveredAt: sent?.deliveredAt ?? null,
+      ...(waitingForEarlierAlert && { waitingForEarlierAlert: true }), ...(routeEvents.length && { events: routeEvents }) },
     } };
   }
 
@@ -811,13 +820,13 @@ export class TrustOperations {
       const event = parsed(item);
       const destinations = [];
       const webhook = config.webhook ?? (config.url ? config : null);
-      if (webhook) destinations.push({ id: 'webhook', ...webhook, payload: event });
+      if (webhook) destinations.push({ ...webhook, id: 'webhook', kind: 'webhook', name: null, payload: event });
       const slackGroups = event.recipients.map(group => config.slackByGroup?.[group] ?? config.slackDefaultEnv).filter(Boolean);
       const escapeSlack = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
       const lines = event.findings.map(item => [item.from + ' → ' + item.to, item.vantage, item.status, item.detail].filter(Boolean).join(' · '));
       const title = event.name + ' · ' + event.kind;
       for (const variable of new Set(slackGroups)) {
-        destinations.push({ id: 'slack:' + variable, url: process.env[variable],
+        destinations.push({ id: 'slack:' + variable, kind: 'slack', name: null, url: process.env[variable],
           payload: { text: [title, ...lines].map(escapeSlack).join('\n'),
             mrkdwn: false, unfurl_links: false, unfurl_media: false } });
       }
@@ -831,25 +840,35 @@ export class TrustOperations {
           content: { type: 'AdaptiveCard', version: '1.2', body: [{ type: 'TextBlock', text: title, weight: 'Bolder', wrap: true },
             ...lines.map(text => ({ type: 'TextBlock', text, wrap: true }))] },
         }] };
-        destinations.push({ id: route.type + ':' + route.id, url: route.url, payload });
+        destinations.push({ id: route.type + ':' + route.id, kind: route.type, name: route.id, url: route.url, payload });
       }
       try {
-        assert.ok(destinations.length, 'No route configured for this incident');
-        const results = await Promise.allSettled(destinations.map(async destination => {
-          const deliveryId = hash({ event: item.id, destination: destination.id });
-          if (db.prepare('SELECT 1 FROM trust_notification_deliveries WHERE id=?').get(deliveryId)) return;
-          const url = new URL(destination.url);
-          assert.ok(url.protocol === 'https:' && !url.username && !url.password && !url.hash, 'Expected an HTTPS notification destination');
-          const headers = { 'content-type': 'application/json', 'idempotency-key': deliveryId };
-          if (destination.tokenEnv) {
-            const token = process.env[destination.tokenEnv];
-            assert.ok(token && !/[\r\n]/.test(token), 'Notification credential is unavailable');
-            headers.authorization = 'Bearer ' + token;
+        const routes = this.notificationStatus.deliveries(item.id, destinations);
+        assert.ok(routes.length, 'No route configured for this incident');
+        const results = await Promise.allSettled(routes.map(async destination => {
+          const { deliveryId } = destination;
+          if (!this.notificationStatus.begin(item.id, destination, date(now))) return;
+          let state = 'route-unavailable';
+          try {
+            const url = new URL(destination.url);
+            assert.ok(url.protocol === 'https:' && !url.username && !url.password && !url.hash, 'Expected an HTTPS notification destination');
+            const headers = { 'content-type': 'application/json', 'idempotency-key': deliveryId };
+            if (destination.tokenEnv) {
+              const token = process.env[destination.tokenEnv];
+              assert.ok(token && !/[\r\n]/.test(token), 'Notification credential is unavailable');
+              headers.authorization = 'Bearer ' + token;
+            }
+            const body = JSON.stringify(destination.payload);
+            state = 'confirmation-missing';
+            const response = await fetcher(url, { method: 'POST', redirect: 'error', headers, body, signal: AbortSignal.timeout(10000) });
+            state = 'destination-rejected';
+            assert.ok(response.ok, 'Notification webhook rejected delivery');
+            state = 'confirmation-missing';
+            db.prepare('INSERT OR IGNORE INTO trust_notification_deliveries VALUES (?,?)').run(deliveryId, date(now));
+          } catch (error) {
+            this.notificationStatus.failed(item.id, deliveryId, state);
+            throw error;
           }
-          const response = await fetcher(url, { method: 'POST', redirect: 'error', headers,
-            body: JSON.stringify(destination.payload), signal: AbortSignal.timeout(10000) });
-          assert.ok(response.ok, 'Notification webhook rejected delivery');
-          db.prepare('INSERT OR IGNORE INTO trust_notification_deliveries VALUES (?,?)').run(deliveryId, date(now));
         }));
         assert.ok(results.every(result => result.status === 'fulfilled'), 'A notification route was unavailable');
         this.transaction(() => {

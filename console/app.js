@@ -780,10 +780,30 @@ function paintInboxDetail(incident) {
     notification.textContent = {
       'not-recorded': 'No delivery recorded',
       delivered: delivery.deliveredAt && 'Delivered ' + new Date(delivery.deliveredAt).toLocaleString(),
-      queued: 'Waiting for delivery',
-      retrying: 'Delivery failed · retry pending · ' + delivery.attempts + (delivery.attempts === 1 ? ' attempt' : ' attempts'),
+      queued: delivery.waitingForEarlierAlert ? 'Waiting for an earlier alert' : 'Waiting for delivery',
+      retrying: 'Retry pending · ' + delivery.attempts + (delivery.attempts === 1 ? ' attempt' : ' attempts'),
       unrouted: 'No notification route for this team',
     }[delivery.status];
+    if (delivery.events?.length) {
+      const details = put(notification, 'details', '', 'trust-draft');
+      put(details, 'summary', 'Delivery by destination');
+      for (const event of delivery.events) {
+        put(details, 'p', { 'trust-incident-opened': 'Opening alert', 'trust-incident-updated': 'Incident update',
+          'trust-incident-recovered': 'Recovery alert' }[event.kind] ?? 'Alert', 'meta');
+        const routes = put(details, 'ul', '', 'trust-paths');
+        for (const route of event.routes) {
+          const destination = { webhook: 'Webhook', slack: 'Slack', teams: 'Microsoft Teams' }[route.kind] ?? 'Destination';
+          const state = { delivered: 'Delivered', sending: 'Awaiting confirmation',
+            'route-unavailable': 'Route unavailable',
+            'confirmation-missing': 'Delivery unconfirmed',
+            'destination-rejected': 'Rejected by destination',
+            'route-removed': 'Removed from routing' }[route.status] ?? 'Delivery status unavailable';
+          put(routes, 'li', [route.name ? destination + ' · ' + route.name : destination, state,
+            route.deliveredAt && new Date(route.deliveredAt).toLocaleString(),
+            route.attempts ? route.attempts + (route.attempts === 1 ? ' attempt' : ' attempts') : ''].filter(Boolean).join(' · '));
+        }
+      }
+    }
     changes.replaceChildren();
     const rollbacks = response.windowsRollbacks ?? [];
     const requests = response.rollbackRequests ?? [];

@@ -5,7 +5,7 @@ The release contains the Linux amd64 coordinator image, Helm chart, CLI archive 
 Download the assets for the intended version from [Trustspan releases](https://github.com/iamfatness/Trustspan/releases) into one directory. Set `release_tag` to the published tag. Use GitHub CLI to resolve that tag, verify the manifest provenance, and check each asset against the manifest.
 
 ```sh
-release_tag=v2.0.0-rc.5
+release_tag=v2.0.0-rc.6
 expected_commit="$(gh api "repos/iamfatness/Trustspan/commits/$release_tag" --jq .sha)"
 gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --repo iamfatness/Trustspan --signer-workflow iamfatness/Trustspan/.github/workflows/candidate-package.yml \
@@ -30,7 +30,7 @@ node test/control/estate-search.mjs
 
 The scripted Chrome check verified that a fresh browser can find the affected workflow, owner, and next safe action. The first-time human operator trial remains open. The mixed-estate fixture covers 320 external DNS zones, 180 matching public certificates, 260 internal certificates, 20,000 signed Windows hostnames, and 12 configured Kubernetes applications. A 60-second local run processed 35,064 signed observations across 24 workflows with a combined estate, Windows, and inbox read p95 of 4 ms in one SQLite process. Every open incident queued one alert. RC 2 includes Windows hosts in the shared inventory search and export. Its loopback run accepted 2,832 signed checks in one minute with three readers polling both inventory views, Windows enrollment search, and incident triage. The combined read p95 was 635 ms over 353 samples. RC 3 adds 60 representative Kubernetes workload rows from 12 synthetic Argo CD applications. The estate test verifies search, workload state, stale and partial coverage, and target isolation. RC 5 exports all applied inventory results within the 25,000-row limit. A one-minute four-client loopback regression exported 20,832 scoped rows in 520 ms while 2,736 signed checks were accepted. The combined read p95 was 664 ms across 340 samples. Production throughput and live customer-tenant validation remain open.
 
-The guarded restore rehearsal preserves incident acknowledgment and mitigation after a confirmed delivery, an explicit failure, and an accepted webhook delivery whose response is lost. The standby retries only the unconfirmed deliveries with their original IDs. The fixture webhook deduplicates those IDs and records one opening alert and one verified recovery per destination. The rehearsal covers guarded restore and reconciliation.
+The guarded restore rehearsal preserves incident acknowledgment and mitigation after a confirmed delivery, an explicit failure, and an accepted webhook delivery whose response is lost. The standby retries only the unconfirmed deliveries with their original IDs. The fixture webhook deduplicates those IDs and records one opening alert and one verified recovery per destination. The rehearsal covers guarded restore and reconciliation. RC 6 checks per-destination status across guarded restore and distinguishes a rejected delivery from an unconfirmed response. The rehearsal also verifies that a recovery notice waits behind its pending opening alert.
 
 [Run the operator demo](trust-operations.md#run-the-enterprise-operator-demo) · [Search the enterprise inventory](trust-operations.md#search-enterprise-inventory) · [Coordinator backup and restore](coordinator-backup.md)
 
