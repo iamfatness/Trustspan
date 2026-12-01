@@ -138,7 +138,8 @@ export class TrustOperations {
         return edge;
       });
       assert.ok(paths.some(path => path.from.id === 'entry:' + id), 'Include the workflow entry path');
-      const record = { id, name: draft.name, entry: draft.entry, paths, reviewedPaths: draft.edges.map(edge => edge.id),
+      const record = { id, name: draft.name, entry: draft.entry, ...(draft.synthetic && { synthetic: draft.synthetic }),
+        paths, reviewedPaths: draft.edges.map(edge => edge.id),
         maxAgeSeconds: input.maxAgeSeconds,
         successCriterion: input.successCriterion.trim(), confirmedBy: actor, confirmedAt: date(now) };
       const prior = parsed(this.db.prepare('SELECT document FROM trust_workflows WHERE scope=? AND id=?')
@@ -170,6 +171,7 @@ export class TrustOperations {
       if (telemetry.length) record.telemetry = telemetry;
       const versionOf = value => hash({ id, paths: value.paths.map(path => path.id).sort(),
         successCriterion: value.successCriterion, maxAgeSeconds: value.maxAgeSeconds, ci: value.entry.ci.id,
+        ...(value.synthetic && { synthetic: value.synthetic }),
         ...(value.vantages && { vantages: value.vantages }), ...(value.outcomes && { outcomes: value.outcomes }),
         ...(value.decisions && { decisions: value.decisions }), ...(value.consumers && { consumers: value.consumers }),
         ...(value.telemetry && { telemetry: value.telemetry }) });

@@ -570,13 +570,17 @@ export function mountTrustSettings(request, downloadTrustRecord) {
 
     const dt = provider('Dynatrace', 'dynatrace', dynatrace);
     const resource = field(dt.block, 'Dynatrace account resource', { value: dynatrace.resource ?? '', optional: true });
+    const discoverSynthetic = field(dt.block, 'Discover Dynatrace HTTP monitors', { type: 'checkbox',
+      value: dynatrace.discoverSynthetic ?? !view.config,
+      hint: 'Propose workflows for enabled monitors that Smartscape links to this entry service.' });
     const dtAdvanced = node(dt.block, 'details', '', 'trust-draft');
     node(dtAdvanced, 'summary', 'Advanced discovery queries');
     const topology = field(dtAdvanced, 'Service topology query', { type: 'textarea', value: dynatrace.topologyQuery ?? '', optional: true,
       hint: 'Leave blank to use the default service topology query.' });
     const trace = field(dtAdvanced, 'Trace query', { type: 'textarea', value: dynatrace.traceQuery ?? '', optional: true,
       hint: 'Leave blank to discover traces from the configured entry service.' });
-    const synthetic = field(dtAdvanced, 'Synthetic journey query', { type: 'textarea', value: dynatrace.syntheticQuery ?? '', optional: true });
+    const synthetic = field(dtAdvanced, 'Synthetic journey query', { type: 'textarea', value: dynatrace.syntheticQuery ?? '', optional: true,
+      hint: 'A custom query overrides automatic HTTP monitor discovery.' });
 
     const snow = provider('ServiceNow CMDB', 'serviceNow', serviceNow);
     const ids = field(snow.block, 'Seed CI sys IDs', { value: serviceNow.ciIds?.join(', ') ?? '',
@@ -628,7 +632,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         refreshSeconds: Number(interval.value),
         entry: { id: workflowId.value.trim(), name: workflowName.value, entity: entryService.value.trim(), route: entryRoute.value.trim() },
         dynatrace: { origin: dt.origin.value.trim(), authMode: dt.mode.value, resource: resource.value.trim(),
-          topologyQuery: topology.value, traceQuery: trace.value, syntheticQuery: synthetic.value },
+          topologyQuery: topology.value, traceQuery: trace.value, syntheticQuery: synthetic.value,
+          discoverSynthetic: discoverSynthetic.checked },
         serviceNow: { origin: snow.origin.value.trim(), authMode: snow.mode.value, ciIds: split(ids.value.toLowerCase()),
           relationshipDepth: Number(depth.value), relationshipTypeIds: split(relationship.value.toLowerCase()),
           fields: Object.fromEntries(Object.entries(ownership).map(([key, input]) => [key, input.value.trim()])) },

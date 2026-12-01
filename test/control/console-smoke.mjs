@@ -357,6 +357,13 @@ try {
   await page.getByLabel('Workflow name').fill('Checkout');
   const dynatrace = page.locator('section.trust-settings-section').filter({ has: page.getByRole('heading', { name: 'Dynatrace', exact: true }) });
   const servicenow = page.locator('section.trust-settings-section').filter({ has: page.getByRole('heading', { name: 'ServiceNow CMDB', exact: true }) });
+  const discoverSynthetic = dynatrace.getByRole('checkbox', { name: 'Discover Dynatrace HTTP monitors' });
+  assert.ok(await discoverSynthetic.isChecked());
+  await discoverSynthetic.focus();
+  await discoverSynthetic.press('Space');
+  assert.ok(!await discoverSynthetic.isChecked());
+  await discoverSynthetic.press('Space');
+  assert.ok(await discoverSynthetic.isChecked());
   for (const [provider, credential] of [[dynatrace, 'browser-test-dt'], [servicenow, 'browser-test-sn']]) {
     await provider.getByLabel('Tenant URL').fill('https://127.0.0.1:1');
     await provider.getByLabel('Credential type', { exact: true }).selectOption('bearer');
@@ -369,9 +376,14 @@ try {
   const response = await saved;
   assert.ok(response.ok(), await response.text());
   assert.doesNotMatch(await response.text(), /browser-test-dt|browser-test-sn|browser-test-teams/);
+  assert.equal(response.request().postDataJSON().config.dynatrace.discoverSynthetic, true);
   await page.getByText('Stored. Leave blank to keep it.').first().waitFor();
   await page.setViewportSize({ width: 390, height: 840 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.ok(await discoverSynthetic.isChecked());
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await dynatrace.screenshot({
+    path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-dynatrace-discovery-390.png'),
+  });
   if (process.env.TRUSTSPAN_TRUST_SETUP_SCREENSHOT) {
     await page.setViewportSize({ width: 1440, height: 980 });
     await page.screenshot({ path: process.env.TRUSTSPAN_TRUST_SETUP_SCREENSHOT, fullPage: true });

@@ -144,7 +144,10 @@ export class TrustSetup {
     requireShape(raw, ['entry', 'dynatrace', 'serviceNow', 'notifications', 'refreshSeconds']);
     const { entry, dynatrace, serviceNow, notifications } = raw;
     requireShape(entry, ['id', 'name', 'entity', 'route']);
-    requireShape(dynatrace, ['origin', 'authMode', 'resource', 'topologyQuery', 'traceQuery', 'syntheticQuery']);
+    requireShape(dynatrace, ['origin', 'authMode', 'resource', 'topologyQuery', 'traceQuery', 'syntheticQuery',
+      ...(Object.hasOwn(dynatrace ?? {}, 'discoverSynthetic') ? ['discoverSynthetic'] : [])]);
+    assert.ok(dynatrace.discoverSynthetic === undefined || typeof dynatrace.discoverSynthetic === 'boolean',
+      'Choose whether to discover Dynatrace HTTP monitors');
     requireShape(serviceNow, ['origin', 'authMode', 'ciIds', 'relationshipDepth', 'relationshipTypeIds', 'fields']);
     assert.match(entry.id, identifier);
     assert.ok(typeof entry.entity === 'string' && (!entry.entity || /^SERVICE-[A-Za-z0-9-]{1,100}$/.test(entry.entity)),
@@ -181,7 +184,7 @@ export class TrustSetup {
       dynatrace: { origin: endpoint(dynatrace.origin, 'dynatrace', this.allowed, true),
         authMode: dynatrace.authMode, resource: dynatrace.resource || '',
         topologyQuery: query(dynatrace.topologyQuery, ''), traceQuery: query(dynatrace.traceQuery, ''),
-        syntheticQuery: query(dynatrace.syntheticQuery, '') },
+        syntheticQuery: query(dynatrace.syntheticQuery, ''), discoverSynthetic: dynatrace.discoverSynthetic === true },
       serviceNow: { origin: endpoint(serviceNow.origin, 'serviceNow', this.allowed, true), authMode: serviceNow.authMode,
         ciIds, relationshipDepth: depth, relationshipTypeIds, fields: serviceNow.fields },
       notifications: routes, refreshSeconds: raw.refreshSeconds,
