@@ -5,7 +5,7 @@ The release contains the Linux amd64 coordinator image, Helm chart, CLI archive 
 Download the assets for the intended version from [Trustspan releases](https://github.com/iamfatness/Trustspan/releases) into one directory. Set `release_tag` to the published tag. Use GitHub CLI to resolve that tag, verify the manifest provenance, and check each asset against the manifest.
 
 ```sh
-release_tag=v2.0.0-rc.20
+release_tag=v2.0.0-rc.21
 expected_commit="$(gh api "repos/iamfatness/Trustspan/commits/$release_tag" --jq .sha)"
 gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --repo iamfatness/Trustspan --signer-workflow iamfatness/Trustspan/.github/workflows/candidate-package.yml \
@@ -69,6 +69,8 @@ RC 18 extends the Windows rollback browser rehearsal through queuing. The reques
 RC 19 detects when independent Windows rollback approval arrives in an open incident. The browser fixture verifies that the notice leaves focus and an unsaved mitigation in place. The requester can review the updated rollback panel and then queue the approved change using the existing checks.
 
 RC 20 extends the packaged mixed-estate rehearsal through signed reconciliation and delivery. An incomplete set of confirmations leaves the standby on hold. After all 13 simulated Argo CD deployment targets pass reconciliation, the standby accepts fresh checks and verifies all 24 incident recoveries. A local HTTPS receiver drops one response after recording delivery. The coordinator retries with the same ID and delivers recovery after the opening alert. The receiver records one opening and one recovery per incident. Use Node.js 24 and OpenSSL to run the rehearsal.
+
+RC 21 adds signed resume for coordinators whose targets are all in report mode and whose snapshots contain monitoring history only. The restore test uses two report-mode targets, requires a fresh signed live canary and independent approval for each, and replays the original operator actions after resume. A local HTTPS receiver verifies the retained opening delivery ID and the verified recovery notification. [Monitoring-only restore procedure](coordinator-backup.md#resume-a-monitoring-only-coordinator)
 
 [Run the operator demo](trust-operations.md#run-the-enterprise-operator-demo) · [Search the enterprise inventory](trust-operations.md#search-enterprise-inventory) · [Coordinator backup and restore](coordinator-backup.md)
 
