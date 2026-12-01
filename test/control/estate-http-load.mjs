@@ -71,7 +71,10 @@ export async function runEstateHttp({ dir, database, targets, observer, coordina
     await postBatch(bindings);
     assert.equal((await request('estate?target=restricted')).status, 403);
     assert.equal((await read('estate?search=restricted')).results.length, 0);
-    assert.equal((await read('estate?kind=kubernetes&search=fulfillment')).results.length, 6);
+    assert.equal((await read('estate?kind=kubernetes&coverage=enrolled&search=fulfillment')).results.length, 6);
+    const workload = await read('estate?kind=kubernetes&target=kube-7&search=worker-7-job');
+    assert.deepEqual(workload.results.map(row => row.details), ['Job · fulfillment · OutOfSync · Missing']);
+    assert.equal((await read('estate?kind=kubernetes&search=secret-worker')).results.length, 0);
     const desktop = 'desktop-15000.internal.example';
     const windowsQuery = 'estate?kind=windows&coverage=current&search=' + desktop;
     const indexed = await read(windowsQuery);

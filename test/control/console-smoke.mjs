@@ -270,11 +270,19 @@ try {
   const windowsAsset = { id: 'sample-windows', target: selected.targetId, kind: 'windows',
     name: 'desktop-15000.west.region01.operations.corporate.example',
     source: 'desktop-29', provider: 'Active Directory', coverage: 'current', details: 'corporate.example' };
+  const workloadAsset = { id: 'sample-workload', target: selected.targetId, kind: 'kubernetes',
+    name: 'fulfillment-worker-leader', source: 'fulfillment', provider: 'argo-cd', coverage: 'current',
+    details: 'StatefulSet · fulfillment · Synced · Healthy', observed: new Date().toISOString() };
   await page.route('**/api/v1/estate?*', async route => {
     const params = new URL(route.request().url()).searchParams;
     if (params.get('kind') === 'windows') {
       assert.equal(params.get('search'), 'desktop-15000');
       await route.fulfill({ json: { offset: 0, next: null, results: [windowsAsset] } });
+      return;
+    }
+    if (params.get('kind') === 'kubernetes') {
+      assert.equal(params.get('search'), 'StatefulSet');
+      await route.fulfill({ json: { offset: 0, next: null, results: [workloadAsset] } });
       return;
     }
     assert.equal(params.get('search'), 'site-180');
@@ -299,13 +307,21 @@ try {
   await windowsChoice.press('Space');
   await page.getByText('3 assets selected', { exact: true }).waitFor();
   assert.match(await page.locator('#estate-results').innerText(), /Windows host.*current.*desktop-29/);
+  await type.selectOption('kubernetes');
+  await page.getByLabel('Find assets', { exact: true }).fill('StatefulSet');
+  await page.getByRole('button', { name: 'Search inventory' }).click();
+  const workloadChoice = page.getByRole('checkbox', { name: workloadAsset.name });
+  await workloadChoice.focus();
+  await workloadChoice.press('Space');
+  assert.match(await page.locator('#estate-results').innerText(), /StatefulSet.*fulfillment.*Synced.*Healthy/);
+  await page.getByText('4 assets selected', { exact: true }).waitFor();
   const selectedAssetsDownload = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Export selected assets' }).click();
-  assert.deepEqual(JSON.parse(readFileSync(await (await selectedAssetsDownload).path(), 'utf8')).assets, [zoneAsset, leafAsset, windowsAsset]);
+  assert.deepEqual(JSON.parse(readFileSync(await (await selectedAssetsDownload).path(), 'utf8')).assets, [zoneAsset, leafAsset, windowsAsset, workloadAsset]);
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    assert.ok(await windowsChoice.isChecked());
+    assert.ok(await workloadChoice.isChecked());
     const controlFit = await type.evaluate(select => {
       const canvas = document.createElement('canvas').getContext('2d');
       const style = getComputedStyle(select);

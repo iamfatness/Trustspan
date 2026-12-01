@@ -27,7 +27,7 @@ import { Route53Dns } from './trust-route53.mjs';
 import { AwsAcmInventory } from './trust-aws-acm.mjs';
 import { AdcsActions } from './trust-adcs-actions.mjs';
 import { WindowsFleet } from './trust-windows-fleet.mjs';
-import { searchEstate } from './trust-estate.mjs';
+import { EstateWorkloads, searchEstate } from './trust-estate.mjs';
 import { IisDeployments } from './trust-iis-deployment.mjs';
 import { ManagedKeyActions } from './trust-managed-key-actions.mjs';
 import { currentImpactSubjects, impactReport } from './trust-impact.mjs';
@@ -121,6 +121,7 @@ topology.issuerInventory = target => issuerLifecycle.snapshots(target);
 const issuerActions = new IssuerActions(trust, issuerLifecycle, setup, topology, writable);
 const adcsActions = new AdcsActions(trust, setup, issuerLifecycle, topology, writable);
 const windowsFleet = new WindowsFleet(trust, setup, topology);
+const estateWorkloads = new EstateWorkloads(store.db, targets);
 const iisDeployments = new IisDeployments(trust, topology, windowsFleet, adcsActions, writable);
 const managedKeys = new ManagedKeys(trust, setup, writable, fetch, new AwsKmsInventory(process.env.TRUSTSPAN_AWS_KMS_ROLES,
   undefined, process.env.TRUSTSPAN_AWS_KMS_WRITE_ROLES));
@@ -221,9 +222,9 @@ async function handle(req, res) {
       for (const scopedTarget of target ? [target] : principal.targets) windowsFleet.ensureDirectoryIndex(scopedTarget);
     }
     const authorized = principal.targets.map(target => {
-      const { selected, argo } = targets.get(target);
+      const { selected, argo, deploymentBinding } = targets.get(target);
       return { target, scope: selected.targetSha256,
-        ...(argo && { kubernetes: { application: argo.application, namespace: argo.destinationNamespace } }) };
+        ...(argo && { kubernetes: { application: argo.application, namespace: argo.destinationNamespace, binding: deploymentBinding } }) };
     });
     return json(res, 200, searchEstate(store.db, authorized, { target, offset: Number(offset),
       kind, coverage: url.searchParams.get('coverage') ?? '',
@@ -782,6 +783,7 @@ const interval = setInterval(() => {
   managedKeys.tick(targets.keys());
   keyActions.tick(targets.keys());
   dnsProviders.tick(targets.keys());
+  estateWorkloads.tick().catch(() => process.stderr.write('Kubernetes estate refresh deferred\n'));
 }, 1000);
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {

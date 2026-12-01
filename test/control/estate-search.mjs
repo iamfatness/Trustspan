@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { searchEstate } from '../../src/trust-estate.mjs';
+import { EstateWorkloads, searchEstate } from '../../src/trust-estate.mjs';
 import { DnsProviders } from '../../src/trust-dns-providers.mjs';
 import { IssuerLifecycle } from '../../src/trust-issuers.mjs';
 import { hash } from '../../src/release-state.mjs';
@@ -31,11 +31,40 @@ new DnsProviders({ db }, setup);
 new IssuerLifecycle({ db }, setup);
 const now = Date.now();
 const observedAt = new Date(now - 500).toISOString();
+const argoFor = (index, application = 'worker-' + index) => ({
+  context: 'estate-fixture', namespace: 'argocd', application, project: 'estate-fixture',
+  repoURL: 'https://git.example/estate', path: 'fixture', destinationNamespace: index < 6 ? 'commerce' : 'fulfillment',
+});
+const kube = Array.from({ length: 12 }, (_, index) => ({ target: 'kube-' + index, argo: argoFor(index) }));
+const restricted = { target: 'restricted', argo: argoFor(0, 'secret-worker') };
+function scopeForArgo({ target, argo }) {
+  return { target, scope: scopeFor(target),
+    kubernetes: { application: argo.application, namespace: argo.destinationNamespace, binding: hash(argo) } };
+}
 const allowed = [{ target: 'external', scope: scopeFor('external') }, { target: 'internal', scope: scopeFor('internal') },
-  ...Array.from({ length: 12 }, (_, index) => ({
-    target: 'kube-' + index, scope: scopeFor('kube-' + index),
-    kubernetes: { application: 'worker-' + index, namespace: index < 6 ? 'commerce' : 'fulfillment' },
-  }))];
+  ...kube.map(scopeForArgo)];
+const resourceKinds = [['apps', 'Deployment'], ['apps', 'StatefulSet'], ['apps', 'DaemonSet'], ['batch', 'Job'], ['batch', 'CronJob']];
+const argoTargets = new Map([...kube, restricted].map(({ target, argo }) => [target,
+  { selected: { targetSha256: scopeFor(target) }, deploymentBinding: hash(argo), argo }]));
+const readFailures = new Set();
+const changedBindings = new Set();
+const oversizedApplications = new Set();
+const workloads = new EstateWorkloads(db, argoTargets, async argo => {
+  if (readFailures.has(argo.application)) throw new Error('Fixture cluster unavailable');
+  const resources = resourceKinds.map(([group, kind]) => ({
+    group, kind, namespace: argo.destinationNamespace, name: argo.application + '-' + kind.toLowerCase(),
+    status: kind === 'Job' ? 'OutOfSync' : 'Synced', health: { status: kind === 'Job' ? 'Missing' : 'Healthy' },
+  }));
+  if (oversizedApplications.has(argo.application)) {
+    for (let i = 0; i < 500; i++) resources.push({ ...resources[0], name: 'additional-worker-' + i });
+  }
+  return { metadata: { name: argo.application, namespace: argo.namespace },
+    spec: { project: changedBindings.has(argo.application) ? 'another-project' : argo.project,
+      destination: { namespace: argo.destinationNamespace, server: 'https://kubernetes.default.svc' },
+      source: { repoURL: argo.repoURL, path: argo.path } },
+    status: { reconciledAt: observedAt, resources: [...resources, resources[0],
+      { ...resources[0], namespace: 'unrelated', name: 'outside-enrollment' }] } };
+});
 const domain = index => 'site-' + String(index + 1).padStart(3, '0') + '.example';
 const leaf = (stem, name) => ({ fingerprint: hash(stem), externalId: stem, subject: 'CN=' + name, names: 'DNS:' + name });
 const storeZones = (target, source, visibility, names) => {
@@ -101,6 +130,7 @@ try {
   const directory = fleet.view(targetId, false, Date.now(), false);
   assert.equal(directory.sources.reduce((total, row) => total + row.hostCount, 0), 20_000);
 
+  for (let batch = 0; batch < Math.ceil(argoTargets.size / 4); batch++) await workloads.tick(now);
   const started = performance.now();
   const zones = all({ target: 'external', kind: 'domain' });
   const publicCertificates = all({ target: 'external', kind: 'certificate' });
@@ -109,7 +139,31 @@ try {
   assert.equal(zones.length, 320);
   assert.equal(publicCertificates.length, 180);
   assert.equal(privateCertificates.length, 260);
-  assert.equal(applications.length, 12);
+  assert.equal(applications.filter(row => row.coverage === 'enrolled').length, 12);
+  assert.equal(applications.filter(row => row.coverage === 'current').length, 60);
+  assert.deepEqual(search({ kind: 'kubernetes', target: 'kube-7', search: 'worker-7-job' }).results.map(row => row.details),
+    ['Job · fulfillment · OutOfSync · Missing']);
+  assert.equal(search({ kind: 'kubernetes', search: 'secret-worker' }).results.length, 0);
+  assert.equal(search({ kind: 'kubernetes', search: 'outside-enrollment' }).results.length, 0);
+  const staleWorkloads = searchEstate(db, allowed, { ...options, kind: 'kubernetes', target: 'kube-7', coverage: 'stale' },
+    Date.parse(observedAt) + 300_001);
+  assert.equal(staleWorkloads.results.length, 5);
+  const changedEnrollment = allowed.map(row => row.target === 'kube-7' ?
+    { ...row, kubernetes: { ...row.kubernetes, binding: hash('new-application-binding') } } : row);
+  assert.deepEqual(searchEstate(db, changedEnrollment, { ...options, target: 'kube-7', kind: 'kubernetes' }, now)
+    .results.map(row => row.coverage), ['enrolled']);
+  readFailures.add('worker-0');
+  changedBindings.add('worker-1');
+  oversizedApplications.add('worker-2');
+  for (let batch = 0; batch < Math.ceil(argoTargets.size / 4); batch++) await workloads.tick(now + 60_001);
+  assert.equal(search({ kind: 'kubernetes', target: 'kube-0', coverage: 'stale' }).results.length, 5);
+  assert.deepEqual(search({ kind: 'kubernetes', target: 'kube-1' }).results.map(row => row.coverage), ['enrolled']);
+  assert.equal(all({ kind: 'kubernetes', target: 'kube-2', coverage: 'partial' }).length, 500);
+  readFailures.clear();
+  changedBindings.clear();
+  oversizedApplications.clear();
+  for (let batch = 0; batch < Math.ceil(argoTargets.size / 4); batch++) await workloads.tick(now + 120_002);
+  assert.equal(search({ kind: 'kubernetes', target: 'kube-2', coverage: 'current' }).results.length, 5);
   assert.ok(zones.every(row => row.coverage === 'current'));
   assert.deepEqual(search({ search: 'SITE-180.EXAMPLE' }).results.map(item => item.kind).sort(), ['certificate', 'domain']);
   assert.deepEqual(search({ search: 'site-181.example' }).results.map(item => item.kind), ['domain']);
@@ -120,7 +174,7 @@ try {
   db.prepare('UPDATE trust_issuer_snapshots SET error=? WHERE scope=? AND id=?')
     .run('fixture unavailable', scopeFor('internal'), 'private-ca');
   assert.equal(search({ kind: 'certificate', coverage: 'stale', search: 'printer-259.corp.example' }).results.length, 1);
-  console.log('Estate inventory verified 320 public zones, 180 public certificates, 260 internal certificates, and 12 enrolled Kubernetes applications in ' +
+  console.log('Estate inventory verified 320 public zones, 180 public certificates, 260 internal certificates, 12 enrolled Kubernetes applications, and 60 Argo CD workload rows in ' +
     Math.round(performance.now() - started) + ' ms of in-process search checks.');
 
   const firstWindowsPage = search({ kind: 'windows' });
@@ -160,9 +214,8 @@ try {
     const coordinator = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
       publicKeyEncoding: { type: 'spki', format: 'pem' } });
     const approver = generateKeyPairSync('ed25519').publicKey.export({ format: 'pem', type: 'spki' });
-    const targets = [...allowed, { target: 'restricted', scope: scopeFor('restricted') }].map(row => {
-      const argo = row.kubernetes ? { context: 'estate-fixture', namespace: 'argocd', application: row.kubernetes.application,
-        project: 'estate-fixture', repoURL: 'https://git.example/estate', path: 'fixture', destinationNamespace: row.kubernetes.namespace } : null;
+    const targets = [...allowed, scopeForArgo(restricted)].map(row => {
+      const argo = argoTargets.get(row.target)?.argo ?? null;
       const verification = { manifest: manifestFor(row.target), mode: argo ? 'deploy' : 'report',
         deploymentBinding: argo ? hash(argo) : null, coordinatorKey: coordinator.publicKey, trust: { schemaVersion: 1,
           environment: 'demo', targetSha256: row.scope, evidenceKeys: [observer.publicKey], approvalKeys: [approver],
