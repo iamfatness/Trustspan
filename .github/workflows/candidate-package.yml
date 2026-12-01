@@ -1,10 +1,10 @@
 name: Trustspan release package
 on:
   pull_request:
-    paths: ['.github/workflows/candidate-package.yml', '.github/workflows/rsa-cutover.yml', '.github/workflows/release-control.yml', 'deploy/**', 'docs/candidate-package.md', 'fixtures/graph-source.v1.json', 'fixtures/partner-outage.v1.json', 'fixtures/shared-ca-retirement.v1.json', 'test/coordinator-install.sh', 'test/control/**', 'test/trust-graph.mjs', 'test/trust-telemetry.mjs', 'test/release-backup.mjs', 'console/**', 'src/release-server.mjs', 'src/trust-cbom.mjs', 'src/trust-graph*', 'src/trust-incident-metrics.mjs', 'src/trust-retirement-metrics.mjs', 'src/trust-operations.mjs', 'src/trust-telemetry.mjs', 'src/trust-verify.mjs']
+    paths: ['.github/workflows/candidate-package.yml', '.github/workflows/rsa-cutover.yml', '.github/workflows/release-control.yml', 'deploy/**', 'docs/candidate-package.md', 'fixtures/graph-source.v1.json', 'fixtures/partner-outage.v1.json', 'fixtures/shared-ca-retirement.v1.json', 'test/coordinator-install.sh', 'test/control/**', 'test/trust-graph.mjs', 'test/trust-integrations.mjs', 'test/trust-telemetry.mjs', 'test/release-backup.mjs', 'console/**', 'src/release-server.mjs', 'src/trust-cbom.mjs', 'src/trust-discovery.mjs', 'src/trust-graph*', 'src/trust-incident-metrics.mjs', 'src/trust-retirement-metrics.mjs', 'src/trust-operations.mjs', 'src/trust-telemetry.mjs', 'src/trust-verify.mjs']
   push:
     branches: [main]
-    paths: ['.github/workflows/candidate-package.yml', '.github/workflows/rsa-cutover.yml', '.github/workflows/release-control.yml', 'deploy/**', 'docs/candidate-package.md', 'fixtures/graph-source.v1.json', 'fixtures/partner-outage.v1.json', 'fixtures/shared-ca-retirement.v1.json', 'test/coordinator-install.sh', 'test/control/**', 'test/trust-graph.mjs', 'test/trust-telemetry.mjs', 'test/release-backup.mjs', 'console/**', 'src/release-server.mjs', 'src/trust-cbom.mjs', 'src/trust-graph*', 'src/trust-incident-metrics.mjs', 'src/trust-retirement-metrics.mjs', 'src/trust-operations.mjs', 'src/trust-telemetry.mjs', 'src/trust-verify.mjs']
+    paths: ['.github/workflows/candidate-package.yml', '.github/workflows/rsa-cutover.yml', '.github/workflows/release-control.yml', 'deploy/**', 'docs/candidate-package.md', 'fixtures/graph-source.v1.json', 'fixtures/partner-outage.v1.json', 'fixtures/shared-ca-retirement.v1.json', 'test/coordinator-install.sh', 'test/control/**', 'test/trust-graph.mjs', 'test/trust-integrations.mjs', 'test/trust-telemetry.mjs', 'test/release-backup.mjs', 'console/**', 'src/release-server.mjs', 'src/trust-cbom.mjs', 'src/trust-discovery.mjs', 'src/trust-graph*', 'src/trust-incident-metrics.mjs', 'src/trust-retirement-metrics.mjs', 'src/trust-operations.mjs', 'src/trust-telemetry.mjs', 'src/trust-verify.mjs']
   workflow_dispatch:
 permissions:
   contents: read
@@ -66,7 +66,7 @@ jobs:
           docker save "$image" | gzip -n > "dist/trustspan-coordinator-$RELEASE_VERSION-linux-amd64.tar.gz"
           helm package deploy/chart --version "$RELEASE_VERSION" --app-version "$RELEASE_VERSION" --destination dist
           git archive "$GITHUB_SHA" LICENSE THIRD_PARTY_NOTICES.md README.md console docs fixtures policies schemas src package.json package-lock.json \
-            test/release-backup.mjs test/trust-decisions.mjs test/trust-operations.mjs test/trust-setup.mjs \
+            test/release-backup.mjs test/trust-decisions.mjs test/trust-operations.mjs test/trust-setup.mjs test/trust-integrations.mjs \
             test/control/enterprise-trial.mjs test/control/estate-search.mjs test/control/estate-http-load.mjs test/control/estate-restore.mjs \
             test/control/trust-connected.mjs test/control/verify-partner-outage.mjs test/control/verify-rsa-matrix.mjs test/control/verify-delegated-action.mjs test/control/artifact-admission.mjs \
             test/control/emergency-rotation.mjs test/control/verify-recovery-scenarios.mjs \
@@ -187,6 +187,7 @@ jobs:
             TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE="$RUNNER_TEMP/evidence/installed-federated-verifier-refresh.json" node test/trust-federated-access.mjs
             TRUSTSPAN_GRAPH_SOURCE_EVIDENCE="$RUNNER_TEMP/evidence/installed-graph-source-refresh.json" node test/trust-graph.mjs
             node test/trust-telemetry.mjs
+            node test/trust-integrations.mjs
             TRUSTSPAN_RELOAD_DRILL_EVIDENCE="$RUNNER_TEMP/evidence/installed-process-reload-drill.json" node test/control/process-consumer.mjs
             node test/control/certificate-transparency.mjs
             node test/control/acme-protocol.mjs
