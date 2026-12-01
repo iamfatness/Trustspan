@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "kind": "trust-graph-source",
+  "targetSha256": "1d012a9faf436fe41eb5336b53475aaad5dc8ca32574aa5000517bbd3735fb58",
+  "workflow": "checkout",
+  "version": "0a4ef047f61dfdd7a48888a032790b5e5cda8240545563097cb15c64a970dbf5",
+  "enrollment": "f51fe5bcb91dfb0cc2cec02835428c8f2d19a7f15b2c603d6982c304e98a18df",
+  "source": "mesh-east",
+  "observedAt": "2026-12-01T12:00:00.000Z",
+  "coverage": "complete",
+  "edges": [
+    {
+      "from": { "kind": "service", "ref": "checkout-gateway", "name": "Checkout gateway" },
+      "to": { "kind": "queue", "ref": "settlement-jobs", "name": "Settlement queue" },
+      "relation": "publishes-to"
+    }
+  ]
+}

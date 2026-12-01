@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Trustspan graph source snapshot v1",
+  "description": "The payload of a signed trust-graph-source envelope.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "kind", "targetSha256", "workflow", "version", "enrollment", "source", "observedAt", "coverage", "edges"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "kind": { "const": "trust-graph-source" },
+    "targetSha256": { "$ref": "#/$defs/digest" },
+    "workflow": { "$ref": "#/$defs/identifier" },
+    "version": { "$ref": "#/$defs/digest" },
+    "enrollment": { "$ref": "#/$defs/digest" },
+    "source": { "$ref": "#/$defs/identifier" },
+    "observedAt": { "type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$" },
+    "coverage": { "enum": ["complete", "partial", "unavailable"] },
+    "edges": {
+      "type": "array",
+      "maxItems": 120,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/edge" }
+    }
+  },
+  "if": { "properties": { "coverage": { "const": "unavailable" } } },
+  "then": { "properties": { "edges": { "maxItems": 0 } } },
+  "$defs": {
+    "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "identifier": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" },
+    "endpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "ref", "name"],
+      "properties": {
+        "kind": {
+          "enum": ["service", "gateway", "queue", "workload", "service-account", "verifier", "issuer", "partner",
+            "trust-store", "certificate", "credential", "bundle", "artifact", "algorithm"]
+        },
+        "ref": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9:._/+@-]{0,179}$" },
+        "name": { "type": "string", "pattern": "^[^\\u0000-\\u001f\\u007f]{1,100}$" }
+      },
+      "if": { "properties": { "kind": { "enum": ["certificate", "credential", "bundle", "artifact"] } } },
+      "then": { "properties": { "ref": { "$ref": "#/$defs/digest" } } }
+    },
+    "edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to", "relation"],
+      "properties": {
+        "from": { "$ref": "#/$defs/endpoint" },
+        "to": { "$ref": "#/$defs/endpoint" },
+        "relation": {
+          "enum": ["calls", "publishes-to", "reads-from", "acts-as", "delegates-to", "authenticates-with", "verifies-with",
+            "federates-with", "trusts", "issued-by", "loads-from", "contains", "distributed-to", "runs", "uses-algorithm", "alternative"]
+        }
+      }
+    }
+  }
+}

@@ -4,21 +4,25 @@ import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { evaluateDecision, matchDecisionRule, validateDecision } from './trust-decisions.mjs';
 import { matchConsumer, validateConsumerEvidence } from './trust-consumers.mjs';
+import graphSourceSchema from './trust-graph-source.v1.schema.json' with { type: 'json' };
 
-export const nodeKinds = ['service', 'gateway', 'queue', 'workload', 'service-account', 'verifier', 'issuer', 'partner',
-  'trust-store', 'certificate', 'credential', 'bundle', 'artifact', 'algorithm'];
-export const relations = ['calls', 'publishes-to', 'reads-from', 'acts-as', 'delegates-to', 'authenticates-with', 'verifies-with',
-  'federates-with', 'trusts', 'issued-by', 'loads-from', 'contains', 'distributed-to', 'runs', 'uses-algorithm', 'alternative'];
-const refPattern = /^[a-zA-Z0-9][a-zA-Z0-9:._/+@-]{0,179}$/;
-const digestKinds = ['certificate', 'credential', 'bundle', 'artifact'];
+const { endpoint: endpointSchema, edge: edgeSchema } = graphSourceSchema.$defs;
+export const nodeKinds = endpointSchema.properties.kind.enum;
+export const relations = edgeSchema.properties.relation.enum;
+const refPattern = new RegExp(endpointSchema.properties.ref.pattern, 'u');
+const digestKinds = endpointSchema.if.properties.kind.enum;
+const graphSourceVersion = graphSourceSchema.properties.schemaVersion.const;
+const graphSourceKind = graphSourceSchema.properties.kind.const;
+const sourceCoverage = graphSourceSchema.properties.coverage.enum;
+const sourceTimePattern = new RegExp(graphSourceSchema.properties.observedAt.pattern, 'u');
 const resultStates = ['confirmed', 'potential', 'unknown'];
 const nodeId = node => hash({ kind: node.kind, ref: node.ref });
 const edgeId = edge => hash({ from: nodeId(edge.from), to: nodeId(edge.to), relation: edge.relation });
 const date = time => new Date(time).toISOString();
 const validTime = value => Number.isFinite(Date.parse(value)) && value === date(Date.parse(value));
-const labelPattern = /^[^\u0000-\u001f\u007f]{1,100}$/u;
+const labelPattern = new RegExp(endpointSchema.properties.name.pattern, 'u');
 const read = row => row ? JSON.parse(row.document) : null;
-const limits = { declarations: 100, sourceEdges: 120, sources: 8, collected: 1800, depth: 12, matches: 250 };
+const limits = { declarations: 100, sourceEdges: graphSourceSchema.properties.edges.maxItems, sources: 8, collected: 1800, depth: 12, matches: 250 };
 const traceGapReasons = {
   sampled: 'Dynatrace trace results were sampled',
   partial: 'Dynatrace trace results were incomplete',
@@ -32,9 +36,9 @@ function validateEdges(edges, limit) {
   const ids = new Set();
   const names = new Map();
   for (const edge of edges) {
-    requireShape(edge, ['from', 'to', 'relation']);
+    requireShape(edge, edgeSchema.required);
     for (const endpoint of [edge.from, edge.to]) {
-      requireShape(endpoint, ['kind', 'ref', 'name']);
+      requireShape(endpoint, endpointSchema.required);
       assert.ok(nodeKinds.includes(endpoint.kind), 'Unknown trust graph node type');
       assert.match(endpoint.ref, digestKinds.includes(endpoint.kind) ? sha256 : refPattern, 'Use a stable reference for the endpoint');
       assert.match(endpoint.name, labelPattern, 'Enter an endpoint name of up to 100 characters');
@@ -66,17 +70,20 @@ function validateSources(sources, keys) {
 }
 
 export function validateGraphSnapshot(event) {
-  requireShape(event, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'version', 'enrollment', 'source', 'observedAt', 'coverage', 'edges']);
+  requireShape(event, graphSourceSchema.required);
+  assert.equal(event.schemaVersion, graphSourceVersion, 'Unsupported graph source schema version');
+  assert.equal(event.kind, graphSourceKind, 'Expected a trust graph source snapshot');
   for (const field of ['targetSha256', 'version', 'enrollment']) assert.match(event[field], sha256);
   for (const field of ['workflow', 'source']) assert.match(event[field], identifier);
-  assert.ok(validTime(event.observedAt) && ['complete', 'partial', 'unavailable'].includes(event.coverage), 'Invalid graph coverage or timestamp');
-  assert.ok(event.coverage !== 'unavailable' || event.edges.length === 0, 'An unavailable source cannot attest to dependencies');
+  assert.ok(validTime(event.observedAt) && sourceTimePattern.test(event.observedAt) && sourceCoverage.includes(event.coverage),
+    'Invalid graph coverage or timestamp');
   validateEdges(event.edges, limits.sourceEdges);
+  assert.ok(event.coverage !== 'unavailable' || event.edges.length === 0, 'An unavailable source cannot attest to dependencies');
   return event;
 }
 
 export function signGraphSnapshot(event, key) {
-  return seal(validateGraphSnapshot({ ...event, schemaVersion: 1, kind: 'trust-graph-source' }), key);
+  return seal(validateGraphSnapshot({ schemaVersion: graphSourceVersion, kind: graphSourceKind, ...event }), key);
 }
 
 function added(kind, ref, name) {

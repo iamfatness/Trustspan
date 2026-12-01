@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createPublicKey, generateKeyPairSync } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,14 +9,25 @@ import { DatabaseSync } from 'node:sqlite';
 import { evidenceKeyId, openSignedEnvelope, seal, target as enrollment } from '../src/operator-evidence.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
-import { TrustGraph, signGraphSnapshot } from '../src/trust-graph.mjs';
+import { TrustGraph, signGraphSnapshot, validateGraphSnapshot } from '../src/trust-graph.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { TrustTopology } from '../src/trust-topology.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
 
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { format: 'pem', type: 'pkcs8' },
   publicKeyEncoding: { format: 'pem', type: 'spki' } });
+const collector = fileURLToPath(new URL('../src/trust-graph-collector.mjs', import.meta.url));
+const example = fileURLToPath(new URL('../fixtures/graph-source.v1.json', import.meta.url));
+const sample = JSON.parse(readFileSync(example, 'utf8'));
+assert.deepEqual(JSON.parse(execFileSync(process.execPath, [collector, '--check', example], { encoding: 'utf8' })),
+  { schemaVersion: 1, kind: 'trust-graph-source', source: 'mesh-east', coverage: 'complete', relationships: 1 });
+assert.throws(() => validateGraphSnapshot({ ...sample, observedAt: '2026-02-30T12:00:00.000Z' }), /Invalid graph coverage or timestamp/);
+assert.throws(() => validateGraphSnapshot({ ...sample, coverage: 'unavailable' }), /cannot attest to dependencies/);
+assert.throws(() => validateGraphSnapshot({ ...sample, edges: [sample.edges[0], sample.edges[0]] }), /repeats a trust relationship/);
 const [coordinator, observer, runtime, federation, inventory, approver] = Array.from({ length: 6 }, key);
+assert.throws(() => signGraphSnapshot({ ...sample, schemaVersion: 2 }, runtime.privateKey), /Unsupported graph source schema version/);
+assert.deepEqual(openSignedEnvelope(signGraphSnapshot(sample, runtime.privateKey), 'trust-graph-source',
+  [createPublicKey(runtime.publicKey)]).payload, sample);
 const target = 'east-graph';
 const manifest = { schemaVersion: 1, targetId: target, environment: 'isolated-east', topology: 'operator-runner',
   profile: 'gateway-tls', policySha256: hash('graph fixture') };
@@ -90,7 +101,6 @@ const refreshMesh = (edges, offset, coverage) => {
   try {
     writeFileSync(signingKeyFile, runtime.privateKey, { mode: 0o600 });
     writeFileSync(config, JSON.stringify({ signingKeyFile, snapshot: sourceEvent('mesh-east', edges, offset, coverage) }), { mode: 0o600 });
-    const collector = fileURLToPath(new URL('../src/trust-graph-collector.mjs', import.meta.url));
     const document = JSON.parse(execFileSync(process.execPath, [collector, config], { encoding: 'utf8' }));
     return graph.observe(target, workflow.id, document, start + offset);
   } finally {
