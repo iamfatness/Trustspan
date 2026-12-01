@@ -86,6 +86,12 @@ assert.equal(new Set(integrationRecords.map(record => record.id)).size, integrat
 assert.deepEqual(Object.keys(demoConnectors).sort(), [...new Set(integrationRecords.map(record => record.source))].sort());
 assert.match(dashboardHtml, /id="connector-directory" aria-label="Demo connectors"/);
 assert.ok(integrationRecords.some(record => record.fields['Configuration item'] === 'CI-CKO-017'));
+assert.match(dashboardHtml, /href="#digicert">Work the DigiCert certificate change/);
+assert.match(await get('/platform/').text(), /href="\/demo\/dashboard\/#digicert">Walk through the DigiCert change/);
+const digiActions = integrationRecords.find(record => record.id === 'digicert-supplier-actions');
+assert.equal(integrationFields(digiActions, { digicert: 3 })['Replacement on client path'], 'Awaiting East and West sign-in');
+assert.equal(integrationFields(digiActions, { digicert: 7 })['Client verification'], 'Awaiting final client checks');
+assert.equal(integrationFields(digiActions, { digicert: 8 })['Client verification'], 'Old leaf rejected and sign-in passed in both regions');
 const notificationRecords = integrationRecords.filter(record => record.recoveryDeliveryId);
 assert.deepEqual(notificationRecords.map(record => record.source), ['Slack', 'Microsoft Teams']);
 for (const record of notificationRecords) {
