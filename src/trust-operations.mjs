@@ -472,7 +472,7 @@ export class TrustOperations {
         policy, 'live', this.decisions, this.outcomes, now, since) })),
     }));
     const report = { schemaVersion: 1, kind: 'trust-runtime-report', targetSha256: scope.selected.targetSha256, workflow: id, version: workflow.version,
-      policy: policy ?? null, since: since ?? null, at: date(now), sources };
+      policy: policy ?? null, since: since ?? null, at: date(now), sourceEvidenceVersion: 1, sources };
     return { ...report, evidence: seal(report, scope.privateKey) };
   }
 
