@@ -259,10 +259,40 @@ try {
   if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
     await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-artifact-review-mobile.png'), fullPage: true });
   }
-  await openView(page, 'Certificate inventory');
+  await openView(page, 'Estate inventory');
   await page.locator('#inventory-targets').getByText('platform-team', { exact: false }).first().waitFor();
   assert.match(await page.locator('#inventory-targets').innerText(), /platform-team/);
   assert.match(await page.locator('#inventory-targets').innerText(), /hybrid served leaf\s+different/);
+  const zoneAsset = { id: 'sample-zone', target: selected.targetId, kind: 'domain', name: 'site-180.example',
+    source: 'public-dns', provider: 'route53', coverage: 'current', details: 'public' };
+  const leafAsset = { id: 'sample-leaf', target: selected.targetId, kind: 'certificate', name: 'CN=site-180.example',
+    source: 'public-issuer', provider: 'aws-acm', coverage: 'current', fingerprint: 'e'.repeat(64) };
+  await page.route('**/api/v1/estate?*', async route => {
+    const params = new URL(route.request().url()).searchParams;
+    assert.equal(params.get('search'), 'site-180');
+    assert.equal(params.get('coverage'), 'current');
+    const offset = Number(params.get('offset'));
+    await route.fulfill({ json: { offset, next: offset ? null : 25, results: [offset ? leafAsset : zoneAsset] } });
+  });
+  await page.getByLabel('Find assets', { exact: true }).fill('site-180');
+  await page.locator('#estate-filters select[name=coverage]').selectOption('current');
+  await page.getByRole('button', { name: 'Search inventory' }).click();
+  await page.getByRole('checkbox', { name: 'site-180.example', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Select all on page' }).click();
+  await page.locator('#estate-pages').getByRole('button', { name: 'Next' }).click();
+  await page.getByRole('checkbox', { name: 'CN=site-180.example', exact: true }).check();
+  await page.getByText('2 assets selected', { exact: true }).waitFor();
+  const selectedAssetsDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export selected assets' }).click();
+  assert.deepEqual(JSON.parse(readFileSync(await (await selectedAssetsDownload).path(), 'utf8')).assets, [zoneAsset, leafAsset]);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await page.locator('#inventory').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-estate-search-' + width + '.png'),
+    });
+  }
+  await page.unroute('**/api/v1/estate?*');
   await openView(page, 'Trust health');
   await page.locator('.trust-workflow').getByText('Customer browser → Checkout gateway', { exact: true }).waitFor();
   assert.match(await page.locator('#trust-health-targets').innerText(), /Healthy[\s\S]*Payments support/);

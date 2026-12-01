@@ -14,6 +14,10 @@ let targetAccess = new Map();
 let incidentGeneration = 0;
 let incidentOffset = 0;
 let incidentNext = null;
+let estateGeneration = 0;
+let estatePage = { offset: 0, next: null, results: [] };
+let estateCriteria = new URLSearchParams();
+const estateSelected = new Map();
 const navigation = byId('console-views');
 const menuButton = byId('mobile-navigation');
 const narrowWorkspace = matchMedia('(max-width: 60rem)');
@@ -129,10 +133,85 @@ function paintInventory(targets) {
   }
 }
 
+const estateNames = { domain: 'DNS zone', certificate: 'Certificate', kubernetes: 'Kubernetes application' };
+
+function syncEstateSelection() {
+  const count = estateSelected.size;
+  byId('estate-selection').textContent = count + (count === 1 ? ' asset selected' : ' assets selected');
+  byId('estate-export').disabled = byId('estate-clear').disabled = !count;
+  byId('estate-select-page').disabled = !estatePage.results.some(row => !estateSelected.has(row.id)) ||
+    count + estatePage.results.filter(row => !estateSelected.has(row.id)).length > 1000;
+  for (const input of byId('estate-results').querySelectorAll('input[type=checkbox]')) {
+    input.checked = estateSelected.has(input.value);
+    input.disabled = count >= 1000 && !input.checked;
+  }
+}
+
+async function searchEstatePage(offset = 0, applyFilters = true) {
+  const version = ++estateGeneration;
+  const notice = byId('estate-notice');
+  const results = byId('estate-results');
+  const pages = byId('estate-pages');
+  if (applyFilters) estateCriteria = new URLSearchParams(new FormData(byId('estate-filters')));
+  const params = new URLSearchParams(estateCriteria);
+  params.set('offset', String(offset));
+  notice.textContent = 'Searching enrolled inventory…';
+  results.replaceChildren();
+  pages.hidden = true;
+  byId('estate-select-page').disabled = true;
+  try {
+    const page = await request('?' + params, token, undefined, '/estate');
+    if (version !== estateGeneration || view !== 'inventory') return;
+    estatePage = page;
+    notice.textContent = page.results.length ? 'Showing assets ' + (offset + 1) + '–' + (offset + page.results.length) : 'No assets match these filters.';
+    for (const asset of page.results) {
+      const item = put(results, 'li', '', 'trust-path');
+      const title = put(item, 'label', '', 'trust-field');
+      const choice = put(title, 'input', '');
+      choice.type = 'checkbox';
+      choice.value = asset.id;
+      title.append(document.createTextNode(asset.name));
+      choice.addEventListener('change', () => {
+        if (choice.checked) estateSelected.set(asset.id, asset);
+        else estateSelected.delete(asset.id);
+        syncEstateSelection();
+      });
+      put(item, 'p', [estateNames[asset.kind], asset.target, asset.provider, asset.coverage, asset.details].filter(Boolean).join(' · '), 'meta');
+      if (asset.fingerprint) put(item, 'p', asset.fingerprint, 'meta trust-fingerprint');
+    }
+    byId('estate-bulk').hidden = !page.results.length && !estateSelected.size;
+    pages.hidden = !page.offset && page.next === null;
+    byId('estate-previous').disabled = !page.offset;
+    byId('estate-next').disabled = page.next === null;
+    syncEstateSelection();
+  } catch (error) {
+    if (version === estateGeneration && view === 'inventory') notice.textContent = error.message;
+  }
+}
+
+byId('estate-filters').addEventListener('submit', event => {
+  event.preventDefault();
+  void searchEstatePage();
+});
+byId('estate-previous').addEventListener('click', () => void searchEstatePage(Math.max(0, estatePage.offset - 25), false));
+byId('estate-next').addEventListener('click', () => { if (estatePage.next !== null) void searchEstatePage(estatePage.next, false); });
+byId('estate-select-page').addEventListener('click', () => {
+  for (const row of estatePage.results) estateSelected.set(row.id, row);
+  syncEstateSelection();
+});
+byId('estate-clear').addEventListener('click', () => {
+  estateSelected.clear();
+  syncEstateSelection();
+});
+byId('estate-export').addEventListener('click', () => {
+  downloadTrustRecord('trustspan-estate-selection', { exportedAt: new Date().toISOString(), assets: [...estateSelected.values()] });
+});
+
 function showView(next) {
   if (next !== 'retirement') retirementGeneration++;
   if (next !== 'trust-health') trustGeneration++;
   if (next !== 'incidents') incidentGeneration++;
+  if (next !== 'inventory') estateGeneration++;
   view = next;
   byId('release-view').hidden = next !== 'releases';
   byId('inventory').hidden = next !== 'inventory';
@@ -331,6 +410,7 @@ async function refresh(credential) {
   const selectedView = view;
   const session = await request('', credential, undefined, '/session');
   if (version !== generation) return;
+  const changedCredential = token !== credential;
   token = credential;
   role = session.role;
   targetAccess = new Map((session.targets ?? []).map(target => [target.id, target]));
@@ -339,6 +419,11 @@ async function refresh(credential) {
   const currentTarget = targetFilter.value;
   targetFilter.replaceChildren(new Option('All targets', ''), ...[...targetAccess.keys()].map(id => new Option(id, id)));
   if (targetAccess.has(currentTarget)) targetFilter.value = currentTarget;
+  const estateTarget = byId('estate-filters').elements.namedItem('target');
+  const currentEstateTarget = estateTarget.value;
+  estateTarget.replaceChildren(new Option('All targets', ''), ...[...targetAccess.keys()].map(id => new Option(id, id)));
+  if (targetAccess.has(currentEstateTarget) && !changedCredential) estateTarget.value = currentEstateTarget;
+  if (changedCredential) estateSelected.clear();
   byId('console-views').hidden = false;
   menuButton.hidden = false;
   showView(selectedView);
@@ -354,7 +439,7 @@ async function loadConsoleView(next) {
   const version = generation;
   if (next === 'inventory') {
     byId('notice').textContent = 'Loading certificate inventory…';
-    const inventory = await request('', credential, undefined, '/inventory');
+    const [inventory] = await Promise.all([request('', credential, undefined, '/inventory'), searchEstatePage()]);
     if (version === generation && view === next) {
       byId('notice').textContent = '';
       paintInventory(inventory.targets);

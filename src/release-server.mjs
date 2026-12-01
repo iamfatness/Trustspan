@@ -27,6 +27,7 @@ import { Route53Dns } from './trust-route53.mjs';
 import { AwsAcmInventory } from './trust-aws-acm.mjs';
 import { AdcsActions } from './trust-adcs-actions.mjs';
 import { WindowsFleet } from './trust-windows-fleet.mjs';
+import { searchEstate } from './trust-estate.mjs';
 import { IisDeployments } from './trust-iis-deployment.mjs';
 import { ManagedKeyActions } from './trust-managed-key-actions.mjs';
 import { currentImpactSubjects, impactReport } from './trust-impact.mjs';
@@ -209,6 +210,20 @@ async function handle(req, res) {
     }
     if (['submit', 'retrieve'].includes(operation)) return json(res, 200, adcsActions.grant(target, operation, input));
     problem(404, 'Unknown AD CS runner operation');
+  }
+  if (path === '/api/v1/estate' && req.method === 'GET') {
+    const target = url.searchParams.get('target') ?? '';
+    if (target) allow(principal, target);
+    const offset = url.searchParams.get('offset') ?? '0';
+    if (!/^\d{1,8}$/.test(offset)) problem(400, 'Invalid inventory page');
+    const authorized = principal.targets.map(target => {
+      const { selected, argo } = targets.get(target);
+      return { target, scope: selected.targetSha256,
+        ...(argo && { kubernetes: { application: argo.application, namespace: argo.destinationNamespace } }) };
+    });
+    return json(res, 200, searchEstate(store.db, authorized, { target, offset: Number(offset),
+      kind: url.searchParams.get('kind') ?? '', coverage: url.searchParams.get('coverage') ?? '',
+      search: url.searchParams.get('search') ?? '' }));
   }
   if (path === '/api/v1/inventory' && req.method === 'GET') {
     return json(res, 200, { targets: principal.targets.map(target => getInventory(store.db, targets.get(target))) });

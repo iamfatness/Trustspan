@@ -43,6 +43,12 @@ Type `recover` in the terminal to restore authorization. Change the inbox state 
 
 For a first-time operator trial, have a facilitator initialize the inbox and start the timer when the participant sees the incident list. Stop when the participant identifies customer checkout, Payments support, and the approved replacement action. Record the participant's elapsed time and observed difficulties. The acceptance threshold is under 60 seconds. The scripted Chrome timing is a separate regression check. To verify two complete runs without a browser, add `--verify` to the demo command.
 
+### Search enterprise inventory
+
+Open **Estate inventory** to search enrolled DNS zones, issuer certificate snapshots, and Kubernetes applications configured for Argo CD deployment targets. Search by domain, certificate subject, SAN or fingerprint, application, namespace, or source. Filter by target, asset type, and evidence coverage. Results are paginated. Select individual rows or the current page, then export the selected rows as JSON. The export records each row's observed time and coverage. Use the signed evidence reports for independent verification.
+
+The mixed inventory fixture covers 320 public DNS zones, including 180 with matching certificate records, 260 internal certificate records, 12 enrolled Kubernetes applications, and 20,000 Windows hostnames across 40 signed scopes. Run `node test/control/estate-search.mjs` to ingest signed checks across 24 workflows while polling estate inventory, Windows hostname search, and incident triage. The default runs for 10 seconds. Set `TRUSTSPAN_ESTATE_SOAK_SECONDS` to run longer. The fixture reports signed checks processed, combined read latency, and opening notification counts in a single SQLite process. Live multi-client load and tenant qualification are separate. Kubernetes rows show coordinator enrollment. Windows hostname search remains under **Trust setup → Windows fleet**.
+
 ### Connect a certificate issuer
 
 In **Trust setup**, choose **Issuer lifecycle**. Integration managers can add multiple connections with separate credentials, scopes, refresh intervals, and renewal warnings. Readers on the target can review records and workflow impact. Credentials use the same encrypted storage as other console integrations.
