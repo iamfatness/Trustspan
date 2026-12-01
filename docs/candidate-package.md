@@ -5,7 +5,7 @@ The release contains the Linux amd64 coordinator image, Helm chart, CLI archive 
 Download the assets for the intended version from [Trustspan releases](https://github.com/iamfatness/Trustspan/releases) into one directory. Set `release_tag` to the published tag. Use GitHub CLI to resolve that tag, verify the manifest provenance, and check each asset against the manifest.
 
 ```sh
-release_tag=v2.0.0-rc.3
+release_tag=v2.0.0-rc.4
 expected_commit="$(gh api "repos/iamfatness/Trustspan/commits/$release_tag" --jq .sha)"
 gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --repo iamfatness/Trustspan --signer-workflow iamfatness/Trustspan/.github/workflows/candidate-package.yml \
@@ -24,6 +24,7 @@ The 2.0 release candidate includes the branded incident inbox, a resettable loca
 
 ```sh
 node fixtures/enterprise-operator-demo.mjs --verify
+node fixtures/enterprise-risk-recommendation.mjs
 node test/control/estate-search.mjs
 ```
 

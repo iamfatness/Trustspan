@@ -33,6 +33,7 @@ import { ManagedKeyActions } from './trust-managed-key-actions.mjs';
 import { currentImpactSubjects, impactReport } from './trust-impact.mjs';
 import { inventoryCbom } from './trust-cbom.mjs';
 import { transitionReport } from './trust-transitions.mjs';
+import { cirgAdvisory, RiskRecommendations } from './trust-risk.mjs';
 
 const permissions = {
   propose: 'operator', approve: 'approver', promote: 'operator', observe: 'operator', complete: 'operator',
@@ -129,6 +130,7 @@ const keyActions = new ManagedKeyActions(trust, setup, managedKeys, writable);
 const dnsProviders = new DnsProviders(trust, setup, topology, writable, fetch,
   new Route53Dns(process.env.TRUSTSPAN_ROUTE53_READ_ROLES, process.env.TRUSTSPAN_ROUTE53_WRITE_ROLES));
 const dnsActions = new DnsActions(trust, setup, dnsProviders, writable);
+const risk = new RiskRecommendations(trust, graph, (...args) => setup.audit(...args));
 const port = Number(process.env.TRUSTSPAN_PORT ?? 8788);
 assert.ok(Number.isInteger(port) && port >= 0 && port <= 65535, 'Invalid listener port');
 
@@ -281,10 +283,26 @@ async function handle(req, res) {
     if (req.method === 'GET') return json(res, 200, { workflows: trust.list(transitionsTarget).map(({ id, name, policy }) => ({ id, name, policy })) });
     return json(res, 200, transitionReport(trust, transitionsTarget, await body(req)));
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|certificate-transparency-report|google-ca-report|acm-discovery|issuer-action|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-search|windows-fleet-enroll|windows-fleet-report|windows-dns-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-provider-association|dns-write-access|dns-action)$/.exec(path);
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|certificate-transparency-report|google-ca-report|acm-discovery|issuer-action|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-search|windows-fleet-enroll|windows-fleet-report|windows-dns-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-provider-association|dns-write-access|dns-action|risk-advisories)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
+    if (action === 'risk-advisories') {
+      if (principal.role === 'collector') problem(403, 'Review access is required');
+      const advisory = url.searchParams.get('advisory');
+      const mayReview = writable() && principal.role === 'operator' && setup.can(principal, target, 'topology');
+      if (req.method === 'GET') {
+        if (advisory) return json(res, 200, risk.report(target, advisory, Number(url.searchParams.get('offset') ?? 0)));
+        return json(res, 200, { reviewed: risk.list(target), ...(mayReview && { reviewTemplate: cirgAdvisory(), notify: true }) });
+      }
+      if (req.method === 'POST') {
+        if (!mayReview) problem(403, 'Operator and topology review access are required');
+        const operation = url.searchParams.get('operation');
+        if (operation === 'review') return json(res, 201, risk.review(target, principal.id, await body(req)));
+        if (operation === 'notify') return json(res, 200, risk.notify(target, principal.id, await body(req)));
+      }
+      problem(404, 'Unknown risk advisory operation');
+    }
     if (action === 'access' && principal.role !== 'admin') problem(403, 'Target admin access is required');
     if (['integrations', 'discover'].includes(action) && !setup.can(principal, target, 'integrations')) {
       problem(403, 'Integration management access is required');
