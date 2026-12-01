@@ -19,7 +19,7 @@ let estatePage = { offset: 0, next: null, results: [] };
 let estateCriteria = new URLSearchParams();
 let estateCanExport = false;
 let estateExporting = false;
-const estateSelected = new Map();
+const estateSelected = new Set();
 const navigation = byId('console-views');
 const menuButton = byId('mobile-navigation');
 const narrowWorkspace = matchMedia('(max-width: 60rem)');
@@ -140,7 +140,8 @@ const estateNames = { domain: 'DNS zone', certificate: 'Certificate', windows: '
 function syncEstateSelection() {
   const count = estateSelected.size;
   byId('estate-selection').textContent = count + (count === 1 ? ' asset selected' : ' assets selected');
-  byId('estate-export').disabled = byId('estate-clear').disabled = !count;
+  byId('estate-clear').disabled = !count;
+  byId('estate-export').disabled = !count || estateExporting;
   byId('estate-export-results').disabled = !estateCanExport || estateExporting;
   byId('estate-select-page').disabled = !estatePage.results.some(row => !estateSelected.has(row.id)) ||
     count + estatePage.results.filter(row => !estateSelected.has(row.id)).length > 1000;
@@ -178,7 +179,7 @@ async function searchEstatePage(offset = 0, applyFilters = true) {
       choice.value = asset.id;
       title.append(document.createTextNode(asset.name));
       choice.addEventListener('change', () => {
-        if (choice.checked) estateSelected.set(asset.id, asset);
+        if (choice.checked) estateSelected.add(asset.id);
         else estateSelected.delete(asset.id);
         syncEstateSelection();
       });
@@ -204,37 +205,37 @@ byId('estate-filters').addEventListener('submit', event => {
 byId('estate-previous').addEventListener('click', () => void searchEstatePage(Math.max(0, estatePage.offset - 25), false));
 byId('estate-next').addEventListener('click', () => { if (estatePage.next !== null) void searchEstatePage(estatePage.next, false); });
 byId('estate-select-page').addEventListener('click', () => {
-  for (const row of estatePage.results) estateSelected.set(row.id, row);
+  for (const row of estatePage.results) estateSelected.add(row.id);
   syncEstateSelection();
 });
 byId('estate-clear').addEventListener('click', () => {
   estateSelected.clear();
   syncEstateSelection();
 });
-byId('estate-export').addEventListener('click', () => {
-  downloadTrustRecord('trustspan-estate-selection', { exportedAt: new Date().toISOString(), assets: [...estateSelected.values()] });
-});
-byId('estate-export-results').addEventListener('click', async () => {
-  if (estateExporting || !estateCanExport) return;
+async function exportEstateAssets(selection) {
+  if (estateExporting || (selection ? !estateSelected.size : !estateCanExport)) return;
   const credential = token;
   const filters = estateCriteria.toString();
   const notice = byId('estate-notice');
-  const stillViewing = () => view === 'inventory' && credential === token && filters === estateCriteria.toString();
+  const stillViewing = () => view === 'inventory' && credential === token && (selection || filters === estateCriteria.toString());
   estateExporting = true;
   syncEstateSelection();
   notice.textContent = 'Preparing the inventory export…';
   try {
-    const result = await request('?' + filters, credential, undefined, '/estate/export');
+    const result = await request(selection ? '' : '?' + filters, credential,
+      selection ? { ids: [...estateSelected] } : undefined, '/estate/export');
     if (!stillViewing()) return;
-    downloadTrustRecord('trustspan-estate-results', result);
-    notice.textContent = result.count + (result.count === 1 ? ' matching asset exported.' : ' matching assets exported.');
+    downloadTrustRecord(selection ? 'trustspan-estate-selection' : 'trustspan-estate-results', result);
+    notice.textContent = result.count + (selection ? ' selected' : ' matching') + (result.count === 1 ? ' asset exported.' : ' assets exported.');
   } catch (error) {
     if (stillViewing()) notice.textContent = error.message;
   } finally {
     estateExporting = false;
     syncEstateSelection();
   }
-});
+}
+byId('estate-export').addEventListener('click', () => void exportEstateAssets(true));
+byId('estate-export-results').addEventListener('click', () => void exportEstateAssets(false));
 
 function showView(next) {
   if (next !== 'retirement') retirementGeneration++;

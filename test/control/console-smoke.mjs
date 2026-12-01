@@ -315,9 +315,20 @@ try {
   await workloadChoice.press('Space');
   assert.match(await page.locator('#estate-results').innerText(), /StatefulSet.*fulfillment.*Synced.*Healthy/);
   await page.getByText('4 assets selected', { exact: true }).waitFor();
+  const currentAssets = [zoneAsset, leafAsset, { ...windowsAsset, coverage: 'stale' }, workloadAsset];
+  let selectionRequests = 0;
+  await page.route('**/api/v1/estate/export', route => {
+    assert.equal(route.request().method(), 'POST');
+    assert.deepEqual(route.request().postDataJSON(), { ids: currentAssets.map(asset => asset.id) });
+    if (++selectionRequests === 1) return route.fulfill({ status: 409, json: { error: 'A selected asset is no longer available.' } });
+    return route.fulfill({ json: { count: currentAssets.length, assets: currentAssets } });
+  });
+  await page.getByRole('button', { name: 'Export selected assets' }).click();
+  await page.getByText('A selected asset is no longer available.', { exact: true }).waitFor();
   const selectedAssetsDownload = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Export selected assets' }).click();
-  assert.deepEqual(JSON.parse(readFileSync(await (await selectedAssetsDownload).path(), 'utf8')).assets, [zoneAsset, leafAsset, windowsAsset, workloadAsset]);
+  assert.deepEqual(JSON.parse(readFileSync(await (await selectedAssetsDownload).path(), 'utf8')).assets, currentAssets);
+  await page.getByText('4 selected assets exported.', { exact: true }).waitFor();
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

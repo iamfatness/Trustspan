@@ -27,7 +27,7 @@ import { Route53Dns } from './trust-route53.mjs';
 import { AwsAcmInventory } from './trust-aws-acm.mjs';
 import { AdcsActions } from './trust-adcs-actions.mjs';
 import { WindowsFleet } from './trust-windows-fleet.mjs';
-import { EstateWorkloads, exportEstate, searchEstate } from './trust-estate.mjs';
+import { EstateWorkloads, exportEstate, exportEstateSelection, searchEstate } from './trust-estate.mjs';
 import { IisDeployments } from './trust-iis-deployment.mjs';
 import { ManagedKeyActions } from './trust-managed-key-actions.mjs';
 import { currentImpactSubjects, impactReport } from './trust-impact.mjs';
@@ -214,7 +214,11 @@ async function handle(req, res) {
     if (['submit', 'retrieve'].includes(operation)) return json(res, 200, adcsActions.grant(target, operation, input));
     problem(404, 'Unknown AD CS runner operation');
   }
-  if ((path === '/api/v1/estate' || path === '/api/v1/estate/export') && req.method === 'GET') {
+  const estateSelection = path === '/api/v1/estate/export' && req.method === 'POST';
+  if (((path === '/api/v1/estate' || path === '/api/v1/estate/export') && req.method === 'GET') || estateSelection) {
+    if (estateSelection && url.search) problem(400, 'Selection exports use asset IDs without filters');
+    const selection = estateSelection ? await body(req) : null;
+    if (estateSelection) requireShape(selection, ['ids']);
     const target = url.searchParams.get('target') ?? '';
     if (target) allow(principal, target);
     const offset = url.searchParams.get('offset') ?? '0';
@@ -229,6 +233,7 @@ async function handle(req, res) {
       return { target, scope: selected.targetSha256,
         ...(argo && { kubernetes: { application: argo.application, namespace: argo.destinationNamespace, binding: deploymentBinding } }) };
     });
+    if (estateSelection) return json(res, 200, exportEstateSelection(store.db, authorized, selection.ids));
     const filters = { target, kind, coverage: url.searchParams.get('coverage') ?? '',
       search: url.searchParams.get('search') ?? '' };
     if (path.endsWith('/export')) return json(res, 200, exportEstate(store.db, authorized, filters));

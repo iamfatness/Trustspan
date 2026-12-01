@@ -91,6 +91,15 @@ export async function runEstateHttp({ dir, database, targets, observer, coordina
     assert.equal(first.results.length, 25);
     assert.equal(second.results[0].name, 'server-00026.internal.example');
     assert.equal((await read(windowsQuery + '&target=internal')).results.length, 0);
+    const scopedSelection = await request('estate/export', { ids: [scopedExport.assets[0].id, indexed.results[0].id] }, probeTokens[0]);
+    assert.equal(scopedSelection.status, 200);
+    assert.deepEqual((await scopedSelection.json()).assets.map(row => row.kind), ['certificate', 'windows']);
+    const rejectedSelection = await request('estate/export', { ids: [scopedExport.assets[0].id, '0'.repeat(64)] }, probeTokens[0]);
+    assert.equal(rejectedSelection.status, 409);
+    assert.match((await rejectedSelection.json()).error, /no longer available/);
+    const unauthorizedSelection = await request('estate/export', { ids: [workload.results[0].id] }, probeTokens[0]);
+    assert.equal(unauthorizedSelection.status, 409);
+    assert.match((await unauthorizedSelection.json()).error, /no longer available/);
     const inboxQuery = 'trust-incidents?target=external&owner=payments&search=checkout-';
     const initial = (await read(inboxQuery)).incidents;
     assert.equal(initial.length, bindings.length);
@@ -150,7 +159,15 @@ export async function runEstateHttp({ dir, database, targets, observer, coordina
       assert.equal(result.assets.length, result.count);
       assert.equal(new Set(result.assets.map(row => row.id)).size, result.count);
       assert.ok(result.assets.every(row => row.target !== 'restricted'));
-      return { exportMs, exportedAssets: result.count };
+      const anchors = [indexed.results[0], workload.results[0]];
+      const chosen = anchors.concat(result.assets.filter(row => anchors.every(anchor => anchor.id !== row.id)).slice(0, 998));
+      const selectionBegan = performance.now();
+      const reply = await request('estate/export', { ids: chosen.map(row => row.id) });
+      const selection = await reply.json();
+      assert.equal(reply.status, 200, selection.error);
+      assert.deepEqual(selection.assets.map(row => row.id), chosen.map(row => row.id));
+      return { exportMs, exportedAssets: result.count, selectedExportMs: Math.round(performance.now() - selectionBegan),
+        selectedAssets: selection.count };
     }
     const outcomes = await Promise.allSettled([0, 1, 2, 3].map(collect).concat([0, 1, 2].map(observe), respond(), exportDuringTriage()));
     const checks = outcomes.slice(0, 4).reduce((total, item) => {

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { EstateWorkloads, exportEstate, searchEstate } from '../../src/trust-estate.mjs';
+import { EstateWorkloads, exportEstate, exportEstateSelection, searchEstate } from '../../src/trust-estate.mjs';
 import { DnsProviders } from '../../src/trust-dns-providers.mjs';
 import { IssuerLifecycle } from '../../src/trust-issuers.mjs';
 import { hash } from '../../src/release-state.mjs';
@@ -194,6 +194,16 @@ try {
   assert.equal(new Set(exported.assets.map(row => row.id)).size, exported.count);
   assert.equal(exported.assets.filter(row => row.kind === 'windows').length, 20_000);
   assert.ok(exported.assets.every(row => row.target !== 'restricted'));
+  const selected = [desktop, exported.assets.find(row => row.kind === 'domain')];
+  const selectedExport = exportEstateSelection(db, allowed, selected.map(row => row.id), Date.parse(desktop.observed) + 3_600_001);
+  assert.equal(selectedExport.count, 2);
+  assert.deepEqual(selectedExport.assets.map(row => row.id), selected.map(row => row.id));
+  assert.equal(selectedExport.assets[0].coverage, 'stale');
+  const restrictedAsset = searchEstate(db, [scopeForArgo(restricted)], { ...options, target: 'restricted', kind: 'domain' }, now).results[0];
+  assert.throws(() => exportEstateSelection(db, allowed, [desktop.id, restrictedAsset.id], now), /no longer available/);
+  assert.throws(() => exportEstateSelection(db, allowed, [desktop.id, desktop.id], now), /distinct inventory assets/);
+  const thousand = exported.assets.filter(row => row.kind === 'windows').slice(-1000).map(row => row.id);
+  assert.deepEqual(exportEstateSelection(db, allowed, thousand, now).assets.map(row => row.id), thousand);
   const moreApplications = Array.from({ length: 4_169 }, (_, index) => ({
     target: 'additional-' + index, scope: 'additional-' + index,
     kubernetes: { application: 'additional-' + index, namespace: 'fixture' },

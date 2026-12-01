@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { hash } from './release-state.mjs';
+import { hash, sha256 } from './release-state.mjs';
 import { checkApplication, readArgoApplication } from './release-argo.mjs';
 
 const pageSize = 25;
 const exportLimit = 25_000;
+const selectionLimit = 1000;
 const maximumWorkloads = 500;
 const workloadMaxAge = 300_000;
 const namespacedWorkloads = new Set(['apps/Deployment', 'apps/StatefulSet', 'apps/DaemonSet', 'batch/Job', 'batch/CronJob']);
@@ -162,8 +163,8 @@ function estateRows(db, authorized, { target, kind, coverage, search }, now, lim
     SELECT * FROM assets WHERE (?='' OR kind=?) AND (?='' OR coverage=?) AND
       (kind='windows' OR instr(lower(coalesce(name,'') || ' ' || coalesce(details,'') || ' ' || coalesce(fingerprint,'') ||
         ' ' || target || ' ' || source || ' ' || coalesce(reference,'')),?)>0)
-    ORDER BY kind, lower(name), target, source, reference, fingerprint LIMIT ? OFFSET ?
-  `).all(scopes, now, kind, new Date(now).toISOString(), new Date(now).toISOString(), term, term, term, term,
+    ${limit === -1 ? '' : 'ORDER BY kind, lower(name), target, source, reference, fingerprint'} LIMIT ? OFFSET ?
+  `).iterate(scopes, now, kind, new Date(now).toISOString(), new Date(now).toISOString(), term, term, term, term,
     now - workloadMaxAge, kind, kind, kind, coverage, coverage, term, limit, offset);
 }
 
@@ -172,12 +173,29 @@ function asset(row) {
 }
 
 export function searchEstate(db, authorized, { offset, ...filters }, now = Date.now()) {
-  const rows = estateRows(db, authorized, filters, now, pageSize + 1, offset);
+  const rows = [...estateRows(db, authorized, filters, now, pageSize + 1, offset)];
   return { offset, next: rows.length > pageSize ? offset + pageSize : null, results: rows.slice(0, pageSize).map(asset) };
 }
 
 export function exportEstate(db, authorized, filters, now = Date.now()) {
-  const rows = estateRows(db, authorized, filters, now, exportLimit + 1, 0);
+  const rows = [...estateRows(db, authorized, filters, now, exportLimit + 1, 0)];
   assert.ok(rows.length <= exportLimit, 'More than 25,000 assets match. Narrow the export by target or asset type.');
   return { exportedAt: new Date(now).toISOString(), filters, count: rows.length, assets: rows.map(asset) };
+}
+
+export function exportEstateSelection(db, authorized, ids, now = Date.now()) {
+  assert.ok(Array.isArray(ids) && ids.length > 0 && ids.length <= selectionLimit &&
+    ids.every(id => typeof id === 'string' && sha256.test(id)) && new Set(ids).size === ids.length,
+  'Choose 1 to 1,000 distinct inventory assets');
+  const selected = new Map(ids.map(id => [id, null]));
+  const filters = { target: '', kind: '', coverage: '', search: '' };
+  let missing = selected.size;
+  for (const row of estateRows(db, authorized, filters, now, -1, 0)) {
+    const item = asset(row);
+    if (!selected.has(item.id) || selected.get(item.id)) continue;
+    selected.set(item.id, item);
+    if (--missing === 0) break;
+  }
+  assert.equal(missing, 0, 'A selected asset is no longer available. Clear the selection and search again.');
+  return { exportedAt: new Date(now).toISOString(), count: selected.size, assets: [...selected.values()] };
 }
