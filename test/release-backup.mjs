@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { approvalFor, digest, measurement, nonce, seal, target } from '../src/operator-evidence.mjs';
+import { approvalFor, digest, measurement, nonce, openSignedEnvelope, seal, target } from '../src/operator-evidence.mjs';
 import { restoreDatabase, snapshotDatabase, verifySnapshot } from '../src/release-backup.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { approvalRequest, hash } from '../src/release-state.mjs';
@@ -197,6 +197,10 @@ try {
     assert.deepEqual(heldIncident.actions.map(action => [action.type, action.note]),
       [['acknowledged', ''], ['mitigation', mitigation.note]]);
     assert.deepEqual(heldIncident.response.notification, JSON.parse(JSON.stringify(beforeRestore)));
+    const exportPath = incidentPath + '-export?id=' + opened.id;
+    const exported = openSignedEnvelope(await api(exportPath), 'trust-incident', [scope.coordinator]).payload;
+    assert.deepEqual(exported.events, heldIncident.events);
+    assert.deepEqual(exported.actions, heldIncident.actions);
     assert.match((await api(incidentPath, { ...mitigation, request: randomUUID() }, 409)).error, /reconcile-only/);
     assert.match((await api(incidentPath + '-rollback', {}, 409)).error, /reconcile-only/);
     const recoveryCheck = signedCheck(Date.now(), true);
