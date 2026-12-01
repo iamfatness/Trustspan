@@ -28,6 +28,8 @@ Open **Delivery by destination** under **Notification** to see the opening alert
 
 For coordinator failover, use the guarded snapshot and restore procedure. The local rehearsal stops the primary after three notification outcomes: a confirmed delivery, a known failure, and a delivery accepted by its webhook before the response is lost. The restored coordinator retains the acknowledgment and mitigation and retries both unconfirmed routes with their original delivery IDs. An idempotent webhook records one opening alert and one verified recovery per route. A destination must honor the delivery ID to deduplicate a retry after an accepted response is lost. [Restore procedure](coordinator-install.md)
 
+While the restored coordinator waits for reconciliation, the incident inbox shows the hold under **Next safe action**. Review the affected operation, contact the responsible team, and download the signed incident if needed. Incident responses and rollback approval actions resume after independent reconciliation. Refresh the inbox and reopen the incident to use them.
+
 If the open incident includes the exact monitored path and location of a configured Windows certificate deployment, the inbox offers **Windows rollback approval**. Review the configured and predecessor fingerprints and enter a reason. The saved proposal records the incident ID and uses the existing independent approval and signed host preflight. The request stays linked to the incident. The approver can download the request and submit signed approval from the same workspace. The operator still queues the approved action through Windows certificate changes before the pinned Windows runner can apply it.
 
 ### Run the enterprise operator demo

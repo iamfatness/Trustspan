@@ -50,10 +50,12 @@ try {
   const rollback = { id: 'd'.repeat(64), binding: { hostname: candidate.hostname },
     reason: 'Return the checkout listener to its approved certificate.' };
   let proposal;
+  let reconcileOnly = false;
   await page.route('**/trust-workflows/enterprise-demo/checkout/incident?id=' + checkout.id, async route => {
     const response = await route.fetch();
     const data = await response.json();
     await route.fulfill({ response, json: { ...data, response: { ...data.response,
+      reconcileOnly,
       notification: { status: 'retrying', attempts: 1, events: [{ kind: 'trust-incident-opened', routes: [
         { kind: 'webhook', name: 'helpdesk', status: 'delivered', attempts: 1 },
         { kind: 'webhook', name: 'on-call', status: 'destination-rejected', attempts: 1 },
@@ -91,9 +93,28 @@ try {
   const download = page.waitForEvent('download');
   await detail.getByRole('button', { name: 'Download rollback approval request' }).click();
   assert.equal((await download).suggestedFilename(), 'iis-approval-' + rollback.id.slice(0, 12) + '.json');
+  reconcileOnly = true;
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
   await group.getByRole('button', { name: /Customer checkout/ }).click();
   await detail.getByText(candidate.hostname + ' · Awaiting independent approval', { exact: true }).waitFor();
+  const restoreStatus = facts.getByText(/Coordinator restore in progress/);
+  await restoreStatus.waitFor();
+  assert.equal(await detail.getByRole('button', { name: 'Acknowledge incident' }).count(), 0);
+  assert.equal(await detail.getByRole('button', { name: 'Add mitigation note' }).count(), 0);
+  assert.equal(await detail.getByRole('button', { name: 'Request rollback approval' }).count(), 0);
+  await detail.getByRole('button', { name: 'Download signed incident' }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await facts.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-restore-hold-' + width + '.png'),
+    });
+  }
+  reconcileOnly = false;
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await group.getByRole('button', { name: /Customer checkout/ }).click();
+  await detail.getByRole('button', { name: 'Acknowledge incident' }).waitFor();
+  assert.equal(await restoreStatus.count(), 0);
   console.log('Scripted browser triage surfaced the workflow, support group, and safe action in ' + triageMs +
     ' ms. Verified business recovery and a clean reset.');
 } finally {
