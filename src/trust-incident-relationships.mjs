@@ -24,30 +24,38 @@ export function incidentSignals(findings) {
 export class TrustIncidentRelationships {
   constructor(db) {
     this.db = db;
-    db.exec('CREATE TABLE IF NOT EXISTS trust_incident_signals (scope TEXT NOT NULL, incident TEXT NOT NULL,' +
+    // Older releases accumulated signals for the lifetime of an incident. Rebuild the derived index from evaluated checks.
+    db.exec('CREATE TABLE IF NOT EXISTS trust_incident_current_signals (scope TEXT NOT NULL, incident TEXT NOT NULL,' +
       ' workflow TEXT NOT NULL, asset TEXT NOT NULL, cause TEXT NOT NULL, kind TEXT NOT NULL, reason TEXT,' +
       ' PRIMARY KEY(scope,incident,kind,asset,cause));' +
-      'CREATE INDEX IF NOT EXISTS trust_incident_signals_asset ON trust_incident_signals(scope, kind, asset);');
+      'CREATE INDEX IF NOT EXISTS trust_incident_current_signals_asset ON trust_incident_current_signals(scope, kind, asset);');
+    this.removeObsolete = db.prepare(`
+      DELETE FROM trust_incident_current_signals AS old WHERE scope=? AND incident=? AND NOT EXISTS (
+        SELECT 1 FROM json_each(?) AS incoming
+        WHERE json_extract(incoming.value,'$.kind')=old.kind AND json_extract(incoming.value,'$.asset')=old.asset
+          AND coalesce(json_extract(incoming.value,'$.cause'),'')=old.cause
+      )
+    `);
+    this.insert = db.prepare('INSERT OR IGNORE INTO trust_incident_current_signals VALUES (?,?,?,?,?,?,?)');
   }
 
-  record(scope, incident, signals) {
-    if (!signals.length) return;
-    const insert = this.db.prepare('INSERT OR IGNORE INTO trust_incident_signals VALUES (?,?,?,?,?,?,?)');
+  replace(scope, incident, signals) {
+    this.removeObsolete.run(scope, incident.id, JSON.stringify(signals));
     for (const signal of signals) {
-      insert.run(scope, incident.id, incident.workflow, signal.asset, signal.cause ?? '', signal.kind, signal.reason ?? null);
+      this.insert.run(scope, incident.id, incident.workflow, signal.asset, signal.cause ?? '', signal.kind, signal.reason ?? null);
     }
   }
 
   related(scope, incident) {
-    if (!this.db.prepare('SELECT 1 FROM trust_incident_signals WHERE scope=? AND incident=? LIMIT 1').get(scope, incident)) {
+    if (!this.db.prepare('SELECT 1 FROM trust_incident_current_signals WHERE scope=? AND incident=? LIMIT 1').get(scope, incident)) {
       return { matches: [], more: false };
     }
     const rows = this.db.prepare(`
       WITH links AS (
         SELECT s.incident, s.workflow, s.kind, s.reason, s.cause,
           MAX(origin.cause <> '' AND s.cause = origin.cause) AS confirmed
-        FROM trust_incident_signals origin
-        JOIN trust_incident_signals s ON s.scope=origin.scope AND s.kind=origin.kind AND s.asset=origin.asset
+        FROM trust_incident_current_signals origin
+        JOIN trust_incident_current_signals s ON s.scope=origin.scope AND s.kind=origin.kind AND s.asset=origin.asset
         WHERE origin.scope=? AND origin.incident=? AND s.incident<>origin.incident AND s.workflow<>origin.workflow
         GROUP BY s.incident, s.workflow, s.kind, s.reason, s.cause
       ), ranked AS (

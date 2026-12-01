@@ -5,7 +5,7 @@ The release contains the Linux amd64 coordinator image, Helm chart, CLI archive 
 Download the assets for the intended version from [Trustspan releases](https://github.com/iamfatness/Trustspan/releases) into one directory. Set `release_tag` to the published tag. Use GitHub CLI to resolve that tag, verify the manifest provenance, and check each asset against the manifest.
 
 ```sh
-release_tag=v2.0.0-rc.9
+release_tag=v2.0.0-rc.10
 expected_commit="$(gh api "repos/iamfatness/Trustspan/commits/$release_tag" --jq .sha)"
 gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --repo iamfatness/Trustspan --signer-workflow iamfatness/Trustspan/.github/workflows/candidate-package.yml \
@@ -27,6 +27,7 @@ node fixtures/enterprise-operator-demo.mjs --verify
 node fixtures/enterprise-risk-recommendation.mjs
 node test/control/estate-search.mjs
 node test/release-backup.mjs
+node test/trust-decisions.mjs
 ```
 
 The scripted Chrome check verified that a fresh browser can find the affected workflow, owner, and next safe action. The first-time human operator trial remains open. The mixed-estate fixture covers 320 external DNS zones, 180 matching public certificates, 260 internal certificates, 20,000 signed Windows hostnames, and 12 configured Kubernetes applications. A 60-second local run processed 35,064 signed observations across 24 workflows with a combined estate, Windows, and inbox read p95 of 4 ms in one SQLite process. Every open incident queued one alert. RC 2 includes Windows hosts in the shared inventory search and export. Its loopback run accepted 2,832 signed checks in one minute with three readers polling both inventory views, Windows enrollment search, and incident triage. The combined read p95 was 635 ms over 353 samples. RC 3 adds 60 representative Kubernetes workload rows from 12 synthetic Argo CD applications. The estate test verifies search, workload state, stale and partial coverage, and target isolation. RC 5 exports all applied inventory results within the 25,000-row limit. A one-minute four-client loopback regression exported 20,832 scoped rows in 520 ms while 2,736 signed checks were accepted. The combined read p95 was 664 ms across 340 samples. Production throughput and live customer-tenant validation remain open.
@@ -42,6 +43,8 @@ A repeat with the RC 7 standby and console code at `9dce91f8da08432a4f07f29fe2e9
 RC 8 verifies a cross-page export of 1,000 selected assets through the running coordinator while checks are ingested. The coordinator returns current inventory and coverage in the original selection order. A missing asset or an asset outside the caller's targets prevents the entire export. The browser fixture verifies error feedback and a successful retry with updated coverage.
 
 RC 9 includes and independently runs the guarded restore rehearsal from the extracted CLI. It needs Node.js 24 and OpenSSL on your path and runs for about 40 seconds on loopback. A real coordinator sends HTTPS requests to three fixture destinations. One confirms delivery, one returns HTTP 503, and one records delivery and closes its connection before responding. A restored standby serves signed incident history and holds retries past their due time until an independent approval clears reconciliation. The fixture verifies that the two retries keep their original delivery IDs, no destination records a duplicate alert, and recovery notifications follow the opening alert. The receiver implements idempotency by delivery ID. Customer destination behavior remains open for validation.
+
+RC 10 verifies that confirmed incident grouping follows current signed verifier evidence. Its packaged test opens two incidents with the same signed revocation, changes one to a different denial while it stays open, and checks that the relationship becomes suspected. The original acknowledgment and timeline remain available. On upgrade, the monitoring loop rebuilds the grouping index from evaluated checks.
 
 [Run the operator demo](trust-operations.md#run-the-enterprise-operator-demo) · [Search the enterprise inventory](trust-operations.md#search-enterprise-inventory) · [Coordinator backup and restore](coordinator-backup.md)
 

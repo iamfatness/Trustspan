@@ -58,7 +58,7 @@ try {
     const checked = { status: 'broken', decisions: [{ status: 'denied', decision: {
       purpose: 'operation', issuerSha256: issuer, credentialSha256: sharedAsset, reason, profile: 'delegated-action',
     } }] };
-    trust.relationships.record(hash(target), { id: incidentId, workflow: workflowId }, incidentSignals([checked]));
+    trust.relationships.replace(hash(target), { id: incidentId, workflow: workflowId }, incidentSignals([checked]));
     return incidentId;
   };
   for (const id of burst.slice(1)) putIncident('external', id, 'failed', '2026-11-30T15:00:00.000Z');
