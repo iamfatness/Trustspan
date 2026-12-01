@@ -32,6 +32,8 @@ const verification = { manifest, mode: 'deploy', deploymentBinding: hash(argo), 
 } };
 const scope = verificationScope(verification);
 const root = mkdtempSync(join(tmpdir(), 'trustspan-backup-'));
+const kubeconfig = join(root, 'kubeconfig.json');
+writeFileSync(kubeconfig, JSON.stringify({ apiVersion: 'v1', kind: 'Config', clusters: [], contexts: [], users: [] }), { mode: 0o600 });
 const database = join(root, 'working.sqlite');
 const destination = join(root, 'snapshot.sqlite');
 const targets = new Map([[manifest.targetId, { ...scope, argo, privateKey: coordinator.privateKey }]]);
@@ -64,7 +66,8 @@ async function startCoordinator(config, db, integrations, cert, token) {
   const child = spawn(process.execPath, [fileURLToPath(new URL('../src/release-server.mjs', import.meta.url)), config, db], {
     windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, TRUSTSPAN_HOST: '127.0.0.1', TRUSTSPAN_PORT: '0', TRUSTSPAN_TLS_CERT: '', TRUSTSPAN_TLS_KEY: '',
-      TRUSTSPAN_INTEGRATIONS_CONFIG: integrations, TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: '', NODE_EXTRA_CA_CERTS: cert },
+      TRUSTSPAN_INTEGRATIONS_CONFIG: integrations, TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: '', NODE_EXTRA_CA_CERTS: cert,
+      KUBECONFIG: kubeconfig },
   });
   const closed = once(child, 'close');
   const stop = async () => {
