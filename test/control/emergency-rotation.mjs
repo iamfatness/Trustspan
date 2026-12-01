@@ -7,7 +7,7 @@ import { approvalRequest, hash } from '../../src/release-state.mjs';
 import { ReleaseStore } from '../../src/release-store.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { signRotationAuthorization } from '../../src/trust-emergency.mjs';
-import { inventoryCbom } from '../../src/trust-cbom.mjs';
+import { inventoryCbom, signCbom } from '../../src/trust-cbom.mjs';
 import { TrustGraph } from '../../src/trust-graph.mjs';
 import { impactReport } from '../../src/trust-impact.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
@@ -15,6 +15,7 @@ import { TrustRollouts } from '../../src/trust-rollouts.mjs';
 import { TrustTopology } from '../../src/trust-topology.mjs';
 import { transitionReport } from '../../src/trust-transitions.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { verifyEmergencyRotation } from './verify-recovery-scenarios.mjs';
 
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   publicKeyEncoding: { type: 'spki', format: 'pem' } });
@@ -42,6 +43,7 @@ const trust = new TrustOperations(store.db, targets);
 const rollouts = new TrustRollouts(store, trust);
 const topology = new TrustTopology(trust, () => null);
 const graph = new TrustGraph(trust, topology, store);
+const cbomFor = (ctx, now) => signCbom(inventoryCbom(trust, topology, ctx.id, now).bom, ctx.scope);
 store.checkWorkflowPromotion = (...args) => rollouts.assertPromotion(...args);
 const operator = { id: 'rotation-operator', role: 'operator', targets: [...targets.keys()] };
 const approver = { id: 'rotation-reviewer', role: 'approver', targets: operator.targets, approvalKeyId: evidenceKeyId(east.reviewer.publicKey) };
@@ -129,7 +131,7 @@ try {
   const preflightGraph = graph.view(east.id, 'checkout', now);
   const graphProof = graph.report(east.id, 'checkout', { revision: preflightGraph.revision, subject: preflightGraph.root,
     direction: 'dependencies', action: 'rotate' }, now).evidence;
-  const before = fixture.map(ctx => ({ target: ctx.id, cbom: inventoryCbom(trust, topology, ctx.id, now).bom,
+  const before = fixture.map(ctx => ({ target: ctx.id, cbom: cbomFor(ctx, now),
     impact: impactReport(trust, topology, ctx.id, { kind: 'certificate', id: ctx.retired }, now).evidence }));
   const plan = rollouts.create(east.id, 'checkout', operator, { version: east.workflow.version, policy: east.policy, since: at(),
     waves: fixture.map(ctx => ctx.release), retiredIdentity: east.retired, emergency: fixture.map(ctx => ({ version: ctx.workflow.version,
@@ -194,22 +196,30 @@ try {
       lane: 'live', policy: null, from: at(-60_000), to: null, selections: { legacy: ['X25519'], successor: [], hybrid: ['X25519MLKEM768'] } }, now);
     assert.equal(verifyTrustExport(report.evidence, 'trust-transition', ctx.scope, scopes, now).totals.legacy, 1);
     assert.ok(report.totals.hybrid >= 1);
-    return { target: ctx.id, cbom: inventoryCbom(trust, topology, ctx.id, now).bom, transition: report.evidence };
+    return { target: ctx.id, cbom: cbomFor(ctx, now), transition: report.evidence };
   });
   for (const record of before) assert.equal(verifyTrustExport(record.impact, 'trust-impact', scopes.get(record.target), scopes, now).observed, 1);
   const current = openSignedEnvelope(completed, 'trust-rollout', [east.scope.coordinator]).payload;
   [current.rotationLive[0], current.rotationLive[1]] = [current.rotationLive[1], current.rotationLive[0]];
   assert.throws(() => verifyTrustExport(seal(current, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now), /rotation-east/);
-  if (process.env.TRUSTSPAN_ROTATION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ROTATION_EVIDENCE, JSON.stringify({
-    schemaVersion: 1, scenario: 'emergency-rotation', sourceRevision: source,
+  const rotation = {
+    schemaVersion: 2, scenario: 'emergency-rotation', sourceRevision: source,
     environment: 'Two isolated coordinator target fixtures with distinct signed workflow observations and release journals',
     manifest: { workflow: 'checkout', targets: fixture.map(ctx => ctx.id), externalPartner: externalPartner.ref,
       consumers: { pinned: east.names[0], reload: east.names[1], external: east.names[2] },
       faults: ['Pinned predecessor', 'Missed process reload', 'Unavailable partner runtime evidence', 'Retired identity still accepted'],
       expected: 'Hold the next wave until required paths verify replacement use and reject the retired identity.',
-      verifier: 'node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit]' },
+      verifier: 'node test/control/verify-recovery-scenarios.mjs evidence-directory source-commit --require-signed-cbom' },
     verification: fixture.map(ctx => ctx.config), before, graphProof, held, interveningHold, response, completed, after,
-  }, null, 2) + '\n');
+  };
+  const { payload: mismatchedCbom } = openSignedEnvelope(after[0].cbom, 'trust-cbom', [east.scope.coordinator]);
+  const certificate = mismatchedCbom.bom.components.find(item =>
+    item.hashes?.some(entry => entry.content === hash(east.id + ' replacement certificate')));
+  certificate.hashes[0].content = east.retired;
+  const mismatchedAfter = [{ ...after[0], cbom: seal(mismatchedCbom, east.scope.privateKey) }, after[1]];
+  assert.throws(() => verifyEmergencyRotation({ ...rotation, after: mismatchedAfter }, source, { requireSignedCbom: true }),
+    /Inventory path certificate differs from the signed observation/);
+  if (process.env.TRUSTSPAN_ROTATION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ROTATION_EVIDENCE, JSON.stringify(rotation, null, 2) + '\n');
   console.log('Emergency rotation verified scoped and expiring approval, changing exposure, independent target gates, hard holds, and offline retirement.');
 } finally {
   store.close();

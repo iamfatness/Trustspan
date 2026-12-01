@@ -4,11 +4,12 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { replay, verificationScope, verifyReleaseExport } from '../../src/release-journal.mjs';
+import { hash } from '../../src/release-state.mjs';
 import { pathChecks } from '../../src/trust-vantages.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
-function checkManifest(report, scenario, expectedSource) {
-  assert.equal(report.schemaVersion, 1);
+function checkManifest(report, scenario, expectedSource, versions = [1]) {
+  assert.ok(versions.includes(report.schemaVersion), 'Unsupported evidence schema');
   assert.equal(report.scenario, scenario);
   assert.match(report.sourceRevision, /^[a-f0-9]{40}$/);
   if (expectedSource !== undefined) assert.equal(report.sourceRevision, expectedSource);
@@ -25,8 +26,31 @@ function releaseAtSource(document, scope, source) {
   return summary;
 }
 
-export function verifyEmergencyRotation(report, expectedSource) {
-  checkManifest(report, 'emergency-rotation', expectedSource);
+function verifyRotationInventory(document, scope, path, check, { workflow, version, at, maxAgeSeconds }) {
+  assert.equal(verifyTrustExport(document, 'trust-cbom', scope).covered, 1);
+  const snapshot = signed(document, 'trust-cbom', scope);
+  assert.equal(snapshot.at, at);
+  const { bom } = snapshot;
+  const pathRef = 'urn:trustspan:path:' + hash({ scope: scope.selected.targetSha256,
+    value: { workflow, path, ...(check.vantage && { vantage: check.vantage }) } });
+  const service = bom.services.find(item => item['bom-ref'] === pathRef);
+  assert.ok(service, 'Inventory is missing the verified workflow path');
+  const properties = new Map(service.properties.map(({ name, value }) => [name, value]));
+  assert.equal(properties.get('trustspan:workflow-revision'), version);
+  assert.equal(properties.get('trustspan:source'), 'signed-live-client-check');
+  assert.equal(properties.get('trustspan:observed-at'), check.observedAt);
+  assert.equal(properties.get('trustspan:freshness-seconds'), String(maxAgeSeconds));
+  const age = Date.parse(at) - Date.parse(check.observedAt);
+  assert.ok(age >= 0 && age < maxAgeSeconds * 1000);
+  const dependencies = bom.dependencies.find(item => item.ref === pathRef)?.dependsOn ?? [];
+  const certificates = bom.components.filter(item => dependencies.includes(item['bom-ref']) &&
+    item.cryptoProperties?.assetType === 'certificate');
+  assert.deepEqual(certificates.flatMap(item => item.hashes), [{ alg: 'SHA-256', content: check.identitySha256 }],
+    'Inventory path certificate differs from the signed observation');
+}
+
+export function verifyEmergencyRotation(report, expectedSource, { requireSignedCbom = false } = {}) {
+  checkManifest(report, 'emergency-rotation', expectedSource, requireSignedCbom ? [2] : [1, 2]);
   const { manifest } = report;
   assert.equal(new Set(manifest.targets).size, 2);
   const scopes = new Map(report.verification.map(config => [config.manifest.targetId, verificationScope(config)]));
@@ -83,17 +107,36 @@ export function verifyEmergencyRotation(report, expectedSource) {
   assert.ok(response.checks[0].paths.flatMap(pathChecks).some(check => check.retirement?.outcome === 'accepted'));
   assert.deepEqual(report.before.map(item => item.target), manifest.targets);
   assert.deepEqual(report.after.map(item => item.target), manifest.targets);
-  for (const [index, item] of report.before.entries()) {
-    const scope = scopes.get(item.target);
-    assert.equal(verifyTrustExport(item.impact, 'trust-impact', scope, scopes).observed, 1);
-    assert.equal(signed(item.impact, 'trust-impact', scope).subject.id, completed.waves[index].rotation.retiredIdentity);
-  }
-  for (const item of report.after) {
-    const result = verifyTrustExport(item.transition, 'trust-transition', scopes.get(item.target), scopes);
+  for (const [index, target] of manifest.targets.entries()) {
+    const { rotation } = completed.waves[index];
+    const before = report.before[index];
+    const after = report.after[index];
+    const scope = scopes.get(target);
+    assert.equal(verifyTrustExport(before.impact, 'trust-impact', scope, scopes).observed, 1);
+    const impact = signed(before.impact, 'trust-impact', scope);
+    assert.equal(impact.subject.id, rotation.retiredIdentity);
+    const result = verifyTrustExport(after.transition, 'trust-transition', scope, scopes);
     assert.equal(result.totals.legacy, 1);
     assert.ok(result.totals.hybrid >= 1);
+    if (report.schemaVersion === 2) {
+      assert.ok(impact.at <= initial.at);
+      const workflow = impact.workflows.find(row => row.workflow === manifest.workflow);
+      assert.equal(workflow.version, rotation.version);
+      const match = workflow.matches.find(row => row.confidence === 'observed');
+      const proof = completed.rotationLive[index];
+      const path = proof.evidence.paths.find(row => row.path.id === match.path.id);
+      assert.ok(path, 'Retirement proof is missing the original inventory path');
+      const check = pathChecks(path).find(row => row.vantage === match.vantage);
+      assert.ok(check, 'Retirement proof is missing the original observer');
+      assert.match(check.identitySha256, /^[a-f0-9]{64}$/);
+      assert.notEqual(check.identitySha256, rotation.retiredIdentity);
+      const beforeCheck = { observedAt: match.observedAt, vantage: match.vantage, identitySha256: impact.subject.id };
+      verifyRotationInventory(before.cbom, scope, match.path.id, beforeCheck, { ...proof, at: impact.at });
+      verifyRotationInventory(after.cbom, scope, match.path.id, check, { ...proof, at: completed.at });
+    }
   }
-  return { scenario: report.scenario, targets: manifest.targets, retirementVerified: true, externalGapRecorded: true };
+  return { scenario: report.scenario, targets: manifest.targets, retirementVerified: true, externalGapRecorded: true,
+    signedInventoriesVerified: report.schemaVersion === 2 ? report.before.length + report.after.length : 0 };
 }
 
 export function verifyArtifactRecovery(report, expectedSource) {
@@ -135,9 +178,10 @@ export function verifyArtifactRecovery(report, expectedSource) {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const [directory, source, ...extra] = process.argv.slice(2);
-  assert.ok(directory && !extra.length, 'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit]');
+  const [directory, source, flag, ...extra] = process.argv.slice(2);
+  assert.ok(directory && (!flag || flag === '--require-signed-cbom') && !extra.length,
+    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit [--require-signed-cbom]]');
   const read = name => JSON.parse(readFileSync(join(directory, name), 'utf8'));
-  console.log(JSON.stringify(verifyEmergencyRotation(read('emergency-rotation.json'), source)));
+  console.log(JSON.stringify(verifyEmergencyRotation(read('emergency-rotation.json'), source, { requireSignedCbom: Boolean(flag) })));
   console.log(JSON.stringify(verifyArtifactRecovery(read('artifact-recovery.json'), source)));
 }
