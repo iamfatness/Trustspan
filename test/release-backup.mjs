@@ -105,18 +105,33 @@ try {
   const mitigation = { incident: opened.id, request: randomUUID(), type: 'mitigation', note: 'Pinned a verified replacement for checkout.' };
   trust.respond(targetId, workflow.id, 'operator', ack, monitoringAt + 4);
   trust.respond(targetId, workflow.id, 'operator', mitigation, monitoringAt + 5);
-  const routes = { routes: ['helpdesk', 'on-call'].map(id => ({ id, type: 'webhook', group: paymentTeam.id,
+  const routes = { routes: ['helpdesk', 'on-call', 'operations-webhook'].map(id => ({ id, type: 'webhook', group: paymentTeam.id,
     url: 'https://' + id + '.example/notifications' })) };
   const deliveries = [];
+  const receipts = new Map();
   let onCallUnavailable = true;
   const receiver = async (url, options) => {
     const { kind } = JSON.parse(options.body);
-    deliveries.push({ destination: url.hostname, kind, id: options.headers['idempotency-key'] });
-    return new Response(null, { status: url.hostname === 'on-call.example' && onCallUnavailable ? 503 : 204 });
+    const id = options.headers['idempotency-key'];
+    const destination = url.hostname;
+    deliveries.push({ destination, kind, id });
+    if (destination === 'on-call.example' && onCallUnavailable) return new Response(null, { status: 503 });
+    const prior = receipts.get(id);
+    if (prior) {
+      assert.deepEqual(prior, { destination, kind, body: options.body });
+    } else {
+      receipts.set(id, { destination, kind, body: options.body });
+      if (destination === 'operations-webhook.example' && kind === 'trust-incident-opened') {
+        throw new TypeError('The receiver accepted the notification, then the connection closed before its response');
+      }
+    }
+    return new Response(null, { status: 204 });
   };
   await trust.deliver(targetId, routes, receiver, monitoringAt + 6);
   assert.equal(trust.incidentResponse(targetId, workflow.id, opened.id, monitoringAt + 7).response.notification.status, 'retrying');
-  assert.equal(deliveries.length, 2);
+  assert.equal(deliveries.length, 3);
+  assert.equal(receipts.size, 2);
+  const originalOpening = new Map(deliveries.map(item => [item.destination, item.id]));
 
   const settled = join(root, 'settled.sqlite');
   const restoredFile = join(root, 'restored.sqlite');
@@ -154,18 +169,26 @@ try {
     assert.deepEqual(openedOnStandby.actions.map(action => [action.type, action.note]),
       [['acknowledged', ''], ['mitigation', mitigation.note]]);
     assert.equal(openedOnStandby.response.notification.status, 'retrying');
+    standby.respond(targetId, workflow.id, 'operator', ack, monitoringAt + 30_008);
     standby.respond(targetId, workflow.id, 'operator', mitigation, monitoringAt + 30_008);
     assert.equal(standby.incident(targetId, workflow.id, opened.id).actions.length, 2);
     onCallUnavailable = false;
     await standby.deliver(targetId, routes, receiver, monitoringAt + 30_009);
-    assert.equal(deliveries.length, 3, 'Standby retries only the failed destination');
-    assert.equal(deliveries[2].id, deliveries.find(item => item.destination === 'on-call.example').id);
+    const openingRetries = deliveries.slice(3);
+    assert.deepEqual(openingRetries.map(item => item.destination).sort(),
+      ['on-call.example', 'operations-webhook.example']);
+    for (const retry of openingRetries) assert.equal(retry.id, originalOpening.get(retry.destination));
+    assert.equal(receipts.size, 3, 'A lost response must not create a duplicate receiver record');
     await standby.deliver(targetId, routes, receiver, monitoringAt + 30_010);
     observe(standby, monitoringAt + 30_011, true);
     await standby.deliver(targetId, routes, receiver, monitoringAt + 30_012);
     await standby.deliver(targetId, routes, receiver, monitoringAt + 30_013);
     assert.equal(deliveries.filter(item => item.kind === 'trust-incident-opened' && item.destination === 'helpdesk.example').length, 1);
-    assert.equal(deliveries.filter(item => item.kind === 'trust-incident-recovered').length, 2);
+    assert.equal(deliveries.filter(item => item.kind === 'trust-incident-recovered').length, 3);
+    for (const destination of originalOpening.keys()) {
+      assert.deepEqual([...receipts.values()].filter(item => item.destination === destination).map(item => item.kind),
+        ['trust-incident-opened', 'trust-incident-recovered']);
+    }
     const closed = standby.incidentResponse(targetId, workflow.id, opened.id, monitoringAt + 30_014);
     assert.equal(closed.events.at(-1).open, false);
     assert.equal(closed.response.requirements[0].status, 'verified');
@@ -179,7 +202,7 @@ try {
   damaged[0] ^= 1;
   writeFileSync(destination, damaged);
   await assert.rejects(verifySnapshot(destination, snapshot.sha256), /digest differs/);
-  console.log('Guarded restore preserved the incident acknowledgment, mitigation, and delivery ID. The standby retried only the failed route and delivered one verified recovery to each destination.');
+  console.log('Guarded restore preserved the incident acknowledgment, mitigation, and delivery ID. The standby retried the known failure and the lost response with the original delivery IDs. Each idempotent destination recorded one opening alert and one verified recovery.');
 } finally {
   if (!primaryClosed) store.close();
   rmSync(root, { recursive: true, force: true });
