@@ -139,6 +139,27 @@ async function incidentRollbackBrowser(origin, incident, operatorToken, approver
         }
         await requester.page.getByRole('button', { name: 'Refresh', exact: true }).click();
         await requester.detail.getByText(host + ' · Approved', { exact: true }).waitFor();
+        assert.equal(await detail.getByRole('button', { name: 'Queue approved rollback', includeHidden: true }).count(), 0);
+        return result;
+      },
+      async queue(rollback) {
+        const { page, detail } = requester;
+        await detail.getByText('Review and queue the approved rollback in this incident.', { exact: true }).waitFor();
+        const summary = detail.getByText(host + ' · Approved', { exact: true });
+        await summary.click();
+        await detail.getByText('Rollback certificate · ' + rollback.after, { exact: true }).waitFor();
+        const response = posted(page, '/incident-rollback-queue');
+        await detail.getByRole('button', { name: 'Queue approved rollback', exact: true }).click();
+        const queued = await response;
+        const result = await queued.json();
+        assert.equal(queued.status(), 200, result.error);
+        await detail.getByText('Rollback queued for the pinned Windows runner', { exact: true }).waitFor();
+        await detail.getByText('Ask the Windows team to run the queued rollback on the pinned Windows host.', { exact: true }).waitFor();
+        const queuedSummary = detail.getByText(host + ' · Queued', { exact: true });
+        assert.ok(await queuedSummary.evaluate(node => node === document.activeElement));
+        if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+          await detail.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'incident-rollback-queued-390.png') });
+        }
         return result;
       },
       close: () => browser.close(),
@@ -152,10 +173,12 @@ async function incidentRollbackBrowser(origin, incident, operatorToken, approver
 async function approveIncidentRollbackOverHttp(input) {
   const operatorToken = randomBytes(32).toString('hex');
   const approverToken = randomBytes(32).toString('hex');
+  const otherOperatorToken = randomBytes(32).toString('hex');
   const configPath = write('coordinator.json', JSON.stringify({ schemaVersion: 1,
     targets: [{ verification, coordinatorKeyPath: write('coordinator.pem', coordinator.privateKey), argo: null }],
     principals: [
       { ...operator, targets: [target], tokenSha256: digest(operatorToken), approvalKeyId: null },
+      { ...operator, id: 'other-operator', targets: [target], tokenSha256: digest(otherOperatorToken), approvalKeyId: null },
       { ...approver, targets: [target], tokenSha256: digest(approverToken) },
     ] }));
   const kubeconfig = write('kubeconfig.json', JSON.stringify({ apiVersion: 'v1', kind: 'Config', clusters: [], contexts: [], users: [] }));
@@ -205,7 +228,9 @@ async function approveIncidentRollbackOverHttp(input) {
     const staged = (await request(approverToken, incidentRoute)).response.rollbackRequests;
     assert.deepEqual(staged.map(row => [row.proposal.id, row.status]), [[rollback.id, 'pending']]);
     const changeRoute = 'trust-settings/' + target + '/iis-deployment?id=' + rollback.id + '&operation=';
-    const held = await request(operatorToken, changeRoute + 'queue', {}, 409);
+    const queueRoute = workflowRoute + 'incident-rollback-queue';
+    const queueInput = { incident: input.incident, request: rollback.id };
+    const held = await request(operatorToken, queueRoute, queueInput, 409);
     assert.match(held.error, /Independently approve/);
     const payload = iisDeploymentApproval(rollback, at());
     const signed = seal(payload, approvalKey.privateKey);
@@ -215,8 +240,18 @@ async function approveIncidentRollbackOverHttp(input) {
     assert.equal(approved.status, 'approved');
     assert.equal(approved.approval.actor, approver.id);
     const recorded = (await request(operatorToken, incidentRoute)).response.rollbackRequests;
-    assert.deepEqual(recorded.map(row => [row.proposal.id, row.status]), [[rollback.id, 'approved']]);
-    assert.equal((await request(operatorToken, changeRoute + 'queue', {})).status, 'queued');
+    assert.deepEqual(recorded.map(row => [row.proposal.id, row.status, row.canQueue]), [[rollback.id, 'approved', true]]);
+    for (const roleToken of [approverToken, otherOperatorToken]) {
+      const report = await request(roleToken, incidentRoute);
+      assert.equal(report.response.rollbackRequests[0].canQueue, false);
+    }
+    await request(approverToken, queueRoute, queueInput, 403);
+    assert.match((await request(otherOperatorToken, queueRoute, queueInput, 409)).error, /requesting deployment operator/);
+    assert.match((await request(operatorToken, queueRoute, { ...queueInput, request: input.deployment }, 409)).error, /different incident/);
+    const queued = browser ? await browser.queue(rollback) : await request(operatorToken, queueRoute, queueInput);
+    assert.equal(queued.status, 'queued');
+    assert.equal((await request(operatorToken, incidentRoute)).response.rollbackRequests[0].canQueue, false);
+    await request(operatorToken, queueRoute, queueInput, 409);
     return rollback;
   } finally {
     try {

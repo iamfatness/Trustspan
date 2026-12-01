@@ -912,13 +912,30 @@ function paintInboxDetail(incident, initialReport) {
         return receipt;
       };
       const rollbackStatus = status => status === 'pending' ? 'Awaiting independent approval' :
-        status === 'approved' ? 'Approved' : label(status);
+        ({ approved: 'Approved', queued: 'Queued' })[status] ?? label(status);
       put(changes, 'h3', 'Windows rollback approval');
       for (const record of requests) {
         const { proposal } = record;
         const requestPanel = put(changes, 'details', '', 'trust-draft');
         const summary = put(requestPanel, 'summary', proposal.binding.hostname + ' · ' + rollbackStatus(record.status));
         put(requestPanel, 'p', proposal.reason, 'meta');
+        if (record.canQueue) {
+          put(requestPanel, 'p', 'Listener · ' + proposal.binding.hostname + ':' + proposal.binding.port, 'meta');
+          put(requestPanel, 'p', 'Configured certificate · ' + proposal.before, 'meta trust-fingerprint');
+          put(requestPanel, 'p', 'Rollback certificate · ' + proposal.after, 'meta trust-fingerprint');
+          const queueForm = put(requestPanel, 'form', '', 'trust-form');
+          trustAction(queueForm, 'Queue approved rollback', async () => {
+            const queued = await request('/' + incident.target + '/' + incident.workflow + '/incident-rollback-queue',
+              credential, { incident: incident.id, request: proposal.id }, workflowRoute);
+            record.status = queued.status;
+            record.canQueue = false;
+            summary.textContent = proposal.binding.hostname + ' · ' + rollbackStatus(record.status);
+            queueForm.replaceChildren();
+            put(queueForm, 'p', 'Rollback queued for the pinned Windows runner', 'meta').setAttribute('role', 'status');
+            updateNextAction();
+            summary.focus();
+          }, false);
+        }
         const receipt = record.status === 'pending' ? downloadApproval(requestPanel, proposal) : null;
         if (response.reconcileOnly || role !== 'approver' || record.status !== 'pending') continue;
         const form = put(requestPanel, 'form', '', 'trust-form');
@@ -930,10 +947,12 @@ function paintInboxDetail(incident, initialReport) {
           if (signed.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
           const approved = await request('/' + incident.target + '/iis-deployment?id=' + proposal.id + '&operation=approve',
             credential, JSON.parse(await signed.files[0].text()), '/trust-settings');
+          record.status = approved.status;
           summary.textContent = proposal.binding.hostname + ' · ' + rollbackStatus(approved.status);
           receipt.remove();
           form.replaceChildren();
           put(form, 'p', 'Independent approval recorded', 'meta').setAttribute('role', 'status');
+          updateNextAction();
           summary.focus();
         }, false);
       }
@@ -952,9 +971,11 @@ function paintInboxDetail(incident, initialReport) {
         trustAction(form, 'Request rollback approval', async () => {
           const result = await request('/' + incident.target + '/' + incident.workflow + '/incident-rollback',
             credential, { incident: incident.id, deployment: candidate.id, reason: reason.value }, workflowRoute);
+          requests.unshift(result);
           form.replaceChildren();
           put(form, 'p', 'Rollback requested · Awaiting independent approval', 'meta').setAttribute('role', 'status');
           downloadApproval(form, result.proposal);
+          updateNextAction();
         }, false);
       }
     }
@@ -994,16 +1015,31 @@ function paintInboxDetail(incident, initialReport) {
       waiting.some(item => item.status === 'broken') ? 'A required path failed. Business outcome unverified.' :
       'Business impact unverified';
     const credentialDenied = waiting.some(item => ['revoked', 'expired', 'retired-credential'].includes(item.denialReason));
-    next.textContent = response.reconcileOnly ? incidentRestoreNotice :
-      !event.open ? 'Review the passing checks and the actions that restored the operation.' :
-      delivery.status === 'unrouted' ? 'Contact the support group directly and ask an integration admin to check its notification route.' :
-      waiting.some(item => item.status === 'policy-violation') ? 'Keep the affected change on hold and review the policy violation with the support group.' :
-      credentialDenied ? 'Ask the support group to verify the credential denial and prepare an approved replacement.' :
-      waiting.some(item => item.status === 'broken') ? 'Review the failing location with the support group before choosing a change or rollback.' :
-      waiting.length ? 'Request a fresh signed check from each unverified location.' :
-      otherOwner ? 'Ask ' + otherOwner + ' for fresh passing evidence at the other required locations.' :
-      otherWaiting.length ? 'Check the other required locations below. Ask their support teams for fresh passing evidence.' :
-      'Check the remaining required paths and refresh the incident to confirm recovery.';
+    function updateNextAction() {
+      const rollbackSteps = [
+        ['uncertain', 'Ask the Windows team for signed host read-back to confirm the rollback result.'],
+        ['dispatching', 'Wait for signed host read-back from the pinned Windows runner.'],
+        ['queued', 'Ask the Windows team to run the queued rollback on the pinned Windows host.'],
+        ['approved', 'Ask the requesting operator to review the approved rollback and current host evidence.'],
+        ['pending', role === 'approver' ? 'Review the rollback request and submit independent signed approval if it is safe.' :
+          'Send the rollback request to the assigned approver for independent review.'],
+        ['configured', 'Check the recovery checklist for fresh passing evidence after the rollback.'],
+      ];
+      const rollbackStep = requests.some(record => record.canQueue) && !requests.some(record => record.status === 'uncertain')
+        ? 'Review and queue the approved rollback in this incident.'
+        : rollbackSteps.find(([status]) => requests.some(record => record.status === status))?.[1];
+      next.textContent = response.reconcileOnly ? incidentRestoreNotice :
+        !event.open ? 'Review the passing checks and the actions that restored the operation.' :
+        waiting.some(item => item.status === 'policy-violation') ? 'Keep the affected change on hold and review the policy violation with the support group.' :
+        credentialDenied ? 'Ask the support group to verify the credential denial and prepare an approved replacement.' :
+        rollbackStep || (delivery.status === 'unrouted' ? 'Contact the support group directly and ask an integration admin to check its notification route.' :
+          waiting.some(item => item.status === 'broken') ? 'Review the failing location with the support group before choosing a change or rollback.' :
+          waiting.length ? 'Request a fresh signed check from each unverified location.' :
+          otherOwner ? 'Ask ' + otherOwner + ' for fresh passing evidence at the other required locations.' :
+          otherWaiting.length ? 'Check the other required locations below. Ask their support teams for fresh passing evidence.' :
+          'Check the remaining required paths and refresh the incident to confirm recovery.');
+    }
+    updateNextAction();
     recovery.textContent = response.requirements.length
       ? (response.requirements.length - waiting.length) + ' of ' + response.requirements.length + ' affected checks verified. ' +
         (otherRequirements.length ? (otherRequirements.length - otherWaiting.length) + ' of ' + otherRequirements.length +
