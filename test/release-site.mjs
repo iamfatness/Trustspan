@@ -66,7 +66,14 @@ assert.equal(delta.current.observed.commits, 1);
 console.log('Public baseline and regression are linked and refer to the same comparison.');
 
 const home = await get('/').text();
-assert.match(home, /href="\/demo\/">Try the demo<\/a>/);
+assert.match(home, /href="\/demo\/dashboard\/">Try the demo<\/a>/);
+const dashboard = get('/demo/dashboard/');
+assert.equal(dashboard.status, 200);
+assert.equal(get('/demo/dashboard').headers.get('location'), 'https://trustspan.app/demo/dashboard/');
+assert.match(dashboard.headers.get('Content-Security-Policy'), /script-src 'self'; connect-src 'self'/);
+assert.match(await dashboard.text(), /id="workspace-title" tabindex="-1">Trust dashboard/);
+assert.match(get('/demo/workspace.mjs').headers.get('Content-Type'), /^text\/javascript/);
+assert.match(get('/demo/workspace-data.mjs').headers.get('Content-Type'), /^text\/javascript/);
 assert.equal(get('/demo').headers.get('location'), 'https://trustspan.app/demo/');
 const demo = get('/demo/');
 assert.equal(demo.status, 200);

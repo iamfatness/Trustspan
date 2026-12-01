@@ -1,0 +1,274 @@
+import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs';
+
+const byId = id => document.getElementById(id);
+const views = ['dashboard', 'incidents', 'inventory', 'scenario'];
+const titles = { dashboard: 'Trust dashboard', incidents: 'Incidents and changes', inventory: 'Estate inventory' };
+const kinds = [...new Set(assets.map(row => row.kind))].sort();
+const [search, kind, environment] = ['asset-search', 'asset-kind', 'asset-environment'].map(byId);
+let filter = 'all';
+let selectedAsset;
+let currentCase;
+let firstView = true;
+
+function add(parent, tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  parent.append(node);
+  return node;
+}
+
+function factList(container, pairs) {
+  container.replaceChildren();
+  for (const [label, value] of pairs) {
+    add(container, 'dt', label);
+    add(container, 'dd', value);
+  }
+}
+
+function queue(container, items, state) {
+  container.replaceChildren();
+  if (!items.length) add(container, 'li', 'No work in this view.', 'notice');
+  for (const item of items) {
+    const { status, tone } = scenarioStatus(item, state);
+    const row = add(container, 'li');
+    const content = add(row, 'div');
+    const link = add(content, 'a', item.title);
+    link.href = item.href;
+    add(content, 'p', item.workflow + ' / ' + item.owner, 'notice');
+    add(content, 'p', item.impact);
+    const badge = add(row, 'strong', status);
+    badge.dataset.tone = tone;
+  }
+}
+
+function dashboard() {
+  const state = demoState();
+  const verified = scenarios.filter(item => scenarioStatus(item, state).tone === 'verified');
+  const open = scenarios.filter(item => item.type !== 'Advisory' && !verified.includes(item));
+  const metrics = byId('metrics');
+  metrics.replaceChildren();
+  for (const [label, count, detail, href] of [
+    ['Needs attention', open.length, 'Incidents and planned changes', '#incidents?view=open'],
+    ['Verified outcomes', verified.length, 'Recoveries and completed changes', '#incidents?view=verified'],
+    ['Monitored assets', assets.length, 'Production and staging', '#inventory'],
+    ['Reviewed advisory', 1, 'CIRG lattice cryptography assessment', '/demo/cirg/'],
+  ]) {
+    const card = add(metrics, 'a', undefined, 'workspace-metric');
+    card.href = href;
+    add(card, 'span', label);
+    add(card, 'strong', String(count));
+    add(card, 'span', detail, 'notice');
+  }
+  queue(byId('dashboard-queue'), [...open, scenarios.find(item => item.id === 'cirg')], state);
+  const breakdown = byId('estate-breakdown');
+  breakdown.replaceChildren();
+  const counts = kinds.map(type => [type, assets.filter(asset => asset.kind === type).length]);
+  const max = Math.max(...counts.map(([, count]) => count));
+  for (const [type, count] of counts) {
+    const row = add(breakdown, 'li');
+    const link = add(row, 'a', type);
+    link.href = '#inventory?type=' + encodeURIComponent(type);
+    add(row, 'strong', String(count));
+    const bar = add(row, 'meter');
+    bar.max = max;
+    bar.value = count;
+    bar.setAttribute('aria-label', type + ' count');
+  }
+}
+
+function incidents() {
+  const state = demoState();
+  const rows = scenarios.filter(item => {
+    const verified = scenarioStatus(item, state).tone === 'verified';
+    return filter === 'all' || (filter === 'verified' ? verified : !verified && item.type !== 'Advisory');
+  });
+  queue(byId('full-queue'), rows, state);
+  for (const button of byId('case-filters').querySelectorAll('button')) {
+    button.setAttribute('aria-pressed', String(button.dataset.filter === filter));
+  }
+}
+
+const assetFinding = (row, state) => {
+  const scenario = scenarios.find(item => item.id === row.scenario);
+  return scenario && scenarioStatus(scenario, state).tone === 'verified' ? 'Verified after response' : row.finding;
+};
+
+const sorted = () => {
+  const query = search.value.trim().toLowerCase();
+  const state = demoState();
+  return assets.map(row => ({ ...row, finding: assetFinding(row, state) })).filter(row =>
+    (!kind.value || kind.value === row.kind) && (!environment.value || environment.value === row.environment) &&
+    [row.name, row.owner, row.finding].some(value => value.toLowerCase().includes(query)));
+};
+
+function showAsset(row, button) {
+  selectedAsset = row.name;
+  for (const item of byId('asset-list').querySelectorAll('button')) item.setAttribute('aria-pressed', String(item === button));
+  byId('asset-title').textContent = row.name;
+  factList(byId('asset-facts'), [['Asset type', row.kind], ['Environment', row.environment], ['Responsible team', row.owner], ['Finding', row.finding]]);
+  const link = byId('asset-case');
+  const scenario = scenarios.find(item => item.id === row.scenario);
+  link.hidden = !scenario;
+  if (scenario) link.href = scenario.href;
+  byId('asset-details').hidden = false;
+}
+
+function inventory() {
+  const rows = sorted();
+  const list = byId('asset-list');
+  list.replaceChildren();
+  byId('asset-count').textContent = rows.length + (rows.length === 1 ? ' asset found' : ' assets found');
+  byId('asset-export').disabled = !rows.length;
+  byId('asset-details').hidden = true;
+  const buttons = rows.map(row => {
+    const button = add(add(list, 'li'), 'button', undefined, 'incident-choice');
+    button.type = 'button';
+    add(button, 'strong', row.name);
+    add(button, 'span', row.kind + ' / ' + row.environment);
+    button.setAttribute('aria-pressed', 'false');
+    button.addEventListener('click', () => showAsset(row, button));
+    return button;
+  });
+  if (rows.length) {
+    const index = Math.max(0, rows.findIndex(row => row.name === selectedAsset));
+    showAsset(rows[index], buttons[index]);
+  }
+}
+
+function caseProgress() {
+  const step = demoState()[currentCase.id] ?? 0;
+  const length = currentCase.steps.length;
+  return Number.isInteger(step) && step >= 0 && step <= length ? step : 0;
+}
+
+function showCase(feedback = '') {
+  const step = caseProgress();
+  const complete = step === currentCase.steps.length;
+  const { status, tone } = scenarioStatus(currentCase, { [currentCase.id]: step });
+  byId('case-status').textContent = status;
+  byId('case-status').dataset.tone = tone;
+  factList(byId('case-facts'), [
+    ['Workflow', currentCase.workflow], ['Responsible team', currentCase.owner], ['Business impact', currentCase.impact],
+  ]);
+  byId('case-next').textContent = complete ? 'Review the simulation report or return to the dashboard.' :
+    step ? currentCase.steps[step - 1][1] : 'Follow the steps to collect all required evidence.';
+  byId('case-check').textContent = currentCase.type === 'Change' ? 'Check change' : 'Check recovery';
+  const action = byId('case-action');
+  action.hidden = complete;
+  if (!complete) action.textContent = currentCase.steps[step][0];
+  byId('case-feedback').textContent = feedback;
+  const evidence = byId('case-evidence');
+  evidence.replaceChildren();
+  for (const [name, required] of currentCase.checks) {
+    const item = add(evidence, 'li');
+    add(item, 'strong', name);
+    const checked = step >= required;
+    const state = add(item, 'span', checked ? 'Verified in simulation' : 'Pending');
+    state.dataset.tone = checked ? 'verified' : 'pending';
+  }
+  byId('case-export').hidden = !complete;
+  byId('case-history').hidden = !step;
+  const timeline = byId('case-timeline');
+  timeline.replaceChildren();
+  for (const [action, result] of currentCase.steps.slice(0, step)) {
+    const item = add(timeline, 'li');
+    add(item, 'strong', action);
+    add(item, 'p', result, 'notice');
+  }
+}
+
+function download(filename, data) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function route() {
+  const [name, query] = location.hash.slice(1).split('?');
+  const params = new URLSearchParams(query);
+  currentCase = scenarios.find(item => item.id === name && item.steps);
+  const view = currentCase ? 'scenario' : Object.hasOwn(titles, name) ? name : 'dashboard';
+  for (const key of views) byId('workspace-' + key).hidden = key !== view;
+  byId('workspace-status').hidden = true;
+  const title = byId('workspace-title');
+  title.textContent = currentCase?.title ?? titles[view];
+  const active = view === 'scenario' ? 'incidents' : view;
+  for (const link of document.querySelectorAll('.demo-navigation a[href^="#"]')) {
+    if (link.hash === '#' + active) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+  if (view === 'scenario') showCase();
+  if (view === 'inventory') {
+    kind.value = kinds.includes(params.get('type')) ? params.get('type') : '';
+    inventory();
+  }
+  if (view === 'incidents') {
+    filter = params.get('view') ?? 'all';
+    incidents();
+  }
+  if (view === 'dashboard') dashboard();
+  if (!firstView) title.focus();
+  firstView = false;
+}
+
+for (const value of kinds) kind.add(new Option(value, value));
+search.addEventListener('input', inventory);
+environment.addEventListener('change', inventory);
+kind.addEventListener('change', inventory);
+byId('asset-export').addEventListener('click', () =>
+  download('trustspan-demo-inventory.json', { data: 'synthetic', assets: sorted() }));
+byId('case-filters').addEventListener('click', event => {
+  const selected = event.target.closest('button[data-filter]');
+  if (selected) {
+    filter = selected.dataset.filter;
+    incidents();
+  }
+});
+byId('case-action').addEventListener('click', () => {
+  const step = caseProgress() + 1;
+  if (step > currentCase.steps.length) return;
+  setProgress(currentCase.id, step);
+  showCase(currentCase.steps[step - 1][1]);
+  if (step === currentCase.steps.length) byId('case-check').focus();
+});
+byId('case-check').addEventListener('click', () => {
+  const missing = currentCase.checks.filter(([, required]) => caseProgress() < required);
+  const label = currentCase.type === 'Change' ? 'Change verification' : 'Recovery';
+  byId('case-feedback').textContent = missing.length ?
+    label + ' blocked. Still waiting for ' + missing.map(([check]) => check.toLowerCase()).join(', ') + '.' :
+    label + ' complete in the simulation. All required checks passed.';
+});
+byId('case-reset').addEventListener('click', () => {
+  setProgress(currentCase.id, 0);
+  showCase('Scenario reset.');
+  byId('case-action').focus();
+});
+byId('case-export').addEventListener('click', event => {
+  event.preventDefault();
+  if (caseProgress() !== currentCase.steps.length) return;
+  download('trustspan-demo-' + currentCase.id + '.json', {
+    data: 'synthetic', scenario: currentCase.id, workflow: currentCase.workflow,
+    evidence: currentCase.checks.map(([check]) => ({ check, status: 'passed-in-simulation' })),
+    response: currentCase.steps.map(([action, result]) => ({ action, result })),
+  });
+});
+byId('reset-workspace').addEventListener('click', () => {
+  resetWorkspace();
+  search.value = environment.value = '';
+  selectedAsset = undefined;
+  route();
+  const status = byId('workspace-status');
+  status.textContent = 'Workspace reset. All scenarios are ready to replay.';
+  status.hidden = false;
+  byId('reset-workspace').focus();
+});
+byId('reset-workspace').disabled = false;
+window.addEventListener('hashchange', route);
+window.addEventListener('pageshow', event => { if (event.persisted) route(); });
+route();

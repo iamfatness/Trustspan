@@ -1,3 +1,5 @@
+import { setProgress } from './workspace-data.mjs';
+
 const run = document.getElementById('run-advisory');
 const reset = document.getElementById('reset-advisory');
 const download = document.getElementById('download-advisory');
@@ -88,6 +90,7 @@ run.addEventListener('click', async () => {
     render(report.results[0], buttons[0]);
     assessment.hidden = reset.hidden = download.hidden = false;
     run.hidden = true;
+    setProgress('cirg', 1);
     buttons[0].focus();
     status.textContent = report.total + ' workflows surfaced for review. Emergency actions are inactive.';
   } catch {
@@ -103,6 +106,7 @@ reset.addEventListener('click', () => {
   heading.textContent = '';
   body.replaceChildren();
   status.textContent = 'Advisory demo reset.';
+  setProgress('cirg', 0);
   run.disabled = run.hidden = false;
   run.focus();
 });

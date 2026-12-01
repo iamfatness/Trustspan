@@ -17,7 +17,7 @@ export default {
     }
 
     const { pathname } = url;
-    if (pathname === '/demo' || pathname === '/demo/cirg') {
+    if (pathname === '/demo' || pathname === '/demo/cirg' || pathname === '/demo/dashboard') {
       url.pathname += '/';
       return Response.redirect(url.href, 308);
     }
@@ -39,7 +39,7 @@ export default {
       const mediaPolicy = pathname === '/evidence/'
         ? `img-src 'self' ${githubAssets}; media-src 'self' ${githubAssets}`
         : "img-src 'self'";
-      const isDemo = pathname === '/demo/' || pathname === '/demo/cirg/';
+      const isDemo = pathname === '/demo/' || pathname === '/demo/cirg/' || pathname === '/demo/dashboard/';
       const scriptPolicy = isDemo ? "script-src 'self'; connect-src 'self'" : "script-src 'none'";
       headers['Content-Security-Policy'] =
         `default-src 'none'; ${scriptPolicy}; style-src 'self'; font-src 'self'; ${mediaPolicy}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
