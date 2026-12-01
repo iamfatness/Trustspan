@@ -5,7 +5,7 @@ The release contains the Linux amd64 coordinator image, Helm chart, CLI archive 
 Download the assets for the intended version from [Trustspan releases](https://github.com/iamfatness/Trustspan/releases) into one directory. Set `release_tag` to the published tag. Use GitHub CLI to resolve that tag, verify the manifest provenance, and check each asset against the manifest.
 
 ```sh
-release_tag=v2.0.0-rc.12
+release_tag=v2.0.0-rc.13
 expected_commit="$(gh api "repos/iamfatness/Trustspan/commits/$release_tag" --jq .sha)"
 gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --repo iamfatness/Trustspan --signer-workflow iamfatness/Trustspan/.github/workflows/candidate-package.yml \
@@ -28,6 +28,7 @@ node fixtures/enterprise-risk-recommendation.mjs
 node test/control/estate-search.mjs
 node test/release-backup.mjs
 node test/trust-decisions.mjs
+node test/trust-operations.mjs
 node test/trust-setup.mjs
 ```
 
@@ -50,6 +51,8 @@ RC 10 verifies that confirmed incident grouping follows current signed verifier 
 RC 11 adds links to exact incident records. The scripted Chrome rehearsal follows a related incident outside the current results, refreshes it, and opens a copied link to the original record after verified recovery. It also checks that an authenticated operator cannot open an incident link for a target outside their access.
 
 RC 12 verifies links from Slack, Teams, and generic webhook alert payloads to the same incident record. The HTTPS failover rehearsal changes the configured console origin between the primary and standby. It verifies that opening retries preserve both the link and delivery ID while the newly dispatched recovery alert uses the new origin. Slack and Teams payloads are tested locally. Live customer destinations remain open for validation.
+
+RC 13 adds the remaining required workflow checks to the incident recovery checklist. The packaged test restores the failed checkout path while the required settlement result is unverified. The incident stays open and the response identifies the blocking path and its support group. A passing settlement check completes recovery. Reopening the recovered record shows the checks recorded at closure.
 
 [Run the operator demo](trust-operations.md#run-the-enterprise-operator-demo) · [Search the enterprise inventory](trust-operations.md#search-enterprise-inventory) · [Coordinator backup and restore](coordinator-backup.md)
 

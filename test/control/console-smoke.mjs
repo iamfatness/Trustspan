@@ -1483,7 +1483,12 @@ try {
   await inbox.route('**/incident?id=*', async route => {
     const response = await route.fetch();
     const report = await response.json();
-    await route.fulfill({ response, json: { ...report, response: { ...report.response, relationships: { matches: [
+    await route.fulfill({ response, json: { ...report, response: { ...report.response,
+      requirements: report.response.requirements.map(row => ({ ...row, status: 'verified' })),
+      otherRequirements: [{ from: 'Payments', to: 'Order settlement service', vantage: 'Partner gateway',
+        status: 'unverified', supportGroup: 'Financial operations support',
+        outcome: 'settlement queued', detail: 'Waiting for the signed settlement result.' }],
+      relationships: { matches: [
       { incident: relatedId, workflow: 'invoice', name: 'Invoice approval', confidence: 'confirmed', reason: 'revoked' },
       { incident: 'f'.repeat(64), workflow: 'refund', name: 'Refund approval', confidence: 'suspected' },
     ], more: false } } } });
@@ -1496,6 +1501,12 @@ try {
   await group.getByRole('button', { name: /Checkout.*Trust failure/ }).click();
   await inbox.getByRole('heading', { name: 'Suspected relationship' }).waitFor();
   await inbox.getByText('Shared credential observed · cause unverified', { exact: true }).waitFor();
+  await inbox.getByRole('heading', { name: 'Other required checks' }).waitFor();
+  await inbox.getByText('Payments → Order settlement service', { exact: true }).waitFor();
+  await inbox.getByText('Partner gateway · Unverified · Financial operations support', { exact: true }).waitFor();
+  await inbox.getByText('1 of 1 affected checks verified. 0 of 1 other required checks passing.', { exact: true }).waitFor();
+  await inbox.getByText('Ask Financial operations support for fresh passing evidence at the other required locations.',
+    { exact: true }).waitFor();
   for (const width of [390, 1440]) {
     await inbox.setViewportSize({ width, height: 980 });
     assert.ok(await inbox.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
