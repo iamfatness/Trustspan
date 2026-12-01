@@ -5,7 +5,7 @@ The release contains the Linux amd64 coordinator image, Helm chart, CLI archive 
 Download the assets for the intended version from [Trustspan releases](https://github.com/iamfatness/Trustspan/releases) into one directory. Set `release_tag` to the published tag. Use GitHub CLI to resolve that tag, verify the manifest provenance, and check each asset against the manifest.
 
 ```sh
-release_tag=v2.0.0-rc.19
+release_tag=v2.0.0-rc.20
 expected_commit="$(gh api "repos/iamfatness/Trustspan/commits/$release_tag" --jq .sha)"
 gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --repo iamfatness/Trustspan --signer-workflow iamfatness/Trustspan/.github/workflows/candidate-package.yml \
@@ -67,6 +67,8 @@ RC 17 checks for changes to the applied incident results while the inbox is visi
 RC 18 extends the Windows rollback browser rehearsal through queuing. The requesting operator reviews the approved listener and predecessor, queues the rollback in the incident workspace, and sees the handoff to the pinned Windows runner. The coordinator rejects premature requests, other operators, and requests outside the incident. The fixture exercises a simulated Windows binding and verifies the predecessor over loopback TLS.
 
 RC 19 detects when independent Windows rollback approval arrives in an open incident. The browser fixture verifies that the notice leaves focus and an unsaved mitigation in place. The requester can review the updated rollback panel and then queue the approved change using the existing checks.
+
+RC 20 extends the packaged mixed-estate rehearsal through signed reconciliation and delivery. An incomplete set of confirmations leaves the standby on hold. After all 13 simulated Argo CD deployment targets pass reconciliation, the standby accepts fresh checks and verifies all 24 incident recoveries. A local HTTPS receiver drops one response after recording delivery. The coordinator retries with the same ID and delivers recovery after the opening alert. The receiver records one opening and one recovery per incident. Use Node.js 24 and OpenSSL to run the rehearsal.
 
 [Run the operator demo](trust-operations.md#run-the-enterprise-operator-demo) · [Search the enterprise inventory](trust-operations.md#search-enterprise-inventory) · [Coordinator backup and restore](coordinator-backup.md)
 

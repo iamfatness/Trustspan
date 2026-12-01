@@ -240,12 +240,13 @@ try {
   if (httpMode) {
     const coordinator = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
       publicKeyEncoding: { type: 'spki', format: 'pem' } });
-    const approver = generateKeyPairSync('ed25519').publicKey.export({ format: 'pem', type: 'spki' });
+    const approver = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' } });
     const targets = [...allowed, scopeForArgo(restricted)].map(row => {
       const argo = argoTargets.get(row.target)?.argo ?? null;
       const verification = { manifest: manifestFor(row.target), mode: argo ? 'deploy' : 'report',
         deploymentBinding: argo ? hash(argo) : null, coordinatorKey: coordinator.publicKey, trust: { schemaVersion: 1,
-          environment: 'demo', targetSha256: row.scope, evidenceKeys: [observer.publicKey], approvalKeys: [approver],
+          environment: 'demo', targetSha256: row.scope, evidenceKeys: [observer.publicKey], approvalKeys: [approver.publicKey],
           maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60 } };
       return { ...row, configuration: { verification, argo } };
     });
@@ -255,7 +256,7 @@ try {
     db.close();
     dbOpen = false;
     const { runEstateHttp } = await import('./estate-http-load.mjs');
-    const result = await runEstateHttp({ dir: directoryPath, database, targets, observer, coordinator,
+    const result = await runEstateHttp({ dir: directoryPath, database, targets, observer, approver, coordinator,
       bindings, targetDigest, policy, seconds, failover });
     const after = new DatabaseSync(database, { readOnly: true });
     try {

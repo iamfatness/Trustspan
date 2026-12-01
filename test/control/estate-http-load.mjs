@@ -10,12 +10,14 @@ import { fileURLToPath } from 'node:url';
 import { digest, openSignedEnvelope, seal } from '../../src/operator-evidence.mjs';
 import { restoreDatabase, snapshotDatabase } from '../../src/release-backup.mjs';
 import { hash } from '../../src/release-state.mjs';
+import { prepareEstateReconciliation, startEstateNotificationReceiver } from './estate-restore.mjs';
 
-async function startEstateCoordinator(configPath, database, operatorToken) {
+async function startEstateCoordinator(configPath, database, operatorToken, receiver) {
   const server = spawn(process.execPath, [fileURLToPath(new URL('../../src/release-server.mjs', import.meta.url)), configPath, database], {
     windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, TRUSTSPAN_HOST: '127.0.0.1', TRUSTSPAN_PORT: '0', TRUSTSPAN_TLS_CERT: '', TRUSTSPAN_TLS_KEY: '',
-      TRUSTSPAN_INTEGRATIONS_CONFIG: '', TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: '',
+      TRUSTSPAN_INTEGRATIONS_CONFIG: receiver?.integrations ?? '', TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: '',
+      ...(receiver && { NODE_EXTRA_CA_CERTS: receiver.ca }),
       KUBECONFIG: join(dirname(configPath), 'kubeconfig.json') },
   });
   const closed = once(server, 'close');
@@ -76,13 +78,15 @@ function readEstateSnapshot(path, scope) {
 }
 
 async function verifyEstateStandby({ dir, backup, configPath, operatorToken, restrictedToken, inboxQuery, initial, heldPath,
-  held, windowsQuery, indexedId, workloadId, acknowledgment, attemptedCheck, coordinatorKey, targetDigest, assetIdsSha256 }) {
-  const began = performance.now();
-  const database = join(dir, 'estate-standby.sqlite');
-  await restoreDatabase(backup.path, backup.sha256, database);
-  const standby = await startEstateCoordinator(configPath, database, operatorToken);
-  const readyMs = Math.round(performance.now() - began);
+  held, windowsQuery, indexedId, workloadId, acknowledgment, mitigation, recoveryChecks, coordinatorKey, targetDigest, assetIdsSha256, reconcile }) {
+  const receiver = await startEstateNotificationReceiver(dir, held.id);
+  let standby;
   try {
+    const began = performance.now();
+    const database = join(dir, 'estate-standby.sqlite');
+    await restoreDatabase(backup.path, backup.sha256, database);
+    standby = await startEstateCoordinator(configPath, database, operatorToken, receiver);
+    const readyMs = Math.round(performance.now() - began);
     const expected = readEstateSnapshot(backup.path, targetDigest);
     const verificationKey = createPublicKey(coordinatorKey);
     const { read, request } = standby;
@@ -130,7 +134,8 @@ async function verifyEstateStandby({ dir, backup, configPath, operatorToken, res
       assert.deepEqual(evidence.checks, checks);
       signedIncidentEvents += events.length;
     }
-    for (const [path, document] of [[heldPath, acknowledgment], [heldPath.replace(/incident$/, 'check'), attemptedCheck]]) {
+    const heldCheckPath = heldPath.replace(/incident$/, 'check');
+    for (const [path, document] of [[heldPath, acknowledgment], [heldCheckPath, recoveryChecks.get(heldCheckPath)()]]) {
       const denied = await request(path, document);
       assert.equal(denied.status, 409);
       assert.match((await denied.json()).error, /reconcile-only/);
@@ -143,20 +148,61 @@ async function verifyEstateStandby({ dir, backup, configPath, operatorToken, res
       assert.equal(queued.length, initial.length);
       assert.deepEqual(queued.map(row => row.id).sort(), expected.alerts, 'Opening alert delivery IDs changed on restore');
       assert.ok(queued.every(row => row.kind === 'trust-incident-opened' && row.sent_at === null));
+      await delay(1_100);
+      assert.equal(receiver.attempts.length, 0, 'The held standby must not attempt delivery');
+      const reconciledTargets = await reconcile(database);
+      for (const action of [acknowledgment, mitigation]) await request(heldPath, action).then(readResponse);
+      for (const [path, check] of recoveryChecks) await request(path, check()).then(readResponse);
+      const confirmation = databaseView.prepare('SELECT count(*) AS count FROM trust_notifications WHERE scope=? AND sent_at IS NOT NULL');
+      // The receiver drops one response so the coordinator must wait for its normal first retry.
+      const deadline = Date.now() + 75_000;
+      const expectedReceipts = initial.length * 2;
+      while (confirmation.get(targetDigest).count < expectedReceipts && Date.now() < deadline) {
+        assert.equal(receiver.errors.length, 0, receiver.errors[0]?.message);
+        await delay(100);
+      }
+      assert.equal(confirmation.get(targetDigest).count, expectedReceipts, 'Every opening and recovery must reach the receiver');
+      assert.equal(receiver.receipts.size, expectedReceipts);
+      assert.equal(receiver.attempts.length, expectedReceipts + 1, 'Only the lost response should be retried');
+      const openings = new Map(queued.map(row => [row.workflow, hash({ event: row.id, destination: 'webhook:estate-receiver' })]));
+      const attemptsByIncident = Map.groupBy(receiver.attempts, row => row.incident);
+      for (const incident of initial) {
+        const path = 'trust-workflows/external/' + incident.workflow + '/incident?id=' + incident.id;
+        const detail = await read(path);
+        assert.equal(detail.response.reconcileOnly, false);
+        assert.equal(detail.events.at(-1).open, false);
+        assert.deepEqual(detail.events.slice(0, -1), expected.events.get(incident.id));
+        assert.ok(detail.response.requirements.length && detail.response.requirements.every(item => item.status === 'verified'));
+        assert.deepEqual(detail.actions, expected.actions.get(incident.id) ?? []);
+        const { events, status } = detail.response.notification;
+        assert.equal(status, 'delivered');
+        assert.deepEqual(events.map(item => item.kind), ['trust-incident-opened', 'trust-incident-recovered']);
+        const attempts = attemptsByIncident.get(incident.id);
+        const receipt = openings.get(incident.workflow);
+        const expectedOpeningAttempts = incident.id === held.id ? [receipt, receipt] : [receipt];
+        assert.deepEqual(attempts.slice(0, -1).map(row => [row.kind, row.id]),
+          expectedOpeningAttempts.map(id => ['trust-incident-opened', id]));
+        assert.equal(attempts.at(-1).kind, 'trust-incident-recovered');
+      }
       return { snapshotMs: backup.snapshotMs, standbyReadyMs: readyMs, restoredAssets: estate.count,
         preservedIncidents: inbox.incidents.length, signedIncidentEvents, preservedOperatorActions: report.actions.length,
-        openingAlertsQueued: queued.length };
+        openingAlertsQueued: queued.length, reconciledTargets, standbyRecoveries: initial.length,
+        receiverRecords: receiver.receipts.size, retriedDeliveries: receiver.attempts.length - receiver.receipts.size };
     } finally {
       databaseView.close();
     }
   } finally {
-    await standby.stop();
+    try {
+      await standby?.stop();
+    } finally {
+      await receiver.stop();
+    }
   }
 }
 
 const estateAssetIds = estate => digest(JSON.stringify(estate.assets.map(row => row.id).sort()));
 
-export async function runEstateHttp({ dir, database, targets, observer, coordinator, bindings, targetDigest, policy, seconds, failover }) {
+export async function runEstateHttp({ dir, database, targets, observer, approver, coordinator, bindings, targetDigest, policy, seconds, failover }) {
   const operatorToken = randomBytes(32).toString('hex');
   const probeTokens = Array.from({ length: 4 }, () => randomBytes(32).toString('hex'));
   const keyPath = join(dir, 'coordinator.pem');
@@ -172,6 +218,7 @@ export async function runEstateHttp({ dir, database, targets, observer, coordina
       ...probeTokens.map((token, index) => ({ id: 'estate-probe-' + index, role: 'operator', targets: ['external'],
         tokenSha256: digest(token), approvalKeyId: null })),
     ] }), { mode: 0o600 });
+  const reconcile = failover ? prepareEstateReconciliation(configPath, database, observer, approver) : null;
   const primary = await startEstateCoordinator(configPath, database, operatorToken);
   const { request, read } = primary;
   try {
@@ -238,6 +285,7 @@ export async function runEstateHttp({ dir, database, targets, observer, coordina
     const heldPath = 'trust-workflows/external/' + heldIncident.workflow + '/incident';
     const mitigation = 'Operator staged the approved replacement and is waiting for a passing check.';
     const acknowledgment = { incident: heldIncident.id, request: randomUUID(), type: 'acknowledged', note: '' };
+    const mitigationAction = { ...acknowledgment, request: randomUUID(), type: 'mitigation', note: mitigation };
     const started = performance.now();
     const recoverAt = started + seconds * 500;
     const until = started + seconds * 1000;
@@ -279,7 +327,7 @@ export async function runEstateHttp({ dir, database, targets, observer, coordina
     }
     async function respond() {
       await send(heldPath, acknowledgment);
-      await send(heldPath, { ...acknowledgment, request: randomUUID(), type: 'mitigation', note: mitigation });
+      await send(heldPath, mitigationAction);
       await send(heldPath, acknowledgment);
     }
     async function captureDuringTraffic(actions) {
@@ -345,11 +393,13 @@ export async function runEstateHttp({ dir, database, targets, observer, coordina
       ...exportStats };
     if (!failover) return stats;
     const backup = outcomes.at(-2).value;
-    const binding = bindings.find(row => row.workflow === heldIncident.workflow);
+    const recoveryChecks = new Map(bindings.map(binding => [
+      'trust-workflows/external/' + binding.workflow + '/check', () => checkFor(binding, Date.now(), true),
+    ]));
     await primary.stop('SIGKILL');
     const recoveredEstate = await verifyEstateStandby({ dir, backup, configPath, operatorToken, restrictedToken: probeTokens[0],
       inboxQuery, initial, heldPath, held, windowsQuery, indexedId: indexed.results[0].id, workloadId: workload.results[0].id,
-      acknowledgment, attemptedCheck: checkFor(binding, Date.now(), true), coordinatorKey: coordinator.publicKey, targetDigest, assetIdsSha256 });
+      acknowledgment, mitigation: mitigationAction, recoveryChecks, coordinatorKey: coordinator.publicKey, targetDigest, assetIdsSha256, reconcile });
     return { ...stats, failover: recoveredEstate };
   } finally {
     await primary.stop();
