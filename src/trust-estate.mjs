@@ -1,7 +1,88 @@
 import assert from 'node:assert/strict';
 import { hash } from './release-state.mjs';
+import { checkApplication, readArgoApplication } from './release-argo.mjs';
 
 const pageSize = 25;
+const maximumWorkloads = 500;
+const workloadMaxAge = 300_000;
+const namespacedWorkloads = new Set(['apps/Deployment', 'apps/StatefulSet', 'apps/DaemonSet', 'batch/Job', 'batch/CronJob']);
+const syncStates = new Set(['Synced', 'OutOfSync', 'Unknown']);
+const healthStates = new Set(['Healthy', 'Progressing', 'Degraded', 'Suspended', 'Missing', 'Unknown']);
+const dnsName = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+
+export class EstateWorkloads {
+  #due;
+  #running = false;
+
+  constructor(db, targets, read = readArgoApplication) {
+    this.db = db;
+    this.read = read;
+    this.#due = new Map([...targets.values()].filter(target => target.argo).map(target => [target, 0]));
+    db.exec('CREATE TABLE IF NOT EXISTS trust_estate_workloads (scope TEXT NOT NULL,binding TEXT NOT NULL,' +
+      ' observed_at INTEGER NOT NULL,partial INTEGER NOT NULL,failed INTEGER NOT NULL,document TEXT NOT NULL,' +
+      ' PRIMARY KEY(scope,binding));');
+  }
+
+  async tick(now = Date.now()) {
+    if (this.#running) return;
+    const due = [];
+    for (const [target, after] of this.#due) {
+      if (after <= now) due.push(target);
+      if (due.length === 4) break;
+    }
+    if (!due.length) return;
+    this.#running = true;
+    try {
+      for (const target of due) {
+        this.#due.delete(target);
+        this.#due.set(target, now + 60_000);
+      }
+      const results = await Promise.allSettled(due.map(target => this.#refresh(target, now)));
+      for (const result of results) if (result.status === 'rejected') throw result.reason;
+    } finally {
+      this.#running = false;
+    }
+  }
+
+  async #refresh({ selected, deploymentBinding, argo }, now) {
+    const key = [selected.targetSha256, deploymentBinding];
+    const markFailed = () => this.db.prepare('UPDATE trust_estate_workloads SET failed=1 WHERE scope=? AND binding=?').run(...key);
+    let app;
+    try {
+      app = await this.read(argo);
+    } catch {
+      return markFailed();
+    }
+    try {
+      checkApplication(app, argo);
+    } catch {
+      return this.db.prepare('DELETE FROM trust_estate_workloads WHERE scope=? AND binding=?').run(...key);
+    }
+    const observed = Date.parse(app.status?.reconciledAt);
+    if (!Array.isArray(app.status?.resources) || !Number.isFinite(observed) || observed > now + 15_000) return markFailed();
+    const workloads = new Map();
+    let partial = false;
+    for (const resource of app.status.resources) {
+      if (resource?.namespace !== argo.destinationNamespace || !namespacedWorkloads.has(resource.group + '/' + resource.kind)) continue;
+      if (typeof resource.name !== 'string' || !dnsName.test(resource.name)) {
+        partial = true;
+        continue;
+      }
+      const reference = resource.kind + '/' + resource.namespace + '/' + resource.name;
+      if (workloads.has(reference)) continue;
+      if (workloads.size === maximumWorkloads) {
+        partial = true;
+        break;
+      }
+      workloads.set(reference, { reference, name: resource.name, kind: resource.kind,
+        sync: syncStates.has(resource.status) ? resource.status : 'Unknown',
+        health: healthStates.has(resource.health?.status) ? resource.health.status : 'Unknown' });
+    }
+    this.db.prepare('INSERT INTO trust_estate_workloads VALUES (?,?,?,?,0,?) ON CONFLICT(scope,binding) DO UPDATE SET' +
+      ' observed_at=excluded.observed_at,partial=excluded.partial,failed=0,document=excluded.document')
+      .run(...key, observed, Number(partial), JSON.stringify([...workloads.values()]));
+  }
+}
 
 export function searchEstate(db, authorized, { target, kind, coverage, search, offset }, now = Date.now()) {
   assert.ok(target === '' || authorized.some(row => row.target === target), 'Choose an accessible target');
@@ -61,6 +142,18 @@ export function searchEstate(db, authorized, { target, kind, coverage, search, o
       FROM directory_scopes d CROSS JOIN trust_windows_directory_hosts h ON h.scope=d.scope AND h.source=d.id
       WHERE instr(h.host,?)>0 OR instr(d.target,?)>0 OR instr(d.id,?)>0 OR instr(d.domain,?)>0
       UNION ALL
+      SELECT a.target,'kubernetes',json_extract(a.kubernetes,'$.application'),'argo-cd',
+        json_extract(workload.value,'$.reference'),json_extract(workload.value,'$.name'),
+        json_extract(workload.value,'$.kind') || ' · ' || json_extract(a.kubernetes,'$.namespace') ||
+          ' · ' || json_extract(workload.value,'$.sync') || ' · ' || json_extract(workload.value,'$.health'),
+        NULL,strftime('%Y-%m-%dT%H:%M:%fZ', inventory.observed_at/1000.0,'unixepoch'),
+        CASE WHEN inventory.failed OR inventory.observed_at < ? THEN 'stale'
+          WHEN inventory.partial THEN 'partial' ELSE 'current' END
+      FROM allowed a JOIN trust_estate_workloads inventory ON inventory.scope=a.scope
+        AND inventory.binding=json_extract(a.kubernetes,'$.binding')
+      JOIN json_each(inventory.document) AS workload
+      WHERE ? IN ('','kubernetes')
+      UNION ALL
       SELECT a.target,'kubernetes','coordinator','argo-cd',json_extract(a.kubernetes,'$.application'),
         json_extract(a.kubernetes,'$.application'),json_extract(a.kubernetes,'$.namespace'),
         NULL,NULL,'enrolled' FROM allowed a WHERE a.kubernetes IS NOT NULL
@@ -70,7 +163,7 @@ export function searchEstate(db, authorized, { target, kind, coverage, search, o
         ' ' || target || ' ' || source || ' ' || coalesce(reference,'')),?)>0)
     ORDER BY kind, lower(name), target, source, reference, fingerprint LIMIT ? OFFSET ?
   `).all(scopes, now, kind, new Date(now).toISOString(), new Date(now).toISOString(), term, term, term, term,
-    kind, kind, coverage, coverage, term, pageSize + 1, offset);
+    now - workloadMaxAge, kind, kind, kind, coverage, coverage, term, pageSize + 1, offset);
   return { offset, next: rows.length > pageSize ? offset + pageSize : null,
     results: rows.slice(0, pageSize).map(row => ({ ...row, id: hash([row.target, row.kind, row.source, row.reference, row.fingerprint]) })) };
 }

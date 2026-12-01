@@ -381,6 +381,22 @@ async function native(target, policy, rejected) {
 
 try {
   await startCoordinator();
+  if (mode === 'all') {
+    const target = 'stage-east';
+    const token = readFileSync(stored(target, 'reviewer.token'), 'utf8').trim();
+    const headers = { authorization: 'Bearer ' + token };
+    await until('the enrolled Argo CD deployment in the estate inventory', async () => {
+      const endpoint = '/api/v1/estate?target=' + target + '&kind=kubernetes&search=Deployment';
+      const reply = await fetch(service + endpoint, { headers, signal: AbortSignal.timeout(1200) });
+      assert.equal(reply.status, 200);
+      const { results } = await reply.json();
+      return results.some(row => row.name === 'gateway' && row.source === target && row.observed &&
+        row.details.startsWith('Deployment · ' + target));
+    }, 20_000);
+    const forbidden = await fetch(service + '/api/v1/estate?target=stage-west&kind=kubernetes', { headers });
+    assert.equal(forbidden.status, 403);
+    console.log('Live Argo CD deployment inventory verified with target-scoped reviewer access.');
+  }
   if (mode === 'rsa') {
     for (const target of selectedTarget ? [selectedTarget] : ['stage-east', 'stage-west']) await rsaGateway(target);
   } else {

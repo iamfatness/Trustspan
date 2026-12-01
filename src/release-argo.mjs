@@ -17,7 +17,7 @@ export function argoConfig(config) {
   return config;
 }
 
-function checkApplication(app, config) {
+export function checkApplication(app, config) {
   assert.equal(app.metadata.name, config.application);
   assert.equal(app.metadata.namespace, config.namespace);
   assert.equal(app.spec.project, config.project, 'Application changed its project');

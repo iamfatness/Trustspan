@@ -133,7 +133,7 @@ function paintInventory(targets) {
   }
 }
 
-const estateNames = { domain: 'DNS zone', certificate: 'Certificate', windows: 'Windows host', kubernetes: 'Kubernetes application' };
+const estateNames = { domain: 'DNS zone', certificate: 'Certificate', windows: 'Windows host', kubernetes: 'Kubernetes' };
 
 function syncEstateSelection() {
   const count = estateSelected.size;
@@ -177,7 +177,7 @@ async function searchEstatePage(offset = 0, applyFilters = true) {
         else estateSelected.delete(asset.id);
         syncEstateSelection();
       });
-      const source = asset.kind === 'windows' ? asset.source : '';
+      const source = asset.kind === 'windows' || (asset.kind === 'kubernetes' && asset.observed) ? asset.source : '';
       put(item, 'p', [estateNames[asset.kind], asset.target, asset.provider, asset.coverage, asset.details, source]
         .filter(Boolean).join(' · '), 'meta');
       if (asset.fingerprint) put(item, 'p', asset.fingerprint, 'meta trust-fingerprint');
