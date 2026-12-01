@@ -13,8 +13,10 @@ import { evidenceKeyId, seal, target as enrollmentTarget } from '../../src/opera
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { signWindowsFleet, WindowsFleet } from '../../src/trust-windows-fleet.mjs';
 
-const httpMode = process.argv[2] === '--http';
-assert.ok(process.argv.length === 2 || (process.argv.length === 3 && httpMode), 'Use --http for the loopback coordinator run');
+const mode = process.argv.slice(2).join(' ');
+const failover = mode === '--http --failover';
+const httpMode = mode === '--http' || failover;
+assert.ok(!mode || httpMode, 'Use --http for the loopback coordinator run or --http --failover to exercise a restored standby');
 const directoryPath = httpMode ? mkdtempSync(join(tmpdir(), 'trustspan-estate-http-')) : null;
 const database = directoryPath ? join(directoryPath, 'estate.sqlite') : ':memory:';
 const db = new DatabaseSync(database);
@@ -253,7 +255,8 @@ try {
     db.close();
     dbOpen = false;
     const { runEstateHttp } = await import('./estate-http-load.mjs');
-    const result = await runEstateHttp({ dir: directoryPath, database, targets, observer, coordinator, bindings, targetDigest, policy, seconds });
+    const result = await runEstateHttp({ dir: directoryPath, database, targets, observer, coordinator,
+      bindings, targetDigest, policy, seconds, failover });
     const after = new DatabaseSync(database, { readOnly: true });
     try {
       const queued = after.prepare(`
