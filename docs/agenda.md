@@ -7,10 +7,10 @@
 
 ## Immediate Priorities (Next 30–90 Days)
 
-1. **Phase 0 baseline hardening**  
-   - Package the current coordinator + operator kit with fixed scenario manifests (partner outage + shared CA retirement).  
-   - Ensure a second runner can install, execute, and verify offline exports.  
-   - Explicitly label all existing evidence as fixture, staging, or live.
+1. **Preserve the Phase 0 baseline**
+   - Keep the fixed partner outage and shared CA retirement scenarios in the coordinator and operator kit.
+   - Repeat the clean install, scenario execution and offline verification for each candidate.
+   - Carry the evidence environment labels forward in the [package guide](candidate-package.md#evidence-environments).
 
 2. **Gap closure focus areas** (from gap analysis)  
    - Live dependency graph with incomplete telemetry and manually verified partner dependency.  
@@ -39,7 +39,7 @@
 
 | Phase | Target Window | Primary Exit Signal |
 |-------|---------------|---------------------|
-| 0 — Baseline | 0–3 months | Second-runner clean install + offline verification of acceptance scenarios |
+| 0 — Baseline | 0–3 months | Passed on `0adc8c9`. Second-runner clean install, both scenarios and offline verification. [Candidate run](https://github.com/iamfatness/Trustspan/actions/runs/46735292533) |
 | 1 — Trust Graph | 3–6 months | End-to-end partner outage with Unknown and partial recovery handled |
 | 2 — Impact & Dual-Trust | 6–9 months | Impact queries + two-environment drill with hold/resume + offline exports |
 | 3 — Identity & Agents | 9–12 months | Token/federation transition with stale verifier + recovery proof |
@@ -57,7 +57,9 @@
 
 Use the [packaged operator kit](candidate-package.md) with the [partner outage](../fixtures/partner-outage.v1.json) and [shared CA retirement](../fixtures/shared-ca-retirement.v1.json) manifests. The partner outage uses local fixtures. The CA cutover uses two independently provisioned owned staging clusters. The [pilot plan](trust-observability-plan.md#pilot-and-measurement) selects partner order acknowledgment for the first controlled run and records the read-only enrollment path. Live tenant evidence is pending an external workflow owner and scoped access.
 
-Record the exact candidate's clean-install job and offline verification results before moving Phase 0 to complete. The shared CA rehearsal holds a gateway with a stale bundle, requires approval of a corrected revision, and verifies a recovery revision under the same policy in each staging environment. The candidate workflow repeats the cutover using the coordinator files and locked dependencies extracted from the verified image on fresh staging runners.
+The candidate at `0adc8c9` passed a clean Helm install, an independent partner outage run and offline verification of both scenarios. Fresh staging runners repeated the CA cutover using the coordinator files and locked dependencies extracted from the verified image. The signed records show the stale gateway bundle blocking promotion, approval of the corrected revision, and recovery under the same retirement policy in each environment. [Candidate run and artifact downloads](https://github.com/iamfatness/Trustspan/actions/runs/46735292533)
+
+The controlled partner order run at `b822d6c` exercised incomplete telemetry, the manually confirmed partner dependency, owner routing and verified recovery. The signed graph preserves the missing internal observer. [Controlled pilot run](https://github.com/iamfatness/Trustspan/actions/runs/46736097454)
 
 ## How to Update This Agenda
 

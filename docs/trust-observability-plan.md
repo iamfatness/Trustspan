@@ -25,6 +25,8 @@ Trustspan 2.0 RC 23 is the packaged baseline for the [enterprise transition](pro
 
 M1 depends on the M0 packaging and scenario baseline. M2 and M3 share the workflow and decision contracts from M1. Agent connector discovery can proceed while M2 ships. Stabilize the common adapter contract after exercising it with distinct trust mechanisms. Use one public work item per requirement family in the [technical specification](trust-observability-spec.md) once implementation is scheduled.
 
+The Phase 0 baseline passed at `0adc8c9`. Begin Phase 1 qualification with the partner order acknowledgment workflow and carry the observed, declared, and unknown evidence states into the pilot. [Agenda and acceptance evidence](agenda.md#phase-0-acceptance-evidence)
+
 ## Pilot and measurement
 
 Start with a platform security team, an application owner, and a responder who can exercise the workflow. Enroll one customer or partner operation with public ingress, an internal dependency, and a business acknowledgment. Use scoped read-only sources and dedicated synthetic operations for initial enrollment. Establish the pilot baseline before setting numerical targets. Record the workflow revision, sample size, observer locations, and freshness windows with every reported measure.
