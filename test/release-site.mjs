@@ -66,7 +66,9 @@ for (const [name, verify] of [['emergency-rotation', verifyEmergencyRotation], [
   assert.ok(html.includes('href="' + reportPath + '"'));
   const response = get(reportPath);
   assert.equal(response.status, 200);
-  assert.equal(verify(await response.json()).scenario, name);
+  const result = verify(await response.json(), 'dba393dcc96720f9bb7a7818f5b8736163320260', { requireSignedCbom: true });
+  assert.equal(result.scenario, name);
+  if (name === 'emergency-rotation') assert.equal(result.signedInventoriesVerified, 4);
 }
 assert.match(html, /href="\/evidence\/v0\.2-baseline\.json"/);
 assert.match(html, /href="\/evidence\/v0\.2-regression\.json"/);
@@ -109,6 +111,12 @@ for (const [id, evidenceLink] of [['federation', federatedAccessPath], ['delegat
   assert.equal(scenarioStatus(scenario, { [id]: 2 }).status, 'Open · retirement check pending');
   assert.equal(scenarioStatus(scenario, { [id]: 3 }).tone, 'verified');
   assert.equal(get(scenario.evidenceLink).status, 200);
+}
+for (const [id, pausedAt, completedAt] of [['emergency-rotation', 2, 4], ['artifact-recovery', 4, 5]]) {
+  const scenario = scenarios.find(candidate => candidate.id === id);
+  assert.equal(scenario.evidenceLink, '/evidence/' + id + '.json');
+  assert.match(scenarioStatus(scenario, { [id]: pausedAt }).status, /^Held/);
+  assert.equal(scenarioStatus(scenario, { [id]: completedAt }).status, 'Change verified');
 }
 const integrationData = get('/demo/integration-data.mjs');
 assert.match(integrationData.headers.get('Content-Type'), /^text\/javascript/);
