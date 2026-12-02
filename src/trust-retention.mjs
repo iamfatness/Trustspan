@@ -8,7 +8,7 @@ import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verifySnapshot } from './release-backup.mjs';
 import { loadConfig } from './release-config.mjs';
 import { verificationScope } from './release-journal.mjs';
-import { requireShape, sha256 } from './release-state.mjs';
+import { hash, requireShape, sha256 } from './release-state.mjs';
 
 const sources = {
   'workflow-checks': ['trust_checks', 'observed_at'],
@@ -87,12 +87,31 @@ export function verifyEvidenceRetention(document, scope, now = Date.now()) {
   return { ...payload, storedPayloadBytes };
 }
 
+export function compareEvidenceRetention(earlier, later, scope, now = Date.now()) {
+  const start = verifyEvidenceRetention(earlier, scope, now);
+  const end = verifyEvidenceRetention(later, scope, now);
+  const sameCutoff = start.before === end.before;
+  const difference = (from, to) => ({ records: to.records - from.records, bytes: to.bytes - from.bytes });
+  const countsDelta = Object.fromEntries(Object.entries(start.counts).map(([name, from]) => {
+    const to = end.counts[name];
+    if (!from || !to) return [name, null];
+    return [name, { all: difference(from.all, to.all),
+      ...(from.older && { older: sameCutoff ? difference(from.older, to.older) : null }) }];
+  }));
+  const sameTables = Object.keys(sources).every(name => Boolean(start.counts[name]) === Boolean(end.counts[name]));
+  const reference = ({ snapshotSha256, at, before }, signed) => ({ snapshotSha256, at, before, reportSha256: hash(signed) });
+  return { targetSha256: start.targetSha256, environment: start.environment,
+    earlier: reference(start, earlier), later: reference(end, later), countsDelta,
+    storedPayloadBytesDelta: sameTables ? end.storedPayloadBytes - start.storedPayloadBytes : null };
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
     const [mode, ...args] = process.argv.slice(2);
     const { values } = parseArgs({ args, options: {
       snapshot: { type: 'string' }, sha256: { type: 'string' }, before: { type: 'string' },
       config: { type: 'string' }, target: { type: 'string' }, report: { type: 'string' }, verification: { type: 'string' },
+      earlier: { type: 'string' }, later: { type: 'string' },
     } });
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
     let result;
@@ -102,8 +121,11 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       const scope = loadConfig(config).targets.get(target);
       assert.ok(scope, 'Unknown coordinator target');
       result = await profileEvidenceRetention(input, scope);
+    } else if (mode === 'compare') {
+      requireShape(values, ['earlier', 'later', 'verification']);
+      result = compareEvidenceRetention(read(values.earlier), read(values.later), verificationScope(read(values.verification)));
     } else {
-      assert.equal(mode, 'verify', 'Choose profile or verify');
+      assert.equal(mode, 'verify', 'Choose profile, verify, or compare');
       requireShape(values, ['report', 'verification']);
       result = verifyEvidenceRetention(read(values.report), verificationScope(read(values.verification)));
     }

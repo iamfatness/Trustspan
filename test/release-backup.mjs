@@ -15,7 +15,7 @@ import { approvalRequest, hash } from '../src/release-state.mjs';
 import { approveRestoration, restorationRequest, resumeRestoration } from '../src/release-restore.mjs';
 import { ReleaseStore } from '../src/release-store.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
-import { profileEvidenceRetention, verifyEvidenceRetention } from '../src/trust-retention.mjs';
+import { compareEvidenceRetention, profileEvidenceRetention, verifyEvidenceRetention } from '../src/trust-retention.mjs';
 import { startEstateNotificationReceiver } from './control/estate-restore.mjs';
 
 const keys = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
@@ -307,6 +307,8 @@ try {
     operation: passing ? 'passed' : 'unverified', detail: passing ? 'Payment authorized' : 'TLS certificate rejected',
   }, observer.privateKey);
   trust.observe(targetId, workflow.id, signedCheck(monitoringAt + 1, true), monitoringAt + 1);
+  const earlierBackup = join(root, 'earlier-evidence.sqlite');
+  const earlierProof = await snapshotDatabase(database, earlierBackup);
   trust.observe(targetId, workflow.id, signedCheck(monitoringAt + 2, false), monitoringAt + 2);
   trust.observe(targetId, workflow.id, signedCheck(monitoringAt + 3, false), monitoringAt + 3);
   const opened = trust.incidentInbox([targetId], { target: '', state: 'open', owner: '', search: 'checkout', offset: 0 }).incidents[0];
@@ -416,11 +418,38 @@ try {
   assert.equal(profile.counts['incident-actions'].all.records, 2);
   assert.ok(!Object.hasOwn(profile.counts['incident-actions'], 'older'));
   assert.ok(profile.storedPayloadBytes > profile.counts['workflow-checks'].all.bytes);
+  const earlierReport = await profileEvidenceRetention({ snapshot: earlierBackup, sha256: earlierProof.sha256, before }, targets.get(targetId));
+  const earlierPath = join(root, 'earlier-footprint.json');
+  const laterPath = join(root, 'later-footprint.json');
+  const verificationPath = join(root, 'footprint-verification.json');
+  writeFileSync(earlierPath, JSON.stringify(earlierReport));
+  writeFileSync(laterPath, JSON.stringify(report));
+  writeFileSync(verificationPath, JSON.stringify(verification));
+  const comparison = JSON.parse(execFileSync(process.execPath, [...cli, 'compare', '--earlier', earlierPath,
+    '--later', laterPath, '--verification', verificationPath], { encoding: 'utf8' }));
+  assert.equal(comparison.earlier.snapshotSha256, earlierProof.sha256);
+  assert.equal(comparison.later.snapshotSha256, settledProof.sha256);
+  assert.equal(comparison.countsDelta['workflow-checks'].all.records, 2);
+  assert.equal(comparison.countsDelta['workflow-checks'].older.records, 1);
+  assert.equal(comparison.countsDelta['incident-actions'].all.records, 2);
+  assert.ok(comparison.storedPayloadBytesDelta > 0);
+  assert.equal(compareEvidenceRetention(report, earlierReport, scope).storedPayloadBytesDelta, -comparison.storedPayloadBytesDelta);
   assert.deepEqual(await verifySnapshot(settled, settledProof.sha256), settledProof);
   const other = { ...targets.get(targetId), selected: { ...scope.selected, targetSha256: hash('other target') } };
   const otherReport = await profileEvidenceRetention({ snapshot: settled, sha256: settledProof.sha256, before }, other);
   assert.equal(verifyEvidenceRetention(otherReport, other).storedPayloadBytes, 0);
   assert.throws(() => verifyEvidenceRetention(otherReport, scope), /targetSha256|Expected values/);
+  assert.throws(() => compareEvidenceRetention(otherReport, report, scope), /targetSha256|Expected values/);
+  const reprofiled = await profileEvidenceRetention({ snapshot: settled, sha256: settledProof.sha256,
+    before: new Date(monitoringAt + 2).toISOString() }, targets.get(targetId));
+  const differentCutoff = compareEvidenceRetention(earlierReport, reprofiled, scope);
+  assert.equal(differentCutoff.countsDelta['workflow-checks'].older, null);
+  assert.equal(differentCutoff.countsDelta['workflow-checks'].all.records, 2);
+  const olderProfile = openSignedEnvelope(earlierReport, 'trust-evidence-footprint', [scope.coordinator]).payload;
+  olderProfile.counts['runtime-batches'] = null;
+  const differentTables = compareEvidenceRetention(seal(olderProfile, coordinator.privateKey), report, scope);
+  assert.equal(differentTables.countsDelta['runtime-batches'], null);
+  assert.equal(differentTables.storedPayloadBytesDelta, null);
   const altered = openSignedEnvelope(report, 'trust-evidence-footprint', [scope.coordinator]).payload;
   altered.counts['workflow-checks'].older.records = 4;
   assert.throws(() => verifyEvidenceRetention(seal(altered, coordinator.privateKey), scope), /Older records cannot exceed/);
