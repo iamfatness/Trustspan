@@ -274,7 +274,9 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   }
   if (kind === 'issuer-action-report') {
     verifyIssuerApproval(payload, scope);
-    if ((payload.proposal.action === 'disable-version' || ['aws-acm-public', 'acme', 'google-ca'].includes(payload.proposal.providerKind)) && payload.dispatchedAt) {
+    const trackedDigiRetirement = payload.proposal.providerKind === 'digicert' && payload.proposal.replacementIssuedAt;
+    if ((payload.proposal.action === 'disable-version' || trackedDigiRetirement ||
+        ['aws-acm-public', 'acme', 'google-ca'].includes(payload.proposal.providerKind)) && payload.dispatchedAt) {
       const approved = new Set();
       for (const proof of payload.preparation ?? []) {
         assert.ok(proof.at === payload.dispatchedAt && proof.lane === 'live' && !approved.has(proof.workflow) &&
@@ -283,7 +285,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         approved.add(proof.workflow);
         verifyPaths(proof.paths, scope, proof);
       }
-      assert.ok(azureVersionClients(payload.proposal, payload.preparation ?? [], payload.dispatchedAt),
+      assert.ok(azureVersionClients(payload.proposal, payload.preparation ?? [], payload.dispatchedAt, payload.proposal.replacementIssuedAt ?? ''),
         'Issuer dispatch lacks fresh, signed replacement evidence');
     }
     if (payload.proposal.providerKind === 'aws-pca' && payload.dispatchedAt) {

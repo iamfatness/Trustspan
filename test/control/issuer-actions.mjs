@@ -298,8 +298,14 @@ extendedKeyUsage = serverAuth
   assert.ok(!lifecycle.snapshots(target).find(item => item.id === 'certcentral').inventory.certificates.some(item => item.externalId === '501'));
 
   const revoke = { ...ask, action: 'revoke', csr: null, reason: 'Retire the predecessor after the checkout key rotation' };
+  await assert.rejects(actions.propose(target, operator, revoke), /Verify the exact CertCentral replacement/);
+  await probe(servers[3]);
   const rejected = await actions.propose(target, operator, revoke);
   actions.approve(target, rejected.proposal.id, approver, signed(rejected));
+  await probe(servers[2]);
+  await assert.rejects(actions.execute(target, rejected.proposal.id, operator), /Verify the exact CertCentral replacement/);
+  assert.equal(retireCalls, 0);
+  await probe(servers[3]);
   assert.equal((await actions.execute(target, rejected.proposal.id, operator)).status, 'provider-pending');
   requests[1].status = 'rejected';
   assert.equal((await actions.reconcile(target, rejected.proposal.id, operator, null)).status, 'provider-rejected');

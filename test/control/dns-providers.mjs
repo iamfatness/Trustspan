@@ -48,6 +48,7 @@ let issuer = validCaa;
 let returnsDenied = false;
 let badCheckoutScope = false;
 let dnssecUnavailable = false;
+let edgeUnavailable = false;
 let partialHistory = false;
 let firstPage = true;
 let proxyCheckout = false;
@@ -113,6 +114,17 @@ const fetcher = async (url, init) => {
     if (dnssecUnavailable && selected === checkout) return new Response(null, { status: 503 });
     return cloud({ status: 'active', key_tag: ds.keyTag, algorithm: String(ds.algorithm), digest_type: String(ds.digestType), digest: ds.digest.toUpperCase() });
   }
+  if (resource === 'ssl') {
+    assert.equal(targetPath, '/zones/' + selected.id + '/ssl/certificate_packs');
+    assert.equal(url.searchParams.get('status'), 'all');
+    assert.equal(url.searchParams.get('page'), '1');
+    if (edgeUnavailable) return new Response(null, { status: 403 });
+    const hosts = ['*.' + selected.name, selected.name, 'outside.example'];
+    return cloud([{ id: selected.id, hosts, status: 'active', type: 'universal',
+      certificates: [{ hosts, zone_id: selected.id, status: 'active', issuer: 'Fixture CA', expires_on: '2030-01-01T00:00:00Z' }],
+      validation_records: [{ txt_value: 'edge-dcv-fixture-secret' }],
+    }], { total_pages: 1 });
+  }
   assert.equal(resource, 'dns_records');
   if (selected === child) return cloud([]);
   const hostname = 'checkout.' + selected.name;
@@ -152,7 +164,7 @@ try {
   enroll();
   const providers = new DnsProviders(trust, setup, topology, () => true, fetcher);
   const provider = { id: 'edge-dns', revision: null, token,
-    configuration: { label: 'Cloudflare checkout zones', accountId, intervalMinutes: 5, zones: [checkout, returns] } };
+    configuration: { label: 'Cloudflare checkout zones', accountId, intervalMinutes: 5, zones: [checkout, returns], edgeCertificates: true } };
   assert.throws(() => providers.configure(target, 'admin', { ...provider, token: 'invalid\ntoken' }), /scoped Cloudflare/);
   providers.configure(target, 'admin', provider);
   assert.throws(() => providers.configure(target, 'admin', { ...provider, id: 'duplicate' }), /already enrolled/);
@@ -168,6 +180,16 @@ try {
   assert.equal(records.find(item => item.proxied).content, null);
   assert.doesNotMatch(JSON.stringify([view(), records]), /10\.20\.30\.40|fixture-domain-verification-secret|private-fixture-contact|fixture-cloudflare-read-token/);
   assert.equal(queries.filter(query => query.startsWith('/client/v4/zones/' + checkout.id + '/dns_records')).length, 2);
+  assert.deepEqual(zone().edgeTls, { coverage: 'current', count: 1 });
+  const { edgePacks } = providers.view(target, Date.now(), checkout.id);
+  assert.deepEqual(edgePacks[0].hosts, ['*.' + checkout.name, checkout.name]);
+  assert.equal(edgePacks[0].certificates[0].expiresAt, '2030-01-01T00:00:00.000Z');
+  assert.doesNotMatch(JSON.stringify([view(), edgePacks]), /outside\.example|edge-dcv-fixture-secret/);
+  edgeUnavailable = true;
+  await providers.refresh(target, provider.id);
+  assert.equal(zone().coverage, 'current');
+  assert.deepEqual(zone().edgeTls, { coverage: 'unverified', count: 0 });
+  edgeUnavailable = false;
   assert.equal(zone().paths[0].owner.id, owner.id);
   assert.equal(zone().paths[0].resolver, null);
   const check = async (value, rule = namePolicy, delegation = [ds], signingKey = null) => {

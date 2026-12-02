@@ -1435,20 +1435,20 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           });
           if (record.providerResult.certificate) {
             const cert = node(item, 'details', '', 'trust-draft');
-            node(cert, 'summary', 'Issued certificate (PEM)');
+            node(cert, 'summary', 'Replacement deployment handoff');
+            node(cert, 'p', 'Use the issued public certificate with its destination-held key. Check the replacement fingerprint and business outcome at every affected client location before retiring the predecessor.', 'meta');
+            node(cert, 'p', 'Replacement SHA-256 · ' + record.providerResult.fingerprint, 'meta trust-fingerprint');
             node(cert, 'pre', record.providerResult.certificate, 'trust-collector-config');
-            if (googleIssue) {
-              const download = node(cert, 'button', 'Download issued Google CA certificate', 'plain');
-              download.type = 'button';
-              download.addEventListener('click', () => {
-                const url = URL.createObjectURL(new Blob([record.providerResult.certificate], { type: 'application/x-pem-file' }));
-                const link = document.createElement('a');
-                link.href = url;
-                link.download = proposal.replacementId.split('/').at(-1) + '.pem';
-                link.click();
-                setTimeout(() => URL.revokeObjectURL(url), 1000);
-              });
-            }
+            const download = node(cert, 'button', googleIssue ? 'Download issued Google CA certificate' : 'Download replacement certificate', 'plain');
+            download.type = 'button';
+            download.addEventListener('click', () => {
+              const url = URL.createObjectURL(new Blob([record.providerResult.certificate], { type: 'application/x-pem-file' }));
+              const link = document.createElement('a');
+              link.href = url;
+              link.download = (proposal.replacementId?.split('/').at(-1) ?? 'replacement-' + proposal.id.slice(0, 12)) + '.pem';
+              link.click();
+              setTimeout(() => URL.revokeObjectURL(url), 1000);
+            });
           }
           if (acm && proposal.certificateType === 'PRIVATE' && target.issuerActions === 'operator' &&
             view.issuers.some(source => source.id === proposal.provider && source.actionAccess?.active && source.actionAccess.privateCaEnabled)) {
@@ -1655,6 +1655,24 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       });
     }
     node(parent, 'p', 'Compare issuer records with certificate evidence from your monitored client paths.');
+    const renewalRows = view.issuers.flatMap(source => (source.inventory?.certificates ?? [])
+      .filter(cert => !cert.historical && cert.findings.some(finding => ['expired', 'renewal-window', 'acm-renewal-failed',
+        'key-vault-issuance-failed', 'renewed-order-prior-certificate-observed'].includes(finding)))
+      .map(cert => ({ source, cert }))).sort((a, b) => a.cert.remaining - b.cert.remaining);
+    const renewalLinks = new Map();
+    if (renewalRows.length) {
+      const queue = section(parent, 'Certificate lifecycle work');
+      if (renewalRows.length > 20) node(queue, 'p', 'Showing the 20 nearest expiry dates. Open an issuer below to see its full inventory.', 'meta');
+      for (const { source, cert } of renewalRows.slice(0, 20)) {
+        const row = node(queue, 'div', '', 'trust-path');
+        const button = node(row, 'button', 'Review ' + (cert.dnsNames?.[0] ?? cert.subject ?? cert.serial), 'plain');
+        button.type = 'button';
+        const owner = [...new Set(cert.paths.map(path => path.owner?.name).filter(Boolean))].join(', ');
+        node(row, 'p', [source.label, cert.expiresAt && 'Expires ' + new Date(cert.expiresAt).toLocaleDateString(),
+          owner || 'Workflow owner unverified', source.coverage === 'stale' ? 'Stale inventory' : null].filter(Boolean).join(' · '), 'meta');
+        renewalLinks.set(cert, button);
+      }
+    }
     for (const source of view.issuers) {
       const block = section(parent, source.label);
       node(block, 'p', [labels[source.kind], source.refreshing ? 'Refreshing inventory' : source.coverage,
@@ -1742,8 +1760,12 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         source.inventory.skipped + ' certificates could not be read.' : ''), 'meta');
       for (const certificate of entries) {
         const item = node(block, 'details', '', 'trust-draft');
-        node(item, 'summary', (certificate.subject || certificate.serial) + ' · ' + certificate.providerStatus +
+        const summary = node(item, 'summary', (certificate.subject || certificate.serial) + ' · ' + certificate.providerStatus +
           (certificate.acmUnverified || certificate.azureUnverified ? ' · Last verified leaf' : certificate.historical ? ' · Prior leaf' : ''));
+        renewalLinks.get(certificate)?.addEventListener('click', () => {
+          item.open = true;
+          summary.focus();
+        });
         node(item, 'p', 'Expires ' + new Date(certificate.expiresAt).toLocaleDateString(), 'meta');
         if (certificate.azureVersion) node(item, 'p', 'Key Vault · ' + certificate.externalId + ' · ' + certificate.azureVersion, 'meta');
         if (source.gcp && certificate.issuerResource) {
@@ -2429,6 +2451,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       interval.max = '1440';
       const token = route ? null : field(form, azure ? 'Azure DNS application secret' : 'Cloudflare DNS read token',
         { type: 'password', optional: Boolean(source), hint: azure ? 'Use an Entra application with DNS read access.' : 'Use Zone Read and DNS Read on the selected zones.' });
+      const edge = !scoped && field(form, 'Collect Cloudflare edge certificates', { type: 'checkbox', optional: true,
+        hint: 'Add SSL and Certificates Read on the enrolled zones. Provider state and signed client evidence appear separately.' });
+      if (edge) edge.checked = Boolean(source?.edgeCertificates);
       const chosen = new Map((source?.zones ?? []).map(zone =>
         [zone.id, { id: zone.id, name: zone.name, ...(scoped && { visibility: zone.visibility }) }]));
       const selected = node(form, 'div');
@@ -2514,7 +2539,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         if (!chosen.size) throw new Error('Select at least one DNS zone.');
         await api('dns-providers', { id: id.value.trim(), revision: source?.revision ?? null, token: token?.value.trim() ?? '',
           configuration: { label: name.value.trim(), intervalMinutes: interval.valueAsNumber, zones: [...chosen.values()],
-            ...(route ? { kind, readRole: role.value } : azure ? { kind, azure: azureSettings() } : { accountId: account.value.trim() }) } });
+            ...(route ? { kind, readRole: role.value } : azure ? { kind, azure: azureSettings() } : {
+              accountId: account.value.trim(), ...(edge.checked && { edgeCertificates: true }),
+            }) } });
         await render();
       });
     }
@@ -2804,6 +2831,42 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       });
     }
 
+    function edgeInventory(container, zone) {
+      const { coverage, count } = zone.edgeTls;
+      const details = node(container, 'details', '', 'trust-draft');
+      node(details, 'summary', 'Cloudflare edge certificates · ' + words(coverage));
+      if (coverage === 'unverified') {
+        node(details, 'p', 'Refresh the connection and check SSL and Certificates Read for this zone.', 'meta');
+        return;
+      }
+      const contents = node(details, 'div');
+      details.addEventListener('toggle', async () => {
+        if (!details.open || details.dataset.loaded) return;
+        details.dataset.loaded = 'true';
+        contents.replaceChildren();
+        const status = node(contents, 'p', 'Loading certificate packs…', 'meta');
+        status.setAttribute('role', 'status');
+        try {
+          const { edgePacks } = await api('dns-providers?zone=' + encodeURIComponent(zone.id));
+          status.textContent = count ? 'Cloudflare reports these packs. The signed client checks below show the certificate actually served.' :
+            'No certificate packs were returned for the zone.';
+          const rows = node(contents, 'ul', '', 'trust-paths');
+          for (const pack of edgePacks ?? []) {
+            const row = node(rows, 'li', '', 'trust-path');
+            node(row, 'strong', [pack.type, pack.status, pack.authority].filter(Boolean).map(words).join(' · '));
+            node(row, 'p', pack.hosts.join(', '), 'meta');
+            for (const cert of pack.certificates) node(row, 'p', [
+              cert.hosts.join(', '), cert.issuer, cert.status && words(cert.status),
+              cert.expiresAt && 'Expires ' + new Date(cert.expiresAt).toLocaleDateString(),
+            ].filter(Boolean).join(' · '), 'meta');
+          }
+        } catch (error) {
+          status.textContent = error.message;
+          delete details.dataset.loaded;
+        }
+      });
+    }
+
     for (const source of view.sources) {
       const block = section(parent, source.label);
       const provider = providerName(source.kind);
@@ -2838,12 +2901,16 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           if (provider.nameservers.length) node(detail, 'p', 'Provider nameservers · ' + provider.nameservers.join(', '), 'meta');
           recordList(detail, zone, source);
         }
+        if (zone.edgeTls) edgeInventory(detail, zone);
         writeAccess(detail, source, zone);
         recordSetEditor(detail, source, zone);
         if (!zone.paths.length) node(detail, 'p', 'No monitored workflow DNS policy links this zone.', 'meta');
         for (const path of zone.paths) {
           const story = node(detail, 'div', '', 'trust-path');
           node(story, 'strong', [path.name, path.hostname, path.vantage, path.owner?.name].filter(Boolean).join(' · '));
+          if (zone.edgeTls) node(story, 'p', path.clientTls ?
+            'Signed client TLS · ' + words(path.clientTls.status) + ' · SHA-256 ' + path.clientTls.fingerprint :
+            'Awaiting fresh signed client TLS evidence', 'meta trust-fingerprint');
           if (!path.resolver) node(story, 'p', 'Awaiting fresh signed resolver evidence', 'meta');
           else {
             const relationName = { address: 'Addresses', nameservers: 'Nameservers', caa: 'Apex CAA', delegation: 'DNSSEC delegation' };

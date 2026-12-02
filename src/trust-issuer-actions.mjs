@@ -3,7 +3,7 @@ import { X509Certificate, createPublicKey, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { isIP } from 'node:net';
 import { digest, freshness, openSignedEnvelope, seal } from './operator-evidence.mjs';
-import { assessImpact } from './trust-impact.mjs';
+import { assessImpact, impactSubjects } from './trust-impact.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { acmRenewable, azureCertificateName, azureCertificateVersion, azureVaultCertificate, azureVaultOperation, azureVaultOrigin,
   azureVaultPolicy, azureVaultToken, certificateMetadata, digiCertRequest, digiId, disableAzureVaultCertificate,
@@ -420,9 +420,11 @@ export class IssuerActions {
     return eligibleDigiOrder(provider.config, this.setup.open(target, provider.secret).token, order, proposal, now, this.fetcher, known);
   }
 
-  #impact(target, fingerprint, now) {
+  #impact(target, fingerprint, now, allowHistorical = false) {
     const confirmed = this.trust.view(target, now).workflows;
-    const report = assessImpact(this.topology.map(target), confirmed, { kind: 'certificate', id: fingerprint }, now);
+    const map = this.topology.map(target);
+    if (allowHistorical && !impactSubjects(map, confirmed).some(item => item.kind === 'certificate' && item.id === fingerprint)) return [];
+    const report = assessImpact(map, confirmed, { kind: 'certificate', id: fingerprint }, now);
     return report.workflows.flatMap(item => item.matches.map(match => {
       const enrolled = confirmed.find(workflow => workflow.id === item.workflow);
       const path = enrolled?.health.paths.find(path => path.path.id === match.path.id);
@@ -435,9 +437,9 @@ export class IssuerActions {
     return this.db.prepare('SELECT hold_id FROM restore_guard WHERE singleton=1').get()?.hold_id ?? null;
   }
 
-  #retirementImpact(target, previous, now) {
+  #retirementImpact(target, previous, now, allowHistorical = false) {
     const previousIdentity = fingerprint(previous);
-    const affected = new Set(this.#impact(target, previousIdentity, now).map(row => row.workflow + ':' + row.path));
+    const affected = new Set(this.#impact(target, previousIdentity, now, allowHistorical).map(row => row.workflow + ':' + row.path));
     const scope = this.trust.scope(target);
     const history = this.db.prepare('SELECT document FROM trust_checks WHERE scope=? AND observed_at>=? AND observed_at<=?');
     for (const row of history.iterate(scope.selected.targetSha256, previous.validFromDate.toISOString(), date(now))) {
@@ -644,9 +646,10 @@ export class IssuerActions {
   }
 
   #leafRetirementPreparation(target, proposal, now) {
-    const observations = this.#workflowProof(target, proposal, now);
-    assert.ok(!observations.unresolved.length && azureVersionClients(proposal, observations.proofs, date(now)),
-      'Verify the exact ' + ({ acme: 'ACME', 'google-ca': 'Google CA' }[proposal.providerKind] ?? 'ACM') +
+    const cutoff = proposal.replacementIssuedAt ?? '';
+    const observations = this.#workflowProof(target, proposal, now, cutoff);
+    assert.ok(!observations.unresolved.length && azureVersionClients(proposal, observations.proofs, date(now), cutoff),
+      'Verify the exact ' + ({ acme: 'ACME', 'google-ca': 'Google CA', digicert: 'CertCentral' }[proposal.providerKind] ?? 'ACM') +
         ' replacement at every affected location before revoking the predecessor');
     return observations.proofs;
   }
@@ -831,12 +834,24 @@ export class IssuerActions {
       if (input.action === 'revoke') {
         const crl = await fetchDigiCrl(access.crlUrl, this.fetcher);
         assert.equal(digiCrlEvidence(crl, certificate(access.issuerCertificate), old.leaf, now), null, 'The selected certificate is already revoked');
+        if (predecessor) {
+          assert.equal(String(order.certificate?.id), predecessor.providerResult.certificateId, 'The replacement is no longer the current certificate on this order');
+          providerIntent.replacementFingerprint = predecessor.providerResult.fingerprint;
+          providerIntent.replacementIssuedAt = predecessor.providerResult.at;
+          providerIntent.generation = this.#generation();
+        }
       }
     }
     return this.trust.transaction(() => {
       assert.equal(this.#connection(target, provider.id).access.revision, access.revision, 'Issuer action settings changed');
       const targetSha256 = this.setup.scope(target);
-      const impact = this.#impact(target, input.fingerprint, now);
+      const impact = predecessor ? this.#retirementImpact(target, old.leaf, now, true) : this.#impact(target, input.fingerprint, now);
+      if (predecessor) {
+        assert.ok(predecessor.proposal.impact.every(prior => impact.some(row =>
+          row.workflow === prior.workflow && row.path === prior.path && row.vantage === prior.vantage)),
+        'An affected CertCentral workflow path is no longer monitored');
+        this.#leafRetirementPreparation(target, { ...providerIntent, impact }, now);
+      }
       if (acm) assert.ok(impact.length && impact.every(row => row.owner && row.monitored),
         'Link the ACM certificate to monitored workflow paths and owners before requesting renewal');
       const body = { targetSha256, provider: provider.id, providerRevision: provider.revision, accessRevision: access.revision,
@@ -911,6 +926,12 @@ export class IssuerActions {
       const order = await this.#digiOrder(target, provider, proposal.orderId);
       await this.#checkDigiOrder(target, provider, order, proposal, now);
       if (proposal.action === 'revoke') {
+        const renewal = this.#digiPredecessor(target, provider, proposal.fingerprint);
+        if (renewal || proposal.replacementFingerprint) {
+          assert.ok(renewal && renewal.providerResult.fingerprint === proposal.replacementFingerprint &&
+            renewal.providerResult.at === proposal.replacementIssuedAt && String(order.certificate?.id) === renewal.providerResult.certificateId,
+          'Request new approval for the current CertCentral replacement');
+        }
         const crl = await fetchDigiCrl(access.crlUrl, this.fetcher);
         assert.equal(digiCrlEvidence(crl, certificate(access.issuerCertificate), previous.leaf, Date.now()), null, 'The selected certificate is already revoked');
       }
@@ -922,7 +943,11 @@ export class IssuerActions {
       assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
       this.#checkedConnection(target, proposal);
       validatedApproval(current.approval.document, proposal, this.trust.scope(target), at);
-      assert.deepEqual(this.#impact(target, proposal.fingerprint, at), proposal.impact, 'The impacted workflow scope changed; review a new request');
+      const trackedReissue = proposal.providerKind === 'digicert' && proposal.action === 'revoke' && proposal.replacementFingerprint;
+      const impact = trackedReissue ? this.#retirementImpact(target, previous.leaf, at, true) : this.#impact(target, proposal.fingerprint, at);
+      assert.deepEqual(impact, proposal.impact, 'The impacted workflow scope changed; review a new request');
+      if (trackedReissue) assert.equal(proposal.generation, this.#generation(), 'Request new approval after coordinator restoration');
+      const preparation = trackedReissue ? this.#leafRetirementPreparation(target, proposal, at) : null;
       if (proposal.providerKind === 'digicert') {
         const busy = this.db.prepare("SELECT 1 FROM trust_issuer_actions WHERE scope=? AND provider=? AND id!=? AND" +
           " status IN ('dispatching','uncertain','provider-pending') AND json_extract(document,'$.proposal.orderId')=?")
@@ -934,6 +959,7 @@ export class IssuerActions {
         this.#assertAcmAvailable(proposal);
       }
       this.#save({ ...current, status: 'dispatching', dispatchedAt: date(at),
+        ...(preparation && { preparation }),
         ...((proposal.providerKind === 'digicert' || acm) && { dispatchedCertificate: previous.leaf.toString() }) });
       return true;
     });
@@ -1568,9 +1594,10 @@ export class IssuerActions {
       if (prior) assert.equal(prior.id, providerRequest.id);
       if (prior?.status === 'approved' && providerRequest.status !== 'approved') return latest;
       return this.#save({ proposal, approval: latest.approval, dispatchedAt: latest.dispatchedAt, status, providerRequest,
+        ...(latest.preparation && { preparation: latest.preparation }),
         ...(providerResult ? { providerResult } : { dispatchedCertificate: latest.dispatchedCertificate }), ...(diagnostic && { diagnostic }) });
     });
-    if (saved.status === 'provider-applied' && proposal.action === 'revoke') this.issuers.notify(target, proposal.provider, Date.now());
+    if (saved.status === 'provider-applied' && proposal.action === 'revoke') this.issuers.notify(target, proposal.provider, Date.now(), proposal);
     return saved;
   }
 
@@ -1712,7 +1739,7 @@ export function issuerClientState(record, observations, unresolved) {
       check.decisions?.some(decision => decision.observedAt <= record.providerResult.at)) return false;
     if (record.proposal.action === 'renew') return check.identitySha256 === record.providerResult.fingerprint;
     const retired = check.retirement?.identitySha256 === record.proposal.fingerprint && check.retirement.outcome === 'rejected';
-    return retired && (!['aws-pca', ...leafRetirementProviders].includes(record.proposal.providerKind) ||
+    return retired && (!['aws-pca', ...leafRetirementProviders].includes(record.proposal.providerKind) && !record.proposal.replacementIssuedAt ||
       check.identitySha256 === record.proposal.replacementFingerprint);
   }) ? 'verified' : 'unverified';
 }
@@ -1916,6 +1943,13 @@ export function verifyIssuerApproval(record, scope) {
         }
       }
     }
+  }
+  if (proposal.providerKind === 'digicert' && Object.hasOwn(proposal, 'replacementIssuedAt')) {
+    assert.equal(proposal.action, 'revoke');
+    assert.match(proposal.replacementFingerprint, sha256);
+    assert.notEqual(proposal.replacementFingerprint, proposal.fingerprint);
+    assert.ok(Number.isFinite(Date.parse(proposal.replacementIssuedAt)) && proposal.replacementIssuedAt <= proposal.at &&
+      proposal.impact.length && proposal.impact.every(row => row.monitored && row.owner && sha256.test(row.policy)));
   }
   if (proposal.providerKind === 'digicert' && record.providerRequest) {
     const { providerRequest } = record;

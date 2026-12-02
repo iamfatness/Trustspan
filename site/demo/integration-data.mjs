@@ -6,11 +6,19 @@ export const demoConnectors = {
   'Windows DNS': { purpose: 'Show DNS inventory and the address returned by a regional resolver.', direction: 'Read DNS inventory and observations', scope: 'checkout.example' },
   'Argo CD': { purpose: 'Map applications to the workloads and clusters where they run.', direction: 'Read application and resource inventory', scope: 'Commerce namespace in prod-east and prod-west' },
   'DigiCert CertCentral': { purpose: 'Match issuer records to certificates customers see and review certificate changes.', direction: 'Read orders and certificates. Approved reissue and leaf revocation use a separate action key.', scope: 'Division 41 / Supplier portal' },
+  Cloudflare: { purpose: 'Inspect edge certificate packs and DNS for the supplier portal.', direction: 'Read zone, DNS, and edge certificate inventory', scope: 'supplier.example' },
   'Azure Key Vault': { purpose: 'Track certificate versions and expiration.', direction: 'Read certificate inventory', scope: 'harbor-commerce-prod vault' },
   'Active Directory': { purpose: 'Find domain hosts and associate them with certificate inventory.', direction: 'Read directory inventory', scope: 'corporate.example' },
 };
 
 export const integrationRecords = [
+  {
+    id: 'cloudflare-supplier-edge', source: 'Cloudflare', kind: 'Edge certificate pack',
+    title: 'Supplier portal edge certificate coverage', workflow: 'digicert', observedAt: '2026-11-30T20:58:00Z',
+    contribution: 'The pack reports which hostnames Cloudflare covers and its provisioning status. Signed East and West client checks identify the served leaf and verify supplier sign-in.',
+    fields: { Zone: 'supplier.example', 'DNS record': 'Proxied', 'Pack type': 'SNI custom', 'Provider status': 'Active',
+      'Client verification': 'See the East and West checks in the certificate change' },
+  },
   {
     id: 'dynatrace-checkout', source: 'Dynatrace', kind: 'Service trace', title: 'Payment authorization rejected',
     workflow: 'checkout', observedAt: '2026-11-30T21:00:00Z',
