@@ -78,6 +78,8 @@ The owned staging upgrade preserves the original workflow incident and operator 
 ### Phase 5 — Scale & Continuous Operations (18+ months)
 Multi-environment orchestration, advanced policy, broader telemetry, AI-agent specific models, customer-managed evidence stores, measured production SLOs.
 
+Use signed backup profiles to measure net stored evidence across pilot snapshots. Measure the restore hold through reconciliation and measure business workflow recovery from its signed incident. Establish capacity, retention, and recovery objectives after exercising the intended infrastructure. [Backup comparison](coordinator-backup.md#measure-stored-workflow-evidence) · [Restore reconciliation](coordinator-backup.md#resume-a-monitoring-only-coordinator)
+
 ## Key Specifications
 
 1. **Workflow & Trust Graph** — Versioned directed graph. Explicit Unknown. Business outcome assertions separate from transport checks. Impact query support.
