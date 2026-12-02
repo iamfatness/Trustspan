@@ -1,4 +1,4 @@
-import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs?v=partner-order-recovery';
+import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs?v=identity-recovery';
 
 import { demoConnectors, integrationRecords, integrationFields } from './integration-data.mjs?v=digicert-lifecycle';
 
@@ -246,7 +246,9 @@ function showCase(feedback = '') {
     investigation.open = false;
     investigation.dataset.caseId = currentCase.id;
     factList(byId('case-investigation-facts'), currentCase.investigation);
-    byId('case-integrations').href = '#integrations?workflow=' + currentCase.id;
+    const integrations = byId('case-integrations');
+    integrations.hidden = !integrationRecords.some(record => record.workflow === currentCase.id);
+    integrations.href = '#integrations?workflow=' + currentCase.id;
   }
   byId('case-next').textContent = complete ? 'Review the simulation report or return to the dashboard.' :
     step ? currentCase.steps[step - 1][1] : currentCase.firstAction;

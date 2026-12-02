@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/demo/console.css">
   <link rel="stylesheet" href="/demo/checkout.css?v=console">
   <link rel="stylesheet" href="/demo/workspace.css?v=connector-directory">
-  <script type="module" src="/demo/workspace.mjs?v=partner-order-recovery"></script>
+  <script type="module" src="/demo/workspace.mjs?v=identity-recovery"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
@@ -49,6 +49,8 @@
           <div class="workspace-feature-actions">
             <a class="demo-link-button" href="/demo/" id="checkout-feature-action">Work the checkout incident</a>
             <a href="#partner">Recover a pending partner order</a>
+            <a href="#federation">Recover checkout after signing-key retirement</a>
+            <a href="#delegated-agent">Recover settlement after agent grant revocation</a>
             <a href="#integrations">Explore integration records</a>
             <a href="#digicert">Work the DigiCert certificate change</a>
           </div>
@@ -147,7 +149,7 @@
             <h2 id="case-evidence-title">Verification evidence</h2>
             <ul class="demo-evidence" id="case-evidence"></ul>
             <a id="case-export" href="" class="demo-link-button" hidden>Download simulation report</a>
-            <p hidden><a id="case-signed-fixture">Open the signed partner-order fixture</a></p>
+            <p hidden><a id="case-signed-fixture">Open the signed fixture</a></p>
             <section class="workspace-history" id="case-history" aria-labelledby="case-history-title" hidden>
               <h3 id="case-history-title">Response history</h3>
               <ol id="case-timeline"></ol>

@@ -86,6 +86,15 @@ assert.equal(partnerScenario.evidenceLink, '/evidence/partner-order-outage.json'
 assert.equal(scenarioStatus(partnerScenario, { partner: 3 }).status, 'Open · acknowledgment pending');
 assert.equal(scenarioStatus(partnerScenario, { partner: 4 }).tone, 'verified');
 assert.equal(partnerScenario.coverageGap, 'Internal observer coverage');
+for (const [id, evidenceLink] of [['federation', federatedAccessPath], ['delegated-agent', '/evidence/delegated-agent-action.json']]) {
+  const scenario = scenarios.find(candidate => candidate.id === id);
+  assert.ok(dashboardHtml.includes('href="#' + id + '"'));
+  assert.ok(html.includes('href="/demo/dashboard/#' + id + '"'));
+  assert.equal(scenario.evidenceLink, evidenceLink);
+  assert.equal(scenarioStatus(scenario, { [id]: 2 }).status, 'Open · retirement check pending');
+  assert.equal(scenarioStatus(scenario, { [id]: 3 }).tone, 'verified');
+  assert.equal(get(scenario.evidenceLink).status, 200);
+}
 const integrationData = get('/demo/integration-data.mjs');
 assert.match(integrationData.headers.get('Content-Type'), /^text\/javascript/);
 const integrationModule = await integrationData.text();
