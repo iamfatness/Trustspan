@@ -140,6 +140,25 @@ jobs:
           gh attestation verify dist/SHA256SUMS --bundle dist/SHA256SUMS.sigstore.json \
             --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/candidate-package.yml" \
             --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+      - name: Verify the published upgrade baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_SOURCE: ed2862b694e622262580f227714a9d07daf38487
+        run: |
+          set -euo pipefail
+          baseline="$RUNNER_TEMP/upgrade-baseline"
+          mkdir -p "$baseline"
+          gh release download v2.0.0-rc.23 --repo "$GITHUB_REPOSITORY" --dir "$baseline" \
+            --pattern SOURCE_COMMIT --pattern SHA256SUMS --pattern SHA256SUMS.sigstore.json \
+            --pattern trustspan-coordinator-2.0.0-rc.23-linux-amd64.tar.gz --pattern trustspan-coordinator-2.0.0-rc.23.tgz
+          test "$(cat "$baseline/SOURCE_COMMIT")" = "$BASELINE_SOURCE"
+          gh attestation verify "$baseline/SHA256SUMS" --bundle "$baseline/SHA256SUMS.sigstore.json" \
+            --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/candidate-package.yml" \
+            --source-ref refs/heads/main --source-digest "$BASELINE_SOURCE" --deny-self-hosted-runners
+          (cd "$baseline"; sha256sum --strict -c --ignore-missing SHA256SUMS)
+          echo "TRUSTSPAN_BASELINE_ARCHIVE=$baseline/trustspan-coordinator-2.0.0-rc.23-linux-amd64.tar.gz" >> "$GITHUB_ENV"
+          echo "TRUSTSPAN_BASELINE_CHART=$baseline/trustspan-coordinator-2.0.0-rc.23.tgz" >> "$GITHUB_ENV"
+          echo "TRUSTSPAN_BASELINE_SOURCE=$BASELINE_SOURCE" >> "$GITHUB_ENV"
       - name: Independently verify and install the exact release assets
         run: |
           set -euo pipefail
@@ -203,6 +222,8 @@ jobs:
           TRUSTSPAN_IMAGE_ARCHIVE="$PWD/dist/trustspan-coordinator-$RELEASE_VERSION-linux-amd64.tar.gz" \
           TRUSTSPAN_IMAGE="trustspan-coordinator:$RELEASE_VERSION" \
           TRUSTSPAN_CHART="$PWD/dist/trustspan-coordinator-$RELEASE_VERSION.tgz" \
+          TRUSTSPAN_BASELINE_IMAGE="trustspan-coordinator:2.0.0-rc.23" \
+          TRUSTSPAN_UPGRADE_EVIDENCE="$RUNNER_TEMP/coordinator-upgrade.json" \
             bash test/coordinator-install.sh "$RUNNER_TEMP/fresh-install"
       - name: Verify acceptance evidence offline from the installed kit
         run: |
@@ -226,6 +247,18 @@ jobs:
               node test/control/verify-recovery-scenarios.mjs /proof "$1" --require-signed-cbom
               node test/control/verify-recovery-scenarios.mjs /proof/installed-recovery-scenarios "$1" --require-signed-cbom
             ' offline-verification "$GITHUB_SHA"
+      - name: Verify and store the signed coordinator upgrade evidence
+        run: |
+          docker run --rm --pull never --network none --read-only \
+            --mount "type=bind,src=$PWD,dst=/source,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/coordinator-upgrade.json,dst=/upgrade.json,readonly" \
+            --workdir /source --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
+            test/control/coordinator-upgrade.mjs verify /upgrade.json "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-coordinator-upgrade
+          path: ${{ runner.temp }}/coordinator-upgrade.json
+          if-no-files-found: error
   packaged-rsa:
     needs: build
     uses: ./.github/workflows/rsa-cutover.yml

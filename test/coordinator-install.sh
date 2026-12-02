@@ -52,8 +52,10 @@ const signer = key();
 const manifest = { schemaVersion: 1, environment: 'staging', targetId: 'fixture', topology: 'operator-runner',
   profile: 'upload-rotation', policySha256: digest('package-fixture-policy') };
 write('coordinator-signing.key', coordinator.privateKey);
-write('config.json', JSON.stringify({ schemaVersion: 1, principals: [{ id: 'reviewer', subject: 'fixture-reviewer',
-  role: 'reviewer', targets: ['fixture'], approvalKeyId: null }],
+write('observer-signing.key', observer.privateKey);
+write('config.json', JSON.stringify({ schemaVersion: 1, principals: ['reviewer', 'operator'].map(role => ({
+  id: role, subject: 'fixture-' + role, role, targets: ['fixture'], approvalKeyId: null,
+})),
   oidc: { issuer, audience: 'trustspan-fixture', jwksURL: issuer + '/jwks.json', algorithm: 'ES256' },
   targets: [{ coordinatorKeyPath: '/etc/trustspan/config/coordinator-signing.key', argo: null,
     verification: { manifest, trust: { schemaVersion: 1, environment: manifest.environment,
@@ -62,7 +64,7 @@ write('config.json', JSON.stringify({ schemaVersion: 1, principals: [{ id: 'revi
     deploymentBinding: null } }] }));
 const jwt = await generateKeyPair('ES256', { extractable: true });
 write('jwks.json', JSON.stringify({ keys: [{ ...await exportJWK(jwt.publicKey), kid: 'fixture' }] }));
-for (const subject of ['fixture-reviewer', 'unassigned']) {
+for (const subject of ['fixture-reviewer', 'fixture-operator', 'unassigned']) {
   write(subject + '.token', await new SignJWT({}).setProtectedHeader({ alg: 'ES256', kid: 'fixture', typ: 'at+jwt' })
     .setIssuer(issuer).setAudience('trustspan-fixture').setSubject(subject).setIssuedAt().setExpirationTime('10m').sign(jwt.privateKey));
 }
@@ -146,3 +148,51 @@ for subject in fixture-reviewer unassigned; do
   fi
 done
 echo 'The packaged coordinator started on Kubernetes with a persistent database and enforced the enrolled HTTPS identity.'
+
+if [[ -n "${TRUSTSPAN_BASELINE_ARCHIVE:-}" ]]; then
+  kill "$forward"
+  wait "$forward" 2>/dev/null || true
+  baseline_image=trustspan-coordinator:upgrade-baseline
+  candidate_id="$(docker image inspect --format '{{.Id}}' "$image")"
+  docker load --input "$TRUSTSPAN_BASELINE_ARCHIVE"
+  baseline_id="$(docker image inspect --format '{{.Id}}' "$TRUSTSPAN_BASELINE_IMAGE")"
+  docker tag "$baseline_id" "$baseline_image"
+  docker tag "$candidate_id" "$image"
+  kind load docker-image "$baseline_image" --name "$name"
+  upgrade_chart=(--set configSecret=coordinator-config --set tlsSecret=coordinator-tls --set issuerCAConfigMap=issuer-ca)
+  helm install coordinator-upgrade "$TRUSTSPAN_BASELINE_CHART" --kube-context "$context" --namespace "$ns" \
+    "${upgrade_chart[@]}" --set "image=$baseline_image"
+
+  start_upgrade_forward() {
+    "${kube[@]}" rollout status deployment/coordinator-upgrade --timeout=120s
+    "${kube[@]}" port-forward --address 127.0.0.1 deployment/coordinator-upgrade 28789:8788 > "$state/upgrade-forward.log" 2>&1 &
+    forward=$!
+    curl "${curl_options[@]}" --fail --retry 8 --retry-delay 1 --retry-connrefused https://localhost:28789/health | jq -e '.status == "ready"'
+  }
+  upgrade_pod() {
+    "${kube[@]}" get pods -l app.kubernetes.io/instance=coordinator-upgrade -o json |
+      jq -er '.items[] | select(.metadata.deletionTimestamp == null and
+        any(.status.conditions[]?; .type == "Ready" and .status == "True")) | .metadata.uid'
+  }
+  upgrade_claim() {
+    "${kube[@]}" get pvc coordinator-upgrade -o json | jq -er 'select(.status.phase == "Bound") | .metadata.uid'
+  }
+
+  start_upgrade_forward
+  claim="$(upgrade_claim)"
+  previous_pod="$(upgrade_pod)"
+  NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/coordinator-upgrade.mjs seed "$state" "$TRUSTSPAN_BASELINE_SOURCE" > "$state/before.json"
+  release_id="$(node --input-type=module -e 'import { readFileSync } from "node:fs"; const bundle = JSON.parse(readFileSync(process.argv[1])); console.log(JSON.parse(Buffer.from(bundle.checkpoint.payload, "base64url")).releaseId)' "$state/before.json")"
+  kill "$forward"
+  wait "$forward" 2>/dev/null || true
+  helm upgrade coordinator-upgrade "$chart_path" --kube-context "$context" --namespace "$ns" \
+    "${upgrade_chart[@]}" --set "image=$image"
+  start_upgrade_forward
+  [[ "$(upgrade_claim)" == "$claim" ]]
+  next_pod="$(upgrade_pod)"
+  printf 'Authorization: Bearer %s\n' "$(cat "$state/fixture-reviewer.token")" > "$state/auth-header"
+  curl "${curl_options[@]}" --fail -H "@$state/auth-header" "https://localhost:28789/api/v1/releases/$release_id/export" > "$state/after.json"
+  NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/coordinator-upgrade.mjs seed "$state" "$GITHUB_SHA" > "$state/newHistory.json"
+  node test/control/coordinator-upgrade.mjs record "$state" "$TRUSTSPAN_BASELINE_SOURCE" "$GITHUB_SHA" "$claim" "$previous_pod" "$next_pod" \
+    > "$TRUSTSPAN_UPGRADE_EVIDENCE"
+fi
