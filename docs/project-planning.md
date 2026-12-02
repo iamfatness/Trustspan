@@ -1,7 +1,7 @@
 # Trustspan Enterprise Transition — Project Planning
 
 **Status:** Active  
-**Last updated:** 2026-12-01  
+**Last updated:** 2026-12-02\
 **Audience:** Engineering agents, product, platform, and security teams  
 **Related:** [trust-observability-plan.md](trust-observability-plan.md) · [trust-observability-gap-analysis.md](trust-observability-gap-analysis.md) · [next-major-release-plan.md](next-major-release-plan.md)
 
@@ -72,6 +72,8 @@ Versioned adapter and evidence contracts. Qualify AD CS, DNS, then SSH, code/art
 **Exit:** Independent team adds an adapter, enrolls a workflow, investigates a controlled failure, and verifies the export. Published support matrix with fixture/staging/customer validation labeled.
 
 The first public adapter contract covers read-only graph source snapshots. The release kit includes the v1 schema, a keyless payload check, a standalone example signer, and a signed refresh fixture with an offline verifier. The fixture exercises the example signer's enrollment binding and verifies the resulting graph export. Independent team qualification remains open. [Graph source setup](trust-operations.md#trace-directed-trust-across-service-boundaries)
+
+The owned staging upgrade preserves the original workflow incident and operator actions across the Helm upgrade, then verifies recovery after the application acknowledges the same checkout. The packaged backup rehearsal verifies the signed evidence footprint for one target. Use those measurements with restore timings from the pilot to set retention and capacity objectives. [Upgrade verification](candidate-package.md#verify-coordinator-upgrade-persistence) · [Evidence footprint](coordinator-backup.md#measure-stored-workflow-evidence)
 
 ### Phase 5 — Scale & Continuous Operations (18+ months)
 Multi-environment orchestration, advanced policy, broader telemetry, AI-agent specific models, customer-managed evidence stores, measured production SLOs.

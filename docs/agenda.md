@@ -1,7 +1,7 @@
 # Trustspan Enterprise Transition — Agenda
 
 **Status:** Active  
-**Last updated:** 2026-12-01  
+**Last updated:** 2026-12-02\
 **Audience:** Agents and contributors closing the lab-to-enterprise gap  
 **Companion:** [project-planning.md](project-planning.md)
 
@@ -24,7 +24,7 @@
 4. **Pilot readiness**  
    - Partner order acknowledgment is the selected controlled workflow. Confirm the customer-owned staging target, accountable workflow owner, and partner approval for the pilot.
    - Run the [Dynatrace preflight](trust-operations.md#check-dynatrace-access-before-enrollment) when the read connection and ingress service ID are available. Record confirmed Smartscape visibility and the span coverage result separately. Run the [ServiceNow preflight](trust-operations.md#check-servicenow-ownership-before-enrollment) when the read connection and in-scope CIs are available. Either preflight can run as soon as its inputs arrive.
-   - Have an enrolled approver confirm the evidence class, workflow owner, and authorization reference before collecting [signed baseline coverage](trust-operations.md#measure-workflow-coverage-offline). Keep the declared partner link, healthy control, pending graph, and signed incident and acknowledgment for [offline pilot review](trust-operations.md#verify-the-partner-order-pilot-offline).
+   - Have an enrolled approver confirm the evidence class, workflow owner, and authorization reference before collecting [signed baseline coverage](trust-operations.md#measure-workflow-coverage-offline). Use the [pilot capture checkpoints](trust-operations.md#capture-the-partner-order-pilot) for the baseline, pending order, and recovered order. Hand the packet to a reviewer for [offline verification](trust-operations.md#verify-the-partner-order-pilot-offline).
 
 ## Standing Agent Instructions
 
@@ -38,12 +38,12 @@
 
 | Phase | Target window | Verified evidence | Open qualification |
 |-------|---------------|-------------------|--------------------|
-| 0 — Baseline | 0–3 months | A second runner installed the candidate kit and verified the partner fixture and two owned staging CA cutovers offline. [Verified candidate](https://github.com/iamfatness/Trustspan/actions/runs/46801857404) | Repeat the baseline for each candidate. |
-| 1 — Trust Graph | 3–6 months | The approved fixture records Unknown trace coverage before acknowledgment, the same signed partner declaration through recovery, and closure after the signed order acknowledgment. The preflight reports Smartscape visibility separately from trace coverage. [Packaged partner scenario](https://github.com/iamfatness/Trustspan/actions/runs/46801857404) | Confirm scoped connectors, the customer-owned target, the accountable workflow owner, and partner approval. Repeat the sequence on the approved workflow. |
+| 0 — Baseline | 0–3 months | A second runner installed the candidate kit and verified the partner fixture and two owned staging CA cutovers offline. [Verified candidate](https://github.com/iamfatness/Trustspan/actions/runs/46816298585) | Repeat the baseline for each candidate. |
+| 1 — Trust Graph | 3–6 months | Both signed fixture graphs match the approved order route, including the healthy control branch. The verifier confirms Unknown trace coverage while the order is pending, the same declared link through recovery, and closure after acknowledgment of that order. [Packaged partner scenario](https://github.com/iamfatness/Trustspan/actions/runs/46816298585) | Confirm scoped connectors, the customer-owned target, the accountable workflow owner, and partner approval. Repeat the sequence on the approved workflow. |
 | 2 — Impact & Dual-Trust | 6–9 months | Two owned staging clusters demonstrate the shared CA hold and approval. In fixtures, the signed inventory agrees with workflow health per observer, and the reload review verifies effective use while retaining the external partner's Unknown coverage. [Packaged cutovers and fixture evidence](https://github.com/iamfatness/Trustspan/actions/runs/46799980096) | Qualify the enrolled customer consumers and their runtime gaps. Collect transition measurements on representative traffic. |
 | 3 — Identity & Agents | 9–12 months | The federation fixture verifies a stale signing-key cache, a failed checkout, an unaffected control, and recovery after acknowledgment and predecessor rejection. [Packaged federation drill](https://github.com/iamfatness/Trustspan/actions/runs/46755989069) | Qualify the pilot issuer and downstream verifier under the approved business workflow. |
-| 4 — Platform & Maturity | 12–18 months | A standalone v1 example signer restored graph confidence after source expiry in the packaged fixture. The release kit also includes the schema and keyless payload check. [Adapter fixture](https://github.com/iamfatness/Trustspan/actions/runs/46788815458) · [Support matrix](trust-observability-support.md) | An independent team must implement an adapter, enroll a workflow, investigate a controlled failure, and verify its export. |
-| 5 — Scale | 18+ months | Pilot measures have operational definitions. [Measures](trust-observability-plan.md#pilot-and-measurement) | Establish capacity, retention, and service objectives from customer pilot data. |
+| 4 — Platform & Maturity | 12–18 months | The v1 example signer restored graph confidence after source expiry in a packaged fixture. An owned staging Helm upgrade preserved the original signed release and incident history and verified recovery of the same checkout. [Adapter fixture](https://github.com/iamfatness/Trustspan/actions/runs/46788815458) · [Upgrade evidence](https://github.com/iamfatness/Trustspan/actions/runs/46815939309) · [Support matrix](trust-observability-support.md) | An independent team must implement an adapter, enroll a workflow, investigate a controlled failure, and verify its export. |
+| 5 — Scale | 18+ months | Pilot measures have operational definitions. The packaged backup rehearsal verifies signed per-target workflow record and payload byte counts with a cutoff for dated observations. [Measures](trust-observability-plan.md#pilot-and-measurement) · [Evidence footprint](coordinator-backup.md#measure-stored-workflow-evidence) | Establish capacity, retention, and service objectives from customer pilot data. |
 
 ## Decision Points (Make Explicitly)
 
