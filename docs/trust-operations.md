@@ -651,6 +651,12 @@ For an independent TLS review, send the usual transition query to `POST /api/v1/
 node src/trust-verify.mjs trust-transition transition.json verification.json
 ~~~
 
+For a live cohort coverage review, capture [signed workflow health](#rehearse-promote-recover-and-verify) at or after the transition window ends while the same workflow revision and policy are active. Compare the signed health export with the transition report that includes probe receipts. The review checks the monitoring window and every enrolled path, observer, and location key. It retains empty, stale, and truncated cohort results alongside the verified counts.
+
+```sh
+node src/trust-transition-coverage.mjs transition.json workflow-health.json verification.json
+```
+
 ### Track what each consumer loaded
 
 In **Trust health**, open a discovered workflow and expand **Trust consumers** on a required path. Add a consumer for each store or instance that should participate in retirement. Choose its observer location when the path has enrolled locations, store type, and refresh method. Pin the key digests for the issuer, distribution source, and runtime collector. Add their public keys to the target evidence enrollment. A consumer may be enrolled before its sources are available. Trustspan shows the missing source and holds replacement verification until it has evidence.
