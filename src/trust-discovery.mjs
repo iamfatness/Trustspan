@@ -25,6 +25,14 @@ class ConnectorHttpError extends Error {
   }
 }
 
+function traceQueryFailure(error) {
+  if (error instanceof IncompleteGrailResult) return error.reason;
+  if (error instanceof ConnectorHttpError && error.status === 403) return 'access-denied';
+  if (error?.name === 'TimeoutError' || (error instanceof ConnectorHttpError &&
+    (error.status === 408 || error.status === 429 || error.status >= 500))) return 'unavailable';
+  throw error;
+}
+
 function origin(value) {
   const parsed = new URL(value);
   assert.equal(parsed.protocol, 'https:', 'Connector URLs must use HTTPS');
@@ -154,12 +162,18 @@ export async function preflightDynatrace(config, { fetcher = fetch, env = proces
     token, fetcher);
   assert.ok(services.length === 1 && services[0].service === entity,
     'The pilot service is not visible. Check the Smartscape ID and identity scope.');
-  const spans = await queryGrail(config, 'fetch spans, from: -30m | filter dt.smartscape.service == ' + selector +
-    ' | summarize count = count()', token, fetcher);
+  const result = { schemaVersion: 1, origin: base, entity, serviceVisible: true, windowMinutes: 30 };
+  let spans;
+  try {
+    spans = await queryGrail(config, 'fetch spans, from: -30m | filter dt.smartscape.service == ' + selector +
+      ' | summarize count = count()', token, fetcher);
+  } catch (error) {
+    return { ...result, traceCoverage: 'unknown', traceCoverageReason: traceQueryFailure(error) };
+  }
   assert.ok(spans.length === 1 && Number.isSafeInteger(spans[0].count) && spans[0].count >= 0,
     'Dynatrace did not return a span count');
-  return { schemaVersion: 1, origin: base, entity, serviceVisible: true,
-    traceCoverage: spans[0].count > 0 ? 'observed' : 'unknown', windowMinutes: 30 };
+  return spans[0].count > 0 ? { ...result, traceCoverage: 'observed' } :
+    { ...result, traceCoverage: 'unknown', traceCoverageReason: 'empty' };
 }
 
 async function fetchCmdb(serviceNow, fetcher, token) {
@@ -291,15 +305,7 @@ export async function fetchDiscovery(config, { fetcher = fetch, env = process.en
     queryGrail(dynatrace, topologyQuery, dynatraceCredential, fetcher),
     queryGrail(dynatrace, traceQuery, dynatraceCredential, fetcher).then(spans => ({
       spans, ...(!spans.length && { traceCoverage: { status: 'unknown', reason: 'empty' } }),
-    }), error => {
-      let reason;
-      if (error instanceof IncompleteGrailResult) reason = error.reason;
-      else if (error instanceof ConnectorHttpError && error.status === 403) reason = 'access-denied';
-      else if (error?.name === 'TimeoutError' || (error instanceof ConnectorHttpError &&
-        (error.status === 408 || error.status === 429 || error.status >= 500))) reason = 'unavailable';
-      else throw error;
-      return { spans: [], traceCoverage: { status: 'unknown', reason } };
-    }),
+    }), error => ({ spans: [], traceCoverage: { status: 'unknown', reason: traceQueryFailure(error) } })),
     cmdbResult,
     syntheticQuery ? queryGrail(dynatrace, syntheticQuery, dynatraceCredential, fetcher) : Promise.resolve([]),
   ]);
