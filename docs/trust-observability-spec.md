@@ -2,6 +2,8 @@
 
 These requirements describe the target platform. The [product plan](trust-observability-plan.md) sets delivery order. The [coverage and gap analysis](trust-observability-gap-analysis.md) and [operator guide](trust-operations.md) track implementation and qualification.
 
+The [certificate deployment and issuance specification](certificate-deployment-spec.md) extends the change model with issuer and deployment adapter requirements.
+
 ## Operator workflow
 
 1. Enroll a target and connect sources with target-scoped access. Start from a service, route, or declared workflow and review discovered paths and owners. Confirm the workflow outcome, required observer locations, and policy.
