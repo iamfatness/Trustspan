@@ -95,7 +95,21 @@ async function generate(file, sourceRevision) {
       }
     }
     const report = transitionReport(trust, targetId, { workflow: workflowId, purpose, lane: 'live', policy,
-      from: new Date(start).toISOString(), to: null, selections }).evidence;
+      from: new Date(start).toISOString(), to: null, selections, includeReceipts: true }).evidence;
+    const scope = verificationScope(verification);
+    assert.equal(verifyTrustExport(report, 'trust-transition', scope).probeReceiptsVerified, probes.length);
+    const changed = openSignedEnvelope(report, 'trust-transition', [scope.coordinator]).payload;
+    const sample = changed.cohorts[0].samples.find(item => item.selection === selections.legacy[0]);
+    sample.selection = selections.successor[0];
+    changed.cohorts[0].counts.legacy--;
+    changed.cohorts[0].counts.successor++;
+    changed.totals.legacy--;
+    changed.totals.successor++;
+    assert.throws(() => verifyTrustExport(seal(changed, coordinator.privateKey), 'trust-transition', scope),
+      /selection differs from the signed probe receipt/);
+    delete changed.probeReceipts[sample.observationSha256];
+    assert.throws(() => verifyTrustExport(seal(changed, coordinator.privateKey), 'trust-transition', scope),
+      /Missing or mismatched transition probe receipt/);
     const observerIds = Object.fromEntries([...observers].map(([location, pair]) => [location, evidenceKeyId(pair.publicKey)]));
     const evidence = seal({ schemaVersion: 1, kind: 'negotiated-tls-transition', evidenceClass: 'fixture',
       sourceRevision, path, observerIds, report, probes }, coordinator.privateKey);
@@ -124,6 +138,7 @@ function verify(file, sourceRevision) {
   assert.equal(new Set(Object.values(payload.observerIds)).size, locations.length);
   const documents = new Map(payload.probes.map(probe => [hash(probe), probe]));
   assert.equal(documents.size, payload.probes.length);
+  if (report.probeReceipts) assert.equal(summary.probeReceiptsVerified, documents.size);
   for (const cohort of report.cohorts) {
     assert.equal(cohort.path, payload.path);
     assert.equal(cohort.freshness, 'current');
@@ -155,7 +170,8 @@ function verify(file, sourceRevision) {
   }
   assert.equal(documents.size, 0, 'Unused signed handshake receipt');
   console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevision, version: report.workflow.version,
-    observers: locations, freshnessSeconds: report.maxAgeSeconds, totals: summary.totals }));
+    observers: locations, freshnessSeconds: report.maxAgeSeconds, totals: summary.totals,
+    ...(report.probeReceipts && { probeReceiptsVerified: summary.probeReceiptsVerified }) }));
 }
 
 const [mode, file, sourceRevision, ...extra] = process.argv.slice(2);

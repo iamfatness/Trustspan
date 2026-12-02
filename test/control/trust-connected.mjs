@@ -759,6 +759,13 @@ try {
   const modifiedTransition = openSignedEnvelope(transition.evidence, 'trust-transition', [verifying.coordinator]).payload;
   modifiedTransition.totals.successor++;
   assert.throws(() => verifyTrustExport(seal(modifiedTransition, coordinator.privateKey), 'trust-transition', verifying), /totals differ/);
+  const tlsTransitionResponse = await setup('transitions', 'operator', { workflow: workflow.id, purpose: 'tls-server-public-key',
+    lane: 'live', policy: null, from: new Date(Date.now() - 60_000).toISOString(), to: null,
+    selections: { legacy: ['rsa:2048'], successor: [], hybrid: [] }, includeReceipts: true });
+  assert.equal(tlsTransitionResponse.status, 200);
+  const tlsTransition = await tlsTransitionResponse.json();
+  assert.ok(tlsTransition.totals.attempts > 0);
+  assert.equal(verifyTrustExport(tlsTransition.evidence, 'trust-transition', verifying).probeReceiptsVerified, tlsTransition.totals.attempts);
 
   if (process.env.TRUSTSPAN_DELEGATED_ACTION_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_DELEGATED_ACTION_EVIDENCE, JSON.stringify({
