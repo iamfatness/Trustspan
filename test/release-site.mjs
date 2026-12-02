@@ -33,6 +33,17 @@ assert.match(html, /href="\/evidence\/partner-order-outage\.json"/);
 const partnerOutageResponse = get('/evidence/partner-order-outage.json');
 assert.equal(partnerOutageResponse.status, 200);
 const partnerOutage = verifyPartnerOutage(await partnerOutageResponse.json(), 'dba393dcc96720f9bb7a7818f5b8736163320260', true);
+const digiLifecyclePath = '/evidence/digicert-lifecycle.json';
+assert.ok(html.includes('href="' + digiLifecyclePath + '"'));
+const digiLifecycle = await get(digiLifecyclePath).json();
+const digiLifecycleScope = verificationScope(digiLifecycle.verification);
+const digiSigned = stage => openSignedEnvelope(digiLifecycle[stage], 'issuer-action-report', [digiLifecycleScope.coordinator]).payload;
+for (const stage of ['reissued', 'revoked']) {
+  assert.equal(digiSigned(stage).status, 'provider-applied');
+  assert.equal(digiSigned(stage).client, 'verified');
+}
+assert.equal(digiSigned('revoked').proposal.replacementFingerprint, digiSigned('reissued').providerResult.fingerprint);
+assert.ok(digiSigned('revoked').preparation.length);
 assert.equal(partnerOutage.evidenceClass, 'fixture');
 for (const field of ['recoveryVerified', 'observerGapVerified', 'pendingTraceCoverageVerified', 'signedEnrollmentVerified',
   'connectorPreflightsVerified']) assert.equal(partnerOutage[field], true, field);
@@ -734,9 +745,9 @@ assert.ok(release, 'Missing 1.1 release section');
 assert.match(release, /\/releases\/tag\/v1\.1\.0/);
 assert.match(release, /\/releases\/download\/v1\.1\.0\/trustspan-release-evidence\.zip/);
 assert.match(release, /\/blob\/v1\.1\.0\/docs\/candidate-package\.md/);
-const candidateDownload = /href="https:\/\/github\.com\/iamfatness\/Trustspan\/releases\/tag\/v2\.0\.0-rc\.23">Download Trustspan 2\.0 RC 23<\/a>/;
+const candidateDownload = /href="https:\/\/github\.com\/iamfatness\/Trustspan\/releases\/tag\/v2\.0\.0-rc\.24">Download Trustspan 2\.0 RC 24<\/a>/;
 for (const page of [home, platform, release]) assert.match(page, candidateDownload);
-assert.match(release, /v2\.0\.0-rc\.23\/docs\/candidate-package\.md#enterprise-operator-candidate/);
+assert.match(release, /v2\.0\.0-rc\.24\/docs\/candidate-package\.md#enterprise-operator-candidate/);
 assert.match(release, /standby serves signed incident history during a guarded restore/);
 assert.match(release, /five-minute synthetic load run accepted 18,252 signed checks/);
 assert.match(release, /refreshes selected inventory at export time and verifies target access/);

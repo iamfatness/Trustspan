@@ -28,6 +28,7 @@ export const scenarios = [
     environment: 'Production', status: 'Change needed', tone: 'pending',
     impact: 'The current certificate still works. The team needs to replace and retire it without interrupting supplier access.',
     href: '#digicert', type: 'Change',
+    evidenceLink: '/evidence/digicert-lifecycle.json',
     firstAction: 'Compare the enrolled CertCentral order with the leaf observed by East and West clients. Prepare a CSR with a new key for the same hostname.',
     pendingStatus: { 3: 'Issued · deployment pending', 4: 'Deployed · client checks pending' },
     pendingFeedback: { 4: 'Retirement held. Verify the exact replacement and supplier sign-in in both regions.' },
