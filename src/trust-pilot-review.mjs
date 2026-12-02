@@ -41,7 +41,12 @@ function validateEnrollment(enrollment, scope) {
 
 function openPilotEnrollment(document, scope) {
   const { signer, payload } = openSignedEnvelope(document, 'trust-pilot-enrollment', scope.trust.approvalKeys);
-  requireShape(payload, ['schemaVersion', 'kind', 'enrollment', 'evidenceClass', 'workflowOwner', 'authorizationSha256', 'approvedAt']);
+  requireShape(payload, ['schemaVersion', 'kind', 'enrollment', 'evidenceClass', 'workflowOwner', 'authorizationSha256', 'approvedAt',
+    ...(Object.hasOwn(payload, 'preflightSha256') ? ['preflightSha256'] : [])]);
+  if (Object.hasOwn(payload, 'preflightSha256')) {
+    requireShape(payload.preflightSha256, ['dynatrace', 'serviceNow']);
+    for (const report of Object.values(payload.preflightSha256)) assert.match(report, sha256);
+  }
   validateEnrollment(payload.enrollment, scope);
   assert.equal(payload.enrollment.schemaVersion, 2, 'Signed enrollment requires the v2 pilot plan');
   assert.ok(['fixture', 'owned-staging', 'live-customer'].includes(payload.evidenceClass), 'Unknown pilot evidence class');
@@ -54,7 +59,8 @@ function openPilotEnrollment(document, scope) {
 }
 
 export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
-  requireShape(plan, ['enrollment', 'evidenceClass', 'workflowOwner', 'authorizationSha256']);
+  requireShape(plan, ['enrollment', 'evidenceClass', 'workflowOwner', 'authorizationSha256',
+    ...(Object.hasOwn(plan, 'preflightSha256') ? ['preflightSha256'] : [])]);
   const document = seal({ ...plan, schemaVersion: 1, kind: 'trust-pilot-enrollment', approvedAt: new Date(now).toISOString() }, key);
   openPilotEnrollment(document, scope);
   return document;
@@ -65,11 +71,18 @@ function verifyAuthorizationDigest(authorizationSha256, authorization) {
   assert.equal(digest(authorization), authorizationSha256, 'The authorization record does not match the reviewed digest');
 }
 
-export function verifyPilotReview(plan, { baseline, pending, recovery, graph: dependencyGraph, pendingGraph, authorization }, scope, now = Date.now()) {
+export function verifyPilotReview(plan, { baseline, pending, recovery, graph: dependencyGraph, pendingGraph, authorization, preflights },
+  scope, now = Date.now()) {
   const approval = plan && Object.hasOwn(plan, 'protected') ? openPilotEnrollment(plan, scope) : null;
   const enrollment = approval ? approval.enrollment : plan;
   if (!approval) validateEnrollment(enrollment, scope);
   if (authorization !== undefined) verifyAuthorizationDigest(approval?.authorizationSha256, authorization);
+  let connectorReview;
+  if (preflights !== undefined) {
+    assert.ok(approval?.preflightSha256, 'The signed pilot enrollment does not bind connector preflights');
+    connectorReview = reviewPilotConnectors(preflights.dynatrace, preflights.serviceNow);
+    assert.deepEqual(connectorReview.preflightSha256, approval.preflightSha256, 'Connector reports differ from the signed pilot enrollment');
+  }
   assert.equal(Boolean(pendingGraph), enrollment.schemaVersion === 2, 'Pilot enrollment v2 requires a pending dependency graph');
   const { paths } = enrollment;
   const signed = (document, kind) => {
@@ -175,6 +188,8 @@ export function verifyPilotReview(plan, { baseline, pending, recovery, graph: de
     ...(approval && { workflowOwner: approval.workflowOwner, authorizationSha256: approval.authorizationSha256,
       approvedAt: approval.approvedAt, approver: approval.approver }),
     ...(authorization !== undefined && { authorizationRecordVerified: true }),
+    ...(approval?.preflightSha256 && { preflightSha256: approval.preflightSha256, connectorPreflightsVerified: Boolean(connectorReview) }),
+    ...(connectorReview && { connectorReview }),
     version: enrollment.version, policy: enrollment.policy, supportGroup: enrollment.supportGroup, incident: incident.id,
     orderAcknowledgedAt: recovered.outcome.observedAt, recoveryVerifiedAt: closure.at, manualDependencyRecorded: Boolean(manual),
     internalObserverGap: { ...paths.internal, graphAt: graph.at },
@@ -189,10 +204,16 @@ export function verifyPilotReview(plan, { baseline, pending, recovery, graph: de
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
-    const { positionals: args, values } = parseArgs({ allowPositionals: true, options: { authorization: { type: 'string' } } });
+    const { positionals: args, values } = parseArgs({ allowPositionals: true, options: {
+      authorization: { type: 'string' }, dynatrace: { type: 'string' }, servicenow: { type: 'string' },
+    } });
+    const { dynatrace: dynatraceFile, servicenow: serviceNowFile } = values;
+    assert.equal(dynatraceFile !== undefined, serviceNowFile !== undefined, 'Supply both --dynatrace and --servicenow reports');
+    const preflights = dynatraceFile === undefined ? undefined :
+      { dynatrace: read(dynatraceFile), serviceNow: read(serviceNowFile) };
     if (args[0] === 'connectors') {
       const [, dynatrace, serviceNow, ...extra] = args;
-      assert.ok(dynatrace && serviceNow && !extra.length && values.authorization === undefined,
+      assert.ok(dynatrace && serviceNow && !extra.length && values.authorization === undefined && !preflights,
         'Usage: node src/trust-pilot-review.mjs connectors dynatrace-result.json servicenow-result.json');
       console.log(JSON.stringify(reviewPilotConnectors(read(dynatrace), read(serviceNow))));
     } else if (args[0] === 'approve') {
@@ -201,7 +222,11 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
         'Usage: node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approver.pem [--authorization FILE]');
       const draft = read(plan);
       if (values.authorization !== undefined) verifyAuthorizationDigest(draft.authorizationSha256, readFileSync(values.authorization));
-      console.log(JSON.stringify(approvePilotEnrollment(draft, readFileSync(key, 'utf8'), verificationScope(read(verification)))));
+      assert.ok(!Object.hasOwn(draft, 'preflightSha256'), 'Supply connector reports with --dynatrace and --servicenow');
+      const connectorReview = preflights && reviewPilotConnectors(preflights.dynatrace, preflights.serviceNow);
+      console.log(JSON.stringify(approvePilotEnrollment({
+        ...draft, ...(connectorReview && { preflightSha256: connectorReview.preflightSha256 }),
+      }, readFileSync(key, 'utf8'), verificationScope(read(verification)))));
     } else {
       const [plan, verification, baseline, pending, recovery, graph, pendingGraph, ...extra] = args;
       assert.ok(plan && verification && baseline && pending && recovery && graph && !extra.length,
@@ -210,6 +235,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
         baseline: read(baseline), pending: read(pending), recovery: read(recovery), graph: read(graph),
         ...(pendingGraph && { pendingGraph: read(pendingGraph) }),
         ...(values.authorization !== undefined && { authorization: readFileSync(values.authorization) }),
+        preflights,
       }, verificationScope(read(verification)))));
     }
   } catch (error) {

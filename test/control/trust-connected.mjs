@@ -844,9 +844,18 @@ try {
   const authorization = canonicalJSON(partnerScenario);
   const authorizationFile = files('pilot-authorization.json', authorization);
   const pilotVerification = files('pilot-verification.json', verification);
+  const preflightIngress = 'SERVICE-0123456789ABCDEF';
+  const pilotPreflights = {
+    dynatrace: { schemaVersion: 1, origin: 'https://pilot.dynatrace.example', entity: preflightIngress, serviceVisible: true,
+      traceCoverage: 'unknown', traceCoverageReason: 'sampled', spanCount: null },
+    serviceNow: { schemaVersion: 1, origin: 'https://pilot.servicenow.example', entryEntity: preflightIngress,
+      entryCiId: ciId('order-gateway'), entryCorrelation: 'matched', ownershipReady: true, links: [] },
+  };
+  const preflightArgs = ['--dynatrace', files('pilot-dynatrace.json', pilotPreflights.dynatrace),
+    '--servicenow', files('pilot-servicenow.json', pilotPreflights.serviceNow)];
   const pilotEnrollment = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-review.mjs', 'approve',
     files('pilot-plan.json', pilotPlan), pilotVerification, files('pilot-approver.pem', approver.privateKey),
-    '--authorization', authorizationFile], { encoding: 'utf8' }));
+    '--authorization', authorizationFile, ...preflightArgs], { encoding: 'utf8' }));
   const partnerApi = (action, input) => api('/' + partnerWorkflowId + '/' + action, input);
   await partnerApi('monitor', { version: partnerWorkflow.version, policy: partnerPolicy });
   const internalKey = files('internal-observer.pem', internalObserver.privateKey);
@@ -990,10 +999,16 @@ try {
     files('approved-pilot.json', pilotEnrollment), pilotVerification,
     files('pilot-baseline.json', baselineHealth), files('pilot-pending.json', waitingForOrder),
     files('pilot-incident.json', partnerRecovery), files('pilot-graph.json', dependencyGraph),
-    files('pilot-pending-graph.json', pendingGraph), '--authorization', authorizationFile],
+    files('pilot-pending-graph.json', pendingGraph), '--authorization', authorizationFile, ...preflightArgs],
   { encoding: 'utf8' }));
   assert.equal(pilotReview.manualDependencyRecorded, true);
   assert.equal(pilotReview.authorizationRecordVerified, true);
+  assert.equal(pilotReview.connectorPreflightsVerified, true);
+  assert.equal(pilotReview.connectorReview.ingressCorrelation, 'matched');
+  assert.equal(verifyPilotReview(pilotEnrollment, pilotSnapshots, verifying).connectorPreflightsVerified, false);
+  const changedPreflights = { ...pilotPreflights, serviceNow: { ...pilotPreflights.serviceNow, ownershipReady: false } };
+  assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, preflights: changedPreflights }, verifying),
+    /Connector reports differ from the signed pilot enrollment/);
   assert.equal(pilotReview.pendingCoverage.workflowRevision, partnerWorkflow.version);
   assert.equal(pilotReview.pendingCoverage.missingEvidencePairs, 1);
   assert.deepEqual(pilotReview.incidentMetrics, measures);
@@ -1062,13 +1077,13 @@ try {
         evidenceClass: partnerScenario.evidenceClass, manifestSha256: hash(partnerScenario),
         sourceRevision: process.env.GITHUB_SHA ?? null, workflowRevision: partnerWorkflow.version,
         evidenceSha256: hash({ baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
-          pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment }) }, coordinator.privateKey),
+          pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights }) }, coordinator.privateKey),
       verification, manifest: { workflow: partnerWorkflowId, version: partnerWorkflow.version, policy: partnerPolicy,
         paths: { gateway: gatewayPath.id, partner: partnerPath.id, control: controlPath.id, internal: internalPath.id },
         internalVantage, supportGroup: partnerOwner,
         outcome: partnerOutcome.assertion, verify: 'node src/trust-verify.mjs <kind> <report.json> <verification.json>' },
       baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
-      pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment,
+      pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights,
     }, null, 2) + '\n');
   }
 
