@@ -884,7 +884,7 @@ The reviewer supplies the expected enrollment and trusted target verification fi
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "targetSha256": "<target digest>",
   "workflow": "partner-orders",
   "version": "<workflow revision digest>",
@@ -901,13 +901,13 @@ The reviewer supplies the expected enrollment and trusted target verification fi
 }
 ```
 
-Capture a signed workflow-health export before the failure and another while the verifier has recovered but the order is still awaiting acknowledgment. After verified recovery, download the signed incident and a graph impact export tracing dependencies from the workflow entry. Include the agreed internal observer gap. Set `manualDependency` when the approved enrollment calls for a signed operator declaration.
+Capture a signed workflow-health export before the failure and another while the verifier has recovered but the order is still awaiting acknowledgment. While the order is pending, refresh discovery to capture incomplete trace coverage and export the dependency graph from the workflow entry. After verified recovery, download the signed incident and a second dependency graph with the agreed internal observer gap. Set `manualDependency` when the approved enrollment calls for a signed operator declaration. Both graph exports must carry the same signed declaration when it is required.
 
 ```sh
-node src/trust-pilot-review.mjs pilot.json verification.json baseline.json pending.json incident.json graph.json
+node src/trust-pilot-review.mjs pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json
 ```
 
-The verifier checks the target, workflow revision and policy across the exports. It verifies the healthy control, affected partner observer, responsible support group, and application acknowledgment for the same pending order. The output records baseline coverage, the recovery time, the internal observer gap, and digests of the source exports.
+The verifier checks the target, workflow revision and policy across the exports. It verifies the healthy control, affected partner observer, responsible support group, and application acknowledgment for the same pending order. The output records baseline coverage, the recovery time, the internal observer gap, incomplete trace coverage captured before acknowledgment, and digests of the source exports. Historical v1 enrollment files can still be verified with the original four exports.
 
 ### Measure workflow coverage offline
 

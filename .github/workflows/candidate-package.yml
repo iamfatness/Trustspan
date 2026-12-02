@@ -86,7 +86,7 @@ jobs:
           )
           node test/control/verify-matrix.mjs rehearsal "$GITHUB_SHA"
           node test/control/verify-rsa-matrix.mjs rsa "$GITHUB_SHA"
-          node test/control/verify-partner-outage.mjs rehearsal/partner-order-outage.json "$GITHUB_SHA" --require-pilot-evidence
+          node test/control/verify-partner-outage.mjs rehearsal/partner-order-outage.json "$GITHUB_SHA" --require-pending-graph
           node test/control/verify-delegated-action.mjs rehearsal/delegated-agent-action.json "$GITHUB_SHA"
           node test/control/verify-recovery-scenarios.mjs rehearsal "$GITHUB_SHA" --require-signed-cbom
           node test/control/verify-reload-drill.mjs rehearsal/process-reload-drill.json "$GITHUB_SHA"
@@ -213,8 +213,8 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/rsa-evidence,dst=/rsa,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/installed-partner-outage.json,dst=/installed-partner-outage.json,readonly" \
             --workdir /kit --entrypoint sh "trustspan-coordinator:$RELEASE_VERSION" -ec '
-              node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-pilot-evidence
-              node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-pilot-evidence
+              node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-pending-graph
+              node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-pending-graph
               node test/control/verify-rsa-matrix.mjs /rsa "$1"
               node test/control/verify-reload-drill.mjs /proof/process-reload-drill.json "$1"
               node test/control/verify-reload-drill.mjs /proof/installed-process-reload-drill.json "$1"
