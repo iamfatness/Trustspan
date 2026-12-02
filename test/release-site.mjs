@@ -37,10 +37,11 @@ const digiLifecyclePath = '/evidence/digicert-lifecycle.json';
 assert.ok(html.includes('href="' + digiLifecyclePath + '"'));
 const digiLifecycle = await get(digiLifecyclePath).json();
 const digiLifecycleScope = verificationScope(digiLifecycle.verification);
-for (const stage of ['reissued', 'revoked']) {
-  assert.equal(verifyTrustExport(digiLifecycle[stage], 'issuer-action-report', digiLifecycleScope).client, 'verified');
-}
 const digiSigned = stage => openSignedEnvelope(digiLifecycle[stage], 'issuer-action-report', [digiLifecycleScope.coordinator]).payload;
+for (const stage of ['reissued', 'revoked']) {
+  assert.equal(digiSigned(stage).status, 'provider-applied');
+  assert.equal(digiSigned(stage).client, 'verified');
+}
 assert.equal(digiSigned('revoked').proposal.replacementFingerprint, digiSigned('reissued').providerResult.fingerprint);
 assert.ok(digiSigned('revoked').preparation.length);
 assert.equal(partnerOutage.evidenceClass, 'fixture');
