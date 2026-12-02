@@ -903,6 +903,14 @@ try {
   assert.equal(verifyHealth(waitingForOrder).status, 'unverified');
   assert.equal(currentCheck(waitingForOrder, partnerPath).decisions[0].status, 'accepted');
   assert.equal(currentCheck(waitingForOrder, partnerPath).outcome.status, 'missing');
+  const waitingGraph = await (await setup('graph?workflow=' + partnerWorkflowId, 'operator')).json();
+  assert.equal(waitingGraph.traceCoverage.reason, 'sampled');
+  const pendingGraphResponse = await setup('graph-impact?workflow=' + partnerWorkflowId, 'operator', {
+    revision: waitingGraph.revision, subject: waitingGraph.root, direction: 'dependencies', action: 'rotate',
+  });
+  assert.equal(pendingGraphResponse.status, 200);
+  const { evidence: pendingGraph } = await pendingGraphResponse.json();
+  verifyTrustExport(pendingGraph, 'trust-graph-impact', verifying);
   acknowledgeOrders = true;
   await acknowledge();
   await partnerCard('trust-incident-recovered');
@@ -991,12 +999,13 @@ try {
         evidenceClass: partnerScenario.evidenceClass, manifestSha256: hash(partnerScenario),
         sourceRevision: process.env.GITHUB_SHA ?? null, workflowRevision: partnerWorkflow.version,
         evidenceSha256: hash({ baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
-          dependencyGraph, signedCbom, traceOutageGraph }) }, coordinator.privateKey),
+          pendingGraph, dependencyGraph, signedCbom, traceOutageGraph }) }, coordinator.privateKey),
       verification, manifest: { workflow: partnerWorkflowId, version: partnerWorkflow.version, policy: partnerPolicy,
         paths: { gateway: gatewayPath.id, partner: partnerPath.id, control: controlPath.id, internal: internalPath.id },
         internalVantage, supportGroup: partnerOwner,
         outcome: partnerOutcome.assertion, verify: 'node src/trust-verify.mjs <kind> <report.json> <verification.json>' },
-      baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver, dependencyGraph, signedCbom, traceOutageGraph,
+      baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
+      pendingGraph, dependencyGraph, signedCbom, traceOutageGraph,
     }, null, 2) + '\n');
   }
 

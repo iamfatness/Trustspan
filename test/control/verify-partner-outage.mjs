@@ -26,6 +26,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
       evidenceSha256: hash({ transportFailed: report.transportFailed, deniedPartner: report.deniedPartner,
         waitingForOrder: report.waitingForOrder, partnerRecovery: report.partnerRecovery, missingObserver: report.missingObserver,
         ...(report.baselineHealth && { baselineHealth: report.baselineHealth }),
+        ...(report.pendingGraph && { pendingGraph: report.pendingGraph }),
         ...(report.dependencyGraph && { dependencyGraph: report.dependencyGraph }),
         ...(report.signedCbom && { signedCbom: report.signedCbom }),
         ...(report.traceOutageGraph && { traceOutageGraph: report.traceOutageGraph }) }),
@@ -174,16 +175,25 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
       edge.sources.some(source => source.kind === 'manual' && source.status === 'declared' && source.reference)));
   }
   let pilotReviewVerified = false;
+  let pendingTraceCoverageVerified = false;
   if (report.baselineHealth) {
-    const enrollment = { schemaVersion: 1, targetSha256: scope.selected.targetSha256, workflow: manifest.workflow,
+    const enrollment = { schemaVersion: report.pendingGraph ? 2 : 1, targetSha256: scope.selected.targetSha256, workflow: manifest.workflow,
       version: manifest.version, policy: manifest.policy, supportGroup: manifest.supportGroup, outcome: manifest.outcome,
       manualDependency: true, paths: Object.fromEntries(Object.entries(manifest.paths).map(([role, path]) =>
         [role === 'gateway' ? 'ingress' : role, { path, observer: scenario.observerLocations[role][0] }])) };
-    const snapshots = { baseline: report.baselineHealth, pending: report.waitingForOrder, recovery: report.partnerRecovery, graph: report.dependencyGraph };
+    const snapshots = { baseline: report.baselineHealth, pending: report.waitingForOrder, recovery: report.partnerRecovery,
+      graph: report.dependencyGraph, pendingGraph: report.pendingGraph };
     const pilot = verifyPilotReview(enrollment, snapshots, scope);
     assert.equal(pilot.orderAcknowledgedAt, restored.outcome.observedAt);
     assert.equal(pilot.baselineCoverage.coveredPercent, 100);
     assert.throws(() => verifyPilotReview(enrollment, { ...snapshots, pending: report.deniedPartner }, scope), /accepted verifier observation/);
+    if (report.pendingGraph) {
+      assert.equal(pilot.pendingTraceCoverage.reason, 'sampled');
+      assert.throws(() => verifyPilotReview(enrollment, { ...snapshots, pendingGraph: undefined }, scope), /requires a pending dependency graph/);
+      assert.throws(() => verifyPilotReview(enrollment, { ...snapshots, pendingGraph: report.dependencyGraph }, scope),
+        /captured while the pilot order was awaiting acknowledgment/);
+      pendingTraceCoverageVerified = true;
+    }
     pilotReviewVerified = true;
   }
   return { workflow: manifest.workflow, recoveryVerified: true, observerGapVerified: true,
@@ -191,20 +201,24 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     ...(manualDeclarationReceiptVerified && { manualDeclarationReceiptVerified }),
     ...(report.signedCbom && { cbomCoverageVerified: true }),
     ...(report.traceOutageGraph && { traceOutageVerified: true }),
-    ...(pilotReviewVerified && { pilotReviewVerified }) };
+    ...(pilotReviewVerified && { pilotReviewVerified }),
+    ...(pendingTraceCoverageVerified && { pendingTraceCoverageVerified }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [report, source, flag, ...extra] = process.argv.slice(2);
-  assert.ok(report && !extra.length && (flag === undefined || ['--require-binding', '--require-graph', '--require-pilot-evidence'].includes(flag)),
-    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-binding|--require-graph|--require-pilot-evidence]');
+  assert.ok(report && !extra.length &&
+    (flag === undefined || ['--require-binding', '--require-graph', '--require-pilot-evidence', '--require-pending-graph'].includes(flag)),
+  'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-binding|--require-graph|--require-pilot-evidence|--require-pending-graph]');
   const evidence = JSON.parse(readFileSync(report, 'utf8'));
-  if (flag === '--require-graph' || flag === '--require-pilot-evidence') {
+  const requirePilotEvidence = flag === '--require-pilot-evidence' || flag === '--require-pending-graph';
+  if (flag === '--require-graph' || requirePilotEvidence) {
     assert.ok(evidence.dependencyGraph, 'Missing signed dependency graph');
   }
-  if (flag === '--require-pilot-evidence') assert.ok(evidence.signedCbom, 'Missing signed CBOM');
+  if (requirePilotEvidence) assert.ok(evidence.signedCbom, 'Missing signed CBOM');
   const result = verifyPartnerOutage(evidence, source, flag !== undefined);
-  if (flag === '--require-pilot-evidence') {
+  if (flag === '--require-pending-graph') assert.ok(result.pendingTraceCoverageVerified, 'Missing signed pending trace coverage');
+  if (requirePilotEvidence) {
     assert.ok(result.manualDeclarationReceiptVerified, 'Missing signed manual path declaration');
     assert.ok(result.pilotReviewVerified, 'Missing verified pilot baseline and recovery sequence');
     assert.ok(result.traceOutageVerified, 'Missing signed trace outage graph');

@@ -16,10 +16,11 @@ function checkAt(snapshot, pair) {
   return { ...check, supportGroup: path.owner?.id ?? null, path: path.path };
 }
 
-export function verifyPilotReview(enrollment, { baseline, pending, recovery, graph: dependencyGraph }, scope, now = Date.now()) {
+export function verifyPilotReview(enrollment, { baseline, pending, recovery, graph: dependencyGraph, pendingGraph }, scope, now = Date.now()) {
   requireShape(enrollment, ['schemaVersion', 'targetSha256', 'workflow', 'version', 'policy', 'supportGroup', 'outcome', 'paths',
     'manualDependency']);
-  assert.equal(enrollment.schemaVersion, 1);
+  assert.ok([1, 2].includes(enrollment.schemaVersion), 'Unsupported pilot enrollment version');
+  assert.equal(Boolean(pendingGraph), enrollment.schemaVersion === 2, 'Pilot enrollment v2 requires a pending dependency graph');
   assert.equal(enrollment.targetSha256, scope.selected.targetSha256);
   for (const field of ['version', 'policy']) assert.match(enrollment[field], sha256);
   assert.match(enrollment.workflow, identifier);
@@ -91,34 +92,58 @@ export function verifyPilotReview(enrollment, { baseline, pending, recovery, gra
   verifyScope(graph);
   assert.ok(graph.at >= closure.at && input.subject === graph.root && input.direction === 'dependencies' && !graph.truncated,
     'Supply a complete post-recovery dependency graph from the workflow entry');
-  const node = ref => graph.nodes.find(item => item.kind === 'service' && item.ref === ref);
-  const partnerFrom = node(recovered.path.from.id);
-  const partnerTo = node(recovered.path.to.id);
-  assert.equal(partnerTo?.owner?.id, enrollment.supportGroup);
-  const partnerEdge = graph.edges.find(edge => edge.from === partnerFrom?.id && edge.to === partnerTo.id && edge.relation === 'calls');
-  assert.ok(partnerEdge, 'Partner dependency is missing from the signed graph');
-  const manual = partnerEdge.sources.find(source => source.kind === 'manual' && source.status === 'declared' && source.reference);
+  const service = (graph, ref) => graph.nodes.find(item => item.kind === 'service' && item.ref === ref);
+  const partnerDeclaration = graph => {
+    const from = service(graph, recovered.path.from.id);
+    const to = service(graph, recovered.path.to.id);
+    assert.equal(to?.owner?.id, enrollment.supportGroup);
+    const edge = graph.edges.find(edge => edge.from === from?.id && edge.to === to.id && edge.relation === 'calls');
+    assert.ok(edge, 'Partner dependency is missing from the signed graph');
+    return edge.sources.find(source => source.kind === 'manual' && source.status === 'declared' && source.reference);
+  };
+  const manual = partnerDeclaration(graph);
   if (enrollment.manualDependency) assert.ok(manual, 'Missing signed operator declaration for the partner dependency');
-  const internal = node(checkAt(finalCheck, paths.internal).path.to.id);
+  const internal = service(graph, checkAt(finalCheck, paths.internal).path.to.id);
   assert.ok(internal && graph.gaps.some(gap => gap.node === internal.id && gap.source === 'workflow-probe' &&
     (gap.vantage ?? null) === paths.internal.observer), 'The signed graph is missing the internal observer coverage gap');
+
+  let pendingTraceCoverage;
+  if (pendingGraph) {
+    const { graph: during, input } = signed(pendingGraph, 'trust-graph-impact');
+    verifyScope(during);
+    assert.ok(waiting.at <= during.at && during.at <= recovered.outcome.observedAt && during.at < closure.at && input.subject === during.root &&
+      during.root === graph.root && input.direction === 'dependencies' && !during.truncated,
+    'Supply a complete dependency graph captured while the pilot order was awaiting acknowledgment');
+    assert.equal(during.traceCoverage?.status, 'unknown', 'The pending dependency graph is missing incomplete trace coverage');
+    assert.ok(Date.parse(during.traceCoverage.at) + during.maxAgeSeconds * 1000 > Date.parse(during.at),
+      'The pending trace coverage observation is stale');
+    const declaration = partnerDeclaration(during);
+    if (enrollment.manualDependency) {
+      assert.ok(declaration && declaration.reference === manual.reference && declaration.at <= waiting.at,
+        'The same signed partner declaration must cover the pending order and recovery');
+    }
+    pendingTraceCoverage = { ...during.traceCoverage, graphAt: during.at, freshnessSeconds: during.maxAgeSeconds };
+  }
 
   return { targetSha256: enrollment.targetSha256, environment: scope.selected.environment, workflow: enrollment.workflow,
     version: enrollment.version, policy: enrollment.policy, supportGroup: enrollment.supportGroup, incident: incident.id,
     orderAcknowledgedAt: recovered.outcome.observedAt, recoveryVerifiedAt: closure.at, manualDependencyRecorded: Boolean(manual),
     internalObserverGap: { ...paths.internal, graphAt: graph.at },
     baselineCoverage: measureWorkflowCoverage(initial, initial.at),
-    evidenceSha256: { baseline: hash(baseline), pending: hash(pending), recovery: hash(recovery), graph: hash(dependencyGraph) } };
+    ...(pendingTraceCoverage && { pendingTraceCoverage }),
+    evidenceSha256: { baseline: hash(baseline), pending: hash(pending), recovery: hash(recovery), graph: hash(dependencyGraph),
+      ...(pendingGraph && { pendingGraph: hash(pendingGraph) }) } };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    const [plan, verification, baseline, pending, recovery, graph, ...extra] = process.argv.slice(2);
+    const [plan, verification, baseline, pending, recovery, graph, pendingGraph, ...extra] = process.argv.slice(2);
     assert.ok(plan && verification && baseline && pending && recovery && graph && !extra.length,
-      'Usage: node src/trust-pilot-review.mjs pilot.json verification.json baseline.json pending.json incident.json graph.json');
+      'Usage: node src/trust-pilot-review.mjs pilot.json verification.json baseline.json pending.json incident.json graph.json [pending-graph.json]');
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
     console.log(JSON.stringify(verifyPilotReview(read(plan), {
       baseline: read(baseline), pending: read(pending), recovery: read(recovery), graph: read(graph),
+      ...(pendingGraph && { pendingGraph: read(pendingGraph) }),
     }, verificationScope(read(verification)))));
   } catch (error) {
     console.error(error.message.split('\n')[0]);
