@@ -4,6 +4,7 @@ import { digest, readJson } from './operator-evidence.mjs';
 import { approveDeployment, deploymentScope, prepareDeploymentReport, proposeDeployment, sealDeploymentCheck,
   verifyDeployment } from './trust-certificate-deployment.mjs';
 import { certificateBundle, linuxConfiguration, probeLinuxListener, runLinuxDeployment } from './trust-linux-deployment.mjs';
+import { bigipBinding, inspectBigipCandidate, runBigipDeployment } from './trust-bigip-deployment.mjs';
 
 try {
   const [operation, ...args] = process.argv.slice(2);
@@ -16,6 +17,10 @@ try {
     case 'configuration': {
       assert.equal(args.length, 2);
       const [identity, local] = args.map(readJson);
+      if (identity.adapter === 'bigip') {
+        result = { bindingSha256: bigipBinding(local) };
+        break;
+      }
       const config = linuxConfiguration(identity, local.directory, local.upstreamPort);
       result = { config, bindingSha256: digest(config) };
       break;
@@ -29,11 +34,20 @@ try {
       result = operation === 'propose' ? proposeDeployment(enrollment, document, key) : approveDeployment(enrollment, document, key);
       break;
     }
-    case 'apply':
-    case 'inspect':
-      assert.equal(args.length, 4);
-      result = await runLinuxDeployment(operation, ...args.slice(0, 3).map(readJson), readFileSync(args[3]));
+    case 'candidate': {
+      assert.equal(args.length, 3);
+      const [enrollment, local] = args.slice(0, 2).map(readJson);
+      result = await inspectBigipCandidate(enrollment, local, args[2]);
       break;
+    }
+    case 'apply':
+    case 'inspect': {
+      assert.equal(args.length, 4);
+      const [enrollment, local, input] = args.slice(0, 3).map(readJson);
+      const run = enrollment.adapter === 'bigip' ? runBigipDeployment : runLinuxDeployment;
+      result = await run(operation, enrollment, local, input, readFileSync(args[3]));
+      break;
+    }
     case 'probe': {
       assert.equal(args.length, 5);
       const [enrollmentFile, observer, caFile, receiptFile, keyFile] = args;
@@ -55,7 +69,7 @@ try {
       result = verifyDeployment(...args.map(readJson));
       break;
     default:
-      throw new Error('Choose bundle, configuration, propose, approve, apply, inspect, probe, report or verify');
+      throw new Error('Choose bundle, configuration, candidate, propose, approve, apply, inspect, probe, report or verify');
   }
   process.stdout.write(JSON.stringify(result) + '\n');
 } catch (error) {

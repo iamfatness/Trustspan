@@ -131,7 +131,13 @@ try {
   assert.equal(openDeploymentReceipt(enrollment, recovered).reason, 'reconciled');
   const check = async (receipt, index) => {
     const identity = enrollment.observers[index];
-    const result = await probe(identity);
+    const { configured } = openDeploymentReceipt(enrollment, receipt);
+    let result;
+    for (let attempt = 0; attempt < 10; attempt++) {
+      result = await probe(identity);
+      if (result.leafSha256 === configured?.leafSha256 && result.status !== null) break;
+      await delay(50);
+    }
     await delay(2);
     return sealDeploymentCheck(enrollment, receipt, identity.id, result, observers[index].key);
   };

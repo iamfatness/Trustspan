@@ -46,6 +46,7 @@ const files = {
   '/evidence/digicert-initial-order.json': ['evidence/digicert-initial-order.json', 'application/json; charset=utf-8'],
   '/evidence/nginx-deployment.json': ['evidence/nginx-deployment.json', 'application/json; charset=utf-8'],
   '/evidence/apache-deployment.json': ['evidence/apache-deployment.json', 'application/json; charset=utf-8'],
+  '/evidence/bigip-deployment.json': ['evidence/bigip-deployment.json', 'application/json; charset=utf-8'],
   '/evidence/vault-initial-issuance.json': ['evidence/vault-initial-issuance.json', 'application/json; charset=utf-8'],
   '/evidence/delegated-agent-action.json': ['evidence/delegated-agent-action.json', 'application/json; charset=utf-8'],
   '/evidence/emergency-rotation.json': ['evidence/emergency-rotation.json', 'application/json; charset=utf-8'],

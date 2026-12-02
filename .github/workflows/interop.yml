@@ -34,6 +34,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends nginx apache2-bin
           sudo "$(command -v node)" test/control/nginx-deployment.mjs
           sudo "$(command -v node)" test/control/nginx-deployment.mjs --apache
+      - name: Exercise BIG-IP deployment against the provider fixture
+        run: node test/control/bigip-deployment.mjs
       - name: Resolve pinned Bouncy Castle dependencies
         run: bash test/control/resolve-java-dependencies.sh
       - name: Run the OpenSSL baseline
