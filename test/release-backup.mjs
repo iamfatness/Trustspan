@@ -12,7 +12,7 @@ import { approvalFor, digest, measurement, nonce, openSignedEnvelope, seal, targ
 import { restoreDatabase, snapshotDatabase, verifySnapshot } from '../src/release-backup.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { approvalRequest, hash } from '../src/release-state.mjs';
-import { approveRestoration, restorationRequest, resumeRestoration } from '../src/release-restore.mjs';
+import { approveRestoration, restorationRequest, resumeRestoration, verifyMonitoringRestoreSet } from '../src/release-restore.mjs';
 import { ReleaseStore } from '../src/release-store.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { compareEvidenceRetention, profileEvidenceRetention, verifyEvidenceRetention } from '../src/trust-retention.mjs';
@@ -225,6 +225,25 @@ async function verifyMonitoringRestore() {
     assert.deepEqual(cli('resume', [...storeArgs, '--evidence', evidencePath]).targets, [...monitorTargets.keys()]);
     assert.deepEqual(await api('/health'), { status: 'ready' });
     assert.deepEqual(JSON.parse(hold.restoration().evidence), evidence);
+    const reports = cli('monitoring-reports', storeArgs);
+    const reportsPath = join(root, 'monitor-restore-reports.json');
+    const rosterPath = join(root, 'expected-restore-targets.json');
+    writeFileSync(reportsPath, JSON.stringify(reports), { mode: 0o600 });
+    writeFileSync(rosterPath, JSON.stringify([...monitorTargets.values()].map(target => target.verification)), { mode: 0o600 });
+    const reviewedSet = cli('verify-monitoring-reports', ['--evidence', reportsPath, '--verification', rosterPath]);
+    assert.deepEqual(reviewedSet.targets.map(report => report.target), [...monitorTargets.keys()]);
+    assert.equal(reviewedSet.holdId, restore.holdId);
+    assert.equal(reviewedSet.snapshotSha256, snapshot.sha256);
+    assert.throws(() => verifyMonitoringRestoreSet(reports.slice(0, 1), monitorTargets), /one signed restore report per expected target/);
+    assert.throws(() => verifyMonitoringRestoreSet([reports[0], reports[0]], monitorTargets), /match the expected targets/);
+    const mixedScope = monitorTargets.get(reports[1].target);
+    const mixed = openSignedEnvelope(reports[1].report, 'restore-monitoring-report', [mixedScope.coordinator]).payload;
+    const { payload: { approvedAt, ...approvalRequest } } =
+      openSignedEnvelope(mixed.approval, 'restore-monitoring-confirmation', mixedScope.trust.approvalKeys);
+    mixed.holdId = randomBytes(16).toString('hex');
+    mixed.approval = approveRestoration({ ...approvalRequest, holdId: mixed.holdId }, approver.privateKey, Date.parse(approvedAt));
+    assert.throws(() => verifyMonitoringRestoreSet([reports[0], { ...reports[1], report: seal(mixed, mixedScope.privateKey) }],
+      monitorTargets), /different reconciliations/);
     for (const [id, targetScope] of monitorTargets) {
       const restoreReport = cli('monitoring-report', [...storeArgs, '--target', id]);
       const reportPath = join(root, 'monitor-' + id + '-restore-report.json');

@@ -235,10 +235,27 @@ export function verifyMonitoringRestoreReport(document, scope, now = Date.now())
     reconciliationMs: resumed - Date.parse(payload.restoredAt) };
 }
 
-function monitoringRestoreReport(db, scope) {
-  const guard = restoreGuard(db);
-  assert.ok(guard?.reconciled_at, 'Monitoring restoration has not resumed');
-  const entry = JSON.parse(guard.evidence).find(item => item.target === scope.selected.targetId);
+export function verifyMonitoringRestoreSet(reports, scopes, now = Date.now()) {
+  assert.ok(scopes.size > 0 && Array.isArray(reports) && reports.length === scopes.size,
+    'Supply one signed restore report per expected target');
+  const seen = new Set();
+  const targets = reports.map(entry => {
+    requireShape(entry, ['target', 'report']);
+    const scope = scopes.get(entry.target);
+    assert.ok(scope && !seen.has(entry.target), 'Restore reports must match the expected targets');
+    seen.add(entry.target);
+    return { target: entry.target, ...verifyMonitoringRestoreReport(entry.report, scope, now) };
+  });
+  const [first] = targets;
+  const { holdId, snapshotSha256, restoredAt, reconciledAt, reconciliationMs } = first;
+  for (const item of targets.slice(1)) {
+    assert.ok(item.holdId === holdId && item.snapshotSha256 === snapshotSha256 && item.restoredAt === restoredAt &&
+      item.reconciledAt === reconciledAt, 'Restore reports belong to different reconciliations');
+  }
+  return { holdId, snapshotSha256, restoredAt, reconciledAt, reconciliationMs, targets };
+}
+
+function monitoringRestoreReport(guard, scope, entry) {
   assert.ok(entry, 'Missing restoration evidence for the selected target');
   const document = seal({ schemaVersion: 1, kind: 'restore-monitoring-report', targetSha256: scope.selected.targetSha256,
     holdId: guard.hold_id, snapshotSha256: guard.snapshot_sha, restoredAt: guard.restored_at, reconciledAt: guard.reconciled_at,
@@ -256,17 +273,36 @@ export async function restorationCLI(argv) {
     result = approveRestoration(readJson(values.request), readFileSync(values.key));
   } else if (command === 'verify-monitoring-report') {
     result = verifyMonitoringRestoreReport(readJson(values.evidence), verificationScope(readJson(values.verification)));
-  } else if (command === 'monitoring-report') {
-    const scope = loadConfig(values.config).targets.get(values.target);
-    assert.ok(scope?.mode === 'report', 'Choose an enrolled monitoring target');
+  } else if (command === 'verify-monitoring-reports') {
+    const configurations = readJson(values.verification);
+    assert.ok(Array.isArray(configurations), 'Use a trusted array of monitoring target verification configurations');
+    const scopes = new Map(configurations.map(config => {
+      const scope = verificationScope(config);
+      return [scope.selected.targetId, scope];
+    }));
+    assert.equal(scopes.size, configurations.length, 'The expected target roster repeats a target');
+    result = verifyMonitoringRestoreSet(readJson(values.evidence), scopes);
+  } else if (['monitoring-report', 'monitoring-reports'].includes(command)) {
+    const { targets } = loadConfig(values.config);
     const db = new DatabaseSync(values.database, { readOnly: true });
     try {
-      result = monitoringRestoreReport(db, scope);
+      const guard = restoreGuard(db);
+      assert.ok(guard?.reconciled_at, 'Monitoring restoration has not resumed');
+      const evidence = new Map(JSON.parse(guard.evidence).map(entry => [entry.target, entry]));
+      if (command === 'monitoring-report') {
+        const scope = targets.get(values.target);
+        assert.ok(scope?.mode === 'report', 'Choose an enrolled monitoring target');
+        result = monitoringRestoreReport(guard, scope, evidence.get(values.target));
+      } else {
+        assert.ok(evidence.size === targets.size && [...targets].every(([target, scope]) => scope.mode === 'report' && evidence.has(target)),
+          'Use the monitoring enrollment for every target in the recorded restoration');
+        result = [...targets].map(([target, scope]) => ({ target, report: monitoringRestoreReport(guard, scope, evidence.get(target)) }));
+      }
     } finally {
       db.close();
     }
   } else {
-    assert.ok(['request', 'resume', 'status'].includes(command), 'Choose status, request, sign, resume, monitoring-report, or verify-monitoring-report');
+    assert.ok(['request', 'resume', 'status'].includes(command), 'Choose status, request, sign, resume, or a monitoring report command');
     const { targets } = loadConfig(values.config);
     const store = new ReleaseStore(values.database, targets);
     try {
