@@ -113,7 +113,7 @@ node test/control/verify-delegated-action.mjs /path/to/delegated-agent-action.js
 
 ## Verify coordinator upgrade persistence
 
-The install runner verifies the attested RC 23 chart and image before deploying the published coordinator in a disposable Kubernetes cluster. It writes a deliberately blocked release and records an incident, acknowledgment, and mitigation for a synthetic checkout workflow. The Helm upgrade replaces the pod while retaining the same persistent claim. The runner verifies that the original signed release and incident histories survived. It then writes a new release and closes the original incident only after the recovered checkout's signed application acknowledgment. This is **owned staging** evidence for coordinator persistence and recovery.
+The RC 25 install runner verifies the attested RC 24 chart and image before deploying the published coordinator in a disposable Kubernetes cluster. It writes a deliberately blocked release and records an incident, acknowledgment, and mitigation for a synthetic checkout workflow. The Helm upgrade replaces the pod while retaining the same persistent claim. The runner verifies that the original signed release and incident histories survived. It then writes a new release and closes the original incident only after the recovered checkout's signed application acknowledgment. This is **owned staging** evidence for coordinator persistence and recovery.
 
 Download the `trustspan-coordinator-upgrade` workflow artifact and verify it offline with the candidate checkout.
 
