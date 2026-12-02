@@ -30,7 +30,7 @@ function regularFile(path, secret = false) {
   return readFileSync(path);
 }
 
-export function nginxBundle(path) {
+export function certificateBundle(path) {
   const chain = regularFile(path);
   return { bundleSha256: digest(chain), leafSha256: leafDigest(new X509Certificate(chain)) };
 }
@@ -48,12 +48,16 @@ function record(path, document) {
   } finally { closeSync(fd); }
 }
 
-export function nginxConfiguration(enrollment, directory, upstreamPort, version = 'current') {
+function validateConfiguration(enrollment, directory, upstreamPort, version) {
   assert.match(directory, /^\/[a-zA-Z0-9_/-]+$/);
   assert.match(enrollment.hostname, /^[a-z0-9.-]+$/);
   for (const port of [upstreamPort, enrollment.port]) assert.ok(Number.isInteger(port) && port > 0 && port <= 65535);
   assert.notEqual(upstreamPort, enrollment.port);
   assert.ok(version === 'current' || /^versions\/[a-f0-9]{64}$/.test(version));
+}
+
+export function nginxConfiguration(enrollment, directory, upstreamPort, version = 'current') {
+  validateConfiguration(enrollment, directory, upstreamPort, version);
   return [
     'pid ' + directory + '/nginx.pid;',
     'error_log stderr;',
@@ -71,6 +75,48 @@ export function nginxConfiguration(enrollment, directory, upstreamPort, version 
     '}',
     '',
   ].join('\n');
+}
+
+export function apacheConfiguration(enrollment, directory, upstreamPort, version = 'current') {
+  validateConfiguration(enrollment, directory, upstreamPort, version);
+  const modules = ['mpm_event', 'authz_core', 'ssl', 'proxy', 'proxy_http'].map(name =>
+    'LoadModule ' + name + '_module /usr/lib/apache2/modules/mod_' + name + '.so');
+  return [
+    'ServerRoot ' + directory,
+    ...modules,
+    'ServerName ' + enrollment.hostname,
+    'PidFile ' + directory + '/apache.pid',
+    'ErrorLog /dev/stderr',
+    'User www-data',
+    'Group www-data',
+    'Listen ' + enrollment.port + ' https',
+    '<VirtualHost *:' + enrollment.port + '>',
+    '  ServerName ' + enrollment.hostname,
+    '  SSLEngine on',
+    '  SSLProtocol -all +TLSv1.2 +TLSv1.3',
+    '  SSLCertificateFile ' + directory + '/' + version + '/fullchain.pem',
+    '  SSLCertificateKeyFile ' + directory + '/' + version + '/privkey.pem',
+    '  ProxyRequests Off',
+    '  ProxyPass / http://127.0.0.1:' + upstreamPort + '/',
+    '  ProxyPassReverse / http://127.0.0.1:' + upstreamPort + '/',
+    '</VirtualHost>',
+    '',
+  ].join('\n');
+}
+
+const profiles = new Map([
+  ['nginx', { configuration: nginxConfiguration, startFile: 'nginx.conf',
+    preflight: (directory, file) => ['-t', '-q', '-p', directory + '/', '-c', file],
+    reload: (directory, file) => ['-s', 'reload', '-p', directory + '/', '-c', file] }],
+  ['apache', { configuration: apacheConfiguration, startFile: 'httpd.conf',
+    preflight: (directory, file) => ['-t', '-d', directory, '-f', file],
+    reload: (directory, file) => ['-k', 'graceful', '-d', directory, '-f', file] }],
+]);
+
+export function linuxConfiguration(enrollment, directory, upstreamPort) {
+  const profile = profiles.get(enrollment.adapter);
+  assert.ok(profile, 'Choose the NGINX or Apache profile');
+  return profile.configuration(enrollment, directory, upstreamPort);
 }
 
 function tlsOptions(enrollment, address, ca) {
@@ -93,7 +139,7 @@ function servingLeaf(options) {
   });
 }
 
-export async function probeNginx(enrollment, address, ca) {
+export async function probeLinuxListener(enrollment, address, ca) {
   deploymentScope(enrollment);
   const options = tlsOptions(enrollment, address, ca);
   return new Promise(resolve => {
@@ -127,18 +173,20 @@ function command(binary, args) {
   return result.status === 0 && !result.error;
 }
 
-export async function runNginxDeployment(operation, enrollment, local, input, key) {
+export async function runLinuxDeployment(operation, enrollment, local, input, key) {
   assert.equal(process.platform, 'linux', 'Run the adapter on the enrolled Linux host');
   deploymentScope(enrollment);
-  requireShape(local, ['directory', 'upstreamPort', 'nginx', 'caFile']);
+  requireShape(local, ['directory', 'upstreamPort', enrollment.adapter, 'caFile']);
   requireShape(input, ['proposal', 'approval', 'predecessor', 'previousReport']);
   assert.ok(['apply', 'inspect'].includes(operation));
-  assert.match(local.nginx, /^\/[a-zA-Z0-9_/-]+$/);
+  const binary = local[enrollment.adapter];
+  assert.match(binary, /^\/[a-zA-Z0-9_/-]+$/);
   assert.equal(evidenceKeyId(createPrivateKey(key)), evidenceKeyId(createPublicKey(enrollment.runner.publicKey)));
   const { directory } = local;
-  const config = nginxConfiguration(enrollment, directory, local.upstreamPort);
+  const profile = profiles.get(enrollment.adapter);
+  const config = profile.configuration(enrollment, directory, local.upstreamPort);
   assert.equal(digest(config), enrollment.bindingSha256, 'The local binding differs from enrollment');
-  const configPath = join(directory, 'nginx.conf');
+  const configPath = join(directory, profile.startFile);
   const pointer = join(directory, 'current');
   const state = join(directory, 'dispatch');
   for (const path of [directory, join(directory, 'versions'), state]) restrictedDirectory(path);
@@ -150,13 +198,13 @@ export async function runNginxDeployment(operation, enrollment, local, input, ke
   const latest = join(state, 'latest.json');
   const { proposal, approval, predecessor } = input;
   const intent = authorizedDeployment(enrollment, proposal, approval, predecessor, Date.now(), operation === 'apply');
-  const assertConfig = () => assert.equal(digest(regularFile(configPath)), enrollment.bindingSha256, 'The NGINX configuration changed');
+  const assertConfig = () => assert.equal(digest(regularFile(configPath)), enrollment.bindingSha256, 'The listener configuration changed');
   function inspectBundle(relative) {
     assert.match(relative, /^versions\/[a-f0-9]{64}$/);
     const bundlePath = join(directory, relative);
     restrictedDirectory(bundlePath);
     const certPath = join(bundlePath, 'fullchain.pem');
-    const ref = nginxBundle(certPath);
+    const ref = certificateBundle(certPath);
     assert.equal(relative, 'versions/' + ref.bundleSha256, 'Version directory does not match its chain');
     return { ref, certPath, keyPath: join(bundlePath, 'privkey.pem') };
   }
@@ -215,8 +263,8 @@ export async function runNginxDeployment(operation, enrollment, local, input, ke
         '-untrusted', candidate.certPath, candidate.certPath]));
       reason = 'configuration-test-failed';
       const trial = join(directory, id + '.conf');
-      writeFileSync(trial, nginxConfiguration(enrollment, directory, local.upstreamPort, version), { flag: 'wx', mode: 0o600 });
-      try { assert.ok(command(local.nginx, ['-t', '-q', '-p', directory + '/', '-c', trial])); }
+      writeFileSync(trial, profile.configuration(enrollment, directory, local.upstreamPort, version), { flag: 'wx', mode: 0o600 });
+      try { assert.ok(command(binary, profile.preflight(directory, trial))); }
       finally { unlinkSync(trial); }
       reason = 'binding-drift';
       assertConfig();
@@ -241,7 +289,7 @@ export async function runNginxDeployment(operation, enrollment, local, input, ke
 
     try {
       durableDirectory(directory);
-      if (command(local.nginx, ['-s', 'reload', '-p', directory + '/', '-c', configPath])) {
+      if (command(binary, profile.reload(directory, configPath))) {
         for (let attempt = 0; attempt < 12; attempt++) {
           const receipt = await readback(dispatchAt, 'read-back', 'reload-observed');
           if (openDeploymentReceipt(enrollment, receipt).served === intent.after.leafSha256) return receipt;

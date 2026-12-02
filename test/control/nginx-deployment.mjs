@@ -11,10 +11,14 @@ import { digest, openSignedEnvelope, seal } from '../../src/operator-evidence.mj
 import { hash } from '../../src/release-state.mjs';
 import { approveDeployment, openDeploymentReceipt, prepareDeploymentReport, proposeDeployment,
   sealDeploymentCheck, verifyDeployment } from '../../src/trust-certificate-deployment.mjs';
-import { nginxBundle, nginxConfiguration, probeNginx, runNginxDeployment } from '../../src/trust-nginx-deployment.mjs';
+import { certificateBundle, linuxConfiguration, probeLinuxListener, runLinuxDeployment } from '../../src/trust-linux-deployment.mjs';
 
-const directory = mkdtempSync('/tmp/trustspan-nginx-');
-const local = { directory, upstreamPort: 18083, nginx: '/usr/sbin/nginx', caFile: join(directory, 'ca.pem') };
+const [mode, output] = process.argv.slice(2);
+const apache = mode === '--apache';
+const adapter = apache ? 'apache' : 'nginx';
+const directory = mkdtempSync('/tmp/trustspan-' + adapter + '-');
+const local = { directory, upstreamPort: 18083, [adapter]: apache ? '/usr/sbin/apache2' : '/usr/sbin/nginx',
+  caFile: join(directory, 'ca.pem') };
 const payload = 'order-lookup-ok\n';
 const actors = ['owner', 'approver', 'nginx-host', 'first-client', 'second-client'].map(id => {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -23,18 +27,25 @@ const actors = ['owner', 'approver', 'nginx-host', 'first-client', 'second-clien
 });
 const [operator, approver, runner, ...observers] = actors;
 const hostname = 'portal.trustspan.test';
-const enrollment = { schemaVersion: 1, target: 'nginx-fixture', revision: 1, adapter: 'nginx', hostname, port: 18444,
+const enrollment = { schemaVersion: 1, target: adapter + '-fixture', revision: 1, adapter, hostname, port: 18444,
   path: '/order-lookup', responseSha256: digest(payload), bindingSha256: '', caSha256: '', deniedLeaves: [],
   operator: operator.identity, approver: approver.identity, runner: runner.identity,
   observers: observers.map((actor, index) => ({ ...actor.identity, address: '127.0.0.' + (index + 1) })) };
-const config = join(directory, 'nginx.conf');
+const config = join(directory, apache ? 'httpd.conf' : 'nginx.conf');
 let rejectedVersion;
-const app = createServer((req, res) => {
+let pendingRequest;
+const app = createServer(async (req, res) => {
+  const pending = pendingRequest;
+  if (pending) {
+    pendingRequest = null;
+    pending.start();
+    await pending.gate;
+  }
   const fail = readlinkSync(join(directory, 'current')) === rejectedVersion;
   res.writeHead(req.url === enrollment.path && !fail ? 200 : 503);
   res.end(fail ? 'order-lookup-unavailable\n' : payload);
 });
-let nginx;
+let listener;
 const command = (binary, args) => execFileSync(binary, args, { cwd: directory, stdio: 'pipe', timeout: 8000 });
 const openssl = command.bind(null, '/usr/bin/openssl');
 
@@ -43,7 +54,7 @@ function issue(name, serial) {
     '-keyout', name + '.key', '-out', name + '.csr']);
   openssl(['x509', '-req', '-in', name + '.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-set_serial', String(serial),
     '-days', '3', '-extfile', 'leaf.cnf', '-out', name + '.pem']);
-  const ref = nginxBundle(join(directory, name + '.pem'));
+  const ref = certificateBundle(join(directory, name + '.pem'));
   const path = join(directory, 'versions', ref.bundleSha256);
   mkdirSync(path, { mode: 0o700 });
   copyFileSync(join(directory, name + '.pem'), join(path, 'fullchain.pem'));
@@ -58,15 +69,15 @@ const makeInput = (before, after, previousReport = null, predecessor = null) => 
   const approval = approveDeployment(enrollment, proposal, approver.key);
   return { proposal, approval, predecessor, previousReport };
 };
-const apply = input => runNginxDeployment('apply', enrollment, local, input, runner.key);
-const inspect = input => runNginxDeployment('inspect', enrollment, local, input, runner.key);
+const apply = input => runLinuxDeployment('apply', enrollment, local, input, runner.key);
+const inspect = input => runLinuxDeployment('inspect', enrollment, local, input, runner.key);
 const verify = report => verifyDeployment(enrollment, report);
 
 try {
   mkdirSync(join(directory, 'versions'));
   mkdirSync(join(directory, 'dispatch'));
   openssl(['req', '-new', '-x509', '-nodes', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
-    '-subj', '/CN=Trustspan NGINX fixture CA', '-days', '4', '-keyout', 'ca.key', '-out', 'ca.pem']);
+    '-subj', '/CN=Trustspan ' + adapter + ' fixture CA', '-days', '4', '-keyout', 'ca.key', '-out', 'ca.pem']);
   writeFileSync(join(directory, 'leaf.cnf'), 'subjectAltName=DNS:' + hostname + '\nextendedKeyUsage=serverAuth\n');
   const ca = readFileSync(local.caFile);
   enrollment.caSha256 = digest(ca);
@@ -77,13 +88,14 @@ try {
   copyFileSync(join(directory, 'failed.key'), join(directory, 'versions', badKey.bundleSha256, 'privkey.pem'));
   const pointer = join(directory, 'current');
   symlinkSync('versions/' + original.bundleSha256, pointer);
-  const configBody = nginxConfiguration(enrollment, directory, local.upstreamPort);
+  const configBody = linuxConfiguration(enrollment, directory, local.upstreamPort);
   enrollment.bindingSha256 = digest(configBody);
   writeFileSync(config, configBody);
   app.listen(local.upstreamPort, '127.0.0.1');
   await once(app, 'listening');
-  nginx = spawn(local.nginx, ['-p', directory + '/', '-c', config, '-g', 'daemon off;'], { stdio: ['ignore', 'ignore', 'inherit'] });
-  const probe = actor => probeNginx(enrollment, actor.address, ca);
+  listener = spawn(local[adapter], apache ? ['-d', directory, '-f', config, '-DFOREGROUND'] :
+    ['-p', directory + '/', '-c', config, '-g', 'daemon off;'], { stdio: ['ignore', 'ignore', 'inherit'] });
+  const probe = actor => probeLinuxListener(enrollment, actor.address, ca);
   for (let attempt = 0; attempt < 30; attempt++) {
     if ((await probe(enrollment.observers[0])).leafSha256 === original.leafSha256) break;
     await delay(50);
@@ -99,7 +111,19 @@ try {
   assert.equal(readlinkSync(pointer), 'versions/' + original.bundleSha256);
 
   const first = makeInput(original, replacement);
-  const applied = await apply(first);
+  const gate = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  pendingRequest = { start: started.resolve, gate: gate.promise };
+  const inFlight = probe(enrollment.observers[0]);
+  const applied = await (async () => {
+    try {
+      assert.equal(await Promise.race([started.promise.then(() => 'started'), inFlight.then(() => 'ended')]), 'started');
+      return await apply(first);
+    } finally { gate.resolve(); }
+  })();
+  const completed = await inFlight;
+  assert.equal(completed.status, 200, 'A request in flight completed during graceful reload');
+  assert.equal(completed.leafSha256, original.leafSha256);
   assert.equal(openDeploymentReceipt(enrollment, applied).served, replacement.leafSha256);
   await assert.rejects(apply(first), /Resolve the most recent deployment/);
   // Discard the first receipt and recover the configured and served state without another reload.
@@ -140,17 +164,17 @@ try {
   assert.equal(verify(restored).status, 'rollback-verified');
   assert.equal(readlinkSync(pointer), 'versions/' + replacement.bundleSha256);
   assert.throws(() => verify({ ...restored, predecessor: verified }));
-  if (process.argv[2]) {
-    const file = process.argv[2];
+  const file = apache ? output : mode;
+  if (file) {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify({ evidenceClass: 'local-integration-fixture',
       enrollment, verified, held, restored }, null, 2) + '\n');
   }
-  console.log('NGINX deployment, drift, key mismatch, read-only reconciliation, application hold and rollback verified');
+  console.log(adapter + ' deployment, in-flight request, drift, key mismatch, read-only reconciliation, application hold and rollback verified');
 } finally {
-  if (nginx && nginx.exitCode === null) {
-    const stopped = once(nginx, 'exit');
-    nginx.kill('SIGQUIT');
+  if (listener && listener.exitCode === null) {
+    const stopped = once(listener, 'exit');
+    listener.kill(apache ? 'SIGWINCH' : 'SIGQUIT');
     await stopped;
   }
   if (app.listening) await new Promise(resolve => app.close(resolve));

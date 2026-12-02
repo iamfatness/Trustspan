@@ -1,4 +1,4 @@
-# NGINX certificate replacement runner
+# Linux web server certificate replacement runner
 
 The Linux runner exercises the first NGINX profile from the [certificate deployment specification](certificate-deployment-spec.md). The integration test uses a disposable private CA, a real NGINX master and two separately signed loopback probes of an application route. Each real deployment needs an enrolled issuer, a dedicated NGINX instance and probes operated independently at the two enrolled locations.
 
@@ -31,3 +31,9 @@ Use the `src/trust-certificate-deploy.mjs` entry point. Each command emits JSON 
 A terminated runner can leave an `active` lock. Inspect the existing dispatch first. The host owner can remove the orphaned lock directory after confirming the original runner process has exited and preserving the dispatch files. A missing or incomplete dispatch record requires review on the enrolled host. Preserve the certificate versions and deploy receipts during recovery.
 
 Run the integration exercise on Linux with NGINX installed using `node test/control/nginx-deployment.mjs`. The test covers a successful rollout, a mismatched key, binding drift, read-only recovery of a lost response, application failure with the new leaf serving, and a separately approved rollback. [NGINX graceful reload behavior](https://nginx.org/en/docs/control.html)
+
+## Apache HTTP Server
+
+Use the same commands, signed evidence and key custody for a dedicated Apache HTTP Server 2.4 instance on Debian-compatible Linux. Set the enrollment adapter to `apache` and replace the local `nginx` field with an `apache` field pointing to `/usr/sbin/apache2`. Use the generated configuration as `httpd.conf` in the enrolled directory. It uses the Debian module paths, the `www-data` worker identity and one TLS virtual host with a loopback HTTP upstream. Run the control command and parent server under the authorized identity that can read the key and signal the dedicated parent process. Apache applies the change with a graceful restart. [Apache server commands](https://httpd.apache.org/docs/2.4/programs/httpd.html) · [Apache graceful restart](https://httpd.apache.org/docs/2.4/stopping.html)
+
+Run `node test/control/nginx-deployment.mjs --apache` in the isolated Apache environment. The rehearsal verifies that a request already in flight completes during the graceful restart, new connections see the issued leaf, and the application check controls the hold and rollback.
