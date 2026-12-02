@@ -10,6 +10,7 @@ import { verifyTransitionCoverage } from '../src/trust-transition-coverage.mjs';
 import { verifyPartnerOutage } from './control/verify-partner-outage.mjs';
 import { verifyArtifactRecovery, verifyEmergencyRotation } from './control/verify-recovery-scenarios.mjs';
 import { verifyDelegatedAction } from './control/verify-delegated-action.mjs';
+import { verifyMonitoringArchive } from './control/verify-monitoring-archive.mjs';
 import { scenarios, scenarioStatus } from '../site/demo/workspace-data.mjs';
 
 const { default: site } = await import(pathToFileURL(process.argv[2]).href);
@@ -44,6 +45,11 @@ assert.deepEqual(transitionTotals, { attempts: 16, failed: 2, hybrid: 4, inconcl
 const transitionCoverage = verifyTransitionCoverage(negotiated.report, negotiated.workflowHealth, transitionScope);
 assert.equal(transitionCoverage.probeReceiptsVerified, 16);
 assert.deepEqual(transitionCoverage.observerCoverage.map(row => row.observer).sort(), ['settlement', 'storefront']);
+const archivePath = '/evidence/monitoring-archive-restore.json';
+assert.ok(html.includes('href="' + archivePath + '"'));
+const archive = verifyMonitoringArchive(await get(archivePath).json(), '8c6e0557901bda40604a17898696a6b0f71b9681');
+assert.deepEqual(archive.targets, ['external', 'internal']);
+assert.equal(archive.recoveryVerified, true);
 assert.match(html, /href="\/evidence\/delegated-agent-action\.json"/);
 const delegatedAction = get('/evidence/delegated-agent-action.json');
 assert.equal(delegatedAction.status, 200);
@@ -103,6 +109,11 @@ assert.equal(partnerScenario.evidenceLink, '/evidence/partner-order-outage.json'
 assert.equal(scenarioStatus(partnerScenario, { partner: 3 }).status, 'Open · acknowledgment pending');
 assert.equal(scenarioStatus(partnerScenario, { partner: 4 }).tone, 'verified');
 assert.equal(partnerScenario.coverageGap, 'Internal observer coverage');
+const restoreScenario = scenarios.find(scenario => scenario.id === 'monitoring-restore');
+assert.equal(restoreScenario.evidenceLink, archivePath);
+assert.equal(scenarioStatus(restoreScenario, { 'monitoring-restore': 3 }).status, 'Held · one target still pending');
+assert.equal(scenarioStatus(restoreScenario, { 'monitoring-restore': 4 }).status, 'Monitoring ready · checkout incident open');
+assert.equal(scenarioStatus(restoreScenario, { 'monitoring-restore': 5 }).tone, 'verified');
 for (const [id, evidenceLink] of [['federation', federatedAccessPath], ['delegated-agent', '/evidence/delegated-agent-action.json']]) {
   const scenario = scenarios.find(candidate => candidate.id === id);
   assert.ok(dashboardHtml.includes('href="#' + id + '"'));

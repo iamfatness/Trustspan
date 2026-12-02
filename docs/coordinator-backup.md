@@ -21,6 +21,12 @@ node src/backup.mjs archive --snapshot release-backup.sqlite --sha256 "$RECORDED
 
 The command copies the snapshot into the archive filesystem, verifies its SQLite integrity and signed release history, and publishes it atomically. A retry verifies the existing copy. The command rejects a conflicting file and leaves its bytes intact. The output includes the full archive path to pass to `backup.mjs restore --snapshot`.
 
+The [public restore rehearsal](https://trustspan.app/demo/dashboard/#monitoring-restore) follows an archived snapshot through two signed monitoring reconciliations and recovery of the original checkout incident. Verify its published fixture from this checkout.
+
+```sh
+node test/control/verify-monitoring-archive.mjs site/evidence/monitoring-archive-restore.json 8c6e0557901bda40604a17898696a6b0f71b9681
+```
+
 The restored copy marks a notification that was in flight without a recorded receipt as unconfirmed. It can retry after independent reconciliation without waiting for the stopped writer's send lease to expire. The retry keeps the original delivery ID and incident link. A destination that deduplicates using the delivery ID can recognize a request it accepted before the interruption.
 
 Collect fresh, signed observations for each deployed target using the last approved source checkout and the appropriate `deployment` or `rollback` phase. Generate a request from the operator network with the enrolled Argo CD read credentials. A separate approver reviews each request and signs it over the enrolled deployment, exact Git revision, journal head, restored snapshot and new observation.

@@ -1,4 +1,4 @@
-import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs?v=rollout-safety';
+import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs?v=monitoring-restore';
 
 import { demoConnectors, integrationRecords, integrationFields } from './integration-data.mjs?v=digicert-lifecycle';
 
@@ -411,9 +411,10 @@ byId('case-filters').addEventListener('click', event => {
 byId('case-action').addEventListener('click', () => {
   const step = caseProgress() + 1;
   if (step > currentCase.steps.length) return;
+  const complete = step === currentCase.steps.length;
   setProgress(currentCase.id, step);
-  showCase(currentCase.steps[step - 1][1]);
-  if (step === currentCase.steps.length) byId('case-check').focus();
+  showCase(complete ? currentCase.steps[step - 1][1] : '');
+  if (complete) byId('case-check').focus();
 });
 byId('case-check').addEventListener('click', () => {
   const step = caseProgress();
