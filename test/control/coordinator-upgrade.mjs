@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { measurement, openSignedEnvelope, seal } from '../../src/operator-evidence.mjs';
 import { verificationScope, verifyReleaseExport } from '../../src/release-journal.mjs';
 import { gitCommit, hash } from '../../src/release-state.mjs';
+import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
 const nonce = () => randomBytes(32).toString('hex');
@@ -40,7 +41,51 @@ async function seed(directory, sourceCommit) {
   return request('/' + releaseId + '/export', reviewer);
 }
 
-function verify(verification, evidence, sourceCommit) {
+const workflowRecords = ['before', 'after', 'pending', 'recovered'];
+
+function verifyWorkflow(records, scope) {
+  const open = (document, kind) => openSignedEnvelope(document, kind, [scope.coordinator]).payload;
+  const [before, after, recovered] = [records.before, records.after, records.recovered].map(document => {
+    verifyTrustExport(document, 'trust-incident', scope);
+    return open(document, 'trust-incident');
+  });
+  assert.ok(before.events.at(-1).open && after.events.at(-1).open);
+  assert.equal(before.id, after.id);
+  assert.equal(before.id, recovered.id);
+  assert.deepEqual(after.events, before.events, 'The upgrade changed the open incident history');
+  assert.deepEqual(after.checks, before.checks, 'The upgrade changed the original incident check receipts');
+  assert.deepEqual(after.actions, before.actions, 'The upgrade changed the operator response history');
+  assert.deepEqual(recovered.events.slice(0, after.events.length), after.events);
+  assert.deepEqual(recovered.checks.slice(0, after.checks.length), after.checks);
+  assert.deepEqual(recovered.actions, before.actions);
+  assert.deepEqual(before.actions.map(action => action.type), ['acknowledged', 'mitigation']);
+  assert.equal(verifyTrustExport(records.recovered, 'trust-incident', scope).recoveryVerified, true);
+  assert.ok(before.events[0].findings.some(finding => finding.supportGroup?.id === 'checkout-support'));
+
+  verifyTrustExport(records.pending, 'workflow-health', scope);
+  const pending = open(records.pending, 'workflow-health');
+  assert.deepEqual(pending.incident, { id: before.id, open: true });
+  assert.ok(before.at < after.at && after.at <= pending.at && pending.at <= recovered.events.at(-1).at);
+  const final = recovered.checks.at(-1);
+  const [check] = final.paths;
+  const [waiting] = pending.paths;
+  assert.equal(waiting.trust, 'accepted');
+  assert.equal(waiting.outcome?.status, 'missing');
+  assert.equal(check.path.id, waiting.path.id);
+  assert.equal(check.operationSha256, waiting.operationSha256);
+  assert.equal(check.outcome?.status, 'passed');
+  assert.equal(final.requiredOutcomes[check.path.id].provenance, 'application');
+  assert.equal(check.outcome.assertion, 'order-recorded');
+  assert.equal(before.workflow, pending.workflow);
+  assert.equal(recovered.workflow, pending.workflow);
+  assert.equal(before.checks[0].version, pending.version);
+  assert.equal(before.checks[0].policy, pending.policy);
+  assert.equal(final.version, pending.version);
+  assert.equal(final.policy, pending.policy);
+  return { workflow: pending.workflow, workflowRevision: pending.version, incident: before.id, recoveryVerified: true };
+}
+
+function verify(verification, evidence, sourceCommit, requireWorkflow = false) {
   assert.match(sourceCommit, gitCommit);
   const scope = verificationScope(verification);
   const { payload } = openSignedEnvelope(evidence, 'coordinator-upgrade', [scope.coordinator]);
@@ -60,7 +105,10 @@ function verify(verification, evidence, sourceCommit) {
     const { payload: event } = openSignedEnvelope(history.events[0], 'release-event', [scope.coordinator]);
     assert.equal(event.data.sourceCommit, revision);
   }
+  if (requireWorkflow) assert.ok(payload.workflow, 'Missing signed workflow upgrade evidence');
+  const workflow = payload.workflow ? verifyWorkflow(payload.workflow, scope) : null;
   return { evidenceClass: payload.evidenceClass, previousRevision: payload.previousRevision, sourceRevision: payload.sourceRevision,
+    ...workflow,
     claim: payload.claim, historySha256: hash(payload.before.events), verifiedPostUpgradeWrite: true };
 }
 
@@ -72,14 +120,15 @@ if (command === 'seed') {
   assert.equal(args.length, 6);
   const { verification } = read(join(directory, 'config.json')).targets[0];
   const histories = Object.fromEntries(['before', 'after', 'newHistory'].map(name => [name, read(join(directory, name + '.json'))]));
+  const workflow = Object.fromEntries(workflowRecords.map(name => [name, read(join(directory, 'workflow-' + name + '.json'))]));
   const evidence = seal({ schemaVersion: 1, kind: 'coordinator-upgrade', evidenceClass: 'owned-staging',
-    previousRevision, sourceRevision, claim, previousPod, nextPod, ...histories },
+    previousRevision, sourceRevision, claim, previousPod, nextPod, ...histories, workflow },
   readFileSync(join(directory, 'coordinator-signing.key'), 'utf8'));
-  verify(verification, evidence, sourceRevision);
+  verify(verification, evidence, sourceRevision, true);
   console.log(JSON.stringify({ verification, evidence }));
 } else {
   assert.equal(command, 'verify', 'Use seed, record, or verify');
-  assert.equal(args.length, 2);
+  assert.ok(args.length === 2 || (args.length === 3 && args[2] === '--require-workflow'));
   const { verification, evidence } = read(args[0] === '-' ? 0 : args[0]);
-  console.log(JSON.stringify(verify(verification, evidence, args[1])));
+  console.log(JSON.stringify(verify(verification, evidence, args[1], args[2] === '--require-workflow')));
 }

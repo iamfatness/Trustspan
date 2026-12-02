@@ -48,11 +48,13 @@ const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: '
   publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const coordinator = key();
 const observer = key();
+const application = key();
 const signer = key();
 const manifest = { schemaVersion: 1, environment: 'staging', targetId: 'fixture', topology: 'operator-runner',
   profile: 'upload-rotation', policySha256: digest('package-fixture-policy') };
 write('coordinator-signing.key', coordinator.privateKey);
 write('observer-signing.key', observer.privateKey);
+write('application-signing.key', application.privateKey);
 write('config.json', JSON.stringify({ schemaVersion: 1, principals: ['reviewer', 'operator'].map(role => ({
   id: role, subject: 'fixture-' + role, role, targets: ['fixture'], approvalKeyId: null,
 })),
@@ -60,7 +62,7 @@ write('config.json', JSON.stringify({ schemaVersion: 1, principals: ['reviewer',
   targets: [{ coordinatorKeyPath: '/etc/trustspan/config/coordinator-signing.key', argo: null,
     verification: { manifest, trust: { schemaVersion: 1, environment: manifest.environment,
       targetSha256: target(manifest).targetSha256, maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60,
-      evidenceKeys: [observer.publicKey], approvalKeys: [signer.publicKey] }, mode: 'report', coordinatorKey: coordinator.publicKey,
+      evidenceKeys: [observer.publicKey, application.publicKey], approvalKeys: [signer.publicKey] }, mode: 'report', coordinatorKey: coordinator.publicKey,
     deploymentBinding: null } }] }));
 const jwt = await generateKeyPair('ES256', { extractable: true });
 write('jwks.json', JSON.stringify({ keys: [{ ...await exportJWK(jwt.publicKey), kid: 'fixture' }] }));
@@ -182,6 +184,8 @@ if [[ -n "${TRUSTSPAN_BASELINE_ARCHIVE:-}" ]]; then
   claim="$(upgrade_claim)"
   previous_pod="$(upgrade_pod)"
   NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/coordinator-upgrade.mjs seed "$state" "$TRUSTSPAN_BASELINE_SOURCE" > "$state/before.json"
+  "${kube[@]}" exec -i deployment/coordinator-upgrade -- node --input-type=module < test/control/seed-upgrade-workflow.mjs > "$state/workflow-binding.json"
+  NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs open "$state"
   release_id="$(node --input-type=module -e 'import { readFileSync } from "node:fs"; const bundle = JSON.parse(readFileSync(process.argv[1])); console.log(JSON.parse(Buffer.from(bundle.checkpoint.payload, "base64url")).releaseId)' "$state/before.json")"
   kill "$forward"
   wait "$forward" 2>/dev/null || true
@@ -193,6 +197,7 @@ if [[ -n "${TRUSTSPAN_BASELINE_ARCHIVE:-}" ]]; then
   printf 'Authorization: Bearer %s\n' "$(cat "$state/fixture-reviewer.token")" > "$state/auth-header"
   curl "${curl_options[@]}" --fail -H "@$state/auth-header" "https://localhost:28789/api/v1/releases/$release_id/export" > "$state/after.json"
   NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/coordinator-upgrade.mjs seed "$state" "$GITHUB_SHA" > "$state/newHistory.json"
+  NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs recover "$state"
   node test/control/coordinator-upgrade.mjs record "$state" "$TRUSTSPAN_BASELINE_SOURCE" "$GITHUB_SHA" "$claim" "$previous_pod" "$next_pod" \
     > "$TRUSTSPAN_UPGRADE_EVIDENCE"
 fi
