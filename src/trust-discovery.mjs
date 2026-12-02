@@ -18,6 +18,13 @@ class IncompleteGrailResult extends Error {
   }
 }
 
+class ConnectorHttpError extends Error {
+  constructor(status) {
+    super('Connector returned HTTP ' + status);
+    this.status = status;
+  }
+}
+
 function origin(value) {
   const parsed = new URL(value);
   assert.equal(parsed.protocol, 'https:', 'Connector URLs must use HTTPS');
@@ -34,7 +41,7 @@ function secret(name, env) {
 
 async function request(fetcher, url, options = {}) {
   const response = await fetcher(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(15000) });
-  assert.ok(response.ok, 'Connector returned HTTP ' + response.status);
+  if (!response.ok) throw new ConnectorHttpError(response.status);
   let size = 0;
   const chunks = [];
   for await (const chunk of response.body) {
@@ -285,8 +292,13 @@ export async function fetchDiscovery(config, { fetcher = fetch, env = process.en
     queryGrail(dynatrace, traceQuery, dynatraceCredential, fetcher).then(spans => ({
       spans, ...(!spans.length && { traceCoverage: { status: 'unknown', reason: 'empty' } }),
     }), error => {
-      if (!(error instanceof IncompleteGrailResult)) throw error;
-      return { spans: [], traceCoverage: { status: 'unknown', reason: error.reason } };
+      let reason;
+      if (error instanceof IncompleteGrailResult) reason = error.reason;
+      else if (error instanceof ConnectorHttpError && error.status === 403) reason = 'access-denied';
+      else if (error?.name === 'TimeoutError' || (error instanceof ConnectorHttpError &&
+        (error.status === 408 || error.status === 429 || error.status >= 500))) reason = 'unavailable';
+      else throw error;
+      return { spans: [], traceCoverage: { status: 'unknown', reason } };
     }),
     cmdbResult,
     syntheticQuery ? queryGrail(dynatrace, syntheticQuery, dynatraceCredential, fetcher) : Promise.resolve([]),
