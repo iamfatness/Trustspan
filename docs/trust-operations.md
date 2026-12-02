@@ -968,7 +968,9 @@ node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.j
 
 The verifier checks that approval preceded the signed baseline and that the target, workflow revision and policy match across exports. The enrolled paths must lead from the workflow entry to the gateway, from the gateway to both the partner and the healthy control, and from the partner to order intake. Each dependency graph must start at that workflow entry and include all four paths. The verifier also checks the affected partner observer, responsible support group, and application acknowledgment for the same pending order. The output records the signed evidence class and approval reference, baseline coverage, recovery time, observer gaps and export digests. Historical unsigned v1 and v2 enrollment files still verify their corresponding exports and return a null evidence class.
 
-With `--authorization`, a changed file stops approval or verification. A matching file adds `authorizationRecordVerified: true` to the verified review. The command shares the digest and verification result. Leave the flag out when the review only has the signed authorization digest.
+Use `baselineCoverage` and `pendingCoverage` to compare required path and observer pairs at the two captures. The `incidentMetrics` section includes detection, confirmed routing and verified recovery times, along with coverage at incident opening and closure. A missing timing appears as `null`. Check `openingNotice` for the delivery status and `observedBasis` to distinguish a failed check from an expired observation.
+
+With `--authorization`, a changed file stops approval or verification. A matching file adds `authorizationRecordVerified: true` to the verified review. The review output includes the digest and verification result. Leave the flag out when the review only has the signed authorization digest.
 
 ### Measure workflow coverage offline
 

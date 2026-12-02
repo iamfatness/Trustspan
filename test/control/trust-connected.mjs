@@ -994,6 +994,15 @@ try {
   { encoding: 'utf8' }));
   assert.equal(pilotReview.manualDependencyRecorded, true);
   assert.equal(pilotReview.authorizationRecordVerified, true);
+  assert.equal(pilotReview.pendingCoverage.workflowRevision, partnerWorkflow.version);
+  assert.equal(pilotReview.pendingCoverage.missingEvidencePairs, 1);
+  assert.deepEqual(pilotReview.incidentMetrics, measures);
+  const incidentWithoutOpeningNotice = seal({ ...recoveredPartner, deliveries: recoveredPartner.deliveries
+    .filter(delivery => delivery.kind !== 'trust-incident-opened') }, coordinator.privateKey);
+  const reviewWithoutOpeningNotice = verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, recovery: incidentWithoutOpeningNotice }, verifying);
+  assert.equal(reviewWithoutOpeningNotice.incidentMetrics.openingNotice, 'not-recorded');
+  assert.equal(reviewWithoutOpeningNotice.incidentMetrics.routingMs, null);
+  assert.equal(reviewWithoutOpeningNotice.incidentMetrics.recoveryMs, pilotReview.incidentMetrics.recoveryMs);
   const cbomResponse = await setup('cbom?format=signed', 'operator');
   assert.equal(cbomResponse.status, 200);
   const signedCbom = await cbomResponse.json();
