@@ -601,6 +601,12 @@ curl -fsS -H "Authorization: Bearer $TRUSTSPAN_TOKEN" \
 node src/trust-verify.mjs trust-cbom cbom-evidence.json verification.json
 ```
 
+For a workflow coverage review, download **Workflow health** as signed evidence immediately before exporting the signed CBOM. Verify that every enrolled path and observer is present in the inventory and that its TLS classification and cryptographic asset references agree with the signed health checks. The review lists each path's recorded support group, including Unknown coverage. If an observation changed between downloads, capture both exports again.
+
+```sh
+node src/trust-cbom-coverage.mjs cbom-evidence.json workflow-health.json verification.json
+```
+
 The inventory also shows separately signed verifier decisions, including denials, stale evidence, and retired-credential checks. Accepted operational credentials are listed as path dependencies. Artifact releases show candidate and recovery admission decisions alongside independently observed installed bytes. A current matching installed digest is linked to its enrolled workflow revision and path. The portable BOM uses opaque references for credential and artifact identifiers.
 
 ### Measure cryptographic transitions

@@ -19,6 +19,7 @@ import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
 import { approvePilotEnrollment } from '../../src/trust-pilot-review.mjs';
+import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { signWindowsStores } from '../../src/trust-windows-store.mjs';
 import partnerScenario from '../../fixtures/partner-outage.v1.json' with { type: 'json' };
 
@@ -966,8 +967,19 @@ try {
   const signedCbom = await cbomResponse.json();
   const verifiedCbom = verifyTrustExport(signedCbom, 'trust-cbom', verifying);
   assert.ok(verifiedCbom.tlsUnknown > 0);
-  const { payload: { bom: portableInventory } } = openSignedEnvelope(signedCbom, 'trust-cbom', [verifying.coordinator]);
-  assert.doesNotMatch(JSON.stringify(portableInventory), /internal-order-observer|partner on-call|localhost/);
+  const { payload: portableInventory } = openSignedEnvelope(signedCbom, 'trust-cbom', [verifying.coordinator]);
+  assert.doesNotMatch(JSON.stringify(portableInventory.bom), /internal-order-observer|partner on-call|localhost/);
+  const coverage = verifyCbomCoverage(signedCbom, missingObserver, verifying);
+  assert.equal(coverage.unknownPairs, 1);
+  const mismatched = structuredClone(portableInventory);
+  const observationTimestamp = mismatched.bom.services
+    .filter(service => service.properties.some(property =>
+      property.name === 'trustspan:workflow-revision' && property.value === partnerWorkflow.version))
+    .flatMap(service => service.properties).find(property => property.name === 'trustspan:observed-at');
+  assert.ok(observationTimestamp);
+  observationTimestamp.value = mismatched.at;
+  const mismatchedCbom = seal(mismatched, coordinator.privateKey);
+  assert.throws(() => verifyCbomCoverage(mismatchedCbom, missingObserver, verifying), /CBOM TLS timestamp differs/);
   await partnerApi('check', await probeInternal());
   assert.equal(verifyHealth(await partnerApi('health-export')).status, 'healthy');
   sampledPartnerTraces = false;
