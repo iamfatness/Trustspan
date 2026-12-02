@@ -208,6 +208,12 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     assert.ok(result.manualDeclarationReceiptVerified, 'Missing signed manual path declaration');
     assert.ok(result.pilotReviewVerified, 'Missing verified pilot baseline and recovery sequence');
     assert.ok(result.traceOutageVerified, 'Missing signed trace outage graph');
+    const scope = verificationScope(evidence.verification);
+    const { payload: { graph } } = openSignedEnvelope(evidence.traceOutageGraph, 'trust-graph-impact', [scope.coordinator]);
+    const archive = graph.nodes.find(node => node.kind === 'service' && node.ref === 'SERVICE-receipt-archive');
+    assert.ok(archive && graph.edges.some(edge => edge.to === archive.id &&
+      edge.sources.some(item => item.name === 'trace-history' && item.status === 'unknown')),
+    'The trace-only dependency was not retained as Unknown');
   }
   console.log(JSON.stringify(result));
 }

@@ -27,7 +27,7 @@ node src/trust-dynatrace-preflight.mjs dynatrace-preflight.json
 
 Unknown coverage means the query completed and found no recent spans for that service. Use an approved test order to collect new telemetry when the partner arrangement is ready. Save signed workflow, ownership, and acknowledgment evidence during the end-to-end pilot.
 
-During paired discovery, Trustspan can refresh from complete topology and CMDB results when Dynatrace traces are sampled, truncated, empty, denied, or temporarily unavailable. The signed graph marks trace coverage Unknown and records the cause and time of the gap. Manual dependencies and independently signed probes remain visible. A subsequent complete refresh with traces clears the gap. The standalone preflight still requires a complete query result.
+During paired discovery, Trustspan can refresh from complete topology and CMDB results when Dynatrace traces are sampled, truncated, empty, denied, or temporarily unavailable. The signed graph marks trace coverage Unknown and records the cause and time of the gap. Previously discovered routes and trace-only dependencies within the same discovery scope stay visible with their last observation time and current CMDB ownership. Manual dependencies and independently signed probes remain visible. A complete refresh with traces replaces the historical trace relationships and clears the gap. The standalone preflight still requires a complete query result.
 
 ### Check ServiceNow ownership before enrollment
 

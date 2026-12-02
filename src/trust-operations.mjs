@@ -90,9 +90,13 @@ export class TrustOperations {
     return document;
   }
 
-  snapshot(target) {
-    const raw = parsed(this.db.prepare('SELECT document FROM trust_discovery WHERE scope=?')
+  rawDiscovery(target) {
+    return parsed(this.db.prepare('SELECT document FROM trust_discovery WHERE scope=?')
       .get(this.scope(target).selected.targetSha256));
+  }
+
+  snapshot(target) {
+    const raw = this.rawDiscovery(target);
     return this.topology ? this.topology.snapshot(target, raw) : raw;
   }
 

@@ -53,7 +53,8 @@ export function discoveryWorker(trust, targetIds, integration, writable, collect
         if (integration(target)?.revision !== config.revision) return null;
         const bindings = { ...config.bindings, ...trust.bindings(target) };
         const resolved = data.resolvedEntry ? { ...config, entries: [data.resolvedEntry], bindings } : { ...config, bindings };
-        const graph = trust.discover(target, discoverWorkflows(resolved, data));
+        const previous = data.traceCoverage ? trust.rawDiscovery(target) : null;
+        const graph = trust.discover(target, discoverWorkflows(resolved, data, previous));
         states.set(target, { lastAttempt: Date.now(), error: null });
         return graph;
       } catch {

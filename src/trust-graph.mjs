@@ -221,10 +221,11 @@ export class TrustGraph {
     for (const item of paths.values()) {
       for (const name of item.sources) {
         const declaration = name === 'manual' ? declarations.get(item.id) : null;
-        const at = name === 'trace' ? item.lastSeen ?? null : declaration?.at ?? null;
+        const trace = name === 'trace' || name === 'trace-history';
+        const at = trace ? item.lastSeen ?? null : declaration?.at ?? null;
         const freshTrace = name === 'trace' && !traceCoverage && Date.parse(at) + workflow.maxAgeSeconds * 1000 > now;
         attach({ from: service(item.from), to: service(item.to), relation: 'calls' },
-          { name, kind: name, status: freshTrace ? 'observed' : name === 'trace' ? 'unknown' : 'declared', at },
+          { name, kind: trace ? 'trace' : name, status: freshTrace ? 'observed' : trace ? 'unknown' : 'declared', at },
           [item.from.ci?.support ?? null, item.to.ci?.support ?? null], declaration?.evidence);
       }
     }
@@ -581,7 +582,8 @@ export function verifyGraphImpact(payload, scope) {
           assert.ok(configuration.declared.some(item => edgeId(item) === edge.id), 'Graph declaration is missing');
         }
         if (source.kind === 'trace') {
-          assert.equal(source.status, !graph.traceCoverage && Date.parse(source.at) + graph.maxAgeSeconds * 1000 > now ? 'observed' : 'unknown');
+          assert.equal(source.status, source.name === 'trace' && !graph.traceCoverage &&
+            Date.parse(source.at) + graph.maxAgeSeconds * 1000 > now ? 'observed' : 'unknown');
         } else if (source.kind !== 'artifact-release') assert.equal(source.status, 'declared');
       }
     }
