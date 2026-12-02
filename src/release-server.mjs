@@ -383,9 +383,10 @@ async function handle(req, res) {
             ...(canEdit && { serviceAccount: access.serviceAccount, issuerCertificate: access.issuerCertificate }),
           } };
           if (!access || !['vault-pki', 'digicert'].includes(source.kind)) return source;
-          const { revision, providerRevision, issuerFingerprint, role, ttlHours, allowRevoke, allowReissue, issuerCertificate, crlUrl } = access;
+          const { revision, providerRevision, issuerFingerprint, role, ttlHours, allowRevoke, allowReissue, issuerCertificate, crlUrl, initialIssue } = access;
           return { ...source, actionAccess: { revision, active: providerRevision === source.revision,
             issuerFingerprint, role, ttlHours, allowRevoke, ...(source.kind === 'digicert' && { allowReissue }),
+            ...(initialIssue && { initialIssue }),
             ...(canEdit && { issuerCertificate, crlUrl }) } };
         });
         return json(res, 200, { storageReady: Boolean(setup.key), targetSha256: setup.scope(target), issuers: providers,

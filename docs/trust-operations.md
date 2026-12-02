@@ -175,6 +175,10 @@ The **Certificate lifecycle work** list orders expiry and renewal findings acros
 
 Under **Issuer lifecycle**, enable issuer actions on the Vault connection. Pin the issuing CA's public certificate, choose a specific signing role and maximum certificate lifetime for replacements, and explicitly enable leaf revocation if needed. Store a separate action token with write access only to the chosen `sign/<role>` path and, if enabled, `revoke` on the enrolled mount. Keep the inventory token read-only. Use a role that stores signed certificates so Trustspan can verify the result by serial. [Vault PKI HTTP API](https://developer.hashicorp.com/vault/api-docs/secret/pki)
 
+For initial issuance, enroll the fixed Vault issuer ID and the exact permitted DNS names. Use a stored, TLS server-only role. Limit the action token to the exact `issuer/<issuer-id>/sign/<role>` path for initial issuance and grant the inventory token read access to `roles/<role>`. Trustspan pins the role policy from proposal to dispatch and checks the issuing CA against the configured fingerprint.
+
+Open **Request a new Vault certificate** on the enrolled connection and submit the CSR from the destination host. The approver reviews the issuer, role, requested names, lifetime and CSR digest. An operator can download the public leaf once Trustspan has verified the returned serial and public key against Vault read-back. If the signing response is lost, obtain the exact serial from the Vault audit record and use **Reconcile issuer result**. The original signing request remains held until it can be reconciled.
+
 Select a certificate and request a replacement or revocation. For replacement, supply a signed PEM CSR with the same subject and DNS SANs and a new key. The requester retains the private key. The proposal pins the issuer revision, fingerprint, serial, approved CSR key and names where applicable, and affected paths. An independent approver downloads the proposal, signs it with the enrolled approval key, and uploads the result for the requesting operator to execute.
 
 ~~~powershell
