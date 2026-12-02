@@ -77,12 +77,12 @@
             <dt>When an AI agent loses authorization</dt>
             <dd>In a controlled test, an agent settles a customer’s order. Its grant is revoked, and the downstream verifier rejects the next attempt while a separate authorized grant still works.</dd>
             <dd>Trustspan links the denial to the failed customer action. A replacement grant lets the order settle, and the incident closes after a signed check confirms the retired grant is still rejected.</dd>
-            <dd class="report-actions"><a href="/evidence/delegated-agent-action.json">Signed delegated action report</a></dd>
+            <dd class="report-actions"><a href="/evidence/delegated-agent-action.json">Signed delegated action report</a> · <a href="/demo/dashboard/#delegated-agent">Try the settlement recovery</a></dd>
           </div>
           <div>
             <dt>When a checkout token uses a retired signing key</dt>
             <dd>A local checkout gateway rejects an access token signed by a retired key. A successor token completes the order, and the incident closes when the gateway confirms that it still rejects the retired key. The fixture uses actual signed access tokens from a local issuer.</dd>
-            <dd class="report-actions"><a href="/evidence/federated-access-checkout.json">Signed checkout token report</a></dd>
+            <dd class="report-actions"><a href="/evidence/federated-access-checkout.json">Signed checkout token report</a> · <a href="/demo/dashboard/#federation">Try the signing-key recovery</a></dd>
           </div>
           <div>
             <dt>Emergency rotation across two environments</dt>
