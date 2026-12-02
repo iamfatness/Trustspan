@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { digest, readJson } from './operator-evidence.mjs';
 import { approveDeployment, deploymentScope, prepareDeploymentReport, proposeDeployment, sealDeploymentCheck,
   verifyDeployment } from './trust-certificate-deployment.mjs';
-import { nginxBundle, nginxConfiguration, probeNginx, runNginxDeployment } from './trust-nginx-deployment.mjs';
+import { certificateBundle, linuxConfiguration, probeLinuxListener, runLinuxDeployment } from './trust-linux-deployment.mjs';
 
 try {
   const [operation, ...args] = process.argv.slice(2);
@@ -11,12 +11,12 @@ try {
   switch (operation) {
     case 'bundle':
       assert.equal(args.length, 1);
-      result = nginxBundle(args[0]);
+      result = certificateBundle(args[0]);
       break;
     case 'configuration': {
       assert.equal(args.length, 2);
       const [identity, local] = args.map(readJson);
-      const config = nginxConfiguration(identity, local.directory, local.upstreamPort);
+      const config = linuxConfiguration(identity, local.directory, local.upstreamPort);
       result = { config, bindingSha256: digest(config) };
       break;
     }
@@ -32,7 +32,7 @@ try {
     case 'apply':
     case 'inspect':
       assert.equal(args.length, 4);
-      result = await runNginxDeployment(operation, ...args.slice(0, 3).map(readJson), readFileSync(args[3]));
+      result = await runLinuxDeployment(operation, ...args.slice(0, 3).map(readJson), readFileSync(args[3]));
       break;
     case 'probe': {
       assert.equal(args.length, 5);
@@ -42,7 +42,7 @@ try {
       const actor = enrollment.observers.find(item => item.id === observer);
       assert.ok(actor, 'Select an enrolled observer');
       const receipt = readJson(receiptFile);
-      const observation = await probeNginx(enrollment, actor.address, readFileSync(caFile));
+      const observation = await probeLinuxListener(enrollment, actor.address, readFileSync(caFile));
       result = sealDeploymentCheck(enrollment, receipt, observer, observation, readFileSync(keyFile));
       break;
     }

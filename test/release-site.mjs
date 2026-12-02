@@ -169,19 +169,34 @@ assert.match(dashboardHtml, /href="#coverage">Trust coverage<\/a>/);
 assert.match(dashboardHtml, /href="\/evidence\/negotiated-transition\.json"/);
 const partnerScenario = scenarios.find(scenario => scenario.id === 'partner');
 const nginxScenario = scenarios.find(scenario => scenario.id === 'nginx-certificate');
+const apacheScenario = scenarios.find(scenario => scenario.id === 'apache-certificate');
 assert.match(dashboardHtml, /href="#nginx-certificate">Work the NGINX certificate rollout/);
-assert.equal(scenarioStatus(nginxScenario, { 'nginx-certificate': 4 }).tone, 'blocked');
-assert.equal(scenarioStatus(nginxScenario, { 'nginx-certificate': 6 }).status, 'Rollback verified');
-const nginxEvidence = await get(nginxScenario.evidenceLink).json();
-assert.equal(nginxEvidence.evidenceClass, 'local-integration-fixture');
-for (const [name, status] of [['verified', 'verified'], ['held', 'held'], ['restored', 'rollback-verified']]) {
-  assert.equal(verifyDeployment(nginxEvidence.enrollment, nginxEvidence[name]).status, status);
+assert.match(dashboardHtml, /href="#apache-certificate">Work the Apache certificate rollout/);
+for (const scenario of [nginxScenario, apacheScenario]) {
+  assert.equal(scenarioStatus(scenario, { [scenario.id]: 4 }).tone, 'blocked');
+  assert.equal(scenarioStatus(scenario, { [scenario.id]: 6 }).status, 'Rollback verified');
+  const evidence = await get(scenario.evidenceLink).json();
+  assert.equal(evidence.evidenceClass, 'local-integration-fixture');
+  assert.equal(evidence.enrollment.adapter + '-certificate', scenario.id);
+  for (const [name, status] of [['verified', 'verified'], ['held', 'held'], ['restored', 'rollback-verified']]) {
+    assert.equal(verifyDeployment(evidence.enrollment, evidence[name]).status, status);
+  }
 }
 assert.equal(partnerScenario.evidenceLink, '/evidence/partner-order-outage.json');
 assert.equal(scenarioStatus(partnerScenario, { partner: 3 }).status, 'Open · acknowledgment pending');
 assert.equal(scenarioStatus(partnerScenario, { partner: 4 }).tone, 'verified');
 assert.equal(partnerScenario.coverageGap, 'Internal observer coverage');
 const restoreScenario = scenarios.find(scenario => scenario.id === 'monitoring-restore');
+const vaultScenario = scenarios.find(scenario => scenario.id === 'vault-initial');
+assert.match(dashboardHtml, /href="#vault-initial">Request a certificate from Vault/);
+assert.equal(scenarioStatus(vaultScenario, { 'vault-initial': 3 }).status, 'Signed · serial read-back pending');
+assert.equal(scenarioStatus(vaultScenario, { 'vault-initial': 4 }).status, 'Certificate issued');
+const vaultEvidence = await get(vaultScenario.evidenceLink).json();
+assert.equal(vaultEvidence.evidenceClass, 'local-integration-fixture');
+const vaultReport = verifyTrustExport(vaultEvidence.evidence, 'issuer-action-report', verificationScope(vaultEvidence.verification));
+assert.equal(vaultReport.action, 'issue');
+assert.equal(vaultReport.issuer, 'provider-applied');
+assert.equal(vaultReport.client, 'unverified');
 assert.equal(restoreScenario.evidenceLink, archivePath);
 assert.equal(scenarioStatus(restoreScenario, { 'monitoring-restore': 3 }).status, 'Held · one target still pending');
 assert.equal(scenarioStatus(restoreScenario, { 'monitoring-restore': 4 }).status, 'Monitoring ready · checkout incident open');
