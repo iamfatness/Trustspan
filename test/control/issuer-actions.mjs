@@ -65,6 +65,12 @@ let division = 41;
 let crlFile = 'issuer.crl.pem';
 let issueCalls = 0;
 let retireCalls = 0;
+let firstDigiWrites = 0;
+let firstDigiStatus = 'needs_approval';
+let firstDigiOrder;
+let firstDigiLookup = 0;
+let firstDigiDuplicates = false;
+let firstDigiValidation = true;
 const digiLeaves = new Map([[501, 'digi-prior'], [502, 'digi-next']]);
 const order = () => ({ id: 73, container: { id: division }, product: { type: 'ssl_certificate' }, status: 'issued',
   certificate: { id: primary, server_platform: { id: 2 } }, order_valid_till: new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10),
@@ -72,6 +78,21 @@ const order = () => ({ id: 73, container: { id: division }, product: { type: 'ss
 const digiFetcher = (url, request) => {
   const token = request.headers['x-dc-devkey'];
   const endpoint = url.pathname.replace(/^\/services\/v2/, '');
+  if (endpoint === '/order/certificate/ssl_plus') {
+    assert.equal(token, 'fixture-digi-write');
+    const body = JSON.parse(request.body);
+    const reference = body.alternative_order_id;
+    assert.match(reference, /^[a-f0-9]{64}$/);
+    assert.deepEqual(body, { certificate: { common_name: 'initial.example.test', csr: read('initial.csr').replace(/[\r\n]+/g, ''),
+      signature_hash: 'sha256', cert_validity: { days: 90 } }, organization: { id: 610 }, container: { id: 41 },
+    order_validity: { years: 1 }, payment_method: 'balance', skip_approval: false, alternative_order_id: reference,
+    comments: 'Trustspan issuer action ' + reference });
+    firstDigiWrites++;
+    firstDigiOrder = { id: 74, alternative_order_id: reference, date_created: new Date().toISOString(), is_renewal: false,
+      order_validity: { years: 1 }, payment_method: 'balance', organization: { id: 610 }, product: { name_id: 'ssl_plus', type: 'ssl_certificate' },
+      certificate: { common_name: 'initial.example.test', dns_names: [], id: 512, serial_number: '1004' } };
+    throw new Error('CertCentral created the first order but the response was lost');
+  }
   if (request.body) {
     assert.equal(token, 'fixture-digi-write');
     const body = JSON.parse(request.body);
@@ -96,6 +117,22 @@ const digiFetcher = (url, request) => {
     return Response.json(reissue ? { id: 73, requests: [{ id: entry.id }] } : entry);
   }
   assert.equal(token, 'fixture-digi-read');
+  if (endpoint === '/domain/161') {
+    assert.equal(url.searchParams.get('include_validation'), 'true');
+    return Response.json({ id: 161, name: 'initial.example.test', is_active: true, organization: { id: 610 },
+      container: { id: division, is_active: true }, validations: [{ type: 'ov', status: firstDigiValidation ? 'active' : 'pending' }] });
+  }
+  if (endpoint === '/organization/610/validation') return Response.json({ validations: [
+    { type: 'ov', status: 'active', validated_until: new Date(Date.now() + 86400000).toISOString() },
+  ] });
+  if (endpoint.startsWith('/order/alternate/')) {
+    assert.equal(endpoint, '/order/alternate/' + firstDigiOrder.alternative_order_id);
+    const match = { order_id: 74, certificate_id: 512, status: firstDigiStatus };
+    const orders = firstDigiLookup++ === 0 ? [] : firstDigiDuplicates ? [match, { ...match, order_id: 75 }] : [match];
+    return Response.json({ orders, page: { total: orders.length } });
+  }
+  if (endpoint === '/order/certificate/74') return Response.json({ ...firstDigiOrder, status: firstDigiStatus, container: { id: division } });
+  if (endpoint === '/certificate/512/download/format/pem_nointermediate') return new Response(read('initial.pem'));
   if (endpoint === '/order/certificate') return Response.json({ orders: [order()], page: { total: 1 } });
   if (endpoint === '/order/certificate/73') return Response.json(order());
   // CertCentral history contains the reissue. The original is retained by Trustspan's signed action record.
@@ -326,12 +363,44 @@ extendedKeyUsage = serverAuth
   const digiProvider = lifecycle.snapshots(target).find(item => item.id === 'certcentral');
   const digiAccess = { provider: 'certcentral', providerRevision: digiProvider.revision, revision: null, token: 'fixture-digi-write',
     configuration: { role: null, ttlHours: null, issuerCertificate: read('ca.pem'), allowReissue: true, allowRevoke: true,
-      crlUrl: crlOrigin + '/checkout.crl' } };
+      crlUrl: crlOrigin + '/checkout.crl',
+      initialOrder: { domainId: '161', organizationId: '610', hostname: 'initial.example.test', validityDays: 90, budgetReference: 'PO-1234' } } };
   assert.throws(() => actions.configure(target, 'admin', { ...digiAccess, token: 'fixture-digi-read' }), /separate inventory/);
   assert.throws(() => actions.configure(target, 'admin', { ...digiAccess, configuration: { ...digiAccess.configuration,
     crlUrl: 'https://external.fixture.invalid/checkout.crl' } }), /allowed HTTPS CRL/);
   actions.configure(target, 'admin', digiAccess);
   await lifecycle.refresh(target, 'certcentral', fetcher);
+  const initialDigi = { provider: 'certcentral', action: 'issue', csr: read('initial.csr'), reason: 'Request the first Standard SSL certificate' };
+  await assert.rejects(actions.propose(target, operator, { ...initialDigi, csr: read('broader.csr') }), /exact enrolled/);
+  firstDigiValidation = false;
+  await assert.rejects(actions.propose(target, operator, initialDigi), /active OV validation/);
+  firstDigiValidation = true;
+  const firstDigi = await actions.propose(target, operator, initialDigi);
+  const firstId = firstDigi.proposal.id;
+  await assert.rejects(actions.execute(target, firstId, operator), /Independent approval/);
+  actions.approve(target, firstId, approver, signed(firstDigi));
+  division = 42;
+  await assert.rejects(actions.execute(target, firstId, operator), /outside scope/);
+  division = 41;
+  const firstDigiAttempts = await Promise.all([actions.execute(target, firstId, operator), actions.execute(target, firstId, operator)]);
+  assert.ok(firstDigiAttempts.some(item => item.status === 'uncertain'));
+  assert.ok(firstDigiAttempts.every(item => ['dispatching', 'uncertain'].includes(item.status)));
+  assert.equal(firstDigiWrites, 1);
+  firstDigiDuplicates = true;
+  await assert.rejects(actions.reconcile(target, firstId, operator, null), /exactly one order/);
+  firstDigiDuplicates = false;
+  assert.equal((await actions.reconcile(target, firstId, operator, null)).status, 'provider-pending');
+  firstDigiStatus = 'issued';
+  assert.equal((await actions.reconcile(target, firstId, operator, null)).status, 'provider-applied');
+  assert.equal((await actions.execute(target, firstId, operator)).status, 'provider-applied');
+  assert.equal(firstDigiWrites, 1);
+  const firstDigiReport = actions.report(target, firstId);
+  assert.equal(verifyTrustExport(firstDigiReport.evidence, 'issuer-action-report', scope).issuer, 'provider-applied');
+  if (process.env.TRUSTSPAN_DIGI_INITIAL_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_DIGI_INITIAL_EVIDENCE,
+    JSON.stringify({ evidenceClass: 'provider-response-fixture', verification, evidence: firstDigiReport.evidence }, null, 2) + '\n');
+  const mismatchedOrder = { ...firstDigiReport, order: { ...firstDigiReport.order, product: 'ssl_wildcard' } };
+  delete mismatchedOrder.evidence;
+  assert.throws(() => verifyTrustExport(seal(mismatchedOrder, coordinator.privateKey), 'issuer-action-report', scope));
   await probe(servers[2]);
   const digiFingerprint = digest(new X509Certificate(read('digi-prior.pem')).raw);
   const ask = { provider: 'certcentral', action: 'renew', fingerprint: digiFingerprint, csr: read('digi-next.csr'),

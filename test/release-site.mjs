@@ -197,6 +197,15 @@ const vaultReport = verifyTrustExport(vaultEvidence.evidence, 'issuer-action-rep
 assert.equal(vaultReport.action, 'issue');
 assert.equal(vaultReport.issuer, 'provider-applied');
 assert.equal(vaultReport.client, 'unverified');
+const initialDigi = scenarios.find(scenario => scenario.id === 'digicert-new-order');
+assert.match(dashboardHtml, /href="#digicert-new-order">Request a new CertCentral certificate/);
+assert.equal(scenarioStatus(initialDigi, { [initialDigi.id]: 2 }).tone, 'blocked');
+assert.equal(scenarioStatus(initialDigi, { [initialDigi.id]: 4 }).status, 'Certificate issued');
+const firstOrder = await get(initialDigi.evidenceLink).json();
+assert.equal(firstOrder.evidenceClass, 'provider-response-fixture');
+const firstOrderReport = verifyTrustExport(firstOrder.evidence, 'issuer-action-report', verificationScope(firstOrder.verification));
+assert.equal(firstOrderReport.action, 'issue');
+assert.equal(firstOrderReport.issuer, 'provider-applied');
 assert.equal(restoreScenario.evidenceLink, archivePath);
 assert.equal(scenarioStatus(restoreScenario, { 'monitoring-restore': 3 }).status, 'Held · one target still pending');
 assert.equal(scenarioStatus(restoreScenario, { 'monitoring-restore': 4 }).status, 'Monitoring ready · checkout incident open');

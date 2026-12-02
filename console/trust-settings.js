@@ -1084,6 +1084,13 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const initialNames = digi ? null : field(form, 'DNS names for initial Vault issuance', {
         type: 'textarea', value: saved?.initialIssue?.names.join('\n'), optional: true, hint: 'Enter one exact DNS name per line.',
       });
+      const orderHost = digi ? field(form, 'Hostname for a new CertCentral order', { value: saved?.initialOrder?.hostname, optional: true }) : null;
+      const orderDomain = digi ? field(form, 'CertCentral domain ID', { value: saved?.initialOrder?.domainId, optional: true }) : null;
+      const orderOrganization = digi ? field(form, 'CertCentral organization ID', { value: saved?.initialOrder?.organizationId, optional: true }) : null;
+      const orderValidity = digi ? field(form, 'New certificate validity in days', {
+        type: 'number', value: saved?.initialOrder?.validityDays ?? 90, optional: true,
+      }) : null;
+      const orderBudget = digi ? field(form, 'Approved CertCentral purchase reference', { value: saved?.initialOrder?.budgetReference, optional: true }) : null;
       if (ttl) {
         ttl.min = '1';
         ttl.max = '2160';
@@ -1105,7 +1112,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       perform(form, 'Save issuer action access', async () => {
         await api('issuer-write-access', { ...binding, token: token.value,
           configuration: { role: role?.value.trim() || null, ttlHours: ttl?.valueAsNumber ?? null, issuerCertificate: issuer.value.trim(),
-            allowRevoke: revoke.checked, ...(digi && { allowReissue: reissue.checked, crlUrl: revoke.checked ? crl.value.trim() : null }),
+            allowRevoke: revoke.checked, ...(digi && { allowReissue: reissue.checked, crlUrl: revoke.checked ? crl.value.trim() : null,
+              initialOrder: orderHost.value.trim() ? { hostname: orderHost.value.trim().toLowerCase(), domainId: orderDomain.value.trim(),
+                organizationId: orderOrganization.value.trim(), validityDays: orderValidity.valueAsNumber, budgetReference: orderBudget.value.trim() } : null }),
             ...(!digi && { initialIssue: initialIssuer.value.trim() ? { issuerId: initialIssuer.value.trim(),
               names: initialNames.value.trim().split(/\s+/) } : null }) } });
         await render();
@@ -1116,19 +1125,21 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       });
     }
 
-    function proposeVaultInitial(parent, source) {
+    function proposeInitialCertificate(parent, source) {
       const access = source.actionAccess;
-      if (target.issuerActions !== 'operator' || !access?.active || !access.initialIssue) return;
+      if (target.issuerActions !== 'operator' || !access?.active || !(access.initialIssue || access.initialOrder)) return;
+      const digi = source.kind === 'digicert';
       const details = node(parent, 'details', '', 'trust-draft');
-      node(details, 'summary', 'Request a new Vault certificate');
+      node(details, 'summary', digi ? 'Request a new CertCentral order' : 'Request a new Vault certificate');
       const form = node(details, 'form', '', 'trust-form');
-      node(form, 'p', 'Enrolled DNS names · ' + access.initialIssue.names.join(', '), 'meta');
+      node(form, 'p', digi ? 'Enrolled hostname · ' + access.initialOrder.hostname :
+        'Enrolled DNS names · ' + access.initialIssue.names.join(', '), 'meta');
       const csr = field(form, 'Certificate signing request (PEM)', { type: 'file' });
       csr.accept = '.pem,.csr';
       const note = field(form, 'Issuance reason', { type: 'textarea' });
       note.minLength = 10;
       note.maxLength = 1200;
-      perform(form, 'Request Vault issuance approval', async () => {
+      perform(form, digi ? 'Request CertCentral purchase approval' : 'Request Vault issuance approval', async () => {
         if (csr.files[0].size > 16384) throw new Error('Choose a PEM CSR under 16 KiB.');
         await api('issuer-action?operation=propose', { provider: source.id, action: 'issue',
           reason: note.value.trim(), csr: await csr.files[0].text() });
@@ -1304,6 +1315,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const google = proposal.providerKind === 'google-ca';
         const googleIssue = proposal.providerKind === 'google-ca-issue';
         const vaultIssue = proposal.providerKind === 'vault-pki' && proposal.action === 'issue';
+        const digiInitial = proposal.providerKind === 'digicert-initial';
+        const initial = vaultIssue || digiInitial;
         const azure = proposal.providerKind === 'azure-key-vault';
         const azureRenewal = azure && proposal.action === 'renew';
         const azureExternal = azureRenewal && /^unknown$/i.test(proposal.azureRenewal.issuer);
@@ -1316,7 +1329,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             record.mergeProposal ? 'Awaiting certificate approval' : 'Awaiting signed certificate' : azureRenewal ? 'Awaiting Key Vault issuance' :
             azure ? 'Awaiting Key Vault read-back' : pca ? 'Awaiting signed Private CA CRL' :
             publicAcm ? 'Awaiting ACM status and signed issuer CRL' : google ? 'Awaiting Google CA status and signed issuer CRL' :
-            googleIssue ? 'Awaiting Google CA issuance' :
+            googleIssue ? 'Awaiting Google CA issuance' : digiInitial ? 'Awaiting CertCentral order issuance' :
             acme ? 'Awaiting signed issuer CRL' : acm ? 'ACM renewal pending' :
             record.providerRequest?.status === 'approved' ? 'Awaiting issuer evidence' : 'CertCentral request pending',
           'provider-rejected': azure ? 'Key Vault declined the change' : pca ? 'Private CA revocation unsuccessful' :
@@ -1324,16 +1337,17 @@ export function mountTrustSettings(request, downloadTrustRecord) {
               googleIssue ? 'Google CA issuance unsuccessful' : vaultIssue ? 'Vault declined issuance' :
               acme ? 'ACME revocation unsuccessful' : acm ? 'ACM renewal unsuccessful' : 'Rejected by CertCentral',
           'provider-applied': azureRenewal ? 'Key Vault certificate issued' : azure ? 'Key Vault version disabled' :
-            vaultIssue ? 'Vault certificate issued' : 'Issuer confirmed', cancelled: 'Withdrawn' };
+            vaultIssue ? 'Vault certificate issued' : digiInitial ? 'CertCentral certificate issued' : 'Issuer confirmed', cancelled: 'Withdrawn' };
         node(item, 'summary', [azure ? azureLabel : pca ? 'AWS Private CA revocation' : publicAcm ? 'Public ACM revocation' : acme ? 'ACME revocation' :
           google ? 'Google CA revocation' : googleIssue ? 'Google CA replacement' : acm ? 'ACM renewal' :
-            vaultIssue ? 'New Vault certificate' : proposal.action === 'renew' ? 'Replacement' : 'Revocation',
+          vaultIssue ? 'New Vault certificate' : digiInitial ? 'New CertCentral order' : proposal.action === 'renew' ? 'Replacement' : 'Revocation',
           proposal.provider, proposal.fingerprint.slice(0, 12) + '…', statusLabel[record.status] ?? words(record.status)].join(' · '));
         node(item, 'p', proposal.reason);
         node(item, 'p', 'Requested by ' + proposal.operator + (record.approval ? ' · Approved by ' + record.approval.actor : ''), 'meta');
         node(item, 'code', proposal.fingerprint, 'trust-fingerprint');
         if (proposal.replacement) node(item, 'p', 'Approved names · ' + proposal.replacement.dns.join(', ') + (acm ? '' : ' · ' +
-          (proposal.orderValidThrough ? 'Order expires ' + proposal.orderValidThrough : proposal.ttlHours + ' hours')), 'meta');
+          (digiInitial ? proposal.digiInitial.validityDays + ' days' :
+            proposal.orderValidThrough ? 'Order expires ' + proposal.orderValidThrough : proposal.ttlHours + ' hours')), 'meta');
         if (acm) {
           node(item, 'code', proposal.certificateArn, 'trust-fingerprint');
           if (proposal.certificateType === 'AMAZON_ISSUED') node(item, 'p', 'AWS charges a fee for this public ACM renewal.', 'meta');
@@ -1365,6 +1379,12 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         if (vaultIssue) {
           node(item, 'p', 'Approved Vault issuer · ' + proposal.initialIssue.issuerId + ' · ' + proposal.signingRole, 'meta');
           node(item, 'p', 'Approved CSR SHA-256 · ' + proposal.replacement.csrSha256, 'meta trust-fingerprint');
+        }
+        if (digiInitial) {
+          node(item, 'p', 'Standard SSL · Division ' + proposal.division + ' · Organization ' + proposal.digiInitial.organizationId, 'meta');
+          node(item, 'p', 'Purchase approval · ' + proposal.digiInitial.budgetReference, 'meta');
+          node(item, 'p', 'Alternative order ID · ' + proposal.id, 'meta trust-fingerprint');
+          if (record.order) node(item, 'p', 'CertCentral order ' + record.order.id + ' · ' + words(record.order.status), 'meta');
         }
         if (azure) {
           node(item, 'p', 'Certificate · ' + proposal.certificateName, 'meta');
@@ -1431,7 +1451,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           if (record.status === 'approved') perform(node(item, 'form', '', 'trust-form'),
             azureRenewal ? 'Submit approved renewal to Key Vault' : azure ? 'Disable approved Key Vault version' : pca ? 'Submit approved revocation to Private CA' :
               publicAcm ? 'Submit approved revocation to ACM' : google ? 'Submit approved Google CA revocation' : acme ? 'Submit approved ACME revocation' :
-              googleIssue ? 'Issue approved Google CA replacement' : acm ? 'Submit approved renewal to ACM' : proposal.providerKind === 'digicert' ?
+              googleIssue ? 'Issue approved Google CA replacement' : acm ? 'Submit approved renewal to ACM' :
+                (digiInitial || proposal.providerKind === 'digicert') ?
               'Submit to CertCentral' : 'Execute approved ' + proposal.action, async () => {
             await api(query + '&operation=execute', {});
             await render();
@@ -1446,7 +1467,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
               proposal.providerKind === 'vault-pki' && proposal.action === 'renew' ? field(form, 'Replacement serial from Vault') : null;
             perform(form, azureRenewal ? 'Check Key Vault issuance status' : azure ? 'Check Key Vault version status' : pca ? 'Check Private CA CRL' :
               publicAcm ? 'Check ACM revocation evidence' : google ? 'Check Google CA revocation evidence' : acme ? 'Check ACME issuer CRL' :
-              googleIssue ? 'Check Google CA issuance evidence' : acm ? 'Check ACM renewal status' : proposal.providerKind === 'digicert' ?
+              googleIssue ? 'Check Google CA issuance evidence' : acm ? 'Check ACM renewal status' :
+                (digiInitial || proposal.providerKind === 'digicert') ?
               'Check CertCentral status' : 'Reconcile issuer result', async () => {
               await api(query + '&operation=reconcile', { serial: serial?.value.trim() || null });
               await render();
@@ -1471,19 +1493,19 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           });
           if (record.providerResult.certificate) {
             const cert = node(item, 'details', '', 'trust-draft');
-            node(cert, 'summary', vaultIssue ? 'Certificate deployment handoff' : 'Replacement deployment handoff');
-            node(cert, 'p', vaultIssue ? 'Deploy the public certificate with the destination-held private key. Verify the served fingerprint and business operation after deployment.' :
+            node(cert, 'summary', initial ? 'Certificate deployment handoff' : 'Replacement deployment handoff');
+            node(cert, 'p', initial ? 'Deploy the public certificate with the destination-held private key. Verify the served fingerprint and business operation after deployment.' :
               'Use the issued public certificate with its destination-held key. Check the replacement fingerprint and business outcome at every affected client location before retiring the predecessor.', 'meta');
-            node(cert, 'p', (vaultIssue ? 'Issued leaf SHA-256 · ' : 'Replacement SHA-256 · ') + record.providerResult.fingerprint, 'meta trust-fingerprint');
+            node(cert, 'p', (initial ? 'Issued leaf SHA-256 · ' : 'Replacement SHA-256 · ') + record.providerResult.fingerprint, 'meta trust-fingerprint');
             node(cert, 'pre', record.providerResult.certificate, 'trust-collector-config');
             const download = node(cert, 'button', googleIssue ? 'Download issued Google CA certificate' :
-              vaultIssue ? 'Download issued Vault certificate' : 'Download replacement certificate', 'plain');
+              vaultIssue ? 'Download issued Vault certificate' : digiInitial ? 'Download issued CertCentral certificate' : 'Download replacement certificate', 'plain');
             download.type = 'button';
             download.addEventListener('click', () => {
               const url = URL.createObjectURL(new Blob([record.providerResult.certificate], { type: 'application/x-pem-file' }));
               const link = document.createElement('a');
               link.href = url;
-              link.download = (proposal.replacementId?.split('/').at(-1) ?? (vaultIssue ? 'issued-' : 'replacement-') + proposal.id.slice(0, 12)) + '.pem';
+              link.download = (proposal.replacementId?.split('/').at(-1) ?? (initial ? 'issued-' : 'replacement-') + proposal.id.slice(0, 12)) + '.pem';
               link.click();
               setTimeout(() => URL.revokeObjectURL(url), 1000);
             });
@@ -1771,7 +1793,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         continue;
       }
       actionAccess(block, source);
-      proposeVaultInitial(block, source);
+      proposeInitialCertificate(block, source);
       if (!source.inventory) continue;
       if (source.kind === 'aws-acm') for (const resource of source.inventory.resources) {
         const details = node(block, 'details', '', 'trust-draft trust-path');
