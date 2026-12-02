@@ -49,6 +49,7 @@ const files = {
   '/evidence/bigip-deployment.json': ['evidence/bigip-deployment.json', 'application/json; charset=utf-8'],
   '/evidence/azure-app-gateway-deployment.json': ['evidence/azure-app-gateway-deployment.json', 'application/json; charset=utf-8'],
   '/evidence/azure-apim-deployment.json': ['evidence/azure-apim-deployment.json', 'application/json; charset=utf-8'],
+  '/evidence/cloudflare-edge-deployment.json': ['evidence/cloudflare-edge-deployment.json', 'application/json; charset=utf-8'],
   '/evidence/vault-initial-issuance.json': ['evidence/vault-initial-issuance.json', 'application/json; charset=utf-8'],
   '/evidence/delegated-agent-action.json': ['evidence/delegated-agent-action.json', 'application/json; charset=utf-8'],
   '/evidence/emergency-rotation.json': ['evidence/emergency-rotation.json', 'application/json; charset=utf-8'],

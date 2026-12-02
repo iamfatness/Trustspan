@@ -10,6 +10,8 @@ const recordTypes = ['A', 'AAAA', 'CNAME', 'CAA', 'NS', 'DS'];
 const bounded = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
 const unique = values => [...new Set(values)].sort();
 
+export { request as cloudflareRequest };
+
 export function providerName(value, wildcard = false, service = wildcard) {
   assert.ok(typeof value === 'string' && value.length <= 254, 'Enter a valid DNS name');
   const name = value.toLowerCase().replace(/\.$/, '');

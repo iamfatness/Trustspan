@@ -185,7 +185,7 @@ for (const scenario of [nginxScenario, apacheScenario, bigipScenario]) {
     assert.equal(verifyDeployment(evidence.enrollment, evidence[name]).status, status);
   }
 }
-for (const [adapter, title] of [['azure-app-gateway', 'Application Gateway'], ['azure-apim', 'API Management']]) {
+for (const [adapter, title] of [['azure-app-gateway', 'Application Gateway'], ['azure-apim', 'API Management'], ['cloudflare-edge', 'Cloudflare edge']]) {
   const scenario = scenarios.find(row => row.id === adapter);
   assert.ok(dashboardHtml.includes('href="#' + adapter + '">Work the ' + title + ' rollout</a>'));
   assert.equal(scenarioStatus(scenario, { [adapter]: 2 }).tone, 'blocked');
