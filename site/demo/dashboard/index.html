@@ -10,8 +10,8 @@
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/demo/console.css">
   <link rel="stylesheet" href="/demo/checkout.css?v=console">
-  <link rel="stylesheet" href="/demo/workspace.css?v=tls-transition">
-  <script type="module" src="/demo/workspace.mjs?v=scheduled-renewal"></script>
+  <link rel="stylesheet" href="/demo/workspace.css?v=walkthroughs">
+  <script type="module" src="/demo/workspace.mjs?v=walkthroughs"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
@@ -27,12 +27,12 @@
       <div class="nav-group">
         <p>Workspace</p>
         <a href="#dashboard" aria-current="page">Dashboard</a>
-        <a href="#incidents">Incidents and changes</a>
-        <a href="#inventory">Estate inventory</a>
+        <a href="#incidents">Work queue</a>
+        <a href="#inventory">Inventory</a>
         <a href="#coverage">Trust coverage</a>
         <a href="#transition">TLS transition</a>
         <a href="#integrations">Integrations</a>
-        <a href="/demo/cirg/">Risk recommendations</a>
+        <a href="/demo/cirg/">Risk advice</a>
       </div>
     </nav>
     <main class="demo" id="main" tabindex="-1">
@@ -43,29 +43,51 @@
       <p class="notice">Synthetic estate / All actions stay in this browser.</p>
       <p class="notice" id="workspace-status" role="status" hidden></p>
       <section id="workspace-dashboard" aria-labelledby="workspace-title">
-        <section class="workspace-feature" aria-labelledby="checkout-feature">
+        <section class="workspace-feature" aria-label="Featured walkthroughs">
           <div>
             <h2 id="checkout-feature">A shopper can’t pay. Find out why.</h2>
-            <p id="checkout-feature-summary">At Harbor &amp; Pine, a fictional retailer, checkout is blocked. Follow the payment path to see how Dynatrace identifies the affected service, ServiceNow supplies the owner, and signed checks prove shoppers can pay again.</p>
-          </div>
-          <div class="workspace-feature-actions">
+            <p id="checkout-feature-summary">At fictional retailer Harbor &amp; Pine, checkout is blocked. Follow Dynatrace and ServiceNow records to the workflow owner, then verify payment with signed client checks.</p>
             <a class="demo-link-button" href="/demo/" id="checkout-feature-action">Work the checkout incident</a>
-            <a href="#partner">Recover a pending partner order</a>
-            <a href="#federation">Recover checkout after signing-key retirement</a>
-            <a href="#delegated-agent">Recover settlement after agent grant revocation</a>
-            <a href="#integrations">Explore integration records</a>
-            <a href="#digicert">Work the DigiCert certificate change</a>
-            <a href="#digicert-new-order">Request a new CertCentral certificate</a>
-            <a href="#nginx-certificate">Work the NGINX certificate rollout</a>
-            <a href="#apache-certificate">Work the Apache certificate rollout</a>
-            <a href="#bigip-certificate">Work the BIG-IP certificate rollout</a>
-            <a href="#azure-app-gateway">Work the Application Gateway rollout</a>
-            <a href="#azure-apim">Work the API Management rollout</a>
-            <a href="#cloudflare-edge">Work the Cloudflare edge rollout</a>
-            <a href="#scheduled-renewal">Review a scheduled renewal</a>
-            <a href="#vault-initial">Request a certificate from Vault</a>
+          </div>
+          <div>
+            <h2>Replace a certificate and verify recovery</h2>
+            <p>Approve a new leaf, see why good TLS can still leave order lookup broken, and verify the rollback.</p>
+            <a class="demo-link-button" href="#nginx-certificate">Work the NGINX certificate rollout</a>
           </div>
         </section>
+        <details class="workspace-walkthroughs">
+          <summary>Browse all walkthroughs</summary>
+          <div class="walkthrough-groups">
+            <div>
+              <h2>Investigate an incident</h2>
+              <ul>
+                <li><a href="#partner">Recover a pending partner order</a></li>
+                <li><a href="#federation">Recover checkout after signing-key retirement</a></li>
+                <li><a href="#delegated-agent">Recover settlement after agent grant revocation</a></li>
+                <li><a href="#integrations">Explore integration records</a></li>
+              </ul>
+            </div>
+            <div>
+              <h2>Issue or renew a certificate</h2>
+              <ul>
+                <li><a href="#digicert">Work the DigiCert certificate change</a></li>
+                <li><a href="#digicert-new-order">Request a new CertCentral certificate</a></li>
+                <li><a href="#vault-initial">Request a certificate from Vault</a></li>
+                <li><a href="#scheduled-renewal">Review a scheduled renewal</a></li>
+              </ul>
+            </div>
+            <div>
+              <h2>Deploy or roll back a certificate</h2>
+              <ul>
+                <li><a href="#apache-certificate">Work the Apache certificate rollout</a></li>
+                <li><a href="#bigip-certificate">Work the BIG-IP certificate rollout</a></li>
+                <li><a href="#azure-app-gateway">Work the Application Gateway rollout</a></li>
+                <li><a href="#azure-apim">Work the API Management rollout</a></li>
+                <li><a href="#cloudflare-edge">Work the Cloudflare edge rollout</a></li>
+              </ul>
+            </div>
+          </div>
+        </details>
         <div class="workspace-metrics" id="metrics" aria-label="Trust summary"></div>
         <div class="workspace-home">
           <section class="incident-detail" aria-labelledby="queue-title">

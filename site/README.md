@@ -13,3 +13,19 @@ node test/release-site.mjs trustspan-site.mjs
 ```
 
 The Worker service is `trustspan-site` and the production custom domain is `trustspan.app`. The `trustspan.iamfatness.us` custom domain redirects old links to the same path and query on the production site.
+
+## Public demo evaluation
+
+The public demo gives a new visitor two featured tasks, checkout recovery and certificate rollout. The walkthrough catalog groups the remaining scenarios by incident, issuance and renewal, or deployment. The operational goal is to show who owns a failure, why a change stays held, and what signed evidence proves the workflow recovered.
+
+The previous dashboard showed 15 walkthrough links before the estate summary. The revised first screen offers two featured links and a disclosure for the other 13. In Chrome at 1,440 × 900, the work queue moved from about 955 to 679 pixels from the top of the document. At 390 × 900 it moved from about 1,677 to 1,353 pixels. The responsive navigation keeps all seven workspace destinations available.
+
+| Task | Browser and fixture checks |
+| --- | --- |
+| Find a walkthrough on a fresh visit | Entered from the public homepage, opened the catalog with the keyboard, and followed the scheduled renewal link. Checked widths of 320, 390, 768 and 1,440 pixels for horizontal overflow. |
+| Recover checkout | Completed three required checks, opened the signed evidence affordance, saw recovery carry over to the dashboard, and reset the workspace. |
+| Verify a certificate change | Followed NGINX through the order lookup failure and verified rollback. Confirmed that export stayed unavailable while held, distinguished the synthetic export from signed fixture evidence, then reloaded and reset the scenario. |
+| Check lifecycle and connector depth | Replayed the issuer, renewal, Apache, BIG-IP, Cloudflare and Azure fixture walkthroughs at desktop, tablet and phone widths. Followed the Cloudflare inventory record directly and verified its displayed upload status. |
+| Recover from navigation errors | Exercised the keyboard skip link inside a walkthrough without changing its route. A bad incident filter returned to All work, and an unknown walkthrough displayed a recovery message on the dashboard. |
+
+These are scripted browser checks using synthetic demo data and signed fixtures. First-time investor and operator sessions are still needed to measure discovery time and comprehension. Reduced-motion emulation and keyboard interaction were exercised in Chrome. Screen-reader and physical phone testing remain open.
