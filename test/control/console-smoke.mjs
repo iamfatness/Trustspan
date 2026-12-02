@@ -1878,10 +1878,18 @@ try {
     fingerprint: issuerFingerprint, reason: 'Withdraw the retired checkout leaf following deployment',
     impact: [{ workflow: 'checkout', vantage: 'east-client', owner: 'Payments support', monitored: true }] };
   let issuerRecord = null;
+  let initialVaultRecord = null;
+  const initialVaultPolicy = { issuerId: 'daa15144-a172-4327-8aae-4a8fb496de29', names: ['initial.example.test'] };
+  const initialVaultCsr = 'Fixture CSR for the initial Vault enrollment';
+  const initialVaultProposal = { id: hash('initial Vault approval'), operator: 'operator-console', action: 'issue',
+    provider: issuerProposal.provider, providerKind: 'vault-pki', fingerprint: hash('first CSR key'),
+    reason: 'Enroll the new checkout hostname', initialIssue: initialVaultPolicy, signingRole: 'first-tls', ttlHours: 2,
+    replacement: { dns: initialVaultPolicy.names, csrSha256: hash(initialVaultCsr) }, impact: [] };
   await page.route('**/api/v1/trust-settings/*/issuers', route => route.fulfill({ json: {
-    storageReady: true, targetSha256: selected.targetSha256, actions: issuerRecord ? [issuerRecord] : [], issuers: [{
+    storageReady: true, targetSha256: selected.targetSha256, actions: [initialVaultRecord, issuerRecord].filter(Boolean), issuers: [{
       id: issuerProposal.provider, label: 'Checkout issuer', kind: 'vault-pki', origin: 'https://vault.fixture.invalid', scope: 'checkout-pki',
-      coverage: 'current', checkedAt: new Date().toISOString(), actionAccess: { active: true, role: null, allowRevoke: true },
+      coverage: 'current', checkedAt: new Date().toISOString(),
+      actionAccess: { active: true, role: null, allowRevoke: true, initialIssue: initialVaultPolicy },
       inventory: { certificates: [{ fingerprint: issuerFingerprint, subject: 'CN=checkout.fixture', expiresAt: new Date(Date.now() + 86400000).toISOString(),
         remaining: 1, providerStatus: 'issued', findings: [], paths: [] }] },
     }],
@@ -1890,6 +1898,13 @@ try {
     const url = new URL(route.request().url());
     const operation = url.searchParams.get('operation');
     if (operation === 'propose') {
+      if (route.request().postDataJSON().action === 'issue') {
+        assert.deepEqual(route.request().postDataJSON(), { provider: issuerProposal.provider, action: 'issue',
+          reason: initialVaultProposal.reason, csr: initialVaultCsr });
+        initialVaultRecord = { proposal: initialVaultProposal, status: 'pending' };
+        await route.fulfill({ json: initialVaultRecord });
+        return;
+      }
       assert.deepEqual(route.request().postDataJSON(), { provider: issuerProposal.provider, fingerprint: issuerFingerprint,
         reason: issuerProposal.reason, action: 'revoke', csr: null });
       issuerRecord = { proposal: issuerProposal, status: 'pending' };
@@ -1934,6 +1949,17 @@ try {
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-issuer-action-' + width + '.png'), fullPage: true,
     });
   }
+  const initialVaultAction = page.getByText('Request a new Vault certificate', { exact: true });
+  await initialVaultAction.click();
+  const initialVaultForm = initialVaultAction.locator('..');
+  await initialVaultForm.getByLabel('Certificate signing request (PEM)', { exact: true }).setInputFiles({
+    name: 'initial.csr', mimeType: 'text/plain', buffer: Buffer.from(initialVaultCsr),
+  });
+  await page.getByLabel('Issuance reason', { exact: true }).fill(initialVaultProposal.reason);
+  await page.getByRole('button', { name: 'Request Vault issuance approval' }).click();
+  await page.getByText(/New Vault certificate · checkout-ca.*Awaiting approval/).click();
+  await page.getByText('Approved Vault issuer · ' + initialVaultPolicy.issuerId + ' · first-tls', { exact: true }).waitFor();
+  await page.getByText('Approved CSR SHA-256 · ' + initialVaultProposal.replacement.csrSha256, { exact: true }).waitFor();
   const certcentral = { ...issuerProposal, id: hash('certcentral browser approval'), provider: 'certcentral', providerKind: 'digicert',
     orderId: '73', certificateId: '501' };
   let digiReview = { proposal: certcentral, status: 'approved', approval: { actor: 'approver-console' } };

@@ -51,8 +51,13 @@ const operator = { id: 'checkout-operator', role: 'operator' };
 const approver = { id: 'checkout-reviewer', role: 'approver', approvalKeyId: evidenceKeyId(reviewer.publicKey) };
 const oldSerial = '10:00';
 const newSerial = '10:01';
+const firstSerial = '10:04';
+const issuerId = 'daa15144-a172-4327-8aae-4a8fb496de29';
 const records = new Map();
 let signCalls = 0;
+let initialCalls = 0;
+let roleChanged = false;
+let rejectInitial = false;
 let revokeCalls = 0;
 const requests = [];
 let primary = 501;
@@ -120,9 +125,28 @@ const fetcher = async (url, request) => {
     const cert = records.get(endpoint.split('/').at(-1));
     return cert ? Response.json({ data: cert }) : new Response(null, { status: 404 });
   }
+  if (endpoint === '/v1/checkout-pki/issuer/' + issuerId + '/json') {
+    assert.equal(token, 'fixture-inventory');
+    return Response.json({ data: { certificate: read('ca.pem'), issuer_id: issuerId } });
+  }
+  if (endpoint === '/v1/checkout-pki/roles/checkout-tls') {
+    assert.equal(token, 'fixture-inventory');
+    return Response.json({ data: { no_store: false, server_flag: true, client_flag: false,
+      code_signing_flag: false, email_protection_flag: false, ttl: roleChanged ? 3600 : 90000 } });
+  }
   assert.equal(token, 'fixture-actions');
   assert.equal(request.method, 'POST');
   const input = JSON.parse(request.body);
+  if (endpoint === '/v1/checkout-pki/issuer/' + issuerId + '/sign/checkout-tls') {
+    assert.equal(input.csr, read('initial.csr'));
+    assert.equal(input.common_name, 'initial.example.test');
+    assert.equal(input.alt_names, 'initial.example.test');
+    assert.equal(input.ttl, '25h');
+    if (rejectInitial) return Response.json({ errors: ['The fixture declined issuance'] }, { status: 400 });
+    initialCalls++;
+    records.set(firstSerial, { certificate: read('initial.pem'), revocation_time: 0 });
+    throw new Error('Fixture drops the response after Vault issues the leaf');
+  }
   if (endpoint === '/v1/checkout-pki/sign/checkout-tls') {
     signCalls++;
     assert.equal(input.csr, read('successor.csr'));
@@ -180,6 +204,11 @@ extendedKeyUsage = serverAuth
     if (name !== 'broader') openssl('ca', '-batch', '-config', 'ca.cnf', '-in', name + '.csr', '-out', name + '.pem', '-notext');
   }
   const priorFingerprint = digest(new X509Certificate(read('prior.pem')).raw);
+  for (const name of ['initial', 'competing']) {
+    openssl('req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc', '-subj', '/CN=initial.example.test',
+      '-addext', 'subjectAltName=DNS:initial.example.test', '-keyout', name + '.key', '-out', name + '.csr');
+    if (name === 'initial') openssl('ca', '-batch', '-config', 'ca.cnf', '-in', name + '.csr', '-out', name + '.pem', '-notext');
+  }
   const successorFingerprint = digest(new X509Certificate(read('successor.pem')).raw);
   records.set(oldSerial, { certificate: read('prior.pem'), revocation_time: 0 });
   lifecycle.configure(target, 'admin', { id: 'vault', revision: null, token: 'fixture-inventory', provider: {
@@ -187,10 +216,42 @@ extendedKeyUsage = serverAuth
   } });
   const provider = lifecycle.snapshots(target)[0];
   const access = { provider: 'vault', providerRevision: provider.revision, revision: null, token: 'fixture-actions',
-    configuration: { role: 'checkout-tls', ttlHours: 25, issuerCertificate: read('ca.pem'), allowRevoke: true } };
+    configuration: { role: 'checkout-tls', ttlHours: 25, issuerCertificate: read('ca.pem'), allowRevoke: true,
+      initialIssue: { issuerId, names: ['initial.example.test'] } } };
   assert.throws(() => actions.configure(target, 'admin', { ...access, token: 'fixture-inventory' }), /separate inventory/);
   actions.configure(target, 'admin', access);
   await lifecycle.refresh(target, 'vault', fetcher);
+  const initial = { provider: 'vault', action: 'issue', reason: 'Enroll a new TLS hostname in Vault', csr: read('initial.csr') };
+  await assert.rejects(actions.propose(target, operator, { ...initial, csr: read('broader.csr') }), /outside initial Vault enrollment/);
+  const approveInitial = row => actions.approve(target, row.proposal.id, approver,
+    seal(issuerApproval(row.proposal, new Date().toISOString()), reviewer.privateKey));
+  const declined = await actions.propose(target, operator, { ...initial, reason: 'Request a first certificate with rejected inputs' });
+  approveInitial(declined);
+  rejectInitial = true;
+  assert.equal((await actions.execute(target, declined.proposal.id, operator)).status, 'provider-rejected');
+  rejectInitial = false;
+  const issue = await actions.propose(target, operator, initial);
+  const competing = await actions.propose(target, operator, { ...initial, csr: read('competing.csr') });
+  await assert.rejects(actions.execute(target, issue.proposal.id, operator), /Independent approval/);
+  approveInitial(issue);
+  approveInitial(competing);
+  roleChanged = true;
+  await assert.rejects(actions.execute(target, issue.proposal.id, operator), /role changed after approval/);
+  roleChanged = false;
+  assert.equal((await actions.execute(target, issue.proposal.id, operator)).status, 'uncertain');
+  assert.equal((await actions.execute(target, issue.proposal.id, operator)).status, 'uncertain');
+  await assert.rejects(actions.execute(target, competing.proposal.id, operator), /existing initial issuance/);
+  await assert.rejects(actions.reconcile(target, issue.proposal.id, operator, oldSerial), /different CSR key/);
+  const initiallyIssued = await actions.reconcile(target, issue.proposal.id, operator, firstSerial);
+  assert.equal(initiallyIssued.status, 'provider-applied');
+  assert.equal(initiallyIssued.providerResult.fingerprint, digest(new X509Certificate(read('initial.pem')).raw));
+  assert.equal(initialCalls, 1);
+  await assert.rejects(actions.propose(target, operator, { ...initial, csr: read('competing.csr') }), /existing initial issuance/);
+  const issueReport = actions.report(target, issue.proposal.id);
+  assert.equal(verifyTrustExport(issueReport.evidence, 'issuer-action-report', scope).issuer, 'provider-applied');
+  const invalidIssue = { ...issueReport, providerResult: { ...issueReport.providerResult, certificate: read('prior.pem') } };
+  delete invalidIssue.evidence;
+  assert.throws(() => verifyTrustExport(seal(invalidIssue, coordinator.privateKey), 'issuer-action-report', scope));
 
   const from = { id: 'entry:checkout', name: 'Customer' };
   const group = { id: 'payments', name: 'Payments support' };

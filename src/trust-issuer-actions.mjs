@@ -152,6 +152,31 @@ function checkGoogleIssuedLeaf(cert, original, issuer, proposal, result, dispatc
   checkReplacement(cert, original, issuer, proposal, now);
 }
 
+function vaultIssuancePolicy(policy) {
+  requireShape(policy, ['issuerId', 'names']);
+  assert.match(policy.issuerId, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/, 'Use a fixed Vault issuer ID');
+  assert.ok(Array.isArray(policy.names) && policy.names.length > 0 && policy.names.length <= 25);
+  const names = policy.names.map(name => {
+    assert.ok(typeof name === 'string' && name.includes('.') && domain.test(name) && !isIP(name), 'Enroll exact DNS names');
+    return name.toLowerCase();
+  });
+  assert.equal(new Set(names).size, names.length);
+  return { issuerId: policy.issuerId, names: names.sort() };
+}
+
+function checkVaultInitialLeaf(cert, issuer, proposal, dispatchedAt, now) {
+  expectedLeaf(cert, issuer);
+  assert.equal(keyHash(cert), proposal.replacement.publicKeySha256, 'Vault returned a different CSR key');
+  const { commonName, dns, subject } = proposal.replacement;
+  assert.deepEqual(leafNames(cert), { commonName, dns, subject }, 'Vault returned a different subject or DNS names');
+  assert.deepEqual(usage(cert).extended, ['1.3.6.1.5.5.7.3.1'], 'Use a TLS server-only Vault role');
+  const start = cert.validFromDate.getTime();
+  const end = cert.validToDate.getTime();
+  const dispatched = Date.parse(dispatchedAt);
+  assert.ok(start >= dispatched - 120_000 && start <= now && end > now &&
+    end <= dispatched + proposal.ttlHours * 3600000 + 5000, 'Vault certificate is outside the approved issuance window');
+}
+
 function checkAcmReplacement(cert, original, issuer, proposal, dispatchedAt, now) {
   expectedLeaf(cert, issuer);
   assert.notEqual(fingerprint(cert), proposal.fingerprint, 'Waiting for a new ACM certificate on the approved ARN');
@@ -192,7 +217,8 @@ export function issuerApproval(proposal, at) {
   const { id, ...body } = proposal;
   assert.equal(hash(body), id, 'The issuer proposal digest does not match');
   assert.match(body.targetSha256, sha256);
-  assert.ok(['renew', 'revoke'].includes(body.action) || body.action === 'disable-version' && body.providerKind === 'azure-key-vault');
+  assert.ok(['renew', 'revoke'].includes(body.action) || body.action === 'disable-version' && body.providerKind === 'azure-key-vault' ||
+    body.action === 'issue' && body.providerKind === 'vault-pki');
   return { schemaVersion: 1, kind: 'issuer-action-approval', action: body.action, actionId: id, targetSha256: body.targetSha256,
     proposalSha256: hash(proposal), at };
 }
@@ -326,7 +352,8 @@ export class IssuerActions {
           issuerFingerprint: fingerprint(issuer), ...(revocation && { privateCa: revocation }), ...(publicAcm && { publicAcm }) }, '', existing);
       } else {
         const digi = provider.config.kind === 'digicert';
-        requireShape(input.configuration, ['role', 'ttlHours', 'issuerCertificate', 'allowRevoke', ...(digi ? ['allowReissue', 'crlUrl'] : [])]);
+        requireShape(input.configuration, ['role', 'ttlHours', 'issuerCertificate', 'allowRevoke',
+          ...(digi ? ['allowReissue', 'crlUrl'] : Object.hasOwn(input.configuration, 'initialIssue') ? ['initialIssue'] : [])]);
         const { role, ttlHours, issuerCertificate, allowRevoke } = input.configuration;
         let digiAccess;
         if (digi) {
@@ -348,8 +375,12 @@ export class IssuerActions {
         const currentToken = input.token || this.setup.open(target, existing.secret).token;
         assert.notEqual(currentToken, this.setup.open(target, provider.secret).token, 'Use separate inventory and action credentials');
         const secret = input.token ? this.setup.secretBox(target, { token: currentToken }) : existing.secret;
+        const initialIssue = Object.hasOwn(input.configuration, 'initialIssue') ?
+          (input.configuration.initialIssue === null ? null : vaultIssuancePolicy(input.configuration.initialIssue)) :
+          (existing?.providerRevision === provider.revision ? existing.initialIssue : null);
+        assert.ok(!initialIssue || role, 'Enroll a restricted Vault signing role for initial issuance');
         const settings = { providerRevision: provider.revision, role, ttlHours, allowRevoke, issuerCertificate: issuer.toString(),
-          issuerFingerprint: fingerprint(issuer), ...digiAccess };
+          issuerFingerprint: fingerprint(issuer), ...digiAccess, ...(initialIssue && { initialIssue }) };
         this.#saveAccess(scope, provider, settings, secret, existing);
       }
       this.setup.audit(target, actor, 'configure-issuer-actions', provider.id);
@@ -785,13 +816,54 @@ export class IssuerActions {
     });
   }
 
+  async #vaultIssuanceContext(target, provider, access) {
+    assert.ok(access.initialIssue && access.role, 'Enable scoped initial Vault issuance');
+    const token = this.setup.open(target, provider.secret).token;
+    const { data: ca } = await vaultRequest(provider.config, token, '/issuer/' + access.initialIssue.issuerId + '/json', this.fetcher);
+    assert.equal(fingerprint(certificate(ca?.certificate)), access.issuerFingerprint, 'Vault issuing CA changed');
+    assert.equal(ca.issuer_id, access.initialIssue.issuerId, 'Vault issuing CA identity changed');
+    assert.ok(ca.revocation_time === undefined || ca.revocation_time === 0, 'The Vault issuing CA is revoked');
+    const { data: role } = await vaultRequest(provider.config, token, '/roles/' + access.role, this.fetcher);
+    assert.ok(role && role.no_store === false && role.server_flag === true && role.client_flag === false &&
+      role.code_signing_flag === false && role.email_protection_flag === false, 'Enroll a stored, TLS server-only Vault signing role');
+    return hash(role);
+  }
+
+  #assertVaultNamesAvailable(scope, provider, replacement, id) {
+    const overlapping = this.db.prepare("SELECT DISTINCT actions.id, actions.fingerprint FROM trust_issuer_actions AS actions," +
+      " json_each(actions.document,'$.proposal.replacement.dns') AS dns WHERE scope=? AND provider=? AND action='issue'" +
+      " AND status IN ('dispatching','uncertain','provider-pending','provider-applied') AND dns.value IN (" +
+      replacement.dns.map(() => '?').join(',') + ')').all(scope, provider, ...replacement.dns);
+    assert.ok(overlapping.every(row => id ? row.id === id : row.fingerprint === replacement.publicKeySha256),
+      'Resolve the existing initial issuance for these names');
+  }
+
+  async #proposeVaultIssuance(target, principal, input, provider, access) {
+    requireShape(input, ['provider', 'action', 'reason', 'csr']);
+    const replacement = await requestedLeaf(input.csr);
+    assert.ok(access.initialIssue && replacement.dns.every(name => access.initialIssue.names.includes(name)),
+      'The CSR includes a DNS name outside initial Vault enrollment');
+    const rolePolicy = await this.#vaultIssuanceContext(target, provider, access);
+    return this.trust.transaction(() => {
+      assert.equal(this.#connection(target, provider.id).access.revision, access.revision, 'Issuer action settings changed');
+      const scope = this.setup.scope(target);
+      this.#assertVaultNamesAvailable(scope, provider.id, replacement);
+      return this.#insertAction(target, { targetSha256: scope, provider: provider.id, providerRevision: provider.revision,
+        accessRevision: access.revision, providerKind: 'vault-pki', action: 'issue', operator: principal.id, reason: input.reason.trim(),
+        at: date(Date.now()), fingerprint: replacement.publicKeySha256, serial: null, impact: [], replacement, ttlHours: access.ttlHours,
+        signingRole: access.role, rolePolicy, initialIssue: access.initialIssue, issuerFingerprint: access.issuerFingerprint,
+        vaultMount: provider.config.scope, vaultNamespace: provider.config.namespace, generation: this.#generation() }, input.csr);
+    });
+  }
+
   async propose(target, principal, input, now = Date.now()) {
     assert.equal(principal.role, 'operator', 'Operator access is required');
     assert.ok(input && typeof input === 'object', 'Enter an issuer action request');
     assert.match(input.provider, identifier);
-    assert.match(input.fingerprint, sha256);
     assert.ok(typeof input.reason === 'string' && input.reason.trim().length >= 10 && input.reason.length <= 1200, 'Record the certificate change reason');
     const { provider, access } = this.#connection(target, input.provider);
+    if (provider.config.kind === 'vault-pki' && input.action === 'issue') return this.#proposeVaultIssuance(target, principal, input, provider, access);
+    assert.match(input.fingerprint, sha256);
     if (provider.config.kind === 'google-ca') return input.action === 'renew' ?
       this.#proposeGoogleIssuance(target, principal, input, provider, access) : this.#proposeGoogleCa(target, principal, input, provider, access);
     if (provider.config.kind === 'acme') return this.#proposeAcme(target, principal, input, provider, access);
@@ -908,6 +980,7 @@ export class IssuerActions {
     if (['dispatching', 'uncertain', 'provider-pending', 'provider-rejected', 'provider-applied'].includes(record.status)) return this.read(target, id);
     assert.equal(record.status, 'approved', 'Independent approval is required');
     const { access, provider } = this.#checkedConnection(target, proposal);
+    if (proposal.action === 'issue') return this.#executeVaultIssuance(target, record, provider, access);
     if (proposal.providerKind === 'google-ca-issue') return this.#executeGoogleIssuance(target, record, provider, access);
     if (proposal.providerKind === 'aws-pca') return this.#executePca(target, record, provider, access);
     if (leafRetirementProviders.includes(proposal.providerKind)) return this.#executeLeafRetirement(target, record, provider, access);
@@ -1031,7 +1104,85 @@ export class IssuerActions {
       return this.#reconcileAzure(target, id);
     }
     const { provider } = this.#checkedConnection(target, record.proposal);
+    if (record.proposal.action === 'issue') return this.#reconcileVaultIssuance(target, id, provider, serial);
     return this.#reconcile(target, id, provider, record.proposal.action === 'revoke' ? record.proposal.serial : serial);
+  }
+
+  async #executeVaultIssuance(target, record, provider, access) {
+    const { proposal } = record;
+    assert.deepEqual(await requestedLeaf(record.csr), proposal.replacement, 'The stored CSR differs from the approved request');
+    assert.equal(await this.#vaultIssuanceContext(target, provider, access), proposal.rolePolicy, 'Vault signing role changed after approval');
+    const claimed = this.trust.transaction(() => {
+      const current = this.read(target, proposal.id);
+      if (current.status !== 'approved') return false;
+      assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+      assert.equal(this.#generation(), proposal.generation, 'Request new approval after coordinator restoration');
+      this.#checkedConnection(target, proposal);
+      const now = Date.now();
+      validatedApproval(current.approval.document, proposal, this.trust.scope(target), now);
+      this.#assertVaultNamesAvailable(proposal.targetSha256, provider.id, proposal.replacement, proposal.id);
+      this.#save({ ...current, status: 'dispatching', dispatchedAt: date(now) });
+      return true;
+    });
+    if (!claimed) return this.read(target, proposal.id);
+    let signing = true;
+    try {
+      const { commonName, dns } = proposal.replacement;
+      const token = this.setup.open(target, access.secret).token;
+      const { data } = await vaultRequest(provider.config, token,
+        '/issuer/' + access.initialIssue.issuerId + '/sign/' + access.role, this.fetcher,
+        { csr: record.csr, common_name: commonName, alt_names: dns.join(','), ttl: proposal.ttlHours + 'h', format: 'pem' });
+      signing = false;
+      const serial = data?.serial_number;
+      assert.match(serial, serialPattern);
+      const response = certificate(data.certificate);
+      const current = this.trust.transaction(() => {
+        const latest = this.read(target, proposal.id);
+        if (latest.status === 'provider-applied') return latest;
+        return this.#save({ ...latest, issuedSerial: serial, issuedFingerprint: fingerprint(response) });
+      });
+      if (current.status === 'provider-applied') return current;
+      return await this.#reconcileVaultIssuance(target, proposal.id, provider, serial);
+    } catch (error) {
+      return this.trust.transaction(() => {
+        const current = this.read(target, proposal.id);
+        if (current.status === 'provider-applied') return current;
+        if (signing && [400, 401, 403, 404, 422].includes(error.status)) {
+          return this.#save({ ...current, status: 'provider-rejected', diagnostic: 'Vault declined the initial certificate signing request.' });
+        }
+        return this.#save({ ...current, status: 'uncertain', diagnostic: 'Recover the issued serial from Vault audit records and reconcile by read-back.' });
+      });
+    }
+  }
+
+  async #reconcileVaultIssuance(target, id, provider, serial) {
+    const record = this.read(target, id);
+    const { proposal } = record;
+    const { access } = this.#checkedConnection(target, proposal);
+    assert.ok(record.status !== 'dispatching' || record.issuedSerial || Date.now() - Date.parse(record.dispatchedAt) >= 60_000,
+      'Wait for the Vault signing response before reconciling by serial');
+    const selected = serial ?? record.issuedSerial;
+    assert.match(selected, serialPattern, 'Enter the exact Vault serial from the signing operation');
+    if (record.issuedSerial) assert.equal(rawSerial(selected), rawSerial(record.issuedSerial), 'Use the serial returned by Vault');
+    const result = await this.#read(target, provider, selected);
+    const issuer = certificate(access.issuerCertificate);
+    const now = Date.now();
+    assert.equal(result.revokedAt, null, 'The first-issued certificate has been revoked');
+    if (record.issuedFingerprint) assert.equal(fingerprint(result.leaf), record.issuedFingerprint, 'Read-back differs from Vault signing response');
+    checkVaultInitialLeaf(result.leaf, issuer, proposal, record.dispatchedAt, now);
+    return this.trust.transaction(() => {
+      const latest = this.read(target, id);
+      if (latest.status === 'provider-applied') {
+        assert.equal(rawSerial(latest.providerResult.serial), rawSerial(selected));
+        return latest;
+      }
+      if (latest.issuedSerial) assert.equal(rawSerial(latest.issuedSerial), rawSerial(selected));
+      if (latest.issuedFingerprint) assert.equal(latest.issuedFingerprint, fingerprint(result.leaf));
+      this.#checkedConnection(target, proposal);
+      const providerResult = { at: date(now), serial: selected, fingerprint: fingerprint(result.leaf), revokedAt: null,
+        issuerCertificate: issuer.toString(), certificate: result.leaf.toString() };
+      return this.#save({ proposal, approval: latest.approval, dispatchedAt: latest.dispatchedAt, providerResult, status: 'provider-applied' });
+    });
   }
 
   async #executeGoogleIssuance(target, record, provider, access) {
@@ -1748,6 +1899,19 @@ export function verifyIssuerApproval(record, scope) {
   const { proposal, approval, dispatchedAt } = record;
   issuerApproval(proposal, proposal.at);
   assert.equal(proposal.targetSha256, scope.selected.targetSha256);
+  if (proposal.action === 'issue') {
+    assert.equal(proposal.providerKind, 'vault-pki');
+    assert.deepEqual(vaultIssuancePolicy(proposal.initialIssue), proposal.initialIssue);
+    assert.match(proposal.rolePolicy, sha256);
+    assert.match(proposal.signingRole, rolePattern);
+    assert.match(proposal.replacement.csrSha256, sha256);
+    assert.match(proposal.replacement.publicKeySha256, sha256);
+    assert.equal(proposal.fingerprint, proposal.replacement.publicKeySha256);
+    assert.equal(proposal.serial, null);
+    assert.deepEqual(proposal.impact, []);
+    assert.ok(Number.isSafeInteger(proposal.ttlHours) && proposal.ttlHours >= 1 && proposal.ttlHours <= 2160);
+    assert.ok(proposal.replacement.dns.length && proposal.replacement.dns.every(name => proposal.initialIssue.names.includes(name)));
+  }
   if (proposal.providerKind === 'google-ca-issue') {
     const config = googleCaPolicy(proposal.gcp);
     const parent = googleCaParent(config);
@@ -1875,6 +2039,18 @@ export function verifyIssuerApproval(record, scope) {
   if (record.status === 'provider-applied') {
     assert.ok(dispatchedAt && record.providerResult.at >= dispatchedAt && record.providerResult.at <= record.at);
     const issuer = certificate(record.providerResult.issuerCertificate);
+    if (proposal.action === 'issue') {
+      const result = record.providerResult;
+      const leaf = certificate(result.certificate);
+      assert.ok(issuer.ca);
+      assert.equal(fingerprint(issuer), proposal.issuerFingerprint);
+      assert.equal(fingerprint(leaf), result.fingerprint);
+      assert.match(result.serial, serialPattern);
+      assert.equal(rawSerial(leaf.serialNumber), rawSerial(result.serial));
+      assert.equal(result.revokedAt, null);
+      checkVaultInitialLeaf(leaf, issuer, proposal, dispatchedAt, Date.parse(result.at));
+      return;
+    }
     const original = certificate(record.providerResult.originalCertificate);
     assert.ok(issuer.ca);
     expectedLeaf(original, issuer);
