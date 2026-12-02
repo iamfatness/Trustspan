@@ -29,6 +29,28 @@ const webServerScenario = (id, name) => ({ id: id + '-certificate', title: name 
 export const scenarios = [
   webServerScenario('nginx', 'NGINX'),
   webServerScenario('apache', 'Apache HTTP Server'),
+  { id: 'digicert-new-order', title: 'First certificate order in CertCentral', workflow: 'New supplier portal',
+    owner: 'PKI operations', environment: 'Provider-response fixture', status: 'Purchase approval needed', tone: 'pending',
+    impact: 'The new portal needs a certificate. A lost order response could cause a second purchase if the request were sent again.',
+    href: '#digicert-new-order', type: 'Change', evidenceLink: '/evidence/digicert-initial-order.json',
+    evidenceLabel: 'Download signed CertCentral fixture evidence', finalStatus: 'Certificate issued',
+    firstAction: 'Review the approved hostname, product and purchase reference.',
+    pendingStatus: { 1: 'Approved · order pending', 2: 'Held · order response lost', 3: 'Order found · awaiting issuance' },
+    pendingTone: { 2: 'blocked' },
+    investigation: [
+      ['Order scope', 'One Standard SSL order uses an existing organization and validated DNS name in the enrolled division.'],
+      ['Evidence source', 'The exercise uses simulated CertCentral responses and a disposable private CA. No billable order was placed.'],
+    ],
+    steps: [
+      ['Review independent purchase approval', 'The signer approves the CSR, exact hostname, division, product, validity and purchase reference.'],
+      ['Submit the approved order', 'CertCentral creates the order, but the response is lost. Trustspan holds the request.'],
+      ['Recover the original order', 'The alternative order ID identifies one matching order, still awaiting CertCentral issuance.'],
+      ['Verify certificate issuance', 'The issued serial, public key and DNS name match the order. The public certificate is ready for deployment.'],
+    ],
+    checks: [
+      ['Independent purchase approval', 1], ['Single dispatch held after response loss', 2],
+      ['One original order reconciled', 3], ['Issued leaf matches the CSR', 4],
+    ] },
   { id: 'vault-initial', title: 'First certificate from Vault PKI', workflow: 'New service enrollment',
     owner: 'PKI operations', environment: 'Integration fixture', status: 'CSR ready', tone: 'pending',
     impact: 'A new service needs a certificate for its DNS name before its TLS listener can be deployed.',
