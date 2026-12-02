@@ -858,7 +858,8 @@ try {
   await partnerApi('check', await probeGateway());
   await (await submitOrder(controlPath, 'control-partner'))();
   await (await submitOrder(partnerPath, 'original-partner'))();
-  assert.equal(verifyHealth(await partnerApi('health-export')).status, 'healthy');
+  const baselineHealth = await partnerApi('health-export');
+  assert.equal(verifyHealth(baselineHealth).status, 'healthy');
   const beforePartnerOutage = teamsReceipts.length;
   partnerRevoked = true;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -961,13 +962,13 @@ try {
       scenarioBinding: seal({ kind: 'acceptance-scenario', schemaVersion: 1, scenario: partnerScenario.scenario,
         evidenceClass: partnerScenario.evidenceClass, manifestSha256: hash(partnerScenario),
         sourceRevision: process.env.GITHUB_SHA ?? null, workflowRevision: partnerWorkflow.version,
-        evidenceSha256: hash({ transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
+        evidenceSha256: hash({ baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
           dependencyGraph, signedCbom }) }, coordinator.privateKey),
       verification, manifest: { workflow: partnerWorkflowId, version: partnerWorkflow.version, policy: partnerPolicy,
         paths: { gateway: gatewayPath.id, partner: partnerPath.id, control: controlPath.id, internal: internalPath.id },
         internalVantage, supportGroup: partnerOwner,
         outcome: partnerOutcome.assertion, verify: 'node src/trust-verify.mjs <kind> <report.json> <verification.json>' },
-      transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver, dependencyGraph, signedCbom,
+      baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver, dependencyGraph, signedCbom,
     }, null, 2) + '\n');
   }
 

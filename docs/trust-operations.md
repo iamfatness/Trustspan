@@ -874,6 +874,37 @@ node src/trust-verify.mjs workflow-rehearsal rehearsal.json east-verification.js
 node src/trust-verify.mjs trust-rollout rollout.json east-verification.json west-verification.json
 ~~~
 
+### Verify the partner-order pilot offline
+
+The reviewer supplies the expected enrollment and trusted target verification file. Use the approved workflow, policy, required path and observer IDs, partner support group, and order acknowledgment assertion from the enrollment. Record the workflow owner, connector access, and partner approval alongside the evidence.
+
+```json
+{
+  "schemaVersion": 1,
+  "targetSha256": "<target digest>",
+  "workflow": "partner-orders",
+  "version": "<workflow revision digest>",
+  "policy": "<policy digest>",
+  "supportGroup": "<partner support group ID>",
+  "outcome": "order-acknowledged",
+  "manualDependency": true,
+  "paths": {
+    "ingress": { "path": "<ingress path digest>", "observer": null },
+    "partner": { "path": "<partner path digest>", "observer": null },
+    "control": { "path": "<control path digest>", "observer": null },
+    "internal": { "path": "<internal path digest>", "observer": "internal-order-observer" }
+  }
+}
+```
+
+Capture a signed workflow-health export before the failure and another while the verifier has recovered but the order is still awaiting acknowledgment. After verified recovery, download the signed incident and a graph impact export tracing dependencies from the workflow entry. Include the agreed internal observer gap. Set `manualDependency` when the approved enrollment calls for a signed operator declaration.
+
+```sh
+node src/trust-pilot-review.mjs pilot.json verification.json baseline.json pending.json incident.json graph.json
+```
+
+The verifier checks the target, workflow revision and policy across the exports. It verifies the healthy control, affected partner observer, responsible support group, and application acknowledgment for the same pending order. The output records baseline coverage, the recovery time, the internal observer gap, and digests of the source exports.
+
 ### Measure workflow coverage offline
 
 Download the signed workflow-health export and the trusted verification configuration for its target. Use the same command before a pilot fault and after its recovery.
