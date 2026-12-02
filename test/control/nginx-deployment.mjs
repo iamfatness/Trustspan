@@ -96,11 +96,15 @@ try {
   listener = spawn(local[adapter], apache ? ['-d', directory, '-f', config, '-DFOREGROUND'] :
     ['-p', directory + '/', '-c', config, '-g', 'daemon off;'], { stdio: ['ignore', 'ignore', 'inherit'] });
   const probe = actor => probeLinuxListener(enrollment, actor.address, ca);
-  for (let attempt = 0; attempt < 30; attempt++) {
-    if ((await probe(enrollment.observers[0])).leafSha256 === original.leafSha256) break;
-    await delay(50);
-  }
-  assert.equal((await probe(enrollment.observers[0])).leafSha256, original.leafSha256);
+  let baseline;
+  const startupDeadline = Date.now() + 10_000;
+  do {
+    baseline = await probe(enrollment.observers[0]);
+    if (baseline.leafSha256 === original.leafSha256 && baseline.status === 200) break;
+    await delay(100);
+  } while (listener.exitCode === null && Date.now() < startupDeadline);
+  assert.deepEqual(baseline, { leafSha256: original.leafSha256, responseSha256: digest(payload), status: 200 },
+    adapter + ' did not serve the enrolled baseline');
 
   const rejected = makeInput(original, badKey);
   assert.throws(() => approveDeployment(enrollment, rejected.proposal, operator.key), /Untrusted signer/);
@@ -165,7 +169,8 @@ try {
   // Inject an application policy failure for exactly the candidate under test.
   rejectedVersion = 'versions/' + failed.bundleSha256;
   const second = makeInput(replacement, failed, verified);
-  await apply(second);
+  const secondDispatch = openDeploymentReceipt(enrollment, await apply(second));
+  assert.notEqual(secondDispatch.execution, 'held', secondDispatch.reason);
   const secondReceipt = await readAfterReload(second, failed.leafSha256);
   const held = prepareDeploymentReport(enrollment, second, secondReceipt,
     [await check(secondReceipt, 0), await check(secondReceipt, 1)]);
@@ -175,7 +180,8 @@ try {
   assert.ok(failedOutcome.checks.every(item => item.outcome === 'failed'));
   await assert.rejects(apply(makeInput(failed, original, held)), /Verify or roll back/);
   const rollback = makeInput(failed, replacement, null, held);
-  await apply(rollback);
+  const rollbackDispatch = openDeploymentReceipt(enrollment, await apply(rollback));
+  assert.notEqual(rollbackDispatch.execution, 'held', rollbackDispatch.reason);
   const restoredReceipt = await readAfterReload(rollback, replacement.leafSha256);
   const restored = prepareDeploymentReport(enrollment, rollback, restoredReceipt,
     [await check(restoredReceipt, 0), await check(restoredReceipt, 1)]);
