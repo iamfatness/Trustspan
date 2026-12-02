@@ -50,10 +50,14 @@ Add business outcome checks and versioned directed graph edges (paths, credentia
 
 **Exit:** Partner outage traces end-to-end. Missing observer yields Unknown. Partial recovery leaves incident open.
 
+The packaged fixture verifies the signed enrollment, incomplete trace coverage while the order is pending, the reviewed dependency, and the acknowledgment that closes the incident. The first customer milestone repeats that sequence with approved connector access and the customer workflow's owner. [Pilot qualification](agenda.md#phase-checkpoints)
+
 ### Phase 2 — Impact, Dual-Trust & Rotation (6–9 months)
 Scoped TLS/mesh CBOM with coverage. Forward and reverse impact queries. Cohort transition metrics (legacy/successor/hybrid/failed/unknown). Issued → distributed → loaded → exercised state. Expiring exceptions, shadow checks, emergency drill.
 
 **Exit:** Demonstrate pinned consumer that failed to reload, unknown dependency, two-environment drill with hold/resume, offline-verifiable exports.
+
+Use the approved Phase 1 workflow as the first Phase 2 measurement target. Compare signed workflow health with inventory coverage, then collect before-and-after impact and signed consumer stage evidence for an approved change. Use representative customer traffic for the transition baseline. [Pilot measures](trust-observability-plan.md#pilot-and-measurement)
 
 ### Phase 3 — Identity, Federation & Agents (9–12 months)
 One IdP/gateway + one downstream verifier. Model service accounts, delegated agents, issuer-to-audience, SAML/OIDC. Token and federation telemetry including partner webhook verification.
