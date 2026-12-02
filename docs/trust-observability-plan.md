@@ -66,5 +66,5 @@ Use **Trust Observability for critical business workflows** as the category. Pub
 | First external pilot and workflow owner | Before M1 pilot enrollment. Select a team that can exercise both a trust failure and a real business acknowledgment in a controlled environment. |
 | First issuer and delegated-identity integrations | Before M2 and M3 implementation. Choose based on reproducible access, source decision visibility, and the ability to verify negative and positive controls. |
 | Initial proxy, mesh, and CBOM profiles | Begin with TLS and Envoy mTLS where available. Before M2 validation, pin the pilot gateway and collector versions and confirm which fields they expose. |
-| Capacity, retention, and service objectives | Before claiming production scale. Set them from pilot volumes, data handling needs, storage benchmarks, and restore exercises. |
+| Capacity, retention, and service objectives | Before claiming production scale. Set them from measured pilot volumes, data handling needs, storage benchmarks, and restore exercises. [Signed evidence footprint](coordinator-backup.md#measure-stored-workflow-evidence) |
 | Launch claim and supported scope | Before publication. Review each claim against its scenario and evidence class in the [validation matrix](trust-observability-support.md). |

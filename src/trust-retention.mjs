@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { readFileSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import { openSignedEnvelope, seal } from './operator-evidence.mjs';
+import { verifySnapshot } from './release-backup.mjs';
+import { loadConfig } from './release-config.mjs';
+import { verificationScope } from './release-journal.mjs';
+import { requireShape, sha256 } from './release-state.mjs';
+
+const sources = {
+  'workflow-checks': ['trust_checks', 'observed_at'],
+  'application-outcomes': ['trust_outcomes', 'observed_at'],
+  'verifier-decisions': ['trust_verifier_events', 'observed_at'],
+  'consumer-observations': ['trust_consumer_observations', 'observed_at'],
+  'runtime-events': ['trust_runtime_events', 'received_at'],
+  'runtime-batches': ['trust_runtime_batches', 'received_at'],
+  'incident-events': ['trust_incident_events', null],
+  'incident-checkpoints': ['trust_incident_checks', null],
+  'incident-actions': ['trust_incident_actions', null],
+};
+const date = value => new Date(value).toISOString();
+const validTime = value => Number.isFinite(Date.parse(value)) && value === date(Date.parse(value));
+const safeCount = value => Number.isSafeInteger(value) && value >= 0;
+
+function noSidecars(snapshot) {
+  for (const suffix of ['-wal', '-journal']) {
+    assert.ok(!statSync(snapshot + suffix, { throwIfNoEntry: false })?.size, 'Use the standalone snapshot produced by the backup command');
+  }
+}
+
+export async function profileEvidenceRetention(input, scope, now = Date.now()) {
+  requireShape(input, ['snapshot', 'sha256', 'before']);
+  assert.ok(validTime(input.before) && Date.parse(input.before) <= now, 'Set a UTC cutoff at or before the report time');
+  const filename = resolve(input.snapshot);
+  noSidecars(filename);
+  await verifySnapshot(filename, input.sha256, { immutable: true });
+  noSidecars(filename);
+  const uri = pathToFileURL(filename);
+  uri.searchParams.set('immutable', '1');
+  const db = new DatabaseSync(uri, { readOnly: true });
+  try {
+    const exists = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
+    const total = 'count(*) AS records, coalesce(sum(length(CAST(document AS BLOB))),0) AS bytes';
+    const counts = Object.fromEntries(Object.entries(sources).map(([name, [table, timestamp]]) => {
+      if (!exists.get(table)) return [name, null];
+      const scopeId = scope.selected.targetSha256;
+      const all = { ...db.prepare('SELECT ' + total + ' FROM ' + table + ' WHERE scope=?').get(scopeId) };
+      if (!timestamp) return [name, { all }];
+      const older = { ...db.prepare('SELECT ' + total + ' FROM ' + table + ' WHERE scope=? AND ' + timestamp + '<?')
+        .get(scopeId, input.before) };
+      return [name, { all, older }];
+    }));
+    const { targetSha256, environment } = scope.selected;
+    return seal({ schemaVersion: 1, kind: 'trust-evidence-footprint', at: date(now), targetSha256,
+      environment, snapshotSha256: input.sha256, before: input.before, counts }, scope.privateKey);
+  } finally {
+    db.close();
+  }
+}
+
+export function verifyEvidenceRetention(document, scope, now = Date.now()) {
+  const { payload } = openSignedEnvelope(document, 'trust-evidence-footprint', [scope.coordinator]);
+  requireShape(payload, ['schemaVersion', 'kind', 'at', 'targetSha256', 'environment', 'snapshotSha256', 'before', 'counts']);
+  assert.equal(payload.targetSha256, scope.selected.targetSha256);
+  assert.equal(payload.environment, scope.selected.environment);
+  assert.ok(validTime(payload.before) && validTime(payload.at) && payload.before <= payload.at && Date.parse(payload.at) <= now + 5_000,
+    'Invalid cutoff or report time');
+  assert.match(payload.snapshotSha256, sha256);
+  requireShape(payload.counts, Object.keys(sources));
+  let storedPayloadBytes = 0;
+  for (const [name, row] of Object.entries(payload.counts)) {
+    if (row === null) continue;
+    requireShape(row, sources[name][1] ? ['all', 'older'] : ['all']);
+    for (const count of Object.values(row)) {
+      requireShape(count, ['records', 'bytes']);
+      assert.ok(safeCount(count.records) && safeCount(count.bytes) && (count.records ? count.bytes > 0 : count.bytes === 0),
+        'Invalid storage counts');
+    }
+    if (row.older) assert.ok(row.older.records <= row.all.records && row.older.bytes <= row.all.bytes,
+      'Older records cannot exceed all stored records');
+    storedPayloadBytes += row.all.bytes;
+  }
+  assert.ok(safeCount(storedPayloadBytes), 'Invalid total payload size');
+  return { ...payload, storedPayloadBytes };
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try {
+    const [mode, ...args] = process.argv.slice(2);
+    const { values } = parseArgs({ args, options: {
+      snapshot: { type: 'string' }, sha256: { type: 'string' }, before: { type: 'string' },
+      config: { type: 'string' }, target: { type: 'string' }, report: { type: 'string' }, verification: { type: 'string' },
+    } });
+    const read = file => JSON.parse(readFileSync(file, 'utf8'));
+    let result;
+    if (mode === 'profile') {
+      requireShape(values, ['snapshot', 'sha256', 'before', 'config', 'target']);
+      const { config, target, ...input } = values;
+      const scope = loadConfig(config).targets.get(target);
+      assert.ok(scope, 'Unknown coordinator target');
+      result = await profileEvidenceRetention(input, scope);
+    } else {
+      assert.equal(mode, 'verify', 'Choose profile or verify');
+      requireShape(values, ['report', 'verification']);
+      result = verifyEvidenceRetention(read(values.report), verificationScope(read(values.verification)));
+    }
+    console.log(JSON.stringify(result));
+  } catch (error) {
+    console.error(error.message.split('\n')[0]);
+    process.exitCode = 2;
+  }
+}

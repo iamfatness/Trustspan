@@ -29,6 +29,19 @@ Automated resume covers settled snapshots whose release history matches the live
 
 Deployment reconciliation requires at least one enrolled deployment target and a verified journal for every enrolled deployment target.
 
+## Measure stored workflow evidence
+
+Run the storage profile on a standalone backup, using its independently recorded SHA-256 and the coordinator configuration on the host. Supply the UTC boundary you want to evaluate for the selected target. The coordinator signs aggregate record and serialized payload byte counts. The report shows which observation records predate that boundary and separately measures the retained incident events, checks, and responses.
+
+```sh
+node src/trust-retention.mjs profile --config config.json --target checkout \
+  --snapshot release-backup.sqlite --sha256 "$RECORDED_BACKUP_SHA256" \
+  --before "$REVIEW_CUTOFF_UTC" > evidence-footprint.json
+node src/trust-retention.mjs verify --report evidence-footprint.json --verification verification.json
+```
+
+Missing tables are reported as null for older snapshots. The counts cover the named workflow evidence tables. They exclude SQLite pages and indexes, released artifacts, and records already removed by the runtime telemetry lifecycle. Use multiple pilot snapshots and restore timings to set capacity and retention objectives. A cutoff in this report is a measurement boundary.
+
 ## Resume a monitoring-only coordinator
 
 Use this procedure when all targets are in report mode and the snapshot contains monitoring history only. A snapshot with deployment journals or provider and Windows change records stays on hold under this procedure. Review the restored target enrollment, confirm the previous writer is stopped, and account for changes since the snapshot before approving the resume.
