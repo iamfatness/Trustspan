@@ -2,20 +2,21 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { approvalFor, digest, measurement, nonce, openSignedEnvelope, seal, target } from '../src/operator-evidence.mjs';
-import { restoreDatabase, snapshotDatabase, verifySnapshot } from '../src/release-backup.mjs';
+import { archiveSnapshot, restoreDatabase, snapshotDatabase, verifySnapshot } from '../src/release-backup.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { approvalRequest, hash } from '../src/release-state.mjs';
 import { approveRestoration, restorationRequest, resumeRestoration, verifyMonitoringRestoreSet } from '../src/release-restore.mjs';
 import { ReleaseStore } from '../src/release-store.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { compareEvidenceRetention, profileEvidenceRetention, verifyEvidenceRetention } from '../src/trust-retention.mjs';
+import { verifyTrustExport } from '../src/trust-verify.mjs';
 import { startEstateNotificationReceiver } from './control/estate-restore.mjs';
 
 const keys = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
@@ -158,7 +159,12 @@ async function verifyMonitoringRestore() {
   }
   const snapshot = await snapshotDatabase(databasePath, snapshotPath);
   assert.equal(snapshot.releases, 0);
-  const restore = await restoreDatabase(snapshotPath, snapshot.sha256, standbyPath);
+  const archiveDirectory = mkdtempSync(join(root, 'monitoring-archive-'));
+  const archived = JSON.parse(execFileSync(process.execPath, [
+    fileURLToPath(new URL('../src/backup.mjs', import.meta.url)), 'archive',
+    '--snapshot', snapshotPath, '--sha256', snapshot.sha256, '--directory', archiveDirectory,
+  ], { encoding: 'utf8' }));
+  const restore = await restoreDatabase(archived.path, archived.sha256, standbyPath);
   const receiver = await startEstateNotificationReceiver(root, hash('leave all responses intact'));
   const hold = new ReleaseStore(standbyPath, monitorTargets);
   let standby;
@@ -277,6 +283,20 @@ async function verifyMonitoringRestore() {
     assert.equal(receiver.receipts.size, 2);
     assert.deepEqual(receiver.attempts.map(item => item.kind), ['trust-incident-opened', 'trust-incident-recovered']);
     assert.equal(receiver.attempts[0].id, hash({ event: originalNotification, destination: 'webhook:estate-receiver' }));
+    const fixtureOutput = process.env.TRUSTSPAN_MONITORING_RESTORE_EVIDENCE;
+    if (fixtureOutput) {
+      const fixtureRevision = process.env.TRUSTSPAN_MONITORING_RESTORE_SOURCE;
+      assert.match(fixtureRevision ?? '', /^[a-f0-9]{40}$/);
+      const incidentExport = await api(workflowPath + '/incident-export?id=' + incident.id);
+      assert.equal(verifyTrustExport(incidentExport, 'trust-incident', monitorTargets.get('external')).recoveryVerified, true);
+      const payload = {
+        schemaVersion: 1, kind: 'monitoring-archive-fixture', evidenceClass: 'fixture', sourceRevision: fixtureRevision,
+        snapshot: { sha256: archived.sha256, bytes: archived.bytes }, reports, incident: incidentExport,
+      };
+      const roster = [...monitorTargets.values()].map(item => item.verification);
+      writeFileSync(fixtureOutput, JSON.stringify({ verification: roster, evidence: seal(payload, coordinator.privateKey) }) + '\n',
+        { mode: 0o600, flag: 'wx' });
+    }
     console.log('A report-only coordinator resumed with independently signed live canaries for both targets. It preserved actions and opening delivery identity through verified recovery.');
   } finally {
     try {
@@ -302,6 +322,17 @@ try {
   assert.deepEqual(await verifySnapshot(destination, snapshot.sha256), snapshot);
   await assert.rejects(snapshotDatabase(database, destination), { code: 'EEXIST' });
   assert.deepEqual(await verifySnapshot(destination, snapshot.sha256), snapshot);
+  const archive = mkdtempSync(join(root, 'customer-archive-'));
+  const archived = { ...snapshot, path: join(archive, 'snapshot-' + snapshot.sha256 + '.sqlite') };
+  assert.deepEqual(await Promise.all([archiveSnapshot(destination, snapshot.sha256, archive),
+    archiveSnapshot(destination, snapshot.sha256, archive)]), [archived, archived]);
+  assert.deepEqual(await verifySnapshot(archived.path, snapshot.sha256, { immutable: true }), snapshot);
+  assert.deepEqual(await archiveSnapshot(join(root, 'removed-source.sqlite'), snapshot.sha256, archive), archived);
+  await assert.rejects(archiveSnapshot(destination, '0'.repeat(64), archive), /digest differs/);
+  assert.deepEqual(readdirSync(archive), ['snapshot-' + snapshot.sha256 + '.sqlite']);
+  writeFileSync(archived.path, 'corrupted archive fixture');
+  await assert.rejects(archiveSnapshot(destination, snapshot.sha256, archive), /digest differs/);
+  assert.equal(readFileSync(archived.path, 'utf8'), 'corrupted archive fixture');
   const heldFile = join(root, 'held.sqlite');
   await restoreDatabase(destination, snapshot.sha256, heldFile);
   const held = new ReleaseStore(heldFile, targets);

@@ -11,6 +11,16 @@ node src/restore.mjs status --config config.json --database restored.sqlite
 
 Keep the emitted snapshot SHA-256, deployment enrollment and signer recovery materials in their independent operator channels. A restored database has a durable reconciliation hold. The coordinator can show signed histories and serve verification exports while the hold is active. New proposals, approvals, dispatch and retries wait for reconciliation. Stop the previous writer before starting service from a restored database.
 
+### Archive a snapshot on customer-managed storage
+
+Mount a protected archive directory on a customer-managed filesystem that supports hard links. Publish the verified snapshot under its SHA-256 digest and keep that digest in your independent backup record.
+
+```sh
+node src/backup.mjs archive --snapshot release-backup.sqlite --sha256 "$RECORDED_BACKUP_SHA256" --directory /mnt/trustspan-archive
+```
+
+The command copies the snapshot into the archive filesystem, verifies its SQLite integrity and signed release history, and publishes it atomically. A retry verifies the existing copy. The command rejects a conflicting file and leaves its bytes intact. The output includes the full archive path to pass to `backup.mjs restore --snapshot`.
+
 The restored copy marks a notification that was in flight without a recorded receipt as unconfirmed. It can retry after independent reconciliation without waiting for the stopped writer's send lease to expire. The retry keeps the original delivery ID and incident link. A destination that deduplicates using the delivery ID can recognize a request it accepted before the interruption.
 
 Collect fresh, signed observations for each deployed target using the last approved source checkout and the appropriate `deployment` or `rollback` phase. Generate a request from the operator network with the enrolled Argo CD read credentials. A separate approver reviews each request and signs it over the enrolled deployment, exact Git revision, journal head, restored snapshot and new observation.
