@@ -321,4 +321,28 @@ assert.equal(duplicateGraph.unmatched.find(service => service.id === entity).rea
 const corrected = discoverWorkflows({ ...pilotDiscovery, bindings: { [entity]: ingressCi } }, duplicateData);
 assert.equal(corrected.workflows[0].entry.ci.id, ingressCi, 'An explicitly reviewed binding still takes precedence');
 
+const routedDiscovery = { ...pilotDiscovery, entries: [{ ...pilotDiscovery.entries[0], discoverRoutes: true }] };
+const traceOnlyEntity = 'SERVICE-FEDCBA9876543210';
+const traceTime = '2026-12-01T12:00:00.000Z';
+const spans = [
+  { trace: 'order', span: 'start', entity, route: '/orders', at: traceTime },
+  { trace: 'order', span: 'verify', parent: 'start', entity: traceOnlyEntity, at: traceTime },
+];
+const observedRoute = discoverWorkflows(routedDiscovery, { ...mixedData, spans });
+const outage = { ...mixedData, spans: [], traceCoverage: { status: 'unknown', reason: 'unavailable' } };
+const staleRoute = discoverWorkflows(routedDiscovery, outage, observedRoute);
+assert.equal(staleRoute.workflows[0].id, observedRoute.workflows[0].id);
+const stalePath = staleRoute.workflows[0].edges.find(edge => edge.to.id === traceOnlyEntity);
+assert.deepEqual(stalePath.sources, ['trace-history']);
+assert.equal(stalePath.lastSeen, traceTime);
+assert.equal(stalePath.to.ci, null);
+const repeatedOutage = discoverWorkflows(routedDiscovery, outage, staleRoute);
+assert.deepEqual(repeatedOutage.workflows, staleRoute.workflows);
+const changedQuery = discoverWorkflows({ ...routedDiscovery, dynatrace: { ...routedDiscovery.dynatrace, traceQuery: 'different scope' } },
+  outage, staleRoute);
+assert.ok(changedQuery.workflows.every(workflow => workflow.edges.every(edge => edge.to.id !== traceOnlyEntity)));
+const refreshedRoute = discoverWorkflows(routedDiscovery, { ...mixedData, spans: [spans[0]] }, staleRoute);
+assert.equal(refreshedRoute.workflows[0].id, observedRoute.workflows[0].id);
+assert.ok(refreshedRoute.workflows[0].edges.every(edge => edge.to.id !== traceOnlyEntity), 'Complete trace results replace old history');
+
 console.log('Verified independent monitoring and discovery, read-only connector preflights, bounded fair delivery, guarded restore, and per-workflow notification ordering.');

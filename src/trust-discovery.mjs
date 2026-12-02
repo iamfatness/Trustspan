@@ -313,7 +313,11 @@ export async function fetchDiscovery(config, { fetcher = fetch, env = process.en
   return { topology, ...traces, ...cmdb, synthetics, ...(resolvedEntry && { resolvedEntry }) };
 }
 
-export function discoverWorkflows(config, { topology, spans, cmdb, relationships, synthetics = [], traceCoverage }) {
+export function discoverWorkflows(config, { topology, spans, cmdb, relationships, synthetics = [], traceCoverage }, previous) {
+  const traceScope = hash({ origin: config.dynatrace?.origin ?? null, query: config.dynatrace?.traceQuery ?? null,
+    entries: config.entries.map(({ id, entity, route, discoverRoutes }) => ({ id, entity, route: route ?? null, discoverRoutes: Boolean(discoverRoutes) })) });
+  const history = traceCoverage && previous?.traceScope === traceScope ? previous.workflows : [];
+  const historyById = new Map(history.map(workflow => [workflow.id, workflow]));
   const cis = new Map(cmdb.map(ci => [ci.id, ci]));
   const byCorrelation = new Map();
   for (const ci of cmdb) {
@@ -360,11 +364,14 @@ export function discoverWorkflows(config, { topology, spans, cmdb, relationships
 
   const entries = config.entries.flatMap(entry => {
     if (!entry.discoverRoutes || entry.route) return [entry];
-    const routes = [...new Set(spans.filter(row => row.entity === entry.entity && typeof row.route === 'string' &&
-      row.route.startsWith('/') && row.route.length <= 180).map(row => row.route))].sort();
-    assert.ok(routes.length <= 100, 'Too many discovered entry routes; narrow the Dynatrace query scope');
-    return routes.length ? routes.map(route => ({ ...entry, route, id: entry.id.slice(0, 44) + '-' + hash(route).slice(0, 12),
-      name: entry.name + ' ' + route })) : [entry];
+    const routes = new Set(spans.filter(row => row.entity === entry.entity && typeof row.route === 'string' &&
+      row.route.startsWith('/') && row.route.length <= 180).map(row => row.route));
+    for (const workflow of history) {
+      if (workflow.discoveredRoute?.entry === entry.id) routes.add(workflow.discoveredRoute.route);
+    }
+    assert.ok(routes.size <= 100, 'Too many discovered entry routes; narrow the Dynatrace query scope');
+    return routes.size ? [...routes].sort().map(route => ({ ...entry, route, id: entry.id.slice(0, 44) + '-' + hash(route).slice(0, 12),
+      name: entry.name + ' ' + route, discoveredRoute: { entry: entry.id, route } })) : [entry];
   });
   const seedEntities = new Set(config.entries.map(entry => entry.entity));
   const monitors = new Set();
@@ -455,17 +462,24 @@ export function discoverWorkflows(config, { topology, spans, cmdb, relationships
       }
       assert.ok(queue.length <= 500, 'Workflow dependencies exceed the discovery limit; narrow the scope');
     }
+    for (const prior of historyById.get(entry.id)?.edges ?? []) {
+      if (!prior.sources.includes('trace') && !prior.sources.includes('trace-history')) continue;
+      service(prior.from.id, prior.from.name);
+      service(prior.to.id, prior.to.name);
+      edge(prior.from.id, prior.to.id, 'trace-history', prior.lastSeen);
+    }
     // Ingress is required even for a single-service workflow.
     const ingress = 'entry:' + entry.id;
     servicesById.set(ingress, { id: ingress, name: entry.name, ci: root.ci });
     edge(ingress, root.id, entry.synthetic ? 'synthetic' : 'configured-entry');
     assert.ok(edges.size <= 2000, 'Workflow contains too many links; narrow the discovery scope');
-    workflows.push({ id: entry.id, name: entry.name, entry: root, ...(entry.synthetic && { synthetic: entry.synthetic }), edges: [...edges.values()].map(item =>
+    workflows.push({ id: entry.id, name: entry.name, entry: root, ...(entry.synthetic && { synthetic: entry.synthetic }),
+      ...(entry.discoveredRoute && { discoveredRoute: entry.discoveredRoute }), edges: [...edges.values()].map(item =>
       ({ ...item, from: servicesById.get(item.from), to: servicesById.get(item.to) })) });
   }
   const enrolledEntities = new Set(workflows.flatMap(workflow => [workflow.entry.id,
     ...workflow.edges.flatMap(edge => [edge.from.id, edge.to.id])]));
-  return { workflows, ...(traceCoverage && { traceCoverage }), unmatched: unmatched.filter(item => enrolledEntities.has(item.id)),
+  return { workflows, traceScope, ...(traceCoverage && { traceCoverage }), unmatched: unmatched.filter(item => enrolledEntities.has(item.id)),
     services: [...servicesById.values()].filter(item => enrolledEntities.has(item.id)), ciRecords: cmdb,
     ciOptions: cmdb.map(ci => ({ id: ci.id, name: ci.name })) };
 }

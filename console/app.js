@@ -1512,7 +1512,7 @@ function paintDraft(parent, row, draft) {
     }
     name.append(document.createTextNode(edge.from.name + ' → ' + edge.to.name));
     const sources = edge.sources.map(source =>
-      ({ trace: 'Trace observed', topology: 'Topology candidate', cmdb: 'CMDB declared',
+      ({ trace: 'Trace observed', 'trace-history': 'Trace coverage unknown', topology: 'Topology candidate', cmdb: 'CMDB declared',
         'configured-entry': 'Configured entry', synthetic: 'Dynatrace synthetic monitor', manual: 'Manual dependency' })[source]);
     put(item, 'p', sources.join(' · ') + ' · ' + (edge.to.ci?.support?.name || 'Support group unresolved') +
       (edge.lastSeen ? ' · ' + new Date(edge.lastSeen).toLocaleString() : ''), 'meta');

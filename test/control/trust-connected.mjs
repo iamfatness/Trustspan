@@ -201,11 +201,12 @@ try {
           { from: 'SERVICE-partner-gateway', to: 'SERVICE-control-partner', fromName: 'Order intake', toName: 'Control partner' },
           { from: 'SERVICE-partner', to: 'SERVICE-order-intake', fromName: 'Trading partner', toName: 'Internal order acknowledgment' });
         tables.traces.push({ trace: 'partner-order', span: 'order-gateway', entity: 'SERVICE-partner-gateway', route: '/partner-orders', at },
-          { trace: 'partner-order', span: 'control-partner', parent: 'order-gateway', entity: 'SERVICE-control-partner', at });
+          { trace: 'partner-order', span: 'control-partner', parent: 'order-gateway', entity: 'SERVICE-control-partner', at },
+          { trace: 'partner-order', span: 'receipt-archive', parent: 'control-partner', entity: 'SERVICE-receipt-archive', at });
         assert.ok(Object.hasOwn(tables, query));
-          const partnerTrace = query === 'traces' && supplied.includes('SERVICE-partner-gateway');
-          if (unavailablePartnerTraces && partnerTrace) return res.writeHead(503).end('Fixture trace endpoint unavailable');
-          const sampled = sampledPartnerTraces && partnerTrace;
+        const partnerTrace = query === 'traces' && supplied.includes('SERVICE-partner-gateway');
+        if (unavailablePartnerTraces && partnerTrace) return res.writeHead(503).end('Fixture trace endpoint unavailable');
+        const sampled = sampledPartnerTraces && partnerTrace;
         return send({ state: 'SUCCEEDED', result: { records: tables[query],
           ...(sampled && { metadata: { grail: { sampled: true } } }) } });
       }
@@ -965,6 +966,9 @@ try {
   });
   assert.equal(afterTraceOutage.edge.to.ci.support.id, partnerOwner);
   const outageGraph = await (await setup('graph?workflow=' + partnerWorkflowId, 'operator')).json();
+  const archiveNode = outageGraph.nodes.find(node => node.ref === 'SERVICE-receipt-archive');
+  assert.ok(archiveNode && outageGraph.edges.some(edge => edge.to === archiveNode.id &&
+    edge.sources.some(source => source.name === 'trace-history' && source.status === 'unknown')));
   const outageResponse = await setup('graph-impact?workflow=' + partnerWorkflowId, 'operator', {
     revision: outageGraph.revision, subject: outageGraph.root, direction: 'dependencies', action: 'rotate',
   });
