@@ -6,6 +6,7 @@ import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyWorkflowCoverage } from '../../src/trust-workflow-coverage.mjs';
+import { verifyPilotReview } from '../../src/trust-pilot-review.mjs';
 import scenario from '../../fixtures/partner-outage.v1.json' with { type: 'json' };
 
 export function verifyPartnerOutage(report, source, requireBinding = false) {
@@ -24,6 +25,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
       manifestSha256: hash(scenario), sourceRevision: report.sourceRevision ?? null, workflowRevision: manifest.version,
       evidenceSha256: hash({ transportFailed: report.transportFailed, deniedPartner: report.deniedPartner,
         waitingForOrder: report.waitingForOrder, partnerRecovery: report.partnerRecovery, missingObserver: report.missingObserver,
+        ...(report.baselineHealth && { baselineHealth: report.baselineHealth }),
         ...(report.dependencyGraph && { dependencyGraph: report.dependencyGraph }),
         ...(report.signedCbom && { signedCbom: report.signedCbom }) }),
     });
@@ -153,10 +155,24 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     assert.equal(partner.get('trustspan:tls-coverage'), 'observed');
     assert.equal(partner.get('trustspan:source'), 'signed-live-client-check');
   }
+  let pilotReviewVerified = false;
+  if (report.baselineHealth) {
+    const enrollment = { schemaVersion: 1, targetSha256: scope.selected.targetSha256, workflow: manifest.workflow,
+      version: manifest.version, policy: manifest.policy, supportGroup: manifest.supportGroup, outcome: manifest.outcome,
+      manualDependency: true, paths: Object.fromEntries(Object.entries(manifest.paths).map(([role, path]) =>
+        [role === 'gateway' ? 'ingress' : role, { path, observer: scenario.observerLocations[role][0] }])) };
+    const snapshots = { baseline: report.baselineHealth, pending: report.waitingForOrder, recovery: report.partnerRecovery, graph: report.dependencyGraph };
+    const pilot = verifyPilotReview(enrollment, snapshots, scope);
+    assert.equal(pilot.orderAcknowledgedAt, restored.outcome.observedAt);
+    assert.equal(pilot.baselineCoverage.coveredPercent, 100);
+    assert.throws(() => verifyPilotReview(enrollment, { ...snapshots, pending: report.deniedPartner }, scope), /accepted verifier observation/);
+    pilotReviewVerified = true;
+  }
   return { workflow: manifest.workflow, recoveryVerified: true, observerGapVerified: true,
     ...(report.dependencyGraph && { manualDependencyVerified: true }),
     ...(manualDeclarationReceiptVerified && { manualDeclarationReceiptVerified }),
-    ...(report.signedCbom && { cbomCoverageVerified: true }) };
+    ...(report.signedCbom && { cbomCoverageVerified: true }),
+    ...(pilotReviewVerified && { pilotReviewVerified }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
@@ -169,6 +185,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   }
   if (flag === '--require-pilot-evidence') assert.ok(evidence.signedCbom, 'Missing signed CBOM');
   const result = verifyPartnerOutage(evidence, source, flag !== undefined);
-  if (flag === '--require-pilot-evidence') assert.ok(result.manualDeclarationReceiptVerified, 'Missing signed manual path declaration');
+  if (flag === '--require-pilot-evidence') {
+    assert.ok(result.manualDeclarationReceiptVerified, 'Missing signed manual path declaration');
+    assert.ok(result.pilotReviewVerified, 'Missing verified pilot baseline and recovery sequence');
+  }
   console.log(JSON.stringify(result));
 }
