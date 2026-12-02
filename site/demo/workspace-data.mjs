@@ -26,9 +26,40 @@ const webServerScenario = (id, name) => ({ id: id + '-certificate', title: name 
       ['Prior binding restored with separate approval', 5], ['Order lookup passes after rollback', 6],
     ] });
 
+const azureCertificateScenario = (id, name, binding) => ({
+  id, title: name + ' certificate rollout and rollback', workflow: 'Order lookup',
+  owner: 'Azure platform', environment: 'Provider-response fixture', status: 'Replacement ready', tone: 'pending',
+  impact: 'A new Key Vault certificate must reach the ' + binding + ' before clients can verify order lookup.',
+  href: '#' + id, type: 'Change', evidenceLink: '/evidence/' + id + '-deployment.json',
+  evidenceLabel: 'Download signed Azure fixture evidence', finalStatus: 'Rollback verified',
+  firstAction: 'Review the ' + binding + ', managed identity and the exact Key Vault version.',
+  pendingStatus: { 2: 'Held · Azure operation pending', 3: 'Replacement verified',
+    4: 'Held · order lookup failed', 5: 'Restore pending · client checks required' },
+  pendingTone: { 2: 'blocked', 4: 'blocked' },
+  investigation: [
+    ['Key Vault', 'The certificate and private key stay in Key Vault. The gateway managed identity retrieves the enrolled version.'],
+    ['Evidence source', 'The exercise simulates Azure management responses and uses a real TLS listener. Azure tenant qualification is pending.'],
+  ],
+  steps: [
+    ['Review independent approval', 'The approval pins the gateway binding, managed identity and the exact candidate Key Vault version.'],
+    ['Submit the gateway change', 'Azure starts updating the binding. Trustspan holds while the provider state is pending.'],
+    ['Reconcile and verify order lookup', 'Azure reports the approved reference. Both clients receive the new leaf and complete the order lookup.'],
+    ['Inspect a failed follow-up rollout', 'The candidate is configured and the application check fails. Further deployment is held.'],
+    ['Approve and restore the prior version', 'A separate approval authorizes restoring the last verified versioned reference.'],
+    ['Verify recovery', 'Both observers receive the restored leaf and successfully complete a new order lookup.'],
+  ],
+  checks: [
+    ['Exact Key Vault version and independent approval', 1], ['Pending Azure operation held', 2],
+    ['Replacement and workflow verified', 3], ['Failed follow-up held', 4],
+    ['Prior version restored', 5], ['Order lookup verified after rollback', 6],
+  ],
+});
+
 export const scenarios = [
   webServerScenario('nginx', 'NGINX'),
   webServerScenario('apache', 'Apache HTTP Server'),
+  azureCertificateScenario('azure-app-gateway', 'Application Gateway', 'HTTPS listener'),
+  azureCertificateScenario('azure-apim', 'API Management', 'gateway custom hostname'),
   { id: 'bigip-certificate', title: 'BIG-IP certificate rollout and rollback', workflow: 'Partner order lookup',
     owner: 'Network operations', environment: 'Provider-response fixture', status: 'Replacement ready', tone: 'pending',
     impact: 'A Client SSL profile change can serve the new certificate while partner order lookup fails.',

@@ -71,7 +71,7 @@ jobs:
             test/control/trust-connected.mjs test/control/verify-partner-outage.mjs test/control/verify-rsa-matrix.mjs test/control/verify-delegated-action.mjs test/control/artifact-admission.mjs \
             test/control/emergency-rotation.mjs test/control/verify-recovery-scenarios.mjs \
             test/control/issuer-actions.mjs test/control/adcs-actions.mjs test/control/windows-fleet.mjs test/control/nginx-deployment.mjs \
-            test/control/bigip-deployment.mjs \
+            test/control/bigip-deployment.mjs test/control/azure-gateway-deployment.mjs \
             test/control/managed-keys.mjs test/control/aws-kms.mjs test/control/aws-acm.mjs test/control/azure-key-vault.mjs test/control/dns-providers.mjs test/control/route53.mjs \
             test/control/azure-dns.mjs test/control/azure-dnssec.mjs test/control/dnssec-proof.mjs test/control/windows-dns.mjs test/trust-dns.mjs \
             test/trust-federated-access.mjs test/control/verify-federated-refresh.mjs test/control/certificate-transparency.mjs test/control/acme-protocol.mjs test/control/acme-retirement.mjs \
