@@ -27,6 +27,8 @@ const traceGapReasons = {
   sampled: 'Dynatrace trace results were sampled',
   partial: 'Dynatrace trace results were incomplete',
   empty: 'Dynatrace returned no traces for the discovery scope',
+  'access-denied': 'Dynatrace denied access to traces for the discovery scope',
+  unavailable: 'Dynatrace traces were unavailable for the discovery scope',
 };
 const traceGap = (root, coverage) => ({ node: root, source: 'dynatrace-traces', reason: traceGapReasons[coverage.reason] });
 const targetLimits = { scanned: 25, included: 10, edges: 2500 };

@@ -75,6 +75,7 @@ const partnerCredential = id => seal({ ...partnerGrant, credentialSha256: hash(i
 let partnerRevoked = false;
 let acknowledgeOrders = true;
 let sampledPartnerTraces = false;
+  let unavailablePartnerTraces = false;
 const delegatedAttempts = new Map();
 const checkoutGrant = { schemaVersion: 1, kind: 'fixture-grant', action: 'settle-order', actorSha256: hash('checkout-agent'),
   principalSha256: hash('checkout-customer'), issuerSha256: evidenceKeyId(grantIssuer.publicKey), audienceSha256: hash('settlement-audience') };
@@ -202,7 +203,9 @@ try {
         tables.traces.push({ trace: 'partner-order', span: 'order-gateway', entity: 'SERVICE-partner-gateway', route: '/partner-orders', at },
           { trace: 'partner-order', span: 'control-partner', parent: 'order-gateway', entity: 'SERVICE-control-partner', at });
         assert.ok(Object.hasOwn(tables, query));
-        const sampled = sampledPartnerTraces && query === 'traces' && supplied.includes('SERVICE-partner-gateway');
+          const partnerTrace = query === 'traces' && supplied.includes('SERVICE-partner-gateway');
+          if (unavailablePartnerTraces && partnerTrace) return res.writeHead(503).end('Fixture trace endpoint unavailable');
+          const sampled = sampledPartnerTraces && partnerTrace;
         return send({ state: 'SUCCEEDED', result: { records: tables[query],
           ...(sampled && { metadata: { grail: { sampled: true } } }) } });
       }
@@ -954,6 +957,27 @@ try {
     const state = await api('');
     return state.snapshot?.traceCoverage ? null : partnerDraft(state, 'manual');
   });
+  unavailablePartnerTraces = true;
+  assert.equal((await setup('discover', 'operator', {})).status, 202);
+  const afterTraceOutage = await until('partner ownership persists through trace outage', async () => {
+    const state = await api('');
+    return state.snapshot?.traceCoverage?.reason === 'unavailable' ? partnerDraft(state, 'manual') : null;
+  });
+  assert.equal(afterTraceOutage.edge.to.ci.support.id, partnerOwner);
+  const outageGraph = await (await setup('graph?workflow=' + partnerWorkflowId, 'operator')).json();
+  const outageResponse = await setup('graph-impact?workflow=' + partnerWorkflowId, 'operator', {
+    revision: outageGraph.revision, subject: outageGraph.root, direction: 'dependencies', action: 'rotate',
+  });
+  assert.equal(outageResponse.status, 200);
+  const { evidence: traceOutageGraph } = await outageResponse.json();
+  verifyTrustExport(traceOutageGraph, 'trust-graph-impact', verifying);
+  assert.equal(verifyHealth(await partnerApi('health-export')).status, 'healthy');
+  unavailablePartnerTraces = false;
+  assert.equal((await setup('discover', 'operator', {})).status, 202);
+  await until('complete partner trace refresh after outage', async () => {
+    const state = await api('');
+    return state.snapshot?.traceCoverage ? null : partnerDraft(state, 'manual');
+  });
 
   if (process.env.TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE, JSON.stringify({
@@ -963,12 +987,12 @@ try {
         evidenceClass: partnerScenario.evidenceClass, manifestSha256: hash(partnerScenario),
         sourceRevision: process.env.GITHUB_SHA ?? null, workflowRevision: partnerWorkflow.version,
         evidenceSha256: hash({ baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
-          dependencyGraph, signedCbom }) }, coordinator.privateKey),
+          dependencyGraph, signedCbom, traceOutageGraph }) }, coordinator.privateKey),
       verification, manifest: { workflow: partnerWorkflowId, version: partnerWorkflow.version, policy: partnerPolicy,
         paths: { gateway: gatewayPath.id, partner: partnerPath.id, control: controlPath.id, internal: internalPath.id },
         internalVantage, supportGroup: partnerOwner,
         outcome: partnerOutcome.assertion, verify: 'node src/trust-verify.mjs <kind> <report.json> <verification.json>' },
-      baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver, dependencyGraph, signedCbom,
+      baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver, dependencyGraph, signedCbom, traceOutageGraph,
     }, null, 2) + '\n');
   }
 

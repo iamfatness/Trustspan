@@ -27,7 +27,8 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
         waitingForOrder: report.waitingForOrder, partnerRecovery: report.partnerRecovery, missingObserver: report.missingObserver,
         ...(report.baselineHealth && { baselineHealth: report.baselineHealth }),
         ...(report.dependencyGraph && { dependencyGraph: report.dependencyGraph }),
-        ...(report.signedCbom && { signedCbom: report.signedCbom }) }),
+        ...(report.signedCbom && { signedCbom: report.signedCbom }),
+        ...(report.traceOutageGraph && { traceOutageGraph: report.traceOutageGraph }) }),
     });
   }
   assert.equal(manifest.workflow, scenario.workflow);
@@ -155,6 +156,23 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     assert.equal(partner.get('trustspan:tls-coverage'), 'observed');
     assert.equal(partner.get('trustspan:source'), 'signed-live-client-check');
   }
+  if (report.traceOutageGraph) {
+    verifyTrustExport(report.traceOutageGraph, 'trust-graph-impact', scope);
+    const { payload: { graph, input } } = openSignedEnvelope(report.traceOutageGraph, 'trust-graph-impact', [scope.coordinator]);
+    assert.equal(graph.workflow, manifest.workflow);
+    assert.equal(graph.version, manifest.version);
+    assert.equal(graph.policy, manifest.policy);
+    assert.ok(graph.at >= gap.at);
+    assert.equal(graph.traceCoverage.reason, 'unavailable');
+    assert.equal(input.subject, graph.root);
+    assert.equal(input.direction, 'dependencies');
+    assert.ok(graph.gaps.some(gap => gap.node === graph.root && gap.source === 'dynatrace-traces'));
+    assert.ok(graph.edges.every(edge => edge.sources.every(source => source.kind !== 'trace' || source.status === 'unknown')));
+    const [from, to] = scenario.paths.partner.map(ref => graph.nodes.find(node => node.kind === 'service' && node.ref === ref));
+    assert.equal(to.owner.id, manifest.supportGroup);
+    assert.ok(graph.edges.some(edge => edge.from === from.id && edge.to === to.id &&
+      edge.sources.some(source => source.kind === 'manual' && source.status === 'declared' && source.reference)));
+  }
   let pilotReviewVerified = false;
   if (report.baselineHealth) {
     const enrollment = { schemaVersion: 1, targetSha256: scope.selected.targetSha256, workflow: manifest.workflow,
@@ -172,6 +190,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     ...(report.dependencyGraph && { manualDependencyVerified: true }),
     ...(manualDeclarationReceiptVerified && { manualDeclarationReceiptVerified }),
     ...(report.signedCbom && { cbomCoverageVerified: true }),
+    ...(report.traceOutageGraph && { traceOutageVerified: true }),
     ...(pilotReviewVerified && { pilotReviewVerified }) };
 }
 
@@ -188,6 +207,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   if (flag === '--require-pilot-evidence') {
     assert.ok(result.manualDeclarationReceiptVerified, 'Missing signed manual path declaration');
     assert.ok(result.pilotReviewVerified, 'Missing verified pilot baseline and recovery sequence');
+    assert.ok(result.traceOutageVerified, 'Missing signed trace outage graph');
   }
   console.log(JSON.stringify(result));
 }

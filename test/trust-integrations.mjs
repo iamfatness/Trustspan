@@ -200,9 +200,27 @@ assert.deepEqual(empty.traceCoverage, { status: 'unknown', reason: 'empty' });
 const complete = await fetchDiscovery(discoveryConfig, { env: preflightEnv, fetcher: discoveryFixture() });
 assert.equal(complete.traceCoverage, undefined);
 assert.deepEqual(complete.spans, [{ fixture: 'traces' }]);
+for (const [status, reason] of [[403, 'access-denied'], [408, 'unavailable'], [429, 'unavailable'], [503, 'unavailable']]) {
+  const limited = await fetchDiscovery(discoveryConfig, { env: preflightEnv, fetcher: discoveryFixture({ status }) });
+  assert.deepEqual(limited.topology, [{ fixture: 'topology' }]);
+  assert.deepEqual(limited.spans, []);
+  assert.deepEqual(limited.traceCoverage, { status: 'unknown', reason });
+}
+const timedOut = await fetchDiscovery(discoveryConfig, { env: preflightEnv, fetcher: async (url, options) => {
+  if (url.startsWith(dynatraceOrigin) && JSON.parse(options.body).query === 'traces') {
+    throw new DOMException('Simulated connector timeout', 'TimeoutError');
+  }
+  return discoveryFixture()(url, options);
+} });
+assert.deepEqual(timedOut.traceCoverage, { status: 'unknown', reason: 'unavailable' });
+for (const status of [400, 401]) {
+  await assert.rejects(fetchDiscovery(discoveryConfig, {
+    env: preflightEnv, fetcher: discoveryFixture({ status }),
+  }), new RegExp('HTTP ' + status + '$'));
+}
 await assert.rejects(fetchDiscovery(discoveryConfig, {
-  env: preflightEnv, fetcher: discoveryFixture({ status: 403 }),
-}), /HTTP 403$/);
+  env: preflightEnv, fetcher: discoveryFixture({ affected: 'topology', status: 503 }),
+}), /HTTP 503$/);
 await assert.rejects(fetchDiscovery(discoveryConfig, {
   env: preflightEnv, fetcher: discoveryFixture({ affected: 'topology', shortage: { sampled: true } }),
 }), /sampled data/);
