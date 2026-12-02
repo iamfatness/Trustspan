@@ -252,7 +252,7 @@ jobs:
           docker run --rm -i --pull never --network none --read-only \
             --mount "type=bind,src=$PWD,dst=/source,readonly" \
             --workdir /source --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
-            test/control/coordinator-upgrade.mjs verify - "$GITHUB_SHA" < "$RUNNER_TEMP/coordinator-upgrade.json"
+            test/control/coordinator-upgrade.mjs verify - "$GITHUB_SHA" --require-workflow < "$RUNNER_TEMP/coordinator-upgrade.json"
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-coordinator-upgrade
