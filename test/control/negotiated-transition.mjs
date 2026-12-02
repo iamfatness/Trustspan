@@ -15,6 +15,7 @@ import { hash } from '../../src/release-state.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { transitionReport } from '../../src/trust-transitions.mjs';
+import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const locations = ['storefront', 'settlement'];
@@ -98,6 +99,15 @@ async function generate(file, sourceRevision) {
       from: new Date(start).toISOString(), to: null, selections, includeReceipts: true }).evidence;
     const scope = verificationScope(verification);
     assert.equal(verifyTrustExport(report, 'trust-transition', scope).probeReceiptsVerified, probes.length);
+    const workflowHealth = trust.healthReport(targetId, workflowId);
+    assert.equal(verifyTransitionCoverage(report, workflowHealth, scope).observerCoverage.length, locations.length);
+    const reduced = openSignedEnvelope(report, 'trust-transition', [scope.coordinator]).payload;
+    const removed = reduced.cohorts.pop();
+    for (const item of removed.samples) delete reduced.probeReceipts[item.observationSha256];
+    reduced.totals = reduced.cohorts[0].counts;
+    const reducedReport = seal(reduced, coordinator.privateKey);
+    assert.equal(verifyTrustExport(reducedReport, 'trust-transition', scope).cohorts, 1);
+    assert.throws(() => verifyTransitionCoverage(reducedReport, workflowHealth, scope), /include every enrolled path and observer/);
     const changed = openSignedEnvelope(report, 'trust-transition', [scope.coordinator]).payload;
     const sample = changed.cohorts[0].samples.find(item => item.selection === selections.legacy[0]);
     sample.selection = selections.successor[0];
@@ -112,7 +122,7 @@ async function generate(file, sourceRevision) {
       /Missing or mismatched transition probe receipt/);
     const observerIds = Object.fromEntries([...observers].map(([location, pair]) => [location, evidenceKeyId(pair.publicKey)]));
     const evidence = seal({ schemaVersion: 1, kind: 'negotiated-tls-transition', evidenceClass: 'fixture',
-      sourceRevision, path, observerIds, report, probes }, coordinator.privateKey);
+      sourceRevision, path, observerIds, report, probes, workflowHealth }, coordinator.privateKey);
     writeFileSync(file, JSON.stringify({ verification, evidence }, null, 2) + '\n');
   } finally {
     tls.DEFAULT_ECDH_CURVE = defaultGroups;
@@ -139,6 +149,11 @@ function verify(file, sourceRevision) {
   const documents = new Map(payload.probes.map(probe => [hash(probe), probe]));
   assert.equal(documents.size, payload.probes.length);
   if (report.probeReceipts) assert.equal(summary.probeReceiptsVerified, documents.size);
+  if (payload.workflowHealth) {
+    const coverage = verifyTransitionCoverage(payload.report, payload.workflowHealth, scope);
+    assert.equal(coverage.probeReceiptsVerified, documents.size);
+    assert.deepEqual(coverage.observerCoverage.map(cohort => cohort.observer).sort(), [...locations].sort());
+  }
   for (const cohort of report.cohorts) {
     assert.equal(cohort.path, payload.path);
     assert.equal(cohort.freshness, 'current');
