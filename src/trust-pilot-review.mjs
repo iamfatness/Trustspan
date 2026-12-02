@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { digest, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
+import { reviewPilotConnectors } from './trust-discovery.mjs';
 import { verifyIncidentMetrics } from './trust-incident-metrics.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
@@ -189,13 +190,17 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   try {
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
     const { positionals: args, values } = parseArgs({ allowPositionals: true, options: { authorization: { type: 'string' } } });
-    const authorization = values.authorization === undefined ? undefined : readFileSync(values.authorization);
-    if (args[0] === 'approve') {
+    if (args[0] === 'connectors') {
+      const [, dynatrace, serviceNow, ...extra] = args;
+      assert.ok(dynatrace && serviceNow && !extra.length && values.authorization === undefined,
+        'Usage: node src/trust-pilot-review.mjs connectors dynatrace-result.json servicenow-result.json');
+      console.log(JSON.stringify(reviewPilotConnectors(read(dynatrace), read(serviceNow))));
+    } else if (args[0] === 'approve') {
       const [, plan, verification, key, ...extra] = args;
       assert.ok(plan && verification && key && !extra.length,
         'Usage: node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approver.pem [--authorization FILE]');
       const draft = read(plan);
-      if (authorization !== undefined) verifyAuthorizationDigest(draft.authorizationSha256, authorization);
+      if (values.authorization !== undefined) verifyAuthorizationDigest(draft.authorizationSha256, readFileSync(values.authorization));
       console.log(JSON.stringify(approvePilotEnrollment(draft, readFileSync(key, 'utf8'), verificationScope(read(verification)))));
     } else {
       const [plan, verification, baseline, pending, recovery, graph, pendingGraph, ...extra] = args;
@@ -204,7 +209,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       console.log(JSON.stringify(verifyPilotReview(read(plan), {
         baseline: read(baseline), pending: read(pending), recovery: read(recovery), graph: read(graph),
         ...(pendingGraph && { pendingGraph: read(pendingGraph) }),
-        authorization,
+        ...(values.authorization !== undefined && { authorization: readFileSync(values.authorization) }),
       }, verificationScope(read(verification)))));
     }
   } catch (error) {

@@ -62,6 +62,16 @@ node src/trust-servicenow-preflight.mjs servicenow-preflight.json
 
 An observed link matches the configured direction and relationship type. A missing link is absent from the read results, and an unknown link has a CI endpoint the identity could not see. The preflight and discovery compare Smartscape service correlations without regard to letter case. When multiple visible CIs claim the ingress service, the preflight reports `ambiguous` and discovery waits for an explicit CI binding before assigning ownership. Review missing partner relationships with the workflow owner before adding a manual declaration. Confirm who will respond to alerts before enrolling the workflow. The preflight is a connection diagnostic. The pilot acceptance packet uses signed workflow and recovery evidence.
 
+### Compare the pilot connector results
+
+Save the JSON outputs of the two preflight commands and compare them before confirming the workflow. Use the outputs from the same approved pilot target.
+
+```sh
+node src/trust-pilot-review.mjs connectors dynatrace-result.json servicenow-result.json
+```
+
+The review reports an ingress match only when ServiceNow checked the exact Smartscape service that Dynatrace confirmed. A report from another ingress returns `mismatch`. Older ServiceNow results that omit the checked service return `unknown`. Review ownership readiness and links needing review separately from ingress correlation and trace availability. Keep the two preflight digests with the pilot setup record.
+
 ### Set up integrations in the console
 
 Enroll a scoped bootstrap principal with role admin in the coordinator identity configuration. The bootstrap administrator can grant or revoke integration management and topology editing for existing identities on that target. Operator, approver, and reviewer release permissions continue to come from their enrolled release roles.
