@@ -1,4 +1,31 @@
 export const scenarios = [
+  { id: 'nginx-certificate', title: 'NGINX certificate rollout and rollback', workflow: 'Order lookup',
+    owner: 'Edge platform', environment: 'Integration fixture', status: 'Replacement ready', tone: 'pending',
+    impact: 'A fresh certificate can serve valid TLS while the application routed through it fails.',
+    href: '#nginx-certificate', type: 'Change', evidenceLink: '/evidence/nginx-deployment.json',
+    evidenceLabel: 'Download signed NGINX integration evidence', finalStatus: 'Rollback verified',
+    firstAction: 'Review the planned replacement for the enrolled NGINX listener.',
+    pendingStatus: { 2: 'Serving replacement · client checks pending', 3: 'Replacement verified',
+      4: 'Held · order lookup failed', 5: 'Prior certificate restored · client checks pending' },
+    pendingTone: { 4: 'blocked' },
+    investigation: [
+      ['Target', 'One NGINX listener fronts the order lookup service. The private CA issues a new leaf for the exact DNS name.'],
+      ['Approval', 'An independent signer approves the exact certificate bundle and binding. The host retains the prior bundle.'],
+      ['Evidence source', 'This walkthrough replays an isolated test with a real NGINX listener, a private test CA and two separately signed loopback probes.'],
+    ],
+    steps: [
+      ['Review independent approval', 'The approver signed the exact predecessor and replacement. The private key stays on the NGINX host.'],
+      ['Deploy the approved certificate', 'NGINX passes preflight, switches to the new bundle and reloads. The host observes the exact replacement leaf.'],
+      ['Verify order lookup', 'Both signed client checks accept the new certificate and complete the order lookup.'],
+      ['Inspect a failed follow-up rollout', 'Both clients see the next approved leaf over valid TLS, but order lookup fails. Further rollouts are held.'],
+      ['Approve and restore the prior binding', 'A separate approval authorizes restoring the exact last verified bundle. NGINX serves the restored leaf.'],
+      ['Verify recovery', 'Both clients accept the restored certificate and successfully complete a new order lookup.'],
+    ],
+    checks: [
+      ['Exact certificate bundle and independent approval', 1], ['Replacement leaf served by NGINX', 2],
+      ['Order lookup passes on the replacement', 3], ['Failed rollout held', 4],
+      ['Prior binding restored with separate approval', 5], ['Order lookup passes after rollback', 6],
+    ] },
   { id: 'checkout', title: 'Checkout trust break', workflow: 'Checkout', owner: 'Payments support',
     environment: 'Production', status: 'Open incident', tone: 'blocked',
     impact: 'Customers cannot authorize payment after a revoked credential and DNS mismatch.',
@@ -265,9 +292,10 @@ export function resetWorkspace() {
 export function scenarioStatus(scenario, state) {
   const step = state[scenario.id] ?? 0;
   const finalStep = scenario.id === 'checkout' ? 5 : scenario.steps?.length;
-  if (finalStep && step === finalStep) return { status: scenario.type === 'Change' ? 'Change verified' : 'Recovery verified', tone: 'verified' };
+  if (finalStep && step === finalStep) return { status: scenario.finalStatus ??
+    (scenario.type === 'Change' ? 'Change verified' : 'Recovery verified'), tone: 'verified' };
   if (scenario.id === 'cirg' && step) return { status: 'Reviewed / Monitor', tone: 'pending' };
-  if (scenario.pendingStatus?.[step]) return { status: scenario.pendingStatus[step], tone: 'pending' };
+  if (scenario.pendingStatus?.[step]) return { status: scenario.pendingStatus[step], tone: scenario.pendingTone?.[step] ?? 'pending' };
   if (step) return { status: 'Response in progress', tone: 'pending' };
   return { status: scenario.status, tone: scenario.tone };
 }

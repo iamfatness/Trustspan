@@ -15,6 +15,7 @@ import { verifyArtifactRecovery, verifyEmergencyRotation } from './control/verif
 import { verifyDelegatedAction } from './control/verify-delegated-action.mjs';
 import { verifyMonitoringArchive } from './control/verify-monitoring-archive.mjs';
 import { scenarios, scenarioStatus } from '../site/demo/workspace-data.mjs';
+import { verifyDeployment } from '../src/trust-certificate-deployment.mjs';
 
 const { default: site } = await import(pathToFileURL(process.argv[2]).href);
 const get = path => site.fetch(new Request('https://trustspan.app' + path));
@@ -167,6 +168,15 @@ assert.match(dashboardHtml, /href="#transition">TLS transition<\/a>/);
 assert.match(dashboardHtml, /href="#coverage">Trust coverage<\/a>/);
 assert.match(dashboardHtml, /href="\/evidence\/negotiated-transition\.json"/);
 const partnerScenario = scenarios.find(scenario => scenario.id === 'partner');
+const nginxScenario = scenarios.find(scenario => scenario.id === 'nginx-certificate');
+assert.match(dashboardHtml, /href="#nginx-certificate">Work the NGINX certificate rollout/);
+assert.equal(scenarioStatus(nginxScenario, { 'nginx-certificate': 4 }).tone, 'blocked');
+assert.equal(scenarioStatus(nginxScenario, { 'nginx-certificate': 6 }).status, 'Rollback verified');
+const nginxEvidence = await get(nginxScenario.evidenceLink).json();
+assert.equal(nginxEvidence.evidenceClass, 'local-integration-fixture');
+for (const [name, status] of [['verified', 'verified'], ['held', 'held'], ['restored', 'rollback-verified']]) {
+  assert.equal(verifyDeployment(nginxEvidence.enrollment, nginxEvidence[name]).status, status);
+}
 assert.equal(partnerScenario.evidenceLink, '/evidence/partner-order-outage.json');
 assert.equal(scenarioStatus(partnerScenario, { partner: 3 }).status, 'Open · acknowledgment pending');
 assert.equal(scenarioStatus(partnerScenario, { partner: 4 }).tone, 'verified');

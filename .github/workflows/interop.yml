@@ -28,6 +28,11 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Exercise HTTPS server authentication policy
         run: node --test test/https-assessment.mjs
+      - name: Exercise NGINX certificate deployment and rollback
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nginx
+          sudo "$(command -v node)" test/control/nginx-deployment.mjs
       - name: Resolve pinned Bouncy Castle dependencies
         run: bash test/control/resolve-java-dependencies.sh
       - name: Run the OpenSSL baseline
