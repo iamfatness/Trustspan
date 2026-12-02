@@ -144,7 +144,7 @@ async function connectorToken(config, fetcher, env, dynatrace = false) {
   return data.access_token;
 }
 
-export async function preflightDynatrace(config, { fetcher = fetch, env = process.env } = {}) {
+export async function preflightDynatrace(config, { fetcher = fetch, env = process.env, now = Date.now } = {}) {
   const usesOAuth = Object.hasOwn(config, 'oauth');
   requireShape(config, ['schemaVersion', 'origin', 'entity', usesOAuth ? 'oauth' : 'tokenEnv']);
   assert.equal(config.schemaVersion, 1, 'Unsupported Dynatrace preflight configuration');
@@ -162,18 +162,24 @@ export async function preflightDynatrace(config, { fetcher = fetch, env = proces
     token, fetcher);
   assert.ok(services.length === 1 && services[0].service === entity,
     'The pilot service is not visible. Check the Smartscape ID and identity scope.');
-  const result = { schemaVersion: 1, origin: base, entity, serviceVisible: true, windowMinutes: 30 };
+  const windowMinutes = 30;
+  const windowEndMs = now();
+  const windowStart = new Date(windowEndMs - windowMinutes * 60_000).toISOString();
+  const windowEnd = new Date(windowEndMs).toISOString();
+  const result = { schemaVersion: 1, origin: base, entity, serviceVisible: true, windowMinutes, windowStart, windowEnd };
   let spans;
   try {
-    spans = await queryGrail(config, 'fetch spans, from: -30m | filter dt.smartscape.service == ' + selector +
+    spans = await queryGrail(config, 'fetch spans, timeframe:' + JSON.stringify(windowStart + '/' + windowEnd) +
+      ' | filter dt.smartscape.service == ' + selector +
       ' | summarize count = count()', token, fetcher);
   } catch (error) {
-    return { ...result, traceCoverage: 'unknown', traceCoverageReason: traceQueryFailure(error) };
+    return { ...result, spanCount: null, traceCoverage: 'unknown', traceCoverageReason: traceQueryFailure(error) };
   }
   assert.ok(spans.length === 1 && Number.isSafeInteger(spans[0].count) && spans[0].count >= 0,
     'Dynatrace did not return a span count');
-  return spans[0].count > 0 ? { ...result, traceCoverage: 'observed' } :
-    { ...result, traceCoverage: 'unknown', traceCoverageReason: 'empty' };
+  const spanCount = spans[0].count;
+  return spanCount > 0 ? { ...result, spanCount, traceCoverage: 'observed' } :
+    { ...result, spanCount, traceCoverage: 'unknown', traceCoverageReason: 'empty' };
 }
 
 async function fetchCmdb(serviceNow, fetcher, token) {
