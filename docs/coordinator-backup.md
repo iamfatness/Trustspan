@@ -67,4 +67,13 @@ The person holding the independent approval key reviews the exact restored snaps
 
 Once the hold clears, submit new monitoring evidence through the usual intake to verify any open incidents. Incident actions and queued delivery IDs carry forward from the snapshot. The coordinator retains the canary evidence and approvals in the restore record.
 
+Export the signed reconciliation report for each target after resuming. The reviewer uses a trusted verification file for that target to check the approval, canary, restored snapshot digest, and time spent between the restore hold and reconciliation.
+
+```sh
+node src/restore.mjs monitoring-report --config config.json --database restored.sqlite --target checkout --out restore-report.json
+node src/restore.mjs verify-monitoring-report --evidence restore-report.json --verification verification.json
+```
+
+The export reads the recorded restoration. Collect a separate signed incident export to measure recovery of the business workflow after monitoring resumes.
+
 [Node.js SQLite backup API](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html#sqlitebackup-source-db-path-options)

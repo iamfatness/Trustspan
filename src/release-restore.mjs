@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
 import { argoStep, readArgoApplication } from './release-argo.mjs';
 import { loadConfig } from './release-config.mjs';
-import { verifyReleaseExport } from './release-journal.mjs';
-import { hash, requireShape } from './release-state.mjs';
+import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
+import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { ReleaseStore } from './release-store.mjs';
 import { freshness, openSignedEnvelope, readJson, rsaRetirementProfile, seal, validateObservation } from './operator-evidence.mjs';
-import { requireRestoreHold } from './restore-guard.mjs';
+import { requireRestoreHold, restoreGuard } from './restore-guard.mjs';
 import { TrustGraph } from './trust-graph.mjs';
 import { TrustOperations } from './trust-operations.mjs';
 import { TrustTopology } from './trust-topology.mjs';
@@ -195,15 +196,77 @@ function finishRestoration(store, hold, targets, evidence, now, evidenceId, vali
   return { status: 'ready', holdId: hold.hold_id, reconciledAt, targets };
 }
 
+export function verifyMonitoringRestoreReport(document, scope, now = Date.now()) {
+  const { payload } = openSignedEnvelope(document, 'restore-monitoring-report', [scope.coordinator]);
+  requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'holdId', 'snapshotSha256', 'restoredAt', 'reconciledAt',
+    'observation', 'approval']);
+  assert.equal(payload.schemaVersion, 1);
+  assert.equal(scope.mode, 'report');
+  assert.equal(payload.targetSha256, scope.selected.targetSha256);
+  assert.match(payload.holdId, /^[a-f0-9]{32}$/);
+  assert.match(payload.snapshotSha256, sha256);
+  const { payload: approval, signer: approver } = openSignedEnvelope(payload.approval, monitoringConfirmation, scope.trust.approvalKeys);
+  requireShape(approval, [...confirmationFields, 'workflow', 'workflowSha256', 'path', 'vantage', 'approvedAt']);
+  assert.equal(approval.schemaVersion, 1);
+  assert.equal(approval.enrollmentSha256, hash(scope.verification));
+  assert.match(approval.workflowSha256, sha256);
+  for (const field of ['targetSha256', 'holdId', 'snapshotSha256']) {
+    assert.equal(approval[field], payload[field], 'Approval does not match the recorded restoration');
+  }
+  const { payload: canary, signer: observer } = openSignedEnvelope(payload.observation, 'workflow-check', scope.trust.evidenceKeys);
+  assert.equal(approval.observationSha256, hash(payload.observation), 'Canary differs from the signed approval');
+  for (const field of ['targetSha256', 'workflow', 'path', 'observedAt']) assert.equal(canary[field], approval[field]);
+  assert.match(canary.workflow, identifier);
+  for (const field of ['version', 'policy', 'path']) assert.match(canary[field], sha256);
+  assert.equal(canary.vantage ?? null, approval.vantage);
+  assert.ok(canary.schemaVersion === 1 && canary.lane === 'live' && canary.trust === 'accepted' && canary.operation === 'passed' &&
+    !canary.operationSha256 && canary.retirement?.outcome !== 'accepted', 'The restoration canary must be a passing standalone check');
+  const times = [payload.restoredAt, canary.observedAt, approval.approvedAt, payload.reconciledAt];
+  assert.ok(times.every(time => Number.isFinite(Date.parse(time)) && new Date(time).toISOString() === time) &&
+    times[0] < times[1] && times[1] <= times[2] && times[2] <= times[3] && Date.parse(times[3]) <= now + 5_000,
+  'Restoration timestamps are out of order');
+  const resumed = Date.parse(payload.reconciledAt);
+  freshness(canary.observedAt, resumed, scope.trust.maxObservationAgeSeconds);
+  freshness(approval.approvedAt, resumed, scope.trust.maxApprovalAgeSeconds);
+  return { targetSha256: payload.targetSha256, environment: scope.selected.environment, holdId: payload.holdId,
+    snapshotSha256: payload.snapshotSha256, workflow: approval.workflow, workflowRevision: canary.version,
+    path: approval.path, vantage: approval.vantage, observer, approver, restoredAt: payload.restoredAt,
+    observedAt: canary.observedAt, approvedAt: approval.approvedAt, reconciledAt: payload.reconciledAt,
+    reconciliationMs: resumed - Date.parse(payload.restoredAt) };
+}
+
+function monitoringRestoreReport(db, scope) {
+  const guard = restoreGuard(db);
+  assert.ok(guard?.reconciled_at, 'Monitoring restoration has not resumed');
+  const entry = JSON.parse(guard.evidence).find(item => item.target === scope.selected.targetId);
+  assert.ok(entry, 'Missing restoration evidence for the selected target');
+  const document = seal({ schemaVersion: 1, kind: 'restore-monitoring-report', targetSha256: scope.selected.targetSha256,
+    holdId: guard.hold_id, snapshotSha256: guard.snapshot_sha, restoredAt: guard.restored_at, reconciledAt: guard.reconciled_at,
+    observation: entry.observation, approval: entry.approval }, scope.privateKey);
+  verifyMonitoringRestoreReport(document, scope);
+  return document;
+}
+
 export async function restorationCLI(argv) {
   const [command, ...args] = argv;
   const { values } = parseArgs({ args, options: Object.fromEntries(
-    ['config', 'database', 'target', 'observation', 'request', 'key', 'evidence', 'out'].map(name => [name, { type: 'string' }])) });
+    ['config', 'database', 'target', 'observation', 'request', 'key', 'evidence', 'out', 'verification'].map(name => [name, { type: 'string' }])) });
   let result;
   if (command === 'sign') {
     result = approveRestoration(readJson(values.request), readFileSync(values.key));
+  } else if (command === 'verify-monitoring-report') {
+    result = verifyMonitoringRestoreReport(readJson(values.evidence), verificationScope(readJson(values.verification)));
+  } else if (command === 'monitoring-report') {
+    const scope = loadConfig(values.config).targets.get(values.target);
+    assert.ok(scope?.mode === 'report', 'Choose an enrolled monitoring target');
+    const db = new DatabaseSync(values.database, { readOnly: true });
+    try {
+      result = monitoringRestoreReport(db, scope);
+    } finally {
+      db.close();
+    }
   } else {
-    assert.ok(['request', 'resume', 'status'].includes(command), 'Choose status, request, sign, or resume');
+    assert.ok(['request', 'resume', 'status'].includes(command), 'Choose status, request, sign, resume, monitoring-report, or verify-monitoring-report');
     const { targets } = loadConfig(values.config);
     const store = new ReleaseStore(values.database, targets);
     try {
