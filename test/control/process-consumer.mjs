@@ -17,6 +17,7 @@ import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { currentImpactSubjects, impactReport } from '../../src/trust-impact.mjs';
+import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
 import { inspectTrustBundle } from '../../src/trust-bundles.mjs';
 import { inventoryCbom } from '../../src/trust-cbom.mjs';
 
@@ -216,6 +217,13 @@ try {
   const afterImpact = impactReport(trust, topology, target, subject);
   assert.deepEqual(afterImpact.workflows[0].matches.map(match => match.path.id), [partnerPath]);
   assert.equal(verifyTrustExport(afterImpact.evidence, 'trust-impact', scope).consumerObserved, undefined);
+  const reviewPlan = { schemaVersion: 1, workflow: binding.workflow, version: binding.version,
+    policy: binding.policy, consumer: rule.id, previousDigest: oldDigest, replacementDigest: newDigest };
+  const reviewEvidence = { before: awaitingLoad, after: ready, beforeImpact: beforeImpact.evidence, afterImpact: afterImpact.evidence };
+  const incompleteImpact = openSignedEnvelope(afterImpact.evidence, 'trust-impact', [coordinator.publicKey]).payload;
+  incompleteImpact.workflows = [];
+  assert.throws(() => verifyReloadReview(reviewPlan, { ...reviewEvidence, afterImpact: seal(incompleteImpact, coordinator.privateKey) }, scope),
+    /Impact associations disagree with the signed consumer checkpoint/);
   const afterCa = impactReport(trust, topology, target, caSubject);
   assert.deepEqual(afterCa.workflows[0].matches.map(match => match.path.id), [partnerPath]);
   assert.equal(verifyTrustExport(afterCa.evidence, 'trust-impact', scope).consumerObserved, undefined);
