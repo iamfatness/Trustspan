@@ -681,6 +681,8 @@ Run collection on a schedule faster than the configured heartbeat deadline. Trus
 
 The offline verifier checks the coordinator signature and report arithmetic. For current exports, it also checks the latest collector-signed heartbeat and the most recent separately retained incomplete batch in the reporting window. These receipts include the normalized events in their original signed batches. A missed interval is recorded by the coordinator. The verifier checks its duration and derives the coverage status from the receipts, interval, and enrolled thresholds. It reports how many sources supplied signed receipts. Passive telemetry surfaces degradation and missing coverage separately from signed workflow recovery.
 
+Each source shows its latest queued anomaly when the coordinator has a record for the current workflow and policy. When the anomaly can be linked to a newly accepted failure, the report measures elapsed time from the latest eligible failed event in that batch to the queue timestamp. The offline verifier checks the signed event, recomputes the interval, and counts anomalies without a measurement, including those queued while reevaluating existing data. The measurement ends at the coordinator queue, and destination delivery is recorded separately.
+
 ### File-based installation
 
 Run the existing coordinator with an optional integration file:
