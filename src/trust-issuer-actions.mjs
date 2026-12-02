@@ -11,6 +11,8 @@ import { acmRenewable, azureCertificateName, azureCertificateVersion, azureVault
   renewAzureVaultCertificate, requireGoogleEnterprise, vaultRequest } from './trust-issuers.mjs';
 import { azureGuid } from './trust-azure-auth.mjs';
 import { digiCrlEvidence, eligibleDigiOrder, fetchDigiCrl, issuerCrlEvidence, readDigiOrder, readDigiRequest, sendDigiAction, validateCrlUrl } from './trust-digicert-actions.mjs';
+import { assertInitialOrderScope, checkDigiInitialEnrollment, digiInitialPolicy, initialDigiKind,
+  readDigiInitial, sendDigiInitial } from './trust-digicert-orders.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { restoreSchema } from './restore-guard.mjs';
 import { acmeInventoryPolicy, readEnrolledAcmeLeaf, revokeAcmeLeaf } from './trust-acme.mjs';
@@ -177,6 +179,19 @@ function checkVaultInitialLeaf(cert, issuer, proposal, dispatchedAt, now) {
     end <= dispatched + proposal.ttlHours * 3600000 + 5000, 'Vault certificate is outside the approved issuance window');
 }
 
+function checkDigiInitialLeaf(leaf, issuer, proposal, order, at) {
+  assertInitialOrderScope(order, proposal);
+  assert.equal(order.status, 'issued');
+  expectedLeaf(leaf, issuer);
+  assert.equal(keyHash(leaf), proposal.replacement.publicKeySha256, 'CertCentral returned a different CSR key');
+  assert.deepEqual(leafNames(leaf).dns, [proposal.digiInitial.hostname], 'The issued CertCentral DNS name changed');
+  assert.deepEqual(usage(leaf).extended, ['1.3.6.1.5.5.7.3.1'], 'The issued CertCentral leaf must be TLS server-only');
+  assert.equal(fingerprint(leaf), order.leafSha256);
+  assert.ok(leaf.validFromDate.getTime() <= at && leaf.validToDate.getTime() > at &&
+    leaf.validToDate - leaf.validFromDate <= proposal.digiInitial.validityDays * 86400000 + 1000,
+  'The CertCentral certificate exceeds the approved validity');
+}
+
 function checkAcmReplacement(cert, original, issuer, proposal, dispatchedAt, now) {
   expectedLeaf(cert, issuer);
   assert.notEqual(fingerprint(cert), proposal.fingerprint, 'Waiting for a new ACM certificate on the approved ARN');
@@ -218,7 +233,7 @@ export function issuerApproval(proposal, at) {
   assert.equal(hash(body), id, 'The issuer proposal digest does not match');
   assert.match(body.targetSha256, sha256);
   assert.ok(['renew', 'revoke'].includes(body.action) || body.action === 'disable-version' && body.providerKind === 'azure-key-vault' ||
-    body.action === 'issue' && body.providerKind === 'vault-pki');
+    body.action === 'issue' && ['vault-pki', initialDigiKind].includes(body.providerKind));
   return { schemaVersion: 1, kind: 'issuer-action-approval', action: body.action, actionId: id, targetSha256: body.targetSha256,
     proposalSha256: hash(proposal), at };
 }
@@ -352,16 +367,20 @@ export class IssuerActions {
           issuerFingerprint: fingerprint(issuer), ...(revocation && { privateCa: revocation }), ...(publicAcm && { publicAcm }) }, '', existing);
       } else {
         const digi = provider.config.kind === 'digicert';
+        const initialField = digi ? 'initialOrder' : 'initialIssue';
         requireShape(input.configuration, ['role', 'ttlHours', 'issuerCertificate', 'allowRevoke',
-          ...(digi ? ['allowReissue', 'crlUrl'] : Object.hasOwn(input.configuration, 'initialIssue') ? ['initialIssue'] : [])]);
+          ...(digi ? ['allowReissue', 'crlUrl'] : []), ...(Object.hasOwn(input.configuration, initialField) ? [initialField] : [])]);
         const { role, ttlHours, issuerCertificate, allowRevoke } = input.configuration;
         let digiAccess;
         if (digi) {
           const { allowReissue, crlUrl } = input.configuration;
-          assert.ok(role === null && ttlHours === null && typeof allowReissue === 'boolean' && (allowReissue || allowRevoke),
-            'Enable DigiCert reissue or leaf revocation on the existing order');
+          const initialOrder = Object.hasOwn(input.configuration, 'initialOrder') ? input.configuration.initialOrder :
+            (existing?.providerRevision === provider.revision ? existing.initialOrder : null);
+          assert.ok(role === null && ttlHours === null && typeof allowReissue === 'boolean' && (allowReissue || allowRevoke || initialOrder),
+            'Enable CertCentral initial ordering, same-order reissue or leaf revocation');
           assert.ok(allowRevoke ? typeof crlUrl === 'string' : crlUrl === null, 'Configure issuer CRL read-back for DigiCert revocation');
-          digiAccess = { allowReissue, crlUrl: allowRevoke ? validateCrlUrl(crlUrl, this.setup.allowed) : null };
+          digiAccess = { allowReissue, crlUrl: allowRevoke ? validateCrlUrl(crlUrl, this.setup.allowed) : null,
+            ...(initialOrder && { initialOrder: digiInitialPolicy(initialOrder) }) };
         } else {
           assert.ok(role === null || typeof role === 'string' && rolePattern.test(role), 'Choose a restricted Vault signing role');
           assert.ok(Number.isSafeInteger(ttlHours) && ttlHours >= 1 && ttlHours <= 2160, 'Choose a renewal lifetime of 1–2160 hours');
@@ -829,7 +848,7 @@ export class IssuerActions {
     return hash(role);
   }
 
-  #assertVaultNamesAvailable(scope, provider, replacement, id) {
+  #assertInitialNamesAvailable(scope, provider, replacement, id) {
     const overlapping = this.db.prepare("SELECT DISTINCT actions.id, actions.fingerprint FROM trust_issuer_actions AS actions," +
       " json_each(actions.document,'$.proposal.replacement.dns') AS dns WHERE scope=? AND provider=? AND action='issue'" +
       " AND status IN ('dispatching','uncertain','provider-pending','provider-applied') AND dns.value IN (" +
@@ -847,12 +866,29 @@ export class IssuerActions {
     return this.trust.transaction(() => {
       assert.equal(this.#connection(target, provider.id).access.revision, access.revision, 'Issuer action settings changed');
       const scope = this.setup.scope(target);
-      this.#assertVaultNamesAvailable(scope, provider.id, replacement);
+      this.#assertInitialNamesAvailable(scope, provider.id, replacement);
       return this.#insertAction(target, { targetSha256: scope, provider: provider.id, providerRevision: provider.revision,
         accessRevision: access.revision, providerKind: 'vault-pki', action: 'issue', operator: principal.id, reason: input.reason.trim(),
         at: date(Date.now()), fingerprint: replacement.publicKeySha256, serial: null, impact: [], replacement, ttlHours: access.ttlHours,
         signingRole: access.role, rolePolicy, initialIssue: access.initialIssue, issuerFingerprint: access.issuerFingerprint,
         vaultMount: provider.config.scope, vaultNamespace: provider.config.namespace, generation: this.#generation() }, input.csr);
+    });
+  }
+
+  async #proposeDigiInitial(target, principal, input, provider, access) {
+    requireShape(input, ['provider', 'action', 'reason', 'csr']);
+    assert.ok(access.initialOrder, 'Enroll initial ordering for this CertCentral division');
+    const replacement = await requestedLeaf(input.csr);
+    assert.deepEqual(replacement.dns, [access.initialOrder.hostname], 'The CSR must use the exact enrolled CertCentral hostname');
+    await checkDigiInitialEnrollment(provider.config, this.setup.open(target, provider.secret).token, access.initialOrder, this.fetcher);
+    return this.trust.transaction(() => {
+      assert.equal(this.#connection(target, provider.id).access.revision, access.revision, 'Issuer action settings changed');
+      const scope = this.setup.scope(target);
+      this.#assertInitialNamesAvailable(scope, provider.id, replacement);
+      return this.#insertAction(target, { targetSha256: scope, provider: provider.id, providerRevision: provider.revision,
+        accessRevision: access.revision, providerKind: initialDigiKind, action: 'issue', operator: principal.id, reason: input.reason.trim(),
+        at: date(Date.now()), fingerprint: replacement.publicKeySha256, serial: null, impact: [], replacement,
+        issuerFingerprint: access.issuerFingerprint, digiInitial: access.initialOrder, division: provider.config.scope, generation: this.#generation() }, input.csr);
     });
   }
 
@@ -863,6 +899,7 @@ export class IssuerActions {
     assert.ok(typeof input.reason === 'string' && input.reason.trim().length >= 10 && input.reason.length <= 1200, 'Record the certificate change reason');
     const { provider, access } = this.#connection(target, input.provider);
     if (provider.config.kind === 'vault-pki' && input.action === 'issue') return this.#proposeVaultIssuance(target, principal, input, provider, access);
+    if (provider.config.kind === 'digicert' && input.action === 'issue') return this.#proposeDigiInitial(target, principal, input, provider, access);
     assert.match(input.fingerprint, sha256);
     if (provider.config.kind === 'google-ca') return input.action === 'renew' ?
       this.#proposeGoogleIssuance(target, principal, input, provider, access) : this.#proposeGoogleCa(target, principal, input, provider, access);
@@ -980,6 +1017,7 @@ export class IssuerActions {
     if (['dispatching', 'uncertain', 'provider-pending', 'provider-rejected', 'provider-applied'].includes(record.status)) return this.read(target, id);
     assert.equal(record.status, 'approved', 'Independent approval is required');
     const { access, provider } = this.#checkedConnection(target, proposal);
+    if (proposal.providerKind === initialDigiKind) return this.#executeDigiInitial(target, record, provider, access);
     if (proposal.action === 'issue') return this.#executeVaultIssuance(target, record, provider, access);
     if (proposal.providerKind === 'google-ca-issue') return this.#executeGoogleIssuance(target, record, provider, access);
     if (proposal.providerKind === 'aws-pca') return this.#executePca(target, record, provider, access);
@@ -1078,6 +1116,10 @@ export class IssuerActions {
     assert.ok(principal.role === 'operator' && principal.id === record.proposal.operator, 'Only the requesting operator can reconcile this issuer action');
     if (['provider-applied', 'provider-rejected'].includes(record.status)) return record;
     assert.ok(['dispatching', 'uncertain', 'provider-pending'].includes(record.status), 'No issuer call is awaiting reconciliation');
+    if (record.proposal.providerKind === initialDigiKind) {
+      assert.equal(serial, null, 'CertCentral initial issuance is reconciled using the order reference');
+      return this.#reconcileDigiInitial(target, id);
+    }
     if (record.proposal.providerKind === 'google-ca-issue') {
       assert.equal(serial, null, 'Google CA issuance uses the approved replacement resource');
       return this.#reconcileGoogleIssuance(target, id);
@@ -1120,7 +1162,7 @@ export class IssuerActions {
       this.#checkedConnection(target, proposal);
       const now = Date.now();
       validatedApproval(current.approval.document, proposal, this.trust.scope(target), now);
-      this.#assertVaultNamesAvailable(proposal.targetSha256, provider.id, proposal.replacement, proposal.id);
+      this.#assertInitialNamesAvailable(proposal.targetSha256, provider.id, proposal.replacement, proposal.id);
       this.#save({ ...current, status: 'dispatching', dispatchedAt: date(now) });
       return true;
     });
@@ -1153,6 +1195,76 @@ export class IssuerActions {
         return this.#save({ ...current, status: 'uncertain', diagnostic: 'Recover the issued serial from Vault audit records and reconcile by read-back.' });
       });
     }
+  }
+
+  async #executeDigiInitial(target, record, provider, access) {
+    const { proposal } = record;
+    assert.deepEqual(await requestedLeaf(record.csr), proposal.replacement, 'The stored CSR changed after approval');
+    await checkDigiInitialEnrollment(provider.config, this.setup.open(target, provider.secret).token, access.initialOrder, this.fetcher);
+    const claimed = this.trust.transaction(() => {
+      const current = this.read(target, proposal.id);
+      if (current.status !== 'approved') return false;
+      assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+      assert.equal(this.#generation(), proposal.generation, 'Request new approval after coordinator restoration');
+      this.#checkedConnection(target, proposal);
+      const now = Date.now();
+      validatedApproval(current.approval.document, proposal, this.trust.scope(target), now);
+      this.#assertInitialNamesAvailable(proposal.targetSha256, provider.id, proposal.replacement, proposal.id);
+      this.#save({ ...current, status: 'dispatching', dispatchedAt: date(now) });
+      return true;
+    });
+    if (!claimed) return this.read(target, proposal.id);
+    try {
+      const orderId = await sendDigiInitial(provider.config, this.setup.open(target, access.secret).token, proposal, record.csr, this.fetcher);
+      this.trust.transaction(() => {
+        const current = this.read(target, proposal.id);
+        if (current.order) assert.equal(current.order.id, orderId);
+        if (['dispatching', 'uncertain'].includes(current.status)) this.#save({ ...current, submittedOrder: orderId, status: 'provider-pending' });
+      });
+    } catch {
+      this.trust.transaction(() => {
+        const current = this.read(target, proposal.id);
+        if (current.status === 'dispatching') this.#save({ ...current, status: 'uncertain',
+          diagnostic: 'CertCentral order creation is unconfirmed. Reconcile the alternative order ID before continuing.' });
+      });
+    }
+    try { return await this.#reconcileDigiInitial(target, proposal.id); }
+    catch { return this.read(target, proposal.id); }
+  }
+
+  async #reconcileDigiInitial(target, id) {
+    const record = this.read(target, id);
+    if (['provider-applied', 'provider-rejected'].includes(record.status)) return record;
+    const { proposal } = record;
+    const { provider, access } = this.#checkedConnection(target, proposal);
+    const found = await readDigiInitial(provider.config, this.setup.open(target, provider.secret).token,
+      proposal, record.submittedOrder ?? record.order?.id, this.fetcher);
+    if (!found) return this.read(target, id);
+    const order = found.record;
+    assert.ok(Date.parse(order.createdAt) >= Date.parse(record.dispatchedAt) - 1000 && Date.parse(order.createdAt) <= Date.now() + 5000);
+    let providerResult;
+    if (order.status === 'issued') {
+      const { leaf } = await this.#read(target, provider, order.certificateId);
+      assert.match(found.providerSerial, /^[a-f0-9]{2,64}$/i);
+      assert.equal(rawSerial(found.providerSerial), rawSerial(leaf.serialNumber), 'The CertCentral serial changed');
+      const issuer = certificate(access.issuerCertificate);
+      const now = Date.now();
+      const key = fingerprint(leaf);
+      if (order.leafSha256) assert.equal(order.leafSha256, key);
+      order.leafSha256 = key;
+      checkDigiInitialLeaf(leaf, issuer, proposal, order, now);
+      providerResult = { at: date(now), serial: leaf.serialNumber, fingerprint: key, issuerCertificate: issuer.toString(), certificate: leaf.toString() };
+    } else assertInitialOrderScope(order, proposal);
+    return this.trust.transaction(() => {
+      const latest = this.read(target, id);
+      if (['provider-applied', 'provider-rejected'].includes(latest.status)) return latest;
+      this.#checkedConnection(target, proposal);
+      if (latest.submittedOrder) assert.equal(latest.submittedOrder, order.id);
+      if (latest.order) assert.equal(latest.order.id, order.id);
+      const status = providerResult ? 'provider-applied' : found.rejected ? 'provider-rejected' : 'provider-pending';
+      return this.#save({ proposal, approval: latest.approval, dispatchedAt: latest.dispatchedAt, status, order,
+        ...(providerResult && { providerResult }) });
+    });
   }
 
   async #reconcileVaultIssuance(target, id, provider, serial) {
@@ -1900,17 +2012,29 @@ export function verifyIssuerApproval(record, scope) {
   issuerApproval(proposal, proposal.at);
   assert.equal(proposal.targetSha256, scope.selected.targetSha256);
   if (proposal.action === 'issue') {
-    assert.equal(proposal.providerKind, 'vault-pki');
-    assert.deepEqual(vaultIssuancePolicy(proposal.initialIssue), proposal.initialIssue);
-    assert.match(proposal.rolePolicy, sha256);
-    assert.match(proposal.signingRole, rolePattern);
     assert.match(proposal.replacement.csrSha256, sha256);
     assert.match(proposal.replacement.publicKeySha256, sha256);
     assert.equal(proposal.fingerprint, proposal.replacement.publicKeySha256);
     assert.equal(proposal.serial, null);
     assert.deepEqual(proposal.impact, []);
-    assert.ok(Number.isSafeInteger(proposal.ttlHours) && proposal.ttlHours >= 1 && proposal.ttlHours <= 2160);
-    assert.ok(proposal.replacement.dns.length && proposal.replacement.dns.every(name => proposal.initialIssue.names.includes(name)));
+    if (proposal.providerKind === initialDigiKind) {
+      digiInitialPolicy(proposal.digiInitial);
+      assert.match(proposal.division, digiId);
+      assert.deepEqual(proposal.replacement.dns, [proposal.digiInitial.hostname]);
+      if (record.order) {
+        assertInitialOrderScope(record.order, proposal);
+        assert.ok(dispatchedAt && Date.parse(record.order.createdAt) >= Date.parse(dispatchedAt) - 1000);
+        assert.equal(record.status === 'provider-applied', record.order.status === 'issued');
+        assert.equal(record.status === 'provider-rejected', ['rejected', 'canceled', 'cancelled'].includes(record.order.status));
+      }
+    } else {
+      assert.equal(proposal.providerKind, 'vault-pki');
+      assert.deepEqual(vaultIssuancePolicy(proposal.initialIssue), proposal.initialIssue);
+      assert.match(proposal.rolePolicy, sha256);
+      assert.match(proposal.signingRole, rolePattern);
+      assert.ok(Number.isSafeInteger(proposal.ttlHours) && proposal.ttlHours >= 1 && proposal.ttlHours <= 2160);
+      assert.ok(proposal.replacement.dns.length && proposal.replacement.dns.every(name => proposal.initialIssue.names.includes(name)));
+    }
   }
   if (proposal.providerKind === 'google-ca-issue') {
     const config = googleCaPolicy(proposal.gcp);
@@ -2045,10 +2169,15 @@ export function verifyIssuerApproval(record, scope) {
       assert.ok(issuer.ca);
       assert.equal(fingerprint(issuer), proposal.issuerFingerprint);
       assert.equal(fingerprint(leaf), result.fingerprint);
-      assert.match(result.serial, serialPattern);
       assert.equal(rawSerial(leaf.serialNumber), rawSerial(result.serial));
-      assert.equal(result.revokedAt, null);
-      checkVaultInitialLeaf(leaf, issuer, proposal, dispatchedAt, Date.parse(result.at));
+      if (proposal.providerKind === initialDigiKind) {
+        assert.equal(record.order?.leafSha256, result.fingerprint);
+        checkDigiInitialLeaf(leaf, issuer, proposal, record.order, Date.parse(result.at));
+      } else {
+        assert.match(result.serial, serialPattern);
+        assert.equal(result.revokedAt, null);
+        checkVaultInitialLeaf(leaf, issuer, proposal, dispatchedAt, Date.parse(result.at));
+      }
       return;
     }
     const original = certificate(record.providerResult.originalCertificate);
