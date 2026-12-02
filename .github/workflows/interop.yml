@@ -38,6 +38,8 @@ jobs:
         run: node test/control/bigip-deployment.mjs
       - name: Exercise Azure gateway deployment against provider fixtures
         run: sudo "$(command -v node)" test/control/azure-gateway-deployment.mjs
+      - name: Exercise Cloudflare edge certificate deployment against the provider fixture
+        run: sudo "$(command -v node)" test/control/cloudflare-edge-deployment.mjs
       - name: Resolve pinned Bouncy Castle dependencies
         run: bash test/control/resolve-java-dependencies.sh
       - name: Run the OpenSSL baseline

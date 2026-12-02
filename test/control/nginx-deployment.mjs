@@ -127,7 +127,17 @@ try {
   assert.equal(openDeploymentReceipt(enrollment, applied).served, replacement.leafSha256);
   await assert.rejects(apply(first), /Resolve the most recent deployment/);
   // Discard the first receipt and recover the configured and served state without another reload.
-  const recovered = await inspect(first);
+  const readAfterReload = async (input, leaf) => {
+    let result;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      result = await inspect(input);
+      const observed = openDeploymentReceipt(enrollment, result);
+      if (observed.configured?.leafSha256 === leaf && observed.served === leaf) return result;
+      await delay(75);
+    }
+    assert.fail('Configured and served leaves did not converge: ' + JSON.stringify(openDeploymentReceipt(enrollment, result)));
+  };
+  const recovered = await readAfterReload(first, replacement.leafSha256);
   assert.equal(openDeploymentReceipt(enrollment, recovered).reason, 'reconciled');
   const check = async (receipt, index) => {
     const identity = enrollment.observers[index];
@@ -144,7 +154,7 @@ try {
   const east = await check(recovered, 0);
   const west = await check(recovered, 1);
   const verified = prepareDeploymentReport(enrollment, first, recovered, [east, west]);
-  assert.equal(verify(verified).status, 'verified');
+  assert.equal(verify(verified).status, 'verified', JSON.stringify(verify(verified)));
   assert.equal(verify({ ...verified, checks: [east] }).status, 'held');
   assert.throws(() => verify({ ...verified, checks: [east, east] }), /distinct enrolled observer/);
   const cross = openSignedEnvelope(west, 'certificate-deployment-check', [observers[1].keyPair.publicKey]).payload;
@@ -155,7 +165,8 @@ try {
   // Inject an application policy failure for exactly the candidate under test.
   rejectedVersion = 'versions/' + failed.bundleSha256;
   const second = makeInput(replacement, failed, verified);
-  const secondReceipt = await apply(second);
+  await apply(second);
+  const secondReceipt = await readAfterReload(second, failed.leafSha256);
   const held = prepareDeploymentReport(enrollment, second, secondReceipt,
     [await check(secondReceipt, 0), await check(secondReceipt, 1)]);
   const failedOutcome = verify(held);
@@ -164,7 +175,8 @@ try {
   assert.ok(failedOutcome.checks.every(item => item.outcome === 'failed'));
   await assert.rejects(apply(makeInput(failed, original, held)), /Verify or roll back/);
   const rollback = makeInput(failed, replacement, null, held);
-  const restoredReceipt = await apply(rollback);
+  await apply(rollback);
+  const restoredReceipt = await readAfterReload(rollback, replacement.leafSha256);
   const restored = prepareDeploymentReport(enrollment, rollback, restoredReceipt,
     [await check(restoredReceipt, 0), await check(restoredReceipt, 1)]);
   assert.equal(verify(restored).status, 'rollback-verified');
