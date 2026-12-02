@@ -7,6 +7,8 @@
 
 ## Immediate Priorities (Next 30–90 Days)
 
+Complete the roadmap capabilities and expose their working behavior in the [public demo](https://trustspan.app/demo/dashboard/). Use fixture and owned-staging evidence to demonstrate what is implemented. Keep customer and independent-team qualification in the phase checkpoints so it can proceed when test groups are available.
+
 1. **Preserve the Phase 0 baseline**
    - Keep the fixed partner outage and shared CA retirement scenarios in the coordinator and operator kit.
    - Repeat the clean install, scenario execution and offline verification for each candidate.

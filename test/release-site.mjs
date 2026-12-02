@@ -9,6 +9,7 @@ import { verifyTrustExport } from '../src/trust-verify.mjs';
 import { verifyPartnerOutage } from './control/verify-partner-outage.mjs';
 import { verifyArtifactRecovery, verifyEmergencyRotation } from './control/verify-recovery-scenarios.mjs';
 import { verifyDelegatedAction } from './control/verify-delegated-action.mjs';
+import { scenarios, scenarioStatus } from '../site/demo/workspace-data.mjs';
 
 const { default: site } = await import(pathToFileURL(process.argv[2]).href);
 const get = path => site.fetch(new Request('https://trustspan.app' + path));
@@ -26,8 +27,10 @@ for (const filename of readdirSync(evidenceDirectory).filter(name => name.endsWi
 assert.match(html, /href="\/evidence\/partner-order-outage\.json"/);
 const partnerOutageResponse = get('/evidence/partner-order-outage.json');
 assert.equal(partnerOutageResponse.status, 200);
-assert.deepEqual(verifyPartnerOutage(await partnerOutageResponse.json()),
-  { workflow: 'partner-orders', recoveryVerified: true, observerGapVerified: true });
+const partnerOutage = verifyPartnerOutage(await partnerOutageResponse.json(), 'dba393dcc96720f9bb7a7818f5b8736163320260', true);
+assert.equal(partnerOutage.evidenceClass, 'fixture');
+for (const field of ['recoveryVerified', 'observerGapVerified', 'pendingTraceCoverageVerified', 'signedEnrollmentVerified',
+  'connectorPreflightsVerified']) assert.equal(partnerOutage[field], true, field);
 assert.match(html, /href="\/evidence\/delegated-agent-action\.json"/);
 const delegatedAction = get('/evidence/delegated-agent-action.json');
 assert.equal(delegatedAction.status, 200);
@@ -77,6 +80,12 @@ assert.match(dashboardHtml, /href="\/demo\/" id="checkout-feature-action">Work t
 assert.match(get('/demo/workspace.mjs').headers.get('Content-Type'), /^text\/javascript/);
 assert.match(get('/demo/workspace-data.mjs').headers.get('Content-Type'), /^text\/javascript/);
 assert.match(dashboardHtml, /href="#integrations">Explore integration records<\/a>/);
+assert.match(dashboardHtml, /href="#partner">Recover a pending partner order<\/a>/);
+const partnerScenario = scenarios.find(scenario => scenario.id === 'partner');
+assert.equal(partnerScenario.evidenceLink, '/evidence/partner-order-outage.json');
+assert.equal(scenarioStatus(partnerScenario, { partner: 3 }).status, 'Open · acknowledgment pending');
+assert.equal(scenarioStatus(partnerScenario, { partner: 4 }).tone, 'verified');
+assert.equal(partnerScenario.coverageGap, 'Internal observer coverage');
 const integrationData = get('/demo/integration-data.mjs');
 assert.match(integrationData.headers.get('Content-Type'), /^text\/javascript/);
 const integrationModule = await integrationData.text();
