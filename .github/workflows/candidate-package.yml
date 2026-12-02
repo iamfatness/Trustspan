@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 env:
-  RELEASE_VERSION: 2.0.0-rc.24
+  RELEASE_VERSION: 2.0.0-rc.25
 jobs:
   control:
     uses: ./.github/workflows/release-control.yml
@@ -145,22 +145,26 @@ jobs:
       - name: Verify the published upgrade baseline
         env:
           GH_TOKEN: ${{ github.token }}
-          BASELINE_SOURCE: ed2862b694e622262580f227714a9d07daf38487
+          BASELINE_SOURCE: 11eab24a1da8ad3f380818b72a5da243cf38e273
         run: |
           set -euo pipefail
           baseline="$RUNNER_TEMP/upgrade-baseline"
           mkdir -p "$baseline"
-          gh release download v2.0.0-rc.23 --repo "$GITHUB_REPOSITORY" --dir "$baseline" \
+          gh release download v2.0.0-rc.24 --repo "$GITHUB_REPOSITORY" --dir "$baseline" \
             --pattern SOURCE_COMMIT --pattern SHA256SUMS --pattern SHA256SUMS.sigstore.json \
-            --pattern trustspan-coordinator-2.0.0-rc.23-linux-amd64.tar.gz --pattern trustspan-coordinator-2.0.0-rc.23.tgz
+            --pattern trustspan-coordinator-2.0.0-rc.24-linux-amd64.tar.gz --pattern trustspan-coordinator-2.0.0-rc.24.tgz
           test "$(cat "$baseline/SOURCE_COMMIT")" = "$BASELINE_SOURCE"
           gh attestation verify "$baseline/SHA256SUMS" --bundle "$baseline/SHA256SUMS.sigstore.json" \
             --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/candidate-package.yml" \
             --source-ref refs/heads/main --source-digest "$BASELINE_SOURCE" --deny-self-hosted-runners
           (cd "$baseline"; sha256sum --strict -c --ignore-missing SHA256SUMS)
-          echo "TRUSTSPAN_BASELINE_ARCHIVE=$baseline/trustspan-coordinator-2.0.0-rc.23-linux-amd64.tar.gz" >> "$GITHUB_ENV"
-          echo "TRUSTSPAN_BASELINE_CHART=$baseline/trustspan-coordinator-2.0.0-rc.23.tgz" >> "$GITHUB_ENV"
+          echo "TRUSTSPAN_BASELINE_ARCHIVE=$baseline/trustspan-coordinator-2.0.0-rc.24-linux-amd64.tar.gz" >> "$GITHUB_ENV"
+          echo "TRUSTSPAN_BASELINE_CHART=$baseline/trustspan-coordinator-2.0.0-rc.24.tgz" >> "$GITHUB_ENV"
           echo "TRUSTSPAN_BASELINE_SOURCE=$BASELINE_SOURCE" >> "$GITHUB_ENV"
+      - name: Install the Linux deployment fixture dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nginx apache2-bin
       - name: Independently verify and install the exact release assets
         run: |
           set -euo pipefail
@@ -192,6 +196,11 @@ jobs:
             TRUSTSPAN_ARTIFACT_EVIDENCE="$RUNNER_TEMP/evidence/installed-recovery-scenarios/artifact-recovery.json" node test/control/artifact-admission.mjs
             TRUSTSPAN_ROTATION_EVIDENCE="$RUNNER_TEMP/evidence/installed-recovery-scenarios/emergency-rotation.json" node test/control/emergency-rotation.mjs
             node test/control/issuer-actions.mjs
+            sudo "$(command -v node)" test/control/nginx-deployment.mjs
+            sudo "$(command -v node)" test/control/nginx-deployment.mjs --apache
+            node test/control/bigip-deployment.mjs
+            sudo "$(command -v node)" test/control/azure-gateway-deployment.mjs
+            sudo "$(command -v node)" test/control/cloudflare-edge-deployment.mjs
             node test/control/adcs-actions.mjs
             node test/control/windows-fleet.mjs
             node test/control/managed-keys.mjs
