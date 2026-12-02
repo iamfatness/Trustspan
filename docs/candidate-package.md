@@ -143,7 +143,7 @@ The verifier reports the workflow revision, observer, freshness window, sample s
 
 ## Verify negotiated TLS transition counts
 
-The package carries `negotiated-transition.json` with 16 loopback TLS probes over two enrolled observer locations. Both observers exercise X25519, ML-KEM-768, and X25519+ML-KEM-768 against an HTTPS checkout. Each observer also records one rejected trust check and one inconclusive probe without a negotiated group. The verifier checks each reported sample against its signed probe receipt and reports the sample size, revision, observer locations, and freshness window.
+The package carries `negotiated-transition.json` with 16 loopback TLS probes over two enrolled observer locations. Both observers exercise X25519, ML-KEM-768, and X25519+ML-KEM-768 against an HTTPS checkout. Each observer also records one rejected trust check and one inconclusive probe without a negotiated group. The report includes its signed probe receipts so the [normal transition verifier](trust-operations.md#measure-cryptographic-transitions) can independently recompute every selection and result. The fixture verifier also checks the sample size, revision, observer locations, and freshness window.
 
 ```sh
 node test/control/negotiated-transition.mjs --verify /path/to/negotiated-transition.json "$(cat /path/to/SOURCE_COMMIT)"

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { openSignedEnvelope, seal } from './operator-evidence.mjs';
+import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { checkStream } from './trust-vantages.mjs';
 import { evaluateDecision } from './trust-decisions.mjs';
@@ -12,6 +12,7 @@ const profiles = { 'delegated-credential': 'delegated-action', 'webhook-credenti
   'federation-credential': 'federated-session', 'artifact-verifier-credential': 'artifact-signature' };
 const purposes = ['tls-key-establishment', 'tls-certificate-signature', 'tls-server-public-key', ...Object.keys(profiles)];
 const sampleLimit = 1500;
+const receiptLimit = 250;
 
 function normalizeSelection(input, purpose) {
   requireShape(input, selections);
@@ -38,6 +39,11 @@ function tlsSelection(check, purpose) {
   return tls.publicKeyAlgorithm ? [tls.publicKeyAlgorithm, tls.rsaBits ?? tls.curve].filter(Boolean).join(':') : null;
 }
 
+function tlsResult(check, selection) {
+  if (selection && check.trust === 'accepted') return 'succeeded';
+  return ['rejected', 'disallowed'].includes(check.trust) ? 'failed' : 'inconclusive';
+}
+
 function classify(values, sample) {
   if (!sample.selection) return 'unknown';
   return selections.find(bucket => values[bucket].includes(sample.selection)) ?? 'other';
@@ -59,7 +65,8 @@ function summarize(cohort, values, to, maxAgeSeconds) {
 }
 
 export function transitionReport(trust, target, input, now = Date.now()) {
-  requireShape(input, ['workflow', 'purpose', 'lane', 'policy', 'from', 'to', 'selections']);
+  requireShape(input, ['workflow', 'purpose', 'lane', 'policy', 'from', 'to', 'selections',
+    ...(Object.hasOwn(input, 'includeReceipts') ? ['includeReceipts'] : [])]);
   assert.match(input.workflow, identifier);
   assert.ok(purposes.includes(input.purpose), 'Choose a cryptographic purpose');
   assert.ok(['live', 'rehearsal'].includes(input.lane), 'Choose a probe lane');
@@ -75,9 +82,12 @@ export function transitionReport(trust, target, input, now = Date.now()) {
   const choices = normalizeSelection(input.selections, input.purpose);
   const scope = trust.scope(target);
   const profile = profiles[input.purpose];
+  const { includeReceipts = false } = input;
+  assert.ok(typeof includeReceipts === 'boolean' && (!includeReceipts || !profile), 'Probe receipt exports require a TLS purpose');
   const cohorts = workflow.paths.filter(path => !profile || workflow.decisions?.[path.id]?.profile === profile).flatMap(path =>
     (workflow.vantages?.[path.id] ?? [null]).map(location => ({ path: path.id, from: path.from.name, to: path.to.name,
-      vantage: location?.id ?? null, available: 0, latest: null, samples: [] })));
+      vantage: location?.id ?? null, available: 0, latest: null, samples: [],
+      ...(includeReceipts && { observerKey: location?.signer ?? null }) })));
   assert.ok(cohorts.length, 'No required paths are enrolled for this cryptographic purpose');
   const streams = cohorts.flatMap((row, index) => [index, row.path, checkStream(policy, input.lane, row.vantage)]);
   const enrolled = `WITH enrolled (cohort,path,stream) AS (VALUES ${cohorts.map(() => '(?,?,?)').join(',')}) `;
@@ -87,8 +97,9 @@ export function transitionReport(trust, target, input, now = Date.now()) {
   const params = [...streams, scope.selected.targetSha256, workflow.id, workflow.version, from, lowerBound, to];
   for (const row of trust.db.prepare(select('s.cohort, count(*) AS available, max(c.observed_at) AS latest') +
     ' GROUP BY s.cohort').all(...params)) Object.assign(cohorts[row.cohort], { available: row.available, latest: row.latest });
+  const probeReceipts = {};
   for (const row of trust.db.prepare(select('s.cohort,c.document') +
-    ' ORDER BY c.observed_at DESC,s.cohort LIMIT ?').all(...params, sampleLimit)) {
+    ' ORDER BY c.observed_at DESC,s.cohort LIMIT ?').all(...params, includeReceipts ? receiptLimit : sampleLimit)) {
     const evidence = JSON.parse(row.document);
     const { payload: check } = openSignedEnvelope(evidence, 'workflow-check', scope.trust.evidenceKeys);
     const rule = workflow.decisions?.[check.path];
@@ -96,8 +107,10 @@ export function transitionReport(trust, target, input, now = Date.now()) {
     const selection = profile ? verifier?.payload.credentialSha256 : tlsSelection(check, input.purpose);
     const decision = verifier ? evaluateDecision(rule, verifier.payload, Date.parse(verifier.payload.observedAt), workflow.maxAgeSeconds) : null;
     const result = profile ? (decision === 'accepted' ? 'succeeded' : ['denied', 'policy-violation'].includes(decision) ? 'failed' : 'inconclusive') :
-      (selection && check.trust === 'accepted' ? 'succeeded' : ['rejected', 'disallowed'].includes(check.trust) ? 'failed' : 'inconclusive');
-    cohorts[row.cohort].samples.push({ at: check.observedAt, selection: selection?.toLowerCase() ?? null, result, observationSha256: hash(evidence),
+      tlsResult(check, selection);
+    const observationSha256 = hash(evidence);
+    if (includeReceipts) probeReceipts[observationSha256] = evidence;
+    cohorts[row.cohort].samples.push({ at: check.observedAt, selection: selection?.toLowerCase() ?? null, result, observationSha256,
       ...(verifier && { verifierSha256: hash(verifier.evidence), verifierAt: verifier.payload.observedAt }) });
   }
   const report = { workflow: { id: workflow.id, name: workflow.name, version: workflow.version }, environment: scope.selected.environment,
@@ -105,7 +118,25 @@ export function transitionReport(trust, target, input, now = Date.now()) {
     maxAgeSeconds: workflow.maxAgeSeconds, cohorts: cohorts.map(cohort => ({ ...cohort, ...summarize(cohort, choices, to, workflow.maxAgeSeconds) })),
     totals: counts(cohorts.flatMap(item => item.samples), choices) };
   return { ...report, evidence: seal({ schemaVersion: 1, kind: 'trust-transition', targetSha256: scope.selected.targetSha256,
-    at: date(now), ...report }, scope.privateKey) };
+    at: date(now), ...report, ...(includeReceipts && { probeReceipts }) }, scope.privateKey) };
+}
+
+function verifyProbeReceipt(report, cohort, sample, scope) {
+  const proof = report.probeReceipts[sample.observationSha256];
+  assert.ok(proof && hash(proof) === sample.observationSha256, 'Missing or mismatched transition probe receipt');
+  const { payload, signer } = openSignedEnvelope(proof, 'workflow-check', scope.trust.evidenceKeys);
+  if (cohort.vantage !== null) assert.equal(signer, cohort.observerKey, 'Transition probe uses a different observer key');
+  assert.equal(payload.targetSha256, report.targetSha256);
+  assert.equal(payload.workflow, report.workflow.id);
+  assert.equal(payload.version, report.workflow.version);
+  assert.equal(payload.policy, report.policy);
+  assert.equal(payload.lane, report.lane);
+  assert.equal(payload.path, cohort.path);
+  assert.equal(payload.vantage ?? null, cohort.vantage);
+  assert.equal(payload.observedAt, sample.at);
+  const selection = tlsSelection(payload, report.purpose);
+  assert.equal(sample.selection, selection?.toLowerCase() ?? null, 'Transition selection differs from the signed probe receipt');
+  assert.equal(sample.result, tlsResult(payload, selection), 'Transition result differs from the signed probe receipt');
 }
 
 export function verifyTransition(report, scope) {
@@ -122,10 +153,21 @@ export function verifyTransition(report, scope) {
   assert.deepEqual(report.selections, normalizeSelection(report.selections, report.purpose));
   const distinct = new Set();
   const distinctSamples = new Set();
+  const includesReceipts = Object.hasOwn(report, 'probeReceipts');
+  const observerKeys = includesReceipts ? new Set(scope.trust.evidenceKeys.map(evidenceKeyId)) : null;
+  if (includesReceipts) {
+    assert.ok(!Object.hasOwn(profiles, report.purpose), 'Probe receipt exports require a TLS purpose');
+    assert.ok(report.probeReceipts && typeof report.probeReceipts === 'object' && !Array.isArray(report.probeReceipts) &&
+      Object.keys(report.probeReceipts).length <= receiptLimit, 'Invalid transition probe receipts');
+  }
   assert.ok(report.cohorts.length > 0 && report.cohorts.length <= 1200);
   for (const cohort of report.cohorts) {
     assert.match(cohort.path, sha256);
     if (cohort.vantage !== null) assert.match(cohort.vantage, identifier);
+    if (includesReceipts) {
+      assert.ok(cohort.vantage === null ? cohort.observerKey === null : observerKeys.has(cohort.observerKey),
+        'Transition observer key is outside target enrollment');
+    }
     distinct.add(hash({ path: cohort.path, vantage: cohort.vantage }));
     assert.ok(Number.isSafeInteger(cohort.available) && cohort.available >= cohort.samples.length);
     assert.ok(cohort.available ? isoTime(cohort.latest) && cohort.latest > report.from && cohort.latest >= report.lowerBound &&
@@ -142,14 +184,17 @@ export function verifyTransition(report, scope) {
         assert.ok(profile && isoTime(sample.verifierAt) && sample.verifierAt >= report.lowerBound && sample.verifierAt <= report.to);
         assert.match(sample.verifierSha256, sha256);
       }
+      if (includesReceipts) verifyProbeReceipt(report, cohort, sample, scope);
     }
     assert.deepEqual({ counts: cohort.counts, coverage: cohort.coverage, freshness: cohort.freshness },
       summarize(cohort, report.selections, report.to, report.maxAgeSeconds), 'Transition cohort totals or freshness differ from the sample manifest');
   }
   assert.equal(distinct.size, report.cohorts.length, 'Transition repeats a cohort');
   assert.ok(distinctSamples.size <= sampleLimit);
+  if (includesReceipts) assert.equal(Object.keys(report.probeReceipts).length, distinctSamples.size, 'Unused transition probe receipts');
   assert.deepEqual(report.totals, counts(report.cohorts.flatMap(item => item.samples), report.selections), 'Transition totals differ from the sample manifest');
   return { kind: report.kind, workflow: report.workflow.id, purpose: report.purpose, lane: report.lane, totals: report.totals,
     cohorts: report.cohorts.length, stale: report.cohorts.filter(item => item.freshness === 'stale').length,
-    truncated: report.cohorts.some(item => item.coverage === 'truncated'), at: report.at };
+    truncated: report.cohorts.some(item => item.coverage === 'truncated'), at: report.at,
+    ...(includesReceipts && { probeReceiptsVerified: distinctSamples.size }) };
 }
