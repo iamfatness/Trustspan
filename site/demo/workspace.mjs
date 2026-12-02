@@ -230,10 +230,26 @@ function renderCbomCheckpoint(report, checkpoint) {
   ]);
 }
 
+function renderCacheCheckpoint(fixture, checkpoint) {
+  const report = signedPayload(fixture[checkpoint]);
+  const paths = report.paths ?? report.checks.at(-1).paths;
+  const affected = paths.find(path => path.path.id === fixture.affected);
+  const control = paths.find(path => path.path.id === fixture.control);
+  const cache = checkpoint === 'stale' ? fixture.staleCache : fixture.refreshedCache;
+  const state = { failed: 'Failed', missing: 'Pending', passed: 'Passed', accepted: 'Accepted', unverified: 'Unverified', rejected: 'Rejected' };
+  factList(byId('cache-fixture-facts'), [
+    ['Successor key cached', cache.credentials.includes(fixture.successorCredentialSha256) ? 'Yes' : 'No'],
+    ['Verifier decision', state[affected.decisions[0].status]], ['Affected checkout', state[affected.outcome.status]],
+    ['Control checkout', state[control.outcome.status]], ['Retired key check', state[affected.decisions[1].status]],
+    ['Incident', checkpoint === 'recovered' ? 'Recovery verified' : 'Open'],
+  ]);
+}
+
 function showCoverage() {
   for (const [id, path, render] of [
     ['graph', 'graph-source-refresh.json', renderGraphCheckpoint], ['reload', 'process-reload-drill.json', renderReloadCheckpoint],
     ['cbom', 'emergency-rotation.json', renderCbomCheckpoint],
+    ['cache', 'federated-verifier-refresh.json', renderCacheCheckpoint],
   ]) {
     if (coverageRequests.has(id)) continue;
     const prefix = id + '-fixture-';

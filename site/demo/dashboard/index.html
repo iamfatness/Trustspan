@@ -96,7 +96,7 @@
         </div>
       </section>
       <section id="workspace-coverage" aria-labelledby="workspace-title" hidden>
-        <p>Follow a checkout dependency as its source expires, see what the verifier loaded and used, and compare cryptographic inventory before and after rotation.</p>
+        <p>Follow a checkout dependency as its source expires. Inspect what verifiers load and use during a key rollover, and compare cryptographic inventory before and after rotation.</p>
         <div class="demo-grid">
           <section class="incident-detail" aria-labelledby="graph-fixture-title">
             <h2 id="graph-fixture-title">Directed dependency graph</h2>
@@ -149,6 +149,23 @@
               <dl class="incident-facts" id="cbom-fixture-facts" aria-live="polite"></dl>
             </div>
             <p><a href="/evidence/emergency-rotation.json">Open the signed rotation and CycloneDX evidence</a></p>
+          </section>
+          <section class="incident-detail" aria-labelledby="cache-fixture-title">
+            <h2 id="cache-fixture-title">Federated signing-key cache</h2>
+            <p id="cache-fixture-status" class="notice" role="status"></p>
+            <div id="cache-fixture-results" hidden>
+              <div class="trust-field">
+                <label for="cache-fixture-checkpoint">Federation checkpoint</label>
+                <select id="cache-fixture-checkpoint">
+                  <option value="stale">Stale cache</option>
+                  <option value="awaitingOutcome">Refreshed · checkout pending</option>
+                  <option value="awaitingRetirement">Checkout passed · retirement pending</option>
+                  <option value="recovered">Recovery verified</option>
+                </select>
+              </div>
+              <dl class="incident-facts" id="cache-fixture-facts" aria-live="polite"></dl>
+            </div>
+            <p><a href="/evidence/federated-verifier-refresh.json">Open the signed federation cache fixture</a></p>
           </section>
         </div>
       </section>

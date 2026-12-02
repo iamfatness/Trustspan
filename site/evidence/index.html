@@ -110,6 +110,11 @@
             <dd>The graph fixture traces checkout to a federation key as a source becomes stale and refreshes. The reload fixture follows a replacement from delivery through verified use and records loss of readiness when coverage goes away.</dd>
             <dd class="report-actions"><a href="/evidence/graph-source-refresh.json">Signed graph fixture</a> · <a href="/evidence/process-reload-drill.json">Signed reload fixture</a> · <a href="/demo/dashboard/#coverage">Explore trust coverage</a></dd>
           </div>
+          <div id="federated-verifier-refresh">
+            <dt>Refresh a stale federated verifier</dt>
+            <dd>Signed cache observations record the missing successor key and its refresh. The incident stays open through checkout acknowledgment until a separate signed check rejects the retired credential.</dd>
+            <dd class="report-actions"><a href="/evidence/federated-verifier-refresh.json">Signed federation cache fixture</a> · <a href="/demo/dashboard/#coverage">Inspect the cache checkpoints</a></dd>
+          </div>
           <div id="coordinator-upgrade">
             <dt>Preserve an open checkout incident during an upgrade</dt>
             <dd>Trustspan’s owned Kubernetes staging rehearsal preserves the persistent claim and signed histories through a Helm upgrade. A fresh application acknowledgment closes the original incident.</dd>
