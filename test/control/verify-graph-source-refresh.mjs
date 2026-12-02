@@ -20,6 +20,7 @@ const checkpoints = ['study', 'afterRefresh', 'partial', 'stale', 'restored'].ma
   const document = fixture[name];
   const verified = verifyTrustExport(document, 'trust-graph-impact', scope);
   assert.equal(verified.rootAffected, true);
+  assert.equal(verified.queryMeasurement.scannedWorkflows, 1);
   const record = signed(document, 'trust-graph-impact');
   assert.equal(record.graph.workflow, 'checkout');
   assert.equal(record.graph.owner.id, 'ops');
@@ -78,7 +79,8 @@ assert.ok(meshSource(stale).observedAt < meshSource(restored).observedAt);
 assert.ok(restored.result.gaps.some(gap => gap.source === 'dynatrace-traces'));
 
 const forward = signed(fixture.forward, 'trust-graph-impact');
-verifyTrustExport(fixture.forward, 'trust-graph-impact', scope);
+const forwardSummary = verifyTrustExport(fixture.forward, 'trust-graph-impact', scope);
+assert.equal(forwardSummary.queryMeasurement.includedWorkflows, 1);
 assert.equal(forward.at, baseline.at);
 assert.equal(hash(forward.graph), hash(baseline.graph));
 assert.equal(forward.input.direction, 'dependencies');
@@ -88,7 +90,9 @@ assert.equal(credential.confidence, 'confirmed');
 assert.equal(credential.route.length, 6);
 
 const across = signed(fixture.acrossWorkflows, 'trust-target-graph-impact');
-assert.equal(verifyTrustExport(fixture.acrossWorkflows, 'trust-target-graph-impact', scope).affectedWorkflows, 2);
+const acrossSummary = verifyTrustExport(fixture.acrossWorkflows, 'trust-target-graph-impact', scope);
+assert.equal(acrossSummary.affectedWorkflows, 2);
+assert.equal(acrossSummary.queryMeasurement.includedWorkflows, 2);
 assert.equal(across.at, baseline.at);
 assert.equal(hash(across.records[0].graph), hash(baseline.graph));
 assert.equal(across.input.subject, baseline.input.subject);
@@ -97,4 +101,5 @@ assert.deepEqual(across.records.map(record => [record.graph.workflow,
 
 console.log(JSON.stringify({ evidenceClass: fixture.evidenceClass, sourceRevision, workflow: baseline.graph.workflow,
   workflowRevision: baseline.graph.version, affectedWorkflows: 2, sourceFreshnessSeconds: meshSource(baseline).maxAgeSeconds,
-  independentSourceRefreshVerified: true, confidenceRestored: true, partnerUnknown: true }));
+  independentSourceRefreshVerified: true, confidenceRestored: true, partnerUnknown: true,
+  forwardQuery: forwardSummary.queryMeasurement, targetQuery: acrossSummary.queryMeasurement }));

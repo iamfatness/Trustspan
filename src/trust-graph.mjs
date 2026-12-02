@@ -33,6 +33,27 @@ const traceGapReasons = {
 const traceGap = (root, coverage) => ({ node: root, source: 'dynatrace-traces', reason: traceGapReasons[coverage.reason] });
 const targetLimits = { scanned: 25, included: 10, edges: 2500 };
 
+function queryGraphSize(graphs, scannedWorkflows) {
+  const observations = graphs.flatMap(graph => graph.sources.flatMap(source => {
+    const age = Date.parse(graph.at) - Date.parse(source.observedAt);
+    return Number.isFinite(age) && age >= 0 ? [age] : [];
+  }));
+  return {
+    scannedWorkflows, includedWorkflows: graphs.length,
+    includedNodes: graphs.reduce((count, graph) => count + graph.nodes.length, 0),
+    includedEdges: graphs.reduce((count, graph) => count + graph.edges.length, 0),
+    sourceObservations: observations.length,
+    oldestSourceObservationMs: observations.length ? Math.max(...observations) : null,
+  };
+}
+
+function verifyQueryMeasurement(measurement, graphs, scanned) {
+  if (measurement === undefined) return;
+  const { elapsedMicros, ...size } = measurement;
+  assert.ok(Number.isSafeInteger(elapsedMicros) && elapsedMicros >= 0, 'Invalid graph query duration');
+  assert.deepEqual(size, queryGraphSize(graphs, scanned), 'Query measurement differs from the signed graph scope');
+}
+
 function validateEdges(edges, limit) {
   assert.ok(Array.isArray(edges) && edges.length <= limit, 'Too many trust relationships in this snapshot');
   const ids = new Set();
@@ -345,6 +366,7 @@ export class TrustGraph {
   }
 
   report(target, id, input, now = Date.now()) {
+    const started = performance.now();
     requireShape(input, ['revision', 'subject', 'direction', 'action', ...(Object.hasOwn(input, 'scope') ? ['scope'] : [])]);
     const scope = this.trust.scope(target);
     const state = this.#targetState(target, now);
@@ -371,15 +393,18 @@ export class TrustGraph {
         edgeCount += candidate.edges.length;
       }
       truncated ||= records.some(record => record.result.truncated);
+      const queryMeasurement = { elapsedMicros: Math.round((performance.now() - started) * 1000),
+        ...queryGraphSize(records.map(record => record.graph), scanned) };
       const payload = { schemaVersion: 1, kind: 'trust-target-graph-impact', targetSha256: graph.targetSha256, at: graph.at, input,
-        scanned, truncated, records };
-      return { revision: graph.revision, scanned, truncated, workflows: records.map(({ graph, result }) => ({
+        scanned, truncated, records, queryMeasurement };
+      return { revision: graph.revision, scanned, truncated, queryMeasurement, workflows: records.map(({ graph, result }) => ({
         ...result, name: graph.name, nodes: graph.nodes, edges: graph.edges, revision: graph.revision,
       })), evidence: seal(payload, scope.privateKey) };
     }
     assert.ok(input.scope === undefined || input.scope === 'workflow', 'Choose a graph search scope');
-    const evidence = seal({ schemaVersion: 1, kind: 'trust-graph-impact', graph, input, result, at: graph.at }, scope.privateKey);
-    return { ...result, revision: graph.revision, evidence };
+    const queryMeasurement = { elapsedMicros: Math.round((performance.now() - started) * 1000), ...queryGraphSize([graph], 1) };
+    const evidence = seal({ schemaVersion: 1, kind: 'trust-graph-impact', graph, input, result, at: graph.at, queryMeasurement }, scope.privateKey);
+    return { ...result, revision: graph.revision, queryMeasurement, evidence };
   }
 }
 
@@ -402,8 +427,9 @@ export function verifyTargetGraphImpact(payload, scope) {
     if (valid.rootAffected) affected++;
     if (valid.truncated) assert.ok(payload.truncated);
   }
+  verifyQueryMeasurement(payload.queryMeasurement, payload.records.map(record => record.graph), payload.scanned);
   return { kind: payload.kind, scanned: payload.scanned, matched: payload.records.length, affectedWorkflows: affected,
-    truncated: payload.truncated, at: payload.at };
+    truncated: payload.truncated, at: payload.at, ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }) };
 }
 
 function sourceStatus(latest, deadline, now) {
@@ -601,8 +627,10 @@ export function verifyGraphImpact(payload, scope) {
       'Graph omitted a declared relationship');
   }
   assert.deepEqual(result, traverseGraph(graph, input), 'Graph traversal differs from the signed dependency snapshot');
+  verifyQueryMeasurement(payload.queryMeasurement, [graph], 1);
   return { kind: payload.kind, workflow: graph.workflow, revision, direction: input.direction, affected: result.matches.length,
-    rootAffected: result.rootAffected, truncated: result.truncated, at };
+    rootAffected: result.rootAffected, truncated: result.truncated, at,
+    ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }) };
 }
 
 export function traverseGraph(graph, input) {
