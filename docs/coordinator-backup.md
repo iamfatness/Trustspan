@@ -76,4 +76,11 @@ node src/restore.mjs verify-monitoring-report --evidence restore-report.json --v
 
 The export reads the recorded restoration. Collect a separate signed incident export to measure recovery of the business workflow after monitoring resumes.
 
+For a multi-target restore, export the full report set. The reviewer prepares `expected-targets.json` as a trusted JSON array containing the verification configuration for every expected monitoring target. The offline check requires one valid report per target and verifies that all reports refer to the same snapshot, hold, and reconciliation time.
+
+```sh
+node src/restore.mjs monitoring-reports --config config.json --database restored.sqlite --out restore-reports.json
+node src/restore.mjs verify-monitoring-reports --evidence restore-reports.json --verification expected-targets.json
+```
+
 [Node.js SQLite backup API](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html#sqlitebackup-source-db-path-options)
