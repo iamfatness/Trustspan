@@ -1380,7 +1380,25 @@ try {
   await page.getByText(/1 attempt · 0 legacy · 1 successor/).waitFor();
   const transitionDownload = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download signed transition report' }).click();
-  assert.equal((await transitionDownload).suggestedFilename(), 'trust-transition-checkout.json');
+  const transitionFile = await transitionDownload;
+  assert.equal(transitionFile.suggestedFilename(), 'trust-transition-checkout.json');
+  const report = JSON.parse(readFileSync(await transitionFile.path(), 'utf8'));
+  assert.equal(verifyTrustExport(report, 'trust-transition', scope).probeReceiptsVerified, undefined);
+  const includeReceipts = page.getByRole('checkbox', { name: 'Include signed TLS probe receipts' });
+  await includeReceipts.check();
+  await page.getByRole('button', { name: 'Measure transition' }).click();
+  await page.getByRole('heading', { name: 'Signed probe attempts · live' }).waitFor();
+  const receiptDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed transition report' }).click();
+  const receiptFile = await receiptDownload;
+  const reportWithReceipts = JSON.parse(readFileSync(await receiptFile.path(), 'utf8'));
+  assert.equal(verifyTrustExport(reportWithReceipts, 'trust-transition', scope).probeReceiptsVerified, 1);
+  await page.getByLabel('Cryptographic purpose').selectOption('delegated-credential');
+  await includeReceipts.waitFor({ state: 'hidden' });
+  await page.getByLabel('Cryptographic purpose').selectOption('tls-server-public-key');
+  assert.equal(await includeReceipts.isChecked(), false);
+  await page.getByRole('button', { name: 'Measure transition' }).click();
+  await page.getByRole('heading', { name: 'Signed probe attempts · live' }).waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
     await page.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-transitions-mobile.png'), fullPage: true });

@@ -269,15 +269,20 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     hours.min = '1';
     hours.max = '168';
     const selectionFields = ['Legacy', 'Successor', 'Hybrid'].map(label => [label.toLowerCase(), field(form, label + ' selections', { optional: true })]);
+    const receipts = field(form, 'Include signed TLS probe receipts', { type: 'checkbox' });
     const hint = node(form, 'p', '', 'meta');
-    const updateHint = () => {
-      hint.textContent = purpose.value.endsWith('-credential') ? 'Enter comma-separated credential SHA-256 digests.' :
+    const updatePurpose = () => {
+      const credentialPurpose = purpose.value.endsWith('-credential');
+      receipts.closest('label').style.display = credentialPurpose ? 'none' : '';
+      receipts.disabled = credentialPurpose;
+      if (credentialPurpose) receipts.checked = false;
+      hint.textContent = credentialPurpose ? 'Enter comma-separated credential SHA-256 digests.' :
         purpose.value === 'tls-server-public-key' ? 'Enter comma-separated algorithm and key sizes or curves, such as rsa:2048.' :
           purpose.value === 'tls-certificate-signature' ? 'Enter comma-separated certificate signature OIDs.' :
             'Enter comma-separated TLS group names, such as X25519.';
     };
-    purpose.addEventListener('change', updateHint);
-    updateHint();
+    purpose.addEventListener('change', updatePurpose);
+    updatePurpose();
     const run = node(form, 'button', 'Measure transition');
     run.type = 'submit';
     const message = node(form, 'p', '', 'meta');
@@ -286,10 +291,11 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     form.addEventListener('input', () => output.replaceChildren());
     form.addEventListener('submit', async event => {
       event.preventDefault();
-      const controls = [...form.elements];
+      const controls = [...form.elements].filter(input => !input.disabled);
       const request = { workflow: workflow.value, purpose: purpose.value, lane: lane.value,
         policy: lane.value === 'rehearsal' ? policy.value.trim() : null, from: new Date(Date.now() - hours.valueAsNumber * 3600000).toISOString(),
-        to: null, selections: Object.fromEntries(selectionFields.map(([key, input]) => [key, split(input.value)])) };
+        to: null, selections: Object.fromEntries(selectionFields.map(([key, input]) => [key, split(input.value)])),
+        ...(receipts.checked && !receipts.disabled && { includeReceipts: true }) };
       controls.forEach(input => { input.disabled = true; });
       output.replaceChildren();
       message.textContent = 'Measuring transition…';

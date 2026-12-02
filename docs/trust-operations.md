@@ -645,7 +645,7 @@ The report counts signed probe attempts by required path and observer location. 
 
 The signed export preserves the workflow revision, observation window, and the digest of each included observation. The verifier checks the coordinator signature and recomputes the counts from the manifest.
 
-For an independent TLS review, send the usual transition query to `POST /api/v1/trust-settings/{target}/transitions` with `includeReceipts: true`. Save the returned `evidence` envelope. This export includes up to 250 recent signed probes and reports any truncation by cohort. The offline verifier checks the probe signatures and scope, then derives the TLS selection and attempt result from those receipts. Treat the included probe details as workflow evidence when sharing the export.
+For an independent TLS review, select **Include signed TLS probe receipts** before measuring the transition, then choose **Download signed transition report**. For an API client, send the transition query to `POST /api/v1/trust-settings/{target}/transitions` with `includeReceipts: true` and save the returned `evidence` envelope. This export includes up to 250 recent signed probes and reports any truncation by cohort. The offline verifier checks the probe signatures and scope, then derives the TLS selection and attempt result from those receipts. Treat the included probe details as workflow evidence when sharing the export.
 
 ~~~powershell
 node src/trust-verify.mjs trust-transition transition.json verification.json
