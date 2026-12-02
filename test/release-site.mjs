@@ -185,6 +185,18 @@ for (const scenario of [nginxScenario, apacheScenario, bigipScenario]) {
     assert.equal(verifyDeployment(evidence.enrollment, evidence[name]).status, status);
   }
 }
+for (const [adapter, title] of [['azure-app-gateway', 'Application Gateway'], ['azure-apim', 'API Management']]) {
+  const scenario = scenarios.find(row => row.id === adapter);
+  assert.ok(dashboardHtml.includes('href="#' + adapter + '">Work the ' + title + ' rollout</a>'));
+  assert.equal(scenarioStatus(scenario, { [adapter]: 2 }).tone, 'blocked');
+  assert.equal(scenarioStatus(scenario, { [adapter]: 6 }).status, 'Rollback verified');
+  const evidence = await get(scenario.evidenceLink).json();
+  assert.equal(evidence.evidenceClass, 'provider-response-fixture');
+  assert.equal(evidence.enrollment.adapter, adapter);
+  for (const [name, status] of [['verified', 'verified'], ['held', 'held'], ['restored', 'rollback-verified']]) {
+    assert.equal(verifyDeployment(evidence.enrollment, evidence[name]).status, status);
+  }
+}
 assert.equal(partnerScenario.evidenceLink, '/evidence/partner-order-outage.json');
 assert.equal(scenarioStatus(partnerScenario, { partner: 3 }).status, 'Open · acknowledgment pending');
 assert.equal(scenarioStatus(partnerScenario, { partner: 4 }).tone, 'verified');

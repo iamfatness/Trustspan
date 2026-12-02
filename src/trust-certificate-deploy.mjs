@@ -5,6 +5,7 @@ import { approveDeployment, deploymentScope, prepareDeploymentReport, proposeDep
   verifyDeployment } from './trust-certificate-deployment.mjs';
 import { certificateBundle, linuxConfiguration, probeLinuxListener, runLinuxDeployment } from './trust-linux-deployment.mjs';
 import { bigipBinding, inspectBigipCandidate, runBigipDeployment } from './trust-bigip-deployment.mjs';
+import { azureGatewayBinding, inspectAzureGatewayCandidate, runAzureGatewayDeployment } from './trust-azure-gateway-deployment.mjs';
 
 try {
   const [operation, ...args] = process.argv.slice(2);
@@ -19,6 +20,10 @@ try {
       const [identity, local] = args.map(readJson);
       if (identity.adapter === 'bigip') {
         result = { bindingSha256: bigipBinding(local) };
+        break;
+      }
+      if (['azure-app-gateway', 'azure-apim'].includes(identity.adapter)) {
+        result = { bindingSha256: azureGatewayBinding(identity.adapter, local) };
         break;
       }
       const config = linuxConfiguration(identity, local.directory, local.upstreamPort);
@@ -37,14 +42,16 @@ try {
     case 'candidate': {
       assert.equal(args.length, 3);
       const [enrollment, local] = args.slice(0, 2).map(readJson);
-      result = await inspectBigipCandidate(enrollment, local, args[2]);
+      const inspect = enrollment.adapter === 'bigip' ? inspectBigipCandidate : inspectAzureGatewayCandidate;
+      result = await inspect(enrollment, local, args[2]);
       break;
     }
     case 'apply':
     case 'inspect': {
       assert.equal(args.length, 4);
       const [enrollment, local, input] = args.slice(0, 3).map(readJson);
-      const run = enrollment.adapter === 'bigip' ? runBigipDeployment : runLinuxDeployment;
+      const run = enrollment.adapter === 'bigip' ? runBigipDeployment :
+        ['azure-app-gateway', 'azure-apim'].includes(enrollment.adapter) ? runAzureGatewayDeployment : runLinuxDeployment;
       result = await run(operation, enrollment, local, input, readFileSync(args[3]));
       break;
     }
