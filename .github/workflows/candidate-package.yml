@@ -1,10 +1,10 @@
 name: Trustspan release package
 on:
   pull_request:
-    paths: ['.github/workflows/candidate-package.yml', '.github/workflows/rsa-cutover.yml', '.github/workflows/release-control.yml', 'deploy/**', 'java/pom.xml', 'docs/candidate-package.md', 'fixtures/graph-source.v1.json', 'fixtures/sign-graph-source.mjs', 'fixtures/partner-outage.v1.json', 'fixtures/shared-ca-retirement.v1.json', 'test/coordinator-install.sh', 'test/control/**', 'test/trust-graph.mjs', 'test/trust-integrations.mjs', 'test/trust-telemetry.mjs', 'test/release-backup.mjs', 'console/**', 'src/release-server.mjs', 'src/trust-cbom*.mjs', 'src/trust-discovery.mjs', 'src/trust-integrations.mjs', 'src/trust-graph*', 'src/trust-incident-metrics.mjs', 'src/trust-pilot-review.mjs', 'src/trust-workflow-coverage.mjs', 'src/trust-retirement-metrics.mjs', 'src/trust-reload-review.mjs', 'src/trust-operations.mjs', 'src/trust-topology.mjs', 'src/trust-telemetry.mjs', 'src/trust-verify.mjs']
+    paths: ['.github/workflows/candidate-package.yml', '.github/workflows/rsa-cutover.yml', '.github/workflows/release-control.yml', 'deploy/**', 'java/pom.xml', 'docs/candidate-package.md', 'fixtures/graph-source.v1.json', 'fixtures/sign-graph-source.mjs', 'fixtures/partner-outage.v1.json', 'fixtures/shared-ca-retirement.v1.json', 'test/coordinator-install.sh', 'test/control/**', 'test/trust-graph.mjs', 'test/trust-federated-access.mjs', 'test/trust-integrations.mjs', 'test/trust-telemetry.mjs', 'test/release-backup.mjs', 'console/**', 'src/release-server.mjs', 'src/trust-cbom*.mjs', 'src/trust-discovery.mjs', 'src/trust-federated-*.mjs', 'src/trust-integrations.mjs', 'src/trust-graph*', 'src/trust-incident-metrics.mjs', 'src/trust-pilot-review.mjs', 'src/trust-workflow-coverage.mjs', 'src/trust-retirement-metrics.mjs', 'src/trust-reload-review.mjs', 'src/trust-operations.mjs', 'src/trust-topology.mjs', 'src/trust-telemetry.mjs', 'src/trust-verify.mjs']
   push:
     branches: [main]
-    paths: ['.github/workflows/candidate-package.yml', '.github/workflows/rsa-cutover.yml', '.github/workflows/release-control.yml', 'deploy/**', 'java/pom.xml', 'docs/candidate-package.md', 'fixtures/graph-source.v1.json', 'fixtures/sign-graph-source.mjs', 'fixtures/partner-outage.v1.json', 'fixtures/shared-ca-retirement.v1.json', 'test/coordinator-install.sh', 'test/control/**', 'test/trust-graph.mjs', 'test/trust-integrations.mjs', 'test/trust-telemetry.mjs', 'test/release-backup.mjs', 'console/**', 'src/release-server.mjs', 'src/trust-cbom*.mjs', 'src/trust-discovery.mjs', 'src/trust-integrations.mjs', 'src/trust-graph*', 'src/trust-incident-metrics.mjs', 'src/trust-pilot-review.mjs', 'src/trust-workflow-coverage.mjs', 'src/trust-retirement-metrics.mjs', 'src/trust-reload-review.mjs', 'src/trust-operations.mjs', 'src/trust-topology.mjs', 'src/trust-telemetry.mjs', 'src/trust-verify.mjs']
+    paths: ['.github/workflows/candidate-package.yml', '.github/workflows/rsa-cutover.yml', '.github/workflows/release-control.yml', 'deploy/**', 'java/pom.xml', 'docs/candidate-package.md', 'fixtures/graph-source.v1.json', 'fixtures/sign-graph-source.mjs', 'fixtures/partner-outage.v1.json', 'fixtures/shared-ca-retirement.v1.json', 'test/coordinator-install.sh', 'test/control/**', 'test/trust-graph.mjs', 'test/trust-federated-access.mjs', 'test/trust-integrations.mjs', 'test/trust-telemetry.mjs', 'test/release-backup.mjs', 'console/**', 'src/release-server.mjs', 'src/trust-cbom*.mjs', 'src/trust-discovery.mjs', 'src/trust-federated-*.mjs', 'src/trust-integrations.mjs', 'src/trust-graph*', 'src/trust-incident-metrics.mjs', 'src/trust-pilot-review.mjs', 'src/trust-workflow-coverage.mjs', 'src/trust-retirement-metrics.mjs', 'src/trust-reload-review.mjs', 'src/trust-operations.mjs', 'src/trust-topology.mjs', 'src/trust-telemetry.mjs', 'src/trust-verify.mjs']
   workflow_dispatch:
 permissions:
   contents: read
@@ -91,7 +91,7 @@ jobs:
           node test/control/verify-recovery-scenarios.mjs rehearsal "$GITHUB_SHA" --require-signed-cbom
           node test/control/verify-reload-drill.mjs rehearsal/process-reload-drill.json "$GITHUB_SHA"
           node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA"
-          node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA"
+          node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA" --require-cache-evidence
           node test/control/verify-graph-source-refresh.mjs rehearsal/graph-source-refresh.json "$GITHUB_SHA"
           (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json process-reload-drill.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json)
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
@@ -219,8 +219,8 @@ jobs:
               node test/control/verify-reload-drill.mjs /proof/process-reload-drill.json "$1"
               node test/control/verify-reload-drill.mjs /proof/installed-process-reload-drill.json "$1"
               node test/control/negotiated-transition.mjs --verify /proof/negotiated-transition.json "$1"
-              node test/control/verify-federated-refresh.mjs /proof/federated-verifier-refresh.json "$1"
-              node test/control/verify-federated-refresh.mjs /proof/installed-federated-verifier-refresh.json "$1"
+              node test/control/verify-federated-refresh.mjs /proof/federated-verifier-refresh.json "$1" --require-cache-evidence
+              node test/control/verify-federated-refresh.mjs /proof/installed-federated-verifier-refresh.json "$1" --require-cache-evidence
               node test/control/verify-graph-source-refresh.mjs /proof/graph-source-refresh.json "$1"
               node test/control/verify-graph-source-refresh.mjs /proof/installed-graph-source-refresh.json "$1"
               node test/control/verify-recovery-scenarios.mjs /proof "$1" --require-signed-cbom

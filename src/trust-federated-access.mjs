@@ -3,6 +3,7 @@ import { calculateJwkThumbprint, createRemoteJWKSet, exportJWK, jwtVerify } from
 import { oidcConfig } from './release-identity.mjs';
 import { hash, requireShape, sha256 } from './release-state.mjs';
 import { signDecision } from './trust-decisions.mjs';
+import { signFederatedCache } from './trust-federated-cache.mjs';
 
 const accessToken = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
 const scopeToken = /^[\x21\x23-\x5b\x5d-\x7e]{1,100}$/;
@@ -44,7 +45,7 @@ export function createFederatedAccessVerifier(config, signingKey, { keySet, now 
     'Set a finite maximum access token lifetime in seconds');
   if (retiredCredentialSha256 !== null) assert.match(retiredCredentialSha256, sha256);
   const resolveKey = keySet ?? createRemoteJWKSet(new URL(oidc.jwksURL), { timeoutDuration: 4000, cooldownDuration: 15000 });
-  return async (authorization, operationSha256, purpose = 'operation') => {
+  const authorize = async (authorization, operationSha256, purpose = 'operation') => {
     assert.match(operationSha256, sha256, 'Use the workflow operation reference');
     assert.ok(['operation', 'retirement'].includes(purpose), 'Choose an operation or retirement observation');
     const checkedAt = new Date(now());
@@ -89,4 +90,19 @@ export function createFederatedAccessVerifier(config, signingKey, { keySet, now 
       audienceSha256: audience.length === 1 ? ref(audience[0]) : null }, signingKey);
     return { authorized: result === 'accepted' && purpose === 'operation', evidence };
   };
+  authorize.cacheObservation = async () => {
+    const observedAt = new Date(now()).toISOString();
+    const cached = resolveKey.jwks?.();
+    assert.ok(Array.isArray(cached?.keys), 'The verifier has no readable cached key set');
+    const publicSigningKeys = cached.keys.filter(key => (oidc.algorithm === 'RS256' ? key.kty === 'RSA' :
+      key.kty === 'EC' && key.crv === 'P-256') && !Object.hasOwn(key, 'd') &&
+      (!key.alg || key.alg === oidc.algorithm) && (!key.use || key.use === 'sig') &&
+      (!key.key_ops || key.key_ops.includes('verify')));
+    assert.ok(publicSigningKeys.length <= 200, 'Cached signing key set exceeds 200 keys');
+    const fingerprints = await Promise.all(publicSigningKeys.map(async key =>
+      Buffer.from(await calculateJwkThumbprint(key), 'base64url').toString('hex')));
+    return signFederatedCache({ ...binding, issuerSha256: hash(oidc.issuer), audienceSha256: hash(oidc.audience),
+      observedAt, credentials: [...new Set(fingerprints)].sort() }, signingKey);
+  };
+  return authorize;
 }
