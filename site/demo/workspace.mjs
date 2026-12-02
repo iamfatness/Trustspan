@@ -3,8 +3,9 @@ import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgre
 import { demoConnectors, integrationRecords, integrationFields } from './integration-data.mjs?v=digicert-lifecycle';
 
 const byId = id => document.getElementById(id);
-const views = ['dashboard', 'incidents', 'inventory', 'integrations', 'scenario'];
-const titles = { dashboard: 'Trust dashboard', incidents: 'Incidents and changes', inventory: 'Estate inventory', integrations: 'Integrations' };
+const views = ['dashboard', 'incidents', 'inventory', 'transition', 'integrations', 'scenario'];
+const titles = { dashboard: 'Trust dashboard', incidents: 'Incidents and changes', inventory: 'Estate inventory',
+  transition: 'TLS transition', integrations: 'Integrations' };
 const kinds = [...new Set(assets.map(row => row.kind))].sort();
 const [search, kind, environment] = ['asset-search', 'asset-kind', 'asset-environment'].map(byId);
 let filter = 'all';
@@ -17,6 +18,8 @@ const integrationWorkflows = new Map(scenarios.map(item => [item.id, { name: ite
 integrationWorkflows.set('directory', { name: 'Directory access', title: 'Directory certificate inventory', href: '#inventory?asset=Directory+gateway+TLS' });
 let selectedConnector;
 let selectedIntegration;
+const transitionObserver = byId('transition-observer');
+let transitionRequest;
 
 function add(parent, tag, text, className) {
   const node = document.createElement(tag);
@@ -151,6 +154,48 @@ function inventory() {
     const index = Math.max(0, rows.findIndex(row => row.name === selectedAsset));
     showAsset(rows[index], buttons[index]);
   }
+}
+
+function signedPayload(envelope) {
+  const bytes = Uint8Array.from(atob(envelope.payload.replace(/-/g, '+').replace(/_/g, '/')), character => character.charCodeAt(0));
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+function renderTransition(report) {
+  const cohort = report.cohorts.find(item => item.vantage === transitionObserver.value);
+  const counts = cohort?.counts ?? report.totals;
+  factList(byId('transition-groups'), [
+    ['Classical · X25519', counts.legacy], ['Post-quantum · ML-KEM-768', counts.successor],
+    ['Hybrid · X25519 + ML-KEM-768', counts.hybrid], ['Unknown', counts.unknown],
+  ]);
+  factList(byId('transition-results-counts'), [
+    ['Total attempts', counts.attempts], ['Checkout succeeded', counts.succeeded],
+    ['Trust check rejected', counts.failed], ['Inconclusive', counts.inconclusive],
+  ]);
+}
+
+function showTransition() {
+  if (transitionRequest) return;
+  const status = byId('transition-status');
+  status.textContent = 'Loading the signed fixture…';
+  transitionRequest = fetch('/evidence/negotiated-transition.json').then(async response => {
+    if (!response.ok) throw new Error('Unable to load TLS fixture');
+    const { evidence } = await response.json();
+    const fixture = signedPayload(evidence);
+    const report = signedPayload(fixture.report);
+    for (const cohort of report.cohorts) transitionObserver.add(new Option(cohort.vantage, cohort.vantage));
+    factList(byId('transition-scope'), [
+      ['Evidence class', fixture.evidenceClass], ['Workflow', report.workflow.id],
+      ['Workflow revision', report.workflow.version.slice(0, 12)], ['Freshness window', report.maxAgeSeconds + ' seconds'],
+    ]);
+    transitionObserver.addEventListener('change', () => renderTransition(report));
+    renderTransition(report);
+    byId('transition-results').hidden = false;
+    status.textContent = '';
+  }).catch(() => {
+    transitionRequest = undefined;
+    status.textContent = 'The TLS fixture could not load. Reopen this view to retry.';
+  });
 }
 
 function caseProgress() {
@@ -325,6 +370,7 @@ function route() {
     incidents();
   }
   if (view === 'dashboard') dashboard();
+  if (view === 'transition') showTransition();
   if (view === 'integrations') showIntegrations(params);
   if (view === 'integrations' && params.has('record') && selectedIntegration) {
     byId('integration-title').focus();

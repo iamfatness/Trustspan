@@ -36,6 +36,7 @@ const files = {
   '/evidence/partner-consumer-impact.json': ['evidence/partner-consumer-impact.json', 'application/json; charset=utf-8'],
   '/evidence/ca-bundle-impact.json': ['evidence/ca-bundle-impact.json', 'application/json; charset=utf-8'],
   '/evidence/partner-order-outage.json': ['evidence/partner-order-outage.json', 'application/json; charset=utf-8'],
+  '/evidence/negotiated-transition.json': ['evidence/negotiated-transition.json', 'application/json; charset=utf-8'],
   '/evidence/delegated-agent-action.json': ['evidence/delegated-agent-action.json', 'application/json; charset=utf-8'],
   '/evidence/emergency-rotation.json': ['evidence/emergency-rotation.json', 'application/json; charset=utf-8'],
   '/evidence/artifact-recovery.json': ['evidence/artifact-recovery.json', 'application/json; charset=utf-8'],

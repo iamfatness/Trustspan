@@ -58,6 +58,8 @@
 .skip-link:not(:focus) { clip-path: inset(50%); }
 
 .workspace-feature-actions { display: grid; justify-items: start; gap: .55rem; }
+#transition-results > .trust-field { margin-bottom: 1rem; }
+#transition-results .demo-grid { row-gap: .25rem; }
 .integration-filters { display: flex; flex-wrap: wrap; gap: .8rem 1.25rem; margin-block: 1.25rem .65rem; }
 .integration-filters select { min-width: 12rem; }
 .integration-list a { display: grid; gap: .2rem; padding: .65rem .8rem; color: var(--ink); background: var(--sheet); border: 1px solid var(--line); border-radius: .45rem; text-decoration: none; }

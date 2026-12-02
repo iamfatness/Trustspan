@@ -6,6 +6,7 @@ import { openSignedEnvelope } from '../src/operator-evidence.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { issuerApproval } from '../src/trust-issuer-actions.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
+import { verifyTransitionCoverage } from '../src/trust-transition-coverage.mjs';
 import { verifyPartnerOutage } from './control/verify-partner-outage.mjs';
 import { verifyArtifactRecovery, verifyEmergencyRotation } from './control/verify-recovery-scenarios.mjs';
 import { verifyDelegatedAction } from './control/verify-delegated-action.mjs';
@@ -31,6 +32,18 @@ const partnerOutage = verifyPartnerOutage(await partnerOutageResponse.json(), 'd
 assert.equal(partnerOutage.evidenceClass, 'fixture');
 for (const field of ['recoveryVerified', 'observerGapVerified', 'pendingTraceCoverageVerified', 'signedEnrollmentVerified',
   'connectorPreflightsVerified']) assert.equal(partnerOutage[field], true, field);
+const transitionPath = '/evidence/negotiated-transition.json';
+assert.ok(html.includes('href="' + transitionPath + '"'));
+const transitionFixture = await get(transitionPath).json();
+const transitionScope = verificationScope(transitionFixture.verification);
+const { payload: negotiated } = openSignedEnvelope(transitionFixture.evidence, 'negotiated-tls-transition', [transitionScope.coordinator]);
+assert.equal(negotiated.evidenceClass, 'fixture');
+assert.equal(negotiated.sourceRevision, 'dba393dcc96720f9bb7a7818f5b8736163320260');
+const transitionTotals = verifyTrustExport(negotiated.report, 'trust-transition', transitionScope).totals;
+assert.deepEqual(transitionTotals, { attempts: 16, failed: 2, hybrid: 4, inconclusive: 2, legacy: 4, other: 0, succeeded: 12, successor: 4, unknown: 4 });
+const transitionCoverage = verifyTransitionCoverage(negotiated.report, negotiated.workflowHealth, transitionScope);
+assert.equal(transitionCoverage.probeReceiptsVerified, 16);
+assert.deepEqual(transitionCoverage.observerCoverage.map(row => row.observer).sort(), ['settlement', 'storefront']);
 assert.match(html, /href="\/evidence\/delegated-agent-action\.json"/);
 const delegatedAction = get('/evidence/delegated-agent-action.json');
 assert.equal(delegatedAction.status, 200);
@@ -81,6 +94,8 @@ assert.match(get('/demo/workspace.mjs').headers.get('Content-Type'), /^text\/jav
 assert.match(get('/demo/workspace-data.mjs').headers.get('Content-Type'), /^text\/javascript/);
 assert.match(dashboardHtml, /href="#integrations">Explore integration records<\/a>/);
 assert.match(dashboardHtml, /href="#partner">Recover a pending partner order<\/a>/);
+assert.match(dashboardHtml, /href="#transition">TLS transition<\/a>/);
+assert.match(dashboardHtml, /href="\/evidence\/negotiated-transition\.json"/);
 const partnerScenario = scenarios.find(scenario => scenario.id === 'partner');
 assert.equal(partnerScenario.evidenceLink, '/evidence/partner-order-outage.json');
 assert.equal(scenarioStatus(partnerScenario, { partner: 3 }).status, 'Open · acknowledgment pending');
