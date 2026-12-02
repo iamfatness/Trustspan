@@ -85,6 +85,10 @@ export function verifyPilotReview(plan, { baseline, pending, recovery, graph: de
   const firstCheck = incident.checks[0];
   const finalCheck = incident.checks.at(-1);
   assert.ok(firstCheck, 'Pilot incident is missing opening observations');
+  const route = Object.fromEntries(Object.entries(paths).map(([role, pair]) => [role, checkAt(initial, pair).path]));
+  assert.ok(route.ingress.from.id === 'entry:' + enrollment.workflow &&
+    route.ingress.to.id === route.partner.from.id && route.ingress.to.id === route.control.from.id &&
+    route.partner.to.id === route.internal.from.id, 'The approved pilot paths must connect ingress, partner, control, and order intake');
   for (const snapshot of [initial, waiting, firstCheck, finalCheck]) {
     verifyScope({ ...snapshot, workflow: snapshot.workflow ?? incident.workflow });
     for (const pair of Object.values(paths)) checkAt(snapshot, pair);
@@ -121,15 +125,19 @@ export function verifyPilotReview(plan, { baseline, pending, recovery, graph: de
   assert.ok(graph.at >= closure.at && input.subject === graph.root && input.direction === 'dependencies' && !graph.truncated,
     'Supply a complete post-recovery dependency graph from the workflow entry');
   const service = (graph, ref) => graph.nodes.find(item => item.kind === 'service' && item.ref === ref);
-  const partnerDeclaration = graph => {
-    const from = service(graph, recovered.path.from.id);
-    const to = service(graph, recovered.path.to.id);
-    assert.equal(to?.owner?.id, enrollment.supportGroup);
-    const edge = graph.edges.find(edge => edge.from === from?.id && edge.to === to.id && edge.relation === 'calls');
-    assert.ok(edge, 'Partner dependency is missing from the signed graph');
-    return edge.sources.find(source => source.kind === 'manual' && source.status === 'declared' && source.reference);
-  };
-  const manual = partnerDeclaration(graph);
+  function verifyGraphRoute(graph) {
+    assert.equal(graph.root, service(graph, route.ingress.from.id)?.id, 'The signed graph must start at the approved workflow entry');
+    const edges = Object.fromEntries(Object.entries(route).map(([role, path]) => {
+      const from = service(graph, path.from.id);
+      const to = service(graph, path.to.id);
+      const edge = graph.edges.find(item => item.from === from?.id && item.to === to?.id && item.relation === 'calls');
+      assert.ok(edge, 'The signed graph is missing the approved ' + role + ' path');
+      return [role, edge];
+    }));
+    assert.equal(service(graph, route.partner.to.id).owner?.id, enrollment.supportGroup);
+    return edges.partner.sources.find(source => source.kind === 'manual' && source.status === 'declared' && source.reference);
+  }
+  const manual = verifyGraphRoute(graph);
   if (enrollment.manualDependency) assert.ok(manual, 'Missing signed operator declaration for the partner dependency');
   const internal = service(graph, checkAt(finalCheck, paths.internal).path.to.id);
   assert.ok(internal && graph.gaps.some(gap => gap.node === internal.id && gap.source === 'workflow-probe' &&
@@ -145,7 +153,7 @@ export function verifyPilotReview(plan, { baseline, pending, recovery, graph: de
     assert.equal(during.traceCoverage?.status, 'unknown', 'The pending dependency graph is missing incomplete trace coverage');
     assert.ok(Date.parse(during.traceCoverage.at) + during.maxAgeSeconds * 1000 > Date.parse(during.at),
       'The pending trace coverage observation is stale');
-    const declaration = partnerDeclaration(during);
+    const declaration = verifyGraphRoute(during);
     if (enrollment.manualDependency) {
       assert.ok(declaration && declaration.reference === manual.reference && declaration.at <= waiting.at,
         'The same signed partner declaration must cover the pending order and recovery');

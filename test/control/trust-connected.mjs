@@ -18,7 +18,7 @@ import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
-import { approvePilotEnrollment } from '../../src/trust-pilot-review.mjs';
+import { approvePilotEnrollment, verifyPilotReview } from '../../src/trust-pilot-review.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { signWindowsStores } from '../../src/trust-windows-store.mjs';
 import partnerScenario from '../../fixtures/partner-outage.v1.json' with { type: 'json' };
@@ -969,6 +969,15 @@ try {
   assert.equal(pathImpactResponse.status, 200);
   const { evidence: dependencyGraph } = await pathImpactResponse.json();
   verifyTrustExport(dependencyGraph, 'trust-graph-impact', verifying);
+  const pilotSnapshots = { baseline: baselineHealth, pending: waitingForOrder, recovery: partnerRecovery,
+    graph: dependencyGraph, pendingGraph };
+  const { payload: { enrollment: approvedPlan, evidenceClass, workflowOwner, authorizationSha256, approvedAt } } =
+    openSignedEnvelope(pilotEnrollment, 'trust-pilot-enrollment', verifying.trust.approvalKeys);
+  const misplacedIngress = approvePilotEnrollment({ evidenceClass, workflowOwner, authorizationSha256,
+    enrollment: { ...approvedPlan, paths: { ...approvedPlan.paths, ingress: approvedPlan.paths.control, control: approvedPlan.paths.ingress } },
+  }, approver.privateKey, verifying, Date.parse(approvedAt));
+  assert.throws(() => verifyPilotReview(misplacedIngress, pilotSnapshots, verifying), /approved pilot paths must connect/);
+  assert.equal(verifyPilotReview(pilotEnrollment, pilotSnapshots, verifying).manualDependencyRecorded, true);
   const cbomResponse = await setup('cbom?format=signed', 'operator');
   assert.equal(cbomResponse.status, 200);
   const signedCbom = await cbomResponse.json();
