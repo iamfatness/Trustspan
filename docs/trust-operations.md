@@ -880,34 +880,45 @@ node src/trust-verify.mjs trust-rollout rollout.json east-verification.json west
 
 ### Verify the partner-order pilot offline
 
-The reviewer supplies the expected enrollment and trusted target verification file. Use the approved workflow, policy, required path and observer IDs, partner support group, and order acknowledgment assertion from the enrollment. Record the workflow owner, connector access, and partner approval alongside the evidence.
+Prepare the plan before collecting the baseline. Use the confirmed workflow, policy, required path and observer IDs, partner support group, and order acknowledgment assertion. Record the accountable workflow owner and the SHA-256 digest of the reviewed authorization record. Keep the authorization record with its owner for audit. The approval signer attests to the evidence class, owner, and authorization reference. The verifier uses the approver public key pinned in the trusted target verification file.
 
 ```json
 {
-  "schemaVersion": 2,
-  "targetSha256": "<target digest>",
-  "workflow": "partner-orders",
-  "version": "<workflow revision digest>",
-  "policy": "<policy digest>",
-  "supportGroup": "<partner support group ID>",
-  "outcome": "order-acknowledged",
-  "manualDependency": true,
-  "paths": {
-    "ingress": { "path": "<ingress path digest>", "observer": null },
-    "partner": { "path": "<partner path digest>", "observer": null },
-    "control": { "path": "<control path digest>", "observer": null },
-    "internal": { "path": "<internal path digest>", "observer": "internal-order-observer" }
+  "evidenceClass": "live-customer",
+  "workflowOwner": "<workflow owner reference>",
+  "authorizationSha256": "<reviewed pilot authorization digest>",
+  "enrollment": {
+    "schemaVersion": 2,
+    "targetSha256": "<target digest>",
+    "workflow": "partner-orders",
+    "version": "<workflow revision digest>",
+    "policy": "<policy digest>",
+    "supportGroup": "<partner support group ID>",
+    "outcome": "order-acknowledged",
+    "manualDependency": true,
+    "paths": {
+      "ingress": { "path": "<ingress path digest>", "observer": null },
+      "partner": { "path": "<partner path digest>", "observer": null },
+      "control": { "path": "<control path digest>", "observer": null },
+      "internal": { "path": "<internal path digest>", "observer": "internal-order-observer" }
+    }
   }
 }
+```
+
+Use `fixture` for a synthetic run, `owned-staging` for an owned staging run, or `live-customer` for an approved customer or partner environment. An approver signs the reviewed plan using their enrolled key.
+
+```sh
+node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approver.pem > approved-pilot.json
 ```
 
 Capture a signed workflow-health export before the failure and another while the verifier has recovered but the order is still awaiting acknowledgment. While the order is pending, refresh discovery to capture incomplete trace coverage and export the dependency graph from the workflow entry. After verified recovery, download the signed incident and a second dependency graph with the agreed internal observer gap. Set `manualDependency` when the approved enrollment calls for a signed operator declaration. Both graph exports must carry the same signed declaration when it is required.
 
 ```sh
-node src/trust-pilot-review.mjs pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json
+node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json
 ```
 
-The verifier checks the target, workflow revision and policy across the exports. It verifies the healthy control, affected partner observer, responsible support group, and application acknowledgment for the same pending order. The output records baseline coverage, the recovery time, the internal observer gap, incomplete trace coverage captured before acknowledgment, and digests of the source exports. Historical v1 enrollment files can still be verified with the original four exports.
+The verifier checks that approval preceded the signed baseline and that the target, workflow revision and policy match across exports. It also verifies the healthy control, affected partner observer, responsible support group, and application acknowledgment for the same pending order. The output records the signed evidence class and approval reference, baseline coverage, recovery time, observer gaps and export digests. Historical unsigned v1 and v2 enrollment files still verify their corresponding exports and return a null evidence class.
 
 ### Measure workflow coverage offline
 

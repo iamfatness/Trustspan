@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { openSignedEnvelope } from './operator-evidence.mjs';
+import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { pathChecks } from './trust-vantages.mjs';
@@ -16,11 +16,10 @@ function checkAt(snapshot, pair) {
   return { ...check, supportGroup: path.owner?.id ?? null, path: path.path };
 }
 
-export function verifyPilotReview(enrollment, { baseline, pending, recovery, graph: dependencyGraph, pendingGraph }, scope, now = Date.now()) {
+function validateEnrollment(enrollment, scope) {
   requireShape(enrollment, ['schemaVersion', 'targetSha256', 'workflow', 'version', 'policy', 'supportGroup', 'outcome', 'paths',
     'manualDependency']);
   assert.ok([1, 2].includes(enrollment.schemaVersion), 'Unsupported pilot enrollment version');
-  assert.equal(Boolean(pendingGraph), enrollment.schemaVersion === 2, 'Pilot enrollment v2 requires a pending dependency graph');
   assert.equal(enrollment.targetSha256, scope.selected.targetSha256);
   for (const field of ['version', 'policy']) assert.match(enrollment[field], sha256);
   assert.match(enrollment.workflow, identifier);
@@ -34,8 +33,36 @@ export function verifyPilotReview(enrollment, { baseline, pending, recovery, gra
     assert.match(pair.path, sha256);
     if (pair.observer !== null) assert.match(pair.observer, identifier);
   }
-  const required = Object.values(paths);
-  assert.equal(new Set(required.map(pair => pair.path)).size, required.length, 'Choose distinct pilot workflow paths');
+  assert.equal(new Set(Object.values(paths).map(pair => pair.path)).size, 4, 'Choose distinct pilot workflow paths');
+}
+
+function openPilotEnrollment(document, scope) {
+  const { signer, payload } = openSignedEnvelope(document, 'trust-pilot-enrollment', scope.trust.approvalKeys);
+  requireShape(payload, ['schemaVersion', 'kind', 'enrollment', 'evidenceClass', 'workflowOwner', 'authorizationSha256', 'approvedAt']);
+  validateEnrollment(payload.enrollment, scope);
+  assert.equal(payload.enrollment.schemaVersion, 2, 'Signed enrollment requires the v2 pilot plan');
+  assert.ok(['fixture', 'owned-staging', 'live-customer'].includes(payload.evidenceClass), 'Unknown pilot evidence class');
+  assert.ok(typeof payload.workflowOwner === 'string' && /^[^\x00-\x1f\x7f]{1,160}$/.test(payload.workflowOwner) &&
+    payload.workflowOwner.trim() === payload.workflowOwner, 'Supply the accountable workflow owner reference');
+  assert.match(payload.authorizationSha256, sha256, 'Supply the digest of the reviewed pilot authorization');
+  const time = Date.parse(payload.approvedAt);
+  assert.ok(Number.isFinite(time) && new Date(time).toISOString() === payload.approvedAt, 'Invalid pilot approval time');
+  return { ...payload, approver: signer };
+}
+
+export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
+  requireShape(plan, ['enrollment', 'evidenceClass', 'workflowOwner', 'authorizationSha256']);
+  const document = seal({ ...plan, schemaVersion: 1, kind: 'trust-pilot-enrollment', approvedAt: new Date(now).toISOString() }, key);
+  openPilotEnrollment(document, scope);
+  return document;
+}
+
+export function verifyPilotReview(plan, { baseline, pending, recovery, graph: dependencyGraph, pendingGraph }, scope, now = Date.now()) {
+  const approval = plan && Object.hasOwn(plan, 'protected') ? openPilotEnrollment(plan, scope) : null;
+  const enrollment = approval ? approval.enrollment : plan;
+  if (!approval) validateEnrollment(enrollment, scope);
+  assert.equal(Boolean(pendingGraph), enrollment.schemaVersion === 2, 'Pilot enrollment v2 requires a pending dependency graph');
+  const { paths } = enrollment;
   const signed = (document, kind) => {
     verifyTrustExport(document, kind, scope, new Map(), now);
     return openSignedEnvelope(document, kind, [scope.coordinator]).payload;
@@ -47,6 +74,7 @@ export function verifyPilotReview(enrollment, { baseline, pending, recovery, gra
   }
 
   const initial = signed(baseline, 'workflow-health');
+  if (approval) assert.ok(approval.approvedAt <= initial.at, 'Pilot approval must precede the signed baseline');
   const waiting = signed(pending, 'workflow-health');
   assert.equal(verifyTrustExport(recovery, 'trust-incident', scope, new Map(), now).recoveryVerified, true,
     'Pilot incident is missing verified recovery');
@@ -59,7 +87,7 @@ export function verifyPilotReview(enrollment, { baseline, pending, recovery, gra
   assert.ok(firstCheck, 'Pilot incident is missing opening observations');
   for (const snapshot of [initial, waiting, firstCheck, finalCheck]) {
     verifyScope({ ...snapshot, workflow: snapshot.workflow ?? incident.workflow });
-    for (const pair of required) checkAt(snapshot, pair);
+    for (const pair of Object.values(paths)) checkAt(snapshot, pair);
     assert.equal(checkAt(snapshot, paths.control).status, 'healthy', 'Healthy control evidence is missing');
   }
   assert.ok(initial.at <= opening.at && opening.at <= waiting.at && waiting.at <= closure.at, 'Pilot snapshots are out of order');
@@ -126,25 +154,36 @@ export function verifyPilotReview(enrollment, { baseline, pending, recovery, gra
   }
 
   return { targetSha256: enrollment.targetSha256, environment: scope.selected.environment, workflow: enrollment.workflow,
+    evidenceClass: approval?.evidenceClass ?? null,
+    ...(approval && { workflowOwner: approval.workflowOwner, authorizationSha256: approval.authorizationSha256,
+      approvedAt: approval.approvedAt, approver: approval.approver }),
     version: enrollment.version, policy: enrollment.policy, supportGroup: enrollment.supportGroup, incident: incident.id,
     orderAcknowledgedAt: recovered.outcome.observedAt, recoveryVerifiedAt: closure.at, manualDependencyRecorded: Boolean(manual),
     internalObserverGap: { ...paths.internal, graphAt: graph.at },
     baselineCoverage: measureWorkflowCoverage(initial, initial.at),
     ...(pendingTraceCoverage && { pendingTraceCoverage }),
     evidenceSha256: { baseline: hash(baseline), pending: hash(pending), recovery: hash(recovery), graph: hash(dependencyGraph),
-      ...(pendingGraph && { pendingGraph: hash(pendingGraph) }) } };
+      ...(pendingGraph && { pendingGraph: hash(pendingGraph) }), ...(approval && { enrollment: hash(plan) }) } };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    const [plan, verification, baseline, pending, recovery, graph, pendingGraph, ...extra] = process.argv.slice(2);
-    assert.ok(plan && verification && baseline && pending && recovery && graph && !extra.length,
-      'Usage: node src/trust-pilot-review.mjs pilot.json verification.json baseline.json pending.json incident.json graph.json [pending-graph.json]');
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
-    console.log(JSON.stringify(verifyPilotReview(read(plan), {
-      baseline: read(baseline), pending: read(pending), recovery: read(recovery), graph: read(graph),
-      ...(pendingGraph && { pendingGraph: read(pendingGraph) }),
-    }, verificationScope(read(verification)))));
+    const args = process.argv.slice(2);
+    if (args[0] === 'approve') {
+      const [, plan, verification, key, ...extra] = args;
+      assert.ok(plan && verification && key && !extra.length,
+        'Usage: node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approver.pem');
+      console.log(JSON.stringify(approvePilotEnrollment(read(plan), readFileSync(key, 'utf8'), verificationScope(read(verification)))));
+    } else {
+      const [plan, verification, baseline, pending, recovery, graph, pendingGraph, ...extra] = args;
+      assert.ok(plan && verification && baseline && pending && recovery && graph && !extra.length,
+        'Usage: node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json [pending-graph.json]');
+      console.log(JSON.stringify(verifyPilotReview(read(plan), {
+        baseline: read(baseline), pending: read(pending), recovery: read(recovery), graph: read(graph),
+        ...(pendingGraph && { pendingGraph: read(pendingGraph) }),
+      }, verificationScope(read(verification)))));
+    }
   } catch (error) {
     console.error(error.message.split('\n')[0]);
     process.exitCode = 2;

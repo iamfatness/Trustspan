@@ -18,6 +18,7 @@ import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
+import { approvePilotEnrollment } from '../../src/trust-pilot-review.mjs';
 import { signWindowsStores } from '../../src/trust-windows-store.mjs';
 import partnerScenario from '../../fixtures/partner-outage.v1.json' with { type: 'json' };
 
@@ -823,6 +824,15 @@ try {
     decisions: { [partnerPath.id]: partnerDecision, [controlPath.id]: partnerDecision },
     outcomes: { [partnerPath.id]: partnerOutcome, [controlPath.id]: partnerOutcome } });
   const partnerPolicy = hash(partnerScenario.policyId);
+  const pilotEnrollment = approvePilotEnrollment({
+    evidenceClass: partnerScenario.evidenceClass,
+    workflowOwner: ciId('order operations'),
+    authorizationSha256: hash(partnerScenario),
+    enrollment: { schemaVersion: 2, targetSha256: selected.targetSha256, workflow: partnerWorkflowId,
+      version: partnerWorkflow.version, policy: partnerPolicy, supportGroup: partnerOwner, outcome: partnerOutcome.assertion,
+      manualDependency: true, paths: { ingress: { path: gatewayPath.id, observer: null }, partner: { path: partnerPath.id, observer: null },
+        control: { path: controlPath.id, observer: null }, internal: { path: internalPath.id, observer: internalVantage } } },
+  }, approver.privateKey, verifying);
   const partnerApi = (action, input) => api('/' + partnerWorkflowId + '/' + action, input);
   await partnerApi('monitor', { version: partnerWorkflow.version, policy: partnerPolicy });
   const internalKey = files('internal-observer.pem', internalObserver.privateKey);
@@ -999,13 +1009,13 @@ try {
         evidenceClass: partnerScenario.evidenceClass, manifestSha256: hash(partnerScenario),
         sourceRevision: process.env.GITHUB_SHA ?? null, workflowRevision: partnerWorkflow.version,
         evidenceSha256: hash({ baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
-          pendingGraph, dependencyGraph, signedCbom, traceOutageGraph }) }, coordinator.privateKey),
+          pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment }) }, coordinator.privateKey),
       verification, manifest: { workflow: partnerWorkflowId, version: partnerWorkflow.version, policy: partnerPolicy,
         paths: { gateway: gatewayPath.id, partner: partnerPath.id, control: controlPath.id, internal: internalPath.id },
         internalVantage, supportGroup: partnerOwner,
         outcome: partnerOutcome.assertion, verify: 'node src/trust-verify.mjs <kind> <report.json> <verification.json>' },
       baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
-      pendingGraph, dependencyGraph, signedCbom, traceOutageGraph,
+      pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment,
     }, null, 2) + '\n');
   }
 
