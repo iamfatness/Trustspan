@@ -8,6 +8,7 @@ import { evidenceKeyId, openSignedEnvelope, seal, target as enrollmentTarget } f
 import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
 import { createFederatedAccessVerifier } from '../src/trust-federated-access.mjs';
+import { verifyFederatedCache } from '../src/trust-federated-cache.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
@@ -72,7 +73,9 @@ try {
     createFederatedAccessVerifier({ oidc: { issuer, audience, jwksURL: 'https://idp.example/keys', algorithm: 'ES256' },
       binding: { ...binding, source: config.source, action: config.action }, requiredScopes: ['orders:submit'],
       maxLifetimeSeconds: 600, retiredCredentialSha256: config.retiredCredentialSha256 }, gateway.privateKey, { keySet, now: () => ++clock });
-  const verifier = makeVerifier(enrollment, rule, (...args) => gatewayKeySet(...args));
+  const gatewayResolver = (...args) => gatewayKeySet(...args);
+  gatewayResolver.jwks = () => gatewayKeySet.jwks();
+  const verifier = makeVerifier(enrollment, rule, gatewayResolver);
   const controlVerifier = makeVerifier(controlEnrollment, controlRule, createLocalJWKSet({ keys: [controlKey.jwk] }));
   const verdict = async (token, operation, purpose) => {
     const result = await verifier('Bearer ' + token, hash(operation), purpose);
@@ -151,18 +154,25 @@ try {
   assert.equal(health().health.state, 'healthy');
   const baseline = snapshot();
   gatewayKeySet = createLocalJWKSet({ keys: [retired.jwk] });
-  const staleAt = date();
+  const staleCacheEvidence = await verifier.cacheObservation();
   await submit(next, 'failed-payment', 403);
   assert.ok(!acceptedOrders.has(hash('failed-payment')));
   assert.ok(health().incident.open);
   await submit(controlKey, 'control-during-refresh', 200, { control: true });
   const stale = snapshot();
+  const staleCache = verifyFederatedCache(staleCacheEvidence, stale, scope, clock);
+  assert.deepEqual(staleCache.credentials, [retiredCredentialSha256]);
+  const badSigner = seal(openSignedEnvelope(staleCacheEvidence, 'workflow-federated-cache', [gateway.publicKey]).payload, probe.privateKey);
+  assert.throws(() => verifyFederatedCache(badSigner, stale, scope, clock), /signed by a different verifier/);
   ++clock;
   gatewayKeySet = currentKeySet;
-  const refreshedAt = date();
+  const refreshedCacheEvidence = await verifier.cacheObservation();
   await submit(next, 'restored-payment', 200, { withAcknowledgment: false });
   assert.ok(acceptedOrders.has(hash('restored-payment')));
   const awaitingOutcome = snapshot();
+  const refreshedCache = verifyFederatedCache(refreshedCacheEvidence, awaitingOutcome, scope, clock);
+  assert.deepEqual(refreshedCache.credentials, [retiredCredentialSha256, successorCredentialSha256].sort());
+  assert.throws(() => verifyFederatedCache(refreshedCacheEvidence, stale, scope, clock), /outside the signed health checkpoint/);
   assert.ok(health().incident.open);
   acknowledge('restored-payment', enrollment);
   assert.ok(health().incident.open);
@@ -180,8 +190,9 @@ try {
     const evidence = seal({ schemaVersion: 1, kind: 'federated-verifier-refresh', evidenceClass: 'fixture',
       sourceRevision, version, policy, workflow: target, affected: path.id, control: controlPath.id,
       retiredCredentialSha256, successorCredentialSha256, controlCredentialSha256,
-      staleCache: { at: staleAt, credentials: [retiredCredentialSha256] },
-      refreshedCache: { at: refreshedAt, credentials: [retiredCredentialSha256, successorCredentialSha256] },
+      staleCache: { at: staleCache.observedAt, credentials: [retiredCredentialSha256] },
+      refreshedCache: { at: refreshedCache.observedAt, credentials: [retiredCredentialSha256, successorCredentialSha256] },
+      staleCacheEvidence, refreshedCacheEvidence,
       baseline, stale, awaitingOutcome, awaitingRetirement, recovered: report,
     }, coordinator.privateKey);
     writeFileSync(process.env.TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');

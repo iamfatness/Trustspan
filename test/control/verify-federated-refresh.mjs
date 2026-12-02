@@ -3,10 +3,12 @@ import { readFileSync } from 'node:fs';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { sha256 } from '../../src/release-state.mjs';
+import { verifyFederatedCache } from '../../src/trust-federated-cache.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
-const [file, sourceRevision, ...extra] = process.argv.slice(2);
-assert.ok(file && !extra.length, 'Usage: node test/control/verify-federated-refresh.mjs evidence.json source-commit');
+const [file, sourceRevision, mode, ...extra] = process.argv.slice(2);
+assert.ok(file && !extra.length && (mode === undefined || mode === '--require-cache-evidence'),
+  'Usage: node test/control/verify-federated-refresh.mjs evidence.json source-commit [--require-cache-evidence]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -22,6 +24,19 @@ assert.notEqual(affected, control);
 assert.equal(new Set(credentials).size, 3);
 assert.deepEqual(staleCache.credentials, [retiredCredentialSha256]);
 assert.deepEqual(refreshedCache.credentials, [retiredCredentialSha256, successorCredentialSha256]);
+const includesCacheEvidence = Boolean(fixture.staleCacheEvidence || fixture.refreshedCacheEvidence);
+if (mode === '--require-cache-evidence') assert.ok(includesCacheEvidence, 'Missing signed verifier cache observations');
+if (includesCacheEvidence) {
+  for (const [document, health, expected] of [
+    [fixture.staleCacheEvidence, fixture.stale, staleCache],
+    [fixture.refreshedCacheEvidence, fixture.awaitingOutcome, refreshedCache],
+  ]) {
+    const verified = verifyFederatedCache(document, health, scope);
+    assert.equal(verified.path, affected);
+    assert.equal(verified.observedAt, expected.at);
+    assert.deepEqual(verified.credentials, [...expected.credentials].sort());
+  }
+}
 
 function paths(snapshot) {
   assert.equal(snapshot.version, fixture.version);
@@ -95,4 +110,5 @@ assert.equal(recovered.decisions[1].status, 'rejected');
 assert.equal(recovered.decisions[1].decision.reason, 'retired-credential');
 assert.equal(recovered.decisions[1].decision.credentialSha256, retiredCredentialSha256);
 console.log(JSON.stringify({ workflow: fixture.workflow, evidenceClass: fixture.evidenceClass, staleVerifierVerified: true,
-  healthyControlVerified: true, businessRecoveryVerified: true, predecessorRejectionVerified: true }));
+  healthyControlVerified: true, businessRecoveryVerified: true, predecessorRejectionVerified: true,
+  ...(includesCacheEvidence && { verifierCacheReceiptsVerified: 2 }) }));

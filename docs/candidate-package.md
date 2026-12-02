@@ -151,10 +151,10 @@ node test/control/negotiated-transition.mjs --verify /path/to/negotiated-transit
 
 ## Verify recovery from a stale federated verifier
 
-The signed fixture `federated-verifier-refresh.json` records a checkout blocked when the verifier's key set lacks a valid successor key. An independent checkout stays healthy throughout. After the key set refreshes, the affected incident closes once the order acknowledgment is signed and the predecessor token is rejected on the same operation.
+The signed fixture `federated-verifier-refresh.json` records a checkout blocked when the verifier's key set lacks a valid successor key. Signed observations from the verifier record which public key digests it had cached before the failure and after refresh. An independent checkout stays healthy throughout. The affected incident closes once the order acknowledgment is signed and the predecessor token is rejected on the same operation.
 
 ```sh
-node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refresh.json "$(cat /path/to/SOURCE_COMMIT)"
+node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-cache-evidence
 ```
 
 ## Verify emergency rotation and supply-chain recovery

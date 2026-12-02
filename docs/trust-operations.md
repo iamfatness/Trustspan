@@ -879,6 +879,12 @@ For a Node.js resource server, import `createFederatedAccessVerifier` from `src/
 
 Pass the bearer header and the workflow operation reference to the returned verifier. Use the authorization result for the protected request and send its signed evidence through the existing verifier endpoint. The export includes the verified key's RFC 7638 SHA-256 digest and opaque issuer and audience references. Tokens, subjects, and scope values stay in the resource server. A resolver failure or unavailable signing key remains unverified. For a negative retirement control, retain the public key in the pinned key set long enough to prove that the gateway rejects it under the current policy. Run the check with the same operation reference and the retirement purpose.
 
+For a key-refresh drill, call `await verifier.cacheObservation()` in the resource server before and after the refresh. It reads the verifier's loaded resolver cache without fetching the issuer and signs eligible public-key thumbprints. A custom key resolver can supply a `jwks()` method that returns its current cache. Save each signed cache observation with the signed workflow health export from the same checkpoint. Verify the cache against the checkpoint's enrolled issuer, audience, observer location, and verifier signing key.
+
+```sh
+node src/trust-federated-cache.mjs cache.json workflow-health.json verification.json
+```
+
 Replay the local gateway with `node test/trust-federated-access.mjs`. One verifier's stale key set blocks checkout with a valid successor token while an independent checkout stays healthy. After the key set refreshes, the incident waits for the signed order acknowledgment and the correlated rejection of the predecessor token. The [candidate package guide](candidate-package.md#verify-recovery-from-a-stale-federated-verifier) shows how to verify the signed sequence offline.
 
 ## Rehearse, promote, recover, and verify
