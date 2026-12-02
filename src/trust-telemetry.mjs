@@ -117,7 +117,10 @@ export class TrustTelemetry {
       'CREATE INDEX IF NOT EXISTS trust_runtime_expiry ON trust_runtime_events(scope,received_at);' +
       'CREATE INDEX IF NOT EXISTS trust_runtime_batch_expiry ON trust_runtime_batches(scope,received_at);' +
       'CREATE TABLE IF NOT EXISTS trust_runtime_status (scope TEXT NOT NULL,workflow TEXT NOT NULL,version TEXT NOT NULL,' +
-      ' source TEXT NOT NULL,stream TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(scope,workflow,version,source,stream));');
+      ' source TEXT NOT NULL,stream TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(scope,workflow,version,source,stream));' +
+      'CREATE TABLE IF NOT EXISTS trust_runtime_signals (scope TEXT NOT NULL,workflow TEXT NOT NULL,version TEXT NOT NULL,' +
+      ' source TEXT NOT NULL,stream TEXT NOT NULL,signal TEXT NOT NULL,queued_at TEXT NOT NULL,support_group TEXT NOT NULL,' +
+      ' batch TEXT,event TEXT,PRIMARY KEY(scope,workflow,version,source,stream));');
     if (!db.prepare('PRAGMA table_info(trust_runtime_events)').all().some(column => column.name === 'batch')) {
       db.exec('ALTER TABLE trust_runtime_events ADD COLUMN batch TEXT');
     }
@@ -191,7 +194,8 @@ export class TrustTelemetry {
         gap: gap ? { ...gap } : null,
       } : null;
       return { rule, path: workflow.paths.find(item => item.id === rule.path), status, start, counts, findings, failurePercent: rate,
-        lastHeartbeat: last?.observed_at ?? null, expiresAt, ...(detail && { recent, coverageEvidence }) };
+        lastHeartbeat: last?.observed_at ?? null, expiresAt,
+        ...(detail && { recent, coverageEvidence, latestAnomaly: this.latestAnomaly(keys, since, at) }) };
     });
   }
 
@@ -259,10 +263,38 @@ export class TrustTelemetry {
     return prior?.status;
   }
 
+  rememberAnomaly(scope, workflow, row, queuedAt, signalId, supportGroup, batch) {
+    const keys = [scope, workflow.id, workflow.version, row.rule.source, checkStream(workflow.policy, 'live', row.rule.vantage)];
+    const event = batch ? this.db.prepare("SELECT event FROM trust_runtime_events WHERE scope=? AND workflow=? AND version=? AND source=?" +
+      " AND stream=? AND batch=? AND result='failed' AND occurred_at BETWEEN ? AND ? ORDER BY occurred_at DESC,event LIMIT 1")
+      .get(...keys, batch, row.start, queuedAt) : null;
+    this.db.prepare('INSERT INTO trust_runtime_signals VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET' +
+      ' signal=excluded.signal,queued_at=excluded.queued_at,support_group=excluded.support_group,batch=excluded.batch,event=excluded.event')
+      .run(...keys, signalId, queuedAt, supportGroup, event ? batch : null, event?.event ?? null);
+  }
+
+  latestAnomaly(keys, since, at) {
+    const signal = this.db.prepare('SELECT s.signal, s.queued_at, s.support_group, s.event, b.document,' +
+      ' e.occurred_at FROM trust_runtime_signals s' +
+      ' LEFT JOIN trust_runtime_batches b ON b.scope=s.scope AND b.workflow=s.workflow AND b.version=s.version AND' +
+      ' b.source=s.source AND b.stream=s.stream AND b.batch=s.batch' +
+      ' LEFT JOIN trust_runtime_events e ON e.scope=s.scope AND e.workflow=s.workflow AND e.version=s.version AND' +
+      " e.source=s.source AND e.stream=s.stream AND e.batch=s.batch AND e.event=s.event AND e.result='failed'" +
+      ' WHERE s.scope=? AND s.workflow=? AND s.version=? AND s.source=? AND s.stream=? AND s.queued_at BETWEEN ? AND ?')
+      .get(...keys, since, at);
+    if (!signal) return null;
+    return { id: signal.signal, queuedAt: signal.queued_at, supportGroup: signal.support_group,
+      measurement: signal.document && signal.occurred_at ? {
+        eventSha256: signal.event, sourceEventAt: signal.occurred_at, receipt: JSON.parse(signal.document),
+        elapsedMs: Date.parse(signal.queued_at) - Date.parse(signal.occurred_at),
+      } : null };
+  }
+
   prune(scope, now) {
     const older = date(now - 172_800_000);
     this.db.prepare('DELETE FROM trust_runtime_events WHERE scope=? AND received_at<?').run(scope, older);
     this.db.prepare('DELETE FROM trust_runtime_batches WHERE scope=? AND received_at<?').run(scope, older);
+    this.db.prepare('DELETE FROM trust_runtime_signals WHERE scope=? AND queued_at<?').run(scope, older);
   }
 }
 
@@ -300,6 +332,25 @@ function verifyCoverageReceipt(document, report, rule, scope) {
   return payload;
 }
 
+function verifyAnomaly(signal, report, rule, scope) {
+  if (signal === null) return null;
+  requireShape(signal, ['id', 'queuedAt', 'supportGroup', 'measurement']);
+  assert.match(signal.id, sha256);
+  assert.ok(validTime(signal.queuedAt) && signal.queuedAt >= report.since && signal.queuedAt <= report.at);
+  assert.ok(typeof signal.supportGroup === 'string' && signal.supportGroup.length > 0);
+  if (signal.measurement === null) return null;
+  const { receipt, sourceEventAt, eventSha256, elapsedMs } = signal.measurement;
+  requireShape(signal.measurement, ['receipt', 'sourceEventAt', 'eventSha256', 'elapsedMs']);
+  const batch = verifyCoverageReceipt(receipt, report, rule, scope);
+  assert.ok(batch && batch.observedAt <= signal.queuedAt, 'Signal predates its source receipt');
+  const event = batch.events.find(item => item.id === eventSha256);
+  assert.ok(event?.at === sourceEventAt && classification(rule, event).result === 'failed', 'Signal lacks a matching failed telemetry event');
+  const actual = Date.parse(signal.queuedAt) - Date.parse(event.at);
+  assert.ok(event.at >= report.since && actual >= 0 && actual <= rule.windowSeconds * 1000, 'Signal event is outside the evaluation window');
+  assert.equal(elapsedMs, actual, 'Signal latency differs from its signed timestamps');
+  return { source: rule.source, signal: signal.id, supportGroup: signal.supportGroup, sourceEventAt, queuedAt: signal.queuedAt, elapsedMs };
+}
+
 export function verifyRuntimeReport(report, scope) {
   assert.equal(report.targetSha256, scope.selected.targetSha256);
   assert.match(report.workflow, identifier);
@@ -314,6 +365,10 @@ export function verifyRuntimeReport(report, scope) {
   }
   const includesCoverage = Object.hasOwn(report, 'sourceEvidenceVersion');
   if (includesCoverage) assert.equal(report.sourceEvidenceVersion, 1, 'Unsupported runtime source evidence version');
+  const includesSignalLatency = Object.hasOwn(report, 'signalEvidenceVersion');
+  if (includesSignalLatency) assert.ok(includesCoverage && report.signalEvidenceVersion === 1, 'Unsupported runtime signal evidence version');
+  const signalLatency = [];
+  let unmeasuredAnomalies = 0;
   const sources = new Set();
   let sourcesWithReceipts = 0;
   for (const row of report.sources) {
@@ -364,8 +419,13 @@ export function verifyRuntimeReport(report, scope) {
       assert.ok(known >= rule.minSamples);
       assert.equal(row.status === 'degraded', row.failurePercent > rule.maxFailurePercent);
     }
+    if (includesSignalLatency) {
+      const sample = verifyAnomaly(row.latestAnomaly, report, rule, scope);
+      if (sample) signalLatency.push(sample);
+      else if (row.latestAnomaly) unmeasuredAnomalies++;
+    }
   }
   return { kind: report.kind, workflow: report.workflow, cohorts: sources.size,
     degraded: report.sources.filter(row => row.status === 'degraded').length, at: report.at,
-    ...(includesCoverage && { sourcesWithReceipts }) };
+    ...(includesCoverage && { sourcesWithReceipts }), ...(includesSignalLatency && { signalLatency, unmeasuredAnomalies }) };
 }

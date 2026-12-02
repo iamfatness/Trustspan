@@ -53,7 +53,9 @@ const policy = hash('live candidate');
 trust.monitor(target, workflow.id, 'operator', { version: workflow.version, policy }, start);
 const awaiting = trust.runtimeReport(target, workflow.id, start);
 assert.ok(awaiting.sources.every(row => row.status === 'awaiting-source' && row.coverageEvidence.latest === null));
-assert.equal(verifyTrustExport(awaiting.evidence, 'trust-runtime-report', scope).sourcesWithReceipts, 0);
+const verifiedAwaiting = verifyTrustExport(awaiting.evidence, 'trust-runtime-report', scope);
+assert.equal(verifiedAwaiting.sourcesWithReceipts, 0);
+assert.deepEqual(verifiedAwaiting.signalLatency, []);
 const shared = { targetSha256: scope.selected.targetSha256, workflow: workflow.id, version: workflow.version, path, policy,
   lane: 'live', vantage: 'storefront' };
 const operationSha256 = hash('settlement request');
@@ -119,6 +121,17 @@ assert.equal(tokenRow.recent.find(item => item.event.operationSha256 === operati
 const verifiedRuntime = verifyTrustExport(report.evidence, 'trust-runtime-report', scope, new Map(), start + 14);
 assert.equal(verifiedRuntime.degraded, 5);
 assert.equal(verifiedRuntime.sourcesWithReceipts, 5);
+assert.equal(verifiedRuntime.signalLatency.length, 5);
+const tokenLatency = verifiedRuntime.signalLatency.find(item => item.source === 'token-east');
+assert.equal(tokenLatency.sourceEventAt, at(8));
+assert.equal(tokenLatency.queuedAt, at(12));
+assert.equal(tokenLatency.elapsedMs, 4);
+const wrongLatency = openSignedEnvelope(report.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
+const signal = wrongLatency.sources.find(row => row.rule.profile === 'token').latestAnomaly;
+assert.equal(signal.supportGroup, group.id);
+signal.measurement.elapsedMs++;
+assert.throws(() => verifyTrustExport(seal(wrongLatency, coordinator.privateKey), 'trust-runtime-report', scope),
+  /Signal latency differs from its signed timestamps/);
 const modified = openSignedEnvelope(report.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
 modified.sources.find(item => item.rule.profile === 'token').failurePercent = 0;
 assert.throws(() => verifyTrustExport(seal(modified, coordinator.privateKey), 'trust-runtime-report', scope, new Map(), start + 14));
@@ -133,7 +146,11 @@ assert.throws(() => verifyTrustExport(seal(wrongCoverage, coordinator.privateKey
   /outside the report scope/);
 const legacy = openSignedEnvelope(report.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
 delete legacy.sourceEvidenceVersion;
-for (const row of legacy.sources) delete row.coverageEvidence;
+delete legacy.signalEvidenceVersion;
+for (const row of legacy.sources) {
+  delete row.coverageEvidence;
+  delete row.latestAnomaly;
+}
 assert.equal(verifyTrustExport(seal(legacy, coordinator.privateKey), 'trust-runtime-report', scope).sourcesWithReceipts, undefined);
 assert.equal(trust.view(target, start + 14).workflows[0].health.state, 'healthy', 'Passive anomalies are separate from verified workflow outcomes');
 ingest('tls', [], 15, 'unavailable');
@@ -154,7 +171,9 @@ const sourceOutage = trust.runtimeReport(target, workflow.id, start + 30_020);
 const expiredToken = sourceOutage.sources.find(row => row.rule.profile === 'token');
 assert.equal(expiredToken.status, 'stale');
 assert.deepEqual(expiredToken.coverageEvidence.latest, tokenRow.coverageEvidence.latest);
-assert.equal(verifyTrustExport(sourceOutage.evidence, 'trust-runtime-report', scope).sourcesWithReceipts, 5);
+const verifiedOutage = verifyTrustExport(sourceOutage.evidence, 'trust-runtime-report', scope);
+assert.equal(verifiedOutage.sourcesWithReceipts, 5);
+assert.deepEqual(verifiedOutage.signalLatency.find(item => item.source === 'token-east'), tokenLatency);
 ingest('tls', [], 30_021);
 const resumed = trust.runtimeReport(target, workflow.id, start + 30_021);
 const resumedTls = resumed.sources.find(row => row.rule.profile === 'tls');
@@ -251,6 +270,21 @@ const sampled = await readTelemetrySource({ type: 'grail', origin: 'https://tena
     Response.json({ state: 'SUCCEEDED', result: { records: [], metadata: { grail: { sampled: true } } } }),
 });
 assert.equal(sampled.coverage, 'unavailable');
+ingest('artifact', [], 70_000, 'partial');
+ingest('artifact', [item('failed during coverage gap', {
+  at: at(70_008), outcome: 'failed', reason: 'provenance-rejected',
+})], 70_010);
+ingest('artifact', [], 100_000);
+ingest('artifact', [], 130_000);
+trust.tick(target, start + 130_001);
+const afterGap = trust.runtimeReport(target, workflow.id, start + 130_001);
+const artifactAfterGap = afterGap.sources.find(row => row.rule.profile === 'artifact');
+assert.equal(artifactAfterGap.status, 'degraded');
+assert.equal(artifactAfterGap.latestAnomaly.queuedAt, at(130_001));
+assert.equal(artifactAfterGap.latestAnomaly.measurement, null, 'A timer-triggered anomaly has no newly received failed event');
+const verifiedAfterGap = verifyTrustExport(afterGap.evidence, 'trust-runtime-report', scope, new Map(), start + 130_001);
+assert.ok(!verifiedAfterGap.signalLatency.some(item => item.source === 'artifact-east'));
+assert.equal(verifiedAfterGap.unmeasuredAnomalies, 1);
 if (process.env.TRUSTSPAN_RUNTIME_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_RUNTIME_EVIDENCE, JSON.stringify({
   scope: 'Synthetic checkout activity, fixture Grail queries, and isolated Teams receiver',
   verification, anomaly: report.evidence, sourceOutage: sourceOutage.evidence,

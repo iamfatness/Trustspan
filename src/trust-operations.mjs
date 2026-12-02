@@ -449,7 +449,9 @@ export class TrustOperations {
       assert.ok(rule && rule.signer === signer && rule.path === payload.path && rule.vantage === payload.vantage && rule.profile === payload.profile,
         'Telemetry is outside its enrolled source, path, location, profile, or signer');
       const accepted = this.telemetry.record(payload, document, rule, now);
-      if (payload.lane === 'live' && payload.policy === workflow.policy) this.updateRuntime(target, workflow, now, rule.source);
+      if (payload.lane === 'live' && payload.policy === workflow.policy) {
+        this.updateRuntime(target, workflow, now, rule.source, accepted > 0 && observed <= now ? payload.batchSha256 : null);
+      }
       return { source: payload.source, accepted, coverage: payload.coverage, observedAt: payload.observedAt };
     });
   }
@@ -476,11 +478,11 @@ export class TrustOperations {
         policy, 'live', this.decisions, this.outcomes, now, since) })),
     }));
     const report = { schemaVersion: 1, kind: 'trust-runtime-report', targetSha256: scope.selected.targetSha256, workflow: id, version: workflow.version,
-      policy: policy ?? null, since: since ?? null, at: date(now), sourceEvidenceVersion: 1, sources };
+      policy: policy ?? null, since: since ?? null, at: date(now), sourceEvidenceVersion: 1, signalEvidenceVersion: 1, sources };
     return { ...report, evidence: seal(report, scope.privateKey) };
   }
 
-  updateRuntime(target, workflow, now, source) {
+  updateRuntime(target, workflow, now, source, batch = null) {
     if (!workflow.policy || !workflow.telemetry?.length) return;
     const scope = this.scope(target);
     const discovery = this.snapshot(target)?.workflows.find(item => item.id === workflow.id);
@@ -497,8 +499,12 @@ export class TrustOperations {
         at: date(now), target, workflow: workflow.id, name: workflow.name, recipients: [supportGroup.id],
         findings: [{ path: path.id, from: path.from.name, to: path.to.name, vantage: row.rule.vantage, supportGroup, status: row.status,
           detail: row.rule.source + ' · ' + row.counts.failed + ' failed · ' + row.counts.passed + ' passed · ' + row.counts.unknown + ' unknown' }] };
-      this.db.prepare('INSERT OR IGNORE INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)')
-        .run(hash(message), scope.selected.targetSha256, now, JSON.stringify(message));
+      const id = hash(message);
+      const queued = this.db.prepare('INSERT OR IGNORE INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)')
+        .run(id, scope.selected.targetSha256, now, JSON.stringify(message));
+      if (queued.changes && row.status === 'degraded') {
+        this.telemetry.rememberAnomaly(scope.selected.targetSha256, workflow, row, message.at, id, supportGroup.id, batch);
+      }
     }
   }
 
