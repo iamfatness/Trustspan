@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { closeSync, copyFileSync, createReadStream, fsyncSync, linkSync, mkdtempSync, openSync, rmSync, rmdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { finished } from './release-state.mjs';
@@ -15,10 +16,12 @@ async function fileDigest(path) {
   return hash.digest('hex');
 }
 
-export async function verifySnapshot(path, expected) {
+export async function verifySnapshot(path, expected, { immutable = false } = {}) {
   assert.match(expected, /^[a-f0-9]{64}$/, 'Expected the independently recorded backup SHA-256');
   assert.equal(await fileDigest(path), expected, 'Snapshot digest differs from the recorded backup');
-  const db = new DatabaseSync(path, { readOnly: true });
+  const source = immutable ? pathToFileURL(path) : path;
+  if (immutable) source.searchParams.set('immutable', '1');
+  const db = new DatabaseSync(source, { readOnly: true });
   try {
     assert.deepEqual(db.prepare('PRAGMA integrity_check').all().map(row => row.integrity_check), ['ok'], 'Invalid SQLite snapshot');
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [], 'Invalid snapshot references');
