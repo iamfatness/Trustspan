@@ -19,6 +19,7 @@ import { TrustTopology } from './trust-topology.mjs';
 import { TrustGraph } from './trust-graph.mjs';
 import { IssuerLifecycle } from './trust-issuers.mjs';
 import { IssuerActions } from './trust-issuer-actions.mjs';
+import { CertificateRenewals } from './trust-certificate-renewals.mjs';
 import { ManagedKeys } from './trust-managed-keys.mjs';
 import { AwsKmsInventory } from './trust-aws-kms.mjs';
 import { DnsProviders } from './trust-dns-providers.mjs';
@@ -120,6 +121,7 @@ const acmInventory = new AwsAcmInventory(process.env.TRUSTSPAN_AWS_ACM_ROLES, un
 const issuerLifecycle = new IssuerLifecycle(trust, setup, target => topology.map(target), writable, acmInventory);
 topology.issuerInventory = target => issuerLifecycle.snapshots(target);
 const issuerActions = new IssuerActions(trust, issuerLifecycle, setup, topology, writable);
+const certificateRenewals = new CertificateRenewals(trust, issuerLifecycle, issuerActions, setup, writable);
 const adcsActions = new AdcsActions(trust, setup, issuerLifecycle, topology, writable);
 const windowsFleet = new WindowsFleet(trust, setup, topology);
 const estateWorkloads = new EstateWorkloads(store.db, targets);
@@ -290,7 +292,7 @@ async function handle(req, res) {
     if (req.method === 'GET') return json(res, 200, { workflows: trust.list(transitionsTarget).map(({ id, name, policy }) => ({ id, name, policy })) });
     return json(res, 200, transitionReport(trust, transitionsTarget, await body(req)));
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|certificate-transparency-report|google-ca-report|acm-discovery|issuer-action|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-search|windows-fleet-enroll|windows-fleet-report|windows-dns-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-provider-association|dns-write-access|dns-action|risk-advisories)$/.exec(path);
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|certificate-transparency-report|google-ca-report|acm-discovery|issuer-action|issuer-renewal|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-search|windows-fleet-enroll|windows-fleet-report|windows-dns-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-provider-association|dns-write-access|dns-action|risk-advisories)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
@@ -393,6 +395,7 @@ async function handle(req, res) {
         });
         return json(res, 200, { storageReady: Boolean(setup.key), targetSha256: setup.scope(target), issuers: providers,
           actions: issuerActions.list(target), adcsActions: adcsActions.list(target),
+          renewals: certificateRenewals.view(target),
           ...(canEdit && { adcsRunnerKeys: trust.scope(target).trust.evidenceKeys.map(evidenceKeyId), acmRoles: acmInventory.roles(target),
             ctDomains: [...new Set(issuerLifecycle.ctBindings(target).map(row => row.domain))].sort() }) });
       }
@@ -542,6 +545,13 @@ async function handle(req, res) {
       if (action === 'issuer-write-access') {
         issuerActions.configure(target, principal.id, input);
         return json(res, 200, { configured: input.configuration !== null });
+      }
+      if (action === 'issuer-renewal') {
+        allow(principal, target, 'operator');
+        const operation = url.searchParams.get('operation');
+        if (operation === 'schedule') return json(res, 200, certificateRenewals.configure(target, principal, input));
+        if (operation === 'propose') return json(res, 201, await certificateRenewals.propose(target, principal, url.searchParams.get('id'), input));
+        problem(404, 'Unknown certificate renewal operation');
       }
       if (action === 'issuer-action') {
         const operation = url.searchParams.get('operation');
@@ -824,6 +834,8 @@ const interval = setInterval(() => {
   discovery.tick().catch(() => process.stderr.write('Trust monitoring reconciliation deferred\n'));
   issuerLifecycle.tick(targets.keys());
   issuerActions.tick(targets.keys());
+  try { certificateRenewals.tick(targets.keys()); }
+  catch { process.stderr.write('Certificate renewal scheduling deferred\n'); }
   managedKeys.tick(targets.keys());
   keyActions.tick(targets.keys());
   dnsProviders.tick(targets.keys());

@@ -202,6 +202,18 @@ assert.equal(scenarioStatus(partnerScenario, { partner: 3 }).status, 'Open · ac
 assert.equal(scenarioStatus(partnerScenario, { partner: 4 }).tone, 'verified');
 assert.equal(partnerScenario.coverageGap, 'Internal observer coverage');
 const restoreScenario = scenarios.find(scenario => scenario.id === 'monitoring-restore');
+const renewalScenario = scenarios.find(scenario => scenario.id === 'scheduled-renewal');
+assert.match(dashboardHtml, /href="#scheduled-renewal">Review a scheduled renewal/);
+assert.equal(scenarioStatus(renewalScenario, { 'scheduled-renewal': 3 }).status, 'Issued · client verification pending');
+const renewalFixture = await get(renewalScenario.evidenceLink).json();
+const renewalScope = verificationScope(renewalFixture.verification);
+const renewalSchedule = openSignedEnvelope(renewalFixture.schedule, 'certificate-renewal-fixture', [renewalScope.coordinator]).payload;
+const renewalIssuer = openSignedEnvelope(renewalFixture.evidence, 'issuer-action-report', [renewalScope.coordinator]).payload;
+assert.equal(renewalSchedule.queued.id, renewalSchedule.completed.id);
+assert.equal(renewalSchedule.queued.status, 'awaiting-csr');
+assert.equal(renewalSchedule.completed.actionId, renewalIssuer.proposal.id);
+assert.equal(renewalSchedule.completed.replacementFingerprint, renewalIssuer.providerResult.fingerprint);
+assert.equal(verifyTrustExport(renewalFixture.evidence, 'issuer-action-report', renewalScope).client, 'verified');
 const vaultScenario = scenarios.find(scenario => scenario.id === 'vault-initial');
 assert.match(dashboardHtml, /href="#vault-initial">Request a certificate from Vault/);
 assert.equal(scenarioStatus(vaultScenario, { 'vault-initial': 3 }).status, 'Signed · serial read-back pending');

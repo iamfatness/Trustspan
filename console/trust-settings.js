@@ -1125,6 +1125,61 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       });
     }
 
+    const renewalPolicies = view.renewals?.policies ?? [];
+    function scheduleRenewal(parent, source, certificate) {
+      if (target.issuerActions !== 'operator' || !source.actionAccess?.active || certificate.providerStatus !== 'issued' ||
+          certificate.historical || Date.parse(certificate.expiresAt) <= Date.now() ||
+          !(source.kind === 'vault-pki' && source.actionAccess.role || source.kind === 'digicert' && source.actionAccess.allowReissue)) return;
+      const existing = renewalPolicies.find(row => row.provider === source.id && row.fingerprint === certificate.fingerprint);
+      if (existing && existing.owner !== target.principal) return;
+      const details = node(parent, 'details', '', 'trust-draft');
+      node(details, 'summary', existing ? 'Edit renewal schedule' : 'Schedule certificate renewal');
+      const form = node(details, 'form', '', 'trust-form');
+      const lineage = field(form, 'Certificate lineage ID', { value: existing?.lineage });
+      lineage.pattern = '[a-z][a-z0-9-]{0,62}';
+      const lead = field(form, 'Renewal lead time in hours', { type: 'number', value: existing?.leadHours ?? 720 });
+      lead.min = '2';
+      lead.max = '2160';
+      const escalation = field(form, 'Urgent before expiry in hours', { type: 'number', value: existing?.escalationHours ?? 168 });
+      escalation.min = '1';
+      escalation.max = '2159';
+      perform(form, 'Save renewal schedule', async () => {
+        const lineageId = lineage.value.trim();
+        const prior = renewalPolicies.find(row => row.lineage === lineageId);
+        await api('issuer-renewal?operation=schedule', { lineage: lineageId, provider: source.id, fingerprint: certificate.fingerprint,
+          leadHours: lead.valueAsNumber, escalationHours: escalation.valueAsNumber, revision: prior?.revision ?? null });
+        await render();
+      });
+    }
+
+    function renewalQueue() {
+      if (!renewalPolicies.length) return;
+      const block = section(parent, 'Scheduled certificate renewals');
+      const jobs = view.renewals.jobs ?? [];
+      for (const policy of renewalPolicies) {
+        const row = node(block, 'details', '', 'trust-draft');
+        const job = jobs.find(item => item.lineage === policy.lineage && item.current);
+        node(row, 'summary', [policy.lineage, job?.escalation ? words(job.escalation) : null,
+          job ? words(job.status) : 'Scheduled'].filter(Boolean).join(' · '));
+        node(row, 'p', 'Owner ' + policy.owner + ' · Due ' + new Date(policy.dueAt).toLocaleString(), 'meta');
+        node(row, 'p', 'Expires ' + new Date(policy.expiresAt).toLocaleString(), 'meta');
+        node(row, 'code', policy.fingerprint, 'trust-fingerprint');
+        if (job?.replacementFingerprint) node(row, 'p', 'Issued leaf SHA-256 · ' + job.replacementFingerprint, 'meta trust-fingerprint');
+        if (job?.actionId) node(row, 'p', 'Issuer request · ' + job.actionId.slice(0, 12), 'meta');
+        if (job?.status === 'issuer-review-required') node(row, 'p', 'Refresh the issuer inventory and check the enrolled permissions.', 'meta');
+        if (!job || !['awaiting-csr', 'cancelled', 'provider-rejected'].includes(job.status) ||
+            target.issuerActions !== 'operator' || policy.owner !== target.principal) continue;
+        const form = node(row, 'form', '', 'trust-form');
+        const csr = field(form, 'Renewal certificate signing request (PEM)', { type: 'file' });
+        csr.accept = '.csr,.pem';
+        perform(form, 'Request scheduled renewal approval', async () => {
+          if (csr.files[0].size > 16384) throw new Error('Choose a PEM CSR under 16 KiB.');
+          await api('issuer-renewal?operation=propose&id=' + job.id, { csr: await csr.files[0].text() });
+          await render();
+        });
+      }
+    }
+
     function proposeInitialCertificate(parent, source) {
       const access = source.actionAccess;
       if (target.issuerActions !== 'operator' || !access?.active || !(access.initialIssue || access.initialOrder)) return;
@@ -1840,6 +1895,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           ' · ' + (path.source === 'last-observed-before-rejection' ? 'Last seen before rejection' : path.source) +
           (path.owner?.name ? ' · ' + path.owner.name : ''), 'meta');
         if (!certificate.paths.length) node(item, 'p', 'No matching client-path evidence yet.', 'meta');
+        scheduleRenewal(item, source, certificate);
         propose(item, source, certificate);
       }
     }
@@ -1868,6 +1924,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       }
     } else if (!view.issuers.length) node(parent, 'p', 'An integration manager can add issuer connections.');
     actionReview(parent, view.actions ?? []);
+    renewalQueue();
     adcsHistory(parent, view.adcsActions, target);
   }
 
