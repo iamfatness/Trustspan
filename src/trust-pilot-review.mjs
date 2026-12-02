@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { digest, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
+import { verifyIncidentMetrics } from './trust-incident-metrics.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 import { measureWorkflowCoverage } from './trust-workflow-coverage.mjs';
@@ -83,8 +84,8 @@ export function verifyPilotReview(plan, { baseline, pending, recovery, graph: de
   const initial = signed(baseline, 'workflow-health');
   if (approval) assert.ok(approval.approvedAt <= initial.at, 'Pilot approval must precede the signed baseline');
   const waiting = signed(pending, 'workflow-health');
-  assert.equal(verifyTrustExport(recovery, 'trust-incident', scope, new Map(), now).recoveryVerified, true,
-    'Pilot incident is missing verified recovery');
+  const incidentMetrics = verifyIncidentMetrics(recovery, scope, now);
+  assert.ok(incidentMetrics.verifiedRecoveryAt, 'Pilot incident is missing verified recovery');
   const incident = openSignedEnvelope(recovery, 'trust-incident', [scope.coordinator]).payload;
   assert.equal(incident.workflow, enrollment.workflow);
   const opening = incident.events[0];
@@ -177,6 +178,8 @@ export function verifyPilotReview(plan, { baseline, pending, recovery, graph: de
     orderAcknowledgedAt: recovered.outcome.observedAt, recoveryVerifiedAt: closure.at, manualDependencyRecorded: Boolean(manual),
     internalObserverGap: { ...paths.internal, graphAt: graph.at },
     baselineCoverage: measureWorkflowCoverage(initial, initial.at),
+    pendingCoverage: measureWorkflowCoverage(waiting, waiting.at),
+    incidentMetrics,
     ...(pendingTraceCoverage && { pendingTraceCoverage }),
     evidenceSha256: { baseline: hash(baseline), pending: hash(pending), recovery: hash(recovery), graph: hash(dependencyGraph),
       ...(pendingGraph && { pendingGraph: hash(pendingGraph) }), ...(approval && { enrollment: hash(plan) }) } };
