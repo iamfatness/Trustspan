@@ -137,6 +137,9 @@ const entity = 'SERVICE-0123456789ABCDEF';
 const dynatraceOrigin = 'https://example.apps.dynatrace.com';
 const preflight = { schemaVersion: 1, origin: dynatraceOrigin, entity, tokenEnv: 'PREFLIGHT_BEARER' };
 const preflightEnv = { PREFLIGHT_BEARER: 'fixture-bearer', PREFLIGHT_CLIENT: 'fixture-client', PREFLIGHT_SECRET: 'fixture-secret' };
+const windowStart = '2026-11-30T10:15:00.000Z';
+const windowEnd = '2026-11-30T10:45:00.000Z';
+const preflightOptions = { env: preflightEnv, now: () => Date.parse(windowEnd) };
 const preflightCalls = [];
 const queryFixture = ({ visible = true, count = 0, sampled = false, traceMetadata, traceStatus } = {}) => async (url, options) => {
   preflightCalls.push(String(url));
@@ -153,20 +156,23 @@ const queryFixture = ({ visible = true, count = 0, sampled = false, traceMetadat
   const { query } = JSON.parse(options.body);
   assert.ok(query.includes('toSmartscapeId("' + entity + '")'));
   const topology = query.startsWith('smartscapeNodes SERVICE');
+  if (!topology) assert.ok(query.startsWith('fetch spans, timeframe:"' + windowStart + '/' + windowEnd + '" |'));
   if (!topology && traceStatus) return new Response('private provider response', { status: traceStatus });
   const records = topology ? (visible ? [{ service: entity }] : []) : [{ count }];
   return Response.json({ state: 'SUCCEEDED', result: { records, metadata: { grail: topology ? { sampled } : traceMetadata } } });
 };
-const preflightResult = await preflightDynatrace(preflight, { env: preflightEnv, fetcher: queryFixture() });
+const preflightResult = await preflightDynatrace(preflight, { ...preflightOptions, fetcher: queryFixture() });
 assert.deepEqual(preflightResult, {
   schemaVersion: 1, origin: dynatraceOrigin, entity, serviceVisible: true, traceCoverage: 'unknown', traceCoverageReason: 'empty', windowMinutes: 30,
+  windowStart, windowEnd, spanCount: 0,
 });
 assert.equal(preflightCalls.length, 2);
 const { tokenEnv, ...connection } = preflight;
 const oauthResult = await preflightDynatrace({
   ...connection, oauth: { clientIdEnv: 'PREFLIGHT_CLIENT', clientSecretEnv: 'PREFLIGHT_SECRET' },
-}, { env: preflightEnv, fetcher: queryFixture({ count: 5 }) });
+}, { ...preflightOptions, fetcher: queryFixture({ count: 5 }) });
 assert.equal(oauthResult.traceCoverage, 'observed');
+assert.equal(oauthResult.spanCount, 5);
 assert.equal(preflightCalls.length, 5);
 await assert.rejects(preflightDynatrace(preflight, { env: preflightEnv, fetcher: queryFixture({ visible: false }) }), /not visible/);
 await assert.rejects(preflightDynatrace(preflight, { env: preflightEnv, fetcher: queryFixture({ sampled: true }) }), /sampled data/);
@@ -177,11 +183,11 @@ for (const [options, reason] of [
   [{ traceStatus: 429 }, 'unavailable'],
   [{ traceStatus: 503 }, 'unavailable'],
 ]) {
-  assert.deepEqual(await preflightDynatrace(preflight, { env: preflightEnv, fetcher: queryFixture(options) }),
-    { ...preflightResult, traceCoverageReason: reason });
+  assert.deepEqual(await preflightDynatrace(preflight, { ...preflightOptions, fetcher: queryFixture(options) }),
+    { ...preflightResult, spanCount: null, traceCoverageReason: reason });
 }
-await assert.rejects(preflightDynatrace(preflight, { env: preflightEnv, fetcher: queryFixture({ traceStatus: 401 }) }), /HTTP 401$/);
-await assert.rejects(preflightDynatrace(preflight, { env: preflightEnv, fetcher: queryFixture({ count: 'invalid' }) }), /span count/);
+await assert.rejects(preflightDynatrace(preflight, { ...preflightOptions, fetcher: queryFixture({ traceStatus: 401 }) }), /HTTP 401$/);
+await assert.rejects(preflightDynatrace(preflight, { ...preflightOptions, fetcher: queryFixture({ count: 'invalid' }) }), /span count/);
 await assert.rejects(preflightDynatrace(preflight, { env: preflightEnv,
   fetcher: async () => new Response('never print the provider response', { status: 403 }) }), /HTTP 403$/);
 await assert.rejects(preflightDynatrace({ ...preflight, entity: 'invalid' }, { env: preflightEnv,
