@@ -80,6 +80,6 @@ if (command === 'seed') {
 } else {
   assert.equal(command, 'verify', 'Use seed, record, or verify');
   assert.equal(args.length, 2);
-  const { verification, evidence } = read(args[0]);
+  const { verification, evidence } = read(args[0] === '-' ? 0 : args[0]);
   console.log(JSON.stringify(verify(verification, evidence, args[1])));
 }

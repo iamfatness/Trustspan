@@ -249,11 +249,10 @@ jobs:
             ' offline-verification "$GITHUB_SHA"
       - name: Verify and store the signed coordinator upgrade evidence
         run: |
-          docker run --rm --pull never --network none --read-only \
+          docker run --rm -i --pull never --network none --read-only \
             --mount "type=bind,src=$PWD,dst=/source,readonly" \
-            --mount "type=bind,src=$RUNNER_TEMP/coordinator-upgrade.json,dst=/upgrade.json,readonly" \
             --workdir /source --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
-            test/control/coordinator-upgrade.mjs verify /upgrade.json "$GITHUB_SHA"
+            test/control/coordinator-upgrade.mjs verify - "$GITHUB_SHA" < "$RUNNER_TEMP/coordinator-upgrade.json"
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-coordinator-upgrade
