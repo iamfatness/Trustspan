@@ -2893,10 +2893,16 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     }
 
     function edgeInventory(container, zone) {
-      const { coverage, count } = zone.edgeTls;
+      const { coverage, count, custom } = zone.edgeTls;
       const details = node(container, 'details', '', 'trust-draft');
       node(details, 'summary', 'Cloudflare edge certificates · ' + words(coverage));
-      if (coverage === 'unverified') {
+      if (custom?.coverage === 'unavailable') {
+        const plan = custom.plan === 'free' ? 'Free' : 'Pro';
+        node(details, 'p', 'Custom certificates require Business or Enterprise. This zone is on the ' + plan + ' plan.', 'meta');
+      } else if (custom) {
+        node(details, 'p', 'Custom certificate inventory · ' + words(custom.coverage), 'meta');
+      }
+      if (coverage === 'unverified' && !custom?.count) {
         node(details, 'p', 'Refresh the connection and check SSL and Certificates Read for this zone.', 'meta');
         return;
       }
@@ -2908,9 +2914,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const status = node(contents, 'p', 'Loading certificate packs…', 'meta');
         status.setAttribute('role', 'status');
         try {
-          const { edgePacks } = await api('dns-providers?zone=' + encodeURIComponent(zone.id));
+          const { edgePacks, customEdgeCertificates } = await api('dns-providers?zone=' + encodeURIComponent(zone.id));
           status.textContent = count ? 'Cloudflare reports these packs. The signed client checks below show the certificate actually served.' :
-            'No certificate packs were returned for the zone.';
+            coverage === 'unverified' ? 'Managed certificate pack inventory is unverified.' : 'No managed certificate packs were returned for the zone.';
           const rows = node(contents, 'ul', '', 'trust-paths');
           for (const pack of edgePacks ?? []) {
             const row = node(rows, 'li', '', 'trust-path');
@@ -2920,6 +2926,13 @@ export function mountTrustSettings(request, downloadTrustRecord) {
               cert.hosts.join(', '), cert.issuer, cert.status && words(cert.status),
               cert.expiresAt && 'Expires ' + new Date(cert.expiresAt).toLocaleDateString(),
             ].filter(Boolean).join(' · '), 'meta');
+          }
+          for (const cert of customEdgeCertificates ?? []) {
+            const row = node(rows, 'li', '', 'trust-path');
+            node(row, 'strong', ['Uploaded custom certificate', cert.status && words(cert.status), cert.issuer].filter(Boolean).join(' · '));
+            node(row, 'p', cert.hosts.join(', '), 'meta');
+            node(row, 'p', [cert.signature, cert.priority !== null && 'Priority ' + cert.priority,
+              cert.expiresAt && 'Expires ' + new Date(cert.expiresAt).toLocaleDateString()].filter(Boolean).join(' · '), 'meta');
           }
         } catch (error) {
           status.textContent = error.message;

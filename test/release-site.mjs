@@ -240,6 +240,7 @@ assert.match(dashboardHtml, /id="connector-directory" aria-label="Demo connector
 assert.ok(integrationRecords.some(record => record.fields['Configuration item'] === 'CI-CKO-017'));
 assert.match(dashboardHtml, /href="#digicert">Work the DigiCert certificate change/);
 assert.ok(integrationRecords.some(record => record.source === 'Cloudflare' && record.workflow === 'digicert'));
+assert.match(integrationRecords.find(record => record.id === 'cloudflare-supplier-edge').fields['Custom certificate inventory'], /Active upload/);
 assert.equal(scenarioStatus(scenarios.find(scenario => scenario.id === 'digicert'), { digicert: 4 }).status,
   'Deployed · client checks pending');
 assert.match(await get('/platform/').text(), /href="\/demo\/dashboard\/#digicert">Walk through the DigiCert change/);

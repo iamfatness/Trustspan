@@ -2275,7 +2275,9 @@ try {
     assert.equal(new URL(route.request().url()).searchParams.get('zone'), dnsZone.id);
     await route.fulfill({ json: { records: [{ id: 'd'.repeat(32), name: 'checkout.corp.example', type: 'A', ttl: 1, proxied: true, content: null }, caaRecord],
       edgePacks: [{ type: 'universal', status: 'active', authority: 'Fixture CA', hosts: ['*.corp.example'],
-        certificates: [{ hosts: ['*.corp.example'], issuer: 'Fixture CA', status: 'active', expiresAt: '2030-01-01T00:00:00Z' }] }] } });
+        certificates: [{ hosts: ['*.corp.example'], issuer: 'Fixture CA', status: 'active', expiresAt: '2030-01-01T00:00:00Z' }] }],
+      customEdgeCertificates: [{ status: 'active', issuer: 'Custom Fixture CA', hosts: ['checkout.corp.example'],
+        signature: 'SHA256WithRSA', priority: 2, expiresAt: '2030-02-01T00:00:00Z' }] } });
   });
   await page.route('**' + dnsRefreshAPI, async route => {
     assert.deepEqual(route.request().postDataJSON(), { id: 'cloudflare-edge' });
@@ -2287,7 +2289,7 @@ try {
       assert.deepEqual(data, { id: discoveryRequest.id, revision: null, token: discoveryRequest.token,
         configuration: { label: 'Checkout DNS', accountId: dnsAccount, intervalMinutes: 5, zones: [dnsZone, manualZone], edgeCertificates: true } });
       dnsSource = { id: data.id, revision: hash('dns connection'), ...data.configuration, zones: [
-        { ...dnsZone, coverage: 'current', edgeTls: { coverage: 'current', count: 1 },
+        { ...dnsZone, coverage: 'current', edgeTls: { coverage: 'current', count: 1, custom: { coverage: 'current', count: 1, plan: 'enterprise' } },
           observation: { status: 'active', recordsCount: 2, recordsComplete: true, observedAt: new Date().toISOString(),
           nameservers: ['ns1.corp.example'], dnssec: { status: 'active' } }, paths: [{ name: 'Checkout', hostname: 'checkout.corp.example',
           owner: { name: 'Payments support' }, resolver, clientTls: { fingerprint: 'a'.repeat(64), status: 'healthy' },
@@ -2317,6 +2319,7 @@ try {
   await page.getByRole('button', { name: 'Save DNS provider connection' }).click();
   await page.getByText('corp.example · current · active', { exact: true }).click();
   await page.getByText('Cloudflare edge certificates · current', { exact: true }).click();
+  await page.getByText('Uploaded custom certificate · active · Custom Fixture CA', { exact: true }).waitFor();
   await page.getByText(/\*\.corp\.example · Fixture CA · active · Expires/).waitFor();
   await page.getByText('Signed client TLS · healthy · SHA-256 ' + 'a'.repeat(64), { exact: true }).waitFor();
   await page.getByText('Provider records · 2', { exact: true }).click();
