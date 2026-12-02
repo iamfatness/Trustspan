@@ -807,11 +807,13 @@ try {
     await googleIssuance.locator('..').screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-google-issuance-390.png') });
     await page.setViewportSize({ width: 1440, height: 900 });
   }
-  googleAction = { ...googleAction, status: 'provider-applied', providerResult: { at: new Date().toISOString(), certificate: 'Fixture issued PEM' } };
+  googleAction = { ...googleAction, status: 'provider-applied', providerResult: {
+    at: new Date().toISOString(), certificate: 'Fixture issued PEM', fingerprint: hash('issued Google CA leaf'),
+  } };
   await settingsView.selectOption('topology');
   await settingsView.selectOption('issuers');
   await page.getByText(/^Google CA replacement · checkout-google · .* · Issuer confirmed$/).click();
-  await page.getByText('Issued certificate (PEM)', { exact: true }).click();
+  await page.getByText('Replacement deployment handoff', { exact: true }).click();
   const issuedPem = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download issued Google CA certificate' }).click();
   assert.equal((await issuedPem).suggestedFilename(), 'issued-by-trustspan.pem');
@@ -2245,7 +2247,9 @@ try {
   });
   await page.route('**' + dnsAPI + '?zone=*', async route => {
     assert.equal(new URL(route.request().url()).searchParams.get('zone'), dnsZone.id);
-    await route.fulfill({ json: { records: [{ id: 'd'.repeat(32), name: 'checkout.corp.example', type: 'A', ttl: 1, proxied: true, content: null }, caaRecord] } });
+    await route.fulfill({ json: { records: [{ id: 'd'.repeat(32), name: 'checkout.corp.example', type: 'A', ttl: 1, proxied: true, content: null }, caaRecord],
+      edgePacks: [{ type: 'universal', status: 'active', authority: 'Fixture CA', hosts: ['*.corp.example'],
+        certificates: [{ hosts: ['*.corp.example'], issuer: 'Fixture CA', status: 'active', expiresAt: '2030-01-01T00:00:00Z' }] }] } });
   });
   await page.route('**' + dnsRefreshAPI, async route => {
     assert.deepEqual(route.request().postDataJSON(), { id: 'cloudflare-edge' });
@@ -2255,11 +2259,13 @@ try {
     if (route.request().method() === 'POST') {
       const data = route.request().postDataJSON();
       assert.deepEqual(data, { id: discoveryRequest.id, revision: null, token: discoveryRequest.token,
-        configuration: { label: 'Checkout DNS', accountId: dnsAccount, intervalMinutes: 5, zones: [dnsZone, manualZone] } });
+        configuration: { label: 'Checkout DNS', accountId: dnsAccount, intervalMinutes: 5, zones: [dnsZone, manualZone], edgeCertificates: true } });
       dnsSource = { id: data.id, revision: hash('dns connection'), ...data.configuration, zones: [
-        { ...dnsZone, coverage: 'current', observation: { status: 'active', recordsCount: 2, recordsComplete: true, observedAt: new Date().toISOString(),
+        { ...dnsZone, coverage: 'current', edgeTls: { coverage: 'current', count: 1 },
+          observation: { status: 'active', recordsCount: 2, recordsComplete: true, observedAt: new Date().toISOString(),
           nameservers: ['ns1.corp.example'], dnssec: { status: 'active' } }, paths: [{ name: 'Checkout', hostname: 'checkout.corp.example',
-          owner: { name: 'Payments support' }, resolver, relations: { address: 'proxied', nameservers: 'match', caa: 'different', delegation: 'match' } }] },
+          owner: { name: 'Payments support' }, resolver, clientTls: { fingerprint: 'a'.repeat(64), status: 'healthy' },
+          relations: { address: 'proxied', nameservers: 'match', caa: 'different', delegation: 'match' } }] },
         { ...manualZone, coverage: 'unverified', observation: null, paths: [] },
       ] };
     }
@@ -2272,6 +2278,7 @@ try {
   await cloudflareEditor.getByLabel('DNS connection name').fill('Checkout DNS');
   await page.getByLabel('Cloudflare account ID').fill(dnsAccount);
   await page.getByLabel('Cloudflare DNS read token').fill(discoveryRequest.token);
+  await cloudflareEditor.getByLabel('Collect Cloudflare edge certificates').check();
   await page.getByText('Find Cloudflare zones', { exact: true }).click();
   await page.getByRole('button', { name: 'Discover DNS zones' }).click();
   await page.getByText('1 zone found', { exact: true }).waitFor();
@@ -2283,6 +2290,9 @@ try {
   await page.getByText('2 zones selected', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Save DNS provider connection' }).click();
   await page.getByText('corp.example · current · active', { exact: true }).click();
+  await page.getByText('Cloudflare edge certificates · current', { exact: true }).click();
+  await page.getByText(/\*\.corp\.example · Fixture CA · active · Expires/).waitFor();
+  await page.getByText('Signed client TLS · healthy · SHA-256 ' + 'a'.repeat(64), { exact: true }).waitFor();
   await page.getByText('Provider records · 2', { exact: true }).click();
   await page.getByText('checkout.corp.example · A · Proxied · Auto TTL', { exact: true }).waitFor();
   const dnsRelation = page.getByText(/Addresses proxied · Nameservers match · Apex CAA different/);

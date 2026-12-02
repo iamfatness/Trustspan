@@ -155,7 +155,10 @@ export class DnsProviders {
         assert.ok(['route53', 'cloudflare', 'azure-dns', 'windows-dns'].includes(kind), 'Choose a supported DNS provider');
         requireShape(input.configuration, ['label', 'intervalMinutes', 'zones',
           ...(kind === 'route53' ? ['kind', 'readRole'] : kind === 'azure-dns' ? ['kind', 'azure'] : kind === 'windows-dns' ? ['kind', 'windows'] :
-            ['accountId', ...(Object.hasOwn(input.configuration, 'kind') ? ['kind'] : [])])]);
+            ['accountId', ...(Object.hasOwn(input.configuration, 'kind') ? ['kind'] : []),
+              ...(Object.hasOwn(input.configuration, 'edgeCertificates') ? ['edgeCertificates'] : [])])]);
+        const edgeCertificates = input.configuration.edgeCertificates ?? false;
+        assert.ok(typeof edgeCertificates === 'boolean', 'Choose whether to collect Cloudflare edge certificates');
         const { label, intervalMinutes, zones, readRole } = input.configuration;
         const sources = this.#sources(target);
         const prior = sources.find(source => source.id === input.id);
@@ -216,7 +219,7 @@ export class DnsProviders {
           return { id: value.id, name, ...(kind !== 'cloudflare' && { visibility: value.visibility }) };
         });
         const config = { label: label.trim(), accountId, intervalMinutes, zones: selected, ...(kind === 'route53' && { kind, readRole }),
-          ...(azure && { kind, azure }), ...(windows && { kind, windows }) };
+          ...(azure && { kind, azure }), ...(windows && { kind, windows }), ...(edgeCertificates && { edgeCertificates }) };
         const revision = hash({ config, secret, prior: prior?.revision ?? null });
         this.db.prepare('INSERT INTO trust_dns_sources VALUES (?,?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET ' +
           'revision=excluded.revision,config=excluded.config,secret=excluded.secret').run(scope, input.id, revision, JSON.stringify(config), secret);
@@ -256,7 +259,7 @@ export class DnsProviders {
     return observation;
   }
 
-  async readZone(target, source, zone, azureToken = null) {
+  async readZone(target, source, zone, azureToken = null, inventoryRefresh = false) {
     assert.notEqual(dnsProviderKind(source), 'windows-dns', 'Windows DNS inventory arrives through its signed collector');
     if (dnsProviderKind(source) === 'azure-dns') {
       const token = await (azureToken ?? azureDnsToken(source.config.azure, this.setup.open(target, source.secret).token, this.fetcher));
@@ -264,7 +267,7 @@ export class DnsProviders {
     }
     if (dnsProviderKind(source) === 'route53') return this.route53.readZone(target, source.config.readRole, zone);
     const { token } = this.setup.open(target, source.secret);
-    return readCloudflareZone(source.config.accountId, zone, token, this.fetcher);
+    return readCloudflareZone(source.config.accountId, zone, token, this.fetcher, inventoryRefresh && source.config.edgeCertificates);
   }
 
   affectedPaths(target, source, zone, name, type, now) {
@@ -338,7 +341,8 @@ export class DnsProviders {
         windowsDnsZoneId.test(selectedZone), 'Enter an enrolled DNS zone ID');
       const owner = sources.find(source => source.config.zones.some(zone => zone.id === selectedZone));
       assert.ok(owner, 'Unknown DNS zone for this target');
-      return { records: this.#snapshot(scope, owner, selectedZone).observation?.records ?? [] };
+      const { observation } = this.#snapshot(scope, owner, selectedZone);
+      return { records: observation?.records ?? [], ...(owner.config.edgeCertificates && { edgePacks: observation?.edgeTls?.packs ?? [] }) };
     }
     const links = this.#links(target, now);
     const policies = new Map();
@@ -361,11 +365,16 @@ export class DnsProviders {
         const paths = this.#zoneLinks(sources, links, source, enrolled).map(({ workflow, path, enrollment, check, association }) => ({
           workflow: workflow.id, name: workflow.name, path: path.path.id, from: path.path.from.name, to: path.path.to.name,
           owner: path.owner, vantage: check.vantage ?? null, hostname: enrollment.config.name, observedAt: check.observedAt,
+          ...(source.config.edgeCertificates && { clientTls: check.evidence && Date.parse(check.expiresAt) > now &&
+            (!association?.updatedAt || check.observedAt > association.updatedAt) && check.identitySha256 ?
+            { fingerprint: check.identitySha256, status: check.status } : null }),
           ...relation(observation, enrollment, check, coverage, now, association?.updatedAt),
         }));
-        const { records, ...metadata } = observation ?? {};
+        const { records, edgeTls, ...metadata } = observation ?? {};
         const summary = observation ? { ...metadata, recordsCount: records.length } : null;
-        return { ...enrolled, observation: summary, coverage, error, checkedAt: checkedAt ? date(checkedAt) : null, paths };
+        const edgeCoverage = edgeTls && edgeTls.coverage !== 'unverified' && coverage === 'stale' ? 'stale' : edgeTls?.coverage ?? 'unverified';
+        return { ...enrolled, observation: summary, coverage, error, checkedAt: checkedAt ? date(checkedAt) : null, paths,
+          ...(source.config.edgeCertificates && { edgeTls: { coverage: edgeCoverage, count: edgeTls?.packs.length ?? 0 } }) };
       }),
     })) };
   }
@@ -390,7 +399,7 @@ export class DnsProviders {
     for (let i = 0; i < source.config.zones.length; i += 3) {
       const results = await Promise.all(source.config.zones.slice(i, i + 3).map(async zone => {
         try {
-          const data = await this.readZone(target, source, zone, azureToken);
+          const data = await this.readZone(target, source, zone, azureToken, true);
           return { zone, current: { ...data, observedAt: date(Date.now()) }, error: null };
         } catch (cause) {
           const status = cause.status ?? cause.$metadata?.httpStatusCode;

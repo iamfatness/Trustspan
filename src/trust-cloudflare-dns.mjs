@@ -38,7 +38,7 @@ async function request(path, token, fetcher, signal, body, method = 'PATCH') {
     parts.push(chunk);
   }
   const document = JSON.parse(Buffer.concat(parts).toString('utf8'));
-  assert.equal(document.success, true, 'Cloudflare did not accept the DNS request');
+  assert.equal(document.success, true, 'Cloudflare did not accept the request');
   return document;
 }
 
@@ -184,18 +184,60 @@ async function records(base, name, token, fetcher, signal) {
     scanned: ids.size, partial };
 }
 
-export async function readCloudflareZone(accountId, selected, token, fetcher = fetch) {
+const packId = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
+const shortLabel = value => typeof value === 'string' && /^[\x20-\x7e]{1,100}$/.test(value) ? value : null;
+
+function certificateHosts(hosts, zone) {
+  assert.ok(Array.isArray(hosts) && hosts.length <= 100, 'Invalid Cloudflare certificate hostnames');
+  return unique(hosts.map(host => providerName(host, true, false)).filter(host => {
+    const name = host.replace(/^\*\./, '');
+    return name === zone || name.endsWith('.' + zone);
+  }));
+}
+
+async function readCertificatePacks(base, zone, token, fetcher, signal) {
+  const packs = new Map();
+  let partial;
+  for (let page = 1; page <= 4; page++) {
+    const params = new URLSearchParams({ status: 'all', per_page: '50', page: String(page) });
+    const response = await request(base + '/ssl/certificate_packs?' + params, token, fetcher, signal);
+    assert.ok(Array.isArray(response.result) && response.result.length <= 50, 'Invalid Cloudflare certificate pack page');
+    for (const pack of response.result) {
+      assert.match(pack.id, packId);
+      assert.ok(!packs.has(pack.id), 'Cloudflare returned overlapping certificate pack pages');
+      assert.ok(Array.isArray(pack.certificates) && pack.certificates.length <= 32, 'Invalid Cloudflare certificate pack members');
+      const certificates = pack.certificates.map(cert => {
+        if (cert.zone_id != null) assert.equal(cert.zone_id, zone.id, 'Cloudflare returned a certificate from a different zone');
+        const expiry = Date.parse(cert.expires_on);
+        return { hosts: certificateHosts(cert.hosts, zone.name), status: shortLabel(cert.status),
+          issuer: shortLabel(cert.issuer), expiresAt: Number.isFinite(expiry) ? new Date(expiry).toISOString() : null };
+      }).filter(cert => cert.hosts.length);
+      packs.set(pack.id, { id: pack.id, hosts: certificateHosts(pack.hosts, zone.name), type: shortLabel(pack.type),
+        status: shortLabel(pack.status), authority: shortLabel(pack.certificate_authority), certificates });
+    }
+    const total = response.result_info?.total_pages;
+    partial = bounded(total, 1, Number.MAX_SAFE_INTEGER) ? page < total : response.result.length === 50;
+    if (!partial) break;
+  }
+  return { coverage: partial ? 'partial' : 'current', packs: [...packs.values()].filter(pack => pack.hosts.length) };
+}
+
+export async function readCloudflareZone(accountId, selected, token, fetcher = fetch, includeEdgeCertificates = false) {
+  assert.match(selected.id, cloudflareId);
   const base = '/zones/' + selected.id;
   const signal = AbortSignal.timeout(55_000);
   const details = zone((await request(base, token, fetcher, signal)).result, accountId);
   assert.equal(details.id, selected.id, 'Cloudflare returned a different zone');
   assert.equal(details.name, selected.name, 'Cloudflare zone name changed from the enrollment');
-  const [inventory, security] = await Promise.all([
+  const [inventory, security, edgeTls] = await Promise.all([
     records(base, details.name, token, fetcher, signal),
     request(base + '/dnssec', token, fetcher, signal).then(({ result }) => {
       assert.ok(dnssecStates.has(result?.status), 'Cloudflare returned an unknown DNSSEC state');
       return { status: result.status, expectedDs: result.status === 'active' ? ds(result) : null };
     }).catch(() => null),
+    includeEdgeCertificates ? readCertificatePacks(base, details, token, fetcher, signal)
+      .catch(() => ({ coverage: 'unverified', packs: [] })) : null,
   ]);
-  return { ...details, ...inventory, dnssec: security, recordsComplete: !inventory.partial, partial: inventory.partial || !security };
+  return { ...details, ...inventory, dnssec: security, ...(edgeTls && { edgeTls }),
+    recordsComplete: !inventory.partial, partial: inventory.partial || !security };
 }
