@@ -16,7 +16,7 @@ export function deploymentScope(enrollment) {
   requireShape(enrollment, ['schemaVersion', 'target', 'revision', 'adapter', 'hostname', 'port', 'path', 'responseSha256',
     'bindingSha256', 'caSha256', 'deniedLeaves', 'operator', 'approver', 'runner', 'observers']);
   assert.equal(enrollment.schemaVersion, 1);
-  assert.ok(['nginx', 'apache'].includes(enrollment.adapter), 'Select an enrolled web server profile');
+  assert.ok(['nginx', 'apache', 'bigip'].includes(enrollment.adapter), 'Select an enrolled certificate deployment profile');
   assert.match(enrollment.target, identifier);
   assert.ok(Number.isSafeInteger(enrollment.revision) && enrollment.revision > 0);
   assert.match(enrollment.hostname, /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/);

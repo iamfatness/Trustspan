@@ -170,13 +170,16 @@ assert.match(dashboardHtml, /href="\/evidence\/negotiated-transition\.json"/);
 const partnerScenario = scenarios.find(scenario => scenario.id === 'partner');
 const nginxScenario = scenarios.find(scenario => scenario.id === 'nginx-certificate');
 const apacheScenario = scenarios.find(scenario => scenario.id === 'apache-certificate');
+const bigipScenario = scenarios.find(scenario => scenario.id === 'bigip-certificate');
 assert.match(dashboardHtml, /href="#nginx-certificate">Work the NGINX certificate rollout/);
 assert.match(dashboardHtml, /href="#apache-certificate">Work the Apache certificate rollout/);
-for (const scenario of [nginxScenario, apacheScenario]) {
+assert.match(dashboardHtml, /href="#bigip-certificate">Work the BIG-IP certificate rollout/);
+assert.equal(scenarioStatus(bigipScenario, { 'bigip-certificate': 2 }).tone, 'blocked');
+for (const scenario of [nginxScenario, apacheScenario, bigipScenario]) {
   assert.equal(scenarioStatus(scenario, { [scenario.id]: 4 }).tone, 'blocked');
   assert.equal(scenarioStatus(scenario, { [scenario.id]: 6 }).status, 'Rollback verified');
   const evidence = await get(scenario.evidenceLink).json();
-  assert.equal(evidence.evidenceClass, 'local-integration-fixture');
+  assert.equal(evidence.evidenceClass, scenario === bigipScenario ? 'provider-response-fixture' : 'local-integration-fixture');
   assert.equal(evidence.enrollment.adapter + '-certificate', scenario.id);
   for (const [name, status] of [['verified', 'verified'], ['held', 'held'], ['restored', 'rollback-verified']]) {
     assert.equal(verifyDeployment(evidence.enrollment, evidence[name]).status, status);

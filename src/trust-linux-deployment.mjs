@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createPrivateKey, createPublicKey, X509Certificate } from 'node:crypto';
-import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync,
-  renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readlinkSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:https';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
@@ -10,42 +9,15 @@ import { connect } from 'node:tls';
 import { setTimeout as delay } from 'node:timers/promises';
 import { digest, evidenceKeyId } from './operator-evidence.mjs';
 import { hash, requireShape } from './release-state.mjs';
-import { authorizedDeployment, deploymentScope, openDeploymentReceipt, sealDeploymentReceipt,
-  verifyDeployment } from './trust-certificate-deployment.mjs';
+import { authorizedDeployment, deploymentScope, openDeploymentReceipt, sealDeploymentReceipt } from './trust-certificate-deployment.mjs';
+import { assertPredecessorReport, durableDirectory, pinLatestDispatch, record, regularFile, restrictedDirectory } from './trust-deployment-journal.mjs';
 
 const leafDigest = leaf => digest(leaf.raw);
 const iso = () => new Date().toISOString();
 
-function restrictedDirectory(path) {
-  assert.equal(realpathSync(path), path, 'Use a canonical host directory');
-  const info = lstatSync(path);
-  assert.ok(info.isDirectory() && info.uid === process.geteuid() && (info.mode & 0o022) === 0,
-    'Runner directories must be runner-owned and protected against other writers');
-}
-
-function regularFile(path, secret = false) {
-  const info = lstatSync(path);
-  assert.ok(info.isFile() && (info.mode & 0o022) === 0, 'Use protected regular files');
-  if (secret) assert.ok(info.uid === process.geteuid() && (info.mode & 0o077) === 0, 'Use an owner-only private key');
-  return readFileSync(path);
-}
-
 export function certificateBundle(path) {
   const chain = regularFile(path);
   return { bundleSha256: digest(chain), leafSha256: leafDigest(new X509Certificate(chain)) };
-}
-
-function durableDirectory(path) {
-  const fd = openSync(path, 'r');
-  try { fsyncSync(fd); } finally { closeSync(fd); }
-}
-
-function record(path, document) {
-  const fd = openSync(path, 'wx', 0o600);
-  try {
-    writeFileSync(fd, JSON.stringify(document) + '\n');
-    fsyncSync(fd);
-  } finally { closeSync(fd); }
 }
 
 function validateConfiguration(enrollment, directory, upstreamPort, version) {
@@ -195,7 +167,6 @@ export async function runLinuxDeployment(operation, enrollment, local, input, ke
   const journal = join(state, id + '.json');
   const marker = join(state, id + '.activate');
   const lock = join(state, 'active');
-  const latest = join(state, 'latest.json');
   const { proposal, approval, predecessor } = input;
   const intent = authorizedDeployment(enrollment, proposal, approval, predecessor, Date.now(), operation === 'apply');
   const assertConfig = () => assert.equal(digest(regularFile(configPath)), enrollment.bindingSha256, 'The listener configuration changed');
@@ -229,17 +200,7 @@ export async function runLinuxDeployment(operation, enrollment, local, input, ke
 
   mkdirSync(lock, { mode: 0o700 });
   try {
-    let previous = null;
-    try { previous = JSON.parse(regularFile(latest)); }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
-    const prior = intent.action === 'rollback' ? predecessor : input.previousReport;
-    if (previous || prior) {
-      assert.ok(previous && prior && previous.proposal === hash(prior.proposal),
-        'Resolve the most recent deployment before dispatching another change');
-      const disposition = verifyDeployment(enrollment, prior);
-      if (intent.action === 'deploy') assert.ok(['verified', 'rollback-verified'].includes(disposition.status),
-        'Verify or roll back the previous change before deploying again');
-    }
+    assertPredecessorReport(state, enrollment, input, intent);
     const served = await servingLeaf(options);
     authorizedDeployment(enrollment, proposal, approval, predecessor, Date.now());
     const dispatchAt = iso();
@@ -272,11 +233,7 @@ export async function runLinuxDeployment(operation, enrollment, local, input, ke
       reason = 'approval-expired';
       authorizedDeployment(enrollment, proposal, approval, predecessor, Date.now());
       reason = 'activation-not-dispatched';
-      record(marker, { dispatchAt });
-      const latestCandidate = join(state, id + '.latest');
-      record(latestCandidate, { proposal: id });
-      renameSync(latestCandidate, latest);
-      durableDirectory(state);
+      pinLatestDispatch(state, id, dispatchAt);
       const staged = join(directory, id + '.next');
       symlinkSync(version, staged);
       try { renameSync(staged, pointer); } catch (error) {
