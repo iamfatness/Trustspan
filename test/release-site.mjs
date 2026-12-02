@@ -809,6 +809,8 @@ assert.match(release, /\/releases\/download\/v1\.1\.0\/trustspan-release-evidenc
 assert.match(release, /\/blob\/v1\.1\.0\/docs\/candidate-package\.md/);
 const candidateDownload = /href="https:\/\/github\.com\/iamfatness\/Trustspan\/releases\/tag\/v2\.0\.0-rc\.24">Download Trustspan 2\.0 RC 24<\/a>/;
 for (const page of [home, platform, release]) assert.match(page, candidateDownload);
+for (const page of [home, platform]) assert.ok(page.includes('href="/demo/dashboard/#nginx-certificate"'));
+assert.ok(platform.includes('href="/demo/dashboard/#scheduled-renewal"'));
 assert.match(release, /v2\.0\.0-rc\.24\/docs\/candidate-package\.md#enterprise-operator-candidate/);
 assert.match(release, /standby serves signed incident history during a guarded restore/);
 assert.match(release, /five-minute synthetic load run accepted 18,252 signed checks/);

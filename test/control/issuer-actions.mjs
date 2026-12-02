@@ -304,7 +304,7 @@ extendedKeyUsage = serverAuth
   for (const name of ['prior', 'successor', 'digi-prior', 'digi-next']) {
     const server = createServer({ cert: read(name + '.pem'), key: read(name + '.key') }, (_, res) => res.end('checkout passed'));
     servers.push(server);
-    server.listen(0, 'localhost');
+    server.listen(0, '127.0.0.1');
     await once(server, 'listening');
   }
   const probe = async (server, options = {}) => trust.observe(target, workflow.id, await runTrustProbe({
@@ -313,6 +313,9 @@ extendedKeyUsage = serverAuth
     expectedStatus: 200, expectedBodySha256: digest('checkout passed'), disallowedIdentities: [], ...options,
   }));
   await probe(servers[0]);
+  const baseline = trust.view(target).workflows[0].health.paths[0];
+  assert.equal(baseline.status, 'healthy', baseline.detail);
+  assert.equal(baseline.identitySha256, priorFingerprint);
   const renew = { provider: 'vault', fingerprint: priorFingerprint, action: 'renew', reason: 'Rotate the checkout leaf without exporting the key', csr: read('successor.csr') };
   await assert.rejects(actions.propose(target, operator, { ...renew, csr: read('broader.csr') }), /cannot change the certificate subject or DNS/);
   const scheduled = { lineage: 'checkout-gateway', provider: 'vault', fingerprint: priorFingerprint, leadHours: 2, escalationHours: 1, revision: null };
