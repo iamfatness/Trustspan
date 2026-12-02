@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/demo/console.css">
   <link rel="stylesheet" href="/demo/checkout.css?v=console">
   <link rel="stylesheet" href="/demo/workspace.css?v=tls-transition">
-  <script type="module" src="/demo/workspace.mjs?v=rollout-safety"></script>
+  <script type="module" src="/demo/workspace.mjs?v=monitoring-restore"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
@@ -160,7 +160,7 @@
             <div class="demo-heading"><h2 id="case-title">Response</h2><strong id="case-status"></strong></div>
             <dl class="incident-facts" id="case-facts"></dl>
             <h3>Next action</h3>
-            <p id="case-next"></p>
+            <p id="case-next" role="status" aria-atomic="true"></p>
             <div class="demo actions">
               <button id="case-action" type="button"></button>
               <button id="case-check" class="plain" type="button">Check recovery</button>

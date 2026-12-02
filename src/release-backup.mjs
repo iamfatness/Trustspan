@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { backup, DatabaseSync } from 'node:sqlite';
-import { closeSync, copyFileSync, createReadStream, fsyncSync, linkSync, mkdtempSync, openSync, rmSync, rmdirSync, statSync } from 'node:fs';
+import { closeSync, copyFileSync, createReadStream, fsyncSync, linkSync, lstatSync, mkdtempSync, openSync, rmSync, rmdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -46,7 +46,7 @@ export async function verifySnapshot(path, expected, { immutable = false } = {})
   }
 }
 
-async function publishDatabase(output, prepare) {
+async function publishDatabase(output, prepare, verifyExisting) {
   const destination = resolve(output);
   const temporary = mkdtempSync(join(dirname(destination), '.trustspan-snapshot-'));
   try {
@@ -60,7 +60,12 @@ async function publishDatabase(output, prepare) {
     } finally {
       closeSync(verified);
     }
-    linkSync(file, destination);
+    try {
+      linkSync(file, destination);
+    } catch (error) {
+      if (error.code !== 'EEXIST' || !verifyExisting) throw error;
+      return await verifyExisting(destination);
+    }
     return summary;
   } finally {
     for (const file of ['release.sqlite', 'release.sqlite-wal', 'release.sqlite-shm', 'release.sqlite-journal']) {
@@ -80,6 +85,22 @@ export async function snapshotDatabase(database, output) {
   } finally {
     source.close();
   }
+}
+
+export async function archiveSnapshot(snapshot, expected, directory) {
+  assert.match(expected, /^[a-f0-9]{64}$/, 'Expected the independently recorded backup SHA-256');
+  const path = resolve(directory, 'snapshot-' + expected + '.sqlite');
+  const verifyArchive = file => verifySnapshot(file, expected, { immutable: true });
+  const verifyExisting = existing => {
+    assert.ok(lstatSync(existing).isFile(), 'Expected a regular snapshot file in the archive');
+    return verifyArchive(existing);
+  };
+  if (lstatSync(path, { throwIfNoEntry: false })) return { ...await verifyExisting(path), path };
+  const summary = await publishDatabase(path, async temporary => {
+    copyFileSync(snapshot, temporary);
+    return verifyArchive(temporary);
+  }, verifyExisting);
+  return { ...summary, path };
 }
 
 export async function restoreDatabase(snapshot, expected, output) {
@@ -108,9 +129,11 @@ export async function backupCLI(argv) {
   const [command, ...args] = argv;
   const { values } = parseArgs({ args, options: {
     database: { type: 'string' }, output: { type: 'string' }, snapshot: { type: 'string' }, sha256: { type: 'string' },
+    directory: { type: 'string' },
   } });
   if (command === 'snapshot' && values.database && values.output) return snapshotDatabase(values.database, values.output);
   if (command === 'verify' && values.snapshot && values.sha256) return verifySnapshot(values.snapshot, values.sha256);
+  if (command === 'archive' && values.snapshot && values.sha256 && values.directory) return archiveSnapshot(values.snapshot, values.sha256, values.directory);
   if (command === 'restore' && values.snapshot && values.sha256 && values.output) return restoreDatabase(values.snapshot, values.sha256, values.output);
-  throw new Error('Choose snapshot --database FILE --output FILE, verify --snapshot FILE --sha256 DIGEST, or restore --snapshot FILE --sha256 DIGEST --output FILE');
+  throw new Error('Choose snapshot --database FILE --output FILE, verify --snapshot FILE --sha256 DIGEST, archive --snapshot FILE --sha256 DIGEST --directory DIR, or restore --snapshot FILE --sha256 DIGEST --output FILE');
 }
