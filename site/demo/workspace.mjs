@@ -1,6 +1,6 @@
 import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs?v=certcentral-order';
 
-import { demoConnectors, integrationRecords, integrationFields } from './integration-data.mjs?v=cloudflare-edge';
+import { demoConnectors, integrationRecords, integrationFields } from './integration-data.mjs?v=cloudflare-custom-edge';
 
 const byId = id => document.getElementById(id);
 const views = ['dashboard', 'incidents', 'inventory', 'coverage', 'transition', 'integrations', 'scenario'];

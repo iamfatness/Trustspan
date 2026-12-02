@@ -222,14 +222,44 @@ async function readCertificatePacks(base, zone, token, fetcher, signal) {
   return { coverage: partial ? 'partial' : 'current', packs: [...packs.values()].filter(pack => pack.hosts.length) };
 }
 
+async function readCustomEdgeCertificates(base, zone, rawPlan, token, fetcher, signal) {
+  const reportedPlan = typeof rawPlan === 'string' ? rawPlan.toLowerCase() : null;
+  const plan = ['free', 'pro', 'business', 'enterprise'].includes(reportedPlan) ? reportedPlan : null;
+  if (['free', 'pro'].includes(plan)) return { plan, coverage: 'unavailable', certificates: [] };
+  const rows = new Map();
+  try {
+    for (let page = 1; page <= 4; page++) {
+      const params = new URLSearchParams({ page: String(page), per_page: '50' });
+      const { result, result_info: pages } = await request(base + '/custom_certificates?' + params, token, fetcher, signal);
+      assert.ok(Array.isArray(result) && result.length <= 50, 'Invalid Cloudflare custom certificate page');
+      for (const item of result) {
+        assert.match(item.id, packId);
+        assert.equal(item.zone_id, zone.id, 'Cloudflare custom certificate is outside the enrolled zone');
+        assert.ok(!rows.has(item.id), 'Cloudflare returned overlapping custom certificate pages');
+        const expiry = Date.parse(item.expires_on);
+        const hosts = certificateHosts(item.hosts, zone.name);
+        rows.set(item.id, { id: item.id, hosts, status: shortLabel(item.status), issuer: shortLabel(item.issuer),
+          signature: shortLabel(item.signature), priority: Number.isSafeInteger(item.priority) ? item.priority : null,
+          expiresAt: Number.isFinite(expiry) ? new Date(expiry).toISOString() : null });
+      }
+      const partial = Number.isInteger(pages?.total_pages) ? page < pages.total_pages : result.length === 50;
+      if (!partial || page === 4) return { plan, coverage: partial ? 'partial' : 'current',
+        certificates: [...rows.values()].filter(item => item.hosts.length).sort((a, b) => a.id.localeCompare(b.id)) };
+    }
+  } catch {
+    return { plan, coverage: 'unverified', certificates: [] };
+  }
+}
+
 export async function readCloudflareZone(accountId, selected, token, fetcher = fetch, includeEdgeCertificates = false) {
   assert.match(selected.id, cloudflareId);
   const base = '/zones/' + selected.id;
   const signal = AbortSignal.timeout(55_000);
-  const details = zone((await request(base, token, fetcher, signal)).result, accountId);
+  const raw = (await request(base, token, fetcher, signal)).result;
+  const details = zone(raw, accountId);
   assert.equal(details.id, selected.id, 'Cloudflare returned a different zone');
   assert.equal(details.name, selected.name, 'Cloudflare zone name changed from the enrollment');
-  const [inventory, security, edgeTls] = await Promise.all([
+  const [inventory, security, edgeTls, custom] = await Promise.all([
     records(base, details.name, token, fetcher, signal),
     request(base + '/dnssec', token, fetcher, signal).then(({ result }) => {
       assert.ok(dnssecStates.has(result?.status), 'Cloudflare returned an unknown DNSSEC state');
@@ -237,7 +267,8 @@ export async function readCloudflareZone(accountId, selected, token, fetcher = f
     }).catch(() => null),
     includeEdgeCertificates ? readCertificatePacks(base, details, token, fetcher, signal)
       .catch(() => ({ coverage: 'unverified', packs: [] })) : null,
+    includeEdgeCertificates ? readCustomEdgeCertificates(base, details, raw.plan?.legacy_id ?? raw.plan?.name, token, fetcher, signal) : null,
   ]);
-  return { ...details, ...inventory, dnssec: security, ...(edgeTls && { edgeTls }),
+  return { ...details, ...inventory, dnssec: security, ...(edgeTls && { edgeTls: { ...edgeTls, custom } }),
     recordsComplete: !inventory.partial, partial: inventory.partial || !security };
 }

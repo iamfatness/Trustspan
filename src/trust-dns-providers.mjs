@@ -342,7 +342,8 @@ export class DnsProviders {
       const owner = sources.find(source => source.config.zones.some(zone => zone.id === selectedZone));
       assert.ok(owner, 'Unknown DNS zone for this target');
       const { observation } = this.#snapshot(scope, owner, selectedZone);
-      return { records: observation?.records ?? [], ...(owner.config.edgeCertificates && { edgePacks: observation?.edgeTls?.packs ?? [] }) };
+      return { records: observation?.records ?? [], ...(owner.config.edgeCertificates && { edgePacks: observation?.edgeTls?.packs ?? [],
+        customEdgeCertificates: observation?.edgeTls?.custom?.certificates ?? [] }) };
     }
     const links = this.#links(target, now);
     const policies = new Map();
@@ -373,8 +374,11 @@ export class DnsProviders {
         const { records, edgeTls, ...metadata } = observation ?? {};
         const summary = observation ? { ...metadata, recordsCount: records.length } : null;
         const edgeCoverage = edgeTls && edgeTls.coverage !== 'unverified' && coverage === 'stale' ? 'stale' : edgeTls?.coverage ?? 'unverified';
+        const custom = edgeTls?.custom;
+        const customCoverage = coverage === 'stale' && custom && custom.coverage !== 'unverified' ? 'stale' : custom?.coverage ?? 'unverified';
         return { ...enrolled, observation: summary, coverage, error, checkedAt: checkedAt ? date(checkedAt) : null, paths,
-          ...(source.config.edgeCertificates && { edgeTls: { coverage: edgeCoverage, count: edgeTls?.packs.length ?? 0 } }) };
+          ...(source.config.edgeCertificates && { edgeTls: { coverage: edgeCoverage, count: edgeTls?.packs.length ?? 0,
+            custom: { coverage: customCoverage, count: custom?.certificates.length ?? 0, plan: custom?.plan ?? null } } }) };
       }),
     })) };
   }

@@ -60,8 +60,10 @@ let overlap = false;
 let childDrift = false;
 let addedDs = false;
 let removedDs = false;
+let customUnavailable = false;
 const cloud = (result, result_info) => Response.json({ success: true, result, result_info });
 const circle = input => ({ ...input, account: { id: accountId }, status: 'active', name_servers: [nameserver],
+  plan: { legacy_id: input === checkout ? 'enterprise' : 'free' },
   owner: { email: 'private-fixture-contact@example.invalid' } });
 const record = (id, name, type, data) => ({ id: hash(id).slice(0, 32), name, type, ttl: 300, ...data });
 const fetcher = async (url, init) => {
@@ -125,6 +127,14 @@ const fetcher = async (url, init) => {
       validation_records: [{ txt_value: 'edge-dcv-fixture-secret' }],
     }], { total_pages: 1 });
   }
+  if (resource === 'custom_certificates') {
+    assert.equal(selected, checkout);
+    assert.equal(url.searchParams.get('page'), '1');
+    if (customUnavailable) return new Response(null, { status: 403 });
+    return cloud([{ id: 'a'.repeat(32), zone_id: checkout.id, hosts: [checkout.name, 'outside.example'],
+      status: 'active', issuer: 'Custom Fixture CA', signature: 'SHA256WithRSA', priority: 2,
+      expires_on: '2030-01-01T00:00:00Z', private_key: 'opaque-private-fixture-data' }], { total_pages: 1 });
+  }
   assert.equal(resource, 'dns_records');
   if (selected === child) return cloud([]);
   const hostname = 'checkout.' + selected.name;
@@ -180,16 +190,24 @@ try {
   assert.equal(records.find(item => item.proxied).content, null);
   assert.doesNotMatch(JSON.stringify([view(), records]), /10\.20\.30\.40|fixture-domain-verification-secret|private-fixture-contact|fixture-cloudflare-read-token/);
   assert.equal(queries.filter(query => query.startsWith('/client/v4/zones/' + checkout.id + '/dns_records')).length, 2);
-  assert.deepEqual(zone().edgeTls, { coverage: 'current', count: 1 });
-  const { edgePacks } = providers.view(target, Date.now(), checkout.id);
+  assert.deepEqual(zone().edgeTls, { coverage: 'current', count: 1, custom: { coverage: 'current', count: 1, plan: 'enterprise' } });
+  const { edgePacks, customEdgeCertificates } = providers.view(target, Date.now(), checkout.id);
   assert.deepEqual(edgePacks[0].hosts, ['*.' + checkout.name, checkout.name]);
   assert.equal(edgePacks[0].certificates[0].expiresAt, '2030-01-01T00:00:00.000Z');
-  assert.doesNotMatch(JSON.stringify([view(), edgePacks]), /outside\.example|edge-dcv-fixture-secret/);
+  assert.deepEqual(customEdgeCertificates, [{ id: 'a'.repeat(32), hosts: [checkout.name], status: 'active', issuer: 'Custom Fixture CA',
+    signature: 'SHA256WithRSA', priority: 2, expiresAt: '2030-01-01T00:00:00.000Z' }]);
+  assert.doesNotMatch(JSON.stringify([view(), edgePacks, customEdgeCertificates]), /outside\.example|edge-dcv-fixture-secret|opaque-private-fixture-data/);
+  assert.deepEqual(view().zones.find(item => item.id === returns.id).edgeTls.custom, { coverage: 'unavailable', count: 0, plan: 'free' });
   edgeUnavailable = true;
   await providers.refresh(target, provider.id);
   assert.equal(zone().coverage, 'current');
-  assert.deepEqual(zone().edgeTls, { coverage: 'unverified', count: 0 });
+  assert.deepEqual(zone().edgeTls, { coverage: 'unverified', count: 0, custom: { coverage: 'current', count: 1, plan: 'enterprise' } });
   edgeUnavailable = false;
+  customUnavailable = true;
+  await providers.refresh(target, provider.id);
+  assert.equal(zone().edgeTls.coverage, 'current');
+  assert.equal(zone().edgeTls.custom.coverage, 'unverified');
+  customUnavailable = false;
   assert.equal(zone().paths[0].owner.id, owner.id);
   assert.equal(zone().paths[0].resolver, null);
   const check = async (value, rule = namePolicy, delegation = [ds], signingKey = null) => {

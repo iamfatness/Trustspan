@@ -17,6 +17,7 @@ export const integrationRecords = [
     title: 'Supplier portal edge certificate coverage', workflow: 'digicert', observedAt: '2026-11-30T20:58:00Z',
     contribution: 'The pack reports which hostnames Cloudflare covers and its provisioning status. Signed East and West client checks identify the served leaf and verify supplier sign-in.',
     fields: { Zone: 'supplier.example', 'DNS record': 'Proxied', 'Pack type': 'SNI custom', 'Provider status': 'Active',
+      'Custom certificate inventory': 'Active upload · expiry and signature visible',
       'Client verification': 'See the East and West checks in the certificate change' },
   },
   {

@@ -211,6 +211,8 @@ The console tracks the CertCentral request separately from issuer evidence and l
 
 In **Trust setup → DNS providers**, edit the Cloudflare connection and enable **Collect Cloudflare edge certificates**. Give its zone-scoped read token **SSL and Certificates Read** in addition to the existing zone and DNS read permissions. Refresh the connection and open **Cloudflare edge certificates** under the enrolled zone to review pack status, in-zone hostnames, issuer, and reported expirations. Alongside it, linked DNS workflow paths show the fingerprint from fresh signed client observations. Edge inventory can be unverified while DNS collection succeeds. [Cloudflare certificate-pack list](https://developers.cloudflare.com/api/resources/ssl/subresources/certificate_packs/methods/list/)
 
+Uploaded custom certificate inventory adds the signature algorithm, reported priority and expiration. Its coverage is tracked independently of managed packs and DNS. Free and Pro zones show that custom certificates require Business or Enterprise. [Cloudflare custom certificate availability](https://developers.cloudflare.com/ssl/edge-certificates/custom-certificates/)
+
 Set `TRUSTSPAN_DIGICERT_ACTION_EVIDENCE` before running `node test/control/issuer-actions.mjs` to retain signed snapshots. The fixture uses simulated CertCentral responses and a disposable CA with actual HTTPS clients and CRL enforcement. Live CertCentral tenant qualification is open.
 
 ### Monitor AWS Certificate Manager certificates
