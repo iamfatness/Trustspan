@@ -45,7 +45,7 @@ Start the pilot CBOM profile with server TLS and, where the selected ingress or 
 | Known consumer readiness | Known in-scope consumer cohorts with verified successor use and retirement evidence where policy requires it, divided by known in-scope cohorts. Report unknown consumers and uncovered scope separately. |
 | Dual-trust adoption | Report observed legacy, successor, hybrid, other, failed, and unknown counts by workflow, cohort, time window, and cryptographic use. Publish the denominator and sampling or collection gaps alongside any rate. |
 | Distribution and reload lag | Measure time from approved issuance or publication to observed distribution, process load where available, and first verified use. Report missing stages. |
-| Impact query and signal latency | Measure query latency for a representative pilot graph and time from source event to workflow-linked signal. Record graph size and source lag when publishing results. |
+| Impact query and signal latency | Collect signed impact reports for representative pilot queries. Report the coordinator elapsed time, graph size, and source observation age. Measure source event to workflow-linked signal separately. |
 | Time to detect and time to route | Measure from the first qualifying failed observation to incident creation, and from creation to confirmed delivery. Report delivery failures and missing timestamps. |
 | Time to verified recovery | Measure from the first qualifying failed observation to the point when fresh live evidence verifies all required affected paths and the business outcome. |
 | Time to verified retirement | Measure from approved policy activation to observed replacement acceptance and retired trust rejection on every required path, with unresolved pairs listed. |

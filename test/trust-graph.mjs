@@ -127,11 +127,25 @@ assert.equal(study.matches.find(match => match.node.id === active.root).confiden
 assert.equal(study.matches.find(match => match.node.ref === client.ref).confidence, 'unknown');
 assert.equal(study.alternatives[0].alternative.ref, replacement.ref);
 assert.ok(study.gaps.some(item => item.reason === 'External dependencies are unverified'));
-assert.equal(verifyTrustExport(study.evidence, 'trust-graph-impact', scope, new Map(), start + 10).rootAffected, true);
+const verifiedStudy = verifyTrustExport(study.evidence, 'trust-graph-impact', scope, new Map(), start + 10);
+assert.equal(verifiedStudy.rootAffected, true);
+assert.deepEqual(verifiedStudy.queryMeasurement, study.queryMeasurement);
+assert.equal(verifiedStudy.queryMeasurement.includedNodes, active.nodes.length);
+assert.equal(verifiedStudy.queryMeasurement.includedEdges, active.edges.length);
+assert.equal(verifiedStudy.queryMeasurement.sourceObservations, 3);
+assert.equal(verifiedStudy.queryMeasurement.oldestSourceObservationMs, 6);
 const targetStudy = graph.report(target, workflow.id, { ...search, scope: 'target' }, start + 10);
 assert.deepEqual(targetStudy.workflows.map(item => [item.workflow, item.matches.find(match => match.node.ref === 'entry:' + item.workflow).confidence]),
   [['checkout', 'confirmed'], ['returns', 'potential']]);
-assert.equal(verifyTrustExport(targetStudy.evidence, 'trust-target-graph-impact', scope, new Map(), start + 10).affectedWorkflows, 2);
+const verifiedTarget = verifyTrustExport(targetStudy.evidence, 'trust-target-graph-impact', scope, new Map(), start + 10);
+assert.equal(verifiedTarget.affectedWorkflows, 2);
+assert.deepEqual(verifiedTarget.queryMeasurement, targetStudy.queryMeasurement);
+assert.equal(verifiedTarget.queryMeasurement.scannedWorkflows, 2);
+assert.equal(verifiedTarget.queryMeasurement.includedEdges, targetStudy.workflows.reduce((count, workflow) => count + workflow.edges.length, 0));
+const tamperedMeasurement = openSignedEnvelope(study.evidence, 'trust-graph-impact', [scope.coordinator]).payload;
+tamperedMeasurement.queryMeasurement.includedNodes++;
+assert.throws(() => verifyTrustExport(seal(tamperedMeasurement, coordinator.privateKey), 'trust-graph-impact', scope, new Map(), start + 10),
+  /Query measurement differs from the signed graph scope/);
 const artifactStudy = graph.report(target, workflow.id, { ...search, subject: entryNode(artifact).id, action: 'rotate' }, start + 10);
 assert.equal(artifactStudy.matches.find(match => match.node.id === active.root).confidence, 'potential');
 const altered = openSignedEnvelope(study.evidence, 'trust-graph-impact', [scope.coordinator]).payload;
