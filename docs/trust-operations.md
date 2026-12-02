@@ -601,6 +601,22 @@ An adapter can submit the same v1 payload using its own signer. The [reference s
 
 The signed reports preserve graph revisions, proposed action, traversal and source evidence. Target-wide reports give the number of searched workflows and flag limits. New reports also include a single coordinator query measurement. Elapsed time covers graph construction and traversal up to evidence assembly, before signing and HTTP delivery. The verifier checks the included graph sizes and age of the oldest recorded graph source observation. Use multiple reports from the enrolled pilot before publishing latency percentiles. Replay with `node test/trust-graph.mjs`. Set `TRUSTSPAN_GRAPH_EVIDENCE` to retain the checkout, returns and partial-source evidence from the fixture.
 
+### Exercise an independently implemented graph source
+
+Choose one workflow and one read-only source in the approved exercise environment. Confirm the workflow's path and owner. The adapter team implements the v1 snapshot and signing contract, registers its public evidence key, and uses **Enroll or update a graph source** to get the binding for that workflow. Submit a fresh complete snapshot with a relationship the responder expects to trace.
+
+1. In **Directed trust graph**, trace the selected dependency or consumer and use **Download signed graph report** to save `baseline.json`.
+2. Pause the exercise collector until the source exceeds its enrolled freshness window. Repeat the same query and save `expired.json`. The responder identifies the stale source, the affected relationship, and the dependencies still supported by other evidence.
+3. Resume collection and submit a new complete snapshot. Repeat the query and save `restored.json`. Keep the same workflow revision, source enrollment, and query across the drill.
+
+Give the three exports to the reviewer, who uses the trusted verification file for the target and the release kit. Use the enrolled source ID in the following command.
+
+```sh
+node src/trust-graph-source-review.mjs mesh-east verification.json baseline.json expired.json restored.json
+```
+
+The review verifies the signatures, the original receipt at expiry, and a new complete receipt after expiry. It identifies relationships retained by that source through the three captures. Record the adapter revision, environment class, and responder findings with the review.
+
 ### Export the cryptographic inventory
 
 Open **Cryptographic inventory** for an enrolled target. A current TLS probe reports the observed protocol, cipher suite, key establishment group when exposed by the runtime, server public-key algorithm and RSA modulus size or curve, and certificate-signature OID. Scope coverage is shown over required paths. Certificate inventory records retain their collection sources. The CycloneDX 1.6 JSON export uses opaque workflow path references and records the extent of live coverage. [CycloneDX 1.6 reference](https://cyclonedx.org/docs/1.6/json/)

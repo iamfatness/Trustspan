@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
+import { verifyGraphSourceRecovery } from '../../src/trust-graph-source-review.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...extra] = process.argv.slice(2);
@@ -32,6 +33,18 @@ const checkpoints = ['study', 'afterRefresh', 'partial', 'stale', 'restored'].ma
   return record;
 });
 const [baseline, refreshed, partial, stale, restored] = checkpoints;
+if (fixture.beforeExpiry) {
+  const drill = { baseline: fixture.beforeExpiry, expired: fixture.stale, restored: fixture.restored };
+  const review = verifyGraphSourceRecovery('mesh-east', drill, scope);
+  assert.ok(review.relationships.some(item => item.from === 'checkout-gateway' &&
+    item.to === 'settlement-jobs' && item.relation === 'publishes-to'));
+  assert.throws(() => verifyGraphSourceRecovery('mesh-east', { ...drill, baseline: fixture.study }, scope),
+    /expired snapshot differs from the baseline receipt/);
+  assert.throws(() => verifyGraphSourceRecovery('mesh-east', { ...drill, baseline: fixture.study, expired: fixture.partial }, scope),
+    /Expected a current source, its expiry/);
+  assert.throws(() => verifyGraphSourceRecovery('mesh-east', { ...drill, restored: fixture.afterRefresh }, scope),
+    /Capture baseline, expiry, and refresh in order/);
+}
 const meshSource = record => record.graph.evidenceSources.find(source => source.id === 'mesh-east');
 const federationSource = record => record.graph.evidenceSources.find(source => source.id === 'verifier-east');
 const inventorySource = record => record.graph.evidenceSources.find(source => source.id === 'deploy-manifest');

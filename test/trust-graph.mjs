@@ -215,7 +215,8 @@ if (process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE) {
   assert.match(sourceRevision, /^[a-f0-9]{40}$/, 'Set GITHUB_SHA to the source revision of the fixture');
   const evidence = seal({ schemaVersion: 1, kind: 'graph-source-refresh', evidenceClass: 'fixture', sourceRevision,
     study: study.evidence, forward: forward.evidence, acrossWorkflows: targetStudy.evidence,
-    afterRefresh: afterRefresh.evidence, partial: after.evidence, stale: stale.evidence, restored: restored.evidence,
+    afterRefresh: afterRefresh.evidence, partial: after.evidence, beforeExpiry: limitedReport.evidence,
+    stale: stale.evidence, restored: restored.evidence,
   }, coordinator.privateKey);
   writeFileSync(process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');
 }
