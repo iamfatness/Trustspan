@@ -655,6 +655,28 @@ The collector config contains `binding`, `signingKeyFile`, and absolute `socketP
 node src/trust-consumer-collector.mjs process-consumer.json
 ~~~
 
+For an offline reload review, capture signed consumer state after delivery while the previous digest is still loaded. Export workflow impact for that digest at the same checkpoint. After the replacement is loaded and successfully exercised, capture the consumer state and impact again. Use **Certificate** for a certificate pin and **Consumer digest** for other stores.
+
+Create `reload-plan.json` with the pinned workflow revision, policy, consumer ID and the two digests.
+
+```json
+{
+  "schemaVersion": 1,
+  "workflow": "partner-orders",
+  "version": "<workflow revision digest>",
+  "policy": "<policy digest>",
+  "consumer": "order-verifier",
+  "previousDigest": "<previous SHA-256 digest>",
+  "replacementDigest": "<replacement SHA-256 digest>"
+}
+```
+
+```sh
+node src/trust-reload-review.mjs reload-plan.json verification.json before.json after.json before-impact.json after-impact.json
+```
+
+The review verifies the same delivery through load and first use. It records elapsed times and the support groups and coverage gaps for paths still affected by the previous digest. The review covers the pinned workflow. Use the rollout retirement gate for the separate negative controls required to retire a trust object.
+
 For a retirement rollout with enrolled consumers, set a replacement digest for each consumer. The first wave checks rehearsal evidence. Later waves and completion use live evidence under the rollout policy. To advance, the same digest must be observed at all four stages in order, with fresh observations and fresh use after the applicable wave cutoff. The retired identity must also fail the required client checks for the rollout to record retirement. The signed rollout includes stage evidence and can be verified offline.
 
 ### Monitor runtime telemetry

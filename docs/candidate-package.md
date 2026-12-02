@@ -139,7 +139,7 @@ The package carries `process-reload-drill.json` from a disposable Linux mTLS che
 node test/control/verify-reload-drill.mjs /path/to/process-reload-drill.json "$(cat /path/to/SOURCE_COMMIT)"
 ```
 
-The verifier reports the workflow revision, observer, freshness window, sample size, and observed intervals for distribution, reload, and first use. These intervals describe one fixture reload. The install runner repeats the drill and verifies both exports without network access.
+The verifier reports the workflow revision, observer, freshness window, sample size, and observed intervals for distribution, reload, and first use. The same [offline reload review](trust-operations.md#track-what-each-consumer-loaded) compares the consumer stages and impact reports and verifies that the external partner's coverage gap remains. These intervals describe one fixture reload. The install runner repeats the drill and verifies both exports without network access.
 
 ## Verify negotiated TLS transition counts
 

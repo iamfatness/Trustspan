@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
+import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...extra] = process.argv.slice(2);
@@ -86,11 +87,15 @@ for (const [name, checkpoint, expectedMatches] of [
   }
 }
 
-const { issued, distributed, loaded, exercised } = ready.consumer.stages;
-const lag = (start, end) => Date.parse(end.event.stateAt) - Date.parse(start.event.stateAt);
+const review = verifyReloadReview({ schemaVersion: 1, workflow: drill.workflow, version: drill.version,
+  policy: drill.policy, consumer: drill.consumer, previousDigest: drill.oldDigest, replacementDigest: drill.newDigest,
+}, { before: drill.states.awaitingLoad, after: drill.states.ready, beforeImpact: drill.impact.before, afterImpact: drill.impact.after }, scope);
+assert.deepEqual(review.remainingImpact.map(item => [item.path, item.supportGroup, item.confidence]),
+  [[ready.partner.rule.path, 'partner-support', 'potential']]);
+assert.ok(review.remainingGaps.some(item => item.path === ready.partner.rule.path));
 console.log(JSON.stringify({
   evidenceClass: drill.evidenceClass, sourceRevision, workflow: drill.workflow, version: drill.version,
   observer: ready.consumer.rule.vantage, freshnessSeconds: ready.state.maxAgeSeconds, sampledConsumers: 2, reloads: 1,
-  distributionMs: lag(issued, distributed), reloadMs: lag(distributed, loaded), firstUseMs: lag(loaded, exercised),
+  distributionMs: review.distributionMs, reloadMs: review.reloadMs, firstUseMs: review.firstUseMs,
   partnerRuntimeUnknown: true, readinessClearedOnCollectorLoss: true,
 }));
