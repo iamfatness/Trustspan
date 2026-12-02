@@ -72,6 +72,8 @@ node src/trust-pilot-review.mjs connectors dynatrace-result.json servicenow-resu
 
 The review reports an ingress match only when ServiceNow checked the exact Smartscape service that Dynatrace confirmed. A report from another ingress returns `mismatch`. Older ServiceNow results that omit the checked service return `unknown`. Review ownership readiness and links needing review separately from ingress correlation and trace availability. Keep the two preflight digests with the pilot setup record.
 
+After reviewing the connector results for the approved target, pass both files to the approval command as `--dynatrace dynatrace-result.json --servicenow servicenow-result.json`. The signed enrollment records the two content digests. Give the reviewer the same result files and use the same flags during offline verification.
+
 ### Set up integrations in the console
 
 Enroll a scoped bootstrap principal with role admin in the coordinator identity configuration. The bootstrap administrator can grant or revoke integration management and topology editing for existing identities on that target. Operator, approver, and reviewer release permissions continue to come from their enrolled release roles.
@@ -979,6 +981,8 @@ node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.j
 The verifier checks that approval preceded the signed baseline and that the target, workflow revision and policy match across exports. The enrolled paths must lead from the workflow entry to the gateway, from the gateway to both the partner and the healthy control, and from the partner to order intake. Each dependency graph must start at that workflow entry and include all four paths. The verifier also checks the affected partner observer, responsible support group, and application acknowledgment for the same pending order. The output records the signed evidence class and approval reference, baseline coverage, recovery time, observer gaps and export digests. Historical unsigned v1 and v2 enrollment files still verify their corresponding exports and return a null evidence class.
 
 Use `baselineCoverage` and `pendingCoverage` to compare required path and observer pairs at the two captures. The `incidentMetrics` section includes detection, confirmed routing and verified recovery times, along with coverage at incident opening and closure. A missing timing appears as `null`. Check `openingNotice` for the delivery status and `observedBasis` to distinguish a failed check from an expired observation.
+
+When the approval includes preflight digests, supplying both connector result files verifies that their contents match the approval and adds `connectorReview` to the output. Review that comparison alongside the signed workflow evidence. The comparison describes the reported ingress, ownership, and trace coverage. Approval digests alone leave `connectorPreflightsVerified` false.
 
 With `--authorization`, a changed file stops approval or verification. A matching file adds `authorizationRecordVerified: true` to the verified review. The review output includes the digest and verification result. Leave the flag out when the review only has the signed authorization digest.
 

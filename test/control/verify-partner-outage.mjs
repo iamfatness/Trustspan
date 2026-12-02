@@ -31,7 +31,8 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
         ...(report.dependencyGraph && { dependencyGraph: report.dependencyGraph }),
         ...(report.signedCbom && { signedCbom: report.signedCbom }),
         ...(report.traceOutageGraph && { traceOutageGraph: report.traceOutageGraph }),
-        ...(report.pilotEnrollment && { pilotEnrollment: report.pilotEnrollment }) }),
+        ...(report.pilotEnrollment && { pilotEnrollment: report.pilotEnrollment }),
+        ...(report.pilotPreflights && { pilotPreflights: report.pilotPreflights }) }),
     });
   }
   assert.equal(manifest.workflow, scenario.workflow);
@@ -174,6 +175,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   let pilotReviewVerified = false;
   let pendingTraceCoverageVerified = false;
   let signedEnrollmentVerified = false;
+  let connectorPreflightsVerified = false;
   if (report.baselineHealth) {
     const enrollment = { schemaVersion: report.pendingGraph ? 2 : 1, targetSha256: scope.selected.targetSha256, workflow: manifest.workflow,
       version: manifest.version, policy: manifest.policy, supportGroup: manifest.supportGroup, outcome: manifest.outcome,
@@ -181,7 +183,11 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
         [role === 'gateway' ? 'ingress' : role, { path, observer: scenario.observerLocations[role][0] }])) };
     const snapshots = { baseline: report.baselineHealth, pending: report.waitingForOrder, recovery: report.partnerRecovery,
       graph: report.dependencyGraph, pendingGraph: report.pendingGraph };
-    const pilot = verifyPilotReview(report.pilotEnrollment ?? enrollment, snapshots, scope);
+    const pilot = verifyPilotReview(report.pilotEnrollment ?? enrollment, { ...snapshots, preflights: report.pilotPreflights }, scope);
+    if (report.pilotPreflights) {
+      assert.equal(pilot.connectorPreflightsVerified, true);
+      connectorPreflightsVerified = true;
+    }
     assert.equal(pilot.orderAcknowledgedAt, restored.outcome.observedAt);
     assert.equal(pilot.baselineCoverage.coveredPercent, 100);
     assert.throws(() => verifyPilotReview(enrollment, { ...snapshots, pending: report.deniedPartner }, scope), /accepted verifier observation/);
@@ -214,6 +220,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     ...(report.traceOutageGraph && { traceOutageVerified: true }),
     ...(pilotReviewVerified && { pilotReviewVerified }),
     ...(pendingTraceCoverageVerified && { pendingTraceCoverageVerified }),
+    ...(connectorPreflightsVerified && { connectorPreflightsVerified }),
     ...(signedEnrollmentVerified && { signedEnrollmentVerified, evidenceClass: scenario.evidenceClass }) };
 }
 
