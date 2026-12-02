@@ -43,6 +43,7 @@ const files = {
   '/evidence/coordinator-upgrade.json': ['evidence/coordinator-upgrade.json', 'application/json; charset=utf-8'],
   '/evidence/federated-verifier-refresh.json': ['evidence/federated-verifier-refresh.json', 'application/json; charset=utf-8'],
   '/evidence/digicert-lifecycle.json': ['evidence/digicert-lifecycle.json', 'application/json; charset=utf-8'],
+  '/evidence/nginx-deployment.json': ['evidence/nginx-deployment.json', 'application/json; charset=utf-8'],
   '/evidence/delegated-agent-action.json': ['evidence/delegated-agent-action.json', 'application/json; charset=utf-8'],
   '/evidence/emergency-rotation.json': ['evidence/emergency-rotation.json', 'application/json; charset=utf-8'],
   '/evidence/artifact-recovery.json': ['evidence/artifact-recovery.json', 'application/json; charset=utf-8'],
