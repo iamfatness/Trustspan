@@ -1,4 +1,4 @@
-import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs?v=cloudflare-edge-rollout';
+import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs?v=scheduled-renewal';
 
 import { demoConnectors, integrationRecords, integrationFields } from './integration-data.mjs?v=cloudflare-custom-edge';
 

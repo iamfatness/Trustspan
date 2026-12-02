@@ -12,6 +12,7 @@ import { digest, evidenceKeyId, seal, target as targetEnrollment } from '../../s
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { IssuerActions, issuerApproval } from '../../src/trust-issuer-actions.mjs';
+import { CertificateRenewals } from '../../src/trust-certificate-renewals.mjs';
 import { digiCrlEvidence } from '../../src/trust-digicert-actions.mjs';
 import { IssuerLifecycle } from '../../src/trust-issuers.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
@@ -202,6 +203,7 @@ const fetcher = async (url, request) => {
   throw new Error('Fixture drops the response after applying revocation');
 };
 const actions = new IssuerActions(trust, lifecycle, setup, topology, () => true, fetcher);
+const renewals = new CertificateRenewals(trust, lifecycle, actions, setup, () => true);
 const servers = [];
 
 try {
@@ -313,7 +315,23 @@ extendedKeyUsage = serverAuth
   await probe(servers[0]);
   const renew = { provider: 'vault', fingerprint: priorFingerprint, action: 'renew', reason: 'Rotate the checkout leaf without exporting the key', csr: read('successor.csr') };
   await assert.rejects(actions.propose(target, operator, { ...renew, csr: read('broader.csr') }), /cannot change the certificate subject or DNS/);
-  const requested = await actions.propose(target, operator, renew);
+  const scheduled = { lineage: 'checkout-gateway', provider: 'vault', fingerprint: priorFingerprint, leadHours: 2, escalationHours: 1, revision: null };
+  const future = renewals.configure(target, operator, scheduled);
+  assert.equal(renewals.view(target).jobs.length, 0);
+  const renewalPolicy = renewals.configure(target, operator, { ...scheduled, leadHours: 26, escalationHours: 25, revision: future.revision });
+  assert.equal(renewals.view(target).jobs.length, 1);
+  const restarted = new CertificateRenewals(trust, lifecycle, actions, setup, () => true);
+  restarted.tick([target], Date.now() + 35_000);
+  const [job] = restarted.view(target).jobs;
+  assert.equal(job.escalation, 'urgent');
+  assert.equal(job.status, 'awaiting-csr');
+  assert.equal(restarted.view(target).jobs.length, 1);
+  assert.equal(signCalls, 0);
+  await assert.rejects(restarted.propose(target, { ...operator, id: 'another-operator' }, job.id, { csr: renew.csr }), /enrolled owner/);
+  const requested = await restarted.propose(target, operator, job.id, { csr: renew.csr });
+  assert.equal(restarted.view(target).jobs[0].status, 'pending');
+  assert.equal(restarted.view(target).jobs[0].actionId, requested.proposal.id);
+  await assert.rejects(restarted.propose(target, operator, job.id, { csr: renew.csr }), /already has an issuer request/);
   const signed = record => seal(issuerApproval(record.proposal, new Date().toISOString()), reviewer.privateKey);
   await assert.rejects(actions.execute(target, requested.proposal.id, operator), /Independent approval/);
   assert.throws(() => actions.approve(target, requested.proposal.id, { ...approver, approvalKeyId: evidenceKeyId(otherReviewer.publicKey) },
@@ -331,6 +349,9 @@ extendedKeyUsage = serverAuth
   assert.ok(outcomes.some(item => item.status === 'provider-applied'));
   const priorDeploy = actions.report(target, requested.proposal.id);
   assert.equal(priorDeploy.client, 'unverified');
+  assert.equal(renewals.view(target).jobs[0].replacementFingerprint, successorFingerprint);
+  assert.equal(renewals.view(target).jobs[0].status, 'issued-awaiting-client');
+  assert.equal(renewals.view(target).jobs[0].escalation, 'urgent');
   const revocation = await actions.propose(target, operator, { ...renew, action: 'revoke', reason: 'Revoke the known checkout leaf following the approved replacement', csr: null });
   assert.throws(() => actions.approve(target, revocation.proposal.id, approver, signed(requested)), /another issuer action/);
   actions.approve(target, revocation.proposal.id, approver, signed(revocation));
@@ -346,10 +367,16 @@ extendedKeyUsage = serverAuth
   assert.deepEqual(serving.retirement, { identitySha256: priorFingerprint, outcome: 'rejected', reason: 'certificate-revoked' });
   const renewed = actions.report(target, requested.proposal.id);
   const revoked = actions.report(target, revocation.proposal.id);
+  assert.equal(renewals.view(target).jobs[0].status, 'client-verified');
+  assert.equal(renewals.view(target).jobs[0].escalation, null);
   for (const report of [renewed, revoked]) {
     assert.equal(report.client, 'verified');
     assert.equal(verifyTrustExport(report.evidence, 'issuer-action-report', scope).client, 'verified');
   }
+  if (process.env.TRUSTSPAN_SCHEDULED_RENEWAL_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_SCHEDULED_RENEWAL_EVIDENCE,
+    JSON.stringify({ evidenceClass: 'provider-response-fixture', verification,
+      schedule: seal({ schemaVersion: 1, kind: 'certificate-renewal-fixture', policy: renewalPolicy, queued: job,
+        completed: renewals.view(target).jobs[0] }, coordinator.privateKey), evidence: renewed.evidence }, null, 2) + '\n');
   assert.doesNotMatch(JSON.stringify([renewed, revoked]), /fixture-actions|fixture-inventory|PRIVATE KEY|BEGIN CERTIFICATE REQUEST/);
   if (process.env.TRUSTSPAN_ISSUER_ACTION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ISSUER_ACTION_EVIDENCE, JSON.stringify({
     scope: 'Local Vault response fixture, disposable CA, real HTTPS and CRL validation',

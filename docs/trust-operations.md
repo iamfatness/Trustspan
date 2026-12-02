@@ -207,6 +207,14 @@ Use the same independent Trustspan approval procedure. A reissue keeps the exist
 
 The console tracks the CertCentral request separately from issuer evidence and live client evidence. Read-back after a lost response uses the exact action marker and continues without a second write. For a predecessor tracked by a Trustspan reissue, request revocation only after fresh signed checks see the exact replacement at every affected location. Dispatch rechecks current scope, observation freshness, and the replacement on the order. The signed report retains the pre-dispatch checks and the issuer CRL entry for the revoked serial. Fresh passing client checks with the replacement and rejection of that predecessor verify recovery.
 
+### Schedule a certificate renewal
+
+Under **Issuer lifecycle**, open a current Vault PKI or CertCentral leaf with renewal actions enabled. Use **Schedule certificate renewal** to enroll its lineage ID, lead time and urgent window. The coordinator queues one job per lineage and certificate expiry. The owner and expiry remain visible if issuer access or inventory needs attention.
+
+In **Scheduled certificate renewals**, the owner attaches the destination's CSR to a due job. This creates the same independently approved issuer action used for a manual replacement. A confirmed issuance keeps the job in **Issued awaiting client** until fresh signed checks verify the exact replacement and the enrolled workflow. The queue flags urgent or expired certificates while those checks are pending. To schedule the next cycle, enroll the verified replacement under the same lineage ID.
+
+This release queues approval requests with human dispatch. Automatic signing or deployment under preapproval requires staged qualification of the exact issuer and destination pair.
+
 ### Inspect Cloudflare edge certificates
 
 In **Trust setup → DNS providers**, edit the Cloudflare connection and enable **Collect Cloudflare edge certificates**. Give its zone-scoped read token **SSL and Certificates Read** in addition to the existing zone and DNS read permissions. Refresh the connection and open **Cloudflare edge certificates** under the enrolled zone to review pack status, in-zone hostnames, issuer, and reported expirations. Alongside it, linked DNS workflow paths show the fingerprint from fresh signed client observations. Edge inventory can be unverified while DNS collection succeeds. [Cloudflare certificate-pack list](https://developers.cloudflare.com/api/resources/ssl/subresources/certificate_packs/methods/list/)

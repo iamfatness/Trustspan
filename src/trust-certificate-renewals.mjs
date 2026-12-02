@@ -1,0 +1,187 @@
+import assert from 'node:assert/strict';
+import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
+
+const hour = 3_600_000;
+const terminalWithoutIssuance = ['cancelled', 'provider-rejected'];
+const iso = time => new Date(time).toISOString();
+
+export class CertificateRenewals {
+  constructor(trust, issuers, actions, setup, writable) {
+    this.trust = trust;
+    this.db = trust.db;
+    this.issuers = issuers;
+    this.actions = actions;
+    this.setup = setup;
+    this.writable = writable;
+    this.nextTick = 0;
+    this.proposing = new Set();
+    this.db.exec(
+      'CREATE TABLE IF NOT EXISTS trust_certificate_renewal_policies (' +
+      'scope TEXT NOT NULL, lineage TEXT NOT NULL, provider TEXT NOT NULL, fingerprint TEXT NOT NULL, document TEXT NOT NULL,' +
+      'PRIMARY KEY(scope,lineage), UNIQUE(scope,provider,fingerprint));' +
+      'CREATE TABLE IF NOT EXISTS trust_certificate_renewal_jobs (' +
+      'scope TEXT NOT NULL, id TEXT NOT NULL, lineage TEXT NOT NULL, due_at TEXT NOT NULL, expires_at TEXT NOT NULL, document TEXT NOT NULL,' +
+      ' PRIMARY KEY(scope,id), UNIQUE(scope,lineage,expires_at));' +
+      'CREATE INDEX IF NOT EXISTS trust_certificate_renewal_jobs_due ON trust_certificate_renewal_jobs(scope,due_at);',
+    );
+  }
+
+  #policy(scope, lineage) {
+    const row = this.db.prepare('SELECT document FROM trust_certificate_renewal_policies WHERE scope=? AND lineage=?').get(scope, lineage);
+    return row ? JSON.parse(row.document) : null;
+  }
+
+  #job(scope, id) {
+    const row = this.db.prepare('SELECT document FROM trust_certificate_renewal_jobs WHERE scope=? AND id=?').get(scope, id);
+    return row ? JSON.parse(row.document) : null;
+  }
+
+  #action(target, job) {
+    const id = job.attempts.at(-1);
+    return id ? this.actions.read(target, id) : null;
+  }
+
+  #enrolled(target, provider, fingerprint, now) {
+    const source = this.issuers.snapshots(target).find(item => item.id === provider);
+    const access = source && this.actions.access(target, provider);
+    assert.ok(source && access?.providerRevision === source.revision &&
+      (source.kind === 'vault-pki' && access.role || source.kind === 'digicert' && access.allowReissue),
+    'Enroll a Vault PKI signing role or CertCentral reissue access');
+    assert.ok(source.inventory && !source.error && Date.parse(source.inventory.observedAt) + source.intervalMinutes * 120_000 > now,
+      'Refresh the enrolled issuer inventory');
+    const matches = source.inventory.certificates.filter(item => item.fingerprint === fingerprint && item.providerStatus === 'issued');
+    assert.equal(matches.length, 1, 'Select an exact currently issued leaf from the enrolled inventory');
+    const [certificate] = matches;
+    assert.ok(Number.isFinite(Date.parse(certificate.expiresAt)), 'The issuer did not report the certificate expiry');
+    return { source, access, certificate };
+  }
+
+  configure(target, principal, input, now = Date.now()) {
+    assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+    assert.equal(principal.role, 'operator', 'Operator access is required');
+    requireShape(input, ['lineage', 'provider', 'fingerprint', 'leadHours', 'escalationHours', 'revision']);
+    assert.match(input.lineage, identifier);
+    assert.match(input.provider, identifier);
+    assert.match(input.fingerprint, sha256);
+    assert.ok(Number.isSafeInteger(input.leadHours) && input.leadHours >= 2 && input.leadHours <= 2160);
+    assert.ok(Number.isSafeInteger(input.escalationHours) && input.escalationHours >= 1 && input.escalationHours < input.leadHours,
+      'Set an escalation window shorter than the renewal lead time');
+    const enrolled = this.#enrolled(target, input.provider, input.fingerprint, now);
+    assert.ok(Date.parse(enrolled.certificate.expiresAt) > now, 'Use a certificate that has not expired');
+    const scope = this.setup.scope(target);
+    return this.trust.transaction(() => {
+      const previous = this.#policy(scope, input.lineage);
+      assert.equal(previous?.revision ?? null, input.revision, 'Renewal policy changed. Reload it before saving.');
+      if (previous) {
+        assert.equal(previous.owner, principal.id, 'Only the enrolled owner can revise the renewal schedule');
+        assert.equal(previous.provider, input.provider, 'Keep the same issuer for this enrolled lineage');
+        if (previous.fingerprint !== input.fingerprint) {
+          const last = this.#job(scope, hash({ scope, lineage: previous.lineage, expiresAt: previous.expiresAt }));
+          const action = last && this.#action(target, last);
+          assert.ok(action?.status === 'provider-applied' && action.providerResult?.fingerprint === input.fingerprint,
+            'Advance the lineage using the exact leaf issued by its last approved renewal');
+          assert.equal(this.actions.report(target, action.proposal.id, now).client, 'verified',
+            'Verify the renewed leaf on the enrolled client paths before advancing its schedule');
+          assert.ok(enrolled.certificate.expiresAt > previous.expiresAt, 'The new leaf must extend the lineage expiry');
+        }
+      }
+      const expiresAt = enrolled.certificate.expiresAt;
+      const value = { lineage: input.lineage, provider: input.provider, fingerprint: input.fingerprint, owner: principal.id,
+        providerRevision: enrolled.source.revision, accessRevision: enrolled.access.revision, expiresAt,
+        leadHours: input.leadHours, escalationHours: input.escalationHours,
+        dueAt: iso(Date.parse(expiresAt) - input.leadHours * hour), escalationAt: iso(Date.parse(expiresAt) - input.escalationHours * hour) };
+      const policy = { ...value, revision: hash({ value, prior: previous?.revision ?? null }) };
+      this.db.prepare('INSERT INTO trust_certificate_renewal_policies VALUES (?,?,?,?,?) ' +
+        'ON CONFLICT(scope,lineage) DO UPDATE SET fingerprint=excluded.fingerprint,document=excluded.document')
+        .run(scope, policy.lineage, policy.provider, policy.fingerprint, JSON.stringify(policy));
+      this.setup.audit(target, principal.id, 'configure-renewal-schedule', policy.lineage);
+      this.#queue(scope, policy, now);
+      return policy;
+    });
+  }
+
+  #queue(scope, policy, now) {
+    if (Date.parse(policy.dueAt) > now) return;
+    const id = hash({ scope, lineage: policy.lineage, expiresAt: policy.expiresAt });
+    const job = { id, lineage: policy.lineage, provider: policy.provider, fingerprint: policy.fingerprint,
+      expiresAt: policy.expiresAt, createdAt: iso(now), attempts: [] };
+    this.db.prepare('INSERT OR IGNORE INTO trust_certificate_renewal_jobs VALUES (?,?,?,?,?,?)')
+      .run(scope, id, policy.lineage, policy.dueAt, policy.expiresAt, JSON.stringify(job));
+  }
+
+  tick(targets, now = Date.now()) {
+    if (!this.writable() || now < this.nextTick) return;
+    this.nextTick = now + 30_000;
+    const scopes = new Set([...targets].map(target => this.setup.scope(target)));
+    this.trust.transaction(() => {
+      for (const scope of scopes) {
+        const rows = this.db.prepare('SELECT document FROM trust_certificate_renewal_policies WHERE scope=?').all(scope);
+        for (const row of rows) this.#queue(scope, JSON.parse(row.document), now);
+      }
+    });
+  }
+
+  view(target, now = Date.now()) {
+    const scope = this.setup.scope(target);
+    const policies = this.db.prepare('SELECT document FROM trust_certificate_renewal_policies WHERE scope=? ORDER BY lineage')
+      .all(scope).map(row => JSON.parse(row.document));
+    const byLineage = new Map(policies.map(policy => [policy.lineage, policy]));
+    const jobs = this.db.prepare('SELECT document FROM trust_certificate_renewal_jobs WHERE scope=? ORDER BY expires_at DESC LIMIT 200')
+      .all(scope).map(({ document }) => {
+        const job = JSON.parse(document);
+        const policy = byLineage.get(job.lineage);
+        const action = this.#action(target, job);
+        const current = policy?.expiresAt === job.expiresAt && policy.fingerprint === job.fingerprint;
+        const clientVerified = action?.status === 'provider-applied' && (!current ||
+          this.actions.report(target, action.proposal.id, now).client === 'verified');
+        const escalation = !current || clientVerified ? null :
+          now >= Date.parse(job.expiresAt) ? 'expired' : now >= Date.parse(policy.escalationAt) ? 'urgent' : null;
+        let blocked = false;
+        if (current && !action) {
+          try {
+            const { source, access } = this.#enrolled(target, job.provider, job.fingerprint, now);
+            blocked = source.revision !== policy.providerRevision || access.revision !== policy.accessRevision;
+          } catch { blocked = true; }
+        }
+        const status = clientVerified ? 'client-verified' : action?.status === 'provider-applied' ? 'issued-awaiting-client' :
+          action?.status ?? (blocked ? 'issuer-review-required' : 'awaiting-csr');
+        return { ...job, owner: policy?.owner ?? null, current, escalation, status,
+          actionId: action?.proposal?.id ?? null, replacementFingerprint: action?.providerResult?.fingerprint ?? null };
+      });
+    return { policies, jobs };
+  }
+
+  async propose(target, principal, id, input, now = Date.now()) {
+    assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+    assert.equal(principal.role, 'operator', 'Operator access is required');
+    assert.match(id, sha256);
+    requireShape(input, ['csr']);
+    const scope = this.setup.scope(target);
+    const job = this.#job(scope, id);
+    assert.ok(job, 'Unknown renewal job for this target');
+    const policy = this.#policy(scope, job.lineage);
+    assert.ok(policy && policy.expiresAt === job.expiresAt && policy.fingerprint === job.fingerprint, 'The renewal job was superseded');
+    assert.equal(principal.id, policy.owner, 'Only the enrolled owner can request this renewal');
+    const previous = this.#action(target, job);
+    assert.ok(!previous || terminalWithoutIssuance.includes(previous.status), 'This renewal job already has an issuer request');
+    assert.ok(job.attempts.length < 5, 'Review the issuer after repeated renewal failures');
+    assert.ok(!this.proposing.has(id), 'The renewal proposal is already being prepared');
+    const enrolled = this.#enrolled(target, job.provider, job.fingerprint, now);
+    assert.equal(enrolled.source.revision, policy.providerRevision, 'Re-enroll the renewal schedule after changing the issuer connection');
+    assert.equal(enrolled.access.revision, policy.accessRevision, 'Re-enroll the renewal schedule after changing issuer permissions');
+    this.proposing.add(id);
+    try {
+      const result = await this.actions.propose(target, principal, { provider: job.provider, action: 'renew',
+        fingerprint: job.fingerprint, reason: 'Scheduled certificate renewal for ' + job.lineage + ' (' + id + ')', csr: input.csr });
+      return this.trust.transaction(() => {
+        const current = this.#job(scope, id);
+        if (!current.attempts.includes(result.proposal.id)) {
+          current.attempts.push(result.proposal.id);
+          this.db.prepare('UPDATE trust_certificate_renewal_jobs SET document=? WHERE scope=? AND id=?')
+            .run(JSON.stringify(current), scope, id);
+        }
+        return result;
+      });
+    } finally { this.proposing.delete(id); }
+  }
+}

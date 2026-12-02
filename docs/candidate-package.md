@@ -5,7 +5,7 @@ The release contains the Linux amd64 coordinator image, Helm chart, CLI archive 
 Download the assets for the intended version from [Trustspan releases](https://github.com/iamfatness/Trustspan/releases) into one directory. Set `release_tag` to the published tag. Use GitHub CLI to resolve that tag, verify the manifest provenance, and check each asset against the manifest.
 
 ```sh
-release_tag=v2.0.0-rc.24
+release_tag=v2.0.0-rc.25
 expected_commit="$(gh api "repos/iamfatness/Trustspan/commits/$release_tag" --jq .sha)"
 gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --repo iamfatness/Trustspan --signer-workflow iamfatness/Trustspan/.github/workflows/candidate-package.yml \
@@ -92,6 +92,8 @@ RC 22 gives the facilitator tool an automatic one-minute cutoff and an explicit 
 [Run the operator demo](trust-operations.md#run-the-enterprise-operator-demo) · [Search the enterprise inventory](trust-operations.md#search-enterprise-inventory) · [Coordinator backup and restore](coordinator-backup.md)
 
 RC 23 includes notification isolation and CertCentral-specific setup. Slow delivery does not stop discovery or trust monitoring. The console asks for the CertCentral division ID and read-only inventory key. A separate action key controls supported reissue and leaf revocation. Live customer-tenant validation remains open.
+
+RC 25 adds existing-issuer certificate deployment and rollback on dedicated NGINX and Apache listeners, first-time Vault and CertCentral issuance, custom Cloudflare edge inventory, and scheduled renewal approvals for Vault and CertCentral. The included BIG-IP, Cloudflare Legacy edge, Application Gateway v2, and API Management deployment profiles exercise approval, read-back, signed client observations and rollback using provider-response fixtures. Appliance and tenant qualification remains open. [Certificate deployment plan](certificate-deployment-plan.md)
 
 ## Verify the partner outage in a candidate package
 
