@@ -9,12 +9,13 @@ import { consumerBundles } from './trust-consumers.mjs';
 const property = (name, value) => ({ name: 'trustspan:' + name, value: String(value) });
 const asset = (name, reference, cryptoProperties, properties = []) =>
   ({ type: 'cryptographic-asset', name, 'bom-ref': reference, cryptoProperties, ...(properties.length && { properties }) });
+export const cbomReference = (scope, kind, value) => 'urn:trustspan:' + kind + ':' + hash({ scope, value });
 
 export function inventoryCbom(trust, topology, target, now = Date.now(), artifactInventory = { releases: [], truncated: false }, managedKeys = []) {
   const scope = trust.scope(target).selected.targetSha256;
   const inventory = topology.map(target);
   const workflows = trust.view(target, now).workflows;
-  const ref = (kind, value) => 'urn:trustspan:' + kind + ':' + hash({ scope, value });
+  const ref = (kind, value) => cbomReference(scope, kind, value);
   const components = new Map();
   const dependencies = new Map();
   const services = [];

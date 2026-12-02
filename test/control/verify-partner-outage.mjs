@@ -5,6 +5,7 @@ import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { verifyWorkflowCoverage } from '../../src/trust-workflow-coverage.mjs';
 import { verifyPilotReview } from '../../src/trust-pilot-review.mjs';
 import scenario from '../../fixtures/partner-outage.v1.json' with { type: 'json' };
@@ -139,24 +140,19 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
       item.source === 'workflow-probe'));
   }
   if (report.signedCbom) {
-    const summary = verifyTrustExport(report.signedCbom, 'trust-cbom', scope);
-    assert.ok(summary.tlsUnknown > 0);
-    const { payload: { bom } } = openSignedEnvelope(report.signedCbom, 'trust-cbom', [scope.coordinator]);
-    assert.ok(bom.metadata.timestamp >= gap.at && Date.parse(bom.metadata.timestamp) - Date.parse(gap.at) < gap.maxAgeSeconds * 1000);
-    const properties = (role, vantage) => {
-      const ref = 'urn:trustspan:path:' + hash({ scope: scope.selected.targetSha256,
-        value: { workflow: manifest.workflow, path: manifest.paths[role], ...(vantage && { vantage }) } });
-      const row = bom.services.find(service => service['bom-ref'] === ref);
-      assert.ok(row, 'The signed CBOM is missing a required path');
-      return new Map(row.properties.map(({ name, value }) => [name, value]));
-    };
-    const internal = properties('internal', manifest.internalVantage);
-    assert.equal(internal.get('trustspan:workflow-revision'), manifest.version);
-    assert.equal(internal.get('trustspan:freshness-seconds'), String(gap.maxAgeSeconds));
-    assert.equal(internal.get('trustspan:tls-coverage'), 'unknown');
-    const partner = properties('partner');
-    assert.equal(partner.get('trustspan:tls-coverage'), 'observed');
-    assert.equal(partner.get('trustspan:source'), 'signed-live-client-check');
+    const coverage = verifyCbomCoverage(report.signedCbom, report.missingObserver, scope);
+    assert.equal(coverage.workflowRevision, manifest.version);
+    assert.equal(coverage.requiredPairs, 4);
+    assert.equal(coverage.freshnessSeconds, gap.maxAgeSeconds);
+    assert.equal(coverage.unknownPairs, 1);
+    const internal = coverage.pairs.find(pair => pair.path === manifest.paths.internal);
+    assert.equal(internal.observer, manifest.internalVantage);
+    assert.ok(internal.supportGroup);
+    assert.equal(internal.tlsCoverage, 'unknown');
+    const partner = coverage.pairs.find(pair => pair.path === manifest.paths.partner);
+    assert.equal(partner.supportGroup, manifest.supportGroup);
+    assert.equal(partner.tlsCoverage, 'observed');
+    assert.equal(partner.certificateSha256, path(gap, 'partner').identitySha256);
   }
   if (report.traceOutageGraph) {
     verifyTrustExport(report.traceOutageGraph, 'trust-graph-impact', scope);
