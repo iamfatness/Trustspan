@@ -62,7 +62,7 @@ function dashboard() {
   checkoutFeature.textContent = checkoutRecovered ? 'Shoppers can pay again in both regions.' : 'A shopper can’t pay. Find out why.';
   checkoutSummary.textContent = checkoutRecovered ?
     'Review how Harbor & Pine’s Payments support team verified recovery after a revoked credential and a regional DNS mismatch.' :
-    'At Harbor & Pine, a fictional retailer, checkout is blocked. Follow the payment path to see how Dynatrace identifies the affected service, ServiceNow supplies the owner, and signed checks prove shoppers can pay again.';
+    'At fictional retailer Harbor & Pine, checkout is blocked. Follow Dynatrace and ServiceNow records to the workflow owner, then verify payment with signed client checks.';
   byId('checkout-feature-action').textContent = checkoutRecovered ? 'Review checkout recovery' :
     state.checkout > 0 ? 'Continue the checkout incident' : 'Work the checkout incident';
   const verified = scenarios.filter(item => scenarioStatus(item, state).tone === 'verified');
@@ -457,7 +457,10 @@ function route() {
   currentCase = scenarios.find(item => item.id === name && item.steps);
   const view = currentCase ? 'scenario' : Object.hasOwn(titles, name) ? name : 'dashboard';
   for (const key of views) byId('workspace-' + key).hidden = key !== view;
-  byId('workspace-status').hidden = true;
+  const status = byId('workspace-status');
+  const unknownView = name && view === 'dashboard' && name !== 'dashboard';
+  status.textContent = unknownView ? 'That demo link did not match a walkthrough. Choose one below.' : '';
+  status.hidden = !unknownView;
   const title = byId('workspace-title');
   title.textContent = currentCase?.title ?? titles[view];
   const active = view === 'scenario' ? 'incidents' : view;
@@ -476,7 +479,8 @@ function route() {
     inventory();
   }
   if (view === 'incidents') {
-    filter = params.get('view') ?? 'all';
+    const requested = params.get('view');
+    filter = ['open', 'verified'].includes(requested) ? requested : 'all';
     incidents();
   }
   if (view === 'dashboard') dashboard();
@@ -559,6 +563,10 @@ byId('reset-workspace').addEventListener('click', () => {
   status.textContent = 'Workspace reset. All scenarios are ready to replay.';
   status.hidden = false;
   byId('reset-workspace').focus();
+});
+document.querySelector('.skip-link').addEventListener('click', event => {
+  event.preventDefault();
+  byId('main').focus();
 });
 byId('reset-workspace').disabled = false;
 window.addEventListener('hashchange', route);

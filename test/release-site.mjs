@@ -160,6 +160,11 @@ assert.match(dashboard.headers.get('Content-Security-Policy'), /script-src 'self
 const dashboardHtml = await dashboard.text();
 assert.match(dashboardHtml, /id="workspace-title" tabindex="-1">Trust dashboard/);
 assert.match(dashboardHtml, /href="\/demo\/" id="checkout-feature-action">Work the checkout incident/);
+const featuredWalkthroughs = /<section class="workspace-feature"[^>]*>([\s\S]*?)<\/section>/.exec(dashboardHtml)?.[1];
+const walkthroughCatalog = /<details class="workspace-walkthroughs">([\s\S]*?)<\/details>/.exec(dashboardHtml)?.[1];
+assert.equal(featuredWalkthroughs?.match(/<a /g)?.length, 2);
+assert.equal(walkthroughCatalog?.match(/<a /g)?.length, 13);
+
 assert.match(get('/demo/workspace.mjs').headers.get('Content-Type'), /^text\/javascript/);
 assert.match(get('/demo/workspace-data.mjs').headers.get('Content-Type'), /^text\/javascript/);
 assert.match(dashboardHtml, /href="#integrations">Explore integration records<\/a>/);
