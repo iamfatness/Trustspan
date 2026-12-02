@@ -109,6 +109,16 @@ The same connected fixture generation also records `delegated-agent-action.json`
 node test/control/verify-delegated-action.mjs /path/to/delegated-agent-action.json "$(cat /path/to/SOURCE_COMMIT)"
 ```
 
+## Verify coordinator upgrade persistence
+
+The install runner verifies the attested RC 23 chart and image before deploying the published coordinator in a disposable Kubernetes cluster. It writes a deliberately blocked release, upgrades the Helm release to the candidate, and checks that the new pod uses the same persistent claim. The runner compares the signed history and checkpoint before and after the upgrade and verifies a new signed release written by the candidate. This is **owned staging** evidence for the coordinator's release journal.
+
+Download the `trustspan-coordinator-upgrade` workflow artifact and verify it offline with the candidate checkout.
+
+```sh
+node test/control/coordinator-upgrade.mjs verify /path/to/coordinator-upgrade.json "$(cat /path/to/SOURCE_COMMIT)"
+```
+
 ## Verify a graph source refresh
 
 The signed fixture `graph-source-refresh.json` traces checkout through a queue, a workload, a service account, and a federation issuer. It also traces consumers of the issuer key across checkout and returns. Refreshing the deployment inventory removes its old artifact link while retaining the queue relationship from the mesh collector. Partial and stale mesh reports lower confidence in the checkout route. A complete refresh signed by the [standalone adapter example](../fixtures/sign-graph-source.mjs) restores it while independent federation evidence remains current and the external partner remains Unknown.
