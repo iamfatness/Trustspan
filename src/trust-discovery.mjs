@@ -260,22 +260,51 @@ export async function preflightServiceNow(config, { fetcher = fetch, env = proce
   const { cmdb, relationships } = await fetchCmdb({ ...config, ciIds, relationshipDepth: 0 }, fetcher, token);
   const byId = new Map(cmdb.map(ci => [ci.id, ci]));
   const entry = byId.get(ciIds[0]);
+  const entryEntity = serviceCorrelation(config.entryEntity);
   let entryCorrelation;
-  if (config.entryEntity) {
-    const entity = serviceCorrelation(config.entryEntity);
+  if (entryEntity) {
     if (!entry?.externalId) entryCorrelation = 'unknown';
-    else if (serviceCorrelation(entry.externalId) !== entity) entryCorrelation = 'mismatch';
-    else entryCorrelation = cmdb.some(ci => ci.id !== entry.id && serviceCorrelation(ci.externalId) === entity) ? 'ambiguous' : 'matched';
+    else if (serviceCorrelation(entry.externalId) !== entryEntity) entryCorrelation = 'mismatch';
+    else entryCorrelation = cmdb.some(ci => ci.id !== entry.id && serviceCorrelation(ci.externalId) === entryEntity) ? 'ambiguous' : 'matched';
   }
   const observedLinks = new Set(relationships.map(link => hash([link.from, link.to, link.typeId])));
   return {
     schemaVersion: 1, origin: base, entryCiId: ciIds[0],
-    ...(entryCorrelation && { entryCorrelation }),
+    ...(entryCorrelation && { entryEntity, entryCorrelation }),
     ownershipReady: ciIds.every(id => byId.get(id)?.owner && byId.get(id)?.support),
     cis: ciIds.map(id => ({ id, visible: byId.has(id), ownerId: byId.get(id)?.owner?.id ?? null,
       supportGroupId: byId.get(id)?.support?.id ?? null })),
     links: expectedLinks.map(({ from, to, typeId }) => ({ from, to, typeId,
       status: !byId.has(from) || !byId.has(to) ? 'unknown' : observedLinks.has(hash([from, to, typeId])) ? 'observed' : 'missing' })),
+  };
+}
+
+export function reviewPilotConnectors(dynatrace, serviceNow) {
+  assert.ok(dynatrace?.schemaVersion === 1 && typeof dynatrace.entity === 'string' && smartscapeService.test(dynatrace.entity) &&
+    dynatrace.serviceVisible === true && ['observed', 'unknown'].includes(dynatrace.traceCoverage),
+  'Supply the Dynatrace ingress preflight result');
+  assert.ok(serviceNow?.schemaVersion === 1 && typeof serviceNow.entryCiId === 'string' && sysId.test(serviceNow.entryCiId) &&
+    typeof serviceNow.ownershipReady === 'boolean' && Array.isArray(serviceNow.links),
+  'Supply the ServiceNow CI preflight result');
+  const entryEntity = serviceCorrelation(serviceNow.entryEntity);
+  const ingressEntity = serviceCorrelation(dynatrace.entity);
+  let ingressCorrelation = 'unknown';
+  if (entryEntity !== undefined) {
+    assert.ok(typeof entryEntity === 'string' && smartscapeService.test(entryEntity) &&
+      ['matched', 'ambiguous', 'mismatch', 'unknown'].includes(serviceNow.entryCorrelation), 'Invalid ServiceNow ingress correlation');
+    ingressCorrelation = entryEntity === ingressEntity ? serviceNow.entryCorrelation : 'mismatch';
+  }
+  const linksNeedingReview = serviceNow.links.map(link => {
+    requireShape(link, ['from', 'to', 'typeId', 'status']);
+    assert.ok([link.from, link.to, link.typeId].every(id => typeof id === 'string' && sysId.test(id)) &&
+      ['observed', 'missing', 'unknown'].includes(link.status), 'Invalid ServiceNow relationship check');
+    return link;
+  }).filter(link => link.status !== 'observed');
+  return {
+    ingressEntity, entryCiId: serviceNow.entryCiId, ingressCorrelation, ownershipReady: serviceNow.ownershipReady,
+    traceCoverage: dynatrace.traceCoverage,
+    linksNeedingReview,
+    preflightSha256: { dynatrace: hash(dynatrace), serviceNow: hash(serviceNow) },
   };
 }
 

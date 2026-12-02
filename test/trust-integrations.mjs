@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { discoveryWorker } from '../src/trust-integrations.mjs';
-import { discoverWorkflows, fetchDiscovery, preflightDynatrace, preflightServiceNow } from '../src/trust-discovery.mjs';
+import { discoverWorkflows, fetchDiscovery, preflightDynatrace, preflightServiceNow, reviewPilotConnectors } from '../src/trust-discovery.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 
 const targets = ['north', 'south', 'east', 'west', 'central', 'sandbox'];
@@ -294,12 +294,24 @@ const cmdbFixture = ({ full = false, entryEntity = entity, partnerEntity = '', s
 };
 const limitedCmdb = await preflightServiceNow(cmdbPreflight, { env: preflightEnv, fetcher: cmdbFixture() });
 assert.equal(limitedCmdb.ownershipReady, false);
+assert.equal(limitedCmdb.entryEntity, entity);
 assert.equal(limitedCmdb.entryCorrelation, 'matched');
 assert.deepEqual(limitedCmdb.cis.map(row => [row.id, row.visible, row.supportGroupId]), [
   [ingressCi, true, groupId], [partnerCi, true, null], [orderCi, false, null],
 ]);
 assert.deepEqual(limitedCmdb.links.map(link => link.status), ['observed', 'unknown']);
 assert.equal(cmdbCalls.length, 2);
+const connectorReview = reviewPilotConnectors(preflightResult, limitedCmdb);
+assert.equal(connectorReview.ingressCorrelation, 'matched');
+assert.equal(connectorReview.traceCoverage, 'unknown');
+assert.equal(connectorReview.ownershipReady, false);
+assert.deepEqual(connectorReview.linksNeedingReview, [limitedCmdb.links[1]]);
+assert.equal(reviewPilotConnectors(preflightResult, { ...limitedCmdb, entryEntity: undefined }).ingressCorrelation, 'unknown');
+const differentEntity = 'SERVICE-0000000000000000';
+const differentIngress = await preflightServiceNow({ ...cmdbPreflight, entryEntity: differentEntity },
+  { env: preflightEnv, fetcher: cmdbFixture({ full: true, entryEntity: differentEntity }) });
+assert.equal(differentIngress.entryCorrelation, 'matched');
+assert.equal(reviewPilotConnectors(preflightResult, differentIngress).ingressCorrelation, 'mismatch');
 cmdbCalls = [];
 const { tokenEnv: serviceNowTokenEnv, ...cmdbConnection } = cmdbPreflight;
 const fullCmdb = await preflightServiceNow({
@@ -334,6 +346,7 @@ assert.ok(mixedGraph.workflows[0].edges.some(edge => edge.sources.includes('cmdb
 const duplicate = pilotFixture({ partnerEntity: entity });
 const duplicatePreflight = await preflightServiceNow(cmdbPreflight, { env: preflightEnv, fetcher: duplicate });
 assert.equal(duplicatePreflight.entryCorrelation, 'ambiguous');
+assert.equal(reviewPilotConnectors(oauthResult, duplicatePreflight).ingressCorrelation, 'ambiguous');
 const duplicateData = await fetchDiscovery(pilotDiscovery, { env: preflightEnv, fetcher: duplicate });
 const duplicateGraph = discoverWorkflows(pilotDiscovery, duplicateData);
 assert.equal(duplicateGraph.workflows[0].entry.ci, null);
