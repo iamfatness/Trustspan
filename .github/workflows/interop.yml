@@ -20,12 +20,16 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: maven
+          cache-dependency-path: |
+            java/pom.xml
+            test/control/resolve-java-dependencies.sh
       - name: Install the pinned XML parser
         run: npm ci --ignore-scripts
       - name: Exercise HTTPS server authentication policy
         run: node --test test/https-assessment.mjs
       - name: Resolve pinned Bouncy Castle dependencies
-        run: mvn -B -ntp -f java/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.9.0:copy-dependencies
+        run: bash test/control/resolve-java-dependencies.sh
       - name: Run the OpenSSL baseline
         run: node src/interop.mjs --openssl-only
       - name: Run and record two-stack conformance

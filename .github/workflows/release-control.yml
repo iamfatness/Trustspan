@@ -1,7 +1,7 @@
 name: Release control plane
 on:
   pull_request:
-    paths: ['src/release-*.mjs', 'src/ca-retirement.mjs', 'src/trust-*.mjs', 'src/trust-graph-source.v1.schema.json', 'fixtures/graph-source.v1.json', 'fixtures/sign-graph-source.mjs', 'src/trust-*.ps1', 'src/trust-*.cs', 'src/operator-evidence.mjs', 'console/**', 'test/ca-retirement-preview.mjs', 'test/trust-*.mjs', 'test/release-control*', 'test/release-backup.mjs', 'test/control/**', 'package.json', 'package-lock.json', '.github/workflows/release-control.yml']
+    paths: ['src/release-*.mjs', 'src/ca-retirement.mjs', 'src/trust-*.mjs', 'src/trust-graph-source.v1.schema.json', 'fixtures/graph-source.v1.json', 'fixtures/sign-graph-source.mjs', 'src/trust-*.ps1', 'src/trust-*.cs', 'src/operator-evidence.mjs', 'console/**', 'test/ca-retirement-preview.mjs', 'test/trust-*.mjs', 'test/release-control*', 'test/release-backup.mjs', 'test/control/**', 'package.json', 'package-lock.json', 'java/pom.xml', '.github/workflows/release-control.yml']
   workflow_dispatch:
   workflow_call:
 permissions:
@@ -158,23 +158,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: maven
+          cache-dependency-path: |
+            java/pom.xml
+            test/control/resolve-java-dependencies.sh
       - name: Install observer and staging dependencies
         run: |
           set -euo pipefail
           npm ci --ignore-scripts
           go install sigs.k8s.io/kind@v0.33.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-          maven_log="$RUNNER_TEMP/trustspan-maven.log"
-          for attempt in 1 2 3; do
-            if mvn -B -ntp -U -f java/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.9.0:copy-dependencies |& tee "$maven_log"; then
-              break
-            fi
-            maven_output=$(< "$maven_log")
-            if [[ "$attempt" == 3 || ( "$maven_output" != *'status code: 429'* && "$maven_output" != *'Too Many Requests'* ) ]]; then
-              exit 1
-            fi
-            sleep "$((attempt * 15))"
-          done
+          bash test/control/resolve-java-dependencies.sh
           echo "TRUSTSPAN_BC_CLASSPATH=$PWD/java/target/dependency/*" >> "$GITHUB_ENV"
           echo "TRUSTSPAN_HTTPS_GATE=$RUNNER_TEMP/trustspan-release/build/https-gate" >> "$GITHUB_ENV"
       - name: Provision two independently configured staging environments

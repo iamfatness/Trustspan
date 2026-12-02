@@ -1,10 +1,10 @@
 name: Staging release gate
 on:
   pull_request:
-    paths: ['src/**', 'staging/https-gate/**', 'policies/**', 'test/staging-release.sh', 'test/export-staging-evidence.mjs', 'test/fetch-staging-baseline.sh', '.github/workflows/staging-release.yml']
+    paths: ['src/**', 'staging/https-gate/**', 'policies/**', 'test/staging-release.sh', 'java/pom.xml', 'test/control/resolve-java-dependencies.sh', 'test/export-staging-evidence.mjs', 'test/fetch-staging-baseline.sh', '.github/workflows/staging-release.yml']
   push:
     branches: [main]
-    paths: ['src/**', 'staging/https-gate/**', 'policies/**', 'test/staging-release.sh', 'test/export-staging-evidence.mjs', 'test/fetch-staging-baseline.sh', '.github/workflows/staging-release.yml']
+    paths: ['src/**', 'staging/https-gate/**', 'policies/**', 'test/staging-release.sh', 'java/pom.xml', 'test/control/resolve-java-dependencies.sh', 'test/export-staging-evidence.mjs', 'test/fetch-staging-baseline.sh', '.github/workflows/staging-release.yml']
   workflow_call:
     inputs:
       baseline_run_id:
@@ -53,6 +53,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: maven
+          cache-dependency-path: |
+            java/pom.xml
+            test/control/resolve-java-dependencies.sh
       - run: npm ci --ignore-scripts
       - name: Build the HTTPS observer
         if: matrix.profile != 'payment-signing-cutover'
@@ -68,7 +72,7 @@ jobs:
       - name: Prepare the Bouncy Castle receiver
         if: matrix.profile == 'payment-signing-cutover'
         run: |
-          mvn -B -ntp -f java/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.9.0:copy-dependencies
+          bash test/control/resolve-java-dependencies.sh
           echo "TRUSTSPAN_BC_CLASSPATH=$PWD/java/target/dependency/*" >> "$GITHUB_ENV"
       - name: Retrieve the approved baseline
         if: inputs.baseline_run_id != '' || vars.TRUSTSPAN_APPROVED_BASELINE_RUN_ID != ''

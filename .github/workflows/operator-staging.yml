@@ -1,10 +1,10 @@
 name: Operator staging
 on:
   pull_request:
-    paths: ['src/operator-*.mjs', 'staging/https-gate/**', 'test/operator-*', 'policies/operator-*.json', '.github/workflows/operator-staging.yml']
+    paths: ['src/operator-*.mjs', 'staging/https-gate/**', 'test/operator-*', 'java/pom.xml', 'test/control/resolve-java-dependencies.sh', 'policies/operator-*.json', '.github/workflows/operator-staging.yml']
   push:
     branches: [main]
-    paths: ['src/operator-*.mjs', 'staging/https-gate/**', 'test/operator-*', 'policies/operator-*.json', '.github/workflows/operator-staging.yml']
+    paths: ['src/operator-*.mjs', 'staging/https-gate/**', 'test/operator-*', 'java/pom.xml', 'test/control/resolve-java-dependencies.sh', 'policies/operator-*.json', '.github/workflows/operator-staging.yml']
   workflow_call:
 permissions:
   contents: read
@@ -91,6 +91,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: maven
+          cache-dependency-path: |
+            java/pom.xml
+            test/control/resolve-java-dependencies.sh
       - run: npm ci --ignore-scripts
       - name: Build the observer
         if: matrix.profile == 'upload-rotation'
@@ -100,7 +104,7 @@ jobs:
       - name: Prepare the Java receiver
         if: matrix.profile == 'payment-signing'
         run: |
-          mvn -B -ntp -f java/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.9.0:copy-dependencies
+          bash test/control/resolve-java-dependencies.sh
           echo "TRUSTSPAN_BC_CLASSPATH=$PWD/java/target/dependency/*" >> "$GITHUB_ENV"
       - name: Run adapter conformance
         run: |
