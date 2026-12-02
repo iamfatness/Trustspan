@@ -7,6 +7,9 @@ import { verificationScope } from '../src/release-journal.mjs';
 import { issuerApproval } from '../src/trust-issuer-actions.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
 import { verifyTransitionCoverage } from '../src/trust-transition-coverage.mjs';
+import { verifyGraphSourceRecovery } from '../src/trust-graph-source-review.mjs';
+import { verifyFederatedCache } from '../src/trust-federated-cache.mjs';
+import { verifyReloadReview } from '../src/trust-reload-review.mjs';
 import { verifyPartnerOutage } from './control/verify-partner-outage.mjs';
 import { verifyArtifactRecovery, verifyEmergencyRotation } from './control/verify-recovery-scenarios.mjs';
 import { verifyDelegatedAction } from './control/verify-delegated-action.mjs';
@@ -50,6 +53,51 @@ assert.ok(html.includes('href="' + archivePath + '"'));
 const archive = verifyMonitoringArchive(await get(archivePath).json(), '8c6e0557901bda40604a17898696a6b0f71b9681');
 assert.deepEqual(archive.targets, ['external', 'internal']);
 assert.equal(archive.recoveryVerified, true);
+const graphPath = '/evidence/graph-source-refresh.json';
+const reloadPath = '/evidence/process-reload-drill.json';
+for (const route of [graphPath, reloadPath]) assert.ok(html.includes('href="' + route + '"'));
+const graphEvidence = await get(graphPath).json();
+const graphScope = verificationScope(graphEvidence.verification);
+const { payload: graph } = openSignedEnvelope(graphEvidence.evidence, 'graph-source-refresh', [graphScope.coordinator]);
+assert.equal(graph.evidenceClass, 'fixture');
+assert.equal(graph.sourceRevision, 'dba393dcc96720f9bb7a7818f5b8736163320260');
+const sourceRecovery = verifyGraphSourceRecovery('mesh-east', {
+  baseline: graph.beforeExpiry, expired: graph.stale, restored: graph.restored,
+}, graphScope);
+assert.ok(sourceRecovery.relationships.some(item => item.relation === 'publishes-to'));
+assert.equal(verifyTrustExport(graph.forward, 'trust-graph-impact', graphScope).queryMeasurement.includedWorkflows, 1);
+const reloadEvidence = await get(reloadPath).json();
+const reloadScope = verificationScope(reloadEvidence.verification);
+const { payload: reload } = openSignedEnvelope(reloadEvidence.evidence, 'process-reload-drill', [reloadScope.coordinator]);
+assert.equal(reload.evidenceClass, 'fixture');
+assert.equal(reload.sourceRevision, graph.sourceRevision);
+const reloadReview = verifyReloadReview({
+  schemaVersion: 1, workflow: reload.workflow, version: reload.version, policy: reload.policy,
+  consumer: reload.consumer, previousDigest: reload.oldDigest, replacementDigest: reload.newDigest,
+}, { before: reload.states.awaitingLoad, after: reload.states.ready, beforeImpact: reload.impact.before, afterImpact: reload.impact.after }, reloadScope);
+assert.deepEqual(reloadReview.remainingImpact.map(item => item.supportGroup), ['partner-support']);
+assert.equal(verifyTrustExport(reload.states.lostCollector, 'trust-consumer-report', reloadScope).ready, 0);
+const upgradePath = '/evidence/coordinator-upgrade.json';
+assert.ok(html.includes('href="' + upgradePath + '"'));
+const upgradeEvidence = await get(upgradePath).json();
+const upgradeScope = verificationScope(upgradeEvidence.verification);
+const { payload: upgrade } = openSignedEnvelope(upgradeEvidence.evidence, 'coordinator-upgrade', [upgradeScope.coordinator]);
+assert.equal(upgrade.evidenceClass, 'owned-staging');
+assert.equal(upgrade.sourceRevision, graph.sourceRevision);
+assert.deepEqual(upgrade.before, upgrade.after);
+assert.equal(verifyTrustExport(upgrade.workflow.recovered, 'trust-incident', upgradeScope).recoveryVerified, true);
+const { payload: upgradePending } = openSignedEnvelope(upgrade.workflow.pending, 'workflow-health', [upgradeScope.coordinator]);
+assert.equal(upgradePending.incident.open, true);
+const cachePath = '/evidence/federated-verifier-refresh.json';
+assert.ok(html.includes('href="' + cachePath + '"'));
+const cacheEvidence = await get(cachePath).json();
+const cacheScope = verificationScope(cacheEvidence.verification);
+const { payload: cache } = openSignedEnvelope(cacheEvidence.evidence, 'federated-verifier-refresh', [cacheScope.coordinator]);
+assert.equal(cache.evidenceClass, 'fixture');
+assert.equal(cache.sourceRevision, graph.sourceRevision);
+assert.deepEqual(verifyFederatedCache(cache.staleCacheEvidence, cache.stale, cacheScope).credentials, [cache.retiredCredentialSha256]);
+assert.ok(verifyFederatedCache(cache.refreshedCacheEvidence, cache.awaitingOutcome, cacheScope).credentials.includes(cache.successorCredentialSha256));
+assert.equal(verifyTrustExport(cache.recovered, 'trust-incident', cacheScope).recoveryVerified, true);
 assert.match(html, /href="\/evidence\/delegated-agent-action\.json"/);
 const delegatedAction = get('/evidence/delegated-agent-action.json');
 assert.equal(delegatedAction.status, 200);
@@ -91,6 +139,8 @@ console.log('Public baseline and regression are linked and refer to the same com
 
 const home = await get('/').text();
 assert.match(home, /href="\/demo\/dashboard\/">Try the demo<\/a>/);
+assert.match(home, /href="\/demo\/dashboard\/#coverage"/);
+assert.match(home, /href="\/demo\/dashboard\/#delegated-agent"/);
 const dashboard = get('/demo/dashboard/');
 assert.equal(dashboard.status, 200);
 assert.equal(get('/demo/dashboard').headers.get('location'), 'https://trustspan.app/demo/dashboard/');
@@ -103,6 +153,7 @@ assert.match(get('/demo/workspace-data.mjs').headers.get('Content-Type'), /^text
 assert.match(dashboardHtml, /href="#integrations">Explore integration records<\/a>/);
 assert.match(dashboardHtml, /href="#partner">Recover a pending partner order<\/a>/);
 assert.match(dashboardHtml, /href="#transition">TLS transition<\/a>/);
+assert.match(dashboardHtml, /href="#coverage">Trust coverage<\/a>/);
 assert.match(dashboardHtml, /href="\/evidence\/negotiated-transition\.json"/);
 const partnerScenario = scenarios.find(scenario => scenario.id === 'partner');
 assert.equal(partnerScenario.evidenceLink, '/evidence/partner-order-outage.json');
@@ -114,6 +165,10 @@ assert.equal(restoreScenario.evidenceLink, archivePath);
 assert.equal(scenarioStatus(restoreScenario, { 'monitoring-restore': 3 }).status, 'Held · one target still pending');
 assert.equal(scenarioStatus(restoreScenario, { 'monitoring-restore': 4 }).status, 'Monitoring ready · checkout incident open');
 assert.equal(scenarioStatus(restoreScenario, { 'monitoring-restore': 5 }).tone, 'verified');
+const upgradeScenario = scenarios.find(scenario => scenario.id === 'coordinator-upgrade');
+assert.equal(upgradeScenario.evidenceLink, upgradePath);
+assert.equal(scenarioStatus(upgradeScenario, { 'coordinator-upgrade': 3 }).status, 'Open · order proof pending');
+assert.equal(scenarioStatus(upgradeScenario, { 'coordinator-upgrade': 4 }).tone, 'verified');
 for (const [id, evidenceLink] of [['federation', federatedAccessPath], ['delegated-agent', '/evidence/delegated-agent-action.json']]) {
   const scenario = scenarios.find(candidate => candidate.id === id);
   assert.ok(dashboardHtml.includes('href="#' + id + '"'));

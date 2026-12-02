@@ -1,11 +1,11 @@
-import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs?v=monitoring-restore';
+import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs?v=trust-coverage';
 
 import { demoConnectors, integrationRecords, integrationFields } from './integration-data.mjs?v=digicert-lifecycle';
 
 const byId = id => document.getElementById(id);
-const views = ['dashboard', 'incidents', 'inventory', 'transition', 'integrations', 'scenario'];
+const views = ['dashboard', 'incidents', 'inventory', 'coverage', 'transition', 'integrations', 'scenario'];
 const titles = { dashboard: 'Trust dashboard', incidents: 'Incidents and changes', inventory: 'Estate inventory',
-  transition: 'TLS transition', integrations: 'Integrations' };
+  coverage: 'Trust coverage', transition: 'TLS transition', integrations: 'Integrations' };
 const kinds = [...new Set(assets.map(row => row.kind))].sort();
 const [search, kind, environment] = ['asset-search', 'asset-kind', 'asset-environment'].map(byId);
 let filter = 'all';
@@ -20,6 +20,7 @@ let selectedConnector;
 let selectedIntegration;
 const transitionObserver = byId('transition-observer');
 let transitionRequest;
+const coverageRequests = new Map();
 
 function add(parent, tag, text, className) {
   const node = document.createElement(tag);
@@ -161,6 +162,114 @@ function signedPayload(envelope) {
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
+async function fetchEvidence(path) {
+  const response = await fetch('/evidence/' + path);
+  if (!response.ok) throw new Error('Unable to load signed fixture');
+  return response.json();
+}
+
+function renderGraphCheckpoint(fixture, checkpoint) {
+  const record = signedPayload(fixture[checkpoint]);
+  const { graph, input, result } = record;
+  const match = result.matches.find(item => input.direction === 'dependencies'
+    ? item.node.kind === 'credential' : item.node.ref === 'entry:checkout');
+  const partner = result.matches.find(item => item.node.ref === 'partner-settlement');
+  const names = new Map(graph.nodes.map(node => [node.id, node.name]));
+  const edges = new Map(graph.edges.map(edge => [edge.id, edge]));
+  let next = result.subject.id;
+  const path = [names.get(next)];
+  for (const edgeId of match.route) {
+    const edge = edges.get(edgeId);
+    next = edge.from === next ? edge.to : edge.from;
+    path.push(names.get(next));
+  }
+  const confidence = { confirmed: 'Confirmed', potential: 'Potential', unknown: 'Unknown' };
+  const source = graph.evidenceSources.find(item => item.id === 'mesh-east');
+  const coverage = { current: 'Current', partial: 'Partial', stale: 'Expired' };
+  factList(byId('graph-fixture-facts'), [
+    ['Dependency path', path.join(' → ')], ['Path confidence', confidence[match.confidence]],
+    ['Mesh source coverage', coverage[source.status]], ['Freshness window', source.maxAgeSeconds + ' seconds'],
+    [partner.node.name, confidence[partner.confidence]], ['Workflow owner', graph.owner.name],
+  ]);
+}
+
+function renderReloadCheckpoint(fixture, checkpoint) {
+  const report = signedPayload(fixture.states[checkpoint]);
+  const consumer = report.consumers.find(item => item.rule.id === fixture.consumer);
+  const partner = report.consumers.find(item => item.rule.id === fixture.partner);
+  const remainingImpact = signedPayload(fixture.impact.after).workflows.flatMap(item => item.matches);
+  const partnerOwner = remainingImpact.find(item => item.path.id === partner.rule.path)?.owner?.name;
+  const readiness = { 'loaded-different-digest': 'Predecessor still loaded', 'exercised-different-digest': 'Replacement use pending',
+    ready: 'Ready', 'loaded-unknown': 'Unknown' };
+  const stage = name => {
+    const digest = consumer.stages[name].event?.digest;
+    return digest === fixture.newDigest ? 'Replacement' : digest === fixture.oldDigest ? 'Predecessor' : 'Unknown';
+  };
+  factList(byId('reload-fixture-facts'), [
+    ['Verifier readiness', readiness[consumer.status]], ['Issued', stage('issued')], ['Distributed', stage('distributed')],
+    ['Loaded', stage('loaded')], ['Exercised', stage('exercised')], ['Observer', consumer.rule.vantage],
+    ['External settlement', partner.stages.exercised.status === 'source-unenrolled' ? 'Unknown' : partner.stages.exercised.status],
+    ['External owner', partnerOwner ?? 'Unknown'],
+  ]);
+}
+
+function renderCbomCheckpoint(report, checkpoint) {
+  const [moment, target] = checkpoint.split(':');
+  const { bom } = signedPayload(report[moment].find(item => item.target === target).cbom);
+  const properties = new Map(bom.services[0].properties.map(item => [item.name, item.value]));
+  const byUse = use => bom.components.find(item => item.properties?.some(property =>
+    property.name === 'trustspan:use' && property.value === use));
+  const leaf = bom.components.find(item => item.cryptoProperties.assetType === 'certificate');
+  const publicKey = byUse('server-public-key');
+  const keyBits = publicKey.properties.find(item => item.name === 'trustspan:rsa-modulus-bits')?.value;
+  factList(byId('cbom-fixture-facts'), [
+    ['Certificate fingerprint', leaf.hashes[0].content.slice(0, 12)],
+    ['Server public key', publicKey.name.toUpperCase() + (keyBits ? ' · ' + keyBits + ' bits' : '')],
+    ['Certificate signature OID', byUse('certificate-signature').name], ['Key establishment', byUse('key-establishment').name],
+    ['TLS coverage', properties.get('trustspan:tls-coverage')], ['Export format', bom.bomFormat + ' ' + bom.specVersion],
+  ]);
+}
+
+function renderCacheCheckpoint(fixture, checkpoint) {
+  const report = signedPayload(fixture[checkpoint]);
+  const paths = report.paths ?? report.checks.at(-1).paths;
+  const affected = paths.find(path => path.path.id === fixture.affected);
+  const control = paths.find(path => path.path.id === fixture.control);
+  const cache = checkpoint === 'stale' ? fixture.staleCache : fixture.refreshedCache;
+  const state = { failed: 'Failed', missing: 'Pending', passed: 'Passed', accepted: 'Accepted', unverified: 'Unverified', rejected: 'Rejected' };
+  factList(byId('cache-fixture-facts'), [
+    ['Successor key cached', cache.credentials.includes(fixture.successorCredentialSha256) ? 'Yes' : 'No'],
+    ['Verifier decision', state[affected.decisions[0].status]], ['Affected checkout', state[affected.outcome.status]],
+    ['Control checkout', state[control.outcome.status]], ['Retired key check', state[affected.decisions[1].status]],
+    ['Incident', checkpoint === 'recovered' ? 'Recovery verified' : 'Open'],
+  ]);
+}
+
+function showCoverage() {
+  for (const [id, path, render] of [
+    ['graph', 'graph-source-refresh.json', renderGraphCheckpoint], ['reload', 'process-reload-drill.json', renderReloadCheckpoint],
+    ['cbom', 'emergency-rotation.json', renderCbomCheckpoint],
+    ['cache', 'federated-verifier-refresh.json', renderCacheCheckpoint],
+  ]) {
+    if (coverageRequests.has(id)) continue;
+    const prefix = id + '-fixture-';
+    const status = byId(prefix + 'status');
+    const checkpoint = byId(prefix + 'checkpoint');
+    status.textContent = 'Loading the signed fixture…';
+    coverageRequests.set(id, fetchEvidence(path).then(document => {
+      const fixture = document.evidence ? signedPayload(document.evidence) : document;
+      const renderSelected = () => render(fixture, checkpoint.value);
+      renderSelected();
+      checkpoint.addEventListener('change', renderSelected);
+      byId(prefix + 'results').hidden = false;
+      status.textContent = '';
+    }).catch(() => {
+      coverageRequests.delete(id);
+      status.textContent = 'The fixture could not load. Reopen this view to retry.';
+    }));
+  }
+}
+
 function renderTransition(report) {
   const cohort = report.cohorts.find(item => item.vantage === transitionObserver.value);
   const counts = cohort?.counts ?? report.totals;
@@ -178,9 +287,7 @@ function showTransition() {
   if (transitionRequest) return;
   const status = byId('transition-status');
   status.textContent = 'Loading the signed fixture…';
-  transitionRequest = fetch('/evidence/negotiated-transition.json').then(async response => {
-    if (!response.ok) throw new Error('Unable to load TLS fixture');
-    const { evidence } = await response.json();
+  transitionRequest = fetchEvidence('negotiated-transition.json').then(({ evidence }) => {
     const fixture = signedPayload(evidence);
     const report = signedPayload(fixture.report);
     for (const cohort of report.cohorts) transitionObserver.add(new Option(cohort.vantage, cohort.vantage));
@@ -318,7 +425,10 @@ function showCase(feedback = '') {
   }
   const fixtureLink = byId('case-signed-fixture');
   fixtureLink.closest('p').hidden = !currentCase.evidenceLink;
-  if (currentCase.evidenceLink) fixtureLink.href = currentCase.evidenceLink;
+  if (currentCase.evidenceLink) {
+    fixtureLink.href = currentCase.evidenceLink;
+    fixtureLink.textContent = currentCase.evidenceLabel ?? 'Open the signed fixture';
+  }
   byId('case-export').hidden = !complete;
   byId('case-history').hidden = !step;
   const timeline = byId('case-timeline');
@@ -370,6 +480,7 @@ function route() {
     incidents();
   }
   if (view === 'dashboard') dashboard();
+  if (view === 'coverage') showCoverage();
   if (view === 'transition') showTransition();
   if (view === 'integrations') showIntegrations(params);
   if (view === 'integrations' && params.has('record') && selectedIntegration) {

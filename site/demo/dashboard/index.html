@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/demo/console.css">
   <link rel="stylesheet" href="/demo/checkout.css?v=console">
   <link rel="stylesheet" href="/demo/workspace.css?v=tls-transition">
-  <script type="module" src="/demo/workspace.mjs?v=monitoring-restore"></script>
+  <script type="module" src="/demo/workspace.mjs?v=trust-coverage"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
@@ -29,6 +29,7 @@
         <a href="#dashboard" aria-current="page">Dashboard</a>
         <a href="#incidents">Incidents and changes</a>
         <a href="#inventory">Estate inventory</a>
+        <a href="#coverage">Trust coverage</a>
         <a href="#transition">TLS transition</a>
         <a href="#integrations">Integrations</a>
         <a href="/demo/cirg/">Risk recommendations</a>
@@ -91,6 +92,80 @@
             <h2 id="asset-title"></h2>
             <dl class="incident-facts" id="asset-facts"></dl>
             <a id="asset-case" href="#incidents" hidden>Open related case</a>
+          </section>
+        </div>
+      </section>
+      <section id="workspace-coverage" aria-labelledby="workspace-title" hidden>
+        <p>Follow a checkout dependency as its source expires. Inspect what verifiers load and use during a key rollover, and compare cryptographic inventory before and after rotation.</p>
+        <div class="demo-grid">
+          <section class="incident-detail" aria-labelledby="graph-fixture-title">
+            <h2 id="graph-fixture-title">Directed dependency graph</h2>
+            <p id="graph-fixture-status" class="notice" role="status"></p>
+            <div id="graph-fixture-results" hidden>
+              <div class="trust-field">
+                <label for="graph-fixture-checkpoint">Query and checkpoint</label>
+                <select id="graph-fixture-checkpoint">
+                  <option value="study">Consumers · current snapshot</option>
+                  <option value="partial">Consumers · partial snapshot</option>
+                  <option value="stale">Consumers · expired snapshot</option>
+                  <option value="restored">Consumers · refreshed snapshot</option>
+                  <option value="forward">Dependencies · current snapshot</option>
+                </select>
+              </div>
+              <dl class="incident-facts" id="graph-fixture-facts" aria-live="polite"></dl>
+            </div>
+            <p><a href="/evidence/graph-source-refresh.json">Open the signed graph fixture</a></p>
+          </section>
+          <section class="incident-detail" aria-labelledby="reload-fixture-title">
+            <h2 id="reload-fixture-title">Consumer reload and exercise</h2>
+            <p id="reload-fixture-status" class="notice" role="status"></p>
+            <div id="reload-fixture-results" hidden>
+              <div class="trust-field">
+                <label for="reload-fixture-checkpoint">Consumer checkpoint</label>
+                <select id="reload-fixture-checkpoint">
+                  <option value="awaitingLoad">Replacement delivered</option>
+                  <option value="awaitingUse">Verifier reloaded</option>
+                  <option value="ready">Replacement exercised</option>
+                  <option value="lostCollector">Collector unavailable</option>
+                </select>
+              </div>
+              <dl class="incident-facts" id="reload-fixture-facts" aria-live="polite"></dl>
+            </div>
+            <p><a href="/evidence/process-reload-drill.json">Open the signed reload fixture</a></p>
+          </section>
+          <section class="incident-detail" aria-labelledby="cbom-fixture-title">
+            <h2 id="cbom-fixture-title">Checkout cryptographic inventory</h2>
+            <p id="cbom-fixture-status" class="notice" role="status"></p>
+            <div id="cbom-fixture-results" hidden>
+              <div class="trust-field">
+                <label for="cbom-fixture-checkpoint">Rotation inventory checkpoint</label>
+                <select id="cbom-fixture-checkpoint">
+                  <option value="before:rotation-east">East · before retirement</option>
+                  <option value="after:rotation-east">East · after retirement</option>
+                  <option value="before:rotation-west">West · before retirement</option>
+                  <option value="after:rotation-west">West · after retirement</option>
+                </select>
+              </div>
+              <dl class="incident-facts" id="cbom-fixture-facts" aria-live="polite"></dl>
+            </div>
+            <p><a href="/evidence/emergency-rotation.json">Open the signed rotation and CycloneDX evidence</a></p>
+          </section>
+          <section class="incident-detail" aria-labelledby="cache-fixture-title">
+            <h2 id="cache-fixture-title">Federated signing-key cache</h2>
+            <p id="cache-fixture-status" class="notice" role="status"></p>
+            <div id="cache-fixture-results" hidden>
+              <div class="trust-field">
+                <label for="cache-fixture-checkpoint">Federation checkpoint</label>
+                <select id="cache-fixture-checkpoint">
+                  <option value="stale">Stale cache</option>
+                  <option value="awaitingOutcome">Refreshed · checkout pending</option>
+                  <option value="awaitingRetirement">Checkout passed · retirement pending</option>
+                  <option value="recovered">Recovery verified</option>
+                </select>
+              </div>
+              <dl class="incident-facts" id="cache-fixture-facts" aria-live="polite"></dl>
+            </div>
+            <p><a href="/evidence/federated-verifier-refresh.json">Open the signed federation cache fixture</a></p>
           </section>
         </div>
       </section>

@@ -105,6 +105,21 @@
             <dd>A local rehearsal restores a digest-verified snapshot from a mounted archive. Both monitoring targets reconcile before fresh checkout evidence closes the original incident.</dd>
             <dd class="report-actions"><a href="/evidence/monitoring-archive-restore.json">Signed monitoring restore fixture</a> · <a href="/demo/dashboard/#monitoring-restore">Try the monitoring restore</a></dd>
           </div>
+          <div id="trust-coverage-fixtures">
+            <dt>Dependency confidence and verifier readiness</dt>
+            <dd>The graph fixture traces checkout to a federation key as a source becomes stale and refreshes. The reload fixture follows a replacement from delivery through verified use and records loss of readiness when coverage goes away.</dd>
+            <dd class="report-actions"><a href="/evidence/graph-source-refresh.json">Signed graph fixture</a> · <a href="/evidence/process-reload-drill.json">Signed reload fixture</a> · <a href="/demo/dashboard/#coverage">Explore trust coverage</a></dd>
+          </div>
+          <div id="federated-verifier-refresh">
+            <dt>Refresh a stale federated verifier</dt>
+            <dd>Signed cache observations record the missing successor key and its refresh. The incident stays open through checkout acknowledgment until a separate signed check rejects the retired credential.</dd>
+            <dd class="report-actions"><a href="/evidence/federated-verifier-refresh.json">Signed federation cache fixture</a> · <a href="/demo/dashboard/#coverage">Inspect the cache checkpoints</a></dd>
+          </div>
+          <div id="coordinator-upgrade">
+            <dt>Preserve an open checkout incident during an upgrade</dt>
+            <dd>Trustspan’s owned Kubernetes staging rehearsal preserves the persistent claim and signed histories through a Helm upgrade. A fresh application acknowledgment closes the original incident.</dd>
+            <dd class="report-actions"><a href="/evidence/coordinator-upgrade.json">Signed owned-staging upgrade report</a> · <a href="/demo/dashboard/#coordinator-upgrade">Try the upgrade rehearsal</a></dd>
+          </div>
           <div>
             <dt>Blocked supply-chain change and verified replacement</dt>
             <dd>A retired signer blocks a release. A separate deployment reports bytes that differ from the approved artifact, so the fixture rolls back. The report ties the blocked and installed bytes to their digests and verifies that the approved replacement passes checkout after consumers reload.</dd>

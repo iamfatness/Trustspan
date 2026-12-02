@@ -65,6 +65,8 @@ The current partner order fixture adds a signed enrollment to the earlier contro
 
 Visitors can work the partner acknowledgment, federated signing-key retirement, and delegated agent grant recovery cases on the public site. Each case links to its signed fixture. [Partner recovery](https://trustspan.app/demo/dashboard/#partner) · [Signing-key recovery](https://trustspan.app/demo/dashboard/#federation) · [Agent grant recovery](https://trustspan.app/demo/dashboard/#delegated-agent)
 
+The trust coverage view traces the checkout graph in both directions and shows how partial, expired, and refreshed source snapshots change path confidence. Its reload case compares issuance, distribution, effective load, use, and loss of collector coverage. [Explore trust coverage](https://trustspan.app/demo/dashboard/#coverage)
+
 The directed-graph fixture verifies forward and reverse impact through a queue and federation boundary. It also verifies the confidence changes after a source refresh, partial report, and expiry while the external partner remains Unknown. [Offline graph source refresh](candidate-package.md#verify-a-graph-source-refresh)
 
 ## Phase 2 fixture evidence
@@ -74,6 +76,8 @@ The Linux checkout drill captures delivery, effective reload, first verified use
 The public TLS transition view reads the signed fixture and filters its recorded counts by observer. [Compare the observers](https://trustspan.app/demo/dashboard/#transition)
 
 The emergency-rotation fixture connects each target's signed before-and-after cryptographic inventory to the checkout certificate observations used to verify retirement. [Offline rotation evidence](candidate-package.md#verify-emergency-rotation-and-supply-chain-recovery)
+
+The public work queue includes the two-environment retirement hold, artifact rollback, and restore from a customer-managed snapshot archive. [Emergency rotation](https://trustspan.app/demo/dashboard/#emergency-rotation) · [Artifact rollback](https://trustspan.app/demo/dashboard/#artifact-recovery) · [Monitoring restore](https://trustspan.app/demo/dashboard/#monitoring-restore)
 
 ## How to Update This Agenda
 
