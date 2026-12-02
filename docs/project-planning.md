@@ -40,6 +40,8 @@ The same workflow must support both planned cryptographic change (post-quantum m
 
 Use the [agenda checkpoints](agenda.md#phase-checkpoints) for the current evidence and remaining qualification for each phase. The first customer delivery milestone is an approved partner-order pilot with scoped access, an accountable owner, and independently verified order recovery.
 
+The [certificate deployment and issuance plan](certificate-deployment-plan.md) defines the delivery order for new issuer actions and deployment integrations. The [adapter specification](certificate-deployment-spec.md) defines approval, execution, verification and rollback.
+
 ### Phase 0 — Harden the Baseline (0–3 months)
 Package the coordinator and operator kit. Deliver fixed scenario manifests for partner outage and shared CA retirement. Require a second runner to install, run scenarios, and verify exports offline.
 
