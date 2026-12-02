@@ -42,6 +42,15 @@ node src/trust-retention.mjs verify --report evidence-footprint.json --verificat
 
 Missing tables are reported as null for older snapshots. The counts cover the named workflow evidence tables. They exclude SQLite pages and indexes, released artifacts, and records already removed by the runtime telemetry lifecycle. Use multiple pilot snapshots and restore timings to set capacity and retention objectives. A cutoff in this report is a measurement boundary.
 
+To measure net change for one target, use the same cutoff when profiling the two backups. Compare the independently captured backups in capture order. The output records the input snapshot and report digests, then subtracts the earlier record and payload byte counts from the later ones.
+
+```sh
+node src/trust-retention.mjs compare --earlier earlier-footprint.json \
+  --later later-footprint.json --verification verification.json
+```
+
+A missing table yields a null comparison for that table. The combined byte change is null when table availability differs. Different cutoffs still allow total counts to be compared, with the older-record comparison left null. Use the backup capture times and restore timings from the pilot when sizing capacity. Profile timestamps record when reports were generated.
+
 ## Resume a monitoring-only coordinator
 
 Use this procedure when all targets are in report mode and the snapshot contains monitoring history only. A snapshot with deployment journals or provider and Windows change records stays on hold under this procedure. Review the restored target enrollment, confirm the previous writer is stopped, and account for changes since the snapshot before approving the resume.
