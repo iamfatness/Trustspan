@@ -63,11 +63,15 @@ The candidate at `0adc8c9` passed a clean Helm install, an independent partner o
 
 The current partner order fixture adds a signed enrollment to the earlier controlled run. The packet verifies Unknown trace coverage while the order was pending, preserves the signed partner declaration and support group, and separately records the missing internal observer after acknowledgment. [Offline partner fixture](candidate-package.md#verify-the-partner-outage-in-a-candidate-package)
 
+Visitors can work the partner acknowledgment, federated signing-key retirement, and delegated agent grant recovery cases on the public site. Each case links to its signed fixture. [Partner recovery](https://trustspan.app/demo/dashboard/#partner) · [Signing-key recovery](https://trustspan.app/demo/dashboard/#federation) · [Agent grant recovery](https://trustspan.app/demo/dashboard/#delegated-agent)
+
 The directed-graph fixture verifies forward and reverse impact through a queue and federation boundary. It also verifies the confidence changes after a source refresh, partial report, and expiry while the external partner remains Unknown. [Offline graph source refresh](candidate-package.md#verify-a-graph-source-refresh)
 
 ## Phase 2 fixture evidence
 
 The Linux checkout drill captures delivery, effective reload, first verified use, and loss of collector readiness. The operator review verifies remaining impact against the signed consumer state and keeps the external partner and its owner visible. The negotiated transition drill verifies 16 signed TLS attempts across two observers, including legacy, successor, hybrid, rejected and inconclusive attempts. [Reload review](candidate-package.md#verify-a-consumer-reload-and-its-remaining-impact) · [Transition drill](candidate-package.md#verify-negotiated-tls-transition-counts)
+
+The public TLS transition view reads the signed fixture and filters its recorded counts by observer. [Compare the observers](https://trustspan.app/demo/dashboard/#transition)
 
 The emergency-rotation fixture connects each target's signed before-and-after cryptographic inventory to the checkout certificate observations used to verify retirement. [Offline rotation evidence](candidate-package.md#verify-emergency-rotation-and-supply-chain-recovery)
 
