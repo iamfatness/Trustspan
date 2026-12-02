@@ -225,6 +225,24 @@ async function verifyMonitoringRestore() {
     assert.deepEqual(cli('resume', [...storeArgs, '--evidence', evidencePath]).targets, [...monitorTargets.keys()]);
     assert.deepEqual(await api('/health'), { status: 'ready' });
     assert.deepEqual(JSON.parse(hold.restoration().evidence), evidence);
+    for (const [id, targetScope] of monitorTargets) {
+      const restoreReport = cli('monitoring-report', [...storeArgs, '--target', id]);
+      const reportPath = join(root, 'monitor-' + id + '-restore-report.json');
+      const verificationPath = join(root, 'monitor-' + id + '-restore-verification.json');
+      writeFileSync(reportPath, JSON.stringify(restoreReport), { mode: 0o600 });
+      writeFileSync(verificationPath, JSON.stringify(targetScope.verification), { mode: 0o600 });
+      const reviewed = cli('verify-monitoring-report', ['--evidence', reportPath, '--verification', verificationPath]);
+      assert.equal(reviewed.targetSha256, targetScope.selected.targetSha256);
+      assert.equal(reviewed.holdId, restore.holdId);
+      assert.equal(reviewed.snapshotSha256, snapshot.sha256);
+      assert.equal(reviewed.reconciledAt, hold.restoration().reconciled_at);
+      assert.ok(reviewed.reconciliationMs > 0);
+      const altered = openSignedEnvelope(restoreReport, 'restore-monitoring-report', [targetScope.coordinator]).payload;
+      altered.observation = evidence.find(entry => entry.target !== id).observation;
+      writeFileSync(reportPath, JSON.stringify(seal(altered, targetScope.privateKey)), { mode: 0o600 });
+      assert.throws(() => cli('verify-monitoring-report', ['--evidence', reportPath, '--verification', verificationPath]),
+        /Canary differs from the signed approval/);
+    }
     assert.deepEqual((await api(reportPath)).events, original.events, 'The canary must not close the incident');
     await api(incidentPath, acknowledgment);
     await api(incidentPath, mitigation);
