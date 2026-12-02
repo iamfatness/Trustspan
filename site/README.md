@@ -7,6 +7,7 @@ The design and release checks follow the [AI-Skills UI Quality workflow](https:/
 Build the self-contained Cloudflare Worker with Node 24:
 
 ```sh
+npm ci --ignore-scripts
 node site/build-worker.mjs trustspan-site.mjs
 node test/release-site.mjs trustspan-site.mjs
 ```
