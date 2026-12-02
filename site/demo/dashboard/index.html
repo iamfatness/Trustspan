@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/demo/console.css">
   <link rel="stylesheet" href="/demo/checkout.css?v=console">
   <link rel="stylesheet" href="/demo/workspace.css?v=connector-directory">
-  <script type="module" src="/demo/workspace.mjs?v=digicert-lifecycle"></script>
+  <script type="module" src="/demo/workspace.mjs?v=partner-order-recovery"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
@@ -48,6 +48,7 @@
           </div>
           <div class="workspace-feature-actions">
             <a class="demo-link-button" href="/demo/" id="checkout-feature-action">Work the checkout incident</a>
+            <a href="#partner">Recover a pending partner order</a>
             <a href="#integrations">Explore integration records</a>
             <a href="#digicert">Work the DigiCert certificate change</a>
           </div>
@@ -146,6 +147,7 @@
             <h2 id="case-evidence-title">Verification evidence</h2>
             <ul class="demo-evidence" id="case-evidence"></ul>
             <a id="case-export" href="" class="demo-link-button" hidden>Download simulation report</a>
+            <p hidden><a id="case-signed-fixture">Open the signed partner-order fixture</a></p>
             <section class="workspace-history" id="case-history" aria-labelledby="case-history-title" hidden>
               <h3 id="case-history-title">Response history</h3>
               <ol id="case-timeline"></ol>

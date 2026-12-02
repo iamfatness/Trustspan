@@ -1,4 +1,4 @@
-import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs?v=digicert-lifecycle';
+import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs?v=partner-order-recovery';
 
 import { demoConnectors, integrationRecords, integrationFields } from './integration-data.mjs?v=digicert-lifecycle';
 
@@ -264,6 +264,14 @@ function showCase(feedback = '') {
     const state = add(item, 'span', checked ? 'Verified in simulation' : 'Pending');
     state.dataset.tone = checked ? 'verified' : 'pending';
   }
+  if (currentCase.coverageGap) {
+    const item = add(evidence, 'li');
+    add(item, 'strong', currentCase.coverageGap);
+    add(item, 'span', 'Unknown').dataset.tone = 'pending';
+  }
+  const fixtureLink = byId('case-signed-fixture');
+  fixtureLink.closest('p').hidden = !currentCase.evidenceLink;
+  if (currentCase.evidenceLink) fixtureLink.href = currentCase.evidenceLink;
   byId('case-export').hidden = !complete;
   byId('case-history').hidden = !step;
   const timeline = byId('case-timeline');
@@ -360,10 +368,11 @@ byId('case-action').addEventListener('click', () => {
   if (step === currentCase.steps.length) byId('case-check').focus();
 });
 byId('case-check').addEventListener('click', () => {
-  const missing = currentCase.checks.filter(([, required]) => caseProgress() < required);
+  const step = caseProgress();
+  const missing = currentCase.checks.filter(([, required]) => step < required);
   const label = currentCase.type === 'Change' ? 'Change verification' : 'Recovery';
   byId('case-feedback').textContent = missing.length ?
-    label + ' blocked. Still waiting for ' + missing.map(([check]) => check.toLowerCase()).join(', ') + '.' :
+    (currentCase.pendingFeedback?.[step] ?? label + ' blocked. Still waiting for ' + missing.map(([check]) => check.toLowerCase()).join(', ') + '.') :
     label + ' complete in the simulation. All required checks passed.';
 });
 byId('case-reset').addEventListener('click', () => {
@@ -377,6 +386,7 @@ byId('case-export').addEventListener('click', event => {
   download('trustspan-demo-' + currentCase.id + '.json', {
     data: 'synthetic', scenario: currentCase.id, workflow: currentCase.workflow,
     evidence: currentCase.checks.map(([check]) => ({ check, status: 'passed-in-simulation' })),
+    ...(currentCase.coverageGap && { coverageGap: { check: currentCase.coverageGap, status: 'unknown' } }),
     response: currentCase.steps.map(([action, result]) => ({ action, result })),
   });
 });

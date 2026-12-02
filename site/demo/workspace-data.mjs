@@ -50,26 +50,32 @@ export const scenarios = [
       ['Replacement deployed in both regions', 4], ['East and West sign-in with the new leaf', 5], ['Independent exact-leaf revocation approval', 6],
       ['CertCentral approval and issuer-signed CRL for the retired leaf', 7], ['Retired leaf rejected and supplier sign-in still passes', 8],
     ] },
-  { id: 'partner', title: 'Partner signing key rejected', workflow: 'Partner order intake', owner: 'Partner integrations',
-    environment: 'Production', status: 'Open incident', tone: 'blocked',
-    impact: 'The order verifier rejects the retired signing key. New partner orders are waiting.',
+  { id: 'partner', title: 'Partner order awaiting acknowledgment', workflow: 'Partner order intake', owner: 'Partner integrations',
+    environment: 'Staging', status: 'Open incident', tone: 'blocked',
+    impact: 'The verifier initially rejected order ORD-1042. A control partner still completes orders.',
     href: '#partner', type: 'Incident',
-    firstAction: 'Acknowledge the incident so the team that owns order intake can review the rejected signature and confirm the approved successor key.',
+    firstAction: 'Acknowledge the rejected order and review the route with the team that owns intake.',
+    pendingStatus: { 3: 'Open · acknowledgment pending' },
+    pendingFeedback: { 3: 'Recovery blocked. Intake has yet to acknowledge order ORD-1042.' },
+    evidenceLink: '/evidence/partner-order-outage.json',
     investigation: [
       ['Order path', 'Partner sends POST /partner/orders → intake gateway → Orders verifier → order acknowledgment.'],
-      ['Dynatrace observation', 'Illustrative trace TR-ORD-042 reaches the verifier over healthy HTTPS. The verifier rejects the order signature because the retired key is still in use.'],
+      ['Dynatrace coverage', 'Smartscape confirms the ingress. Trace sampling leaves the internal observer Unknown. The operator-reviewed partner link keeps the dependency visible.'],
       ['ServiceNow ownership', 'Illustrative CMDB record CI-ORD-042 routes the case to Partner integrations.'],
-      ['What proves recovery', 'An order signed by the successor is accepted and acknowledged. A control check confirms the retired key is rejected.'],
+      ['What proves recovery', 'Intake signs an acknowledgment for ORD-1042 after the verifier accepts it. The control partner stays healthy throughout.'],
     ],
     steps: [
       ['Acknowledge incident', 'Partner integrations is reviewing the rejected order signature.'],
       ['Load approved key', 'The verifier loaded the approved successor. An HTTPS success alone does not verify order intake.'],
-      ['Verify order and retired key', 'The order was accepted and acknowledged with the successor. The retired key was rejected.'],
+      ['Submit the pending order', 'The verifier accepted ORD-1042. The incident stays open while intake has yet to acknowledge this order.'],
+      ['Verify intake acknowledgment', 'Intake acknowledged the same order, ORD-1042. The incident closed. Coverage for the internal observer is still Unknown.'],
     ],
     checks: [
       ['Owner acknowledged the incident', 1], ['Approved key loaded by verifier', 2],
-      ['Signed order accepted and acknowledged', 3], ['Retired signing key rejected', 3],
-    ] },
+      ['Verifier accepted order ORD-1042', 3], ['Intake acknowledged order ORD-1042', 4],
+      ['Control partner stayed healthy', 0],
+    ],
+    coverageGap: 'Internal observer coverage', },
   { id: 'cirg', title: 'CIRG lattice advisory', workflow: 'Checkout and document signing', owner: 'Payments support',
     environment: 'Staging', status: 'Monitoring', tone: 'pending',
     impact: 'Review observed ML-KEM and ML-DSA use and confirm replacement readiness.',
@@ -116,6 +122,7 @@ export function scenarioStatus(scenario, state) {
   const finalStep = scenario.id === 'checkout' ? 5 : scenario.steps?.length;
   if (finalStep && step === finalStep) return { status: scenario.type === 'Change' ? 'Change verified' : 'Recovery verified', tone: 'verified' };
   if (scenario.id === 'cirg' && step) return { status: 'Reviewed / Monitor', tone: 'pending' };
+  if (scenario.pendingStatus?.[step]) return { status: scenario.pendingStatus[step], tone: 'pending' };
   if (step) return { status: 'Response in progress', tone: 'pending' };
   return { status: scenario.status, tone: scenario.tone };
 }
