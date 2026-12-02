@@ -916,7 +916,7 @@ node src/trust-verify.mjs trust-rollout rollout.json east-verification.json west
 
 ### Approve the partner-order pilot
 
-Prepare the plan before collecting the baseline. Use the confirmed workflow, policy, required path and observer IDs, partner support group, and order acknowledgment assertion. Record the accountable workflow owner and the SHA-256 digest of the reviewed authorization record. Keep the authorization record with its owner for audit. The approval signer attests to the evidence class, owner, and authorization reference. The verifier uses the approver public key pinned in the trusted target verification file.
+Prepare the plan before collecting the baseline. Use the confirmed workflow, policy, required path and observer IDs, partner support group, and order acknowledgment assertion. Record the accountable workflow owner and the SHA-256 digest of the exact reviewed authorization file. Keep the authorization record with its owner for audit. The approval signer attests to the evidence class, owner, and authorization reference. The verifier uses the approver public key pinned in the trusted target verification file.
 
 ```json
 {
@@ -945,7 +945,7 @@ Prepare the plan before collecting the baseline. Use the confirmed workflow, pol
 Use `fixture` for a synthetic run, `owned-staging` for an owned staging run, or `live-customer` for an approved customer or partner environment. An approver signs the reviewed plan using their enrolled key.
 
 ```sh
-node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approver.pem > approved-pilot.json
+node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approver.pem --authorization pilot-authorization.pdf > approved-pilot.json
 ```
 
 ### Capture the partner-order pilot
@@ -960,13 +960,15 @@ Use the approved customer-owned staging target and dedicated test order. The wor
 
 ### Verify the partner-order pilot offline
 
-Give the reviewer the five captured exports, the signed `approved-pilot.json`, and the release kit. The reviewer uses their trusted `verification.json` for the target. Share the reviewed authorization record through the agreed channel if the reviewer needs to check its digest.
+Give the reviewer the five captured exports, the signed `approved-pilot.json`, and the release kit. The reviewer uses their trusted `verification.json` for the target. Share the reviewed authorization file through the agreed channel so the reviewer can verify its exact bytes against the signed digest.
 
 ```sh
-node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json
+node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json --authorization pilot-authorization.pdf
 ```
 
 The verifier checks that approval preceded the signed baseline and that the target, workflow revision and policy match across exports. The enrolled paths must lead from the workflow entry to the gateway, from the gateway to both the partner and the healthy control, and from the partner to order intake. Each dependency graph must start at that workflow entry and include all four paths. The verifier also checks the affected partner observer, responsible support group, and application acknowledgment for the same pending order. The output records the signed evidence class and approval reference, baseline coverage, recovery time, observer gaps and export digests. Historical unsigned v1 and v2 enrollment files still verify their corresponding exports and return a null evidence class.
+
+With `--authorization`, a changed file stops approval or verification. A matching file adds `authorizationRecordVerified: true` to the verified review. The command shares the digest and verification result. Leave the flag out when the review only has the signed authorization digest.
 
 ### Measure workflow coverage offline
 

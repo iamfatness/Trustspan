@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { openSignedEnvelope, seal } from './operator-evidence.mjs';
+import { parseArgs } from 'node:util';
+import { digest, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { pathChecks } from './trust-vantages.mjs';
@@ -57,10 +58,16 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
   return document;
 }
 
-export function verifyPilotReview(plan, { baseline, pending, recovery, graph: dependencyGraph, pendingGraph }, scope, now = Date.now()) {
+function verifyAuthorizationDigest(authorizationSha256, authorization) {
+  assert.ok(authorizationSha256, 'Authorization record verification requires a signed pilot enrollment');
+  assert.equal(digest(authorization), authorizationSha256, 'The authorization record does not match the reviewed digest');
+}
+
+export function verifyPilotReview(plan, { baseline, pending, recovery, graph: dependencyGraph, pendingGraph, authorization }, scope, now = Date.now()) {
   const approval = plan && Object.hasOwn(plan, 'protected') ? openPilotEnrollment(plan, scope) : null;
   const enrollment = approval ? approval.enrollment : plan;
   if (!approval) validateEnrollment(enrollment, scope);
+  if (authorization !== undefined) verifyAuthorizationDigest(approval?.authorizationSha256, authorization);
   assert.equal(Boolean(pendingGraph), enrollment.schemaVersion === 2, 'Pilot enrollment v2 requires a pending dependency graph');
   const { paths } = enrollment;
   const signed = (document, kind) => {
@@ -165,6 +172,7 @@ export function verifyPilotReview(plan, { baseline, pending, recovery, graph: de
     evidenceClass: approval?.evidenceClass ?? null,
     ...(approval && { workflowOwner: approval.workflowOwner, authorizationSha256: approval.authorizationSha256,
       approvedAt: approval.approvedAt, approver: approval.approver }),
+    ...(authorization !== undefined && { authorizationRecordVerified: true }),
     version: enrollment.version, policy: enrollment.policy, supportGroup: enrollment.supportGroup, incident: incident.id,
     orderAcknowledgedAt: recovered.outcome.observedAt, recoveryVerifiedAt: closure.at, manualDependencyRecorded: Boolean(manual),
     internalObserverGap: { ...paths.internal, graphAt: graph.at },
@@ -177,19 +185,23 @@ export function verifyPilotReview(plan, { baseline, pending, recovery, graph: de
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
-    const args = process.argv.slice(2);
+    const { positionals: args, values } = parseArgs({ allowPositionals: true, options: { authorization: { type: 'string' } } });
+    const authorization = values.authorization === undefined ? undefined : readFileSync(values.authorization);
     if (args[0] === 'approve') {
       const [, plan, verification, key, ...extra] = args;
       assert.ok(plan && verification && key && !extra.length,
-        'Usage: node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approver.pem');
-      console.log(JSON.stringify(approvePilotEnrollment(read(plan), readFileSync(key, 'utf8'), verificationScope(read(verification)))));
+        'Usage: node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approver.pem [--authorization FILE]');
+      const draft = read(plan);
+      if (authorization !== undefined) verifyAuthorizationDigest(draft.authorizationSha256, authorization);
+      console.log(JSON.stringify(approvePilotEnrollment(draft, readFileSync(key, 'utf8'), verificationScope(read(verification)))));
     } else {
       const [plan, verification, baseline, pending, recovery, graph, pendingGraph, ...extra] = args;
       assert.ok(plan && verification && baseline && pending && recovery && graph && !extra.length,
-        'Usage: node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json [pending-graph.json]');
+        'Usage: node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json [pending-graph.json] [--authorization FILE]');
       console.log(JSON.stringify(verifyPilotReview(read(plan), {
         baseline: read(baseline), pending: read(pending), recovery: read(recovery), graph: read(graph),
         ...(pendingGraph && { pendingGraph: read(pendingGraph) }),
+        authorization,
       }, verificationScope(read(verification)))));
     }
   } catch (error) {

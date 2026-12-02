@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { digest, evidenceKeyId, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
+import { canonicalJSON, digest, evidenceKeyId, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { signAdcsInventory } from '../../src/trust-adcs.mjs';
@@ -832,7 +832,7 @@ try {
     decisions: { [partnerPath.id]: partnerDecision, [controlPath.id]: partnerDecision },
     outcomes: { [partnerPath.id]: partnerOutcome, [controlPath.id]: partnerOutcome } });
   const partnerPolicy = hash(partnerScenario.policyId);
-  const pilotEnrollment = approvePilotEnrollment({
+  const pilotPlan = {
     evidenceClass: partnerScenario.evidenceClass,
     workflowOwner: ciId('order operations'),
     authorizationSha256: hash(partnerScenario),
@@ -840,7 +840,13 @@ try {
       version: partnerWorkflow.version, policy: partnerPolicy, supportGroup: partnerOwner, outcome: partnerOutcome.assertion,
       manualDependency: true, paths: { ingress: { path: gatewayPath.id, observer: null }, partner: { path: partnerPath.id, observer: null },
         control: { path: controlPath.id, observer: null }, internal: { path: internalPath.id, observer: internalVantage } } },
-  }, approver.privateKey, verifying);
+  };
+  const authorization = canonicalJSON(partnerScenario);
+  const authorizationFile = files('pilot-authorization.json', authorization);
+  const pilotVerification = files('pilot-verification.json', verification);
+  const pilotEnrollment = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-review.mjs', 'approve',
+    files('pilot-plan.json', pilotPlan), pilotVerification, files('pilot-approver.pem', approver.privateKey),
+    '--authorization', authorizationFile], { encoding: 'utf8' }));
   const partnerApi = (action, input) => api('/' + partnerWorkflowId + '/' + action, input);
   await partnerApi('monitor', { version: partnerWorkflow.version, policy: partnerPolicy });
   const internalKey = files('internal-observer.pem', internalObserver.privateKey);
@@ -977,7 +983,17 @@ try {
     enrollment: { ...approvedPlan, paths: { ...approvedPlan.paths, ingress: approvedPlan.paths.control, control: approvedPlan.paths.ingress } },
   }, approver.privateKey, verifying, Date.parse(approvedAt));
   assert.throws(() => verifyPilotReview(misplacedIngress, pilotSnapshots, verifying), /approved pilot paths must connect/);
-  assert.equal(verifyPilotReview(pilotEnrollment, pilotSnapshots, verifying).manualDependencyRecorded, true);
+  assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, authorization: authorization + '\n' }, verifying),
+    /authorization record does not match/);
+  assert.throws(() => verifyPilotReview(approvedPlan, { ...pilotSnapshots, authorization }, verifying), /requires a signed pilot enrollment/);
+  const pilotReview = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-review.mjs',
+    files('approved-pilot.json', pilotEnrollment), pilotVerification,
+    files('pilot-baseline.json', baselineHealth), files('pilot-pending.json', waitingForOrder),
+    files('pilot-incident.json', partnerRecovery), files('pilot-graph.json', dependencyGraph),
+    files('pilot-pending-graph.json', pendingGraph), '--authorization', authorizationFile],
+  { encoding: 'utf8' }));
+  assert.equal(pilotReview.manualDependencyRecorded, true);
+  assert.equal(pilotReview.authorizationRecordVerified, true);
   const cbomResponse = await setup('cbom?format=signed', 'operator');
   assert.equal(cbomResponse.status, 200);
   const signedCbom = await cbomResponse.json();
