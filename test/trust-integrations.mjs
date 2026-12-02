@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { discoveryWorker } from '../src/trust-integrations.mjs';
-import { discoverWorkflows, fetchDiscovery, preflightDynatrace, preflightServiceNow, reviewPilotConnectors } from '../src/trust-discovery.mjs';
+import { discoverWorkflows, fetchDiscovery, preflightDynatrace, preflightServiceNow, reviewPilotConnectors,
+  verifyPilotConnectorEntry } from '../src/trust-discovery.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 
 const targets = ['north', 'south', 'east', 'west', 'central', 'sandbox'];
@@ -312,6 +313,11 @@ const differentIngress = await preflightServiceNow({ ...cmdbPreflight, entryEnti
   { env: preflightEnv, fetcher: cmdbFixture({ full: true, entryEntity: differentEntity }) });
 assert.equal(differentIngress.entryCorrelation, 'matched');
 assert.equal(reviewPilotConnectors(preflightResult, differentIngress).ingressCorrelation, 'mismatch');
+const enrolledIngress = { from: { ci: { id: ingressCi } }, to: { id: entity.toLowerCase() } };
+assert.deepEqual(verifyPilotConnectorEntry(connectorReview, enrolledIngress, 'live-customer'),
+  { entryCiVerified: true, smartscapeIngressVerified: true });
+assert.throws(() => verifyPilotConnectorEntry(reviewPilotConnectors({ ...preflightResult, entity: differentEntity }, differentIngress),
+  enrolledIngress, 'live-customer'), /enrolled Smartscape ingress/);
 cmdbCalls = [];
 const { tokenEnv: serviceNowTokenEnv, ...cmdbConnection } = cmdbPreflight;
 const fullCmdb = await preflightServiceNow({

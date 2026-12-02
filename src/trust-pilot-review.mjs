@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 import { digest, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { reviewPilotConnectors } from './trust-discovery.mjs';
+import { reviewPilotConnectors, verifyPilotConnectorEntry } from './trust-discovery.mjs';
 import { verifyIncidentMetrics } from './trust-incident-metrics.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
@@ -111,6 +111,7 @@ export function verifyPilotReview(plan, { baseline, pending, recovery, graph: de
   assert.ok(route.ingress.from.id === 'entry:' + enrollment.workflow &&
     route.ingress.to.id === route.partner.from.id && route.ingress.to.id === route.control.from.id &&
     route.partner.to.id === route.internal.from.id, 'The approved pilot paths must connect ingress, partner, control, and order intake');
+  const connectorEntry = connectorReview && verifyPilotConnectorEntry(connectorReview, route.ingress, approval.evidenceClass);
   for (const snapshot of [initial, waiting, firstCheck, finalCheck]) {
     verifyScope({ ...snapshot, workflow: snapshot.workflow ?? incident.workflow });
     for (const pair of Object.values(paths)) checkAt(snapshot, pair);
@@ -189,7 +190,7 @@ export function verifyPilotReview(plan, { baseline, pending, recovery, graph: de
       approvedAt: approval.approvedAt, approver: approval.approver }),
     ...(authorization !== undefined && { authorizationRecordVerified: true }),
     ...(approval?.preflightSha256 && { preflightSha256: approval.preflightSha256, connectorPreflightsVerified: Boolean(connectorReview) }),
-    ...(connectorReview && { connectorReview }),
+    ...(connectorReview && { connectorReview: { ...connectorReview, ...connectorEntry } }),
     version: enrollment.version, policy: enrollment.policy, supportGroup: enrollment.supportGroup, incident: incident.id,
     orderAcknowledgedAt: recovered.outcome.observedAt, recoveryVerifiedAt: closure.at, manualDependencyRecorded: Boolean(manual),
     internalObserverGap: { ...paths.internal, graphAt: graph.at },

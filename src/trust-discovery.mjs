@@ -308,6 +308,17 @@ export function reviewPilotConnectors(dynatrace, serviceNow) {
   };
 }
 
+export function verifyPilotConnectorEntry(review, ingress, evidenceClass) {
+  assert.equal(ingress.from.ci?.id?.toLowerCase(), review.entryCiId.toLowerCase(),
+    'Connector preflights do not describe the enrolled entry CI');
+  const service = serviceCorrelation(ingress.to.id);
+  const smartscapeIngressVerified = smartscapeService.test(service) && service === review.ingressEntity;
+  if (evidenceClass === 'live-customer' || smartscapeService.test(service)) {
+    assert.ok(smartscapeIngressVerified, 'Connector preflights do not describe the enrolled Smartscape ingress');
+  }
+  return { entryCiVerified: true, smartscapeIngressVerified };
+}
+
 export async function fetchDiscovery(config, { fetcher = fetch, env = process.env } = {}) {
   const { dynatrace, serviceNow } = config;
   const [dynatraceCredential, serviceNowCredential] = await Promise.all([

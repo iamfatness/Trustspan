@@ -1005,10 +1005,18 @@ try {
   assert.equal(pilotReview.authorizationRecordVerified, true);
   assert.equal(pilotReview.connectorPreflightsVerified, true);
   assert.equal(pilotReview.connectorReview.ingressCorrelation, 'matched');
+  assert.equal(pilotReview.connectorReview.entryCiVerified, true);
+  assert.equal(pilotReview.connectorReview.smartscapeIngressVerified, false);
   assert.equal(verifyPilotReview(pilotEnrollment, pilotSnapshots, verifying).connectorPreflightsVerified, false);
   const changedPreflights = { ...pilotPreflights, serviceNow: { ...pilotPreflights.serviceNow, ownershipReady: false } };
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, preflights: changedPreflights }, verifying),
     /Connector reports differ from the signed pilot enrollment/);
+  const otherCi = { ...pilotPreflights, serviceNow: { ...pilotPreflights.serviceNow, entryCiId: ciId('trading-partner') } };
+  const otherCiApproval = approvePilotEnrollment({
+    ...pilotPlan, preflightSha256: { dynatrace: hash(otherCi.dynatrace), serviceNow: hash(otherCi.serviceNow) },
+  }, approver.privateKey, verifying, Date.parse(approvedAt));
+  assert.throws(() => verifyPilotReview(otherCiApproval, { ...pilotSnapshots, preflights: otherCi }, verifying),
+    /enrolled entry CI/);
   assert.equal(pilotReview.pendingCoverage.workflowRevision, partnerWorkflow.version);
   assert.equal(pilotReview.pendingCoverage.missingEvidencePairs, 1);
   assert.deepEqual(pilotReview.incidentMetrics, measures);
