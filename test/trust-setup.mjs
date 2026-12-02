@@ -4,15 +4,19 @@ import { createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { TrustSetup } from '../src/trust-setup.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { TrustTopology } from '../src/trust-topology.mjs';
+import { TrustGraph } from '../src/trust-graph.mjs';
+import { verifyTrustExport } from '../src/trust-verify.mjs';
 import { hash } from '../src/release-state.mjs';
-import { seal } from '../src/operator-evidence.mjs';
+import { openSignedEnvelope, seal } from '../src/operator-evidence.mjs';
 
 const db = new DatabaseSync(':memory:');
 const east = 'east';
 const west = 'west';
 const key = generateKeyPairSync('ed25519', { privateKeyEncoding: { format: 'pem', type: 'pkcs8' },
   publicKeyEncoding: { format: 'pem', type: 'spki' } });
+const coordinator = generateKeyPairSync('ed25519', { privateKeyEncoding: { format: 'pem', type: 'pkcs8' } });
 const scopes = new Map([east, west].map(id => [id, { selected: { targetSha256: hash(id) },
+  coordinator: coordinator.publicKey, privateKey: coordinator.privateKey,
   trust: { evidenceKeys: [createPublicKey(key.publicKey)] } }]));
 const admin = { id: 'admin', role: 'admin', targets: [east] };
 const operator = { id: 'operator', role: 'operator', targets: [east, west] };
@@ -91,6 +95,22 @@ const record = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: sc
   workflow: workflow.id, version: workflow.version, path: path.id, policy, lane: 'live', observedAt: new Date().toISOString(),
   identitySha256: leaf, trust: 'accepted', operation: 'passed', detail: 'Verified.' }, key.privateKey);
 trust.observe(east, workflow.id, record);
+const graph = new TrustGraph(trust, topology);
+const graphView = graph.view(east, workflow.id);
+const graphExport = graph.report(east, workflow.id, { revision: graphView.revision, subject: graphView.root,
+  direction: 'dependencies', action: 'change-policy' }).evidence;
+verifyTrustExport(graphExport, 'trust-graph-impact', scopes.get(east));
+const graphPayload = openSignedEnvelope(graphExport, 'trust-graph-impact', [coordinator.publicKey]).payload;
+const declarationSource = graphPayload.graph.edges.flatMap(edge => edge.sources).find(source => source.kind === 'manual');
+assert.equal(declarationSource.status, 'declared');
+const receipt = graphPayload.graph.documents[declarationSource.reference];
+const declaration = openSignedEnvelope(receipt, 'trust-path-declaration', [coordinator.publicKey]).payload;
+assert.equal(declaration.actor, admin.id);
+assert.equal(declaration.at, declarationSource.at);
+assert.equal(declaration.to, 'manual:partner');
+delete graphPayload.graph.documents[declarationSource.reference];
+assert.throws(() => verifyTrustExport(seal(graphPayload, coordinator.privateKey), 'trust-graph-impact', scopes.get(east)),
+  /Manual path declaration receipt is missing/);
 const map = topology.map(east);
 for (const [fingerprint, role] of [[leaf, 'observed'], [issuer, 'matching-signed-inventory'], [declared, 'manual']]) {
   assert.ok(map.certificates.find(item => item.sha256 === fingerprint).services.some(item => item.source === role));

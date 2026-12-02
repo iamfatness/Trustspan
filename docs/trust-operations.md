@@ -72,6 +72,8 @@ Open **Trust setup**, choose the target, and select **Integrations**. Enter the 
 
 Open **Service and certificate map** to review workflow dependencies, service ownership, signed client observations, and certificate inventory. You can add missing services and workflows, add or hide dependencies in discovery review, link a ServiceNow CI, and attach a certificate by fingerprint. Manual corrections survive refreshes, and the console can reset each correction individually. A manual certificate link is an operator declaration. Fresh signed observations still determine workflow health and rollout decisions.
 
+When you add a manual workflow dependency, the coordinator signs a declaration receipt with your enrolled principal ID, the workflow, the endpoints, and the time you saved the relationship. A signed graph impact export carries that receipt for offline verification. Subsequent connector refreshes retain it with the active correction. The receipt records the operator's declaration. Runtime probes and application acknowledgments supply their own evidence.
+
 ### Triage across targets
 
 Open **Incidents** in the console or go straight to `/incidents` on your coordinator. The inbox lists incidents across the targets your role can access. Filter by workflow, support group, target, and open or recovered state. Confirmed failures appear before observation gaps, with the most recently updated issues first within each group. The coordinator returns 25 at a time and loads an incident's full history when you open it.

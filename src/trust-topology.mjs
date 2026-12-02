@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { validateDnsPolicy } from './trust-dns.mjs';
-import { evidenceKeyId, freshness, openSignedEnvelope } from './operator-evidence.mjs';
+import { evidenceKeyId, freshness, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { validateWindowsStores, windowsHostname, windowsListenerKinds } from './trust-windows-store.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 
@@ -232,6 +232,7 @@ export class TrustTopology {
       const { kind, value } = input;
       assert.ok(['service', 'workflow', 'path', 'certificate', 'dns', 'windows-store'].includes(kind), 'Unsupported topology correction');
       const exists = id => map.services.some(item => item.id === id);
+      const editedAt = new Date().toISOString();
       let id = input.id;
       if (value === null) {
         assert.ok(map.corrections.some(edit => edit.kind === kind && edit.id === id), 'Unknown manual correction');
@@ -281,6 +282,12 @@ export class TrustTopology {
           id = hash({ workflow: value.workflow, path });
           if (value.hidden) assert.ok(!value.from.startsWith('entry:') && workflow.edges.some(item => item.id === path),
             'Choose an existing dependency other than the entry path');
+          else {
+            const scope = this.trust.scope(target);
+            const declaration = seal({ schemaVersion: 1, kind: 'trust-path-declaration', targetSha256: scope.selected.targetSha256,
+              workflow: value.workflow, path, from: value.from, to: value.to, actor, at: editedAt }, scope.privateKey);
+            persisted = { ...value, declaration: { at: editedAt, evidence: declaration } };
+          }
         }
         if (kind === 'certificate') {
           requireShape(value, ['fingerprint', 'service', ...(Object.hasOwn(value, 'hidden') ? ['hidden'] : [])]);
@@ -295,7 +302,7 @@ export class TrustTopology {
           .run(this.scope(target), kind, id, JSON.stringify(persisted));
       }
       this.db.prepare('INSERT INTO trust_topology_history VALUES (?,?,?,?,?)')
-        .run(this.scope(target), actor, value === null ? 'reset' : 'set', JSON.stringify({ kind, id, value }), new Date().toISOString());
+        .run(this.scope(target), actor, value === null ? 'reset' : 'set', JSON.stringify({ kind, id, value }), editedAt);
       return this.map(target);
     });
   }

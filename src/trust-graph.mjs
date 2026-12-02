@@ -212,14 +212,18 @@ export class TrustGraph {
     const traceCoverage = topology.traceCoverage;
     if (traceCoverage) gaps.push(traceGap(rootId, traceCoverage));
     const paths = new Map((draft?.edges ?? []).map(item => [item.id, item]));
+    const declarations = new Map((topology.corrections ?? []).filter(({ kind, value }) =>
+      kind === 'path' && value.workflow === id && !value.hidden && value.declaration)
+      .map(({ value }) => [hash({ from: value.from, to: value.to }), value.declaration]));
     for (const { path } of workflow.health.paths) if (!paths.has(path.id)) paths.set(path.id, path);
     for (const item of paths.values()) {
       for (const name of item.sources) {
-        const at = name === 'trace' ? item.lastSeen ?? null : null;
+        const declaration = name === 'manual' ? declarations.get(item.id) : null;
+        const at = name === 'trace' ? item.lastSeen ?? null : declaration?.at ?? null;
         const freshTrace = name === 'trace' && !traceCoverage && Date.parse(at) + workflow.maxAgeSeconds * 1000 > now;
         attach({ from: service(item.from), to: service(item.to), relation: 'calls' },
           { name, kind: name, status: freshTrace ? 'observed' : name === 'trace' ? 'unknown' : 'declared', at },
-          [item.from.ci?.support ?? null, item.to.ci?.support ?? null]);
+          [item.from.ci?.support ?? null, item.to.ci?.support ?? null], declaration?.evidence);
       }
     }
     for (const item of workflow.health.paths) {
@@ -556,7 +560,21 @@ export function verifyGraphImpact(payload, scope) {
       } else {
         const kinds = ['configured-entry', 'topology', 'cmdb', 'manual', 'rule', 'artifact-release', 'trace'];
         assert.ok(kinds.includes(source.kind), 'Unknown graph evidence type');
-        assert.equal(source.reference, null);
+        if (source.kind === 'manual' && source.name === 'manual' && source.reference !== null) {
+          assert.ok(typeof source.reference === 'string' && Object.hasOwn(documents, source.reference), 'Manual path declaration receipt is missing');
+          const document = documents[source.reference];
+          assert.equal(hash(document), source.reference, 'Manual path declaration reference differs from the signed receipt');
+          const { payload: declaration } = openSignedEnvelope(document, 'trust-path-declaration', [scope.coordinator]);
+          requireShape(declaration, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'path', 'from', 'to', 'actor', 'at']);
+          assert.equal(declaration.targetSha256, graph.targetSha256);
+          assert.equal(declaration.workflow, graph.workflow);
+          assert.match(declaration.actor, identifier);
+          assert.ok(validTime(declaration.at) && declaration.at === source.at && declaration.at <= graph.at);
+          assert.ok(edge.relation === 'calls' && from.kind === 'service' && to.kind === 'service');
+          assert.equal(declaration.from, from.ref);
+          assert.equal(declaration.to, to.ref);
+          assert.equal(declaration.path, hash({ from: from.ref, to: to.ref }));
+        } else assert.equal(source.reference, null);
         if (source.kind === 'manual' && source.name === 'operator') {
           assert.ok(configuration.declared.some(item => edgeId(item) === edge.id), 'Graph declaration is missing');
         }
