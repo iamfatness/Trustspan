@@ -585,6 +585,8 @@ node src/trust-verify.mjs trust-graph-impact graph-report.json verification.json
 node src/trust-verify.mjs trust-target-graph-impact target-graph-report.json verification.json
 ~~~
 
+An adapter can submit the same v1 payload using its own signer. The [reference signer](../fixtures/sign-graph-source.mjs) uses Node's standard library and signs the original UTF-8 JSON bytes. After the keyless payload check, run `node fixtures/sign-graph-source.mjs snapshot.json adapter-key.pem` to emit the JSON envelope. In its protected header, set `alg` to `EdDSA`, `typ` to `trustspan-trust-graph-source+jws`, and `kid` to the lowercase SHA-256 hex digest of the signer's DER SubjectPublicKeyInfo. Sign the ASCII string formed by joining the unpadded base64url header and payload with a period, using Ed25519. Submit the resulting `protected`, `payload`, and base64url `signature` fields as JSON to `POST /api/v1/trust-workflows/{target}/{workflow}/graph-source` with the enrolled collector credential.
+
 The signed reports preserve graph revisions, proposed action, traversal and source evidence. Target-wide reports give the number of searched workflows and flag limits. New reports also include a single coordinator query measurement. Elapsed time covers graph construction and traversal up to evidence assembly, before signing and HTTP delivery. The verifier checks the included graph sizes and age of the oldest recorded graph source observation. Use multiple reports from the enrolled pilot before publishing latency percentiles. Replay with `node test/trust-graph.mjs`. Set `TRUSTSPAN_GRAPH_EVIDENCE` to retain the checkout, returns and partial-source evidence from the fixture.
 
 ### Export the cryptographic inventory

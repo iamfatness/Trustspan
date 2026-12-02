@@ -18,6 +18,7 @@ const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { format:
   publicKeyEncoding: { format: 'pem', type: 'spki' } });
 const collector = fileURLToPath(new URL('../src/trust-graph-collector.mjs', import.meta.url));
 const example = fileURLToPath(new URL('../fixtures/graph-source.v1.json', import.meta.url));
+const referenceSigner = fileURLToPath(new URL('../fixtures/sign-graph-source.mjs', import.meta.url));
 const sample = JSON.parse(readFileSync(example, 'utf8'));
 assert.deepEqual(JSON.parse(execFileSync(process.execPath, [collector, '--check', example], { encoding: 'utf8' })),
   { schemaVersion: 1, kind: 'trust-graph-source', source: 'mesh-east', coverage: 'complete', relationships: 1 });
@@ -189,7 +190,24 @@ assert.ok(limitedReport.gaps.some(item => item.node === limited.root && item.sou
 assert.equal(verifyTrustExport(limitedReport.evidence, 'trust-graph-impact', scope, new Map(), start + 19).rootAffected, true);
 const stale = reviewAt(60_018);
 assert.equal(stale.matches.find(match => match.node.id === active.root).confidence, 'unknown');
-assert.equal(refreshMesh(mesh, 60_020).applied, true);
+const adapterDirectory = mkdtempSync(join(tmpdir(), 'trustspan-graph-adapter-'));
+try {
+  const signingKeyFile = join(adapterDirectory, 'adapter-key.pem');
+  const snapshotFile = join(adapterDirectory, 'snapshot.json');
+  writeFileSync(signingKeyFile, runtime.privateKey, { mode: 0o600 });
+  const snapshot = { ...sourceEvent('mesh-east', mesh, 60_020), schemaVersion: 1, kind: 'trust-graph-source' };
+  const signSnapshot = payload => {
+    writeFileSync(snapshotFile, JSON.stringify(payload, null, 2) + '\n');
+    return JSON.parse(execFileSync(process.execPath, [referenceSigner, snapshotFile, signingKeyFile], { encoding: 'utf8' }));
+  };
+  assert.throws(() => graph.observe(target, workflow.id, signSnapshot({ ...snapshot, enrollment: hash('old enrollment') }),
+    start + 60_020), /enrollment|enrolled/);
+  assert.equal(graph.observe(target, workflow.id, signSnapshot(snapshot), start + 60_020).applied, true);
+} finally {
+  rmSync(join(adapterDirectory, 'adapter-key.pem'), { force: true });
+  rmSync(join(adapterDirectory, 'snapshot.json'), { force: true });
+  rmdirSync(adapterDirectory);
+}
 const restored = reviewAt(60_021);
 assert.equal(restored.matches.find(match => match.node.id === active.root).confidence, 'confirmed');
 if (process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE) {
