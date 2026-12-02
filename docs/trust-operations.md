@@ -982,7 +982,7 @@ The verifier checks that approval preceded the signed baseline and that the targ
 
 Use `baselineCoverage` and `pendingCoverage` to compare required path and observer pairs at the two captures. The `incidentMetrics` section includes detection, confirmed routing and verified recovery times, along with coverage at incident opening and closure. A missing timing appears as `null`. Check `openingNotice` for the delivery status and `observedBasis` to distinguish a failed check from an expired observation.
 
-When the approval includes preflight digests, supplying both connector result files verifies that their contents match the approval and adds `connectorReview` to the output. Review that comparison alongside the signed workflow evidence. The comparison describes the reported ingress, ownership, and trace coverage. Approval digests alone leave `connectorPreflightsVerified` false.
+When the approval includes preflight digests, supplying both result files verifies their contents against the approval and checks the ServiceNow entry CI against the signed baseline. A live-customer review with those files also requires the exact Smartscape ingress in the baseline. The resulting `connectorReview` records which identifiers verified alongside the reported ownership and trace coverage. Approval digests alone leave `connectorPreflightsVerified` false.
 
 With `--authorization`, a changed file stops approval or verification. A matching file adds `authorizationRecordVerified: true` to the verified review. The review output includes the digest and verification result. Leave the flag out when the review only has the signed authorization digest.
 
