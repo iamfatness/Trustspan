@@ -914,7 +914,7 @@ node src/trust-verify.mjs workflow-rehearsal rehearsal.json east-verification.js
 node src/trust-verify.mjs trust-rollout rollout.json east-verification.json west-verification.json
 ~~~
 
-### Verify the partner-order pilot offline
+### Approve the partner-order pilot
 
 Prepare the plan before collecting the baseline. Use the confirmed workflow, policy, required path and observer IDs, partner support group, and order acknowledgment assertion. Record the accountable workflow owner and the SHA-256 digest of the reviewed authorization record. Keep the authorization record with its owner for audit. The approval signer attests to the evidence class, owner, and authorization reference. The verifier uses the approver public key pinned in the trusted target verification file.
 
@@ -948,7 +948,19 @@ Use `fixture` for a synthetic run, `owned-staging` for an owned staging run, or 
 node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approver.pem > approved-pilot.json
 ```
 
-Capture a signed workflow-health export before the failure and another while the verifier has recovered but the order is still awaiting acknowledgment. While the order is pending, refresh discovery to capture incomplete trace coverage and export the dependency graph from the workflow entry. After verified recovery, download the signed incident and a second dependency graph with the agreed internal observer gap. Set `manualDependency` when the approved enrollment calls for a signed operator declaration. Both graph exports must carry the same signed declaration when it is required.
+### Capture the partner-order pilot
+
+Use the approved customer-owned staging target and dedicated test order. The workflow owner confirms the partner link and support group. Set `manualDependency` in the approved plan when the link requires a signed operator declaration. Confirm the declaration before the pending capture and keep the same declaration through recovery.
+
+| Checkpoint | Operator check | Export |
+| --- | --- | --- |
+| Baseline | After approval and before the controlled failure, confirm fresh coverage of the enrolled route and a healthy control. | Select **Download live workflow evidence** and save it as `baseline.json`. |
+| Pending order | Confirm that the incident remains open after the partner verifier accepts the test order. The application acknowledgment must still be missing and the control healthy. Refresh discovery to capture the incomplete trace coverage. | Save the live workflow evidence as `pending.json`. In **Directed trust graph**, select the pilot workflow and its entry service, trace **Dependencies**, and use **Download signed graph report** to save `pending-graph.json`. Capture both before the order is acknowledged. |
+| Recovered order | Confirm that the signed application acknowledgment for the same order closed the incident. Keep the agreed internal observer gap visible in the graph. | Use **Download signed incident** to save `incident.json`. Repeat the dependency trace from the same entry and save the signed graph as `graph.json`. |
+
+### Verify the partner-order pilot offline
+
+Give the reviewer the five captured exports, the signed `approved-pilot.json`, and the release kit. The reviewer uses their trusted `verification.json` for the target. Share the reviewed authorization record through the agreed channel if the reviewer needs to check its digest.
 
 ```sh
 node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json
