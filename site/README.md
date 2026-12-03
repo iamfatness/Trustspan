@@ -29,3 +29,9 @@ The previous dashboard showed 15 walkthrough links before the estate summary. Th
 | Recover from navigation errors | Exercised the keyboard skip link inside a walkthrough without changing its route. A bad incident filter returned to All work, and an unknown walkthrough displayed a recovery message on the dashboard. |
 
 These are scripted browser checks using synthetic demo data and signed fixtures. First-time investor and operator sessions are still needed to measure discovery time and comprehension. Reduced-motion emulation and keyboard interaction were exercised in Chrome. Screen-reader and physical phone testing remain open.
+
+### First-time certificate lifecycle walkthrough
+
+A fresh browser previously entered the featured certificate walkthrough at deployment approval. The separate Vault walkthrough used a different workflow and ended at a report. The new path starts at a discovery finding and follows orders.example.test from the expiring ORDER-41 leaf through issuance and NGINX activation of ORDER-42. A successful TLS handshake and a failed West order lookup hold the rollout. The final step verifies both client locations after the independently approved rollback. The expiry finding remains open on ORDER-41.
+
+A scripted Chrome check started on the public homepage and followed all eight actions at 320, 390, 768 and 1,440 pixels. It checked stage changes, keyboard operation, hold and restore states, progress after reload, the simulation download, both signed component fixture links, and reset. The walkthrough preserves one synthetic narrative. The signed Vault and NGINX fixtures cover their respective components separately. First-time investor comprehension remains unmeasured.

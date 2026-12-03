@@ -54,6 +54,18 @@
 .workspace-filters { margin: 1rem 0; }
 .workspace-filters button[aria-pressed="true"] { background: var(--selected); border-color: var(--teal); color: var(--teal); }
 #workspace-scenario .demo-grid { margin-top: 1rem; }
+.case-milestones {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  gap: .5rem;
+  margin: 1rem 0;
+  padding: 0;
+  list-style: none;
+}
+.case-milestones[hidden] { display: none; }
+.case-milestones li { display: grid; gap: .2rem; padding: .5rem .7rem; border-bottom: 2px solid var(--line); }
+.case-milestones li[aria-current="step"] { border-color: var(--teal); }
+.case-milestones span { color: var(--muted); font-size: .875rem; }
 .workspace-history { margin-top: 1.15rem; }
 .workspace-history ol { padding-left: 1.4rem; }
 .workspace-history li + li { margin-top: .65rem; }

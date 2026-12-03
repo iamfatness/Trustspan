@@ -10,8 +10,8 @@
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/demo/console.css">
   <link rel="stylesheet" href="/demo/checkout.css?v=console">
-  <link rel="stylesheet" href="/demo/workspace.css?v=walkthroughs">
-  <script type="module" src="/demo/workspace.mjs?v=walkthroughs"></script>
+  <link rel="stylesheet" href="/demo/workspace.css?v=certificate-lifecycle">
+  <script type="module" src="/demo/workspace.mjs?v=certificate-lifecycle"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
@@ -50,9 +50,9 @@
             <a class="demo-link-button" href="/demo/" id="checkout-feature-action">Work the checkout incident</a>
           </div>
           <div>
-            <h2>Replace a certificate and verify recovery</h2>
-            <p>Approve a new leaf, see why good TLS can still leave order lookup broken, and verify the rollback.</p>
-            <a class="demo-link-button" href="#nginx-certificate">Work the NGINX certificate rollout</a>
+            <h2>Follow the certificate lifecycle</h2>
+            <p>Find an expiring certificate, issue and deploy its replacement, then verify recovery after a failed order lookup.</p>
+            <a class="demo-link-button" href="#certificate-lifecycle">Start the certificate lifecycle</a>
           </div>
         </section>
         <details class="workspace-walkthroughs">
@@ -79,6 +79,7 @@
             <div>
               <h2>Deploy or roll back a certificate</h2>
               <ul>
+                <li><a href="#nginx-certificate">Work the NGINX certificate rollout</a></li>
                 <li><a href="#apache-certificate">Work the Apache certificate rollout</a></li>
                 <li><a href="#bigip-certificate">Work the BIG-IP certificate rollout</a></li>
                 <li><a href="#azure-app-gateway">Work the Application Gateway rollout</a></li>
@@ -261,6 +262,7 @@
         </section>
       </section>
       <section id="workspace-scenario" aria-labelledby="workspace-title" hidden>
+        <ol id="case-milestones" class="case-milestones" aria-label="Certificate lifecycle stages" hidden></ol>
         <div class="demo-grid">
           <section class="incident-detail" aria-labelledby="case-title">
             <div class="demo-heading"><h2 id="case-title">Response</h2><strong id="case-status"></strong></div>
@@ -286,6 +288,11 @@
             <ul class="demo-evidence" id="case-evidence"></ul>
             <a id="case-export" href="" class="demo-link-button" hidden>Download simulation report</a>
             <p hidden><a id="case-signed-fixture">Open the signed fixture</a></p>
+            <details id="case-supporting-evidence" class="workspace-history" hidden>
+              <summary>Explore the signed component fixtures</summary>
+              <p class="notice">These independently signed fixtures exercise issuance and deployment separately. Progress and downloads for this walkthrough are simulated.</p>
+              <ul id="case-supporting-links"></ul>
+            </details>
             <section class="workspace-history" id="case-history" aria-labelledby="case-history-title" hidden>
               <h3 id="case-history-title">Response history</h3>
               <ol id="case-timeline"></ol>

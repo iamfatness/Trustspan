@@ -163,7 +163,13 @@ assert.match(dashboardHtml, /href="\/demo\/" id="checkout-feature-action">Work t
 const featuredWalkthroughs = /<section class="workspace-feature"[^>]*>([\s\S]*?)<\/section>/.exec(dashboardHtml)?.[1];
 const walkthroughCatalog = /<details class="workspace-walkthroughs">([\s\S]*?)<\/details>/.exec(dashboardHtml)?.[1];
 assert.equal(featuredWalkthroughs?.match(/<a /g)?.length, 2);
-assert.equal(walkthroughCatalog?.match(/<a /g)?.length, 13);
+assert.equal(walkthroughCatalog?.match(/<a /g)?.length, 14);
+assert.ok(featuredWalkthroughs.includes('href="#certificate-lifecycle"'));
+const lifecycleScenario = scenarios.find(scenario => scenario.id === 'certificate-lifecycle');
+assert.deepEqual(lifecycleScenario.milestones.map(([name]) => name), ['Discovery', 'Issuance', 'Replacement', 'Rollback']);
+assert.equal(scenarioStatus(lifecycleScenario, { 'certificate-lifecycle': 6 }).tone, 'blocked');
+assert.match(scenarioStatus(lifecycleScenario, { 'certificate-lifecycle': 8 }).status, /renewal still due/);
+for (const [, href] of lifecycleScenario.supportingEvidence) assert.equal(get(href).status, 200);
 
 assert.match(get('/demo/workspace.mjs').headers.get('Content-Type'), /^text\/javascript/);
 assert.match(get('/demo/workspace-data.mjs').headers.get('Content-Type'), /^text\/javascript/);
@@ -814,7 +820,7 @@ assert.match(release, /\/releases\/download\/v1\.1\.0\/trustspan-release-evidenc
 assert.match(release, /\/blob\/v1\.1\.0\/docs\/candidate-package\.md/);
 const candidateDownload = /href="https:\/\/github\.com\/iamfatness\/Trustspan\/releases\/tag\/v2\.0\.0-rc\.25">Download Trustspan 2\.0 RC 25<\/a>/;
 for (const page of [home, platform, release]) assert.match(page, candidateDownload);
-for (const page of [home, platform]) assert.ok(page.includes('href="/demo/dashboard/#nginx-certificate"'));
+for (const page of [home, platform]) assert.ok(page.includes('href="/demo/dashboard/#certificate-lifecycle"'));
 assert.ok(platform.includes('href="/demo/dashboard/#scheduled-renewal"'));
 assert.match(release, /v2\.0\.0-rc\.25\/docs\/candidate-package\.md#enterprise-operator-candidate/);
 assert.match(release, /standby serves signed incident history during a guarded restore/);
