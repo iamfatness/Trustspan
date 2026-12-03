@@ -151,6 +151,7 @@ console.log('Public baseline and regression are linked and refer to the same com
 
 const home = await get('/').text();
 assert.match(home, /href="\/demo\/dashboard\/">Try the demo<\/a>/);
+assert.match(home, /class="button primary" href="\/demo\/dashboard\/">Try the demo<\/a>\s*<a class="button secondary" href="\/demo\/dashboard\/#certificate-lifecycle">Certificate lifecycle demo<\/a>/);
 assert.match(home, /href="\/demo\/dashboard\/#coverage"/);
 assert.match(home, /href="\/demo\/dashboard\/#delegated-agent"/);
 const dashboard = get('/demo/dashboard/');
