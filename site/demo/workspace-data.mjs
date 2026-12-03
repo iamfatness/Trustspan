@@ -56,6 +56,52 @@ const azureCertificateScenario = (id, name, binding) => ({
 });
 
 export const scenarios = [
+  {
+    id: 'certificate-lifecycle', href: '#certificate-lifecycle', title: 'Follow a certificate from discovery to rollback',
+    workflow: 'Order lookup', owner: 'Edge platform', environment: 'Simulation', type: 'Change',
+    status: 'Discovery review needed', tone: 'pending', finalStatus: 'Rollback verified · renewal still due',
+    impact: 'The certificate for orders.example.test expires in 48 hours. Customers still need to look up orders.',
+    firstAction: 'Open the discovery finding to see what is serving, when it expires, and who owns the workflow.',
+    completion: 'Both clients can look up orders again. The restored certificate still expires in 48 hours in this scenario, so the renewal remains due.',
+    milestones: [['Discovery', 1], ['Issuance', 3], ['Replacement', 6], ['Rollback', 8]],
+    pendingStatus: {
+      1: 'Expiry confirmed · issuance approval needed', 2: 'CSR approved · issuance pending',
+      3: 'Replacement issued · predecessor still serving', 4: 'Deployment approved · activation pending',
+      5: 'Replacement serving · client checks pending', 6: 'Held · order lookup failed',
+      7: 'Predecessor restored · recovery checks pending',
+    },
+    pendingTone: { 6: 'blocked' },
+    pendingFeedback: {
+      5: 'Deployment is awaiting a fresh TLS and order lookup check from East and West.',
+      6: 'Both clients accept the replacement certificate over TLS, but West cannot look up orders. The rollout is held.',
+      7: 'The prior certificate is back at the listener. Verify the exact restored leaf and a successful order lookup from both clients.',
+    },
+    investigation: [
+      ['Enrolled hostname', 'orders.example.test on the NGINX order lookup listener.'],
+      ['Certificate identity', 'The demo uses short illustrative certificate IDs. ORDER-41 is the predecessor and ORDER-42 is the candidate issued from the approved CSR.'],
+      ['Approval and custody', 'Issuance, deployment and rollback have separate approvals. The destination keeps the private key.'],
+    ],
+    supportingEvidence: [
+      ['Vault issuance fixture', '/evidence/vault-initial-issuance.json'],
+      ['NGINX deployment and rollback fixture', '/evidence/nginx-deployment.json'],
+    ],
+    steps: [
+      ['Review the expiring certificate', 'Inventory flags the ORDER-41 leaf on orders.example.test as expiring in 48 hours. Both client locations see ORDER-41 and can look up orders. The listener and workflow are owned by Edge platform.'],
+      ['Review and approve the CSR', 'An independent approver checks the exact hostname, the public key and the enrolled Vault PKI issuer. The destination keeps the private key.'],
+      ['Issue and verify the replacement', 'Vault PKI signs the approved CSR. Trustspan reads back ORDER-42 and checks its hostname, public key and issuer against the request. ORDER-41 still serves clients.'],
+      ['Approve replacement on NGINX', 'A separate deployment approval pins ORDER-42 to the enrolled listener and retains ORDER-41 for rollback.'],
+      ['Deploy the approved replacement', 'NGINX validates its configuration and reloads. The listener now serves ORDER-42. Trustspan waits for fresh checks from East and West.'],
+      ['Check TLS and order lookup', 'East and West both receive ORDER-42 over valid TLS. East completes its order lookup, but West fails. Trustspan holds the rollout and leaves retirement blocked.'],
+      ['Approve and restore ORDER-41', 'An independent rollback approval restores the retained ORDER-41 binding. Client recovery checks are still pending.'],
+      ['Verify order lookup after rollback', 'East and West both receive ORDER-41 and complete fresh order lookups. Recovery is verified and the expiry finding stays open.'],
+    ],
+    checks: [
+      ['Serving leaf, expiry and workflow owner confirmed', 1], ['Exact CSR independently approved', 2],
+      ['Issued certificate matches the approved CSR', 3], ['Exact listener and replacement approved', 4],
+      ['ORDER-42 served by NGINX', 5], ['Rollout held after West order lookup failed', 6],
+      ['ORDER-41 restored under separate approval', 7], ['Both clients complete order lookup with ORDER-41', 8],
+    ],
+  },
   webServerScenario('nginx', 'NGINX'),
   webServerScenario('apache', 'Apache HTTP Server'),
   azureCertificateScenario('azure-app-gateway', 'Application Gateway', 'HTTPS listener'),

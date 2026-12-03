@@ -39,6 +39,7 @@ jobs:
           (cd kit && node --test test/https-assessment.mjs)
           (cd kit && find . -exec touch -t 200001010000 {} + && zip -Xqr "../dist/$archive" .)
           (cd dist && sha256sum "$archive" > SHA256SUMS)
+          npm ci --ignore-scripts
           node site/build-worker.mjs dist/site-worker.mjs
           node test/release-site.mjs dist/site-worker.mjs
           sha256sum dist/site-worker.mjs

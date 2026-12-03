@@ -1,4 +1,4 @@
-import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs?v=scheduled-renewal';
+import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs?v=certificate-lifecycle';
 
 import { demoConnectors, integrationRecords, integrationFields } from './integration-data.mjs?v=cloudflare-custom-edge';
 
@@ -390,6 +390,16 @@ function showCase(feedback = '') {
   const { status, tone } = scenarioStatus(currentCase, { [currentCase.id]: step });
   byId('case-status').textContent = status;
   byId('case-status').dataset.tone = tone;
+  const milestones = byId('case-milestones');
+  milestones.replaceChildren();
+  milestones.hidden = !currentCase.milestones;
+  const currentStage = currentCase.milestones?.findIndex(([, end]) => step < end);
+  for (const [index, [stage, end]] of (currentCase.milestones ?? []).entries()) {
+    const item = add(milestones, 'li');
+    add(item, 'strong', stage);
+    add(item, 'span', step >= end ? 'Reviewed' : index === currentStage ? 'In progress' : 'Pending');
+    if (index === currentStage) item.setAttribute('aria-current', 'step');
+  }
   factList(byId('case-facts'), [
     ['Workflow', currentCase.workflow], ['Responsible team', currentCase.owner], ['Business impact', currentCase.impact],
   ]);
@@ -401,8 +411,17 @@ function showCase(feedback = '') {
     const integrations = byId('case-integrations');
     integrations.hidden = !integrationRecords.some(record => record.workflow === currentCase.id);
     integrations.href = '#integrations?workflow=' + currentCase.id;
+    const supporting = byId('case-supporting-evidence');
+    supporting.open = false;
+    supporting.hidden = !currentCase.supportingEvidence;
+    const links = byId('case-supporting-links');
+    links.replaceChildren();
+    for (const [label, href] of currentCase.supportingEvidence ?? []) {
+      const link = add(add(links, 'li'), 'a', label);
+      link.href = href;
+    }
   }
-  byId('case-next').textContent = complete ? 'Review the simulation report or return to the dashboard.' :
+  byId('case-next').textContent = complete ? (currentCase.completion ?? 'Review the simulation report or return to the dashboard.') :
     step ? currentCase.steps[step - 1][1] : currentCase.firstAction;
   byId('case-check').textContent = currentCase.type === 'Change' ? 'Check change' : 'Check recovery';
   const action = byId('case-action');
