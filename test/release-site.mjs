@@ -27,6 +27,7 @@ assert.equal(get('/site-check').headers.get('location'), 'https://trustspan.app/
 const realFetch = globalThis.fetch;
 try {
   let unavailable = false;
+  let probeHost = 'example.com';
   let empty = false;
   const calls = [];
   globalThis.fetch = async (target, options) => {
@@ -37,6 +38,14 @@ try {
       assert.equal(url.searchParams.get('name'), 'example.com');
       if (url.searchParams.get('type') === 'AAAA') return Response.json({ Status: 0 });
       return Response.json({ Status: 0, Answer: [{ type: 1, data: '192.0.2.5' }] });
+    }
+    if (url.hostname === 'probe.example.com') {
+      assert.equal(url.pathname, '/v1/post-quantum');
+      assert.equal(url.searchParams.get('host'), 'example.com');
+      assert.equal(options.headers.Authorization, 'Bearer fixture-probe-token');
+      return Response.json({ schema: 'trustspan-public-pq-1', host: probeHost, port: 443,
+        observedAt: '2026-12-04T12:00:00Z', hybrid: { state: 'observed', group: 'X25519MLKEM768' },
+        classical: { state: 'unknown' } });
     }
     assert.equal(url.hostname, 'crt.sh');
     assert.equal(url.searchParams.get('q'), 'example.com');
@@ -72,6 +81,17 @@ try {
   const head = site.fetch(new Request('https://trustspan.app/site-check/?host=example.com', { method: 'HEAD' }));
   assert.equal(await head.text(), '');
   assert.equal(calls.length, 9);
+  const env = { TRUSTSPAN_PQ_PROBE_ORIGIN: 'https://probe.example.com', TRUSTSPAN_PQ_PROBE_TOKEN: 'fixture-probe-token' };
+  const measured = () => site.fetch(new Request('https://trustspan.app/site-check/?host=example.com'), env);
+  const native = await (await measured()).text();
+  assert.match(native, /X25519MLKEM768 negotiated/);
+  assert.match(native, /<dt>Classical TLS 1\.3<\/dt><dd>Inconclusive/);
+  assert.match(native, /Measured by Trustspan on the public TLS endpoint/);
+  assert.doesNotMatch(native, /fixture-probe-token/);
+  probeHost = 'wrong.example.com';
+  const mismatched = await (await measured()).text();
+  assert.doesNotMatch(mismatched, /X25519MLKEM768 negotiated/);
+  assert.match(mismatched, /The native Trustspan check is unavailable/);
 } finally {
   globalThis.fetch = realFetch;
 }

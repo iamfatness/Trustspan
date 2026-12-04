@@ -71,11 +71,11 @@ function prepare(entry, directory) {
   return { id: entry.id, url, policy: entry.policy, expectedStatus, trust, authenticationPolicy, anchors };
 }
 
-async function probe(endpoint, mode) {
+async function probe(endpoint, mode, address = endpoint.url.hostname) {
   try {
     const observed = await observedConnection(Number(endpoint.url.port || 443),
       port => head(port, endpoint.url, endpoint.trust, mode, endpoint.anchors),
-      { host: endpoint.url.hostname, expectedGroup: mode.group });
+      { host: address, expectedGroup: mode.group });
     return { mode: mode.name, outcome: 'http-response', group: observed.negotiatedGroup,
       codePoint: observed.wireCodePoint, ...observed.verdictCode };
   } catch (err) {
@@ -84,6 +84,12 @@ async function probe(endpoint, mode) {
       errorCode: err.code ?? 'UNKNOWN',
       ...(endpoint.anchors && { serverAuthentication: serverAuthentication(null, endpoint.anchors) }) };
   }
+}
+
+export async function observeWebsiteTls(host, address) {
+  const endpoint = { url: new URL('https://' + host), trust: {} };
+  const [hybrid, classical] = await Promise.all(modes.map(mode => probe(endpoint, mode, address)));
+  return { hybrid, classical };
 }
 
 export async function assessHttps(entries, directory) {

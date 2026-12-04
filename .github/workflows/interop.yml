@@ -27,7 +27,7 @@ jobs:
       - name: Install the pinned XML parser
         run: npm ci --ignore-scripts
       - name: Exercise HTTPS server authentication policy
-        run: node --test test/https-assessment.mjs
+        run: node --test test/https-assessment.mjs test/public-pq-probe.mjs
       - name: Exercise NGINX and Apache certificate deployment and rollback
         run: |
           sudo apt-get update

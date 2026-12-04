@@ -17,9 +17,10 @@ function checkHostname(value) {
   }
 }
 
-async function lookupPublicJson(url, timeout = 5500) {
+async function lookupPublicJson(url, timeout = 5500, authorization) {
   const response = await fetch(url.href, {
-    redirect: 'manual', signal: AbortSignal.timeout(timeout), headers: { Accept: 'application/json' },
+    redirect: 'manual', signal: AbortSignal.timeout(timeout),
+    headers: { Accept: 'application/json', ...(authorization && { Authorization: authorization }) },
   });
   if (!response.ok || !response.body) {
     await response.body?.cancel();
@@ -78,14 +79,52 @@ function dnsFinding(result, label) {
   return '<dt>' + label + '</dt><dd>' + description + '</dd>';
 }
 
-async function siteCheckReport(raw) {
+async function nativePqCheck(host, env) {
+  const origin = env?.TRUSTSPAN_PQ_PROBE_ORIGIN;
+  const token = env?.TRUSTSPAN_PQ_PROBE_TOKEN;
+  if (!origin || !token) return null;
+  const url = new URL(origin);
+  if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('Invalid probe origin');
+  }
+  url.pathname = '/v1/post-quantum';
+  url.searchParams.set('host', host);
+  const result = await lookupPublicJson(url, 11500, 'Bearer ' + token);
+  const validAttempt = (attempt, group) => attempt?.state === 'observed' ?
+    attempt.group === group : ['refused', 'unknown'].includes(attempt?.state);
+  if (result?.schema !== 'trustspan-public-pq-1' || result.host !== host || result.port !== 443 ||
+      !validAttempt(result.hybrid, 'X25519MLKEM768') || !validAttempt(result.classical, 'X25519') ||
+      typeof result.observedAt !== 'string' || !Number.isFinite(Date.parse(result.observedAt))) {
+    throw new Error('Invalid native probe result');
+  }
+  return result;
+}
+
+function postQuantumFinding(host, native) {
+  const header = '<h3>Post-quantum TLS</h3>';
+  if (native.status === 'fulfilled' && native.value) {
+    const { hybrid, classical, observedAt } = native.value;
+    const describe = (attempt, expected) => attempt.state === 'observed' ? escapeHtml(expected) + ' negotiated' :
+      attempt.state === 'refused' ? 'Handshake refused' : 'Inconclusive';
+    return header + '<dl><dt>Hybrid TLS 1.3</dt><dd>' + describe(hybrid, 'X25519MLKEM768') +
+      '</dd><dt>Classical TLS 1.3</dt><dd>' + describe(classical, 'X25519') +
+      '</dd></dl><p>Measured by Trustspan on the public TLS endpoint at ' + escapeHtml(observedAt) +
+      '. A CDN may terminate TLS before traffic reaches the origin.</p>';
+  }
+  const notice = native.status === 'rejected' ? '<p>The native Trustspan check is unavailable for this hostname.</p>' : '';
+  return header + notice + '<p>In Cloudflare Radar, enter <strong>' + escapeHtml(host) +
+    '</strong> under Website support and select Test. Radar measures the public TLS key exchange on port 443.</p>' +
+    '<p class="report-actions"><a href="https://radar.cloudflare.com/post-quantum" target="_blank" rel="noopener noreferrer">Open the post-quantum TLS test in Radar</a></p>';
+}
+
+async function siteCheckReport(raw, env) {
   const host = checkHostname(raw);
   if (!host) return {
     host: '', code: 400,
     body: '<section class="site-check-results"><h2 id="results-title">Enter a public website address</h2><p>Use a hostname such as example.com or paste an HTTP or HTTPS link. Enter a domain name without a custom port.</p></section>',
   };
-  const [ipv4, ipv6, certificates] = await Promise.allSettled([
-    publicAddress(host, 'A'), publicAddress(host, 'AAAA'), publicCertificates(host),
+  const [ipv4, ipv6, certificates, native] = await Promise.allSettled([
+    publicAddress(host, 'A'), publicAddress(host, 'AAAA'), publicCertificates(host), nativePqCheck(host, env),
   ]);
   let certificateList = '<p>The transparency lookup is unavailable right now. Try again or open the source below.</p>';
   if (certificates.status === 'fulfilled') {
@@ -98,9 +137,7 @@ async function siteCheckReport(raw) {
     host, code: 200,
     body: '<section class="site-check-results" aria-labelledby="results-title"><h2 id="results-title">Results for ' +
       escapeHtml(host) + '</h2><p class="hero-note">Checked ' + new Date().toISOString().slice(0, 16).replace('T', ' ') +
-      ' UTC</p><h3>Post-quantum TLS</h3><p>In Cloudflare Radar, enter <strong>' + escapeHtml(host) +
-      '</strong> under Website support and select Test. Radar measures the public TLS key exchange on port 443.</p>' +
-      '<p class="report-actions"><a href="https://radar.cloudflare.com/post-quantum" target="_blank" rel="noopener noreferrer">Open the post-quantum TLS test in Radar</a></p>' +
+      ' UTC</p>' + postQuantumFinding(host, native) +
       '<h3>Public DNS</h3><dl>' + dnsFinding(ipv4, 'IPv4') + dnsFinding(ipv6, 'IPv6') +
       '</dl><p>Source: <a href="https://developers.google.com/speed/public-dns">Google Public DNS</a></p>' +
       '<h3>Certificates reported in public logs</h3>' + certificateList + '<p>Source: <a href="https://crt.sh/?q=' +
@@ -108,8 +145,8 @@ async function siteCheckReport(raw) {
   };
 }
 
-function siteCheckResponse(content, raw, headers) {
-  return siteCheckReport(raw).then(({ host, code, body }) => new Response(
+function siteCheckResponse(content, raw, headers, env) {
+  return siteCheckReport(raw, env).then(({ host, code, body }) => new Response(
     content.replace('__SITE_CHECK_HOST__', () => escapeHtml(host)).replace('__SITE_CHECK_RESULTS__', () => body),
     { status: code, headers },
   ));

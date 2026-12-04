@@ -3,7 +3,7 @@ const assets = __TRUSTSPAN_ASSETS__;
 const githubAssets = 'https://github.com https://release-assets.githubusercontent.com https://objects.githubusercontent.com';
 
 export default {
-  fetch(request) {
+  fetch(request, env) {
     const url = new URL(request.url);
     if (!['GET', 'HEAD'].includes(request.method)) {
       return new Response('Method not allowed', { status: 405, headers: { Allow: 'GET, HEAD' } });
@@ -58,7 +58,7 @@ export default {
     }
     if (request.method === 'HEAD') return new Response(null, { headers });
     if (isSiteCheck) {
-      if (host !== null) return siteCheckResponse(content, host, headers);
+      if (host !== null) return siteCheckResponse(content, host, headers, env);
       return new Response(content.replace('__SITE_CHECK_HOST__', '').replace('__SITE_CHECK_RESULTS__', ''), { headers });
     }
     if (encoding === 'utf8') return new Response(content, { headers });
