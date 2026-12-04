@@ -19,6 +19,59 @@ import { verifyDeployment } from '../src/trust-certificate-deployment.mjs';
 
 const { default: site } = await import(pathToFileURL(process.argv[2]).href);
 const get = path => site.fetch(new Request('https://trustspan.app' + path));
+const checker = get('/site-check/');
+assert.equal(checker.status, 200);
+assert.match(await checker.text(), /<form action="\/site-check\/#results-title" method="get"/);
+assert.match(checker.headers.get('content-security-policy'), /form-action 'self'/);
+assert.equal(get('/site-check').headers.get('location'), 'https://trustspan.app/site-check/');
+const realFetch = globalThis.fetch;
+try {
+  let unavailable = false;
+  let empty = false;
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    assert.equal(options.redirect, 'error');
+    calls.push(url.hostname);
+    if (url.hostname === 'dns.google') {
+      assert.equal(url.searchParams.get('name'), 'example.com');
+      if (url.searchParams.get('type') === 'AAAA') return Response.json({ Status: 0 });
+      return Response.json({ Status: 0, Answer: [{ type: 1, data: '192.0.2.5' }] });
+    }
+    assert.equal(url.hostname, 'crt.sh');
+    assert.equal(url.searchParams.get('q'), 'example.com');
+    if (unavailable) return new Response('upstream unavailable', { status: 503 });
+    if (empty) return Response.json([]);
+    const current = { name_value: 'example.com', issuer_name: 'CN=<Example Issuer>', serial_number: '1',
+      id: 123, not_after: new Date(Date.now() + 86400000).toISOString() };
+    return Response.json([current, { ...current, id: 124 }, { ...current, id: 125, name_value: 'other.example.com' }]);
+  };
+  for (const rejected of ['127.0.0.1', 'example.com:8443', 'https://user@example.com', 'device.internal', '<script>bad</script>']) {
+    const response = await get('/site-check/?host=' + encodeURIComponent(rejected));
+    assert.equal(response.status, 400);
+    assert.match(await response.text(), /Enter a public website address/);
+  }
+  assert.equal(calls.length, 0);
+  const result = await get('/site-check/?host=' + encodeURIComponent('https://Example.com/path'));
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get('cache-control'), 'private, no-store');
+  assert.equal(result.headers.get('referrer-policy'), 'no-referrer');
+  const body = await result.text();
+  assert.match(body, /Results for example\.com/);
+  assert.match(body, /192\.0\.2\.5/);
+  assert.match(body, /No address records found/);
+  assert.equal(body.match(/&lt;Example Issuer&gt;/g)?.length, 1);
+  assert.deepEqual(calls.sort(), ['crt.sh', 'dns.google', 'dns.google']);
+  unavailable = true;
+  assert.match(await (await get('/site-check/?host=example.com')).text(), /transparency lookup did not respond/);
+  unavailable = false;
+  empty = true;
+  assert.match(await (await get('/site-check/?host=example.com')).text(), /No unexpired exact-host matches/);
+  const head = site.fetch(new Request('https://trustspan.app/site-check/?host=example.com', { method: 'HEAD' }));
+  assert.equal(await head.text(), '');
+  assert.equal(calls.length, 9);
+} finally {
+  globalThis.fetch = realFetch;
+}
 const evidence = get('/evidence/');
 assert.equal(evidence.status, 200);
 const html = await evidence.text();

@@ -3,6 +3,7 @@ import { gzipSync } from 'node:zlib';
 
 const files = {
   '/': ['index.html', 'text/html; charset=utf-8'],
+  '/site-check/': ['site-check.html', 'text/html; charset=utf-8'],
   '/platform/': ['platform/index.html', 'text/html; charset=utf-8'],
   '/rsa-readiness/': ['rsa-readiness/index.html', 'text/html; charset=utf-8'],
   '/demo/': ['demo/index.html', 'text/html; charset=utf-8'],
@@ -97,4 +98,6 @@ const assets = Object.fromEntries(Object.entries(files).map(([route, [name, mime
 }));
 const template = readFileSync(new URL('worker.template.js', import.meta.url), 'utf8');
 if (!process.argv[2]) throw new Error('Usage: node site/build-worker.mjs <output.mjs>');
-writeFileSync(process.argv[2], template.replace('__TRUSTSPAN_ASSETS__', () => JSON.stringify(assets)));
+const siteCheck = readFileSync(new URL('site-check.worker.js', import.meta.url), 'utf8');
+writeFileSync(process.argv[2], template.replace('__TRUSTSPAN_SITE_CHECK__', () => siteCheck)
+  .replace('__TRUSTSPAN_ASSETS__', () => JSON.stringify(assets)));
