@@ -18,24 +18,25 @@ function checkHostname(value) {
 }
 
 async function lookupPublicJson(url, timeout = 5500) {
-  const response = await fetch(url, {
-    redirect: 'error', signal: AbortSignal.timeout(timeout), headers: { Accept: 'application/json' },
-    cf: { cacheEverything: true, cacheTtlByStatus: { '200': 180, '400-599': 0 } },
+  const response = await fetch(url.href, {
+    redirect: 'manual', signal: AbortSignal.timeout(timeout), headers: { Accept: 'application/json' },
   });
   if (!response.ok || !response.body) {
     await response.body?.cancel();
     throw new Error('Public lookup unavailable');
   }
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let received = 0;
   let text = '';
   try {
     for (;;) {
       const { value, done } = await reader.read();
-      if (done) break;
-      text += value;
-      if (text.length > 262144) throw new Error('Public response too large');
+      if (done) return JSON.parse(text + decoder.decode());
+      received += value.byteLength;
+      if (received > 262144) throw new Error('Public response too large');
+      text += decoder.decode(value, { stream: true });
     }
-    return JSON.parse(text);
   } finally {
     await reader.cancel();
   }

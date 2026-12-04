@@ -29,8 +29,9 @@ try {
   let unavailable = false;
   let empty = false;
   const calls = [];
-  globalThis.fetch = async (url, options) => {
-    assert.equal(options.redirect, 'error');
+  globalThis.fetch = async (target, options) => {
+    const url = new URL(target);
+    assert.equal(options.redirect, 'manual');
     calls.push(url.hostname);
     if (url.hostname === 'dns.google') {
       assert.equal(url.searchParams.get('name'), 'example.com');
