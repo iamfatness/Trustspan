@@ -58,6 +58,8 @@ try {
   assert.equal(result.headers.get('referrer-policy'), 'no-referrer');
   const body = await result.text();
   assert.match(body, /Results for example\.com/);
+  assert.match(body, /<h3>Post-quantum TLS<\/h3>.*<strong>example\.com<\/strong> under Website support/);
+  assert.match(body, /href="https:\/\/radar\.cloudflare\.com\/post-quantum" target="_blank" rel="noopener noreferrer">Open the post-quantum TLS test/);
   assert.match(body, /192\.0\.2\.5/);
   assert.match(body, /No address records found/);
   assert.equal(body.match(/&lt;Example Issuer&gt;/g)?.length, 1);
