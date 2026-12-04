@@ -1,0 +1,112 @@
+const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[char]));
+
+function checkHostname(value) {
+  const input = value.trim();
+  if (!input.length || input.length > 500 || /[\s\\@]/u.test(input)) return null;
+  try {
+    const url = new URL(/^https?:\/\//i.test(input) ? input : 'https://' + input);
+    const host = url.hostname.replace(/\.$/, '');
+    if (!['http:', 'https:'].includes(url.protocol) || url.port || url.username || url.password ||
+        host.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/i.test(host) ||
+        /\.(?:arpa|example|home|internal|invalid|lan|local|localhost|onion|test)$/i.test(host)) return null;
+    return host;
+  } catch {
+    return null;
+  }
+}
+
+async function lookupPublicJson(url, timeout = 5500) {
+  const response = await fetch(url, {
+    redirect: 'error', signal: AbortSignal.timeout(timeout), headers: { Accept: 'application/json' },
+    cf: { cacheEverything: true, cacheTtlByStatus: { '200': 180, '400-599': 0 } },
+  });
+  if (!response.ok || !response.body) {
+    await response.body?.cancel();
+    throw new Error('Public lookup unavailable');
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let text = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += value;
+      if (text.length > 262144) throw new Error('Public response too large');
+    }
+    return JSON.parse(text);
+  } finally {
+    await reader.cancel();
+  }
+}
+
+async function publicAddress(host, family) {
+  const url = new URL('https://dns.google/resolve');
+  url.search = new URLSearchParams({ name: host, type: family });
+  const answer = await lookupPublicJson(url);
+  if (answer.Status === 3) return { records: [], missing: true };
+  if (answer.Status !== 0 || answer.TC || (answer.Answer && !Array.isArray(answer.Answer))) throw new Error('DNS lookup unavailable');
+  const type = family === 'A' ? 1 : 28;
+  return { records: [...new Set((answer.Answer ?? []).filter(item => item?.type === type &&
+    typeof item.data === 'string' && /^[0-9a-f:.]{2,45}$/i.test(item.data)).map(item => item.data))].slice(0, 12) };
+}
+
+async function publicCertificates(host) {
+  const url = new URL('https://crt.sh/');
+  url.search = new URLSearchParams({ q: host, output: 'json' });
+  const entries = await lookupPublicJson(url, 9500);
+  if (!Array.isArray(entries)) throw new Error('Transparency lookup unavailable');
+  const matches = new Map();
+  for (const entry of entries) {
+    const names = typeof entry?.name_value === 'string' ? entry.name_value.toLowerCase().split('\n') : [];
+    if (typeof entry?.not_after !== 'string') continue;
+    const expires = Date.parse(entry.not_after.replace(/^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})(\.\d+)?$/, '$1$2Z'));
+    if (!names.includes(host) || !(expires > Date.now()) || typeof entry.issuer_name !== 'string' ||
+        typeof entry.serial_number !== 'string' || !Number.isSafeInteger(entry.id) || entry.id <= 0) continue;
+    const issuer = entry.issuer_name.match(/(?:^|,\s*)CN=([^,]+)/)?.[1] ?? entry.issuer_name;
+    matches.set(entry.issuer_name + '\n' + entry.serial_number.toLowerCase(), { issuer, expires, id: entry.id });
+  }
+  return [...matches.values()].sort((a, b) => b.expires - a.expires).slice(0, 5);
+}
+
+function dnsFinding(result, label) {
+  if (result.status === 'rejected') return '<dt>' + label + '</dt><dd>Lookup unavailable</dd>';
+  const { records, missing } = result.value;
+  const description = records.length ? records.map(escapeHtml).join(', ') : missing ? 'Hostname not found' : 'No address records found';
+  return '<dt>' + label + '</dt><dd>' + description + '</dd>';
+}
+
+async function siteCheckReport(raw) {
+  const host = checkHostname(raw);
+  if (!host) return {
+    host: '', code: 400,
+    body: '<section class="site-check-results"><h2 id="results-title">Enter a public website address</h2><p>Use a hostname such as example.com or paste an HTTP or HTTPS link. Enter a domain name without a custom port.</p></section>',
+  };
+  const [ipv4, ipv6, certificates] = await Promise.allSettled([
+    publicAddress(host, 'A'), publicAddress(host, 'AAAA'), publicCertificates(host),
+  ]);
+  let certificateList = '<p>The transparency lookup is unavailable right now. Try again or open the source below.</p>';
+  if (certificates.status === 'fulfilled') {
+    certificateList = certificates.value.length ? '<ul>' + certificates.value.map(({ issuer, expires, id }) =>
+      '<li><a href="https://crt.sh/?id=' + id + '">' + escapeHtml(issuer.slice(0, 240)) +
+      '</a> · Valid through ' + new Date(expires).toISOString().slice(0, 10) + ' UTC</li>').join('') + '</ul>' :
+      '<p>No unexpired exact-host matches were returned. Coverage can vary for wildcard and recently logged certificates.</p>';
+  }
+  return {
+    host, code: 200,
+    body: '<section class="site-check-results" aria-labelledby="results-title"><h2 id="results-title">Results for ' +
+      escapeHtml(host) + '</h2><p class="hero-note">Checked ' + new Date().toISOString().slice(0, 16).replace('T', ' ') +
+      ' UTC</p><h3>Public DNS</h3><dl>' + dnsFinding(ipv4, 'IPv4') + dnsFinding(ipv6, 'IPv6') +
+      '</dl><p>Source: <a href="https://developers.google.com/speed/public-dns">Google Public DNS</a></p>' +
+      '<h3>Certificates reported in public logs</h3>' + certificateList + '<p>Source: <a href="https://crt.sh/?q=' +
+      escapeHtml(encodeURIComponent(host)) + '">crt.sh</a>. Up to five unexpired exact-host matches.</p></section>',
+  };
+}
+
+function siteCheckResponse(content, raw, headers) {
+  return siteCheckReport(raw).then(({ host, code, body }) => new Response(
+    content.replace('__SITE_CHECK_HOST__', () => escapeHtml(host)).replace('__SITE_CHECK_RESULTS__', () => body),
+    { status: code, headers },
+  ));
+}

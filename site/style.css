@@ -409,3 +409,22 @@ footer { background: #09121f; }
 @media (max-width: 42rem) {
   .trust-capabilities li { grid-template-columns: 1fr; gap: .4rem; }
 }
+
+.site-check-form { margin-top: 1.4rem; max-width: 42rem; }
+.site-check-form label { display: block; margin-bottom: .4rem; font-weight: 700; }
+.site-check-form > div { display: flex; flex-wrap: wrap; gap: .65rem; }
+.site-check-form input {
+  flex: 1 1 16rem;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: .55rem .8rem;
+  border: 1px solid var(--line);
+  border-radius: .45rem;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+}
+.site-check-form button { cursor: pointer; font: inherit; font-weight: 700; }
+.site-check-results h2 { scroll-margin-top: 1rem; }
+.site-check-results dd { margin: 0 0 .65rem; overflow-wrap: anywhere; }
+.site-check-results dt { font-weight: 700; }

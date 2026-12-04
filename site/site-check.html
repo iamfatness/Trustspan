@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Check your site | Trustspan</title>
+  <meta name="description" content="Look up public DNS and certificate records for your website.">
+  <meta name="theme-color" content="#0a1220">
+  <link rel="canonical" href="https://trustspan.app/site-check/">
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css?v=site-check">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="wrap nav">
+      <a class="brand" href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" alt="" width="165" height="44"></a>
+      <nav aria-label="Main navigation">
+        <a href="/site-check/" aria-current="page">Check your site</a>
+        <a href="/demo/dashboard/#certificate-lifecycle">Lifecycle demo</a>
+        <a href="/platform/">Platform</a>
+      </nav>
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    <section class="hero hero-page" aria-labelledby="site-check-title">
+      <div class="wrap hero-inner">
+        <h1 id="site-check-title">Check your site</h1>
+        <p class="lead">Enter your website to see its public DNS records and certificates reported by Certificate Transparency logs.</p>
+        <form action="/site-check/#results-title" method="get" class="site-check-form">
+          <label for="site-host">Website address</label>
+          <div>
+            <input id="site-host" name="host" type="text" inputmode="url" autocomplete="url" spellcheck="false" required maxlength="500" placeholder="example.com" value="__SITE_CHECK_HOST__">
+            <button type="submit" class="button primary">Check site</button>
+          </div>
+        </form>
+        <p class="hero-note"><a href="/site-check/?host=example.com#results-title">Check example.com</a></p>
+      </div>
+    </section>
+    <div class="wrap report-body report-section">
+      __SITE_CHECK_RESULTS__
+      <section aria-labelledby="scope-title">
+        <h2 id="scope-title">What this check covers</h2>
+        <p>Public DNS shows where a hostname resolves. Transparency records show certificates logged for the hostname. A logged certificate may differ from the certificate your site currently serves.</p>
+        <p><a href="/rsa-readiness/">Run the portable kit to inspect the certificate served over TLS</a></p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
