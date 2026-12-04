@@ -17,9 +17,9 @@ function checkHostname(value) {
   }
 }
 
-async function lookupPublicJson(url) {
+async function lookupPublicJson(url, timeout = 5500) {
   const response = await fetch(url, {
-    redirect: 'error', signal: AbortSignal.timeout(5500), headers: { Accept: 'application/json' },
+    redirect: 'error', signal: AbortSignal.timeout(timeout), headers: { Accept: 'application/json' },
     cf: { cacheEverything: true, cacheTtlByStatus: { '200': 180, '400-599': 0 } },
   });
   if (!response.ok || !response.body) {
@@ -54,8 +54,8 @@ async function publicAddress(host, family) {
 
 async function publicCertificates(host) {
   const url = new URL('https://crt.sh/');
-  url.search = new URLSearchParams({ q: host, output: 'json', exclude: 'expired' });
-  const entries = await lookupPublicJson(url);
+  url.search = new URLSearchParams({ q: host, output: 'json' });
+  const entries = await lookupPublicJson(url, 9500);
   if (!Array.isArray(entries)) throw new Error('Transparency lookup unavailable');
   const matches = new Map();
   for (const entry of entries) {
