@@ -98,7 +98,10 @@ async function siteCheckReport(raw) {
     host, code: 200,
     body: '<section class="site-check-results" aria-labelledby="results-title"><h2 id="results-title">Results for ' +
       escapeHtml(host) + '</h2><p class="hero-note">Checked ' + new Date().toISOString().slice(0, 16).replace('T', ' ') +
-      ' UTC</p><h3>Public DNS</h3><dl>' + dnsFinding(ipv4, 'IPv4') + dnsFinding(ipv6, 'IPv6') +
+      ' UTC</p><h3>Post-quantum TLS</h3><p>In Cloudflare Radar, enter <strong>' + escapeHtml(host) +
+      '</strong> under Website support and select Test. Radar measures the public TLS key exchange on port 443.</p>' +
+      '<p class="report-actions"><a href="https://radar.cloudflare.com/post-quantum" target="_blank" rel="noopener noreferrer">Open the post-quantum TLS test in Radar</a></p>' +
+      '<h3>Public DNS</h3><dl>' + dnsFinding(ipv4, 'IPv4') + dnsFinding(ipv6, 'IPv6') +
       '</dl><p>Source: <a href="https://developers.google.com/speed/public-dns">Google Public DNS</a></p>' +
       '<h3>Certificates reported in public logs</h3>' + certificateList + '<p>Source: <a href="https://crt.sh/?q=' +
       escapeHtml(encodeURIComponent(host)) + '">crt.sh</a>. Up to five unexpired exact-host matches.</p></section>',
