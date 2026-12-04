@@ -86,7 +86,7 @@ async function siteCheckReport(raw) {
   const [ipv4, ipv6, certificates] = await Promise.allSettled([
     publicAddress(host, 'A'), publicAddress(host, 'AAAA'), publicCertificates(host),
   ]);
-  let certificateList = '<p>The transparency lookup did not respond. The DNS results are available separately.</p>';
+  let certificateList = '<p>The transparency lookup is unavailable right now. Try again or open the source below.</p>';
   if (certificates.status === 'fulfilled') {
     certificateList = certificates.value.length ? '<ul>' + certificates.value.map(({ issuer, expires, id }) =>
       '<li><a href="https://crt.sh/?id=' + id + '">' + escapeHtml(issuer.slice(0, 240)) +

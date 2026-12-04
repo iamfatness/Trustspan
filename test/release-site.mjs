@@ -62,7 +62,7 @@ try {
   assert.equal(body.match(/&lt;Example Issuer&gt;/g)?.length, 1);
   assert.deepEqual(calls.sort(), ['crt.sh', 'dns.google', 'dns.google']);
   unavailable = true;
-  assert.match(await (await get('/site-check/?host=example.com')).text(), /transparency lookup did not respond/);
+  assert.match(await (await get('/site-check/?host=example.com')).text(), /transparency lookup is unavailable/);
   unavailable = false;
   empty = true;
   assert.match(await (await get('/site-check/?host=example.com')).text(), /No unexpired exact-host matches/);
