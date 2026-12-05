@@ -11,12 +11,16 @@ const receiptKind = 'certificate-deployment-receipt';
 const checkKind = 'certificate-deployment-check';
 const duration = 900;
 const nowIso = now => new Date(now).toISOString();
+const externalChangeId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const external = enrollment => enrollment.adapter === 'external';
+const operationFields = enrollment => ['action', 'before', 'after', 'predecessor',
+  ...(external(enrollment) ? ['changeId'] : [])];
 
 export function deploymentScope(enrollment) {
   requireShape(enrollment, ['schemaVersion', 'target', 'revision', 'adapter', 'hostname', 'port', 'path', 'responseSha256',
     'bindingSha256', 'caSha256', 'deniedLeaves', 'operator', 'approver', 'runner', 'observers']);
   assert.equal(enrollment.schemaVersion, 1);
-  assert.ok(['nginx', 'apache', 'bigip', 'azure-app-gateway', 'azure-apim', 'cloudflare-edge'].includes(enrollment.adapter),
+  assert.ok(['nginx', 'apache', 'bigip', 'azure-app-gateway', 'azure-apim', 'cloudflare-edge', 'external'].includes(enrollment.adapter),
     'Select an enrolled certificate deployment profile');
   assert.match(enrollment.target, identifier);
   assert.ok(Number.isSafeInteger(enrollment.revision) && enrollment.revision > 0);
@@ -56,8 +60,9 @@ function open(document, kind, actor) {
 
 function readProposal(document, enrollment) {
   const proposal = open(document, proposalKind, enrollment.operator);
-  requireShape(proposal, ['schemaVersion', 'kind', 'enrollment', 'nonce', 'action', 'before', 'after', 'predecessor', 'at']);
+  requireShape(proposal, ['schemaVersion', 'kind', 'enrollment', 'nonce', ...operationFields(enrollment), 'at']);
   assert.equal(proposal.enrollment, deploymentScope(enrollment), 'The deployment enrollment changed');
+  if (external(enrollment)) assert.match(proposal.changeId, externalChangeId);
   assert.match(proposal.nonce, sha256);
   assert.ok(['deploy', 'rollback'].includes(proposal.action));
   bundle(proposal.before);
@@ -70,7 +75,7 @@ function readProposal(document, enrollment) {
 }
 
 export function proposeDeployment(enrollment, operation, key, now = Date.now()) {
-  requireShape(operation, ['action', 'before', 'after', 'predecessor']);
+  requireShape(operation, operationFields(enrollment));
   const proposal = seal({ schemaVersion: 1, kind: proposalKind, enrollment: deploymentScope(enrollment),
     nonce: randomBytes(32).toString('hex'), ...operation, at: nowIso(now) }, key);
   readProposal(proposal, enrollment);
@@ -105,6 +110,7 @@ export function authorizedDeployment(enrollment, document, approvalDoc, predeces
     assert.ok(prior.action === 'deploy' && prior.status === 'held' && prior.configured === true,
       'Rollback requires a held deployment with the candidate configured');
     const original = readProposal(predecessor.proposal, enrollment);
+    if (external(enrollment)) assert.notEqual(proposal.changeId, original.changeId, 'Use a separate rollback run ID');
     assert.deepEqual(proposal.before, original.after);
     assert.deepEqual(proposal.after, original.before);
     assert.ok(predecessor.at <= proposal.at, 'Rollback predates the held deployment');
@@ -118,6 +124,32 @@ export function sealDeploymentReceipt(document, approval, readback, key) {
 
 export function openDeploymentReceipt(enrollment, receipt) {
   return open(receipt, receiptKind, enrollment.runner);
+}
+
+export function authorizeExternalDeployment(enrollment, input, now = Date.now()) {
+  assert.ok(external(enrollment), 'Select the external certificate deployment profile');
+  requireShape(input, ['proposal', 'approval', 'predecessor']);
+  const intent = authorizedDeployment(enrollment, input.proposal, input.approval, input.predecessor, now);
+  return { action: intent.action, changeId: intent.changeId, bindingSha256: enrollment.bindingSha256,
+    before: intent.before, after: intent.after };
+}
+
+export function recordExternalDeployment(enrollment, input, readback, key, now = Date.now()) {
+  const intent = authorizeExternalDeployment(enrollment, input, now);
+  requireShape(readback, ['changeId', 'bindingSha256', 'appliedAt', 'configured']);
+  assert.equal(readback.changeId, intent.changeId, 'External run ID differs from the approved proposal');
+  assert.equal(readback.bindingSha256, intent.bindingSha256, 'External binding differs from enrollment');
+  const approved = open(input.approval, approvalKind, enrollment.approver).at;
+  const appliedAt = freshness(readback.appliedAt, now, duration);
+  assert.ok(Date.parse(approved) <= appliedAt && appliedAt <= now, 'External activation is outside the approved interval');
+  freshness(approved, appliedAt, duration);
+  if (readback.configured !== null) bundle(readback.configured);
+  const document = sealDeploymentReceipt(input.proposal, input.approval, {
+    dispatchAt: readback.appliedAt, at: nowIso(now), execution: 'external-read-back', reason: 'external-read-back',
+    changeId: readback.changeId, bindingSha256: readback.bindingSha256, configured: readback.configured, served: null,
+  }, key);
+  openDeploymentReceipt(enrollment, document);
+  return document;
 }
 
 export function prepareDeploymentReport(enrollment, input, receipt, checks, now = Date.now()) {
@@ -144,14 +176,20 @@ export function verifyDeployment(enrollment, report) {
   const { receipt, approval, predecessor } = report;
   const proposal = authorizedDeployment(enrollment, report.proposal, approval, predecessor, Date.parse(report.at), false);
   const result = openDeploymentReceipt(enrollment, receipt);
-  requireShape(result, ['schemaVersion', 'kind', 'proposal', 'approval', 'dispatchAt', 'at', 'execution', 'reason', 'configured', 'served']);
+  requireShape(result, ['schemaVersion', 'kind', 'proposal', 'approval', 'dispatchAt', 'at', 'execution', 'reason',
+    'configured', 'served', ...(external(enrollment) ? ['changeId', 'bindingSha256'] : [])]);
   assert.equal(result.proposal, hash(report.proposal));
   assert.equal(result.approval, hash(approval));
   const approved = open(approval, approvalKind, enrollment.approver).at;
   freshness(approved, Date.parse(result.dispatchAt), duration);
   assert.ok(approved <= result.dispatchAt && result.dispatchAt <= result.at && result.at <= report.at);
   freshness(result.at, Date.parse(report.at), duration);
-  assert.ok(['read-back', 'held', 'uncertain'].includes(result.execution));
+  if (external(enrollment)) {
+    assert.equal(result.execution, 'external-read-back');
+    assert.equal(result.changeId, proposal.changeId, 'External run ID differs from the approved proposal');
+    assert.equal(result.bindingSha256, enrollment.bindingSha256, 'External binding differs from enrollment');
+    assert.equal(result.served, null, 'An external read-back cannot attest client TLS');
+  } else assert.ok(['read-back', 'held', 'uncertain'].includes(result.execution));
   assert.match(result.reason, identifier);
   if (result.configured !== null) bundle(result.configured);
   if (result.served !== null) assert.match(result.served, sha256);
@@ -170,15 +208,30 @@ export function verifyDeployment(enrollment, report) {
     assert.ok(result.at < check.at && check.at <= report.at, 'Client check is outside the verification interval');
     if (check.leafSha256 !== null) assert.match(check.leafSha256, sha256);
     if (check.responseSha256 !== null) assert.match(check.responseSha256, sha256);
-    observed.set(actor.id, check.status === 200 && check.leafSha256 === proposal.after.leafSha256 &&
-      check.responseSha256 === enrollment.responseSha256);
+    observed.set(actor.id, check);
   }
   const configured = result.configured !== null && hash(result.configured) === hash(proposal.after);
-  const served = result.served === proposal.after.leafSha256;
-  const verified = result.execution === 'read-back' && configured && served &&
-    enrollment.observers.every(actor => observed.get(actor.id));
+  const checks = enrollment.observers.map(actor => {
+    const check = observed.get(actor.id);
+    const served = check?.leafSha256 === proposal.after.leafSha256;
+    const passed = served && check.status === 200 && check.responseSha256 === enrollment.responseSha256;
+    return { id: actor.id, outcome: check ? (passed ? 'passed' : 'failed') : 'missing',
+      ...(external(enrollment) ? { served, httpStatus: check?.status ?? null } : {}) };
+  });
+  const served = external(enrollment) ? checks.every(check => check.served) : result.served === proposal.after.leafSha256;
+  const verified = ['read-back', 'external-read-back'].includes(result.execution) && configured && served &&
+    checks.every(check => check.outcome === 'passed');
   const status = verified ? (proposal.action === 'rollback' ? 'rollback-verified' : 'verified') : 'held';
   return { action: proposal.action, status, configured, served, reason: result.reason,
-    checks: enrollment.observers.map(actor => ({ id: actor.id, outcome: observed.has(actor.id) ?
-      (observed.get(actor.id) ? 'passed' : 'failed') : 'missing' })) };
+    checks, ...(external(enrollment) ? { changeId: proposal.changeId } : {}) };
+}
+
+export function gateExternalDeployment(enrollment, proposal, report, now = Date.now()) {
+  assert.ok(external(enrollment), 'Select the external certificate deployment profile');
+  assert.equal(hash(report.proposal), hash(proposal), 'Evidence belongs to a different change proposal');
+  const disposition = verifyDeployment(enrollment, report);
+  const receipt = openDeploymentReceipt(enrollment, report.receipt);
+  assert.ok(freshness(report.at, now, duration) <= now && freshness(receipt.dispatchAt, now, duration) <= now,
+    'Evidence is in the future');
+  return disposition;
 }
