@@ -1040,7 +1040,7 @@ node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.j
   --dynatrace dynatrace-result.json --servicenow servicenow-result.json
 ```
 
-Keep the recovery notification and operator actions with the incident record. Verify the scoped CBOM and reverse impact query alongside this incident review.
+Keep the recovery notification and operator actions with the incident record. To include the Phase 2 inventory baseline in the same offline review, append `--cbom cbom.json --cbom-health cbom-health.json`. After verified recovery, download the signed workflow health as `cbom-health.json`, then export the signed CBOM within that health snapshot’s freshness window. The review checks that the target, workflow revision, and policy match the incident and reports observed and unknown TLS coverage by path and observer. It includes both input digests. Review the signed reverse impact query alongside the incident packet.
 
 ### Measure workflow coverage offline
 

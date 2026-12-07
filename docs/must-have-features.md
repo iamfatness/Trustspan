@@ -16,7 +16,7 @@ Trustspan should demonstrate directed impact down to a named workflow and owner,
 
 ## P0 · First partner-order pilot
 
-Keep the first pilot to one approved staging workflow, one affected partner and a healthy control, and the signed acknowledgment of one dedicated test order. The candidate and synthetic test paths can be used before customer access is available. The external pilot closes the Phase 1 qualification with customer evidence. Scope the first CBOM and impact review to the same workflow to establish a baseline for Phase 2.
+Keep the first pilot to one approved workflow on the self-hosted coordinator, one affected partner and a healthy control, and the signed acknowledgment of one dedicated test order. The candidate and synthetic test paths can be used before customer access is available. Close Phase 1 when a customer run shows the end-to-end path and owner, the Unknown observer, and an incident that stays open until the same order is acknowledged. Scope the first CBOM and impact review to the same workflow to establish a baseline for Phase 2.
 
 | Capability | Requirement and milestone | Evidence to collect in the first pilot |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ Keep the first pilot to one approved staging workflow, one affected partner and 
 1. Use the verified candidate to rehearse the incident and signed recovery with the [packaged partner fixture](candidate-package.md#verify-the-partner-outage-in-a-candidate-package). Record the candidate tag and source commit.
 2. With a customer-owned staging target, confirm the workflow owner, responder, connector access, test-order permission, and approved notification destination. Compare the [connector preflights](trust-operations.md#compare-the-pilot-connector-results) and sign the [pilot enrollment](trust-operations.md#approve-the-partner-order-pilot).
 3. Collect the [baseline, pending order, and recovered order](trust-operations.md#capture-the-partner-order-pilot). Verify the [incident packet offline](trust-operations.md#verify-the-partner-order-pilot-offline) with `--require-live-evidence`, the authorization file, and both preflight reports. Record confirmed routing, time to recovery, and unresolved coverage.
-4. From the same workflow scope, verify the [signed CycloneDX coverage](trust-operations.md#export-the-cryptographic-inventory) against the health snapshot and verify the [directed impact query](trust-operations.md#trace-directed-trust-across-service-boundaries). Keep the export and query input with the incident packet.
+4. Capture signed workflow health after recovery and immediately export the signed CycloneDX inventory. Add both files to the [offline pilot review](trust-operations.md#verify-the-partner-order-pilot-offline) to bind the TLS coverage baseline to the incident’s workflow revision and policy. Verify the [directed impact query](trust-operations.md#trace-directed-trust-across-service-boundaries) and keep the signed export and query input with the incident packet.
 
 The packaged fixture already verifies the approved path, pending acknowledgment, trace gap, healthy control, signed recovery, and CBOM coverage. Owned staging covers clean coordinator installation and the shared CA cutover. The first customer pilot still needs approved connector access, an assigned owner and responder, and the authorized test order. Report fixture, owned staging, and live customer results separately. [Candidate evidence](candidate-package.md#evidence-environments) · [Phase checkpoints](agenda.md#phase-checkpoints)
 
@@ -43,10 +43,13 @@ The packaged fixture already verifies the approved path, pending acknowledgment,
 | Capability | Requirement and milestone | Exit evidence |
 | --- | --- | --- |
 | Policy and controlled rollout | TO-03, TO-07, TO-17, M2 | Rehearse an approved CA or credential change in two environments. Hold on stale, unknown, or still-accepted retired trust. Verify fresh replacement use and retirement rejection, and verify recovery under the active policy. Record an expiring exception only when the scenario exercises it. |
+| Shorter certificate lifetimes | TO-07, TO-14, M2 · [Certificate delivery plan](certificate-deployment-plan.md) | Rehearse a renewal against the workflow’s configured expiry window. Verify the deployed replacement from enrolled client paths and advance the renewal record only after the required operation succeeds. |
 | Consumer load and use | TO-14, M2 | Track issued, distributed, loaded, and exercised state for one stale process and a pinned or manual consumer. Record the time between checkpoints and retain unobserved effective state as Unknown. |
 | Cohort transition measures | TO-15, M2 | Report legacy, successor, hybrid, other, and unknown selections and failures by cohort, observation window, and cryptographic purpose. Reconcile counts to the signed inputs. |
 | Trust telemetry and recommendation | TO-16, M2–M4, [release strategy](next-major-release-plan.md#risk-and-recommendation-engine) | Correlate verifier and business outcomes and show collector outage as reduced coverage. Match a cited advisory to observed algorithms, rank by impact, urgency, and confidence, and exercise owner routing and approval on an actionable case. |
 | Next source selected by workflow | TO-09, TO-12, TO-16, M3–M4 | Prioritize the issuer, verifier, or runtime source used by the enrolled workflow. Validate its specific operation and source evidence before expanding coverage. |
+
+Trustspan-owned staging also exercised an externally managed certificate rollout. Both clients established TLS with the replacement, but West could not look up its order, so the next wave stayed held. Both locations verified the order lookup after an independently approved rollback. Use this as owned-staging evidence for the rollout gate and keep the customer renewal rehearsal open. [External certificate verification and signed evidence](external-certificate-verification.md#rehearse-in-trustspan-owned-staging)
 
 ## P2 · Enterprise qualification and scale
 

@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { digest, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
+import { verifyCbomCoverage } from './trust-cbom-coverage.mjs';
 import { reviewPilotConnectors, verifyPilotConnectorEntry } from './trust-discovery.mjs';
 import { verifyIncidentMetrics } from './trust-incident-metrics.mjs';
 import { pathChecks } from './trust-vantages.mjs';
@@ -71,8 +72,9 @@ function verifyAuthorizationDigest(authorizationSha256, authorization) {
   assert.equal(digest(authorization), authorizationSha256, 'The authorization record does not match the reviewed digest');
 }
 
-export function verifyPilotReview(plan, { baseline, pending, recovery, graph: dependencyGraph, pendingGraph, authorization, preflights },
-  scope, now = Date.now()) {
+export function verifyPilotReview(plan, {
+  baseline, pending, recovery, graph: dependencyGraph, pendingGraph, authorization, preflights, cbomEvidence,
+}, scope, now = Date.now()) {
   const approval = plan && Object.hasOwn(plan, 'protected') ? openPilotEnrollment(plan, scope) : null;
   const enrollment = approval ? approval.enrollment : plan;
   if (!approval) validateEnrollment(enrollment, scope);
@@ -184,6 +186,13 @@ export function verifyPilotReview(plan, { baseline, pending, recovery, graph: de
     pendingTraceCoverage = { ...during.traceCoverage, graphAt: during.at, freshnessSeconds: during.maxAgeSeconds };
   }
 
+  let cbomCoverage;
+  if (cbomEvidence) {
+    cbomCoverage = verifyCbomCoverage(cbomEvidence.inventory, cbomEvidence.health, scope, now);
+    verifyScope({ workflow: cbomCoverage.workflow, version: cbomCoverage.workflowRevision, policy: cbomCoverage.policy });
+    assert.ok(cbomCoverage.healthAt >= closure.at, 'Pilot CBOM requires signed workflow health captured at or after recovery');
+  }
+
   return { targetSha256: enrollment.targetSha256, environment: scope.selected.environment, workflow: enrollment.workflow,
     evidenceClass: approval?.evidenceClass ?? null,
     ...(approval && { workflowOwner: approval.workflowOwner, authorizationSha256: approval.authorizationSha256,
@@ -197,6 +206,7 @@ export function verifyPilotReview(plan, { baseline, pending, recovery, graph: de
     baselineCoverage: measureWorkflowCoverage(initial, initial.at),
     pendingCoverage: measureWorkflowCoverage(waiting, waiting.at),
     incidentMetrics,
+    ...(cbomCoverage && { cbomCoverage }),
     ...(pendingTraceCoverage && { pendingTraceCoverage }),
     evidenceSha256: { baseline: hash(baseline), pending: hash(pending), recovery: hash(recovery), graph: hash(dependencyGraph),
       ...(pendingGraph && { pendingGraph: hash(pendingGraph) }), ...(approval && { enrollment: hash(plan) }) } };
@@ -207,13 +217,17 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
     const { positionals: args, values } = parseArgs({ allowPositionals: true, options: {
       authorization: { type: 'string' }, dynatrace: { type: 'string' }, servicenow: { type: 'string' },
-      'require-live-evidence': { type: 'boolean' },
+      'require-live-evidence': { type: 'boolean' }, cbom: { type: 'string' }, 'cbom-health': { type: 'string' },
     } });
     const { dynatrace: dynatraceFile, servicenow: serviceNowFile } = values;
     assert.equal(dynatraceFile !== undefined, serviceNowFile !== undefined, 'Supply both --dynatrace and --servicenow reports');
     const preflights = dynatraceFile === undefined ? undefined :
       { dynatrace: read(dynatraceFile), serviceNow: read(serviceNowFile) };
     const requireLive = values['require-live-evidence'];
+    const cbomHealth = values['cbom-health'];
+    assert.equal(values.cbom !== undefined, cbomHealth !== undefined, 'Supply both --cbom and --cbom-health');
+    assert.ok(values.cbom === undefined || !['connectors', 'approve'].includes(args[0]),
+      'Supply CBOM coverage when verifying a completed pilot');
     assert.ok(!requireLive || !['connectors', 'approve'].includes(args[0]),
       'Use --require-live-evidence when verifying a completed pilot');
     if (requireLive) {
@@ -245,6 +259,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
         ...(pendingGraph && { pendingGraph: read(pendingGraph) }),
         ...(values.authorization !== undefined && { authorization: readFileSync(values.authorization) }),
         preflights,
+        ...(values.cbom !== undefined && { cbomEvidence: { inventory: read(values.cbom), health: read(cbomHealth) } }),
       }, verificationScope(read(verification)));
       if (requireLive) {
         assert.equal(review.evidenceClass, 'live-customer', 'Live pilot verification requires a signed live-customer enrollment');

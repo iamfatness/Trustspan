@@ -897,6 +897,9 @@ try {
   await (await submitOrder(partnerPath, 'original-partner'))();
   const baselineHealth = await partnerApi('health-export');
   assert.equal(verifyHealth(baselineHealth).status, 'healthy');
+  const baselineCbomResponse = await setup('cbom?format=signed', 'operator');
+  assert.equal(baselineCbomResponse.status, 200);
+  const baselineCbom = await baselineCbomResponse.json();
   const beforePartnerOutage = teamsReceipts.length;
   partnerRevoked = true;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -1045,6 +1048,19 @@ try {
   assert.doesNotMatch(JSON.stringify(portableInventory.bom), /internal-order-observer|partner on-call|localhost/);
   const coverage = verifyCbomCoverage(signedCbom, missingObserver, verifying);
   assert.equal(coverage.unknownPairs, 1);
+  assert.equal(pilotReview.cbomCoverage, undefined);
+  const cbomFile = files('pilot-cbom.json', signedCbom);
+  const cbomHealthFile = files('pilot-cbom-health.json', missingObserver);
+  const reviewWithCbom = JSON.parse(execFileSync(process.execPath,
+    [...fullReviewArgs, '--cbom', cbomFile, '--cbom-health', cbomHealthFile], { encoding: 'utf8' }));
+  assert.deepEqual(reviewWithCbom.cbomCoverage, coverage);
+  assert.ok(reviewWithCbom.cbomCoverage.healthAt >= reviewWithCbom.recoveryVerifiedAt);
+  const incompleteCbomReview = spawnSync(process.execPath, [...fullReviewArgs, '--cbom', cbomFile], { encoding: 'utf8' });
+  assert.equal(incompleteCbomReview.status, 2);
+  assert.match(incompleteCbomReview.stderr, /Supply both --cbom and --cbom-health/);
+  assert.throws(() => verifyPilotReview(pilotEnrollment, {
+    ...pilotSnapshots, cbomEvidence: { inventory: baselineCbom, health: baselineHealth },
+  }, verifying), /requires signed workflow health captured at or after recovery/);
   const mismatched = structuredClone(portableInventory);
   const observationTimestamp = mismatched.bom.services
     .filter(service => service.properties.some(property =>
