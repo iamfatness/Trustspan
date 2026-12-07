@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "adapter": "external",
+  "target": "owned-staging-orders",
+  "revision": 1,
+  "hostname": "orders.trustspan.test",
+  "port": 8443,
+  "path": "/orders/ORDER-41",
+  "responseSha256": "946364909719f38e29d05452552eef6ae584a0477831819b40ccf48b27d3fc41",
+  "bindingSha256": "cf84a0bfc5d807488235535b934519f4dfc6df5f985cf1fd97d67c46aad5f320",
+  "caSha256": "cdd115089263decf355c37b62041de0bb1b61df6a17aa4e6684bd961e8a3343c",
+  "deniedLeaves": [],
+  "operator": {
+    "id": "operator",
+    "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAjrcn6WgN+BuV7qIXj/T07397b/+oTtUv8wxk/yTKlsI=\n-----END PUBLIC KEY-----\n"
+  },
+  "approver": {
+    "id": "approver",
+    "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAuAZn9XFP/MqvQUkJ0wsmMC1b6RcyRj5ckAAcWg+vXhw=\n-----END PUBLIC KEY-----\n"
+  },
+  "runner": {
+    "id": "external-pipeline",
+    "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAFDRshx/s4Dr26/4ep0qfFGDgDNIYDiknzx8rt6vyO3w=\n-----END PUBLIC KEY-----\n"
+  },
+  "observers": [
+    {
+      "id": "east",
+      "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA3Go9+IaS/0cRhu4nbguEt/VeDkK3ZRLtuKl6ad9CAII=\n-----END PUBLIC KEY-----\n",
+      "address": "172.20.0.4"
+    },
+    {
+      "id": "west",
+      "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAPj3tu8dpkD/+g1qGAjRJtHnbUSjlzL9naa06cnrFQZw=\n-----END PUBLIC KEY-----\n",
+      "address": "172.20.0.4"
+    }
+  ]
+}

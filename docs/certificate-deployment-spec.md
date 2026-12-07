@@ -4,7 +4,7 @@ Proposed specification. [Delivery plan](certificate-deployment-plan.md) · [Trus
 
 ## Scope
 
-The coordinator manages initial issuance, renewal or reissue, replacement deployment, rollback and retirement as separately auditable operations under one certificate lifecycle. The deployment adapters in scope are NGINX, Apache HTTP Server, Cloudflare custom edge certificates, BIG-IP client SSL, Application Gateway v2 HTTPS listeners and APIM gateway custom domains. Initial CertCentral TLS orders and first-time Vault PKI enrollment are new issuer operations. Existing AD CS, Vault PKI, Key Vault and CertCentral reissue actions remain usable within their verified scopes.
+The coordinator manages initial issuance, renewal or reissue, replacement deployment, rollback and retirement as separately auditable operations under one certificate lifecycle. The deployment adapters in scope are NGINX, Apache HTTP Server, Cloudflare custom edge certificates, BIG-IP client SSL, Application Gateway v2 HTTPS listeners and APIM gateway custom domains. The [external verification profile](external-certificate-verification.md) lets an existing deployment pipeline retain activation and rollback while using the same approval, client checks, and signed evidence. Initial CertCentral TLS orders and first-time Vault PKI enrollment are new issuer operations. Existing AD CS, Vault PKI, Key Vault and CertCentral reissue actions remain usable within their verified scopes.
 
 ## Data and permissions
 
