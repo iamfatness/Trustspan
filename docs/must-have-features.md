@@ -1,88 +1,60 @@
-# Trustspan Must-Have Features
+# Trustspan must-have features
 
-**Status:** Draft  
-**Last updated:** 2026-12-07  
-**Audience:** Product, engineering, and pilot teams  
-**Related:** [project-planning.md](project-planning.md) · [trust-observability-plan.md](trust-observability-plan.md) · [trust-observability-gap-analysis.md](trust-observability-gap-analysis.md) · [trust-observability-spec.md](trust-observability-spec.md) · [agenda.md](agenda.md)
+Updated December 7, 2026. Use the [technical specification](trust-observability-spec.md#functional-requirements) for acceptance criteria, the [delivery plan](trust-observability-plan.md#delivery-sequence) for sequencing, and the [agenda](agenda.md#phase-checkpoints) for verified exits. The [coverage and gap analysis](trust-observability-gap-analysis.md) and [validation matrix](trust-observability-support.md) describe the tested scope by integration.
 
-This list prioritizes features required for enterprise Trust Observability. It is grounded in the North Star and technical specification, refined against the 2026 cryptographic posture management competitive landscape.
-
-## North Star (reminder)
+## North Star
 
 If we distrust this key, CA, issuer, algorithm, or identity today, which customer workflows are affected, who owns the response, what must change, and how do we prove the business outcome recovered?
 
-The unit of value is a critical business workflow with an accountable owner, required paths, and a verifiable outcome. The same system must support unexpected trust breaks and planned cryptographic change.
+A critical workflow has an accountable owner, required paths, and a verifiable operation. Unexpected incidents and planned changes use the same workflow, policy, and evidence model.
 
-## Competitive Context
+## Competitive baseline
 
-Primary category overlap is Cryptographic Posture Management (CPM) / PQC readiness platforms (Q.security, AppViewX Quantum Trust Hub, Fortanix Key Insight, Keyfactor AgileSec, SandboxAQ, IBM Guardium Cryptography Manager, Sectigo Quantum Ready, and others). Table-stakes capabilities in late 2026 include continuous CBOM, quantum-vulnerable classification, business-context prioritization, ITSM routing, and some form of remediation tracking.
+Business-context prioritization, cryptographic inventory and classification, and remediation tracking are already available in the category. Q.security describes a business-first migration program that connects risk and inventory to phased remediation. AppViewX Quantum Trust Hub describes cryptographic discovery, CBOM and SBOM import, readiness assessment, and ITSM remediation. These are vendor-stated capabilities as of December 7, 2026. [Q.security](https://www.q.security/) · [AppViewX](https://www.appviewx.com/news/appviewx-expands-quantum-trust-hub-with-cryptographic-discovery-posture-management-and-remediation/)
 
-Trustspan differentiates on workflow-centric impact, explicit Unknowns, business outcome checks separate from transport success, signed offline-verifiable recovery evidence, dual-trust/reload metrics, and a self-hosted Interop Lab. Pure inventory platforms do not close the loop to proven workflow recovery.
+Trustspan should demonstrate directed impact down to a named workflow and owner, explicit Unknowns with provenance, and separate checks for transport, verifier decisions, and the business result. Signed records let an independent reviewer verify recovery using the enrolled trust configuration. For planned changes, per-cohort transition and reload evidence shows what was served, loaded, and exercised. The self-hosted [Interop Lab](profiles.md) supports reproducible checks of hybrid TLS, signing, and application behavior.
 
-## Prioritized Must-Haves
+## P0 · First partner-order pilot
 
-### P0 — Table stakes for pilot and first customer workflows
+Keep the first pilot to one approved staging workflow, one affected partner and a healthy control, and the signed acknowledgment of one dedicated test order. The candidate and synthetic test paths can be used before customer access is available. The external pilot closes the Phase 1 qualification with customer evidence. Scope the first CBOM and impact review to the same workflow to establish a baseline for Phase 2.
 
-These are required before claiming a production-ready Trust Observability pilot (partner-order acknowledgment or equivalent).
+| Capability | Requirement and milestone | Evidence to collect in the first pilot |
+| --- | --- | --- |
+| Discover the workflow and assign ownership | TO-01, M1 | Compare read-only Dynatrace and ServiceNow preflights. Verify they describe the enrolled ingress and entry CI. Have the owner confirm the partner dependency, support group, and acknowledgment assertion. Preserve an approved manual link across refresh if the source cannot observe it. |
+| Explain impact with a directed graph | TO-04, TO-11, M1 | Trace ingress to gateway, partner and healthy control, then to order intake. Retain observed and declared provenance. Show the trace gap while the order is pending and an internal observer gap after recovery. |
+| Distinguish trust acceptance from the business result | TO-02, TO-05, M1 | Record the affected path and observer at failure. Show the verifier accepting the pending order while its acknowledgment is missing and the incident stays open. Collect a fresh signed application acknowledgment for that same order. |
+| Route and work the incident | TO-06, M1 | In one agreed staging destination, confirm the opening notice reached the assigned support group. Record acknowledgment and mitigation, then confirm the recovery notice. Keep the signed incident with delivery status and measured times. Source-of-record reassignment and fallback remain additional TO-06 acceptance cases. |
+| Export and independently verify pilot evidence | TO-08, M0–M1 | Bind the exact authorization and both preflight digests to the signed enrollment before the baseline. Verify baseline, pending state, incident, and two graph exports with the enrolled target keys. Record revision, policy, and missing or stale coverage. |
+| Export scoped CycloneDX inventory | TO-12, M2 baseline | Start with observed server TLS and enrolled Envoy mTLS where applicable. Keep key establishment, certificate signature, and server public key distinct. Check the signed CBOM against signed workflow health and retain observer-level gaps. |
+| Query dependencies and reverse consumer impact | TO-04, TO-13, M2 baseline | Start at the workflow for dependencies, then trace consumers of one observed certificate or CA bundle on the enrolled path. Keep a declared external consumer visible with unknown runtime coverage. Hold execution of provider changes for the planned-change rehearsal. |
+| Set up scoped access and deploy a repeatable package | TO-05, TO-10, M0–M1 | Verify the release manifest and use the self-hosted coordinator. Exercise one enrolled operator and a scoped reader. Capture the coordinator version, target, observer freshness, and an explicit coverage gap. Cross-target isolation remains part of the full TO-10 acceptance. |
 
-| Feature | Why must-have | Spec / plan link | Competitive note |
-|---------|---------------|------------------|------------------|
-| Continuous workflow discovery + ownership | Start from a business service; surface observed paths, declared dependencies, and gaps; preserve manual corrections; bind ServiceNow owners. | TO-01 | Table stakes; competitors use CMDB or equivalent for ownership. |
-| Live directed trust graph with explicit Unknowns and business outcome assertions | Map trust decisions to workflows. Distinguish observed, declared, and inferred. Keep incidents open when the business outcome fails even if the handshake succeeds. | TO-11, TO-02 | Core differentiation vs. pure inventory. |
-| Incident routing tied to owners (Slack / Teams / webhook) | Route with context; support acknowledgment and recovery updates. Incident remains open until required paths + outcome are verified. | TO-06 | Matches ServiceNow-centric competitors. |
-| Signed incident, rehearsal, and change evidence + offline verifier | Independent reviewer can confirm what recovered and what remains unverified without trusting the coordinator. | TO-08 | Strong differentiator; rare in SaaS posture tools. |
-| Scoped continuous CBOM (CycloneDX) with coverage and source attribution | Inventory observed TLS, certificates, keys, verifiers, and related uses. Distinguish configured vs. observed. | TO-12 | Table stakes across CPM platforms. |
-| Forward and reverse impact queries | From a key, CA, algorithm, or policy to affected workflows and consumers (Confirmed / Potential / Unknown). | TO-13 | Enables prioritization and change planning. |
-| Console setup, target-scoped access, and coverage health | Operators can enroll a target, configure connectors, and see freshness gaps without editing raw files. | TO-10, TO-05 | Required for self-serve pilot. |
+### Run the qualification in order
 
-### P1 — Competitive parity plus differentiation for cryptographic change
+1. Use the verified candidate to rehearse the incident and signed recovery with the [packaged partner fixture](candidate-package.md#verify-the-partner-outage-in-a-candidate-package). Record the candidate tag and source commit.
+2. With a customer-owned staging target, confirm the workflow owner, responder, connector access, test-order permission, and approved notification destination. Compare the [connector preflights](trust-operations.md#compare-the-pilot-connector-results) and sign the [pilot enrollment](trust-operations.md#approve-the-partner-order-pilot).
+3. Collect the [baseline, pending order, and recovered order](trust-operations.md#capture-the-partner-order-pilot). Verify the [incident packet offline](trust-operations.md#verify-the-partner-order-pilot-offline) with `--require-live-evidence`, the authorization file, and both preflight reports. Record confirmed routing, time to recovery, and unresolved coverage.
+4. From the same workflow scope, verify the [signed CycloneDX coverage](trust-operations.md#export-the-cryptographic-inventory) against the health snapshot and verify the [directed impact query](trust-operations.md#trace-directed-trust-across-service-boundaries). Keep the export and query input with the incident packet.
 
-Required for credible dual-trust, certificate lifetime, and PQC migration stories.
+The packaged fixture already verifies the approved path, pending acknowledgment, trace gap, healthy control, signed recovery, and CBOM coverage. Owned staging covers clean coordinator installation and the shared CA cutover. The first customer pilot still needs approved connector access, an assigned owner and responder, and the authorized test order. Report fixture, owned staging, and live customer results separately. [Candidate evidence](candidate-package.md#evidence-environments) · [Phase checkpoints](agenda.md#phase-checkpoints)
 
-| Feature | Why must-have | Spec / plan link | Competitive note |
-|---------|---------------|------------------|------------------|
-| Dual-trust / cohort transition metrics | Count legacy / successor / hybrid / failed / unknown by path, location, and cryptographic purpose. | TO-15 | Directly addresses PQC and dual-trust readiness. |
-| Consumer trust state and reload lag | Track issued → distributed → loaded → exercised. Detect processes that failed to reload and pinned consumers. | TO-14 | Closes the gap between issuance and actual runtime use. |
-| Rehearsals and gated rollout waves | Independent approval; hold on stale or unverified required paths; positive and negative controls for retirement. | TO-07, TO-17 | Enables safe planned change; stronger than pure advisory. |
-| Advisory / recommendation engine | Match cited advisories to observed use and workflow impact; rank by business impact, urgency, and evidence confidence; route to owners. | Next-major-release plan | Closes narrative gap vs. Q.security prioritization. |
-| Policy evaluation with exception expiry | Detect unexpected acceptance of retired trust even when the transaction succeeds. Enforce exception expiry. | TO-03 | Supports retirement gates. |
-| At least one additional discovery surface or connector | Beyond Dynatrace + ServiceNow (examples: broader mesh/TLS telemetry, AD CS, DNS, or an agentless option). | TO-09, gap analysis | Reduces single-vendor dependency and improves coverage. |
+## P1 · Planned cryptographic change
 
-### P2 — Enterprise maturity and competitive edge
+| Capability | Requirement and milestone | Exit evidence |
+| --- | --- | --- |
+| Policy and controlled rollout | TO-03, TO-07, TO-17, M2 | Rehearse an approved CA or credential change in two environments. Hold on stale, unknown, or still-accepted retired trust. Verify fresh replacement use and retirement rejection, and verify recovery under the active policy. Record an expiring exception only when the scenario exercises it. |
+| Consumer load and use | TO-14, M2 | Track issued, distributed, loaded, and exercised state for one stale process and a pinned or manual consumer. Record the time between checkpoints and retain unobserved effective state as Unknown. |
+| Cohort transition measures | TO-15, M2 | Report legacy, successor, hybrid, other, and unknown selections and failures by cohort, observation window, and cryptographic purpose. Reconcile counts to the signed inputs. |
+| Trust telemetry and recommendation | TO-16, M2–M4, [release strategy](next-major-release-plan.md#risk-and-recommendation-engine) | Correlate verifier and business outcomes and show collector outage as reduced coverage. Match a cited advisory to observed algorithms, rank by impact, urgency, and confidence, and exercise owner routing and approval on an actionable case. |
+| Next source selected by workflow | TO-09, TO-12, TO-16, M3–M4 | Prioritize the issuer, verifier, or runtime source used by the enrolled workflow. Validate its specific operation and source evidence before expanding coverage. |
 
-Needed for multi-environment, multi-mechanism, and longer-term scale.
+## P2 · Enterprise qualification and scale
 
-| Feature | Why must-have | Spec / plan link | Competitive note |
-|---------|---------------|------------------|------------------|
-| Token, federation, and agent modeling | Service accounts, delegated agents, SAML/OIDC, partner webhook verification. Signing-key or grant transitions identify stale verifiers and failed operations. | TO-09, Phase 3 | Supports AI-agent and partner-system use cases. |
-| Broader adapters (SSH, code/artifact signing, additional IdPs and cloud) | Versioned contracts; independent team can add an adapter. | TO-09, Phase 4 | Matches broader discovery surfaces of CPM platforms. |
-| Business-risk prioritization engine | Rank work by workflow impact, urgency, evidence confidence, and HNDL-style exposure. | Competitive response | Direct response to Q.security’s strongest narrative. |
-| Executive / board views | Coverage trends, dual-trust progress, time-to-verified-recovery, remaining unknowns. | Success metrics | Required for CISO / board reporting. |
-| Capacity, retention, backup/restore, and upgrade qualification | Measured SLOs from pilot data; customer-managed evidence stores. | Phases 4–5 | Enterprise operational requirements. |
-| Live tenant validation evidence | Repeat key scenarios on customer-owned targets with scoped access. | Gap analysis, agenda | Currently open; needed before broad claims. |
+| Capability | Requirement and milestone | Exit evidence |
+| --- | --- | --- |
+| Federation and delegated agents | TO-09, TO-11, TO-16, M3 | Qualify one issuer and downstream verifier. Link a stale signing key or retired grant to a failed operation, show the healthy control, and verify recovery offline. |
+| Independent adapter and broader mechanism coverage | TO-09, TO-12, TO-16, M4 | An external team implements the signed source contract and verifies an enrolled workflow. Extend to additional Windows, DNS, SSH, or signing surfaces when a required customer workflow uses them. |
+| Customer infrastructure, retention and recovery | TO-05, TO-08, TO-10, M4–M5 | Verify scope isolation, upgrade, and signed standby recovery on the intended infrastructure. Establish retention, capacity, and service objectives from pilot measurements. |
+| Portfolio reporting | TO-04, TO-05, TO-15, M5 | After multiple workflows have comparable measured baselines, show coverage, incident recovery time, transition progress, and unresolved gaps. |
 
-## Non-Negotiables (already established)
-
-- Evidence discipline: every result is labeled fixture, owned staging, or live customer/tenant. Never claim live validation from synthetic evidence.
-- Signed exports + offline verifier for recovery, impact, transition, and drill artifacts.
-- Crypto-agility first: frequent cryptographic change is normal operations; quantum is the forcing function.
-- Self-hosted by default (Kubernetes + Helm, HTTPS, OIDC, persistent signed release history).
-- Workflow recovery is distinct from administrative closure. An incident stays open until required paths and the business outcome are verified with fresh evidence.
-
-## How to Use This List
-
-1. Near-term pilot (partner-order acknowledgment): lock P0 + the dual-trust / reload items from P1.
-2. Map each item to existing TO- IDs or phase exit criteria before scheduling work.
-3. Update this document when priorities shift or a phase exit is met. Link the supporting evidence.
-4. Use the competitive notes when writing positioning or pilot briefs. Avoid superlatives that require a dated competitive review.
-
-## Open Decisions
-
-- Depth of the business-risk prioritization engine versus relying on the existing workflow graph + advisory recommendations.
-- First additional discovery surface or connector beyond Dynatrace and ServiceNow.
-- Exact success-metric targets (establish baselines in the first pilot before setting numbers).
-- Scope of executive reporting for the initial pilot versus later enterprise maturity.
-
----
-
-*Draft generated from project planning documents and a competitive scan of cryptographic posture management platforms as of 2026-12-07. Treat as living guidance, not a fixed contract.*
+Keep every public claim tied to the tested version, scenario, and environment. Use the first pilot to measure coverage, delivery and verified recovery before setting numerical targets. [Pilot measurement definitions](trust-observability-plan.md#pilot-and-measurement)

@@ -38,6 +38,8 @@ Complete the roadmap capabilities and expose their working behavior in the [publ
 
 ## Phase Checkpoints
 
+The [must-have features](must-have-features.md#p0--first-partner-order-pilot) map the first pilot to its evidence and later phase exits.
+
 | Phase | Target window | Verified evidence | Open qualification |
 |-------|---------------|-------------------|--------------------|
 | 0 — Baseline | 0–3 months | The release from `main` passed the clean install and verified the partner fixture and two owned staging CA cutovers offline. [Verified release](https://github.com/iamfatness/Trustspan/actions/runs/46838582618) | Repeat the baseline for each candidate. |

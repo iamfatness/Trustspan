@@ -1,6 +1,6 @@
 # Trustspan Trust Observability product plan
 
-The [next major release strategy](next-major-release-plan.md) records delivered scope and release status. Use this plan for the delivery sequence, the [coverage and gap analysis](trust-observability-gap-analysis.md) for remaining qualification, and the [technical specification](trust-observability-spec.md) for acceptance criteria.
+The [next major release strategy](next-major-release-plan.md) records delivered scope and release status. Use this plan for the delivery sequence, the [must-have features](must-have-features.md) for pilot priorities, the [coverage and gap analysis](trust-observability-gap-analysis.md) for remaining qualification, and the [technical specification](trust-observability-spec.md) for acceptance criteria.
 
 ## Product objective
 

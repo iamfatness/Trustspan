@@ -207,11 +207,19 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
     const { positionals: args, values } = parseArgs({ allowPositionals: true, options: {
       authorization: { type: 'string' }, dynatrace: { type: 'string' }, servicenow: { type: 'string' },
+      'require-live-evidence': { type: 'boolean' },
     } });
     const { dynatrace: dynatraceFile, servicenow: serviceNowFile } = values;
     assert.equal(dynatraceFile !== undefined, serviceNowFile !== undefined, 'Supply both --dynatrace and --servicenow reports');
     const preflights = dynatraceFile === undefined ? undefined :
       { dynatrace: read(dynatraceFile), serviceNow: read(serviceNowFile) };
+    const requireLive = values['require-live-evidence'];
+    assert.ok(!requireLive || !['connectors', 'approve'].includes(args[0]),
+      'Use --require-live-evidence when verifying a completed pilot');
+    if (requireLive) {
+      assert.ok(values.authorization !== undefined && preflights,
+        'Live pilot verification requires --authorization and both connector reports');
+    }
     if (args[0] === 'connectors') {
       const [, dynatrace, serviceNow, ...extra] = args;
       assert.ok(dynatrace && serviceNow && !extra.length && values.authorization === undefined && !preflights,
@@ -232,12 +240,19 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       const [plan, verification, baseline, pending, recovery, graph, pendingGraph, ...extra] = args;
       assert.ok(plan && verification && baseline && pending && recovery && graph && !extra.length,
         'Usage: node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json [pending-graph.json] [--authorization FILE]');
-      console.log(JSON.stringify(verifyPilotReview(read(plan), {
+      const review = verifyPilotReview(read(plan), {
         baseline: read(baseline), pending: read(pending), recovery: read(recovery), graph: read(graph),
         ...(pendingGraph && { pendingGraph: read(pendingGraph) }),
         ...(values.authorization !== undefined && { authorization: readFileSync(values.authorization) }),
         preflights,
-      }, verificationScope(read(verification)))));
+      }, verificationScope(read(verification)));
+      if (requireLive) {
+        assert.equal(review.evidenceClass, 'live-customer', 'Live pilot verification requires a signed live-customer enrollment');
+        assert.ok(review.connectorReview.ingressCorrelation === 'matched' && review.connectorReview.ownershipReady,
+          'Live pilot verification requires matched connector ingress and ownership');
+        assert.equal(review.incidentMetrics.openingNotice, 'confirmed', 'Live pilot verification requires a confirmed opening notice');
+      }
+      console.log(JSON.stringify(review));
     }
   } catch (error) {
     console.error(error.message.split('\n')[0]);

@@ -30,6 +30,8 @@ The previous dashboard showed 15 walkthrough links before the estate summary. Th
 
 These are scripted browser checks using synthetic demo data and signed fixtures. First-time investor and operator sessions are still needed to measure discovery time and comprehension. Reduced-motion emulation and keyboard interaction were exercised in Chrome. Screen-reader and physical phone testing remain open.
 
+The evaluation path on the platform page links the browser simulations, RC 25 demo and staging install. In the local Worker preview, Chrome followed the homepage entry at 320, 390, 768 and 1,440 pixels without horizontal overflow. At phone width it opened checkout from the keyboard, verified that two passing checks left recovery pending, then reached the signed report and feedback link after the third check. The certificate walkthrough held on the failed order lookup and exposed its simulation report after verified rollback. The section reuses the platform capability list and existing navigation styles.
+
 ### First-time certificate lifecycle walkthrough
 
 A fresh browser previously entered the featured certificate walkthrough at deployment approval. The separate Vault walkthrough used a different workflow and ended at a report. The new path starts at a discovery finding and follows orders.example.test from the expiring ORDER-41 leaf through issuance and NGINX activation of ORDER-42. A successful TLS handshake and a failed West order lookup hold the rollout. The final step verifies both client locations after the independently approved rollback. The expiry finding remains open on ORDER-41.

@@ -1032,6 +1032,16 @@ When the approval includes preflight digests, supplying both result files verifi
 
 With `--authorization`, a changed file stops approval or verification. A matching file adds `authorizationRecordVerified: true` to the verified review. The review output includes the digest and verification result. Leave the flag out when the review only has the signed authorization digest.
 
+For the customer pilot, use the current verifier with `--require-live-evidence`. This requires the signed customer enrollment, exact authorization, both preflight reports with matching ingress and ownership ready, and a confirmed opening notice in the signed incident.
+
+```sh
+node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json \
+  --require-live-evidence --authorization pilot-authorization.pdf \
+  --dynatrace dynatrace-result.json --servicenow servicenow-result.json
+```
+
+Keep the recovery notification and operator actions with the incident record. Verify the scoped CBOM and reverse impact query alongside this incident review.
+
 ### Measure workflow coverage offline
 
 Download the signed workflow-health export and the trusted verification configuration for its target. Use the same command before a pilot fault and after its recovery.
