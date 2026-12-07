@@ -31,6 +31,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
         ...(report.dependencyGraph && { dependencyGraph: report.dependencyGraph }),
         ...(report.signedCbom && { signedCbom: report.signedCbom }),
         ...(report.traceOutageGraph && { traceOutageGraph: report.traceOutageGraph }),
+        ...(report.partnerConsumerImpact && { partnerConsumerImpact: report.partnerConsumerImpact }),
         ...(report.pilotEnrollment && { pilotEnrollment: report.pilotEnrollment }),
         ...(report.pilotPreflights && { pilotPreflights: report.pilotPreflights }) }),
     });
@@ -183,7 +184,10 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
         [role === 'gateway' ? 'ingress' : role, { path, observer: scenario.observerLocations[role][0] }])) };
     const snapshots = { baseline: report.baselineHealth, pending: report.waitingForOrder, recovery: report.partnerRecovery,
       graph: report.dependencyGraph, pendingGraph: report.pendingGraph };
-    const pilot = verifyPilotReview(report.pilotEnrollment ?? enrollment, { ...snapshots, preflights: report.pilotPreflights }, scope);
+    const pilot = verifyPilotReview(report.pilotEnrollment ?? enrollment, { ...snapshots, preflights: report.pilotPreflights,
+      ...(report.partnerConsumerImpact && { cbomEvidence: { inventory: report.signedCbom, health: report.missingObserver },
+        consumerImpact: report.partnerConsumerImpact }),
+    }, scope);
     if (report.pilotPreflights) {
       assert.equal(pilot.connectorPreflightsVerified, true);
       connectorPreflightsVerified = true;
@@ -218,6 +222,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     ...(manualDeclarationReceiptVerified && { manualDeclarationReceiptVerified }),
     ...(report.signedCbom && { cbomCoverageVerified: true }),
     ...(report.traceOutageGraph && { traceOutageVerified: true }),
+    ...(report.partnerConsumerImpact && pilotReviewVerified && { certificateImpactVerified: true }),
     ...(pilotReviewVerified && { pilotReviewVerified }),
     ...(pendingTraceCoverageVerified && { pendingTraceCoverageVerified }),
     ...(connectorPreflightsVerified && { connectorPreflightsVerified }),

@@ -958,12 +958,16 @@ try {
   assert.equal(verifyTrustExport(partnerRecovery, 'trust-incident', verifying).recoveryVerified, true);
   const measures = verifyIncidentMetrics(partnerRecovery, verifying);
   assert.equal(measures.openingNotice, 'confirmed');
+  assert.equal(measures.recoveryNotice, 'confirmed');
   assert.ok(measures.routingMs !== null && measures.recoveryMs !== null);
   assert.equal(measures.openingCoverage.missingEvidencePairs, 1);
   assert.equal(measures.recoveryCoverage.coveredPairs, 4);
   const recoveredPartner = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]).payload;
   assert.deepEqual(recoveredPartner.events[0].recipients, [partnerOwner]);
   assert.deepEqual(recoveredPartner.actions.map(action => action.type), ['acknowledged', 'mitigation']);
+  assert.equal(measures.acknowledgedAt, recoveredPartner.actions[0].at);
+  assert.equal(measures.mitigationRecordedAt, recoveredPartner.actions[1].at);
+  assert.ok(measures.recoveryNoticeConfirmedAt >= measures.verifiedRecoveryAt);
   assert.ok(recoveredPartner.deliveries.some(delivery => delivery.kind === 'trust-incident-opened' && delivery.deliveredAt));
   assert.ok(recoveredPartner.deliveries.some(delivery => delivery.kind === 'trust-incident-recovered' && delivery.deliveredAt));
   const internalExpiry = Date.parse(lastInternalCheck.observedAt) + partnerScenario.maxAgeSeconds * 1000 + 10;
@@ -1038,6 +1042,7 @@ try {
   const reviewWithoutOpeningNotice = verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, recovery: incidentWithoutOpeningNotice }, verifying);
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.openingNotice, 'not-recorded');
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.routingMs, null);
+  assert.equal(reviewWithoutOpeningNotice.incidentMetrics.recoveryNotice, 'confirmed');
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.recoveryMs, pilotReview.incidentMetrics.recoveryMs);
   const cbomResponse = await setup('cbom?format=signed', 'operator');
   assert.equal(cbomResponse.status, 200);
@@ -1051,8 +1056,8 @@ try {
   assert.equal(pilotReview.cbomCoverage, undefined);
   const cbomFile = files('pilot-cbom.json', signedCbom);
   const cbomHealthFile = files('pilot-cbom-health.json', missingObserver);
-  const reviewWithCbom = JSON.parse(execFileSync(process.execPath,
-    [...fullReviewArgs, '--cbom', cbomFile, '--cbom-health', cbomHealthFile], { encoding: 'utf8' }));
+  const cbomReviewArgs = [...fullReviewArgs, '--cbom', cbomFile, '--cbom-health', cbomHealthFile];
+  const reviewWithCbom = JSON.parse(execFileSync(process.execPath, cbomReviewArgs, { encoding: 'utf8' }));
   assert.deepEqual(reviewWithCbom.cbomCoverage, coverage);
   assert.ok(reviewWithCbom.cbomCoverage.healthAt >= reviewWithCbom.recoveryVerifiedAt);
   const incompleteCbomReview = spawnSync(process.execPath, [...fullReviewArgs, '--cbom', cbomFile], { encoding: 'utf8' });
@@ -1061,6 +1066,26 @@ try {
   assert.throws(() => verifyPilotReview(pilotEnrollment, {
     ...pilotSnapshots, cbomEvidence: { inventory: baselineCbom, health: baselineHealth },
   }, verifying), /requires signed workflow health captured at or after recovery/);
+  const affectedCertificate = coverage.pairs.find(pair => pair.path === partnerPath.id).certificateSha256;
+  const graphForConsumers = await (await setup('graph?workflow=' + partnerWorkflowId, 'operator')).json();
+  const certificateNode = graphForConsumers.nodes.find(node => node.kind === 'certificate' && node.ref === affectedCertificate);
+  assert.ok(certificateNode);
+  const consumerResponse = await setup('graph-impact?workflow=' + partnerWorkflowId, 'operator', {
+    revision: graphForConsumers.revision, subject: certificateNode.id, direction: 'consumers', action: 'rotate',
+  });
+  assert.equal(consumerResponse.status, 200);
+  const { evidence: partnerConsumerImpact } = await consumerResponse.json();
+  const impactFile = files('pilot-consumer-impact.json', partnerConsumerImpact);
+  const reviewWithImpact = JSON.parse(execFileSync(process.execPath,
+    [...cbomReviewArgs, '--consumer-impact', impactFile], { encoding: 'utf8' }));
+  assert.equal(reviewWithImpact.certificateImpact.certificateSha256, affectedCertificate);
+  assert.equal(reviewWithImpact.certificateImpact.path, partnerPath.id);
+  assert.ok(reviewWithImpact.certificateImpact.matches.some(match => match.owner?.id === partnerOwner));
+  assert.ok(reviewWithImpact.certificateImpact.gaps.some(gap => gap.vantage === internalVantage));
+  assert.equal(reviewWithImpact.evidenceSha256.consumerImpact, hash(partnerConsumerImpact));
+  assert.throws(() => verifyPilotReview(pilotEnrollment, {
+    ...pilotSnapshots, cbomEvidence: { inventory: signedCbom, health: missingObserver }, consumerImpact: dependencyGraph,
+  }, verifying), /reverse impact query/);
   const mismatched = structuredClone(portableInventory);
   const observationTimestamp = mismatched.bom.services
     .filter(service => service.properties.some(property =>
@@ -1111,13 +1136,13 @@ try {
         evidenceClass: partnerScenario.evidenceClass, manifestSha256: hash(partnerScenario),
         sourceRevision: process.env.GITHUB_SHA ?? null, workflowRevision: partnerWorkflow.version,
         evidenceSha256: hash({ baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
-          pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights }) }, coordinator.privateKey),
+          pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights, partnerConsumerImpact }) }, coordinator.privateKey),
       verification, manifest: { workflow: partnerWorkflowId, version: partnerWorkflow.version, policy: partnerPolicy,
         paths: { gateway: gatewayPath.id, partner: partnerPath.id, control: controlPath.id, internal: internalPath.id },
         internalVantage, supportGroup: partnerOwner,
         outcome: partnerOutcome.assertion, verify: 'node src/trust-verify.mjs <kind> <report.json> <verification.json>' },
       baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
-      pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights,
+      pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights, partnerConsumerImpact,
     }, null, 2) + '\n');
   }
 
