@@ -1040,7 +1040,9 @@ node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.j
   --dynatrace dynatrace-result.json --servicenow servicenow-result.json
 ```
 
-Keep the recovery notification and operator actions with the incident record. To include the Phase 2 inventory baseline in the same offline review, append `--cbom cbom.json --cbom-health cbom-health.json`. After verified recovery, download the signed workflow health as `cbom-health.json`, then export the signed CBOM within that health snapshot’s freshness window. The review checks that the target, workflow revision, and policy match the incident and reports observed and unknown TLS coverage by path and observer. It includes both input digests. Review the signed reverse impact query alongside the incident packet.
+Keep the recovery notification and operator actions with the incident record. To include the Phase 2 inventory baseline in the same offline review, append `--cbom cbom.json --cbom-health cbom-health.json`. After verified recovery, download the signed workflow health as `cbom-health.json`, then export the signed CBOM within that health snapshot’s freshness window. The review checks that the target, workflow revision, and policy match the incident and reports observed and unknown TLS coverage by path and observer. It includes both input digests.
+
+To include reverse impact, open the same workflow’s [Directed trust graph](#trace-directed-trust-across-service-boundaries). Within the same freshness window, trace **Consumers** for the TLS certificate observed on the affected partner path and export the signed query. Add `--consumer-impact consumer-impact.json` alongside the two CBOM files. The reviewer checks the certificate, path and observer, then reports the matched consumers, owners, provenance confidence and coverage gaps. The query describes dependencies relevant to a proposed change. Running it leaves the enrolled systems untouched.
 
 ### Measure workflow coverage offline
 
