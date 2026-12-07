@@ -958,12 +958,16 @@ try {
   assert.equal(verifyTrustExport(partnerRecovery, 'trust-incident', verifying).recoveryVerified, true);
   const measures = verifyIncidentMetrics(partnerRecovery, verifying);
   assert.equal(measures.openingNotice, 'confirmed');
+  assert.equal(measures.recoveryNotice, 'confirmed');
   assert.ok(measures.routingMs !== null && measures.recoveryMs !== null);
   assert.equal(measures.openingCoverage.missingEvidencePairs, 1);
   assert.equal(measures.recoveryCoverage.coveredPairs, 4);
   const recoveredPartner = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]).payload;
   assert.deepEqual(recoveredPartner.events[0].recipients, [partnerOwner]);
   assert.deepEqual(recoveredPartner.actions.map(action => action.type), ['acknowledged', 'mitigation']);
+  assert.equal(measures.acknowledgedAt, recoveredPartner.actions[0].at);
+  assert.equal(measures.mitigationRecordedAt, recoveredPartner.actions[1].at);
+  assert.ok(measures.recoveryNoticeConfirmedAt >= measures.verifiedRecoveryAt);
   assert.ok(recoveredPartner.deliveries.some(delivery => delivery.kind === 'trust-incident-opened' && delivery.deliveredAt));
   assert.ok(recoveredPartner.deliveries.some(delivery => delivery.kind === 'trust-incident-recovered' && delivery.deliveredAt));
   const internalExpiry = Date.parse(lastInternalCheck.observedAt) + partnerScenario.maxAgeSeconds * 1000 + 10;
@@ -1038,6 +1042,7 @@ try {
   const reviewWithoutOpeningNotice = verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, recovery: incidentWithoutOpeningNotice }, verifying);
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.openingNotice, 'not-recorded');
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.routingMs, null);
+  assert.equal(reviewWithoutOpeningNotice.incidentMetrics.recoveryNotice, 'confirmed');
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.recoveryMs, pilotReview.incidentMetrics.recoveryMs);
   const cbomResponse = await setup('cbom?format=signed', 'operator');
   assert.equal(cbomResponse.status, 200);
