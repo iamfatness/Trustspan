@@ -1,0 +1,74 @@
+{
+  "evidenceClass": "owned-staging",
+  "topology": "isolated Docker network, real NGINX and two client containers",
+  "image": "sha256:38e1bd206c3b28754097a81c9c9d5b0fb4054633f1b3d28012c2df6aa910b37d",
+  "stage": "trustspan-external-7b94d330ba",
+  "order": "ORDER-41",
+  "completedAt": "2026-12-03T04:23:05.948Z",
+  "baseline": {
+    "action": "deploy",
+    "status": "verified",
+    "configured": true,
+    "served": true,
+    "reason": "external-read-back",
+    "checks": [
+      {
+        "id": "east",
+        "outcome": "passed",
+        "served": true,
+        "httpStatus": 200
+      },
+      {
+        "id": "west",
+        "outcome": "passed",
+        "served": true,
+        "httpStatus": 200
+      }
+    ],
+    "changeId": "stage-baseline"
+  },
+  "hold": {
+    "action": "deploy",
+    "status": "held",
+    "configured": true,
+    "served": true,
+    "reason": "external-read-back",
+    "checks": [
+      {
+        "id": "east",
+        "outcome": "passed",
+        "served": true,
+        "httpStatus": 200
+      },
+      {
+        "id": "west",
+        "outcome": "failed",
+        "served": true,
+        "httpStatus": 503
+      }
+    ],
+    "changeId": "stage-candidate"
+  },
+  "rollback": {
+    "action": "rollback",
+    "status": "rollback-verified",
+    "configured": true,
+    "served": true,
+    "reason": "external-read-back",
+    "checks": [
+      {
+        "id": "east",
+        "outcome": "passed",
+        "served": true,
+        "httpStatus": 200
+      },
+      {
+        "id": "west",
+        "outcome": "passed",
+        "served": true,
+        "httpStatus": 200
+      }
+    ],
+    "changeId": "stage-rollback"
+  }
+}
