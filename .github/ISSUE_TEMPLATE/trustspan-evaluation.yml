@@ -1,0 +1,39 @@
+name: Trustspan test feedback
+description: Report a result, a setup blocker, or feedback from evaluating Trustspan
+title: "[Evaluation] "
+body:
+  - type: markdown
+    attributes:
+      value: This issue is public. Share sanitized observations. Keep credentials, private hostnames, customer data, and sensitive evidence out of the report.
+  - type: dropdown
+    id: test_path
+    attributes:
+      label: What did you try?
+      options:
+        - Browser checkout incident
+        - Browser certificate rollout
+        - Another browser walkthrough
+        - Local operator demo
+        - Self-hosted staging workflow
+        - Public site checker
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Version and environment
+      description: Include the browser for a walkthrough or the Trustspan version, OS and runtime for a local or staging run.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Task and result
+      description: Describe what you tried, what you expected, and what happened. Include the steps and any sanitized error text if you were blocked.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Recovery and evidence
+      description: If you tested a workflow, could you identify the affected operation, owner, next action, and checks that verified recovery? Link sanitized evidence if available.

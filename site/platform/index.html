@@ -30,7 +30,7 @@
         <h1 id="platform-title">Manage trust across your critical workflows.</h1>
         <p class="lead">AI agents, services, and partners depend on digital trust to complete work for customers. Trustspan maps those dependencies, detects breaks, and gives the responsible team the context to fix them and verify recovery.</p>
         <div class="actions">
-          <a class="button primary" href="#start">Get started</a>
+          <a class="button primary" href="#start">Test Trustspan 2.0</a>
           <a class="button secondary" href="/evidence/#trust-operations">How we prove it</a>
         </div>
       </div>
@@ -80,12 +80,35 @@
       </section>
 
       <section id="start" aria-labelledby="start-title">
-        <h2 id="start-title">Start with one critical workflow</h2>
-        <p>Install the self-hosted coordinator. Choose a customer operation, assign its owner, and configure a check that verifies the operation completes. Use staging to test the alert and recovery flow before connecting production.</p>
-        <div class="actions">
-          <a class="button primary" href="https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0-rc.25">Download Trustspan 2.0 RC 25</a>
-          <a class="button secondary" href="https://github.com/iamfatness/Trustspan/blob/v2.0.0-rc.25/docs/trust-operations.md">Read the operator guide</a>
-          <a class="button secondary" href="https://github.com/iamfatness/Trustspan/releases/tag/v1.1.0">Download stable 1.1.0</a>
+        <h2 id="start-title">Test Trustspan 2.0</h2>
+        <p>Choose one workflow and check whether you can identify what broke, who owns the response, and what evidence confirms recovery.</p>
+        <ul class="trust-capabilities">
+          <li>
+            <h3>Try it in your browser</h3>
+            <div>
+              <p>Work a simulated checkout incident or certificate rollout. Checkout stays open until all three required checks pass. The certificate rollout stays on hold when the order lookup fails.</p>
+              <div class="report-actions"><a href="/demo/">Work the checkout incident</a><a href="/demo/dashboard/#certificate-lifecycle">Try the certificate rollout</a></div>
+            </div>
+          </li>
+          <li>
+            <h3>Run the coordinator locally</h3>
+            <div>
+              <p>Run the packaged operator demo with Node.js 24 and OpenSSL. Its synthetic outage opens three related incidents while a refund control keeps working. Recover the workflow and check the signed incident records.</p>
+              <div class="report-actions"><a href="https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0-rc.25">Download Trustspan 2.0 RC 25</a><a href="https://github.com/iamfatness/Trustspan/blob/v2.0.0-rc.25/docs/candidate-package.md">Verify the package</a><a href="https://github.com/iamfatness/Trustspan/blob/v2.0.0-rc.25/docs/trust-operations.md#run-the-enterprise-operator-demo">Run the operator demo</a></div>
+            </div>
+          </li>
+          <li>
+            <h3>Test your staging workflow</h3>
+            <div>
+              <p>Install the prerelease on Kubernetes, enroll one staging workflow with an accountable owner, then verify an opening alert and signed recovery. Start with read-only integrations on an approved target.</p>
+              <div class="report-actions"><a href="https://github.com/iamfatness/Trustspan/blob/v2.0.0-rc.25/docs/coordinator-install.md">Install on Kubernetes</a><a href="https://github.com/iamfatness/Trustspan/blob/v2.0.0-rc.25/docs/trust-operations.md">Open the operator guide</a></div>
+            </div>
+          </li>
+        </ul>
+        <p>Trustspan has verified coordinator installation and CA cutover in its own staging. The browser demos and many provider actions use fixtures. Customer-environment qualification is open. <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/trust-observability-support.md">Check the evidence for each integration</a>.</p>
+        <div class="report-actions" id="test-feedback">
+          <a href="https://github.com/iamfatness/Trustspan/issues/new?template=trustspan-evaluation.yml">Share test feedback on GitHub</a>
+          <a href="https://github.com/iamfatness/Trustspan/releases/tag/v1.1.0">Download stable 1.1.0</a>
         </div>
       </section>
     </div>

@@ -114,10 +114,10 @@ Run `node test/control/adcs-actions.mjs` from the source checkout to replay the 
 
 ### Run the enterprise operator demo
 
-Run the demo from the verified CLI archive or a checkout with Node.js 24 and OpenSSL on your path. On Windows, set `TRUSTSPAN_OPENSSL` to the executable if it is outside PATH.
+Use Node.js 24 to run the demo from a verified CLI archive or a source checkout. The current source generates its loopback certificate in Node.js. If you are using RC 25 or an earlier archive, install OpenSSL on your path or set `TRUSTSPAN_OPENSSL` to the executable.
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 node fixtures/enterprise-operator-demo.mjs
 ```
 

@@ -10,6 +10,8 @@ Run the self-hosted coordinator on Kubernetes with HTTPS, OIDC, and persistent r
 
 Explore workflow discovery and ownership, scoped incident response, issuer lifecycle, advisory recommendations, and signed recovery evidence. [Interactive demo](https://trustspan.app/demo/dashboard/) · [Operator guide](docs/trust-operations.md)
 
+Evaluate one workflow in the browser, in the local operator demo, or on staging. Share what passed and what blocked you. [Testing guide](https://trustspan.app/platform/#start) · [Validation by integration](docs/trust-observability-support.md) · [Test feedback](https://github.com/iamfatness/Trustspan/issues/new?template=trustspan-evaluation.yml)
+
 ## RSA Readiness Kit
 
 Inventory RSA in sampled website and API certificate paths, then check its removal in staging CI. [Download v0.6.1](https://github.com/iamfatness/Trustspan/releases/tag/v0.6.1) · [Quickstart](docs/rsa-readiness.md) · [Response runbook](docs/rsa-response.md)
