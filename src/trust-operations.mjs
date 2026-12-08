@@ -25,6 +25,21 @@ const passesAfter = (check, since) => check.status === 'healthy' && check.observ
 const incidentScope = event => event.affected ?? event.findings.map(item =>
   ({ path: item.path, ...(item.vantage && { vantage: item.vantage }), since: event.at }));
 
+export function readIncidentHistory(db, scope, workflow, id) {
+  assert.match(id, sha256, 'Choose an incident');
+  const events = db.prepare('SELECT document FROM trust_incident_events WHERE scope=? AND workflow=?' +
+    " AND json_extract(document,'$.id')=? ORDER BY rowid").all(scope, workflow, id).map(parsed);
+  assert.ok(events.length, 'Incident is outside this workflow or target');
+  const actions = db.prepare('SELECT document FROM trust_incident_actions WHERE scope=? AND incident=? ORDER BY rowid')
+    .all(scope, id).map(parsed);
+  return { events, actions };
+}
+
+export function readIncidentCheckpoints(db, scope, events) {
+  const evidence = db.prepare('SELECT document FROM trust_incident_checks WHERE scope=? AND event=?');
+  return events.map(event => parsed(evidence.get(scope, hash(event))));
+}
+
 export class TrustOperations {
   #dueNotifications;
 
@@ -651,13 +666,8 @@ export class TrustOperations {
   }
 
   incident(target, workflow, id) {
-    assert.match(id, sha256, 'Choose an incident');
     const scope = this.scope(target).selected.targetSha256;
-    const events = this.db.prepare('SELECT document FROM trust_incident_events WHERE scope=? AND workflow=?' +
-      " AND json_extract(document,'$.id')=? ORDER BY rowid").all(scope, workflow, id).map(parsed);
-    assert.ok(events.length, 'Incident is outside this workflow or target');
-    const actions = this.db.prepare('SELECT document FROM trust_incident_actions WHERE scope=? AND incident=? ORDER BY rowid')
-      .all(scope, id).map(parsed);
+    const { events, actions } = readIncidentHistory(this.db, scope, workflow, id);
     const deliveries = this.db.prepare("SELECT id,attempts,sent_at,confirmed_at,json_extract(document,'$.kind') AS kind," +
       " json_extract(document,'$.deliveryBackup') AS backup,json_extract(document,'$.supersededBy') AS supersededBy FROM trust_notifications" +
       " WHERE scope=? AND json_extract(document,'$.id')=? ORDER BY rowid").all(scope, id)
@@ -896,10 +906,9 @@ export class TrustOperations {
       const routeStates = isIncidentReceiptNotice(delivery.kind) ? this.notificationStatus.forEvent(delivery.id, { includeDeliveryId: true }) : [];
       return { ...delivery, ...(acceptedDestinations.length && { acceptedDestinations }), ...(routeStates.length && { routeStates }) };
     });
-    const evidence = this.db.prepare('SELECT document FROM trust_incident_checks WHERE scope=? AND event=?');
     return seal({ schemaVersion: 1, kind: 'trust-incident', targetSha256: scope.selected.targetSha256, workflow,
       at: date(now), ...incident, deliveries,
-      checks: incident.events.map(event => parsed(evidence.get(scope.selected.targetSha256, hash(event)))) }, scope.privateKey);
+      checks: readIncidentCheckpoints(this.db, scope.selected.targetSha256, incident.events) }, scope.privateKey);
   }
 
   tick(target, now = Date.now()) {

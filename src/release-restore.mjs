@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { argoStep, readArgoApplication } from './release-argo.mjs';
+import { fileDigest, verifySnapshot } from './release-backup.mjs';
 import { loadConfig } from './release-config.mjs';
 import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
@@ -10,7 +12,7 @@ import { ReleaseStore } from './release-store.mjs';
 import { freshness, openSignedEnvelope, readJson, rsaRetirementProfile, seal, validateObservation } from './operator-evidence.mjs';
 import { requireRestoreHold, restoreGuard } from './restore-guard.mjs';
 import { TrustGraph } from './trust-graph.mjs';
-import { TrustOperations } from './trust-operations.mjs';
+import { readIncidentCheckpoints, readIncidentHistory, TrustOperations } from './trust-operations.mjs';
 import { TrustTopology } from './trust-topology.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
@@ -284,6 +286,30 @@ export function verifyMonitoringRestoreRecovery(report, before, after, scope, no
     evidenceSha256: { restore: hash(report), incidentBefore: hash(before), incidentAfter: hash(after) } };
 }
 
+export async function verifyMonitoringRestoreRecoverySnapshot(report, before, after, scope, snapshot, now = Date.now()) {
+  const recovery = verifyMonitoringRestoreRecovery(report, before, after, scope, now);
+  const { snapshotSha256, targetSha256, incidentWorkflow, incident } = recovery;
+  const backup = await verifySnapshot(snapshot, snapshotSha256, { immutable: true });
+  const source = pathToFileURL(snapshot);
+  source.searchParams.set('immutable', '1');
+  const db = new DatabaseSync(source, { readOnly: true });
+  try {
+    const { events, actions } = readIncidentHistory(db, targetSha256, incidentWorkflow, incident);
+    assert.ok(events.at(-1).open, 'The verified backup must contain the incident while it was still open');
+    const archived = { events, actions, checks: readIncidentCheckpoints(db, targetSha256, events) };
+    const { payload: restored } = openSignedEnvelope(after, 'trust-incident', [scope.coordinator]);
+    for (const [field, records] of Object.entries(archived)) {
+      assert.deepEqual(restored[field].slice(0, records.length), records,
+        'The recovered incident did not preserve the backup ' + field);
+    }
+    assert.equal(await fileDigest(snapshot), snapshotSha256, 'The snapshot changed during incident verification');
+    return { ...recovery, snapshotVerified: true, snapshotBytes: backup.bytes,
+      archivedIncidentEvents: events.length, archivedIncidentActions: actions.length };
+  } finally {
+    db.close();
+  }
+}
+
 export function verifyMonitoringRestoreSet(reports, scopes, now = Date.now()) {
   assert.ok(scopes.size > 0 && Array.isArray(reports) && reports.length === scopes.size,
     'Supply one signed restore report per expected target');
@@ -316,15 +342,17 @@ function monitoringRestoreReport(guard, scope, entry) {
 export async function restorationCLI(argv) {
   const [command, ...args] = argv;
   const { values } = parseArgs({ args, options: Object.fromEntries(
-    ['config', 'database', 'target', 'observation', 'request', 'key', 'evidence', 'out', 'verification', 'incident-before', 'incident-after'].map(name => [name, { type: 'string' }])) });
+    ['config', 'database', 'target', 'observation', 'request', 'key', 'evidence', 'out', 'verification', 'incident-before', 'incident-after', 'snapshot'].map(name => [name, { type: 'string' }])) });
   let result;
   if (command === 'sign') {
     result = approveRestoration(readJson(values.request), readFileSync(values.key));
   } else if (command === 'verify-monitoring-report') {
     result = verifyMonitoringRestoreReport(readJson(values.evidence), verificationScope(readJson(values.verification)));
   } else if (command === 'verify-monitoring-recovery') {
-    result = verifyMonitoringRestoreRecovery(readJson(values.evidence), readJson(values['incident-before']),
-      readJson(values['incident-after']), verificationScope(readJson(values.verification)));
+    const inputs = [readJson(values.evidence), readJson(values['incident-before']), readJson(values['incident-after']),
+      verificationScope(readJson(values.verification))];
+    result = values.snapshot ? await verifyMonitoringRestoreRecoverySnapshot(...inputs, values.snapshot) :
+      verifyMonitoringRestoreRecovery(...inputs);
   } else if (command === 'verify-monitoring-reports') {
     const configurations = readJson(values.verification);
     assert.ok(Array.isArray(configurations), 'Use a trusted array of monitoring target verification configurations');

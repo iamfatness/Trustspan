@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -328,6 +328,13 @@ async function verifyMonitoringRestore() {
     assert.equal(verifiedRecovery.snapshotSha256, snapshot.sha256);
     assert.equal(verifiedRecovery.reconciledAt, reviewedSet.reconciledAt);
     assert.ok(verifiedRecovery.recoveryMs > 0);
+    const archiveRecovery = cli('verify-monitoring-recovery', [...recoveryArgs, '--snapshot', archived.path]);
+    assert.equal(archiveRecovery.snapshotVerified, true);
+    assert.equal(archiveRecovery.snapshotBytes, archived.bytes);
+    assert.equal(archiveRecovery.archivedIncidentEvents, original.events.length);
+    assert.equal(archiveRecovery.archivedIncidentActions, original.actions.length);
+    assert.throws(() => cli('verify-monitoring-recovery', [...recoveryArgs, '--snapshot', standbyPath]),
+      /Snapshot digest differs from the recorded backup/);
     const earlier = openSignedEnvelope(incidentExport, 'trust-incident', [externalScope.coordinator]).payload;
     const earlierCheck = earlier.checks.at(-1).paths.find(item => item.path.id === checkoutPath);
     earlierCheck.observedAt = reviewedSet.reconciledAt;
@@ -355,6 +362,8 @@ async function verifyMonitoringRestore() {
       const roster = [...monitorTargets.values()].map(item => item.verification);
       writeFileSync(fixtureOutput, JSON.stringify({ verification: roster, evidence: seal(payload, coordinator.privateKey) }) + '\n',
         { mode: 0o600, flag: 'wx' });
+      const snapshotOutput = process.env.TRUSTSPAN_MONITORING_RESTORE_SNAPSHOT;
+      if (snapshotOutput) copyFileSync(archived.path, snapshotOutput, constants.COPYFILE_EXCL);
     }
     console.log('A report-only coordinator resumed with independently signed live canaries for both targets. It preserved actions and opening delivery identity through verified recovery.');
   } finally {

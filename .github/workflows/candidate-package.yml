@@ -203,7 +203,8 @@ jobs:
             node test/control/estate-search.mjs
             TRUSTSPAN_ESTATE_SOAK_SECONDS=6 node test/control/estate-search.mjs --http --failover
             TRUSTSPAN_MONITORING_RESTORE_SOURCE="$GITHUB_SHA" \
-              TRUSTSPAN_MONITORING_RESTORE_EVIDENCE="$RUNNER_TEMP/evidence/installed-monitoring-restore.json" node test/release-backup.mjs
+              TRUSTSPAN_MONITORING_RESTORE_EVIDENCE="$RUNNER_TEMP/evidence/installed-monitoring-restore.json" \
+              TRUSTSPAN_MONITORING_RESTORE_SNAPSHOT="$RUNNER_TEMP/evidence/installed-monitoring-backup.sqlite" node test/release-backup.mjs
             node test/trust-decisions.mjs
             node test/trust-operations.mjs
             TRUSTSPAN_PORTFOLIO_EVIDENCE="$RUNNER_TEMP/evidence/installed-workflow-portfolio" node test/trust-portfolio.mjs
@@ -267,7 +268,8 @@ jobs:
               node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-authorized-pilot-order --require-pilot-incident-window --require-control-outcome
               node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-coordinator-build --require-pilot-incident-window --require-control-outcome
               node test/control/verify-rsa-matrix.mjs /rsa "$1"
-              node test/control/verify-monitoring-archive.mjs /proof/installed-monitoring-restore.json "$1" --require-incident-continuity
+              node test/control/verify-monitoring-archive.mjs /proof/installed-monitoring-restore.json "$1" \
+                --require-incident-continuity --snapshot /proof/installed-monitoring-backup.sqlite
               node test/control/verify-delegated-action.mjs /proof/delegated-agent-action.json "$1" --require-verifier-receipts
               node test/control/verify-reload-drill.mjs /proof/process-reload-drill.json "$1" --require-ca-impact
               node test/control/verify-reload-drill.mjs /proof/installed-process-reload-drill.json "$1" --require-ca-impact
@@ -313,7 +315,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-monitoring-restore
-          path: ${{ runner.temp }}/evidence/installed-monitoring-restore.json
+          path: |
+            ${{ runner.temp }}/evidence/installed-monitoring-restore.json
+            ${{ runner.temp }}/evidence/installed-monitoring-backup.sqlite
           if-no-files-found: error
   packaged-rsa:
     needs: build

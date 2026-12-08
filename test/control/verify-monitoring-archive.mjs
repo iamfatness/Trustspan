@@ -1,17 +1,23 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
-import { verifyMonitoringRestoreRecovery, verifyMonitoringRestoreSet } from '../../src/release-restore.mjs';
+import { verifyMonitoringRestoreRecovery, verifyMonitoringRestoreRecoverySnapshot, verifyMonitoringRestoreSet } from '../../src/release-restore.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
-export function verifyMonitoringArchive(fixture, expectedSource) {
+function openFixture(fixture) {
   const scopes = new Map(fixture.verification.map(config => [config.manifest.targetId, verificationScope(config)]));
   assert.deepEqual([...scopes.keys()].sort(), ['external', 'internal']);
   assert.equal(fixture.verification.length, scopes.size);
   const external = scopes.get('external');
   const { payload } = openSignedEnvelope(fixture.evidence, 'monitoring-archive-fixture', [external.coordinator]);
+  return { scopes, external, payload };
+}
+
+export function verifyMonitoringArchive(fixture, expectedSource) {
+  const { scopes, external, payload } = openFixture(fixture);
   assert.equal(payload.schemaVersion, 1);
   assert.equal(payload.evidenceClass, 'fixture');
   assert.match(payload.sourceRevision, /^[a-f0-9]{40}$/);
@@ -35,11 +41,23 @@ export function verifyMonitoringArchive(fixture, expectedSource) {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const [report, source, flag, ...extra] = process.argv.slice(2);
-  assert.ok(report && !extra.length && (!flag || flag === '--require-incident-continuity'),
-    'Usage: node test/control/verify-monitoring-archive.mjs evidence.json [source-commit] [--require-incident-continuity]');
-  const result = verifyMonitoringArchive(JSON.parse(readFileSync(report, 'utf8')), source);
-  if (flag) assert.ok(result.incidentContinuityVerified && result.signedApplicationOutcomes > 0,
-    'Missing signed incident continuity and recovered application outcome');
+  const { positionals: [report, source, ...extra], values } = parseArgs({ allowPositionals: true, options: {
+    'require-incident-continuity': { type: 'boolean' }, snapshot: { type: 'string' },
+  } });
+  assert.ok(report && !extra.length,
+    'Usage: node test/control/verify-monitoring-archive.mjs evidence.json [source-commit] [--require-incident-continuity] [--snapshot FILE]');
+  const fixture = JSON.parse(readFileSync(report, 'utf8'));
+  const result = verifyMonitoringArchive(fixture, source);
+  if (values['require-incident-continuity'] || values.snapshot) {
+    assert.ok(result.incidentContinuityVerified && result.signedApplicationOutcomes > 0,
+      'Missing signed incident continuity and recovered application outcome');
+  }
+  if (values.snapshot) {
+    const { external, payload } = openFixture(fixture);
+    const report = payload.reports.find(item => item.target === 'external').report;
+    const recovery = await verifyMonitoringRestoreRecoverySnapshot(report, payload.incidentBeforeRestore, payload.incident, external, values.snapshot);
+    const { snapshotVerified, snapshotBytes, archivedIncidentEvents, archivedIncidentActions } = recovery;
+    Object.assign(result, { snapshotVerified, snapshotBytes, archivedIncidentEvents, archivedIncidentActions });
+  }
   console.log(JSON.stringify(result));
 }
