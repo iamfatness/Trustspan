@@ -51,6 +51,7 @@ const observer = key();
 const application = key();
 const signer = key();
 const receiver = key();
+const adapter = key();
 const routing = JSON.parse(readFileSync('fixtures/staging-incident-routing.v1.json', 'utf8'));
 const manifest = { schemaVersion: 1, environment: 'staging', targetId: 'fixture', topology: 'operator-runner',
   profile: 'upload-rotation', policySha256: digest('package-fixture-policy') };
@@ -59,6 +60,7 @@ write('observer-signing.key', observer.privateKey);
 write('application-signing.key', application.privateKey);
 write('receiver-signing.key', receiver.privateKey);
 write('receiver-verification.pem', receiver.publicKey);
+write('graph-adapter-signing.key', adapter.privateKey);
 write('trust-integrations.json', JSON.stringify({ schemaVersion: 1, targets: {
   fixture: { entries: [{ id: 'checkout', name: 'Checkout', entity: routing.entity }],
     dynatrace: { origin: issuer, tokenEnv: 'FIXTURE_DISCOVERY_TOKEN', topologyQuery: 'fixture-topology', traceQuery: 'fixture-traces' },
@@ -70,18 +72,18 @@ write('trust-integrations.json', JSON.stringify({ schemaVersion: 1, targets: {
     ] },
   },
 } }));
-write('config.json', JSON.stringify({ schemaVersion: 1, principals: ['reviewer', 'operator'].map(role => ({
+write('config.json', JSON.stringify({ schemaVersion: 1, principals: ['reviewer', 'operator', 'collector'].map(role => ({
   id: role, subject: 'fixture-' + role, role, targets: ['fixture'], approvalKeyId: null,
 })),
   oidc: { issuer, audience: 'trustspan-fixture', jwksURL: issuer + '/jwks.json', algorithm: 'ES256' },
   targets: [{ coordinatorKeyPath: '/etc/trustspan/config/coordinator-signing.key', argo: null,
     verification: { manifest, trust: { schemaVersion: 1, environment: manifest.environment,
       targetSha256: target(manifest).targetSha256, maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60,
-      evidenceKeys: [observer.publicKey, application.publicKey], approvalKeys: [signer.publicKey] }, mode: 'report', coordinatorKey: coordinator.publicKey,
+      evidenceKeys: [observer.publicKey, application.publicKey, adapter.publicKey], approvalKeys: [signer.publicKey] }, mode: 'report', coordinatorKey: coordinator.publicKey,
     deploymentBinding: null } }] }));
 const jwt = await generateKeyPair('ES256', { extractable: true });
 write('jwks.json', JSON.stringify({ keys: [{ ...await exportJWK(jwt.publicKey), kid: 'fixture' }] }));
-for (const subject of ['fixture-reviewer', 'fixture-operator', 'unassigned']) {
+for (const subject of ['fixture-reviewer', 'fixture-operator', 'fixture-collector', 'unassigned']) {
   write(subject + '.token', await new SignJWT({}).setProtectedHeader({ alg: 'ES256', kid: 'fixture', typ: 'at+jwt' })
     .setIssuer(issuer).setAudience('trustspan-fixture').setSubject(subject).setIssuedAt().setExpirationTime('10m').sign(jwt.privateKey));
 }
@@ -206,6 +208,9 @@ if [[ -n "${TRUSTSPAN_ROUTING_EVIDENCE:-}" ]]; then
   NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs cbom-evidence "$state" 28788
   "${kube[@]}" logs deployment/issuer > "$state/receiver-receipts.jsonl"
   node test/control/staging-incident-routing.mjs assemble "$state" "$GITHUB_SHA" > "$TRUSTSPAN_ROUTING_EVIDENCE"
+  if [[ -n "${TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE:-}" ]]; then
+    NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-graph-source.mjs "$state" "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE"
+  fi
 fi
 
 if [[ -n "${TRUSTSPAN_BASELINE_ARCHIVE:-}" ]]; then

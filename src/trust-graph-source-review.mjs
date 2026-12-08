@@ -178,6 +178,29 @@ export function verifyGraphSourceRecovery(sourceId, { baseline, expired, restore
   };
 }
 
+export function verifyGraphSourceLifecycle(packet, scope, now = Date.now()) {
+  requireShape(packet, ['schemaVersion', 'kind', 'baseline', 'expired', 'qualification']);
+  assert.equal(packet.schemaVersion, 1, 'Unsupported graph source lifecycle version');
+  assert.equal(packet.kind, 'graph-source-lifecycle', 'Supply a graph source lifecycle packet');
+  const { baseline, expired, qualification } = packet;
+  const qualified = verifyGraphSourceQualification(qualification, scope, now);
+  const recovery = verifyGraphSourceRecovery(qualified.source, {
+    baseline, expired, restored: qualification.impact, ingestion: qualification.applied,
+  }, scope, now);
+  for (const checkpoint of [baseline, expired]) {
+    const { payload } = openSignedEnvelope(checkpoint, 'trust-graph-impact', [scope.coordinator]);
+    assert.deepEqual(payload.coordinatorBuild, qualified.coordinatorBuild, 'Use the same coordinator build throughout the lifecycle exercise');
+  }
+  const qualifiedMatches = new Map(qualified.query.matches.map(match => [JSON.stringify([match.node.kind, match.node.ref]), match]));
+  const matches = recovery.query.matches.filter(({ kind, ref, sourceEdges }) => {
+    const match = qualifiedMatches.get(JSON.stringify([kind, ref]));
+    return match?.relationships.some(id => sourceEdges.includes(id));
+  });
+  assert.ok(matches.length, 'Follow the qualified source relationship through expiry and restoration');
+  return { schemaVersion: 1, kind: 'graph-source-lifecycle-review', lifecycleSha256: hash(packet),
+    qualification: qualified, recovery: { ...recovery, query: { ...recovery.query, matches } } };
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
@@ -186,6 +209,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       assert.ok(verification && baseline && expired && restored === undefined,
         'Usage: node src/trust-graph-source-review.mjs --verify-submission verification.json graph-report.json submitted.json');
       console.log(JSON.stringify(verifyGraphSourceSubmission(read(expired), read(baseline), verificationScope(read(verification)))));
+    } else if (source === '--verify-lifecycle') {
+      assert.ok(verification && baseline && expired === undefined,
+        'Usage: node src/trust-graph-source-review.mjs --verify-lifecycle verification.json lifecycle.json');
+      console.log(JSON.stringify(verifyGraphSourceLifecycle(read(baseline), verificationScope(read(verification)))));
     } else if (source === '--verify-qualification') {
       assert.ok(verification && baseline && expired === undefined,
         'Usage: node src/trust-graph-source-review.mjs --verify-qualification verification.json qualification.json');

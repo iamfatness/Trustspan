@@ -105,12 +105,13 @@ jobs:
           node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition
           node test/control/verify-graph-source-refresh.mjs rehearsal/graph-source-refresh.json "$GITHUB_SHA" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission --require-ingestion-bundles
           node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-qualification rehearsal/graph-source-qualification/verification.json rehearsal/graph-source-qualification/qualification.json
+          node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-lifecycle rehearsal/graph-source-lifecycle/verification.json rehearsal/graph-source-lifecycle/lifecycle.json
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/portfolio-input.json --roster rehearsal/workflow-portfolio/reviewer-roster.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/post-cutoff-capture.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/cross-session-open.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/cross-session-recovered.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/fixtures/verify-risk-routing.mjs" rehearsal/advisory-routing "$GITHUB_SHA"
-          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json short-certificate-renewal.json process-reload-drill.json pinned-consumer-reload.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json graph-source-qualification workflow-portfolio advisory-routing)
+          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json short-certificate-renewal.json process-reload-drill.json pinned-consumer-reload.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json graph-source-qualification graph-source-lifecycle workflow-portfolio advisory-routing)
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
           printf '%s\n' "$GITHUB_SHA" > dist/SOURCE_COMMIT
           (cd dist && sha256sum SOURCE_COMMIT *.tar.gz *.tgz *.zip *.spdx.json > SHA256SUMS)
@@ -259,6 +260,7 @@ jobs:
           TRUSTSPAN_CHART="$PWD/dist/trustspan-coordinator-$RELEASE_VERSION.tgz" \
           TRUSTSPAN_UPGRADE_EVIDENCE="$RUNNER_TEMP/coordinator-upgrade.json" \
           TRUSTSPAN_ROUTING_EVIDENCE="$RUNNER_TEMP/staging-incident-routing.json" \
+          TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE="$RUNNER_TEMP/evidence/installed-adapter-lifecycle" \
             bash test/coordinator-install.sh "$RUNNER_TEMP/fresh-install"
       - name: Verify acceptance evidence offline from the installed kit
         run: |
@@ -289,6 +291,7 @@ jobs:
                 folder="/proof/$source"
                 node src/trust-graph-source-review.mjs --verify-qualification "$folder/verification.json" "$folder/qualification.json"
               done
+              node src/trust-graph-source-review.mjs --verify-lifecycle /proof/graph-source-lifecycle/verification.json /proof/graph-source-lifecycle/lifecycle.json
               node test/control/verify-recovery-scenarios.mjs /proof "$1" --require-signed-cbom --require-short-renewal --require-artifact-impact --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-monitoring-policy-change
               node test/control/verify-recovery-scenarios.mjs /proof/installed-recovery-scenarios "$1" --require-signed-cbom --require-short-renewal --require-artifact-impact --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-monitoring-policy-change
               for portfolio in workflow-portfolio installed-workflow-portfolio; do
@@ -316,6 +319,19 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
             --workdir /kit --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
             test/control/staging-incident-routing.mjs verify - "$GITHUB_SHA" --require-cbom-evidence < "$RUNNER_TEMP/staging-incident-routing.json"
+      - name: Verify installed graph adapter lifecycle offline
+        run: |
+          set -euo pipefail
+          docker run --rm --pull never --network none --read-only \
+            --mount "type=bind,src=$RUNNER_TEMP/evidence/installed-adapter-lifecycle,dst=/adapter,readonly" \
+            --workdir /app --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
+            src/trust-graph-source-review.mjs --verify-lifecycle /adapter/verification.json /adapter/lifecycle.json \
+            | jq -e --arg revision "$GITHUB_SHA" '.qualification.coordinatorBuild.sourceRevision == $revision'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-installed-adapter-lifecycle
+          path: ${{ runner.temp }}/evidence/installed-adapter-lifecycle/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-staging-incident-routing

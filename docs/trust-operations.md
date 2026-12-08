@@ -715,6 +715,17 @@ node src/trust-graph-source-review.mjs mesh-east verification.json baseline.json
 
 If your adapter saves separate files, pass `--ingestion receipt.json submitted.json`. The review verifies the source signer and binds the exact signed submission to the applied coordinator receipt and the restored graph. The applied receipt must fall between the expiry and restoration captures. Use a query that traverses a relationship supplied by the adapter before expiry and after refresh. For each matching consumer or dependency, the output preserves the route, support owner, and confidence at all three checkpoints. Independent evidence can keep a match confirmed when the adapter goes stale. Record the adapter revision, environment class, and responder findings with the review. [Adapter acceptance](trust-observability-spec.md#functional-requirements)
 
+To verify the full lifecycle in one packet, repeat the exact replay and older submission after applying the refresh in step 3. Use those three receipts and the final signed query to assemble `qualification.json`. Include the baseline and expiry exports from the same workflow, query, and installed build.
+
+```sh
+jq -n --slurpfile baseline baseline.json --slurpfile expired expired.json --slurpfile qualification qualification.json \
+  '{schemaVersion:1, kind:"graph-source-lifecycle", baseline:$baseline[0], expired:$expired[0],
+    qualification:$qualification[0]}' > lifecycle.json
+node src/trust-graph-source-review.mjs --verify-lifecycle verification.json lifecycle.json
+```
+
+The reviewer can follow one source relationship through all three checkpoints and check that the final query uses the exact refreshed snapshot retained after the retries. The packet hash identifies the reviewed capture. [Must-have features](must-have-features.md) · [Trust Observability plan](trust-observability-plan.md)
+
 ### Export the cryptographic inventory
 
 Open **Cryptographic inventory** for an enrolled target. A current TLS probe reports the observed protocol, cipher suite, key establishment group when exposed by the runtime, server public-key algorithm and RSA modulus size or curve, and certificate-signature OID. Scope coverage is shown over required paths. Certificate inventory records retain their collection sources. The CycloneDX 1.6 JSON export uses opaque workflow path references and records the extent of live coverage. [CycloneDX 1.6 reference](https://cyclonedx.org/docs/1.6/json/)
