@@ -32,10 +32,9 @@ async function request(route, body) {
   return data;
 }
 
-const operationSha256 = hash('checkout order across the upgrade');
 const exportIncident = id => request('incident-export?id=' + id);
-const observe = passing => request('check', seal({ ...binding, schemaVersion: 1, kind: 'workflow-check',
-  operationSha256: passing ? operationSha256 : hash(randomUUID()),
+const observe = (passing, operationSha256 = hash(randomUUID())) => request('check', seal({ ...binding, schemaVersion: 1, kind: 'workflow-check',
+  operationSha256,
   observedAt: new Date().toISOString(), identitySha256: passing ? hash('checkout certificate') : null,
   trust: passing ? 'accepted' : 'rejected', operation: passing ? 'passed' : 'unverified',
   detail: passing ? 'Checkout gateway accepted the request' : 'Checkout gateway trust check failed' }, observer));
@@ -52,11 +51,12 @@ if (mode === 'open') {
 } else {
   const { payload } = openSignedEnvelope(read('workflow-before.json'), 'trust-incident', [scope.coordinator]);
   write('workflow-after.json', await exportIncident(payload.id));
-  await observe(true);
+  const operationSha256 = hash({ incident: payload.id, operation: 'checkout order recorded' });
+  await observe(true, operationSha256);
   const pending = await request('health-export');
   assert.deepEqual(verifyTrustExport(pending, 'workflow-health', scope).incident, { id: payload.id, open: true });
   write('workflow-pending.json', pending);
-  await request('outcome', signWorkflowOutcome({ ...binding, operationSha256, eventSha256: hash('checkout ledger acknowledgment'),
+  await request('outcome', signWorkflowOutcome({ ...binding, operationSha256, eventSha256: hash({ operationSha256, source: 'checkout-ledger' }),
     observedAt: new Date().toISOString(), assertion: 'order-recorded', source: 'checkout-ledger', provenance: 'application',
     result: 'passed' }, application));
   write('workflow-recovered.json', await exportIncident(payload.id));

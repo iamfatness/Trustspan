@@ -14,7 +14,7 @@ chart_path="${TRUSTSPAN_CHART:-deploy/chart}"
 if [[ -n "${TRUSTSPAN_IMAGE_ARCHIVE:-}" ]]; then
   docker load --input "$TRUSTSPAN_IMAGE_ARCHIVE"
 else
-  docker build -t "$image" -f deploy/coordinator.Dockerfile .
+  docker build -t "$image" --build-arg "SOURCE_REVISION=${GITHUB_SHA:-}" -f deploy/coordinator.Dockerfile .
 fi
 kind load docker-image "$image" --name "$name"
 
@@ -62,8 +62,10 @@ write('trust-integrations.json', JSON.stringify({ schemaVersion: 1, targets: {
   fixture: { entries: [{ id: 'checkout', name: 'Checkout' }],
     dynatrace: { origin: issuer, tokenEnv: 'FIXTURE_DISCOVERY_TOKEN' },
     serviceNow: { origin: issuer, tokenEnv: 'FIXTURE_DISCOVERY_TOKEN', ciIds: ['checkout'] },
-    notifications: { routes: [{ id: 'stage-support', type: 'webhook', group: 'checkout-support',
-      url: issuer + '/incident-notifications' }] },
+    notifications: { routes: [
+      { id: 'stage-support', type: 'webhook', group: 'checkout-support', url: issuer + '/incident-notifications' },
+      { id: 'stage-backup', type: 'webhook', backup: true, url: issuer + '/incident-backup' },
+    ] },
   },
 } }));
 write('config.json', JSON.stringify({ schemaVersion: 1, principals: ['reviewer', 'operator'].map(role => ({
@@ -179,10 +181,16 @@ echo 'The packaged coordinator started on Kubernetes with a persistent database 
 
 if [[ -n "${TRUSTSPAN_ROUTING_EVIDENCE:-}" ]]; then
   "${kube[@]}" exec -i deployment/coordinator -- node --input-type=module < test/control/seed-upgrade-workflow.mjs > "$state/workflow-binding.json"
-  NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs open "$state" 28788
-  NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-incident-routing.mjs wait "$state" trust-incident-opened
-  NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs recover "$state" 28788
-  NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-incident-routing.mjs wait "$state" trust-incident-recovered
+  routing_drill() {
+    NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs open "$state" 28788
+    NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-incident-routing.mjs wait "$state" trust-incident-opened "$@"
+    NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs recover "$state" 28788
+    NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-incident-routing.mjs wait "$state" trust-incident-recovered "$@"
+  }
+  routing_drill
+  mkdir -p "$state/routing-primary"
+  cp "$state/workflow-pending.json" "$state/workflow-recovered.json" "$state/routing-primary/"
+  routing_drill --backup
   "${kube[@]}" logs deployment/issuer > "$state/receiver-receipts.jsonl"
   node test/control/staging-incident-routing.mjs assemble "$state" "$GITHUB_SHA" > "$TRUSTSPAN_ROUTING_EVIDENCE"
 fi

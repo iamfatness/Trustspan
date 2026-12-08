@@ -7,83 +7,152 @@ import { evidenceKeyId, openSignedEnvelope } from '../../src/operator-evidence.m
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash, requireShape, sha256 } from '../../src/release-state.mjs';
 import { assertPilotIncidentResponse, verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
+import { incidentBackupRouteId } from '../../src/trust-notification-status.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const route = 'stage-support';
+const backupRoute = 'stage-backup';
 const group = 'checkout-support';
 const notices = ['trust-incident-opened', 'trust-incident-recovered'];
+const acceptance = 'staging-incident-acceptance';
+const rejection = 'staging-incident-rejection';
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
 
-function verify(packet, sourceRevision) {
-  assert.match(sourceRevision, /^[a-f0-9]{40}$/);
-  assert.equal(packet.sourceRevision, sourceRevision);
-  assert.equal(packet.schemaVersion, 1);
-  assert.equal(packet.evidenceClass, 'owned-staging');
-  const scope = verificationScope(packet.verification);
-  assert.equal(scope.selected.environment, 'staging');
-  const receiver = createPublicKey(packet.receiverPublicKey);
-  assert.ok(![scope.coordinator, ...scope.trust.evidenceKeys, ...scope.trust.approvalKeys]
-    .map(evidenceKeyId).includes(evidenceKeyId(receiver)), 'The destination must use a separate signing key');
-  const metrics = verifyIncidentMetrics(packet.incident, scope);
+function verifyCase(drill, scope, receiver, sourceRevision, backup = false) {
+  const metrics = verifyIncidentMetrics(drill.incident, scope);
   assertPilotIncidentResponse(metrics);
-  const { payload: incident } = openSignedEnvelope(packet.incident, 'trust-incident', [scope.coordinator]);
-  const pendingSummary = verifyTrustExport(packet.pending, 'workflow-health', scope);
-  const { payload: pending } = openSignedEnvelope(packet.pending, 'workflow-health', [scope.coordinator]);
+  const { payload: incident } = openSignedEnvelope(drill.incident, 'trust-incident', [scope.coordinator]);
+  const pendingSummary = verifyTrustExport(drill.pending, 'workflow-health', scope);
+  const { payload: pending } = openSignedEnvelope(drill.pending, 'workflow-health', [scope.coordinator]);
   assert.deepEqual(pendingSummary.incident, { id: incident.id, open: true });
   assert.equal(pending.workflow, incident.workflow);
   assert.equal(pending.version, incident.checks[0].version);
   assert.equal(pending.policy, incident.checks[0].policy);
   const affected = pending.paths.find(row => row.path.id === incident.events[0].affected[0].path);
+  assert.equal(affected.owner.id, group);
   assert.equal(affected.trust, 'accepted');
   assert.equal(affected.outcome.status, 'missing');
   assert.match(affected.operationSha256, sha256);
   const recovered = incident.checks.at(-1).paths.find(row => row.path.id === affected.path.id);
   assert.equal(recovered.operationSha256, affected.operationSha256);
   assert.equal(recovered.outcome.status, 'passed');
+  if (pending.coordinatorBuild) {
+    for (const check of incident.checks) assert.deepEqual(check.coordinatorBuild, pending.coordinatorBuild);
+  }
   assert.ok(incident.events[0].at <= pending.at && pending.at <= metrics.verifiedRecoveryAt);
-  assert.equal(packet.receipts.length, notices.length, 'Expected one signed receiver acceptance per notice');
-  const receipts = packet.receipts.map(document => openSignedEnvelope(document, 'staging-incident-acceptance', [receiver]).payload);
+  assert.equal(drill.receipts.length, notices.length, 'Expected one signed receiver acceptance per notice');
+  const receipts = drill.receipts.map(document => openSignedEnvelope(document, acceptance, [receiver]).payload);
+  const rejections = (drill.rejections ?? []).map(document => openSignedEnvelope(document, rejection, [receiver]).payload);
+  assert.equal(rejections.length, backup ? 4 : 0, 'Expected the signed primary and backup rejections for the retry drill');
   const receiverPod = receipts[0].receiverPod;
   assert.match(receiverPod, /^[a-f0-9-]{36}$/);
-  const confirmed = notices.map(kind => {
-    const delivery = incident.deliveries.find(item => item.kind === kind);
-    const destination = delivery.acceptedDestinations?.find(item => item.route === route && item.type === 'webhook' &&
-      item.group === group && !item.backup);
-    assert.ok(destination, 'Coordinator evidence is missing the staging destination');
-    const receipt = receipts.find(item => item.notice === kind);
+  function verifyReceipt(receipt, delivery, deliveryId, rejected) {
     requireShape(receipt, ['schemaVersion', 'kind', 'sourceRevision', 'receiverPod', 'target', 'workflow', 'incident', 'notice',
-      'notificationSha256', 'deliveryId', 'at']);
+      'notificationSha256', 'deliveryId', 'at', ...(rejected ? ['route', 'httpStatus'] : [])]);
     assert.equal(receipt.schemaVersion, 1);
     assert.equal(receipt.sourceRevision, sourceRevision);
     assert.equal(receipt.receiverPod, receiverPod, 'Both notices must come from the same receiver pod');
     assert.equal(receipt.target, scope.selected.targetId);
     assert.equal(receipt.workflow, incident.workflow);
     assert.equal(receipt.incident, incident.id);
+    assert.equal(receipt.notice, delivery.kind);
     assert.equal(receipt.notificationSha256, delivery.id);
-    assert.equal(receipt.deliveryId, destination.deliveryId);
-    assert.ok(Number.isFinite(Date.parse(receipt.at)) && destination.attemptedAt <= receipt.at && receipt.at <= destination.acceptedAt,
+    assert.equal(receipt.deliveryId, deliveryId);
+    assert.ok(Number.isFinite(Date.parse(receipt.at)) && new Date(receipt.at).toISOString() === receipt.at);
+  }
+  const confirmed = notices.map((kind, index) => {
+    const deliveries = incident.deliveries.filter(item => item.kind === kind);
+    assert.equal(deliveries.length, 1, 'Expected one coordinator notification per incident transition');
+    const [delivery] = deliveries;
+    const expectedRoute = backup ? backupRoute : route;
+    const destination = delivery.acceptedDestinations?.find(item => item.route === expectedRoute && item.type === 'webhook' &&
+      item.group === (backup ? null : group) && item.backup === backup);
+    assert.ok(destination && delivery.acceptedDestinations.length === 1, 'Coordinator evidence is missing the expected staging destination');
+    const expectedRejections = rejections.filter(receipt => receipt.notice === kind);
+    const receipt = receipts.find(item => item.notice === kind);
+    verifyReceipt(receipt, delivery, destination.deliveryId, false);
+    assert.ok(destination.attemptedAt <= receipt.at && receipt.at <= destination.acceptedAt,
       'Receiver acceptance is outside the coordinator delivery interval');
-    return { kind, route, group, deliveryId: receipt.deliveryId, acceptedAt: receipt.at };
+    if (backup) {
+      assert.equal(delivery.backup?.reason, index === 0 ? 'primary-unavailable' : 'incident-follow-up');
+      assert.equal(delivery.attempts, index === 0 ? 2 : 1);
+      const primary = expectedRejections.filter(item => item.route === route);
+      const deferred = expectedRejections.filter(item => item.route === backupRoute);
+      assert.equal(primary.length, index === 0 ? 2 : 1);
+      assert.equal(deferred.length, index === 0 ? 1 : 0);
+      assert.equal(expectedRejections.length, primary.length + deferred.length);
+      const primaryId = hash({ event: delivery.id, destination: 'webhook:' + route });
+      const backupId = hash({ event: delivery.id, destination: incidentBackupRouteId('webhook', backupRoute) });
+      assert.equal(destination.deliveryId, backupId);
+      for (const rejected of expectedRejections) {
+        verifyReceipt(rejected, delivery, rejected.route === route ? primaryId : backupId, true);
+        assert.equal(rejected.httpStatus, 503);
+        assert.ok(incident.events[0].at <= rejected.at && rejected.at <= receipt.at);
+      }
+      if (index === 0) {
+        const [first, second] = primary.map(item => item.at).sort();
+        assert.ok(first <= deferred[0].at && deferred[0].at < second && second <= receipt.at,
+          'The backup must reject the first attempt and accept a later retry');
+      }
+    } else assert.equal(delivery.backup, undefined);
+    return { kind, route: expectedRoute, group, deliveryId: receipt.deliveryId, acceptedAt: receipt.at };
   });
-  return { evidenceClass: packet.evidenceClass, sourceRevision, workflow: incident.workflow, recoveryVerified: true,
-    incident: incident.id, receiverPod, receipts: confirmed, verificationSha256: hash(packet.verification) };
+  return { workflow: incident.workflow, recoveryVerified: true, incident: incident.id, receiverPod, receipts: confirmed,
+    operation: affected.operationSha256, build: pending.coordinatorBuild, ...(backup && { retryIdVerified: true, rejections: rejections.length }) };
 }
 
-async function captureConfirmedNotice(directory, requested) {
+function verify(packet, sourceRevision, requireFallback) {
+  assert.match(sourceRevision, /^[a-f0-9]{40}$/);
+  assert.equal(packet.sourceRevision, sourceRevision);
+  assert.equal(packet.schemaVersion, 1);
+  assert.ok(['owned-staging', 'fixture'].includes(packet.evidenceClass));
+  if (requireFallback) assert.ok(packet.fallback, 'Installed routing evidence must include the fallback drill');
+  const scope = verificationScope(packet.verification);
+  assert.equal(scope.selected.environment, 'staging');
+  const receiver = createPublicKey(packet.receiverPublicKey);
+  assert.ok(![scope.coordinator, ...scope.trust.evidenceKeys, ...scope.trust.approvalKeys]
+    .map(evidenceKeyId).includes(evidenceKeyId(receiver)), 'The destination must use a separate signing key');
+  const primary = verifyCase(packet, scope, receiver, sourceRevision);
+  const fallback = packet.fallback && verifyCase(packet.fallback, scope, receiver, sourceRevision, true);
+  if (fallback) {
+    assert.equal(primary.build?.sourceRevision, sourceRevision, 'Expected the installed coordinator build in signed health');
+    assert.deepEqual(fallback.build, primary.build);
+    assert.equal(fallback.receiverPod, primary.receiverPod);
+    assert.equal(fallback.workflow, primary.workflow);
+    assert.notEqual(fallback.incident, primary.incident);
+    assert.notEqual(fallback.operation, primary.operation);
+  }
+  return { evidenceClass: packet.evidenceClass, sourceRevision, ...primary, ...(fallback && { fallback }),
+    verificationSha256: hash(packet.verification) };
+}
+
+async function captureConfirmedNotice(directory, requested, backup) {
   assert.ok(notices.includes(requested));
   const { verification } = read(join(directory, 'config.json')).targets[0];
   const scope = verificationScope(verification);
   const { payload: initial } = openSignedEnvelope(read(join(directory, 'workflow-before.json')), 'trust-incident', [scope.coordinator]);
   const token = readFileSync(join(directory, 'fixture-reviewer.token'), 'utf8');
-  const url = 'https://localhost:28788/api/v1/trust-workflows/' + scope.selected.targetId + '/' + initial.workflow + '/incident-export?id=' + initial.id;
-  const deadline = Date.now() + 25_000;
+  const base = 'https://localhost:28788/api/v1/trust-workflows/' + scope.selected.targetId + '/' + initial.workflow + '/';
+  const options = () => ({ headers: { authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(5000) });
+  const inspectFailure = backup && requested === notices[0];
+  let sawRetry = false;
+  const deadline = Date.now() + (inspectFailure ? 75_000 : 25_000);
   do {
-    const response = await fetch(url, { headers: { authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(5000) });
+    if (inspectFailure && !sawRetry) {
+      const response = await fetch(base + 'incident?id=' + initial.id, options());
+      assert.ok(response.ok, 'Packaged coordinator could not read the incident response');
+      const { response: triage } = await response.json();
+      const failed = triage.notification.events?.find(item => item.kind === requested)?.routes ?? [];
+      sawRetry = triage.notification.status === 'retrying' && [route, backupRoute].every(name =>
+        failed.some(item => item.name === name && item.status === 'destination-rejected'));
+    }
+    const response = await fetch(base + 'incident-export?id=' + initial.id, options());
     assert.ok(response.ok, 'Packaged coordinator could not export the staging incident');
     const report = await response.json();
     const { payload } = openSignedEnvelope(report, 'trust-incident', [scope.coordinator]);
     const event = payload.deliveries.find(item => item.kind === requested);
-    if (event?.confirmedAt && event.acceptedDestinations?.some(item => item.route === route)) {
+    if (event?.confirmedAt && event.acceptedDestinations?.some(item => item.route === (backup ? backupRoute : route) && item.backup === backup)) {
+      assert.ok(!inspectFailure || sawRetry, 'Incident response must show both rejected routes while the notice is retrying');
       verifyIncidentMetrics(report, scope);
       if (requested === 'trust-incident-recovered') writeFileSync(join(directory, 'workflow-recovered.json'), JSON.stringify(report) + '\n');
       return;
@@ -93,20 +162,34 @@ async function captureConfirmedNotice(directory, requested) {
   assert.fail('The installed coordinator did not record the expected acceptance for ' + requested);
 }
 
-const [mode, file, source, ...extra] = process.argv.slice(2);
-assert.ok(['wait', 'assemble', 'verify'].includes(mode) && file && source && !extra.length,
-  'Usage: node test/control/staging-incident-routing.mjs wait|assemble|verify input notice-kind-or-source-commit');
+const [mode, file, source, flag, ...extra] = process.argv.slice(2);
+const flags = { wait: '--backup', assemble: '--fixture', verify: '--require-fallback' };
+assert.ok(Object.hasOwn(flags, mode) && file && source && !extra.length && (!flag || flag === flags[mode]),
+  'Usage: node test/control/staging-incident-routing.mjs wait|assemble|verify input notice-kind-or-source-commit [mode flag]');
 if (mode === 'wait') {
-  await captureConfirmedNotice(file, source);
+  await captureConfirmedNotice(file, source, Boolean(flag));
 } else if (mode === 'assemble') {
   const { verification } = read(join(file, 'config.json')).targets[0];
-  const packet = { schemaVersion: 1, evidenceClass: 'owned-staging', sourceRevision: source, verification,
-    receiverPublicKey: readFileSync(join(file, 'receiver-verification.pem'), 'utf8'),
-    incident: read(join(file, 'workflow-recovered.json')), pending: read(join(file, 'workflow-pending.json')),
-    receipts: readFileSync(join(file, 'receiver-receipts.jsonl'), 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line)),
-  };
-  verify(packet, source);
+  const receiverPublicKey = readFileSync(join(file, 'receiver-verification.pem'), 'utf8');
+  const receiver = createPublicKey(receiverPublicKey);
+  const coordinator = verificationScope(verification).coordinator;
+  const records = readFileSync(join(file, 'receiver-receipts.jsonl'), 'utf8').trim().split(/\r?\n/).map(line => {
+    const document = JSON.parse(line);
+    const { kind } = JSON.parse(Buffer.from(document.payload, 'base64url'));
+    assert.ok([acceptance, rejection].includes(kind));
+    const { payload } = openSignedEnvelope(document, kind, [receiver]);
+    return { document, kind, incident: payload.incident };
+  });
+  function readCase(directory) {
+    const incident = read(join(directory, 'workflow-recovered.json'));
+    const { payload } = openSignedEnvelope(incident, 'trust-incident', [coordinator]);
+    const collect = type => records.filter(record => record.kind === type && record.incident === payload.id).map(record => record.document);
+    return { incident, pending: read(join(directory, 'workflow-pending.json')), receipts: collect(acceptance), rejections: collect(rejection) };
+  }
+  const packet = { schemaVersion: 1, evidenceClass: flag ? 'fixture' : 'owned-staging', sourceRevision: source, verification,
+    receiverPublicKey, ...readCase(join(file, 'routing-primary')), fallback: readCase(file) };
+  verify(packet, source, true);
   console.log(JSON.stringify(packet));
 } else {
-  console.log(JSON.stringify(verify(read(file === '-' ? 0 : file), source)));
+  console.log(JSON.stringify(verify(read(file === '-' ? 0 : file), source, Boolean(flag))));
 }
