@@ -100,7 +100,7 @@ jobs:
           node test/control/process-consumer.mjs
           node test/control/verify-reload-drill.mjs "$TRUSTSPAN_RELOAD_DRILL_EVIDENCE" "$GITHUB_SHA" --require-ca-impact --require-workflow-outcome
           node test/control/pinned-consumer.mjs
-          node test/control/verify-pinned-consumer.mjs "$TRUSTSPAN_PINNED_RELOAD_EVIDENCE" "$GITHUB_SHA"
+          node test/control/verify-pinned-consumer.mjs "$TRUSTSPAN_PINNED_RELOAD_EVIDENCE" "$GITHUB_SHA" --require-timing-expiry
           node test/control/negotiated-transition.mjs --generate "$RUNNER_TEMP/recovery-scenarios/negotiated-transition.json" "$GITHUB_SHA"
       - name: Reproduce and verify graph source refresh
         env:

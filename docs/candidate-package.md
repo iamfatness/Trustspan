@@ -182,8 +182,10 @@ The verifier reports the workflow revision, observer, freshness window, sample s
 Current candidate builds also carry `pinned-consumer-reload.json`. Two loopback HTTPS clients share a planned replacement. One verifies a successful checkout with the replacement. The second rejects the new certificate and still uses the previous pin. A declared external partner has Unknown runtime. The signed cohort review holds at that checkpoint and shows which client still has the old certificate loaded and exercised.
 
 ```sh
-node test/control/verify-pinned-consumer.mjs /path/to/pinned-consumer-reload.json "$(cat /path/to/SOURCE_COMMIT)"
+node test/control/verify-pinned-consumer.mjs /path/to/pinned-consumer-reload.json "$(cat /path/to/SOURCE_COMMIT)" --require-timing-expiry
 ```
+
+Current pinned-consumer packets also replay the moment issuance evidence expires. The completed local use remains visible while the stale issuance interval becomes Unknown and readiness holds. The reviewer derives separate timings from each consumer's current signed receipts.
 
 The packaged and installed replays use fixture evidence. Use the [consumer review procedure](trust-operations.md#track-what-each-consumer-loaded) to collect the corresponding evidence from an enrolled customer workflow.
 
