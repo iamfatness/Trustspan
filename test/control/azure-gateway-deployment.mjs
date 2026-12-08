@@ -74,10 +74,13 @@ try {
       assert.equal(req.url, '/orders');
       res.writeHead(active.name === 'failed' ? 503 : 200).end(active.name === 'failed' ? 'dependency unavailable' : response);
     });
-    service.listen(gateway ? 0 : 443, '0.0.0.0');
+    service.listen(0, '0.0.0.0');
     await once(service, 'listening');
     try {
-      const port = service.address().port;
+      // The APIM enrollment requires 443. Only the loopback fixture uses an OS-assigned port.
+      const fixturePort = service.address().port;
+      const port = gateway ? fixturePort : 443;
+      const probe = (target, address, anchor) => probeLinuxListener({ ...target, port: fixturePort }, address, anchor);
       const stateDirectory = file(adapter);
       mkdirSync(stateDirectory, { mode: 0o700 });
       const local = { resourceId, listener: gateway ? 'orders' : null, identityResourceId, identityClientId,
@@ -144,12 +147,12 @@ try {
           before: baseline, after: next, predecessor: predecessor && hash(predecessor) }, operator.privateKey);
         return { proposal, approval: approveDeployment(enrollment, proposal, approver.privateKey), predecessor, previousReport };
       };
-      const run = (operation, input) => runAzureGatewayDeployment(operation, enrollment, local, input, runner.privateKey, { invoke });
+      const run = (operation, input) => runAzureGatewayDeployment(operation, enrollment, local, input, runner.privateKey, { invoke, probe });
       const inspect = document => openDeploymentReceipt(enrollment, document);
       const collect = async (input, receipt) => {
         const checks = [];
         for (const [index, actor] of enrollment.observers.entries()) {
-          const observation = await probeLinuxListener(enrollment, actor.address, ca);
+          const observation = await probe(enrollment, actor.address, ca);
           await delay(2);
           checks.push(sealDeploymentCheck(enrollment, receipt, actor.id, observation, observers[index].privateKey));
         }
