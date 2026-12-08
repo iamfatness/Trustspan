@@ -108,7 +108,7 @@ const invalidMeshGateway = structuredClone(meshGateway);
 invalidMeshGateway.events.find(event => event.outcome === 'failed').tlsPeer = meshEvents.passed.tlsPeer;
 assert.throws(() => signTelemetry(invalidMeshGateway, adapter.privateKey), /verified TLS peer requires an accepted TLS event/);
 const tokens = [item('long-lived', { algorithm: 'es256', lifetimeSeconds: 1200, operationSha256 }),
-  item('unexpected-rsa', { id: digest, algorithm: 'rs256', lifetimeSeconds: null }), item('unknown-lifetime', { algorithm: 'es256' })];
+  item('unexpected-rsa', { id: digest, algorithm: 'rs256', lifetimeSeconds: null }), item('unknown-lifetime', { algorithm: 'es256', operationSha256: hash('unobserved settlement') })];
 ingest('token', tokens, 12);
 assert.throws(() => ingest('token', [{ ...tokens[1], lifetimeSeconds: 10 }], 13), /Conflicting reuse of telemetry event ID/);
 ingest('token', [item('shadow result', { algorithm: 'es256', lifetimeSeconds: 30 })], 13, 'complete', { lane: 'rehearsal' });
@@ -127,6 +127,26 @@ assert.deepEqual(verifiedRuntime.sourceCompromises, [], 'A high failure rate doe
 assert.equal(verifiedRuntime.sourcesWithReceipts, 5);
 assert.equal(verifiedRuntime.signalLatency.length, 5);
 assert.ok(verifiedRuntime.windowCoverage.every(row => row.status === 'receipt-verified'));
+assert.equal(verifiedRuntime.operationLinks.length, 1);
+assert.equal(verifiedRuntime.unavailableOperationLinks, 1);
+const [link] = verifiedRuntime.operationLinks;
+assert.equal(link.operationSha256, operationSha256);
+assert.equal(link.probeResult, 'passed');
+assert.equal(link.verifierResult, 'accepted');
+assert.equal(link.verifierPolicyStatus, 'accepted');
+assert.equal(link.outcomeResult, 'passed');
+assert.equal(link.outcomeProvenance, 'application');
+assert.match(link.outcomeReceiptSha256, /^[a-f0-9]{64}$/);
+const falseVerdict = openSignedEnvelope(report.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
+falseVerdict.sources.find(row => row.rule.profile === 'token').recent.find(item => item.correlated).correlated.outcome.result = 'failed';
+assert.throws(() => verifyTrustExport(seal(falseVerdict, coordinator.privateKey), 'trust-runtime-report', scope),
+  /Runtime operation correlation differs from the role-signed receipts/);
+const unrelated = openSignedEnvelope(report.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
+const [receipts] = Object.values(unrelated.correlationEvidence.receipts);
+const originalOutcome = openSignedEnvelope(receipts.outcome, 'workflow-outcome', [business.publicKey]).payload;
+receipts.outcome = seal({ ...originalOutcome, operationSha256: hash('unrelated settlement') }, business.privateKey);
+assert.throws(() => verifyTrustExport(seal(unrelated, coordinator.privateKey), 'trust-runtime-report', scope),
+  /Runtime operation receipt belongs to another operation or workflow scope/);
 const tokenLatency = verifiedRuntime.signalLatency.find(item => item.source === 'token-east');
 assert.equal(tokenLatency.sourceEventAt, at(8));
 assert.equal(tokenLatency.queuedAt, at(12));
@@ -151,6 +171,7 @@ assert.throws(() => verifyTrustExport(seal(wrongCoverage, coordinator.privateKey
   /outside the report scope/);
 const legacy = openSignedEnvelope(report.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
 delete legacy.windowEvidenceVersion;
+delete legacy.correlationEvidence;
 delete legacy.sourceEvidenceVersion;
 delete legacy.signalEvidenceVersion;
 for (const row of legacy.sources) {

@@ -5,9 +5,9 @@ import { verificationScope } from '../../src/release-journal.mjs';
 import { sha256 } from '../../src/release-state.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
-const [file, sourceRevision, flag, ...extra] = process.argv.slice(2);
-assert.ok(file && (!flag || flag === '--require-window-replay') && !extra.length,
-  'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit [--require-window-replay]');
+const [file, sourceRevision, ...flags] = process.argv.slice(2);
+assert.ok(file && flags.every(flag => ['--require-window-replay', '--require-operation-correlation'].includes(flag)),
+  'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit [--require-window-replay] [--require-operation-correlation]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -26,7 +26,8 @@ const { result: observed, report: after } = runtime(payload.compromise);
 assert.ok(anomaly.degraded > 0);
 assert.deepEqual(anomaly.sourceCompromises, []);
 assert.equal(observed.sourceCompromises.length, 1);
-const requireWindowReplay = flag === '--require-window-replay';
+const requireWindowReplay = flags.includes('--require-window-replay');
+const requireOperationCorrelation = flags.includes('--require-operation-correlation');
 if (requireWindowReplay) {
   assert.equal(anomaly.windowCoverage?.length, 5);
   assert.ok(anomaly.windowCoverage.every(row => row.status === 'receipt-verified'));
@@ -51,6 +52,28 @@ const { payload: snapshot } = openSignedEnvelope(payload.health, 'workflow-healt
 for (const field of ['workflow', 'version', 'policy', 'since', 'at']) assert.equal(after[field], snapshot[field]);
 assert.deepEqual(snapshot.requiredTelemetry.find(rule => rule.source === compromise.source), tokenAfter.rule);
 assert.ok(snapshot.paths.some(item => item.path.id === compromise.path && item.locations?.some(row => row.vantage === compromise.observer)));
+if (requireOperationCorrelation) {
+  for (const [verified, packet] of [[anomaly, before], [observed, after]]) {
+    assert.equal(verified.operationLinks?.length, 1);
+    assert.equal(verified.unavailableOperationLinks, 1);
+    const [link] = verified.operationLinks;
+    assert.equal(link.source, compromise.source);
+    assert.equal(link.path, compromise.path);
+    assert.equal(link.observer, compromise.observer);
+    assert.equal(link.probeResult, 'passed');
+    assert.equal(link.verifierResult, 'accepted');
+    assert.equal(link.verifierPolicyStatus, 'accepted');
+    assert.equal(link.outcomeResult, 'passed');
+    assert.equal(link.outcomeProvenance, 'application');
+    for (const key of ['probeReceiptSha256', 'verifierReceiptSha256', 'outcomeReceiptSha256']) assert.match(link[key], sha256);
+    const { correlationEvidence: enrolled } = packet;
+    assert.deepEqual(enrolled.locations, snapshot.requiredLocations ?? {});
+    assert.deepEqual(enrolled.decisions, snapshot.requiredDecisions ?? {});
+    assert.deepEqual(enrolled.outcomes, snapshot.requiredOutcomes ?? {});
+    assert.equal(enrolled.maxAgeSeconds, snapshot.maxAgeSeconds);
+  }
+}
 console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevision, workflow: after.workflow,
   sourceCompromiseVerified: true, independentAnomalyVerified: true, workflowHealth: health.status,
-  ...(requireWindowReplay && { replayedAnomalySources: anomaly.windowCoverage.length }) }));
+  ...(requireWindowReplay && { replayedAnomalySources: anomaly.windowCoverage.length }),
+  ...(requireOperationCorrelation && { verifiedOperationLinks: anomaly.operationLinks.length }) }));

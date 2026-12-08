@@ -17,6 +17,7 @@ import { verificationScope } from '../../src/release-journal.mjs';
 import { signAdcsInventory } from '../../src/trust-adcs.mjs';
 import { signDecision } from '../../src/trust-decisions.mjs';
 import { traverseGraph } from '../../src/trust-graph.mjs';
+import { signTelemetry } from '../../src/trust-telemetry.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
@@ -38,18 +39,21 @@ const observer = key();
 const internalObserver = key();
 const application = key();
 const verifier = key();
+const telemetrySigner = key();
 const grantIssuer = key();
 const approver = key();
 const access = randomBytes(32).toString('hex');
 const adminAccess = randomBytes(32).toString('hex');
 const reviewerAccess = randomBytes(32).toString('hex');
+const collectorAccess = randomBytes(32).toString('hex');
 const otherOperatorAccess = randomBytes(32).toString('hex');
 const manifest = { schemaVersion: 1, targetId: 'checkout-stage', environment: 'staging', topology: 'operator-runner',
   profile: 'gateway-tls', policySha256: hash('live-checkout-policy') };
 const selected = target(manifest);
 const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey,
   trust: { schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256,
-    evidenceKeys: [observer.publicKey, internalObserver.publicKey, application.publicKey, verifier.publicKey], approvalKeys: [approver.publicKey],
+    evidenceKeys: [observer.publicKey, internalObserver.publicKey, application.publicKey, verifier.publicKey, telemetrySigner.publicKey],
+    approvalKeys: [approver.publicKey],
     maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60 } };
 const otherCoordinator = key();
 const otherManifest = { ...manifest, targetId: 'isolated-checkout-stage' };
@@ -295,6 +299,7 @@ try {
     { id: 'operator', role: 'operator', targets: [manifest.targetId], approvalKeyId: null, tokenSha256: digest(access) },
     { id: 'admin', role: 'admin', targets: [manifest.targetId], approvalKeyId: null, tokenSha256: digest(adminAccess) },
     { id: 'reviewer', role: 'reviewer', targets: [manifest.targetId], approvalKeyId: null, tokenSha256: digest(reviewerAccess) },
+    { id: 'collector', role: 'collector', targets: [manifest.targetId], approvalKeyId: null, tokenSha256: digest(collectorAccess) },
     { id: 'isolated-operator', role: 'operator', targets: [otherManifest.targetId], approvalKeyId: null,
       tokenSha256: digest(otherOperatorAccess) },
   ] });
@@ -330,13 +335,18 @@ try {
   await until('coordinator', async () => (await fetch(base + '/health').catch(() => null))?.ok);
   const root = '/api/v1/trust-workflows/' + manifest.targetId;
   function request(token, path, data) {
-    const options = { headers: { authorization: 'Bearer ' + token } };
+    // Synchronous verifier commands can outlast the coordinator's idle keep-alive timeout.
+    const options = { headers: { authorization: 'Bearer ' + token, connection: 'close' } };
     if (data !== undefined) {
       options.method = 'POST';
       options.body = JSON.stringify(data);
       options.headers['content-type'] = 'application/json';
     }
-    return fetch(base + path, options);
+    return fetch(base + path, options).catch(error => {
+      const endpoint = path.split('?')[0];
+      const exited = child.exitCode === null ? '' : ' (coordinator exited ' + child.exitCode + ')';
+      throw new Error((options.method ?? 'GET') + ' ' + endpoint + ' could not reach the coordinator' + exited, { cause: error });
+    });
   }
   async function read(token, path, data) {
     const response = await request(token, path, data);
@@ -1193,7 +1203,9 @@ try {
     successCriterion: partnerScenario.outcome.criterion,
     maxAgeSeconds: partnerScenario.maxAgeSeconds, vantages: { [internalPath.id]: [{ id: internalVantage, signer: evidenceKeyId(internalObserver.publicKey) }] },
     decisions: { [partnerPath.id]: partnerDecision, [controlPath.id]: partnerDecision },
-    outcomes: { [partnerPath.id]: partnerOutcome, [controlPath.id]: partnerOutcome } });
+    outcomes: { [partnerPath.id]: partnerOutcome, [controlPath.id]: partnerOutcome },
+    telemetry: [{ source: 'partner-events', profile: 'webhook', path: partnerPath.id, vantage: null, signer: evidenceKeyId(telemetrySigner.publicKey),
+      heartbeatSeconds: 30, windowSeconds: 60, minSamples: 1, maxFailurePercent: 0, allowedAlgorithms: [], maxLifetimeSeconds: null }] });
   const partnerPolicy = hash(partnerScenario.policyId);
   const { endpointSha256 } = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-review.mjs', 'destination-fingerprint',
     files('pilot-destination.json', { url: partnerDestination })], { encoding: 'utf8' }));
@@ -1387,6 +1399,33 @@ try {
   assert.equal(pendingGraphResponse.status, 200);
   const { evidence: pendingGraph } = await pendingGraphResponse.json();
   verifyTrustExport(pendingGraph, 'trust-graph-impact', verifying);
+  const observedAt = new Date().toISOString();
+  const runtimeTelemetry = signTelemetry({ targetSha256: selected.targetSha256, workflow: partnerWorkflowId, version: partnerWorkflow.version,
+    path: partnerPath.id, vantage: null, policy: partnerPolicy, lane: 'live', source: 'partner-events', profile: 'webhook',
+    observedAt, coverage: 'complete', batchSha256: hash({ workflow: partnerWorkflowId, observedAt }),
+    events: [{ id: hash('partner order verifier telemetry'), at: observedAt, outcome: 'passed', reason: 'accepted',
+      algorithm: null, lifetimeSeconds: null, operationSha256: approvedOrder.operationSha256 }],
+  }, telemetrySigner.privateKey);
+  const runtimePath = root + '/' + partnerWorkflowId;
+  assert.equal((await request(reviewerAccess, runtimePath + '/telemetry', runtimeTelemetry)).status, 403);
+  assert.equal((await read(collectorAccess, runtimePath + '/telemetry', runtimeTelemetry)).accepted, 1);
+  const correlationPath = runtimePath + '/runtime-report?includeWindowReceipts=true';
+  assert.equal((await request(collectorAccess, correlationPath)).status, 403);
+  assert.equal((await request(otherOperatorAccess, correlationPath)).status, 403);
+  const reviewRuntimeOperation = async () => {
+    const runtimeReport = await read(reviewerAccess, correlationPath);
+    const verified = verifyTrustExport(runtimeReport.evidence, 'trust-runtime-report', verifying);
+    assert.deepEqual(verified.windowCoverage, [{ source: 'partner-events', status: 'receipt-verified', receipts: 1 }]);
+    assert.equal(verified.operationLinks.length, 1);
+    const [link] = verified.operationLinks;
+    assert.equal(link.operationSha256, approvedOrder.operationSha256);
+    assert.equal(link.probeResult, 'passed');
+    assert.equal(link.verifierPolicyStatus, 'accepted');
+    return link;
+  };
+  const pendingRuntimeOperation = await reviewRuntimeOperation();
+  assert.equal(pendingRuntimeOperation.outcomeResult, 'missing');
+  assert.equal(pendingRuntimeOperation.outcomeReceiptSha256, null);
   acknowledgeOrders = true;
   await acknowledge();
   await partnerCard('trust-incident-recovered');
@@ -1396,6 +1435,13 @@ try {
     return payload.deliveries.some(delivery => delivery.kind === 'trust-incident-recovered' && delivery.deliveredAt) ? report : null;
   });
   assert.equal(verifyTrustExport(partnerRecovery, 'trust-incident', verifying).recoveryVerified, true);
+  const recoveredRuntimeOperation = await reviewRuntimeOperation();
+  assert.equal(recoveredRuntimeOperation.eventSha256, pendingRuntimeOperation.eventSha256);
+  assert.equal(recoveredRuntimeOperation.probeReceiptSha256, pendingRuntimeOperation.probeReceiptSha256);
+  assert.equal(recoveredRuntimeOperation.verifierReceiptSha256, pendingRuntimeOperation.verifierReceiptSha256);
+  assert.equal(recoveredRuntimeOperation.outcomeResult, 'passed');
+  assert.equal(recoveredRuntimeOperation.outcomeProvenance, 'application');
+  assert.match(recoveredRuntimeOperation.outcomeReceiptSha256, /^[a-f0-9]{64}$/);
   const measures = verifyIncidentMetrics(partnerRecovery, verifying);
   assert.equal(measures.openingNotice, 'confirmed');
   assert.equal(measures.recoveryNotice, 'confirmed');
