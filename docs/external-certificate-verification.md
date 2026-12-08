@@ -1,6 +1,6 @@
 # Verify an externally managed certificate change
 
-Use the `external` certificate deployment profile when a pipeline or certificate manager owns the binding. Trustspan authorizes the scope, signs the external read-back, and derives the decision from independent TLS and application checks. The external tool owns activation, exclusive access, run deduplication, and rollback.
+Use the `external` certificate deployment profile when a pipeline or certificate manager owns the binding. Trustspan authorizes the scope, signs the external read-back, and derives the decision from independent TLS and application checks. The external tool owns activation, exclusive access, run deduplication, and rollback. [Certificate deployment plan](certificate-deployment-plan.md) · [Planned change requirements](must-have-features.md#p1--planned-cryptographic-change)
 
 ## Enroll one binding and workflow
 
@@ -29,7 +29,14 @@ Run commands through `node src/trust-certificate-deploy.mjs`. Standard output is
 
 Run `node test/control/external-certificate-staging.mjs IMAGE [OUTPUT]` from the repository root on a Trustspan-controlled Docker host. Use a Linux image with Node 24, NGINX, OpenSSL 3, and GNU coreutils, such as the local `trustspan-linux-tls-test:latest` image. The command creates an isolated Docker network, an NGINX listener with an order lookup service, and two separately signed client containers. It verifies the reports from a separate container with networking disabled.
 
-The drill verifies a passing baseline, holds the next wave when both clients see the exact new certificate and the West lookup still reports the same order pending, then verifies recovery at both locations after an approved external rollback. It exercises the live gate with missing, stale, and unrelated evidence. The output directory defaults to `artifacts/external-certificate-staging` and contains the public enrollment, three signed evidence packets, and a run summary. The endpoints and synthetic order are specific to the staging drill.
+The drill verifies a passing baseline, holds the next wave when both clients see the exact new certificate and the West lookup still reports the same order pending, then verifies recovery at both locations after an approved external rollback. It exercises the live gate with missing, stale, and unrelated evidence. A separate enrollment prohibits the retained leaf and verifies that the proposal and prior rollback approval are rejected before the listener is changed. The output directory defaults to `artifacts/external-certificate-staging` and contains the public enrollment, three signed deployment reports, the rollback denial inputs, and a run summary. The endpoints and synthetic order are specific to the staging drill.
+
+Use the signed rollback request and the prohibited-leaf enrollment from the current drill to replay rejection of the earlier approval. The authorization command exits with code 2. Verify the separate signed client checks to confirm both locations still saw the candidate after rejection.
+
+```sh
+node src/trust-certificate-deploy.mjs external-authorize artifacts/external-certificate-staging/denied-rollback-enrollment.json artifacts/external-certificate-staging/prior-rollback-input.json
+node src/trust-certificate-deploy.mjs verify artifacts/external-certificate-staging/enrollment.json artifacts/external-certificate-staging/held-after-denial.json
+```
 
 The checked-in [staging evidence](evidence/external-certificate-staging/summary.json) can be verified offline using the included public enrollment. The hold must report `held` and the recovery must report `rollback-verified`.
 
