@@ -7,6 +7,7 @@ import { sshOperation } from './trust-ssh.mjs';
 import { consumerBundles } from './trust-consumers.mjs';
 
 const property = (name, value) => ({ name: 'trustspan:' + name, value: String(value) });
+const conclusiveVerifier = new Set(['accepted', 'denied', 'rejected', 'policy-violation']);
 const asset = (name, reference, cryptoProperties, properties = []) =>
   ({ type: 'cryptographic-asset', name, 'bom-ref': reference, cryptoProperties, ...(properties.length && { properties }) });
 export const cbomReference = (scope, kind, value) => 'urn:trustspan:' + kind + ':' + hash({ scope, value });
@@ -79,6 +80,24 @@ export function cbomSshComponents(scope, endpoint, observation, observedAt) {
 export const isSshHostKeyRef = reference => reference.startsWith('urn:trustspan:ssh-host-key:');
 const keyDetail = component => component?.cryptoProperties?.relatedCryptoMaterialProperties?.size != null ? 2 :
   component?.cryptoProperties?.relatedCryptoMaterialProperties?.algorithmRef ? 1 : 0;
+
+export function cbomVerifierComponents(scope, verifiers, currentProbe) {
+  const properties = [];
+  const assets = [];
+  const uses = [];
+  const decisions = verifiers.map(({ purpose, status, profile, credential, observedAt }) => {
+    properties.push(property('verifier-coverage', purpose + ':' + status));
+    if (!credential) return { purpose, status };
+    const reference = cbomReference(scope, 'credential', credential);
+    assets.push(asset('Verifier credential ' + reference.slice(-12), reference,
+      { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'credential' } }));
+    properties.push(property('verifier-evidence', [profile, purpose, status, reference].join(':')));
+    const runtimeUse = Boolean(currentProbe && purpose === 'operation' && status === 'accepted');
+    if (runtimeUse) uses.push({ credential, reference });
+    return { purpose, status, profile, credentialRef: reference, observedAt, runtimeUse };
+  });
+  return { properties, assets, uses, decisions };
+}
 
 export function inventoryCbom(trust, topology, target, now = Date.now(), artifactInventory = { releases: [], truncated: false }, managedKeys = []) {
   const scope = trust.scope(target).selected.targetSha256;
@@ -226,16 +245,11 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
           addUses(pathRef, [leaf, issuer]);
         }
       }
-      for (const item of verifiers) {
-        app.properties.push(property('verifier-coverage', item.purpose + ':' + item.status));
-        if (!item.credential) continue;
-        const credential = ref('credential', item.credential);
-        if (!components.has(credential)) components.set(credential, asset('Verifier credential ' + credential.slice(-12), credential,
-          { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'credential' } }));
-        app.properties.push(property('verifier-evidence', [item.profile, item.purpose, item.status, credential].join(':')));
-        if (item.purpose === 'operation' && item.status === 'accepted') {
-          addUses(pathRef, [credential, ...(managedVersions.get(item.credential) ?? [])]);
-        }
+      const verifierProjection = cbomVerifierComponents(scope, verifiers, fresh && check.evidence);
+      app.properties.push(...verifierProjection.properties);
+      for (const component of verifierProjection.assets) components.set(component['bom-ref'], component);
+      for (const { credential, reference } of verifierProjection.uses) {
+        addUses(pathRef, [reference, ...(managedVersions.get(credential) ?? [])]);
       }
       if (!transport || !check.identitySha256) continue;
       const certificateRef = ref('certificate', check.identitySha256);
@@ -281,7 +295,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
     sshRequired: sshRows.length, sshHostVerified: sshRows.filter(row => row.ssh.hostTrust === 'verified').length,
     sshUserVerified: sshRows.filter(row => row.ssh.userTrust === 'accepted').length, inventoryCertificates: inventory.certificates.length,
     verifierRequired: verifierChecks.length,
-    verifierObserved: verifierChecks.filter(item => ['accepted', 'denied', 'rejected', 'policy-violation'].includes(item.status)).length,
+    verifierObserved: verifierChecks.filter(item => conclusiveVerifier.has(item.status)).length,
     releaseRecords: artifactReleases.length, releaseHistoryTruncated: artifactInventory.truncated,
     managedKeySources: managedKeys.length, managedKeySourcesCurrent: managedKeys.filter(source => source.coverage === 'current').length };
   return { coverage, rows, artifactReleases, bom: { $schema: 'https://cyclonedx.org/schema/bom-1.6.schema.json', bomFormat: 'CycloneDX',
@@ -327,6 +341,14 @@ export function verifyCbom(payload, scope) {
     assert.equal(metadata.get('trustspan:ssh-required-paths'), String(ssh.length), 'CBOM SSH enrollment count differs from the included paths');
     assert.equal(metadata.get('trustspan:ssh-host-verified'), String(sshHostVerified), 'CBOM SSH host count differs from the included paths');
     assert.equal(metadata.get('trustspan:ssh-user-verified'), String(sshUserVerified), 'CBOM SSH user count differs from the included paths');
+  }
+  const verifierChecks = bom.services.flatMap(service => service.properties.filter(item => item.name === 'trustspan:verifier-coverage')
+    .map(item => item.value.split(':')[1]));
+  if (verifierChecks.length || metadata.has('trustspan:required-verifier-decisions')) {
+    assert.equal(metadata.get('trustspan:required-verifier-decisions'), String(verifierChecks.length),
+      'CBOM verifier decision count differs from the included paths');
+    assert.equal(metadata.get('trustspan:observed-verifier-decisions'),
+      String(verifierChecks.filter(status => conclusiveVerifier.has(status)).length), 'CBOM observed decision count differs from the included paths');
   }
   return { kind: payload.kind, targetSha256: payload.targetSha256, environment: payload.environment,
     at: payload.at, required: bom.services.length, covered, tlsUnknown: states.filter(state => state === 'unknown').length,
