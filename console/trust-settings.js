@@ -656,10 +656,11 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     const status = node(info, 'p', discoveryStatusSummary(discovery), 'meta');
     status.dataset.discoveryStatus = '';
     status.setAttribute('role', 'status');
-    if (discovery.configured) perform(node(info, 'form', '', 'trust-form'), 'Discover now', async () => {
+    if (discovery.configured && !discovery.credentialsUnavailable) perform(node(info, 'form', '', 'trust-form'), 'Discover now', async () => {
       await api('discover', {});
       void refreshDiscovery();
     });
+    if (view.credentialsUnavailable) return;
     if (!view.storageReady) {
       node(parent, 'p', 'Set the integration storage key on this coordinator to save connection credentials here.');
       return;

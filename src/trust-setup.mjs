@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { hash, identifier, requireShape } from './release-state.mjs';
+import { discoveryCredentialError } from './trust-discovery-health.mjs';
 import { normalizeIncidentOrigin, validateIncidentBackup } from './trust-notification-status.mjs';
 
 const permissions = ['integrations', 'topology'];
@@ -85,6 +86,14 @@ export class TrustSetup {
     return JSON.parse(Buffer.concat([cipher.update(payload), cipher.update(final), cipher.final()]));
   }
 
+  #discoveryCredentials(target, value) {
+    try {
+      return this.open(target, value);
+    } catch {
+      return null;
+    }
+  }
+
   audit(target, actor, action, subject) {
     this.db.prepare('INSERT INTO trust_setup_audit VALUES (?,?,?,?,?)')
       .run(this.scope(target), actor, action, subject, new Date().toISOString());
@@ -129,8 +138,9 @@ export class TrustSetup {
     const row = this.row(target);
     if (row) {
       const config = JSON.parse(row.document);
-      const credentials = Object.keys(this.open(target, row.secrets));
-      return { source: 'console', revision: row.revision, storageReady: Boolean(this.key), config, credentials };
+      const credentials = this.#discoveryCredentials(target, row.secrets);
+      return { source: 'console', revision: row.revision, storageReady: Boolean(this.key), config,
+        credentials: Object.keys(credentials ?? {}), ...(!credentials && { credentialsUnavailable: true }) };
     }
     return { source: this.bootstrap.has(target) ? 'deployment' : 'unconfigured', revision: null,
       storageReady: Boolean(this.key), config: null, credentials: [] };
@@ -196,7 +206,8 @@ export class TrustSetup {
         ciIds, relationshipDepth: depth, relationshipTypeIds, fields: serviceNow.fields },
       notifications: routes, refreshSeconds: raw.refreshSeconds, ...(incidentOrigin && { incidentOrigin }),
     };
-    const secrets = row ? this.open(target, row.secrets) : {};
+    const secrets = row ? this.#discoveryCredentials(target, row.secrets) : {};
+    assert.ok(secrets, discoveryCredentialError);
     assert.ok(input.credentials && typeof input.credentials === 'object' && !Array.isArray(input.credentials), 'Invalid credential fields');
     for (const provider of ['dynatrace', 'serviceNow']) {
       if (old && (old[provider].origin !== config[provider].origin || old[provider].authMode !== config[provider].authMode)) {
@@ -238,18 +249,20 @@ export class TrustSetup {
     const row = this.row(target);
     if (!row) return this.bootstrap.get(target);
     const raw = JSON.parse(row.document);
-    const credentials = this.open(target, row.secrets);
+    const credentials = this.#discoveryCredentials(target, row.secrets);
     const env = {};
     function authentication(provider, prefix) {
       if (raw[provider].authMode === 'oauth') {
         const clientIdEnv = prefix + '_CLIENT_ID';
         const clientSecretEnv = prefix + '_CLIENT_SECRET';
-        env[clientIdEnv] = credentials[provider + 'ClientId'];
-        env[clientSecretEnv] = credentials[provider + 'ClientSecret'];
+        if (credentials) {
+          env[clientIdEnv] = credentials[provider + 'ClientId'];
+          env[clientSecretEnv] = credentials[provider + 'ClientSecret'];
+        }
         return { oauth: { clientIdEnv, clientSecretEnv, ...(raw[provider].resource && { resource: raw[provider].resource }) } };
       }
       const tokenEnv = prefix + '_TOKEN';
-      env[tokenEnv] = credentials[provider + 'Token'];
+      if (credentials) env[tokenEnv] = credentials[provider + 'Token'];
       return { tokenEnv };
     }
     return { revision: row.revision, refreshSeconds: raw.refreshSeconds, consoleSetup: true,
@@ -257,9 +270,10 @@ export class TrustSetup {
       bindings: raw.entry.entity ? { [raw.entry.entity]: raw.serviceNow.ciIds[0] } : {},
       dynatrace: { ...raw.dynatrace, ...authentication('dynatrace', 'TRUSTSPAN_UI_DT') },
       serviceNow: { ...raw.serviceNow, table: 'cmdb_ci', ...authentication('serviceNow', 'TRUSTSPAN_UI_SN') },
-      env,
-      notifications: { ...(raw.incidentOrigin && this.allowed.has(raw.incidentOrigin) && { incidentOrigin: raw.incidentOrigin }),
-        routes: raw.notifications.map(route => ({ ...route, url: credentials['route:' + route.id] })) },
+      env, ...(credentials ? {
+        notifications: { ...(raw.incidentOrigin && this.allowed.has(raw.incidentOrigin) && { incidentOrigin: raw.incidentOrigin }),
+          routes: raw.notifications.map(route => ({ ...route, url: credentials['route:' + route.id] })) },
+      } : { credentialsUnavailable: true }),
     };
   }
 }

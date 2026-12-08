@@ -4,12 +4,14 @@ import { requireShape, sha256 } from './release-state.mjs';
 
 export const discoveryHealthKind = 'trust-discovery-health';
 export const discoveryFailure = 'Discovery failed. Check connector access, query results, and configured scope.';
+export const discoveryCredentialError = 'Stored integration credentials are unavailable. Restore the integration storage key.';
 const traceGaps = ['empty', 'access-denied', 'sampled', 'partial', 'unavailable'];
 const validTime = (value, at) => typeof value === 'string' && Number.isFinite(Date.parse(value)) &&
   new Date(value).toISOString() === value && value <= at;
 
-export function discoveryCoverage({ refreshSeconds, snapshotAt, success, lastResult }, at) {
+export function discoveryCoverage({ refreshSeconds, snapshotAt, success, lastResult, credentialsUnavailable }, at) {
   if (refreshSeconds === null) return { status: 'unconfigured', reason: 'no-connection' };
+  if (credentialsUnavailable) return { status: snapshotAt ? 'stale' : 'unknown', reason: 'credentials-unavailable' };
   if (!snapshotAt) return { status: 'unknown', reason: lastResult === 'failed' ? 'refresh-failed' : 'no-snapshot' };
   if (!success || success.at !== snapshotAt) return { status: 'unknown', reason: 'unverified-snapshot' };
   if (!success.currentConfiguration) return { status: 'stale', reason: 'configuration-changed' };
@@ -22,6 +24,7 @@ export function discoveryCoverage({ refreshSeconds, snapshotAt, success, lastRes
 export function verifyDiscoveryHealth(payload, scope) {
   requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'at', 'refreshSeconds', 'snapshotAt',
     'success', 'failure', 'lastAttempt', 'lastResult', 'coverage',
+    ...(Object.hasOwn(payload, 'credentialsUnavailable') ? ['credentialsUnavailable'] : []),
     ...(Object.hasOwn(payload, 'coordinatorBuild') ? ['coordinatorBuild'] : [])]);
   const { at, refreshSeconds, snapshotAt, success, failure, lastAttempt, lastResult, coverage } = payload;
   assert.equal(payload.schemaVersion, 1);
@@ -30,6 +33,9 @@ export function verifyDiscoveryHealth(payload, scope) {
   if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
   assert.ok(validTime(at, at), 'Invalid discovery report time');
   assert.ok(refreshSeconds === null || Number.isSafeInteger(refreshSeconds) && refreshSeconds >= 60 && refreshSeconds <= 86400);
+  if (Object.hasOwn(payload, 'credentialsUnavailable')) {
+    assert.ok(payload.credentialsUnavailable === true && refreshSeconds !== null, 'Credential availability requires an enrolled connection');
+  }
   assert.ok(snapshotAt === null || validTime(snapshotAt, at), 'Invalid topology snapshot time');
   if (success !== null) {
     requireShape(success, ['at', 'traceGap', 'snapshotSha256', 'currentConfiguration']);

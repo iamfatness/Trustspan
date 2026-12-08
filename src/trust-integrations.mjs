@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { discoverWorkflows, fetchDiscovery } from './trust-discovery.mjs';
 import { hash, identifier } from './release-state.mjs';
 import { seal } from './operator-evidence.mjs';
-import { discoveryCoverage, discoveryFailure, discoveryHealthKind } from './trust-discovery-health.mjs';
+import { discoveryCoverage, discoveryCredentialError, discoveryFailure, discoveryHealthKind } from './trust-discovery-health.mjs';
 import { normalizeIncidentOrigin, validateIncidentBackup } from './trust-notification-status.mjs';
 
 const parallelDeliveryTargets = 4;
@@ -50,8 +50,13 @@ export function discoveryWorker(trust, targetIds, integration, writable, collect
     assert.ok(writable(), 'Restored coordinator is in reconcile-only mode');
     const config = integration(target);
     assert.ok(config, 'Configure Dynatrace and ServiceNow for this target');
+    assert.ok(!config.credentialsUnavailable, discoveryCredentialError);
     const revision = discoveryRevision(config);
-    const isCurrent = () => writable() && discoveryRevision(integration(target)) === revision;
+    const isCurrent = () => {
+      if (!writable()) return false;
+      const current = integration(target);
+      return !current?.credentialsUnavailable && discoveryRevision(current) === revision;
+    };
     const operation = Promise.resolve().then(async () => {
       try {
         const data = await collect(config, { env: config.env ?? process.env });
@@ -85,7 +90,8 @@ export function discoveryWorker(trust, targetIds, integration, writable, collect
     const lastAttempt = [successfulAt, failedAt].filter(Boolean).sort().at(-1) ?? null;
     const lastResult = lastAttempt === null ? null : failedAt === successfulAt ? attempts.latest :
       lastAttempt === successfulAt ? 'succeeded' : 'failed';
-    const result = { refreshSeconds: config?.refreshSeconds ?? null, snapshotAt, success, failure, lastAttempt, lastResult };
+    const result = { refreshSeconds: config?.refreshSeconds ?? null, snapshotAt, success, failure, lastAttempt, lastResult,
+      ...(config?.credentialsUnavailable && { credentialsUnavailable: true }) };
     return { ...result, coverage: discoveryCoverage(result, new Date(now).toISOString()) };
   }
   function dispatch(targets) {
@@ -114,7 +120,7 @@ export function discoveryWorker(trust, targetIds, integration, writable, collect
       const config = integration(target);
       const record = health(target, config, now);
       return { ...record, configured: Boolean(config), refreshing: active.has(target),
-        error: record.lastResult === 'failed' ? discoveryFailure : null };
+        error: record.credentialsUnavailable ? discoveryCredentialError : record.lastResult === 'failed' ? discoveryFailure : null };
     },
     report(target, now = Date.now()) {
       const scope = trust.scope(target);
@@ -130,9 +136,9 @@ export function discoveryWorker(trust, targetIds, integration, writable, collect
         const row = { target, notifications: null };
         targets.push(row);
         try {
-          const config = integration(target);
           trust.tick(target);
-          if (!config) continue;
+          const config = integration(target);
+          if (!config || config.credentialsUnavailable) continue;
           const due = (Date.parse(health(target, config, Date.now()).lastAttempt) || 0) + config.refreshSeconds * 1000;
           if (Date.now() >= due) void refresh(target).catch(() => {});
           if (config.notifications && !delivering.has(target) && trust.hasDueNotifications(target)) row.notifications = config.notifications;

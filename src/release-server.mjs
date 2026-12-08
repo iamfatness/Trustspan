@@ -13,6 +13,7 @@ import { getInventory, inventorySchema, saveInventory } from './release-inventor
 import { hash, identifier, releaseId, requireShape } from './release-state.mjs';
 import { ReleaseStore } from './release-store.mjs';
 import { discoveryWorker, loadTrustIntegrations } from './trust-integrations.mjs';
+import { discoveryCredentialError } from './trust-discovery-health.mjs';
 import { TrustOperations } from './trust-operations.mjs';
 import { TrustRollouts } from './trust-rollouts.mjs';
 import { TrustSetup } from './trust-setup.mjs';
@@ -117,6 +118,13 @@ function writable() {
   return !guard || Boolean(guard.reconciled_at);
 }
 const discovery = discoveryWorker(trust, () => targets.keys(), target => setup.effective(target), writable);
+function refreshDiscovery(target) {
+  const connection = setup.effective(target);
+  if (!connection) problem(409, 'Configure the discovery connections first');
+  if (connection.credentialsUnavailable) problem(409, discoveryCredentialError);
+  discovery.reconfigure(target);
+  return discovery.status(target);
+}
 const graph = new TrustGraph(trust, topology, store, discovery.health);
 trust.graph = graph;
 const acmInventory = new AwsAcmInventory(process.env.TRUSTSPAN_AWS_ACM_ROLES, undefined, process.env.TRUSTSPAN_AWS_ACM_WRITE_ROLES);
@@ -642,9 +650,7 @@ async function handle(req, res) {
       }
       if (action === 'discover') {
         requireShape(input, []);
-        if (!setup.effective(target)) problem(409, 'Configure the discovery connections first');
-        discovery.reconfigure(target);
-        return json(res, 202, discovery.status(target));
+        return json(res, 202, refreshDiscovery(target));
       }
     }
     problem(404, 'Unknown trust settings endpoint');
@@ -728,9 +734,7 @@ async function handle(req, res) {
       if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
       if (topologyAction && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
       if (id === 'discover' && !action) {
-        if (!setup.effective(target)) problem(409, 'Configure Dynatrace and ServiceNow for this target');
-        void discovery.refresh(target).catch(() => {});
-        return json(res, 202, discovery.status(target));
+        return json(res, 202, refreshDiscovery(target));
       }
       const input = await body(req);
       if (id === 'bind-ci' && !action) {

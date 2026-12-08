@@ -56,6 +56,22 @@ assert.doesNotMatch(JSON.stringify(stored), /fixture-token|fixture-client|fixtur
 assert.equal(setup.effective(east).env.TRUSTSPAN_UI_DT_TOKEN, 'fixture-token');
 assert.equal(setup.effective(east).serviceNow.oauth.clientIdEnv, 'TRUSTSPAN_UI_SN_CLIENT_ID');
 assert.equal(setup.effective(west), undefined);
+for (const storageKey of [undefined, randomBytes(32).toString('hex')]) {
+  const unavailable = new TrustSetup(db, scopes, new Map(), { storageKey, allowedOrigins: [consoleOrigin, webhookOrigin].join(',') });
+  const safe = unavailable.view(east);
+  assert.equal(safe.credentialsUnavailable, true);
+  assert.equal(safe.revision, configured.revision);
+  assert.deepEqual(safe.credentials, []);
+  const connection = unavailable.effective(east);
+  assert.equal(connection.credentialsUnavailable, true);
+  assert.deepEqual(connection.env, {});
+  assert.equal(connection.notifications, undefined);
+  assert.deepEqual(connection.dynatrace, setup.effective(east).dynatrace);
+  assert.deepEqual(connection.serviceNow, setup.effective(east).serviceNow);
+  assert.throws(() => unavailable.save(east, operator.id, { revision: configured.revision, config, credentials }),
+    /storage key|TRUSTSPAN_INTEGRATIONS_STORAGE_KEY/);
+  assert.deepEqual(unavailable.row(east), stored);
+}
 assert.throws(() => setup.save(east, operator.id, { revision: null, config, credentials }), /Settings changed/);
 assert.throws(() => setup.save(east, operator.id, { revision: configured.revision, credentials: {},
   config: { ...config, dynatrace: { ...config.dynatrace, origin: 'https://other.apps.dynatrace.com' } } }), /credentials/);

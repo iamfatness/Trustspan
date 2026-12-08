@@ -300,11 +300,14 @@ jobs:
               node src/trust-graph-source-review.mjs --verify-lifecycle /proof/graph-source-lifecycle/verification.json /proof/graph-source-lifecycle/lifecycle.json
               for source in discovery-health installed-discovery-health; do
                 folder="/proof/$source"
-                for milestone in baseline partial before-failure failed restarted restored; do
+                for milestone in baseline partial before-failure failed restarted restored storage-key-unavailable storage-key-restored; do
                   node src/trust-verify.mjs trust-discovery-health "$folder/$milestone.json" "$folder/verification.json"
                 done
-                for milestone in current stale restored synthetic; do
+                for milestone in current stale restored synthetic storage-key; do
                   node src/trust-verify.mjs trust-graph-impact "$folder/$milestone-impact.json" "$folder/verification.json"
+                done
+                for milestone in queued delivered; do
+                  node src/trust-verify.mjs trust-incident "$folder/storage-key-$milestone-incident.json" "$folder/verification.json"
                 done
               done
               node test/control/verify-recovery-scenarios.mjs /proof "$1" --require-signed-cbom --require-short-renewal --require-artifact-impact --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-monitoring-policy-change
