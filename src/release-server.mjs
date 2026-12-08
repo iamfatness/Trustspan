@@ -702,7 +702,10 @@ async function handle(req, res) {
     if (req.method === 'GET' && action === 'incident-export') return json(res, 200, trust.exportIncident(target, id, url.searchParams.get('id')));
     if (req.method === 'GET' && action === 'incident-window') {
       if (!writable()) problem(409, 'Reconcile the restored coordinator before exporting a complete incident window');
-      return json(res, 200, trust.incidentWindow(target, id, url.searchParams.get('from'), url.searchParams.get('to')));
+      const carryIn = url.searchParams.get('includeCarryIn');
+      if (carryIn !== null && carryIn !== 'true') problem(400, 'Use includeCarryIn=true for incidents already open at the window start');
+      return json(res, 200, trust.incidentWindow(target, id, url.searchParams.get('from'), url.searchParams.get('to'),
+        Date.now(), { includeCarryIn: carryIn === 'true' }));
     }
     if (req.method === 'GET' && action === 'health-export') return json(res, 200, trust.healthReport(target, id));
     if (req.method === 'GET' && action === 'runtime-report') return json(res, 200, trust.runtimeReport(target, id));

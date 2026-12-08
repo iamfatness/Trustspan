@@ -484,6 +484,17 @@ try {
   assert.ok(incidentWindow.incidents.some(record => record.id === fallbackIncident.id));
   assert.ok(!incidentWindow.incidents.some(record => record.id === otherIncident.id));
   assert.equal((await request(reviewerAccess, otherRoot + windowPath)).status, 403);
+  const duringFallback = new Date(Date.parse(fallbackIncident.at) + 1).toISOString();
+  const carryInPath = '/checkout/incident-window?' + new URLSearchParams({
+    from: duringFallback, to: reviewCheckpoint.at, includeCarryIn: 'true',
+  });
+  const carryInProof = await read(reviewerAccess, root + carryInPath);
+  const carryIn = verifyTrustExport(carryInProof, 'workflow-incident-window', mainScope);
+  assert.equal(carryIn.includesCarryIn, true);
+  assert.deepEqual(carryIn.incidents, [{ id: fallbackIncident.id, openedAt: fallbackIncident.at, closedAt: null }]);
+  assert.equal((await request(reviewerAccess, otherRoot + carryInPath)).status, 403);
+  assert.equal((await request(reviewerAccess, root + windowPath + '&includeCarryIn=invalid')).status, 400);
+
   assert.equal(verifyTrustExport(reviewerHealth, 'workflow-health', mainScope).workflow, 'checkout');
   assert.equal(verifyTrustExport(reviewerIncident, 'trust-incident', mainScope).incident, fallbackIncident.id);
   const otherHealth = await otherApi(healthExport);
