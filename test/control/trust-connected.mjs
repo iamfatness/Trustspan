@@ -476,6 +476,14 @@ try {
   const otherScope = verificationScope(otherVerification);
   const reviewerHealth = await read(reviewerAccess, root + healthExport);
   const reviewerIncident = await read(reviewerAccess, root + incidentExport(fallbackIncident.id));
+  const { payload: reviewCheckpoint } = openSignedEnvelope(reviewerHealth, 'workflow-health', [mainScope.coordinator]);
+  const windowPath = '/checkout/incident-window?' + new URLSearchParams({ from: reviewCheckpoint.since, to: reviewCheckpoint.at });
+  const windowProof = await read(reviewerAccess, root + windowPath);
+  const incidentWindow = verifyTrustExport(windowProof, 'workflow-incident-window', mainScope);
+  assert.equal(incidentWindow.to, reviewCheckpoint.at);
+  assert.ok(incidentWindow.incidents.some(record => record.id === fallbackIncident.id));
+  assert.ok(!incidentWindow.incidents.some(record => record.id === otherIncident.id));
+  assert.equal((await request(reviewerAccess, otherRoot + windowPath)).status, 403);
   assert.equal(verifyTrustExport(reviewerHealth, 'workflow-health', mainScope).workflow, 'checkout');
   assert.equal(verifyTrustExport(reviewerIncident, 'trust-incident', mainScope).incident, fallbackIncident.id);
   const otherHealth = await otherApi(healthExport);

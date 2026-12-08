@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -75,6 +75,9 @@ function enroll(config, locations) {
     },
     incidentId(offset) { return trust.view(targetId, end + offset).workflows[0].incident.id; },
     incident(id, offset) { return trust.exportIncident(targetId, workflow, id, end + offset); },
+    incidentWindow(windowFrom = from, windowTo = to) {
+      return trust.incidentWindow(targetId, workflow, windowFrom, windowTo, end);
+    },
     evidence(input = transitionInput) {
       return { verification: config, health: trust.healthReport(targetId, workflow, end),
         transition: transitionReport(trust, targetId, input, end).evidence, ...(input === transitionInput && { transitionApproval }) };
@@ -91,12 +94,14 @@ try {
   active.check(-40_000, edge, 'X25519', false);
   active.check(-39_000, edge, 'X25519', false);
   const recovered = active.incidentId(-39_000);
+  const earlyReport = active.incident(recovered, -39_000);
   active.check(-20_000, edge, 'MLKEM768');
   waiting.check(-100_000, pinned, 'X25519');
   waiting.check(-10_000, edge, 'X25519MLKEM768');
   const unresolved = waiting.incidentId(-10_000);
-  const first = { ...active.evidence(), incidents: [active.incident(recovered, 0)] };
+  const first = { ...active.evidence(), incidentWindow: active.incidentWindow(), incidents: [active.incident(recovered, 0)] };
   const second = waiting.evidence();
+  second.incidentWindow = waiting.incidentWindow();
   const mismatchedTransition = waiting.evidence({ ...transitionInput, selections: { ...selections, legacy: ['secp256r1'] } });
   const clippedTransition = waiting.evidence({ ...transitionInput, from: time(-119_000) });
   waiting.check(500, pinned, 'MLKEM768');
@@ -108,6 +113,7 @@ try {
   assert.equal(result.evidenceClassSource, 'reviewer-declared');
   assert.deepEqual(result.coverage, { requiredPairs: 3, coveredPairs: 2, coveredPercent: 200 / 3 });
   assert.equal(result.incidents.records, 2);
+  assert.equal(result.incidents.verifiedWindows, 2);
   assert.equal(result.incidents.unresolvedAtWindowEnd, 1);
   assert.equal(result.incidents.recoveredWithinWindow, 1);
   assert.equal(result.incidents.recoveryTimingSamples, 1);
@@ -131,6 +137,12 @@ try {
   assert.throws(() => review([first, { ...second, health: first.health }]));
   assert.throws(() => review([first, { ...second, incidents: first.incidents }]));
   assert.throws(() => review([first, { ...second, incidents: [...second.incidents, ...second.incidents] }]), /Duplicate incident/);
+  assert.throws(() => review([first, { ...second, incidents: [] }]), /incident exports differ from the signed window/);
+  assert.throws(() => review([{ ...first, incidents: [earlyReport] }, second]), /evidence must cover the signed window/);
+  assert.throws(() => review([first, { ...second, incidentWindow: first.incidentWindow }]));
+  assert.throws(() => review([first, { ...second, incidentWindow: waiting.incidentWindow(time(-5000)) }]),
+    /Incident window differs from the portfolio window/);
+  assert.throws(() => waiting.incidentWindow(time(-131_000)), /current monitoring session/);
   assert.throws(() => review([first, mismatchedTransition]), /classify the same cryptographic selections/);
   assert.throws(() => review([first, clippedTransition]), /cover the full portfolio window/);
   assert.throws(() => review([first, { ...second, transitionApproval: first.transitionApproval }]), /approval targets another environment/);
@@ -145,23 +157,33 @@ try {
   assert.deepEqual(withoutCriteria.transition.totals, result.transition.totals);
   assert.deepEqual(withoutCriteria.transition.readiness, oneMeasured.transition.readiness);
   assert.equal(oneMeasured.incidents.reportingWorkflows, 1);
+  assert.equal(oneMeasured.incidents.verifiedWindows, 1);
   assert.equal(oneMeasured.workflows.find(row => row.target === 'checkout-west').incidents, null);
+  const noOpeningsFrom = time(-5000);
+  const noOpenings = verifyWorkflowPortfolio({ ...input, from: noOpeningsFrom, workflows: [
+    { verification: complete, health: first.health, incidentWindow: active.incidentWindow(noOpeningsFrom) },
+    { verification: delayed, health: second.health, incidentWindow: waiting.incidentWindow(noOpeningsFrom) },
+  ] });
+  assert.equal(noOpenings.incidents.records, 0);
+  assert.equal(noOpenings.incidents.verifiedWindows, 2);
+  assert.ok(noOpenings.workflows.every(row => row.incidents.length === 0));
 
   const files = input.workflows.map((row, index) => {
     const subdirectory = join(directory, String(index));
     mkdirSync(subdirectory);
     for (const [name, document] of Object.entries({ verification: row.verification, health: row.health,
-      transition: row.transition, transitionApproval: row.transitionApproval, incident: row.incidents[0] })) {
+      transition: row.transition, transitionApproval: row.transitionApproval, incident: row.incidents[0], incidentWindow: row.incidentWindow })) {
       writeFileSync(join(subdirectory, name + '.json'), JSON.stringify(document));
     }
     const file = name => String(index) + '/' + name + '.json';
     return { verification: file('verification'), health: file('health'), transition: file('transition'),
-      transitionApproval: file('transitionApproval'), incidents: [file('incident')] };
+      transitionApproval: file('transitionApproval'), incidents: [file('incident')], incidentWindow: file('incidentWindow') };
   });
   const manifest = join(directory, 'portfolio-input.json');
   writeFileSync(manifest, JSON.stringify({ ...input, workflows: files }));
   const offline = JSON.parse(execFileSync(process.execPath, ['src/trust-portfolio.mjs', manifest], { encoding: 'utf8' }));
   assert.deepEqual(offline, result);
+  if (process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE) cpSync(directory, process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE, { recursive: true });
   console.log('Verified signed portfolio coverage, recovery timing, and approved transition readiness across two targets with a stale cohort.');
 } finally {
   store.close();

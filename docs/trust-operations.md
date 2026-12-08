@@ -1189,6 +1189,8 @@ Choose a reporting window and at least two critical workflows with comparable si
 
 Save a manifest with paths relative to that file. Include signed incidents that opened within the window and signed transition reports with probe receipts when available. Use the same window, cryptographic purpose, and legacy, successor, and hybrid selections for every transition report. Include the corresponding `transitionApproval` to verify readiness against that workflow's pre-approved criteria. The approval must use the portfolio's evidence class.
 
+To prove that the incident exports cover the recorded window, use the scoped reviewer credential with `GET /api/v1/trust-workflows/{target}/{workflow}/incident-window`. URL-encode the UTC `from` and `to` query parameters from the portfolio. Save the response as `incidentWindow` in that workflow's manifest entry. The coordinator signs the incidents that opened during the selected window and their recorded closure times at its cutoff. Export the individual incidents at or after the cutoff. An empty signed window verifies zero recorded openings. Missing or partial submissions lack verified window coverage.
+
 ```json
 {
   "schemaVersion": 1,
@@ -1200,6 +1202,7 @@ Save a manifest with paths relative to that file. Include signed incidents that 
       "verification": "east/verification.json",
       "health": "east/health.json",
       "incidents": ["east/incident.json"],
+      "incidentWindow": "east/incident-window.json",
       "transition": "east/transition.json",
       "transitionApproval": "east/approved-transition.json"
     },
@@ -1216,7 +1219,7 @@ Save a manifest with paths relative to that file. Include signed incidents that 
 node src/trust-portfolio.mjs portfolio-input.json > portfolio-review.json
 ```
 
-The output includes covered and required path/observer counts, unresolved coverage gaps, supplied incident outcomes, and sampled transition counts. Each approved transition retains its per-cohort decision and hold reasons. The portfolio counts workflows that meet criteria, are held, are outside the chosen purpose, or have Unknown readiness. A transition with counts and no signed approval has Unknown readiness. Recovery after the window remains unresolved at its cutoff. The median uses verified recovery durations within the window and includes the number of measured incidents. Missing incident exports leave incident coverage Unknown for that workflow. Keep the manifest and original signed exports so a second reviewer can reproduce the measurements offline. [Portfolio acceptance](must-have-features.md#p2--enterprise-qualification-and-scale)
+The output includes covered and required path/observer counts, unresolved coverage gaps, supplied incident outcomes, and sampled transition counts. Each approved transition retains its per-cohort decision and hold reasons. The portfolio counts workflows that meet criteria, are held, are outside the chosen purpose, or have Unknown readiness. A transition with counts and no signed approval has Unknown readiness. Recovery after the window remains unresolved at its cutoff. The median uses verified recovery durations within the window and includes the number of measured incidents. `verifiedWindows` counts workflows whose incident exports match the signed opening and closure records. Keep the manifest and original signed exports so a second reviewer can reproduce the measurements offline. [Portfolio acceptance](must-have-features.md#p2--enterprise-qualification-and-scale)
 
 ### Run an emergency rotation
 

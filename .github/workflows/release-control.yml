@@ -113,6 +113,8 @@ jobs:
       - run: node test/trust-dns.mjs
       - run: node test/trust-setup.mjs
       - run: node test/trust-portfolio.mjs
+        env:
+          TRUSTSPAN_PORTFOLIO_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/workflow-portfolio
       - run: node test/trust-issuers.mjs
       - run: node test/control/certificate-transparency.mjs
       - name: Reproduce and verify partner and delegated action recovery

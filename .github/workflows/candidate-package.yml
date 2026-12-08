@@ -100,7 +100,8 @@ jobs:
           node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA" --require-cohort-readiness --require-approved-criteria
           node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA" --require-cache-evidence
           node test/control/verify-graph-source-refresh.mjs rehearsal/graph-source-refresh.json "$GITHUB_SHA"
-          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json short-certificate-renewal.json process-reload-drill.json pinned-consumer-reload.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json)
+          node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/portfolio-input.json
+          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json short-certificate-renewal.json process-reload-drill.json pinned-consumer-reload.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json workflow-portfolio)
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
           printf '%s\n' "$GITHUB_SHA" > dist/SOURCE_COMMIT
           (cd dist && sha256sum SOURCE_COMMIT *.tar.gz *.tgz *.zip *.spdx.json > SHA256SUMS)
@@ -197,7 +198,7 @@ jobs:
             node test/release-backup.mjs
             node test/trust-decisions.mjs
             node test/trust-operations.mjs
-            node test/trust-portfolio.mjs
+            TRUSTSPAN_PORTFOLIO_EVIDENCE="$RUNNER_TEMP/evidence/installed-workflow-portfolio" node test/trust-portfolio.mjs
             node test/trust-setup.mjs
             node test/control/verify-delegated-action.mjs "$RUNNER_TEMP/installed-delegated-agent-action.json" "$GITHUB_SHA" --require-verifier-receipts
             node test/control/verify-delegated-action.mjs "$RUNNER_TEMP/evidence/delegated-agent-action.json" "$GITHUB_SHA" --require-verifier-receipts
@@ -270,6 +271,8 @@ jobs:
               node test/control/verify-graph-source-refresh.mjs /proof/installed-graph-source-refresh.json "$1"
               node test/control/verify-recovery-scenarios.mjs /proof "$1" --require-signed-cbom --require-short-renewal --require-artifact-impact
               node test/control/verify-recovery-scenarios.mjs /proof/installed-recovery-scenarios "$1" --require-signed-cbom --require-short-renewal --require-artifact-impact
+              node src/trust-portfolio.mjs /proof/workflow-portfolio/portfolio-input.json
+              node src/trust-portfolio.mjs /proof/installed-workflow-portfolio/portfolio-input.json
             ' offline-verification "$GITHUB_SHA"
       - name: Verify and store the signed coordinator upgrade evidence
         run: |

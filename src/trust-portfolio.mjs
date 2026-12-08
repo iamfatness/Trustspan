@@ -4,19 +4,22 @@ import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
-import { requireShape } from './release-state.mjs';
+import { hash, requireShape } from './release-state.mjs';
 import { verifyIncidentMetrics } from './trust-incident-metrics.mjs';
+import { incidentWindowKind } from './trust-incident-window.mjs';
 import { verifyApprovedTransitionCoverage, verifyTransitionCoverage } from './trust-transition-coverage.mjs';
+import { verifyTrustExport } from './trust-verify.mjs';
 import { verifyWorkflowCoverage } from './trust-workflow-coverage.mjs';
 
 const evidenceClasses = ['fixture', 'owned-staging', 'live-customer'];
 const countFields = ['attempts', 'legacy', 'successor', 'hybrid', 'other', 'unknown', 'succeeded', 'failed', 'inconclusive'];
-const optionalWorkflowFields = ['incidents', 'transition', 'transitionApproval'];
+const optionalWorkflowFields = ['incidents', 'incidentWindow', 'transition', 'transitionApproval'];
 const isoTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) &&
   new Date(Date.parse(value)).toISOString() === value;
 
-function reviewIncidents(documents, coverage, scope, { from, to }, now) {
-  if (documents === undefined) return null;
+function reviewIncidents(documents, coverage, scope, { from, to }, incidentWindow, now) {
+  if (documents === undefined && !incidentWindow) return null;
+  if (documents === undefined) documents = [];
   assert.ok(Array.isArray(documents), 'Supply incident evidence as an array');
   const ids = new Set();
   return documents.map(document => {
@@ -25,6 +28,10 @@ function reviewIncidents(documents, coverage, scope, { from, to }, now) {
     assert.equal(incident.workflow, coverage.workflow, 'Incident belongs to another workflow');
     assert.ok(payload.checks.every(check => check?.version === coverage.workflowRevision && check.policy === coverage.policy),
       'Incident evidence must use the health snapshot’s workflow revision and policy');
+    if (incidentWindow) {
+      assert.ok(payload.at >= to && payload.checks.every(check => check.since === incidentWindow.monitoringSince),
+        'Incident evidence must cover the signed window in the same monitoring session');
+    }
     assert.ok(incident.openedAt >= from && incident.openedAt < to, 'Incident opened outside the portfolio window');
     assert.ok(!ids.has(incident.incident), 'Duplicate incident evidence');
     ids.add(incident.incident);
@@ -44,7 +51,20 @@ function reviewWorkflow(entry, window, now) {
     Date.parse(coverage.at) < Date.parse(window.to) + coverage.freshnessSeconds * 1000,
   'Export workflow health at the end of the portfolio window within the enrolled freshness period');
 
-  const incidents = reviewIncidents(entry.incidents, coverage, scope, window, now);
+  let incidentWindow;
+  if (entry.incidentWindow !== undefined) {
+    incidentWindow = verifyTrustExport(entry.incidentWindow, incidentWindowKind, scope, new Map(), now);
+    const { payload: health } = openSignedEnvelope(entry.health, 'workflow-health', [scope.coordinator]);
+    assert.ok(incidentWindow.workflow === coverage.workflow && incidentWindow.version === coverage.workflowRevision &&
+      incidentWindow.policy === coverage.policy && incidentWindow.monitoringSince === health.since,
+    'Incident window differs from the signed workflow health');
+    assert.ok(incidentWindow.from === window.from && incidentWindow.to === window.to, 'Incident window differs from the portfolio window');
+  }
+  const incidents = reviewIncidents(entry.incidents, coverage, scope, window, incidentWindow, now);
+  if (incidentWindow) {
+    assert.deepEqual(incidents.map(({ id, openedAt, verifiedRecoveryAt }) => ({ id, openedAt, closedAt: verifiedRecoveryAt })),
+      incidentWindow.incidents, 'Supplied incident exports differ from the signed window');
+  }
   let transition = null;
   if (entry.transition !== undefined) {
     const measured = entry.transitionApproval === undefined ? verifyTransitionCoverage(entry.transition, entry.health, scope, now) :
@@ -60,7 +80,7 @@ function reviewWorkflow(entry, window, now) {
   const { targetSha256, environment, workflow, workflowRevision, policy, pairs, ...summary } = coverage;
   return { target: scope.selected.targetId, targetSha256, environment, workflow, workflowRevision, policy,
     coverage: { ...summary, gaps: pairs.filter(pair => pair.missingEvidence || pair.staleEvidence || pair.inconclusive || !pair.ownerRecorded) },
-    incidents, transition };
+    incidents, ...(incidentWindow && { incidentWindow: { at: incidentWindow.at, evidenceSha256: hash(entry.incidentWindow) } }), transition };
 }
 
 export function verifyWorkflowPortfolio(packet, now = Date.now()) {
@@ -108,7 +128,8 @@ export function verifyWorkflowPortfolio(packet, now = Date.now()) {
   }
   return { schemaVersion: 1, kind: 'workflow-portfolio-review', evidenceClass, evidenceClassSource: 'reviewer-declared', window,
     coverage: { requiredPairs, coveredPairs, coveredPercent: coveredPairs * 100 / requiredPairs },
-    incidents: { reportingWorkflows: workflows.filter(row => row.incidents?.length).length, records: incidents.length,
+    incidents: { reportingWorkflows: workflows.filter(row => row.incidents !== null).length,
+      verifiedWindows: workflows.filter(row => row.incidentWindow).length, records: incidents.length,
       recoveredWithinWindow: verifiedIncidents.length, unresolvedAtWindowEnd: incidents.length - verifiedIncidents.length,
       recoveryTimingSamples: measuredTimes.length, medianRecoveryMs },
     transition, workflows };
@@ -128,6 +149,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       assert.ok(entry.incidents === undefined || Array.isArray(entry.incidents), 'Supply incident evidence as an array');
       return { verification: read(entry.verification), health: read(entry.health),
         ...(entry.incidents !== undefined && { incidents: entry.incidents.map(read) }),
+        ...(entry.incidentWindow !== undefined && { incidentWindow: read(entry.incidentWindow) }),
         ...(entry.transition !== undefined && { transition: read(entry.transition) }),
         ...(entry.transitionApproval !== undefined && { transitionApproval: read(entry.transitionApproval) }) };
     });
