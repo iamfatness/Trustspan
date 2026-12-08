@@ -202,7 +202,7 @@ node test/control/negotiated-transition.mjs --verify /path/to/negotiated-transit
 
 Use `--require-cohort-readiness` alone for archived packets with the stale cohort checkpoint.
 
-The current package also carries `workflow-portfolio/portfolio-input.json` and its signed inputs for two fixture targets. Replay it with `node src/trust-portfolio.mjs /path/to/workflow-portfolio/portfolio-input.json --require-incident-windows --require-carry-in`. The result verifies both incident windows. One incident recovers inside the cutoff. An incident carried in from before the window stays open through the cutoff. [Portfolio review](trust-operations.md#review-workflow-evidence-across-targets)
+The current package also carries `workflow-portfolio/portfolio-input.json` and its signed inputs for two fixture targets. Replay it with `node src/trust-portfolio.mjs /path/to/workflow-portfolio/portfolio-input.json --require-earlier-sessions`. The result verifies both incident windows. One incident recovers inside the cutoff. An incident carried in from before the window stays open through the cutoff. Replay `post-cutoff-capture.json` in the same directory to verify that a later passing check leaves an Unknown pair and an unresolved incident at the earlier cutoff. [Portfolio review](trust-operations.md#review-workflow-evidence-across-targets)
 
 ## Verify recovery from a stale federated verifier
 

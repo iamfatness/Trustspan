@@ -11,7 +11,7 @@ import { hash } from '../src/release-state.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { verifyWorkflowPortfolio } from '../src/trust-portfolio.mjs';
 import { verifyWorkflowCoverage } from '../src/trust-workflow-coverage.mjs';
-import { approveTransitionCriteria } from '../src/trust-transition-coverage.mjs';
+import { approveTransitionCriteria, verifyApprovedTransitionCoverage } from '../src/trust-transition-coverage.mjs';
 import { transitionReport } from '../src/trust-transitions.mjs';
 
 const keyPair = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
@@ -162,6 +162,33 @@ try {
   assert.equal(delayedRow.incidents[0].carriedIn, true);
 
   const review = workflows => verifyWorkflowPortfolio({ ...input, workflows });
+  const lateWest = { ...second, health: waiting.health(500) };
+  const postCutoff = { ...input, workflows: [first, lateWest] };
+  const afterWindow = verifyWorkflowPortfolio(postCutoff);
+  assert.equal(verifyWorkflowCoverage(lateWest.health, verificationScope(delayed)).coveredPairs, 2);
+  assert.deepEqual(afterWindow.coverage, result.coverage);
+  assert.equal(afterWindow.incidents.unresolvedAtWindowEnd, 1);
+  const { coverage: westAtCutoff } = afterWindow.workflows.find(row => row.target === 'checkout-west');
+  assert.equal(westAtCutoff.at, to);
+  assert.equal(westAtCutoff.capturedAt, time(500));
+  assert.equal(westAtCutoff.capturedStatus, 'healthy');
+  assert.equal(westAtCutoff.status, 'unverified');
+  const laterProbe = westAtCutoff.gaps.find(gap => gap.observer === pinned[0]);
+  assert.equal(laterProbe.status, 'unverified');
+  assert.equal(laterProbe.missingEvidence, true);
+  assert.equal(laterProbe.receipts[0].freshness, 'future');
+
+  const lateEast = { ...first, health: active.health(41_000) };
+  const lateNow = end + 41_000;
+  const delayedReadiness = verifyApprovedTransitionCoverage(lateEast.transition, lateEast.health,
+    lateEast.transitionApproval, verificationScope(complete), lateNow).readiness;
+  assert.equal(delayedReadiness.status, 'hold');
+  const compared = verifyWorkflowPortfolio({ ...input, workflows: [lateEast, second] }, lateNow);
+  const readinessAtCutoff = compared.workflows.find(row => row.target === 'checkout-east').transition.readiness;
+  assert.equal(readinessAtCutoff.assessedAt, to);
+  assert.equal(readinessAtCutoff.workflowHealthCapturedAt, time(41_000));
+  assert.equal(readinessAtCutoff.status, 'meets-criteria');
+
   assert.throws(() => review([first, first]), /each target and workflow only once/);
   assert.throws(() => review([first, { ...second, health: first.health }]));
   assert.throws(() => review([first, { ...second, incidents: first.incidents }]));
@@ -236,6 +263,8 @@ try {
   active.check(1_501, edge, 'MLKEM768', false);
   const carriedAcrossPolicy = active.incidentId(1_501);
   active.switchPolicy(revisedPolicy, 1_600);
+  assert.throws(() => review([{ verification: complete, health: active.health(1_601) }, second]),
+    /Workflow monitoring started after the portfolio window ended/);
   const afterSwitch = toOffset => {
     const windowFrom = time(1_620);
     const windowTo = time(toOffset);
@@ -314,6 +343,8 @@ try {
   const { manifest, files } = writePacket(input, 'portfolio-input');
   const offline = offlineReview(manifest, '--require-incident-windows', '--require-carry-in', '--require-earlier-sessions');
   assert.deepEqual(offline, result);
+  const postCutoffManifest = writePacket(postCutoff, 'post-cutoff-capture');
+  assert.deepEqual(offlineReview(postCutoffManifest.manifest, '--require-earlier-sessions'), afterWindow);
   const incomplete = join(directory, 'incomplete-portfolio-input.json');
   const { verification: lateVerification, health: lateHealth } = files[1];
   writeFileSync(incomplete, JSON.stringify({ ...input, workflows: [files[0], { verification: lateVerification, health: lateHealth }] }));
@@ -324,7 +355,7 @@ try {
   assert.deepEqual(offlineReview(crossSessionOpen.manifest, '--require-earlier-sessions'), carryInAcrossPolicy);
   assert.deepEqual(offlineReview(crossSessionRecovered.manifest, '--require-earlier-sessions'), verifiedAcrossPolicy);
   if (process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE) cpSync(directory, process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE, { recursive: true });
-  console.log('Verified carry-in through a policy change, complete and partial incident windows, recovery timing, and transition readiness across two targets.');
+  console.log('Verified cutoff-based coverage and readiness, complete and partial incident windows, and recovery across monitoring sessions.');
 } finally {
   store.close();
   rmSync(directory, { recursive: true, force: true });

@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash } from './release-state.mjs';
-import { pathChecks } from './trust-vantages.mjs';
+import { pathChecks, summaryState } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 export function measureWorkflowCoverage(snapshot, at) {
@@ -49,13 +49,27 @@ export function measureWorkflowCoverage(snapshot, at) {
   };
 }
 
-export function verifyWorkflowCoverage(document, scope, now = Date.now()) {
+export function verifyWorkflowCoverage(document, scope, now = Date.now(), { windowEnd } = {}) {
   const verified = verifyTrustExport(document, 'workflow-health', scope, new Map(), now);
   const { payload } = openSignedEnvelope(document, 'workflow-health', [scope.coordinator]);
+  if (windowEnd !== undefined) {
+    const captureDelay = Date.parse(payload.at) - Date.parse(windowEnd);
+    assert.ok(captureDelay >= 0 && captureDelay < payload.maxAgeSeconds * 1000,
+      'Export workflow health at the end of the portfolio window within the enrolled freshness period');
+    assert.ok(Date.parse(payload.since) <= Date.parse(windowEnd), 'Workflow monitoring started after the portfolio window ended');
+  }
+  const measured = measureWorkflowCoverage(payload, windowEnd ?? payload.at);
+  if (windowEnd !== undefined) {
+    for (const pair of measured.pairs) {
+      if (pair.missingEvidence || pair.staleEvidence) pair.status = 'unverified';
+    }
+  }
   return {
     targetSha256: payload.targetSha256, environment: scope.selected.environment,
-    workflow: payload.workflow, policy: payload.policy, status: verified.status, evidenceSha256: hash(document),
-    ...measureWorkflowCoverage(payload, payload.at),
+    workflow: payload.workflow, policy: payload.policy,
+    status: windowEnd !== undefined ? summaryState(measured.pairs) : verified.status, evidenceSha256: hash(document),
+    ...(windowEnd !== undefined && { capturedAt: payload.at, capturedStatus: verified.status, monitoringSince: payload.since }),
+    ...measured,
   };
 }
 
