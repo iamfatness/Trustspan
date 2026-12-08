@@ -9,6 +9,7 @@ import { matchConsumer, validateConsumerEvidence } from './trust-consumers.mjs';
 import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { verifyPeerAssociation } from './trust-telemetry.mjs';
+import { discoveryHealthKind, verifyDiscoveryHealth } from './trust-discovery-health.mjs';
 import graphSourceSchema from './trust-graph-source.v1.schema.json' with { type: 'json' };
 
 const { endpoint: endpointSchema, edge: edgeSchema } = graphSourceSchema.$defs;
@@ -36,6 +37,10 @@ const traceGapReasons = {
   unavailable: 'Dynatrace traces were unavailable for the discovery scope',
 };
 const traceGap = (root, coverage) => ({ node: root, source: 'dynatrace-traces', reason: traceGapReasons[coverage.reason] });
+const connectorSources = new Set(['trace', 'cmdb', 'topology', 'synthetic']);
+const discoveryIsUnverified = health => Boolean(health?.snapshotAt &&
+  ['stale', 'unknown', 'unconfigured'].includes(health.coverage.status));
+const discoveryGap = root => ({ node: root, source: 'discovery', reason: 'The retained connector topology is unverified' });
 const targetLimits = { scanned: 25, included: 10, edges: 2500 };
 const artifactSignatureAlgorithm = 'artifact-signature:Ed25519';
 
@@ -187,10 +192,11 @@ function sshDependencies(endpoint, ssh, current, at) {
 }
 
 export class TrustGraph {
-  constructor(trust, topology, store) {
+  constructor(trust, topology, store, discoveryHealth) {
     this.trust = trust;
     this.topology = topology;
     this.store = store;
+    this.discoveryHealth = discoveryHealth;
     this.db = trust.db;
     this.db.exec('CREATE TABLE IF NOT EXISTS trust_graph_settings (scope TEXT NOT NULL,workflow TEXT NOT NULL,document TEXT NOT NULL,' +
       ' PRIMARY KEY(scope,workflow));' +
@@ -271,12 +277,13 @@ export class TrustGraph {
 
   #targetState(target, now) {
     return { topology: this.topology.map(target), workflows: this.trust.view(target, now).workflows,
+      discoveryHealth: this.discoveryHealth?.(target, now),
       artifacts: this.store?.artifactInventory(target, now, { includeEvidence: true }).releases ?? [] };
   }
 
   view(target, id, now = Date.now(), includeEvidence = false, state = this.#targetState(target, now)) {
     const scope = this.trust.scope(target);
-    const { topology } = state;
+    const { topology, discoveryHealth } = state;
     const workflow = state.workflows.find(item => item.id === id);
     assert.ok(workflow, 'Unknown confirmed workflow');
     const draft = topology.workflows.find(item => item.id === id);
@@ -308,6 +315,8 @@ export class TrustGraph {
     const rootId = node(service(root), draft?.entry.ci?.support ?? workflow.entry.ci.support);
     const traceCoverage = topology.traceCoverage;
     if (traceCoverage) gaps.push(traceGap(rootId, traceCoverage));
+    const staleDiscovery = discoveryIsUnverified(discoveryHealth);
+    if (staleDiscovery) gaps.push(discoveryGap(rootId));
     const paths = new Map((draft?.edges ?? []).map(item => [item.id, item]));
     const declarations = new Map((topology.corrections ?? []).filter(({ kind, value }) =>
       kind === 'path' && value.workflow === id && !value.hidden && value.declaration)
@@ -318,9 +327,11 @@ export class TrustGraph {
         const declaration = name === 'manual' ? declarations.get(item.id) : null;
         const trace = name === 'trace' || name === 'trace-history';
         const at = trace ? item.lastSeen ?? null : declaration?.at ?? null;
-        const freshTrace = name === 'trace' && !traceCoverage && Date.parse(at) + workflow.maxAgeSeconds * 1000 > now;
+        const kind = trace ? 'trace' : name;
+        const freshTrace = name === 'trace' && !traceCoverage && !staleDiscovery && Date.parse(at) + workflow.maxAgeSeconds * 1000 > now;
+        const status = freshTrace ? 'observed' : trace || staleDiscovery && connectorSources.has(kind) ? 'unknown' : 'declared';
         attach({ from: service(item.from), to: service(item.to), relation: 'calls' },
-          { name, kind: trace ? 'trace' : name, status: freshTrace ? 'observed' : trace ? 'unknown' : 'declared', at,
+          { name, kind, status, at, ...(name === 'synthetic' && { monitor: workflow.synthetic }),
             ...(name === 'cmdb' && item.cmdbRelationshipSha256 && { relationshipSha256: [...item.cmdbRelationshipSha256].sort() }) },
           [item.from.ci?.support ?? null, item.to.ci?.support ?? null], declaration?.evidence);
       }
@@ -518,6 +529,7 @@ export class TrustGraph {
       maxAgeSeconds: workflow.maxAgeSeconds, monitoringSince: workflow.monitoringSince ?? null,
       ...(topology.connectorOriginSha256 && { connectorOriginSha256: topology.connectorOriginSha256 }),
       ...(traceCoverage && { traceCoverage }),
+      ...(staleDiscovery && { discoveryHealth }),
       owner: draft?.entry.ci?.support ?? workflow.entry.ci.support,
       nodes: [...nodes.values()].filter(node => nodeIds.has(node.id)).sort((a, b) => a.id.localeCompare(b.id)),
       edges: selected, sources: sources.map(({ receipt, completeReceipt, ...state }) => state), gaps: gaps.filter(gap => !gap.node || nodeIds.has(gap.node)),
@@ -633,6 +645,13 @@ export function verifyGraphImpact(payload, scope) {
     assert.ok(Object.hasOwn(traceGapReasons, graph.traceCoverage.reason));
     assert.ok(validTime(graph.traceCoverage.at) && graph.traceCoverage.at <= at);
     assert.ok(graph.gaps.some(gap => hash(gap) === hash(traceGap(graph.root, graph.traceCoverage))), 'Trace coverage gap is missing');
+  }
+  const staleDiscovery = discoveryIsUnverified(graph.discoveryHealth);
+  if (graph.discoveryHealth) {
+    verifyDiscoveryHealth({ ...graph.discoveryHealth, schemaVersion: 1, kind: discoveryHealthKind,
+      targetSha256: graph.targetSha256, at }, scope);
+    assert.ok(staleDiscovery, 'Retained discovery health must describe the unverified topology');
+    assert.ok(graph.gaps.some(gap => hash(gap) === hash(discoveryGap(graph.root))), 'Retained discovery gap is missing');
   }
   assert.ok(Number.isSafeInteger(graph.maxAgeSeconds) && graph.maxAgeSeconds >= 60 && graph.maxAgeSeconds <= 86400);
   if (graph.policy !== null) {
@@ -869,7 +888,7 @@ export function verifyGraphImpact(payload, scope) {
           assert.ok(from.kind === 'bundle' && from.ref === digest && to.kind === 'certificate' && members.includes(to.ref) && source.status === 'declared');
         }
       } else {
-        const kinds = ['configured-entry', 'topology', 'cmdb', 'manual', 'rule', 'artifact-release', 'trace'];
+        const kinds = ['configured-entry', 'topology', 'cmdb', 'manual', 'rule', 'artifact-release', 'trace', 'synthetic'];
         assert.ok(kinds.includes(source.kind), 'Unknown graph evidence type');
         if (Object.hasOwn(source, 'relationshipSha256')) {
           assert.ok(source.name === 'cmdb' && source.kind === 'cmdb' && edge.relation === 'calls' &&
@@ -897,7 +916,15 @@ export function verifyGraphImpact(payload, scope) {
         if (source.kind === 'manual' && source.name === 'operator') {
           assert.ok(configuration.declared.some(item => edgeId(item) === edge.id), 'Graph declaration is missing');
         }
-        if (source.kind === 'trace') {
+        if (source.kind === 'synthetic') {
+          assert.ok(typeof source.monitor === 'string' && /^[A-Za-z0-9:_./-]{1,180}$/.test(source.monitor) && source.name === 'synthetic');
+          assert.equal(graph.workflow, 'synthetic-' + hash(source.monitor).slice(0, 24), 'Synthetic monitor differs from the workflow enrollment');
+          assert.ok(edge.from === graph.root && from.ref === 'entry:' + graph.workflow && from.kind === 'service' &&
+            to.kind === 'service' && edge.relation === 'calls', 'Synthetic monitor must describe the workflow entry');
+        }
+        if (staleDiscovery && connectorSources.has(source.kind)) {
+          assert.equal(source.status, 'unknown', 'Retained connector evidence cannot confirm a dependency');
+        } else if (source.kind === 'trace') {
           assert.equal(source.status, source.name === 'trace' && !graph.traceCoverage &&
             Date.parse(source.at) + graph.maxAgeSeconds * 1000 > now ? 'observed' : 'unknown');
         } else if (source.kind !== 'artifact-release') assert.equal(source.status, 'declared');
@@ -934,6 +961,7 @@ export function verifyGraphImpact(payload, scope) {
   const workflowDependency = root ? { workflow: graph.workflow, confidence: root.confidence, owner: root.owner, route: root.route } : null;
   return { kind: payload.kind, workflow: graph.workflow, revision, direction: input.direction, affected: result.matches.length,
     rootAffected: result.rootAffected, matchesByConfidence, workflowDependency, observedAlternatives, truncated: result.truncated, at,
+    ...(staleDiscovery && { discoveryCoverage: graph.discoveryHealth.coverage }),
     ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }) };
 }
 

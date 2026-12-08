@@ -1242,6 +1242,8 @@ In **Trust health**, check the discovery status above the target's workflows. Th
 
 A failed refresh leaves the last accepted topology visible with stale coverage. A snapshot from a prior connection configuration is also stale. The coordinator expires a snapshot after twice the configured refresh interval. A snapshot saved before discovery status was recorded shows Unknown freshness until a successful refresh supplies the evidence.
 
+Directed impact reports keep retained connector relationships visible with Unknown evidence and the discovery coverage gap. A relationship can still be confirmed by independent current evidence. A synthetic monitor's configured ingress is a declaration, with the enrolled monitor ID in the signed report. Request traces and qualifying workflow checks provide their own evidence.
+
 Select **Download signed discovery health** as an enrolled target reviewer or operator. Use the target's independently supplied verification configuration.
 
 ```sh

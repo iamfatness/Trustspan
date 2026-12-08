@@ -104,6 +104,9 @@ export function discoveryWorker(trust, targetIds, integration, writable, collect
   }
   return {
     refresh,
+    health(target, now) {
+      return health(target, integration(target), now);
+    },
     reconfigure(target) {
       if (!active.has(target)) void refresh(target).catch(() => {});
     },
