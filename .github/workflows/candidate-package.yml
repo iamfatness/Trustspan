@@ -95,7 +95,7 @@ jobs:
           npm ci --ignore-scripts --omit=dev --prefix "$RUNNER_TEMP/cli"
           node "$RUNNER_TEMP/cli/test/control/verify-recovery-scenarios.mjs" rehearsal "$GITHUB_SHA" \
             --require-signed-cbom --require-short-renewal
-          node test/control/verify-reload-drill.mjs rehearsal/process-reload-drill.json "$GITHUB_SHA"
+          node test/control/verify-reload-drill.mjs rehearsal/process-reload-drill.json "$GITHUB_SHA" --require-ca-impact
           node test/control/verify-pinned-consumer.mjs rehearsal/pinned-consumer-reload.json "$GITHUB_SHA"
           node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA" --require-cohort-readiness
           node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA" --require-cache-evidence
@@ -259,8 +259,8 @@ jobs:
               node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-coordinator-build
               node test/control/verify-rsa-matrix.mjs /rsa "$1"
               node test/control/verify-delegated-action.mjs /proof/delegated-agent-action.json "$1" --require-verifier-receipts
-              node test/control/verify-reload-drill.mjs /proof/process-reload-drill.json "$1"
-              node test/control/verify-reload-drill.mjs /proof/installed-process-reload-drill.json "$1"
+              node test/control/verify-reload-drill.mjs /proof/process-reload-drill.json "$1" --require-ca-impact
+              node test/control/verify-reload-drill.mjs /proof/installed-process-reload-drill.json "$1" --require-ca-impact
               node test/control/verify-pinned-consumer.mjs /proof/pinned-consumer-reload.json "$1"
               node test/control/verify-pinned-consumer.mjs /proof/installed-pinned-consumer-reload.json "$1"
               node test/control/negotiated-transition.mjs --verify /proof/negotiated-transition.json "$1" --require-cohort-readiness

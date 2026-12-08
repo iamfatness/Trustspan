@@ -87,7 +87,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/recovery-scenarios"
           node test/control/process-consumer.mjs
-          node test/control/verify-reload-drill.mjs "$TRUSTSPAN_RELOAD_DRILL_EVIDENCE" "$GITHUB_SHA"
+          node test/control/verify-reload-drill.mjs "$TRUSTSPAN_RELOAD_DRILL_EVIDENCE" "$GITHUB_SHA" --require-ca-impact
           node test/control/pinned-consumer.mjs
           node test/control/verify-pinned-consumer.mjs "$TRUSTSPAN_PINNED_RELOAD_EVIDENCE" "$GITHUB_SHA"
           node test/control/negotiated-transition.mjs --generate "$RUNNER_TEMP/recovery-scenarios/negotiated-transition.json" "$GITHUB_SHA"
