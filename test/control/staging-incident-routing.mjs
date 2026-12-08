@@ -37,6 +37,7 @@ function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = fa
     assert.equal(affected.ownerSource, 'path');
     assert.equal(affected.path.to.ci.id, routing.ci);
     assert.equal(affected.path.to.id, routing.entity);
+    assert.deepEqual(metrics.openingNoticeOwners, [{ path: affected.path.id, vantage: null, group: affected.owner, source: 'path' }]);
   }
   assert.equal(affected.trust, 'accepted');
   assert.equal(affected.outcome.status, 'missing');

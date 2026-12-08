@@ -42,6 +42,7 @@ export function verifyIncidentMetrics(document, scope, now = Date.now()) {
     workflow: payload.workflow, incident: payload.id, evidenceSha256: hash(document),
     openingNoticeAttempts: opened.attempts,
     openingNotice: opened.status,
+    ...(verified.openingOwners && { openingNoticeOwners: verified.openingOwners }),
     ...(opened.backup && { openingNoticeBackup: opened.backup }),
     ...(opened.routes && { openingNoticeRoutes: opened.routes }),
     recoveryNoticeAttempts: recovered.attempts,
