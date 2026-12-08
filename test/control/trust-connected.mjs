@@ -22,6 +22,7 @@ import { signTelemetry } from '../../src/trust-telemetry.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { verifyWorkflowPortfolio } from '../../src/trust-portfolio.mjs';
 import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
 import { approvePilotEnrollment, assertPilotApprovedDestinations, verifyPilotReview, verifyPilotReviewBundle } from '../../src/trust-pilot-review.mjs';
@@ -554,6 +555,48 @@ try {
   assert.equal(verifyTrustExport(otherHealth, 'workflow-health', otherScope).workflow, 'checkout');
   assert.equal(verifyTrustExport(otherExport, 'trust-incident', otherScope).incident, otherIncident.id);
 
+  const { payload: otherCheckpoint } = openSignedEnvelope(otherHealth, 'workflow-health', [otherScope.coordinator]);
+  async function reviewPortfolio(health, name) {
+    const { payload: checkpoint } = openSignedEnvelope(health, 'workflow-health', [mainScope.coordinator]);
+    const from = otherCheckpoint.since;
+    const to = checkpoint.at;
+    const path = '/checkout/incident-window?' + new URLSearchParams({ from, to, includeCarryIn: 'true' });
+    const [window, incident, otherWindow, otherIncidentExport, latestOtherHealth] = await Promise.all([
+      read(reviewerAccess, root + path), read(reviewerAccess, root + incidentExport(fallbackIncident.id)),
+      otherApi(path), otherApi(incidentExport(otherIncident.id)), otherApi(healthExport),
+    ]);
+    const header = { schemaVersion: 1, evidenceClass: 'fixture', from, to };
+    const workflows = [
+      { verification, health, incidentWindow: window, incidents: [incident] },
+      { verification: otherVerification, health: latestOtherHealth, incidentWindow: otherWindow, incidents: [otherIncidentExport] },
+    ];
+    const roster = { ...header, workflows: [verification, otherVerification].map(config => ({
+      targetSha256: config.trust.targetSha256, workflow: 'checkout', verificationSha256: hash(config),
+    })) };
+    const report = verifyWorkflowPortfolio({ ...header, workflows }, Date.now(), { roster, requireEarlierSessions: true });
+    const portfolioDir = process.env.TRUSTSPAN_CONNECTED_PORTFOLIO_EVIDENCE;
+    if (portfolioDir) {
+      const scenario = join(portfolioDir, name);
+      mkdirSync(scenario, { recursive: true });
+      const write = (file, value) => {
+        writeFileSync(join(scenario, file), JSON.stringify(value));
+        return file;
+      };
+      const entries = workflows.map(({ incidents, ...entry }, index) => ({
+        ...Object.fromEntries(Object.entries(entry).map(([kind, data]) => [kind, write(index + '-' + kind + '.json', data)])),
+        incidents: [write(index + '-incident.json', incidents[0])],
+      }));
+      write('portfolio-input.json', { ...header, workflows: entries });
+      write('reviewer-roster.json', roster);
+    }
+    return report;
+  }
+  const openPortfolio = await reviewPortfolio(reviewerHealth, 'both-open');
+  assert.equal(openPortfolio.incidents.unresolvedAtWindowEnd, 2);
+  assert.equal(openPortfolio.incidents.carriedIn, 1);
+  assert.equal(openPortfolio.incidents.openedWithinWindow, 1);
+  assert.equal(openPortfolio.incidents.recoveredWithinWindow, 0);
+
   const checkoutScope = { target: manifest.targetId, root, incident: fallbackIncident.id };
   const isolatedScope = { target: otherManifest.targetId, root: otherRoot, incident: otherIncident.id };
   for (const [token, enrolled, outside] of [
@@ -588,6 +631,12 @@ try {
   await until('isolated checkout recovery', () => routedReceipts.some(item => item.route === 'isolated-checkout' &&
     item.event.id === otherIncident.id && item.event.kind === 'trust-incident-recovered'));
   assert.ok(routedReceipts.filter(item => item.event.id === otherIncident.id).every(item => item.route === 'isolated-checkout'));
+  const partiallyRecovered = await reviewPortfolio(await read(reviewerAccess, root + healthExport), 'one-recovered');
+  assert.equal(partiallyRecovered.incidents.unresolvedAtWindowEnd, 1);
+  assert.equal(partiallyRecovered.incidents.recoveredWithinWindow, 1);
+  assert.equal(partiallyRecovered.incidents.recoveryTimingSamples, 1);
+  assert.equal(partiallyRecovered.workflows.find(row => row.target === otherManifest.targetId).incidents[0].recovered, true);
+  assert.equal(partiallyRecovered.workflows.find(row => row.target === manifest.targetId).incidents[0].recovered, false);
   console.log('Two populated targets verified scoped inboxes, notification routing, signed exports, and read-only reviewer access.');
   await postProbe(payments.id);
   const fallbackRouting = await verifyRoutedRecovery(fallbackIncident, 'checkout-operations', 'checkout operations');
