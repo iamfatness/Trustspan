@@ -17,7 +17,7 @@ import { verifyCbom } from './trust-cbom.mjs';
 import { consumerAssociation, verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
 import { compliantRotationLive, exceptionRequest, orderRequest, rotationExposures, verifyRotationAuthorization } from './trust-emergency.mjs';
 import { validateTelemetryRules, verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
-import { verifyGraphImpact, verifyTargetGraphImpact } from './trust-graph.mjs';
+import { graphSourceReceiptKind, verifyGraphImpact, verifyGraphSourceReceipt, verifyTargetGraphImpact } from './trust-graph.mjs';
 import { azureVersionClients, issuerClientState, verifyIssuerApproval } from './trust-issuer-actions.mjs';
 import { verifyCertificateTransparencyReport } from './trust-certificate-transparency.mjs';
 import { keyPreparationSince, managedKeyClient, readyToRetire, retiresKey, verifyManagedKeyAction } from './trust-managed-key-actions.mjs';
@@ -185,7 +185,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   assert.ok(['workflow-rehearsal', 'workflow-health', 'trust-rollout', 'trust-impact', 'trust-incident', 'trust-transition', 'trust-runtime-report',
     'trust-consumer-report', 'trust-graph-impact', 'trust-target-graph-impact', 'issuer-action-report', 'managed-key-action-report', 'dns-change-report',
     'adcs-action-report', 'windows-fleet-report', 'windows-dns-report', 'iis-deployment-report', 'certificate-transparency-report', 'google-ca-report',
-    'trust-cbom', 'certificate-renewal-completion', incidentWindowKind].includes(kind),
+    'trust-cbom', 'certificate-renewal-completion', incidentWindowKind, graphSourceReceiptKind].includes(kind),
     'Unknown trust export kind');
   const { payload } = openSignedEnvelope(document, kind, [scope.coordinator]);
   assert.ok(Number.isFinite(Date.parse(payload.at)) && Date.parse(payload.at) <= now + 5000, 'Export time is invalid');
@@ -196,6 +196,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   if (kind === 'trust-transition') return verifyTransition(payload, scope);
   if (kind === 'trust-runtime-report') return verifyRuntimeReport(payload, scope);
   if (kind === 'trust-consumer-report') return verifyConsumerReport(payload, scope);
+  if (kind === graphSourceReceiptKind) return verifyGraphSourceReceipt(payload, scope);
   if (kind === 'trust-graph-impact') return verifyGraphImpact(payload, scope);
   if (kind === 'certificate-renewal-completion') {
     requireShape(payload, ['schemaVersion', 'kind', 'at', 'targetSha256', 'jobId', 'priorSchedule', 'nextSchedule', 'issuerEvidence']);

@@ -21,7 +21,12 @@ async function collect(filename) {
   const response = await fetch(new URL(path, url), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
     headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(document) });
   assert.ok(response.ok, 'Coordinator rejected graph snapshot with HTTP ' + response.status);
-  process.stdout.write('Submitted signed graph snapshot\n');
+  const { applied, coverage, disposition, receipt } = await response.json();
+  assert.equal(typeof applied, 'boolean', 'Coordinator did not return a graph ingestion result');
+  assert.ok(disposition === undefined || ['applied', 'duplicate', 'older'].includes(disposition) && applied === (disposition === 'applied'),
+    'Coordinator returned an inconsistent graph ingestion result');
+  process.stdout.write(JSON.stringify({ applied, coverage, disposition: disposition ?? (applied ? 'applied' : 'ignored'),
+    ...(receipt && { receipt }) }) + '\n');
 }
 
 try {
