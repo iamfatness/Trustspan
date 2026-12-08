@@ -123,6 +123,7 @@ export class TrustDecisions {
   }
 
   assess(check, rule, keys, now, since, maxAgeSeconds) {
+    const at = date(now);
     const expires = value => Number.isFinite(Date.parse(value)) ? date(Date.parse(value) + maxAgeSeconds * 1000) : null;
     const binding = check?.operationSha256 ? operationBinding(check) : null;
     const read = purpose => {
@@ -130,13 +131,15 @@ export class TrustDecisions {
         coverageExpiresAt: expires(since), evidence: null };
       if (!binding) return empty;
       const row = this.db.prepare('SELECT document,received_at FROM trust_verifier_events WHERE scope=? AND workflow=? AND version=? AND path=?' +
-        " AND stream=? AND operation=? AND purpose=? AND observed_at>=? AND received_at<=? ORDER BY result='unverified',observed_at DESC,event LIMIT 1")
-        .get(...binding, purpose, since, date(now));
+        " AND stream=? AND operation=? AND purpose=? AND observed_at BETWEEN ? AND ? AND received_at<=?" +
+        " ORDER BY result='unverified',observed_at DESC,event LIMIT 1")
+        .get(...binding, purpose, since, at, at);
       const coverage = () => {
         const last = this.db.prepare('SELECT e.observed_at FROM trust_verifier_events e JOIN trust_operation_checks c' +
           ' USING(scope,workflow,version,path,stream,operation) WHERE e.scope=? AND e.workflow=? AND e.version=? AND e.path=?' +
-          " AND e.stream=? AND e.purpose=? AND e.result<>'unverified' AND e.observed_at>=? AND e.received_at<=? AND c.observed_at>=?" +
-          ' ORDER BY e.observed_at DESC LIMIT 1').get(...binding.slice(0, -1), purpose, since, date(now), since);
+          " AND e.stream=? AND e.purpose=? AND e.result<>'unverified' AND e.observed_at BETWEEN ? AND ? AND e.received_at<=?" +
+          ' AND c.observed_at BETWEEN ? AND ? ORDER BY e.observed_at DESC LIMIT 1')
+          .get(...binding.slice(0, -1), purpose, since, at, at, since, at);
         return expires(last?.observed_at ?? since);
       };
       if (!row) return { ...empty, coverageExpiresAt: coverage() };

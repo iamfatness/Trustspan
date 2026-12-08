@@ -533,9 +533,10 @@ export class TrustOperations {
 
   evaluate(target, workflow, policy, now = Date.now(), since = '', lane = 'live') {
     const scope = this.scope(target);
+    const at = date(now);
     const discovery = this.snapshot(target)?.workflows.find(draft => draft.id === workflow.id);
     const check = this.db.prepare('SELECT document FROM trust_checks WHERE scope=? AND workflow=? AND version=? AND path=?' +
-      ' AND policy=? AND observed_at>=? ORDER BY observed_at DESC LIMIT 2');
+      ' AND policy=? AND observed_at>=? AND observed_at<=? ORDER BY observed_at DESC LIMIT 2');
     const paths = workflow.paths.map(path => {
       const enrollment = this.topology?.dnsEnrollment(target, workflow.id, path.id);
       const outcomeRule = workflow.outcomes?.[path.id];
@@ -550,7 +551,7 @@ export class TrustOperations {
       }
       const assess = location => {
         const observations = policy ? check.all(scope.selected.targetSha256, workflow.id, workflow.version, path.id,
-          checkStream(policy, lane, location?.id), since).map(row => {
+          checkStream(policy, lane, location?.id), since, at).map(row => {
           const document = parsed(row);
           return { document, ...openSignedEnvelope(document, 'workflow-check', scope.trust.evidenceKeys).payload };
         }) : [];
