@@ -689,6 +689,7 @@ async function handle(req, res) {
     if (req.method === 'GET' && !id) {
       return json(res, 200, { target, discovery: discovery.status(target), ...trust.view(target) });
     }
+    if (req.method === 'GET' && id === 'discovery-health' && !action) return json(res, 200, discovery.report(target));
     if (req.method === 'GET' && action === 'history') {
       const workflow = trust.workflow(target, id);
       return json(res, 200, trust.history(target, id, workflow.policy, url.searchParams.get('path')));

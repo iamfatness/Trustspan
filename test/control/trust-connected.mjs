@@ -98,7 +98,8 @@ const partnerCredential = id => seal({ ...partnerGrant, credentialSha256: hash(i
 let partnerRevoked = false;
 let acknowledgeOrders = true;
 let sampledPartnerTraces = false;
-  let unavailablePartnerTraces = false;
+let unavailablePartnerTraces = false;
+let unavailableCmdb = false;
 const delegatedAttempts = new Map();
 const checkoutGrant = { schemaVersion: 1, kind: 'fixture-grant', action: 'settle-order', actorSha256: hash('checkout-agent'),
   principalSha256: hash('checkout-customer'), issuerSha256: evidenceKeyId(grantIssuer.publicKey), audienceSha256: hash('settlement-audience') };
@@ -246,6 +247,7 @@ try {
       }
       if (url.pathname.startsWith('/api/now/table/')) {
         assert.equal(req.headers.authorization, 'Bearer sn-access');
+        if (unavailableCmdb) return res.writeHead(503).end('Fixture CMDB endpoint unavailable');
         const records = url.pathname.endsWith('/cmdb_rel_ci') ?
           [{ parent: reference('payments'), child: reference('settlement'), type: reference('depends') },
             { parent: reference('order-gateway'), child: reference('control-partner'), type: reference('depends') }] :
@@ -327,16 +329,21 @@ try {
       notifications: { webhook: { url: origin + '/route/isolated-checkout' } },
     },
   } });
-  child = spawn(process.execPath, ['src/release-server.mjs', config, files('state.sqlite')], {
+  const coordinatorOptions = {
     windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
     env: { ...process.env, TRUSTSPAN_INTEGRATIONS_CONFIG: integrations, TRUSTSPAN_PORT: String(port),
       TRUSTSPAN_HOST: '127.0.0.1', TRUSTSPAN_TLS_CERT: '', TRUSTSPAN_TLS_KEY: '', NODE_EXTRA_CA_CERTS: trusted.cert,
       TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: randomBytes(32).toString('hex'), TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS: origin,
       FIXTURE_DT_ID: 'fixture-dt', FIXTURE_SN_ID: 'fixture-sn', FIXTURE_SECRET: 'fixture-only', FIXTURE_WEBHOOK_TOKEN: 'fixture-webhook' },
-  });
-  childExit = once(child, 'exit');
-  child.stderr.on('data', value => { stderr += value; });
-  await until('coordinator', async () => (await fetch(base + '/health').catch(() => null))?.ok);
+  };
+  async function startCoordinator() {
+    stderr = '';
+    child = spawn(process.execPath, ['src/release-server.mjs', config, files('state.sqlite')], coordinatorOptions);
+    childExit = once(child, 'exit');
+    child.stderr.on('data', value => { stderr += value; });
+    await until('coordinator', async () => (await fetch(base + '/health').catch(() => null))?.ok);
+  }
+  await startCoordinator();
   const root = '/api/v1/trust-workflows/' + manifest.targetId;
   function request(token, path, data) {
     // Synchronous verifier commands can outlast the coordinator's idle keep-alive timeout.
@@ -2389,6 +2396,51 @@ try {
     mkdirSync(directory, { recursive: true });
     writeFileSync(join(directory, 'qualification.json'), JSON.stringify(qualification, null, 2) + '\n');
     writeFileSync(join(directory, 'verification.json'), JSON.stringify(verification, null, 2) + '\n');
+  }
+  const discoveryKind = 'trust-discovery-health';
+  const discoveryExport = root + '/discovery-health';
+  const getDiscovery = () => read(reviewerAccess, discoveryExport);
+  const discoveryReports = {};
+  async function captureDiscovery(name, status, reason) {
+    const previous = verifyTrustExport(await getDiscovery(), discoveryKind, verifying).lastAttempt;
+    await api('/discover', {});
+    const current = await until(name + ' discovery snapshot', async () => {
+      const view = await read(reviewerAccess, root);
+      return !view.discovery.refreshing && view.discovery.lastAttempt > previous ? view : null;
+    });
+    const document = await getDiscovery();
+    const report = verifyTrustExport(document, discoveryKind, verifying);
+    assert.deepEqual(report.coverage, { status, reason });
+    assert.deepEqual(report.coverage, current.discovery.coverage);
+    assert.equal(report.snapshotAt, current.snapshot.refreshedAt);
+    assert.doesNotMatch(JSON.stringify(report), /endpoint unavailable|dt-access|sn-access|https:\/\//);
+    discoveryReports[name] = document;
+    return report;
+  }
+  assert.equal((await request(otherOperatorAccess, discoveryExport)).status, 403);
+  const baselineDiscovery = await captureDiscovery('baseline', 'current', null);
+  unavailablePartnerTraces = true;
+  const partialDiscovery = await captureDiscovery('partial', 'partial', 'unavailable');
+  unavailablePartnerTraces = false;
+  unavailableCmdb = true;
+  const failedDiscovery = await captureDiscovery('failed', 'stale', 'refresh-failed');
+  assert.deepEqual(failedDiscovery.success, partialDiscovery.success);
+  child.kill();
+  await childExit;
+  await startCoordinator();
+  discoveryReports.restarted = await getDiscovery();
+  const restarted = verifyTrustExport(discoveryReports.restarted, discoveryKind, verifying);
+  assert.deepEqual(restarted, { ...failedDiscovery, at: restarted.at }, 'The coordinator must retain discovery health after restart');
+  unavailableCmdb = false;
+  const restoredDiscovery = await captureDiscovery('restored', 'current', null);
+  assert.equal(restoredDiscovery.failure.at, failedDiscovery.failure.at);
+  assert.notEqual(restoredDiscovery.success.snapshotSha256, baselineDiscovery.success.snapshotSha256);
+  if (process.env.TRUSTSPAN_DISCOVERY_HEALTH_EVIDENCE) {
+    const directory = process.env.TRUSTSPAN_DISCOVERY_HEALTH_EVIDENCE;
+    mkdirSync(directory, { recursive: true });
+    for (const [name, doc] of Object.entries({ verification, ...discoveryReports })) {
+      writeFileSync(join(directory, name + '.json'), JSON.stringify(doc) + '\n');
+    }
   }
   assert.deepEqual(fixtureErrors, []);
   if (process.env.TRUSTSPAN_CONNECTED_EVIDENCE) {

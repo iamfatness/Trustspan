@@ -36,6 +36,20 @@ function section(parent, title) {
   return block;
 }
 
+export function discoveryStatusSummary(discovery) {
+  const { coverage, refreshing, error, snapshotAt, failure } = discovery;
+  const descriptions = {
+    unconfigured: 'Dynatrace and ServiceNow are unconfigured.',
+    unknown: snapshotAt ? 'Saved topology has no verified freshness.' : 'Waiting for a successful discovery run.',
+    stale: 'Saved topology is stale.',
+    partial: 'Topology is available. Trace coverage is Unknown.',
+    current: 'Discovery is current.',
+  };
+  return [refreshing ? 'Refreshing Dynatrace and ServiceNow…' : null, descriptions[coverage?.status], error,
+    snapshotAt && 'Last successful discovery ' + new Date(snapshotAt).toLocaleString(),
+    failure && 'Last failed attempt ' + new Date(failure.at).toLocaleString()].filter(Boolean).join(' · ');
+}
+
 function perform(form, title, handler, { pending = 'Saving…', success = 'Saved.' } = {}) {
   const button = node(form, 'button', title);
   button.type = 'submit';
@@ -639,10 +653,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     const { entry = {}, dynatrace = {}, serviceNow = {} } = config;
     const discovery = view.discovery;
     const info = section(parent, 'Discovery status');
-    const description = discovery.refreshing ? 'Discovery is running.' : discovery.error ??
-      (discovery.lastAttempt ? 'Last checked ' + new Date(discovery.lastAttempt).toLocaleString() :
-        'Save a connection to start discovery.');
-    node(info, 'p', description, 'meta');
+    const status = node(info, 'p', discoveryStatusSummary(discovery), 'meta');
+    status.dataset.discoveryStatus = '';
+    status.setAttribute('role', 'status');
     if (discovery.configured) perform(node(info, 'form', '', 'trust-form'), 'Discover now', async () => {
       await api('discover', {});
       void refreshDiscovery();
@@ -779,9 +792,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const view = await api('integrations').catch(() => null);
       if (select.value !== selected || current !== generation || !view) return;
       if (!view.discovery.refreshing) {
-        const updated = root.querySelector('.trust-settings-section .meta');
-        if (updated) updated.textContent = view.discovery.error ?? (view.discovery.lastAttempt ?
-          'Last checked ' + new Date(view.discovery.lastAttempt).toLocaleString() : 'Waiting for discovery.');
+        const updated = root.querySelector('[data-discovery-status]');
+        if (updated) updated.textContent = discoveryStatusSummary(view.discovery);
         return;
       }
       await new Promise(resolve => setTimeout(resolve, 1000));
