@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
-import { verifyMonitoringRestoreSet } from '../../src/release-restore.mjs';
+import { verifyMonitoringRestoreRecovery, verifyMonitoringRestoreSet } from '../../src/release-restore.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 export function verifyMonitoringArchive(fixture, expectedSource) {
@@ -26,12 +26,20 @@ export function verifyMonitoringArchive(fixture, expectedSource) {
   assert.ok(incident.events[0].at < restoration.restoredAt);
   assert.ok(incident.events.at(-1).at > restoration.reconciledAt);
   assert.equal(incident.events.at(-1).open, false);
+  const recovery = payload.incidentBeforeRestore && verifyMonitoringRestoreRecovery(
+    payload.reports.find(item => item.target === 'external').report, payload.incidentBeforeRestore, payload.incident, external);
   return { evidenceClass: payload.evidenceClass, sourceRevision: payload.sourceRevision, snapshotSha256: payload.snapshot.sha256,
-    targets: restoration.targets.map(item => item.target), reconciliationMs: restoration.reconciliationMs, recoveryVerified: true };
+    targets: restoration.targets.map(item => item.target), reconciliationMs: restoration.reconciliationMs, recoveryVerified: true,
+    ...(recovery && { incidentContinuityVerified: true, recoveryMs: recovery.recoveryMs,
+      signedApplicationOutcomes: recovery.signedApplicationOutcomes }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const [report, source, ...extra] = process.argv.slice(2);
-  assert.ok(report && !extra.length, 'Usage: node test/control/verify-monitoring-archive.mjs evidence.json [source-commit]');
-  console.log(JSON.stringify(verifyMonitoringArchive(JSON.parse(readFileSync(report, 'utf8')), source)));
+  const [report, source, flag, ...extra] = process.argv.slice(2);
+  assert.ok(report && !extra.length && (!flag || flag === '--require-incident-continuity'),
+    'Usage: node test/control/verify-monitoring-archive.mjs evidence.json [source-commit] [--require-incident-continuity]');
+  const result = verifyMonitoringArchive(JSON.parse(readFileSync(report, 'utf8')), source);
+  if (flag) assert.ok(result.incidentContinuityVerified && result.signedApplicationOutcomes > 0,
+    'Missing signed incident continuity and recovered application outcome');
+  console.log(JSON.stringify(result));
 }

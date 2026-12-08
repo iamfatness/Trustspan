@@ -73,7 +73,7 @@ jobs:
             test/release-backup.mjs test/trust-decisions.mjs test/trust-operations.mjs test/trust-setup.mjs test/trust-integrations.mjs test/trust-portfolio.mjs \
             test/control/enterprise-trial.mjs test/control/estate-search.mjs test/control/estate-http-load.mjs test/control/estate-restore.mjs \
             test/control/trust-connected.mjs test/control/verify-partner-outage.mjs test/control/verify-rsa-matrix.mjs test/control/verify-delegated-action.mjs test/control/artifact-admission.mjs \
-            test/control/emergency-rotation.mjs test/control/verify-recovery-scenarios.mjs \
+            test/control/emergency-rotation.mjs test/control/verify-recovery-scenarios.mjs test/control/verify-monitoring-archive.mjs \
             test/control/issuer-actions.mjs test/control/adcs-actions.mjs test/control/windows-fleet.mjs test/control/nginx-deployment.mjs \
             test/control/bigip-deployment.mjs test/control/azure-gateway-deployment.mjs \
             test/control/cloudflare-edge-deployment.mjs \
@@ -202,7 +202,8 @@ jobs:
             TRUSTSPAN_RISK_FIXTURE_DIR="$RUNNER_TEMP/evidence/installed-advisory-routing" node fixtures/enterprise-risk-recommendation.mjs
             node test/control/estate-search.mjs
             TRUSTSPAN_ESTATE_SOAK_SECONDS=6 node test/control/estate-search.mjs --http --failover
-            node test/release-backup.mjs
+            TRUSTSPAN_MONITORING_RESTORE_SOURCE="$GITHUB_SHA" \
+              TRUSTSPAN_MONITORING_RESTORE_EVIDENCE="$RUNNER_TEMP/evidence/installed-monitoring-restore.json" node test/release-backup.mjs
             node test/trust-decisions.mjs
             node test/trust-operations.mjs
             TRUSTSPAN_PORTFOLIO_EVIDENCE="$RUNNER_TEMP/evidence/installed-workflow-portfolio" node test/trust-portfolio.mjs
@@ -266,6 +267,7 @@ jobs:
               node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-authorized-pilot-order --require-pilot-incident-window --require-control-outcome
               node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-coordinator-build --require-pilot-incident-window --require-control-outcome
               node test/control/verify-rsa-matrix.mjs /rsa "$1"
+              node test/control/verify-monitoring-archive.mjs /proof/installed-monitoring-restore.json "$1" --require-incident-continuity
               node test/control/verify-delegated-action.mjs /proof/delegated-agent-action.json "$1" --require-verifier-receipts
               node test/control/verify-reload-drill.mjs /proof/process-reload-drill.json "$1" --require-ca-impact
               node test/control/verify-reload-drill.mjs /proof/installed-process-reload-drill.json "$1" --require-ca-impact
@@ -307,6 +309,11 @@ jobs:
         with:
           name: trustspan-coordinator-upgrade
           path: ${{ runner.temp }}/coordinator-upgrade.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-monitoring-restore
+          path: ${{ runner.temp }}/evidence/installed-monitoring-restore.json
           if-no-files-found: error
   packaged-rsa:
     needs: build

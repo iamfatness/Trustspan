@@ -45,6 +45,13 @@ Automated resume covers settled snapshots whose release history matches the live
 
 Deployment reconciliation requires at least one enrolled deployment target and a verified journal for every enrolled deployment target.
 
+The candidate's `trustspan-monitoring-restore` CI artifact contains the newer synthetic backup and recovery packet. The installed kit can verify its original incident and signed application recovery offline.
+
+```sh
+node test/control/verify-monitoring-archive.mjs installed-monitoring-restore.json "$(cat SOURCE_COMMIT)" \
+  --require-incident-continuity
+```
+
 ## Measure stored workflow evidence
 
 Run the storage profile on a standalone backup, using its independently recorded SHA-256 and the coordinator configuration on the host. Supply the UTC boundary you want to evaluate for the selected target. The coordinator signs aggregate record and serialized payload byte counts. The report shows which observation records predate that boundary and separately measures retained incident events, checks, and responses. The expanded profile also counts advisory notification decisions and signed rollout promotion, dispatch, and completion records. Rollout records are assigned to the target that coordinated and signed the rollout.
@@ -94,7 +101,15 @@ node src/restore.mjs monitoring-report --config config.json --database restored.
 node src/restore.mjs verify-monitoring-report --evidence restore-report.json --verification verification.json
 ```
 
-The export reads the recorded restoration. Collect a separate signed incident export to measure recovery of the business workflow after monitoring resumes.
+To verify incident recovery across the restore, retain a signed export of the open incident from before the restore. After resuming monitoring, export the same incident once fresh evidence verifies recovery. Give the reviewer both exports, the signed reconciliation report for the affected target, and its trusted verification configuration.
+
+```sh
+node src/restore.mjs verify-monitoring-recovery --evidence restore-report.json \
+  --verification verification.json --incident-before open-incident.json \
+  --incident-after recovered-incident.json
+```
+
+The verifier checks that the same incident history, signed checkpoints and responder actions carried over. The incident must keep the same workflow revision and policy across the two exports. If the canary uses that workflow, its revision and policy must also match. The canary can use a separate standalone workflow on the same target. The final checkpoint must include post-reconciliation observations for each affected path or observer, including any enrolled application outcome and verifier decision. The output records both reconciliation time and time from reconciliation to verified recovery, along with the count of affected paths and observers backed by signed application outcomes. [M4 and M5 acceptance](trust-observability-plan.md#delivery-sequence)
 
 For a multi-target restore, export the full report set. The reviewer prepares `expected-targets.json` as a trusted JSON array containing the verification configuration for every expected monitoring target. The offline check requires one valid report per target and verifies that all reports refer to the same snapshot, hold, and reconciliation time.
 
