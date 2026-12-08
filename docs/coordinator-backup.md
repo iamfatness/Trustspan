@@ -47,6 +47,12 @@ Deployment reconciliation requires at least one enrolled deployment target and a
 
 The candidate's `trustspan-monitoring-restore` CI artifact contains the synthetic SQLite backup and its signed recovery packet. The installed kit can verify its original incident and signed application recovery offline.
 
+The separate `trustspan-installed-pvc-restore` artifact covers a Helm primary and standby on distinct Kubernetes persistent volume claims in owned staging. The primary archived an open checkout incident and stopped before the standby loaded the backup. The standby rejected a write and an incomplete set of approvals while held. Each enrolled target then passed an independent HTTPS canary with its own approval. The same checkout incident recovered after a fresh signed application outcome. The offline verifier checks the archived bytes, carried incident history, and measured reconciliation and recovery intervals. [M4 and M5 acceptance](trust-observability-plan.md#delivery-sequence)
+
+```sh
+node test/control/staging-monitoring-restore.mjs verify restore.json "$(cat SOURCE_COMMIT)" snapshot.sqlite
+```
+
 ```sh
 node test/control/verify-monitoring-archive.mjs installed-monitoring-restore.json "$(cat SOURCE_COMMIT)" \
   --require-incident-continuity --snapshot installed-monitoring-backup.sqlite

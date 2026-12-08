@@ -243,6 +243,11 @@ if [[ -n "${TRUSTSPAN_FAILED_UPGRADE_EVIDENCE:-}" ]]; then
   bash test/control/staging-failed-upgrade.sh "$state" "$chart_path" "$image"
 fi
 
+if [[ -n "${TRUSTSPAN_PVC_RESTORE_EVIDENCE:-}" ]]; then
+  mkdir -p "$TRUSTSPAN_PVC_RESTORE_EVIDENCE"
+  bash test/control/staging-monitoring-restore.sh "$state" "$chart_path" "$image"
+fi
+
 if [[ -n "${TRUSTSPAN_BASELINE_ARCHIVE:-}" ]]; then
   kill "$forward"
   wait "$forward" 2>/dev/null || true

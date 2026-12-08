@@ -84,7 +84,7 @@ jobs:
             test/control/google-ca.mjs \
             test/trust-telemetry.mjs test/control/verify-runtime-compromise.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs test/control/verify-reload-drill.mjs test/control/negotiated-transition.mjs \
             test/control/pinned-consumer.mjs test/control/verify-pinned-consumer.mjs test/control/staging-incident-routing.mjs \
-            test/control/staging-identity-rotation.mjs test/control/coordinator-upgrade.mjs \
+            test/control/staging-identity-rotation.mjs test/control/coordinator-upgrade.mjs test/control/staging-monitoring-restore.mjs \
             | tar -xf - -C "$RUNNER_TEMP/cli"
           (
             cd "$RUNNER_TEMP/cli"
@@ -266,6 +266,7 @@ jobs:
           TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE="$RUNNER_TEMP/evidence/installed-adapter-lifecycle" \
           TRUSTSPAN_IDENTITY_ROTATION_EVIDENCE="$RUNNER_TEMP/installed-identity-rotation.json" \
           TRUSTSPAN_FAILED_UPGRADE_EVIDENCE="$RUNNER_TEMP/installed-failed-upgrade.json" \
+          TRUSTSPAN_PVC_RESTORE_EVIDENCE="$RUNNER_TEMP/installed-pvc-restore" \
             bash test/coordinator-install.sh "$RUNNER_TEMP/fresh-install"
       - name: Verify acceptance evidence offline from the installed kit
         run: |
@@ -343,6 +344,18 @@ jobs:
         with:
           name: trustspan-installed-failed-upgrade
           path: ${{ runner.temp }}/installed-failed-upgrade.json
+          if-no-files-found: error
+      - name: Verify deployed storage restoration offline
+        run: |
+          docker run --rm --pull never --network none --read-only \
+            --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/installed-pvc-restore,dst=/proof,readonly" \
+            --workdir /kit --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
+            test/control/staging-monitoring-restore.mjs verify /proof/restore.json "$GITHUB_SHA" /proof/snapshot.sqlite
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-installed-pvc-restore
+          path: ${{ runner.temp }}/installed-pvc-restore/
           if-no-files-found: error
       - name: Verify installed incident routing offline
         run: |

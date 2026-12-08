@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { digest, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
+import { verificationScope } from '../../src/release-journal.mjs';
+import { gitCommit, requireShape } from '../../src/release-state.mjs';
+import { verifyMonitoringRestoreRecoverySnapshot, verifyMonitoringRestoreSet } from '../../src/release-restore.mjs';
+import { runTrustProbe } from '../../src/trust-probe.mjs';
+import { verifyTrustExport } from '../../src/trust-verify.mjs';
+
+const [mode, input, argument, snapshot, ...extra] = process.argv.slice(2);
+assert.ok(['prepare', 'held', 'canary', 'record', 'verify'].includes(mode) && input && argument && !extra.length);
+const readFile = file => JSON.parse(readFileSync(file, 'utf8'));
+const read = name => readFile(join(input, name));
+const write = (name, content) => writeFileSync(join(input, name), JSON.stringify(content) + '\n', { mode: 0o600 });
+const pem = name => readFileSync(join(input, name), 'utf8');
+const writePrivate = (name, value) => writeFileSync(join(input, name), value, { mode: 0o600 });
+const signers = () => generateKeyPairSync('ed25519', {
+  privateKeyEncoding: { format: 'pem', type: 'pkcs8' }, publicKeyEncoding: { format: 'pem', type: 'spki' },
+});
+const origin = 'https://localhost:28789';
+const storageKind = 'staging-monitoring-restore-storage';
+const primaryId = 'fixture';
+const peerId = 'fixture-peer';
+
+function prepare() {
+  const original = readFile(join(argument, 'config.json'));
+  const [primary] = original.targets;
+  const predecessorTrust = primary.verification.trust;
+  for (const file of ['ca.pem', 'coordinator-signing.key', 'observer-signing.key', 'application-signing.key',
+    'fixture-operator.token', 'fixture-reviewer.token']) writePrivate(file, readFileSync(join(argument, file)));
+  const approver = signers();
+  const peerApprover = signers();
+  const peerSigner = signers();
+  const peerObserver = signers();
+  writePrivate('fixture-approver.key', approver.privateKey);
+  writePrivate('fixture-peer-approver.key', peerApprover.privateKey);
+  writePrivate('fixture-peer-observer.key', peerObserver.privateKey);
+  writePrivate('peer-coordinator-signing.key', peerSigner.privateKey);
+  primary.verification.trust.approvalKeys = [approver.publicKey];
+  const peerManifest = { ...primary.verification.manifest, targetId: peerId };
+  const peer = { ...primary, coordinatorKeyPath: '/etc/trustspan/config/peer-coordinator-signing.key', verification: {
+    ...primary.verification, manifest: peerManifest, coordinatorKey: peerSigner.publicKey, trust: {
+      ...predecessorTrust, targetSha256: target(peerManifest).targetSha256, approvalKeys: [peerApprover.publicKey],
+      evidenceKeys: [peerObserver.publicKey, predecessorTrust.evidenceKeys[1]],
+    },
+  } };
+  original.targets.push(peer);
+  for (const principal of original.principals.filter(item => item.role !== 'collector')) principal.targets = [primaryId, peerId];
+  write('config.json', original);
+}
+
+async function verify(packet, revision, archive) {
+  assert.match(revision, gitCommit);
+  requireShape(packet, ['schemaVersion', 'verification', 'reports', 'before', 'held', 'recovered', 'storage']);
+  assert.equal(packet.schemaVersion, 1);
+  const scopes = new Map(packet.verification.map(config => [config.manifest.targetId, verificationScope(config)]));
+  assert.equal(packet.verification.length, 2);
+  assert.deepEqual([...scopes.keys()].sort(), [primaryId, peerId]);
+  const scope = scopes.get(primaryId);
+  const result = verifyMonitoringRestoreSet(packet.reports, scopes);
+  const { payload: storage } = openSignedEnvelope(packet.storage, storageKind, scope.trust.evidenceKeys.slice(0, 1));
+  requireShape(storage, ['schemaVersion', 'kind', 'at', 'evidenceClass', 'sourceRevision', 'targetSha256', 'snapshotSha256',
+    'sourceClaim', 'standbyClaim', 'sourceStoppedAt', 'heldWriteStatus', 'incompleteApprovalRejected']);
+  assert.equal(storage.schemaVersion, 1);
+  assert.equal(storage.evidenceClass, 'owned-staging');
+  assert.equal(storage.sourceRevision, revision);
+  assert.equal(storage.targetSha256, scope.selected.targetSha256);
+  assert.equal(storage.snapshotSha256, result.snapshotSha256);
+  assert.match(storage.sourceClaim, /^[a-f0-9-]{36}$/);
+  assert.match(storage.standbyClaim, /^[a-f0-9-]{36}$/);
+  assert.notEqual(storage.sourceClaim, storage.standbyClaim);
+  assert.equal(storage.heldWriteStatus, 409);
+  assert.equal(storage.incompleteApprovalRejected, true);
+  const report = packet.reports.find(item => item.target === primaryId).report;
+  const recovery = await verifyMonitoringRestoreRecoverySnapshot(report, packet.before, packet.recovered, scope, archive);
+  const [before, held, recovered] = [packet.before, packet.held, packet.recovered].map(document => {
+    verifyTrustExport(document, 'trust-incident', scope);
+    return openSignedEnvelope(document, 'trust-incident', [scope.coordinator]).payload;
+  });
+  assert.equal(held.id, before.id);
+  assert.deepEqual(held.events, before.events);
+  assert.deepEqual(held.actions, before.actions);
+  assert.deepEqual(held.checks, before.checks);
+  for (const incident of [before, held, recovered]) assert.equal(incident.coordinatorBuild?.sourceRevision, revision);
+  assert.ok([storage.sourceStoppedAt, storage.at].every(value => new Date(value).toISOString() === value));
+  assert.ok(before.at < storage.sourceStoppedAt && storage.sourceStoppedAt < result.restoredAt &&
+    result.restoredAt <= held.at && held.at < result.reconciledAt && recovered.at <= storage.at);
+  assert.ok(recovery.signedApplicationOutcomes > 0);
+  return { evidenceClass: storage.evidenceClass, sourceRevision: revision, targets: result.targets.map(item => item.target),
+    snapshotSha256: result.snapshotSha256, snapshotBytes: recovery.snapshotBytes, independentStandbyClaim: true,
+    heldWriteRejected: true, reconciliationMs: result.reconciliationMs, recoveryMs: recovery.recoveryMs,
+    incident: recovered.id, recoveryVerified: true };
+}
+
+async function captureHeld() {
+  const { verification } = read('config.json').targets[0];
+  const scope = verificationScope(verification);
+  const { payload: incident } = openSignedEnvelope(read('workflow-before.json'), 'trust-incident', [scope.coordinator]);
+  const incidentPath = origin + '/api/v1/trust-workflows/' + primaryId + '/' + incident.workflow + '/incident';
+  const rejected = await fetch(incidentPath, { method: 'POST', headers: {
+    authorization: 'Bearer ' + pem('fixture-operator.token'), 'content-type': 'application/json',
+  }, body: JSON.stringify({ incident: incident.id, request: randomUUID(), type: 'mitigation', note: 'Held standby write' }),
+  redirect: 'error', signal: AbortSignal.timeout(5000) });
+  assert.equal(rejected.status, 409);
+  const held = await fetch(incidentPath + '-export?id=' + incident.id, {
+    headers: { authorization: 'Bearer ' + pem('fixture-reviewer.token') }, redirect: 'error', signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(held.status, 200);
+  write('held-incident.json', await held.json());
+  write('held-write-status.json', rejected.status);
+}
+
+async function canary() {
+  const binding = read('bindings.json').canaries[argument];
+  assert.ok(binding, 'Choose an enrolled standby canary');
+  const probe = await runTrustProbe({ ...binding, url: origin + '/health', expectedStatus: 200,
+    expectedBodySha256: digest('{"status":"reconcile-only"}\n'), disallowedIdentities: [],
+    caFile: join(input, 'ca.pem'), signingKeyFile: join(input, argument === primaryId ? 'observer-signing.key' : 'fixture-peer-observer.key') });
+  console.log(JSON.stringify(probe));
+}
+
+if (mode === 'prepare') prepare();
+else if (mode === 'canary') await canary();
+else if (mode === 'held') await captureHeld();
+else if (mode === 'verify') console.log(JSON.stringify(await verify(readFile(input === '-' ? 0 : input), argument, snapshot)));
+else {
+  const verification = read('config.json').targets.map(entry => entry.verification);
+  const { selected } = verificationScope(verification[0]);
+  const storage = seal({ ...read('storage.json'), schemaVersion: 1, kind: storageKind, at: new Date().toISOString(),
+    targetSha256: selected.targetSha256, evidenceClass: 'owned-staging', sourceRevision: argument }, pem('observer-signing.key'));
+  const packet = { schemaVersion: 1, verification, reports: read('restore-reports.json'), before: read('workflow-before.json'),
+    held: read('held-incident.json'), recovered: read('workflow-recovered.json'), storage };
+  await verify(packet, argument, snapshot);
+  console.log(JSON.stringify(packet));
+}
