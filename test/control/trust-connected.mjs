@@ -20,6 +20,7 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
 import { approvePilotEnrollment, verifyPilotReview } from '../../src/trust-pilot-review.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
+import { cbomReference } from '../../src/trust-cbom.mjs';
 import { signWindowsStores } from '../../src/trust-windows-store.mjs';
 import partnerScenario from '../../fixtures/partner-outage.v1.json' with { type: 'json' };
 
@@ -1070,6 +1071,39 @@ try {
   observationTimestamp.value = mismatched.at;
   const mismatchedCbom = seal(mismatched, coordinator.privateKey);
   assert.throws(() => verifyCbomCoverage(mismatchedCbom, missingObserver, verifying), /CBOM TLS timestamp differs/);
+
+  const observedTls = coverage.pairs.find(pair => pair.transport?.publicKeyAlgorithm);
+  assert.ok(observedTls);
+  const { protocol, cipher, signatureOid, publicKeyAlgorithm, rsaBits, curve } = observedTls.transport;
+  const tlsRef = cbomReference(coverage.targetSha256, 'tls', { protocol, cipher });
+  const keyRef = cbomReference(coverage.targetSha256, 'algorithm', {
+    purpose: 'server-public-key', value: publicKeyAlgorithm, detail: { 'rsa-modulus-bits': rsaBits, curve },
+  });
+  for (const [ref, label] of [[tlsRef, 'Wrong cipher suite'], [keyRef, 'Wrong certificate public key']]) {
+    const disagreeingInventory = structuredClone(portableInventory);
+    disagreeingInventory.bom.components.find(component => component['bom-ref'] === ref).name = label;
+    assert.throws(() => verifyCbomCoverage(seal(disagreeingInventory, coordinator.privateKey), missingObserver, verifying),
+      /CBOM TLS component details differ/);
+  }
+  assert.ok(signatureOid);
+  const certificateRef = cbomReference(coverage.targetSha256, 'certificate', observedTls.certificateSha256);
+  const wrongSignatureLink = structuredClone(portableInventory);
+  const certificate = wrongSignatureLink.bom.components.find(component => component['bom-ref'] === certificateRef);
+  certificate.cryptoProperties.certificateProperties.signatureAlgorithmRef = keyRef;
+  assert.throws(() => verifyCbomCoverage(seal(wrongSignatureLink, coordinator.privateKey), missingObserver, verifying),
+    /CBOM certificate signature link differs/);
+
+  const staleObserver = coverage.pairs.find(pair => pair.tlsCoverage === 'unknown');
+  assert.equal(staleObserver.observer, internalVantage);
+  const staleRef = cbomReference(coverage.targetSha256, 'path', {
+    workflow: coverage.workflow, path: staleObserver.path, vantage: staleObserver.observer,
+  });
+  const wrongStaleCoverage = structuredClone(portableInventory);
+  const staleDependencies = wrongStaleCoverage.bom.dependencies.find(dependency => dependency.ref === staleRef);
+  if (staleDependencies) staleDependencies.dependsOn.push(tlsRef);
+  else wrongStaleCoverage.bom.dependencies.push({ ref: staleRef, dependsOn: [tlsRef] });
+  assert.throws(() => verifyCbomCoverage(seal(wrongStaleCoverage, coordinator.privateKey), missingObserver, verifying),
+    /CBOM claims a TLS protocol without a current observation/);
   await partnerApi('check', await probeInternal());
   assert.equal(verifyHealth(await partnerApi('health-export')).status, 'healthy');
   sampledPartnerTraces = false;
