@@ -246,6 +246,8 @@ node src/trust-verify.mjs certificate-renewal-completion renewal-completion.json
 
 The result includes both certificate fingerprints and their validity periods. The verifier checks the two schedule expiries against the signed certificates and recalculates the due and escalation times. `deadlineMet` says whether the schedule advanced before the predecessor certificate's actual expiry. When a lifetime limit is configured, the verifier also checks it against the signed replacement and reports `replacementLifetimeLimitMet`. The nested issuer report proves that the replacement was in use and that the required workflow checks passed at advancement. Jobs completed before signed records were introduced have no completion artifact. [Packaged shorter-lifetime fixture](candidate-package.md#verify-a-shorter-certificate-lifetime)
 
+The completion verifier derives timings from the approval acceptance, observed issuer result, retained probes, application and verifier receipts, and schedule advancement. It reports the first probe retained in the completion, the latest required probe observation or coordinator receipt, and the time until the owner advanced the schedule. It reports the number of required probes and receipts used in that calculation. An interval whose evidence timestamp falls outside the issuance-to-advancement window is Unknown. [Certificate delivery measures](certificate-deployment-plan.md#what-to-measure)
+
 This release queues approval requests with human dispatch. Automatic signing or deployment under preapproval requires staged qualification of the exact issuer and destination pair.
 
 ### Inspect Cloudflare edge certificates

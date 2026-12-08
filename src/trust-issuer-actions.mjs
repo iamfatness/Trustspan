@@ -1991,16 +1991,20 @@ export function azureVersionClients(proposal, observations, at, cutoff = '') {
   });
 }
 
+export function issuerImpactCheck(item, observations) {
+  const matching = observations.find(proof => proof.workflow === item.workflow && proof.version === item.version &&
+    (!item.policy || proof.policy === item.policy));
+  const path = matching?.paths.find(row => row.path.id === item.path);
+  return path && pathChecks(path).find(row => (row.vantage ?? null) === item.vantage);
+}
+
 export function issuerClientState(record, observations, unresolved) {
   if (record.status !== 'provider-applied' || unresolved.length || !record.proposal.impact.length) return 'unverified';
   if (record.proposal.action === 'disable-version') {
     return azureVersionClients(record.proposal, observations, record.at ?? observations[0]?.at, record.providerResult.at) ? 'verified' : 'unverified';
   }
   return record.proposal.impact.every(item => {
-    const matching = observations.find(proof => proof.workflow === item.workflow && proof.version === item.version &&
-      (!item.policy || proof.policy === item.policy));
-    const path = matching?.paths.find(row => row.path.id === item.path);
-    const check = path && pathChecks(path).find(row => (row.vantage ?? null) === item.vantage);
+    const check = issuerImpactCheck(item, observations);
     if (check?.status !== 'healthy' || check.observedAt <= record.providerResult.at || !check.identitySha256 ||
       check.identitySha256 === record.proposal.fingerprint || (check.outcome && check.outcome.observedAt <= record.providerResult.at) ||
       check.decisions?.some(decision => decision.observedAt <= record.providerResult.at)) return false;

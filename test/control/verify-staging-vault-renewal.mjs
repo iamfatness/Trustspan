@@ -88,10 +88,18 @@ export function verifyStagingVaultRenewal(packet, revision) {
   assert.ok(checkpoints.every(item => item.policy === health.policy));
   assert.ok(health.at >= completion.at && health.at <= stage.checkedAt);
   assert.deepEqual(pathChecks(health.paths.find(item => item.path.id === recovered.match.path))[0].outcome.evidence, recovered.check.outcome.evidence);
+  const { timing } = verified;
+  assert.equal(timing.requiredClientChecks, 1);
+  assert.equal(timing.requiredApplicationReceipts, 1);
+  assert.equal(timing.firstRetainedProbeAt, probe.observedAt);
+  assert.equal(timing.lastRequiredApplicationReceiptAt, recovered.check.outcome.receivedAt);
+  assert.equal(timing.latestRequiredEvidenceAt, timing.lastRequiredApplicationReceiptAt);
+  assert.ok(timing.issuerToFirstRetainedProbeMs < timing.issuerToLatestRequiredEvidenceMs &&
+    timing.issuerToLatestRequiredEvidenceMs <= timing.issuerToScheduleAdvancementMs);
   return { evidenceClass: stage.evidenceClass, sourceRevision: revision, vaultVersion: stage.vaultVersion, workflow: health.workflow,
     predecessorValiditySeconds: verified.predecessorValiditySeconds, replacementValiditySeconds: verified.replacementValiditySeconds,
     maximumReplacementLifetimeHours: verified.maximumReplacementLifetimeHours, rejectedLifetimeLimitHours: limit,
-    replacementFingerprint: verified.replacementFingerprint, sameOrderAcknowledged: true, deadlineMet: true };
+    replacementFingerprint: verified.replacementFingerprint, sameOrderAcknowledged: true, deadlineMet: true, timing };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

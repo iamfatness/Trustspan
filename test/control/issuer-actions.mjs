@@ -480,6 +480,14 @@ extendedKeyUsage = serverAuth
   assert.equal(nextSchedule.maximumReplacementLifetimeHours, maximumReplacementLifetimeHours);
   assert.ok(verifiedCompletion.replacementValiditySeconds < verifiedCompletion.predecessorValiditySeconds);
   assert.ok(verifiedCompletion.replacementExpiresAt > verifiedCompletion.predecessorExpiresAt);
+  const timing = verifiedCompletion.timing;
+  assert.equal(timing.requiredClientChecks, 1);
+  assert.equal(timing.requiredApplicationReceipts, 0);
+  assert.equal(timing.requiredVerifierReceipts, 0);
+  assert.equal(timing.lastRequiredApplicationReceiptAt, null);
+  assert.equal(timing.firstRetainedProbeAt, timing.latestRequiredEvidenceAt);
+  assert.ok(timing.approvalToIssuerConfirmationMs >= 0 && timing.issuerToFirstRetainedProbeMs > 0 &&
+    timing.issuerToScheduleAdvancementMs >= timing.issuerToLatestRequiredEvidenceMs);
   const restartedAfterCompletion = new CertificateRenewals(trust, lifecycle, actions, setup, () => true);
   restartedAfterCompletion.tick([target], pastExpiry + 35_000);
   assert.equal(renewalNotices().filter(item => item.renewalJob === job.id).length, 2);
@@ -494,6 +502,17 @@ extendedKeyUsage = serverAuth
   assert.equal(Object.hasOwn(completedJob, 'completion'), false);
   assert.throws(() => renewals.configure(target, operator, advance), /Renewal policy changed/);
   const { payload: completedPayload } = openSignedEnvelope(completion, 'certificate-renewal-completion', [scope.coordinator]);
+  const { payload: aheadClock } = openSignedEnvelope(completedPayload.issuerEvidence, 'issuer-action-report', [scope.coordinator]);
+  const check = aheadClock.observations[0].paths[0];
+  const { payload: aheadProbe } = openSignedEnvelope(check.evidence, 'workflow-check', scope.trust.evidenceKeys);
+  aheadProbe.observedAt = new Date(Date.parse(completedPayload.at) + 1000).toISOString();
+  check.observedAt = aheadProbe.observedAt;
+  check.evidence = seal(aheadProbe, probeKey.privateKey);
+  const clockSkewed = seal({ ...completedPayload, issuerEvidence: seal(aheadClock, coordinator.privateKey) }, coordinator.privateKey);
+  const skewedTiming = verifyTrustExport(clockSkewed, 'certificate-renewal-completion', scope).timing;
+  assert.equal(skewedTiming.issuerToFirstRetainedProbeMs, null);
+  assert.equal(skewedTiming.issuerToLatestRequiredEvidenceMs, null);
+  assert.equal(skewedTiming.issuerToScheduleAdvancementMs, timing.issuerToScheduleAdvancementMs);
   const { revision: ignoredRevision, ...wrongSchedule } = completedPayload.nextSchedule;
   wrongSchedule.fingerprint = hash('unverified replacement');
   const wrongReplacement = seal({ ...completedPayload,

@@ -31,7 +31,7 @@ Sequence by evidence gates. The first candidate slice uses an existing PKI issue
 
 Record approval-to-issuance time, issuance-to-first-observed deployment time, time to full workflow verification, and time to verified rollback when one occurs. Capture pending and unverified paths, duplicate dispatch attempts, and the share of upcoming expiries with a healthy renewal path. Publish denominators and observation windows with the results. Set service targets after representative pilot measurements.
 
-For a completed renewal, compare the predecessor and replacement validity periods and check whether the verified schedule advancement beat the predecessor certificate's expiry. The signed completion record retains the prior schedule and the exact replacement evidence after the next cycle is enrolled. [Offline verification](trust-operations.md#schedule-a-certificate-renewal)
+For a completed renewal, compare the predecessor and replacement validity periods and check whether the verified schedule advancement beat the predecessor certificate's expiry. The signed completion record retains the prior schedule and exact replacement evidence. The verifier uses those checkpoints to measure approval to observed issuance, issuance to the first retained probe, issuance to all required evidence, and issuance to schedule advancement. [Offline verification](trust-operations.md#schedule-a-certificate-renewal)
 
 ## Initial scope decisions
 
