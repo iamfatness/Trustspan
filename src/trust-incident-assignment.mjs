@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { hash, identifier, requireShape } from './release-state.mjs';
+import { pathChecks } from './trust-vantages.mjs';
 
 export const incidentResponseRequest = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 export const incidentSupportGroup = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
@@ -8,6 +9,26 @@ export function assignmentNotice(target, event, action) {
   return { kind: 'trust-incident-reassigned', target, id: event.id, workflow: event.workflow, name: event.name, at: action.at,
     recipients: [action.group.id], assignment: { request: action.request, group: action.group },
     findings: [{ from: 'Incident response', to: action.group.name, status: 'reassigned' }] };
+}
+
+export function verifyOpeningOwnership(event, checkpoint) {
+  if (!checkpoint || !event.findings?.length) return [];
+  const paths = new Map(checkpoint.paths.map(item => [item.path.id, item]));
+  const owners = [];
+  for (const finding of event.findings) {
+    const path = paths.get(finding.path);
+    const vantage = finding.vantage ?? null;
+    assert.ok(path && pathChecks(path).some(check => (check.vantage ?? null) === vantage && check.status === finding.status),
+      'Incident finding differs from the signed opening path or observer');
+    if (typeof path.owner?.id !== 'string' || !path.owner.id) continue;
+    assert.equal(finding.supportGroup?.id, path.owner.id, 'Incident finding support group differs from signed opening health');
+    owners.push({ path: finding.path, vantage, group: path.owner, source: path.ownerSource ?? null });
+  }
+  if (owners.length === event.findings.length) {
+    assert.deepEqual(event.recipients, [...new Set(owners.map(item => item.group.id))].sort(),
+      'Incident opening recipients differ from the verified support groups');
+  }
+  return owners;
 }
 
 export function verifyIncidentAssignments(payload, target) {

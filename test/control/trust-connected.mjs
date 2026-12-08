@@ -416,6 +416,17 @@ try {
     return evidence;
   };
   const reassignedRouting = await verifyRoutedRecovery(opened, 'payments-on-call', 'payments on-call');
+  const evidenceScope = verificationScope(verification);
+  const verifiedOwners = verifyIncidentMetrics(reassignedRouting, evidenceScope).openingNoticeOwners;
+  assert.deepEqual(verifiedOwners.map(item => [item.path, item.group.id, item.source]), [[payments.id, ciId('payments on-call'), 'path']]);
+  const { payload: outdatedRoute } = openSignedEnvelope(reassignedRouting, 'trust-incident', [evidenceScope.coordinator]);
+  outdatedRoute.deliveries = [];
+  outdatedRoute.events[0].recipients = [ciId('payments operations')];
+  assert.throws(() => verifyTrustExport(seal(outdatedRoute, coordinator.privateKey), 'trust-incident', evidenceScope),
+    /opening recipients differ from the verified support groups/);
+  outdatedRoute.events[0].findings[0].supportGroup = { id: ciId('payments operations'), name: 'Payments operations' };
+  assert.throws(() => verifyTrustExport(seal(outdatedRoute, coordinator.privateKey), 'trust-incident', evidenceScope),
+    /finding support group differs from signed opening health/);
 
   paymentsSupport = null;
   await api('/discover', {});
@@ -509,6 +520,9 @@ try {
   console.log('Two populated targets verified scoped inboxes, notification routing, signed exports, and read-only reviewer access.');
   await postProbe(payments.id);
   const fallbackRouting = await verifyRoutedRecovery(fallbackIncident, 'checkout-operations', 'checkout operations');
+  const fallbackOwners = verifyIncidentMetrics(fallbackRouting, evidenceScope).openingNoticeOwners;
+  assert.deepEqual(fallbackOwners.map(item => [item.path, item.group.id, item.source]),
+    [[payments.id, ciId('checkout operations'), 'workflow-fallback']]);
   paymentsSupport = 'payments on-call';
   await api('/discover', {});
   await until('restored payments support group', async () => {
