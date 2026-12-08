@@ -312,9 +312,16 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         title.focus();
         const selections = counts => ['legacy', 'successor', 'hybrid', 'other', 'unknown'].map(key => counts[key] + ' ' + key).join(' · ');
         const results = counts => ['succeeded', 'failed', 'inconclusive'].map(key => counts[key] + ' ' + key).join(' · ');
-        node(output, 'p', report.totals.attempts + (report.totals.attempts === 1 ? ' attempt · ' : ' attempts · ') + selections(report.totals), 'meta');
-        node(output, 'p', results(report.totals), 'meta');
-        const list = node(output, 'ul', '', 'trust-paths');
+        if (report.excludedSshPaths?.length) {
+          const count = report.excludedSshPaths.length;
+          node(output, 'p', count === 1 ? '1 enrolled SSH path is outside TLS transition coverage.' :
+            count + ' enrolled SSH paths are outside TLS transition coverage.', 'meta');
+        }
+        if (report.cohorts.length) {
+          node(output, 'p', report.totals.attempts + (report.totals.attempts === 1 ? ' attempt · ' : ' attempts · ') + selections(report.totals), 'meta');
+          node(output, 'p', results(report.totals), 'meta');
+        } else node(output, 'p', 'TLS transition readiness does not apply to this workflow.', 'meta');
+        const list = report.cohorts.length ? node(output, 'ul', '', 'trust-paths') : null;
         for (const cohort of report.cohorts) {
           const item = node(list, 'li', '', 'trust-path');
           node(item, 'strong', [cohort.from + ' → ' + cohort.to, cohort.vantage].filter(Boolean).join(' · '));

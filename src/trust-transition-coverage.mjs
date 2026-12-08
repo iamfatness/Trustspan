@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, requireShape } from './release-state.mjs';
-import { credentialTransitionProfile } from './trust-transitions.mjs';
+import { credentialTransitionProfile, sshTransitionExclusions } from './trust-transitions.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 function reviewReadiness(report, health, criteria) {
@@ -46,7 +46,8 @@ function reviewReadiness(report, health, criteria) {
   });
   const reasons = report.from === report.lowerBound ? [] : ['window-predates-monitoring'];
   const aggregate = adoption(cohorts.reduce((sum, item) => sum + item.successfulAcceptedAttempts, 0), report.totals.attempts);
-  return { status: reasons.length || cohorts.some(item => item.reasons.length) ? 'hold' : 'meets-criteria',
+  const status = !cohorts.length ? 'not-applicable' : reasons.length || cohorts.some(item => item.reasons.length) ? 'hold' : 'meets-criteria';
+  return { status,
     assessedAt: health.at, workflowHealthStatus: health.state, criteria, criteriaSha256: hash(criteria), aggregate, reasons, cohorts };
 }
 
@@ -65,7 +66,13 @@ export function verifyTransitionCoverage(transition, workflowHealth, scope, now 
 
   const pair = (path, observer) => JSON.stringify([path, observer]);
   const profile = credentialTransitionProfile(report.purpose);
-  const paths = health.paths.filter(({ path }) => !profile || health.requiredDecisions?.[path.id]?.profile === profile);
+  const { excludedSshPaths } = report;
+  if (excludedSshPaths !== undefined) {
+    assert.deepEqual(excludedSshPaths, sshTransitionExclusions(health.paths.map(item => item.path), health.requiredLocations),
+      'Transition SSH exclusions differ from the signed workflow');
+  }
+  const excluded = new Set(excludedSshPaths);
+  const paths = health.paths.filter(({ path }) => profile ? health.requiredDecisions?.[path.id]?.profile === profile : !excluded.has(path.id));
   if (profile) {
     const rules = Object.fromEntries(paths.map(({ path }) => [path.id, health.requiredDecisions[path.id]]));
     assert.deepEqual(report.decisionRules, rules, 'Transition verifier rules differ from the signed workflow');
@@ -98,7 +105,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const result = verifyTransitionCoverage(read(transition), read(workflowHealth), verificationScope(read(verification)),
       Date.now(), criteria === undefined ? undefined : read(criteria));
     console.log(JSON.stringify(result));
-    if (result.readiness?.status === 'hold') process.exitCode = 1;
+    if (result.readiness && result.readiness.status !== 'meets-criteria') process.exitCode = 1;
   } catch (error) {
     console.error(error.message.split('\n')[0]);
     process.exitCode = 2;
