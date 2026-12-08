@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 
 const hour = 3_600_000;
@@ -71,6 +72,7 @@ export class CertificateRenewals {
     const scope = this.setup.scope(target);
     return this.trust.transaction(() => {
       const previous = this.#policy(scope, input.lineage);
+      let completion;
       assert.equal(previous?.revision ?? null, input.revision, 'Renewal policy changed. Reload it before saving.');
       if (previous) {
         assert.equal(previous.owner, principal.id, 'Only the enrolled owner can revise the renewal schedule');
@@ -80,9 +82,11 @@ export class CertificateRenewals {
           const action = last && this.#action(target, last);
           assert.ok(action?.status === 'provider-applied' && action.providerResult?.fingerprint === input.fingerprint,
             'Advance the lineage using the exact leaf issued by its last approved renewal');
-          assert.equal(this.actions.report(target, action.proposal.id, now).client, 'verified',
+          const issuerReport = this.actions.report(target, action.proposal.id, now);
+          assert.equal(issuerReport.client, 'verified',
             'Verify the renewed leaf on the enrolled client paths before advancing its schedule');
           assert.ok(enrolled.certificate.expiresAt > previous.expiresAt, 'The new leaf must extend the lineage expiry');
+          completion = { job: last, issuerEvidence: issuerReport.evidence };
         }
       }
       const expiresAt = enrolled.certificate.expiresAt;
@@ -91,6 +95,14 @@ export class CertificateRenewals {
         leadHours: input.leadHours, escalationHours: input.escalationHours,
         dueAt: iso(Date.parse(expiresAt) - input.leadHours * hour), escalationAt: iso(Date.parse(expiresAt) - input.escalationHours * hour) };
       const policy = { ...value, revision: hash({ value, prior: previous?.revision ?? null }) };
+      if (completion) {
+        const { job, issuerEvidence } = completion;
+        const at = iso(now);
+        const evidence = seal({ schemaVersion: 1, kind: 'certificate-renewal-completion', at, targetSha256: scope,
+          jobId: job.id, priorSchedule: previous, nextSchedule: policy, issuerEvidence }, this.trust.scope(target).privateKey);
+        this.db.prepare('UPDATE trust_certificate_renewal_jobs SET document=? WHERE scope=? AND id=?')
+          .run(JSON.stringify({ ...job, completion: { at, evidence } }), scope, job.id);
+      }
       this.db.prepare('INSERT INTO trust_certificate_renewal_policies VALUES (?,?,?,?,?) ' +
         'ON CONFLICT(scope,lineage) DO UPDATE SET fingerprint=excluded.fingerprint,document=excluded.document')
         .run(scope, policy.lineage, policy.provider, policy.fingerprint, JSON.stringify(policy));
@@ -128,12 +140,12 @@ export class CertificateRenewals {
     const byLineage = new Map(policies.map(policy => [policy.lineage, policy]));
     const jobs = this.db.prepare('SELECT document FROM trust_certificate_renewal_jobs WHERE scope=? ORDER BY expires_at DESC LIMIT 200')
       .all(scope).map(({ document }) => {
-        const job = JSON.parse(document);
+        const { completion, ...job } = JSON.parse(document);
         const policy = byLineage.get(job.lineage);
         const action = this.#action(target, job);
         const current = policy?.expiresAt === job.expiresAt && policy.fingerprint === job.fingerprint;
-        const clientVerified = action?.status === 'provider-applied' && (!current ||
-          this.actions.report(target, action.proposal.id, now).client === 'verified');
+        const clientVerified = Boolean(completion) || (action?.status === 'provider-applied' && (!current ||
+          this.actions.report(target, action.proposal.id, now).client === 'verified'));
         const escalation = !current || clientVerified ? null :
           now >= Date.parse(job.expiresAt) ? 'expired' : now >= Date.parse(policy.escalationAt) ? 'urgent' : null;
         let blocked = false;
@@ -146,9 +158,18 @@ export class CertificateRenewals {
         const status = clientVerified ? 'client-verified' : action?.status === 'provider-applied' ? 'issued-awaiting-client' :
           action?.status ?? (blocked ? 'issuer-review-required' : 'awaiting-csr');
         return { ...job, owner: policy?.owner ?? null, current, escalation, status,
+          ...(completion && { completedAt: completion.at }),
           actionId: action?.proposal?.id ?? null, replacementFingerprint: action?.providerResult?.fingerprint ?? null };
       });
     return { policies, jobs };
+  }
+
+  evidence(target, id) {
+    assert.match(id, sha256, 'Choose a renewal job');
+    const job = this.#job(this.setup.scope(target), id);
+    assert.ok(job, 'Unknown renewal job for this target');
+    assert.ok(job.completion?.evidence, 'This job has no signed renewal completion record');
+    return job.completion.evidence;
   }
 
   async propose(target, principal, id, input, now = Date.now()) {

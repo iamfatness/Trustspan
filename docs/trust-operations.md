@@ -213,6 +213,17 @@ Under **Issuer lifecycle**, open a current Vault PKI or CertCentral leaf with re
 
 In **Scheduled certificate renewals**, the owner attaches the destination's CSR to a due job. This creates the same independently approved issuer action used for a manual replacement. A confirmed issuance keeps the job in **Issued awaiting client** until fresh signed checks verify the exact replacement and the enrolled workflow. The queue flags urgent or expired certificates while those checks are pending. To schedule the next cycle, enroll the verified replacement under the same lineage ID.
 
+When the owner advances a schedule, the coordinator retains the completed job's signed issuer and client evidence with both schedule revisions. Find the completed job ID and its `completedAt` field in `renewals.jobs` from `GET /api/v1/trust-settings/{target}/issuers`. Download the record with a target-scoped token and verify it offline with the trusted target configuration.
+
+```sh
+curl --fail --silent --show-error -H "Authorization: Bearer $TRUSTSPAN_TOKEN" \
+  "$TRUSTSPAN_ORIGIN/api/v1/trust-settings/$TRUSTSPAN_TARGET/issuer-renewal?operation=evidence&id=$TRUSTSPAN_RENEWAL_JOB_ID" \
+  -o renewal-completion.json
+node src/trust-verify.mjs certificate-renewal-completion renewal-completion.json verification.json
+```
+
+The result includes both certificate fingerprints and their signed validity periods. `deadlineMet` says whether the schedule advanced before the predecessor certificate's actual expiry. The nested issuer report proves that the replacement was in use and that the required workflow checks passed at advancement. Jobs completed before signed records were introduced have no completion artifact.
+
 This release queues approval requests with human dispatch. Automatic signing or deployment under preapproval requires staged qualification of the exact issuer and destination pair.
 
 ### Inspect Cloudflare edge certificates

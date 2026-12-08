@@ -402,6 +402,9 @@ async function handle(req, res) {
       if (action === 'certificate-transparency-report') return json(res, 200, issuerLifecycle.ctReport(target, url.searchParams.get('source')));
       if (action === 'google-ca-report') return json(res, 200, issuerLifecycle.googleCaReport(target, url.searchParams.get('source')));
       if (action === 'issuer-action') return json(res, 200, issuerActions.report(target, url.searchParams.get('id')));
+      if (action === 'issuer-renewal' && url.searchParams.get('operation') === 'evidence') {
+        return json(res, 200, certificateRenewals.evidence(target, url.searchParams.get('id')));
+      }
       if (action === 'adcs-action') return json(res, 200, adcsActions.report(target, url.searchParams.get('id')));
     }
     if (req.method === 'POST') {
