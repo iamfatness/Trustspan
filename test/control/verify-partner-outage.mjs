@@ -193,6 +193,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   let connectorIngressVerified = false;
   let ciOwnershipVerified = false;
   let approvedOrderVerified = false;
+  let approvedOpeningVerified = false;
   let coordinatorBuildVerified = false;
   if (report.baselineHealth) {
     const enrollment = { schemaVersion: report.pendingGraph ? 2 : 1, targetSha256: scope.selected.targetSha256, workflow: manifest.workflow,
@@ -252,6 +253,10 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
         assert.equal(pilot.approvedOrderVerified, true);
         assert.equal(pilot.approvedOrder.operationSha256, restored.operationSha256);
         approvedOrderVerified = true;
+        if (payload.approvedOrder.failureOperationSha256) {
+          assert.equal(pilot.openingFailure.operationSha256, payload.approvedOrder.failureOperationSha256);
+          approvedOpeningVerified = true;
+        }
       }
       if (payload.coordinatorBuild) {
         assert.equal(pilot.coordinatorBuildVerified, true);
@@ -273,6 +278,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     ...(connectorIngressVerified && { connectorIngressVerified }),
     ...(ciOwnershipVerified && { ciOwnershipVerified }),
     ...(approvedOrderVerified && { approvedOrderVerified }),
+    ...(approvedOpeningVerified && { approvedOpeningVerified }),
     ...(coordinatorBuildVerified && { coordinatorBuildVerified }),
     ...(signedEnrollmentVerified && { signedEnrollmentVerified, evidenceClass: scenario.evidenceClass }) };
 }
@@ -336,6 +342,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     }
     if (requireApprovedOrder) {
       assert.ok(result.approvedOrderVerified && bundleReview.approvedOrderVerified, 'Missing verified approval for the pilot order and window');
+      assert.ok(result.approvedOpeningVerified && bundleReview.openingFailure, 'Missing signed probe for the approved opening failure');
       if (scenario.schemaVersion === 2) assert.equal(bundleReview.connectorReview.smartscapeIngressVerified, true);
     }
     if (requireBuild) {

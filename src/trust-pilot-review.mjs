@@ -85,8 +85,14 @@ function openPilotEnrollment(document, scope) {
   if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
   if (Object.hasOwn(payload, 'approvedOrder')) {
     const { approvedOrder } = payload;
-    requireShape(approvedOrder, ['operationSha256', 'from', 'to']);
+    const hasFailureOperation = Object.hasOwn(approvedOrder, 'failureOperationSha256');
+    requireShape(approvedOrder, ['operationSha256', 'from', 'to', ...(hasFailureOperation ? ['failureOperationSha256'] : [])]);
     assert.match(approvedOrder.operationSha256, sha256, 'Supply the authorized opaque pilot operation reference');
+    if (hasFailureOperation) {
+      assert.match(approvedOrder.failureOperationSha256, sha256, 'Supply the authorized opaque failure operation reference');
+      assert.notEqual(approvedOrder.failureOperationSha256, approvedOrder.operationSha256,
+        'Use distinct operation references for the controlled failure and the order submission');
+    }
     for (const timestamp of [approvedOrder.from, approvedOrder.to]) {
       const millis = Date.parse(timestamp);
       assert.ok(Number.isFinite(millis) && new Date(millis).toISOString() === timestamp, 'Supply the approved order window in UTC');
@@ -124,7 +130,10 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
     ...(Object.hasOwn(plan, 'destinations') ? ['destinations'] : []),
     ...(Object.hasOwn(plan, 'approvedOrder') ? ['approvedOrder'] : []),
     ...(Object.hasOwn(plan, 'coordinatorBuild') ? ['coordinatorBuild'] : [])]);
-  if (plan.evidenceClass === 'live-customer') assert.ok(plan.approvedOrder, 'Live pilot enrollment requires an approved test order and window');
+  if (plan.evidenceClass === 'live-customer') {
+    assert.ok(plan.approvedOrder, 'Live pilot enrollment requires an approved test order and window');
+    assert.ok(plan.approvedOrder.failureOperationSha256, 'Live pilot enrollment requires an approved failure operation');
+  }
   const document = seal({ ...plan, schemaVersion: 1, kind: 'trust-pilot-enrollment', approvedAt: new Date(now).toISOString() }, key);
   openPilotEnrollment(document, scope);
   return document;
@@ -152,6 +161,7 @@ function checkPilotEnrollment(document, authorization, preflights, scope, requir
     assert.ok(approval.destinations, 'Live pilot verification requires approved notification destinations');
     assert.ok(connectorReview.ciOwnership, 'Live pilot enrollment requires per-CI ServiceNow ownership records');
     assert.ok(approval.approvedOrder, 'Live pilot enrollment requires an approved test order and window');
+    assert.ok(approval.approvedOrder.failureOperationSha256, 'Live pilot enrollment requires an approved failure operation');
   }
   assert.equal(connectorReview.ingressCorrelation, 'matched',
     `Pilot ingress correlation is ${connectorReview.ingressCorrelation}. Compare the Smartscape service with the entry CI.`);
@@ -248,7 +258,11 @@ export function verifyPilotReview(plan, {
         'Pilot checkpoint routing differs from ServiceNow for the ' + role + ' path');
     }
   }
-  [initial, waiting, ...incident.checks].forEach(verifyBuild);
+  for (const checkpoint of [initial, waiting, ...incident.checks]) {
+    verifyBuild(checkpoint);
+    assert.equal(checkpoint.since, initial.since, 'Pilot checkpoints belong to different monitoring sessions');
+    assert.equal(checkpoint.maxAgeSeconds, initial.maxAgeSeconds, 'Pilot checkpoints use different observation freshness windows');
+  }
   for (const snapshot of [initial, waiting, firstCheck, finalCheck]) {
     verifyScope({ ...snapshot, workflow: snapshot.workflow ?? incident.workflow });
     verifySnapshotPaths(snapshot);
@@ -257,7 +271,7 @@ export function verifyPilotReview(plan, {
   assert.ok(initial.at <= opening.at && opening.at <= waiting.at && waiting.at <= closure.at, 'Pilot snapshots are out of order');
   assert.ok(!initial.incident?.open);
   assert.deepEqual(waiting.incident, { id: incident.id, open: true });
-  assert.equal(checkAt(initial, paths.partner).status, 'healthy');
+  assert.equal(initial.state, 'healthy', 'Pilot baseline requires a healthy workflow with fresh evidence');
   assert.ok(opening.findings.some(finding => finding.path === paths.partner.path &&
     (finding.vantage ?? null) === paths.partner.observer && finding.supportGroup?.id === enrollment.supportGroup &&
     ['broken', 'policy-violation'].includes(finding.status)), 'The incident did not record the partner failure and assigned support group');
@@ -280,11 +294,22 @@ export function verifyPilotReview(plan, {
   assert.ok(recovered.outcome.observedAt >= waiting.at && recovered.outcome.observedAt <= closure.at,
     'The order acknowledgment is outside the recovery interval');
   const approvedOrder = approval?.approvedOrder;
+  let openingFailure;
   if (approvedOrder) {
     assert.equal(partial.operationSha256, approvedOrder.operationSha256, 'Pilot evidence belongs to another approved order');
     assert.ok([affectedPartner.since, opening.at, partial.observedAt, recovered.outcome.observedAt]
       .every(time => time >= approvedOrder.from && time <= approvedOrder.to),
     'Partner order evidence is outside the approved order window');
+    if (approvedOrder.failureOperationSha256) {
+      const failure = checkAt(firstCheck, paths.partner);
+      assert.ok(failure.evidence && failure.operationSha256 === approvedOrder.failureOperationSha256,
+        'The incident-opening probe refers to a different failure operation');
+      assert.ok(failure.observedAt >= initial.at && failure.observedAt >= approvedOrder.from &&
+        failure.observedAt <= opening.at && failure.observedAt <= approvedOrder.to,
+        'The incident-opening probe is outside the approved failure interval');
+      openingFailure = { path: paths.partner.path, observer: paths.partner.observer, operationSha256: failure.operationSha256,
+        observedAt: failure.observedAt, probeSha256: hash(failure.evidence) };
+    }
   }
 
   const { graph, input } = signed(dependencyGraph, 'trust-graph-impact');
@@ -314,6 +339,8 @@ export function verifyPilotReview(plan, {
   if (pendingGraph) {
     const { graph: during, input } = signed(pendingGraph, 'trust-graph-impact');
     verifyScope(during);
+    assert.equal(during.monitoringSince, initial.since, 'Pending graph belongs to another monitoring session');
+    assert.equal(during.maxAgeSeconds, initial.maxAgeSeconds, 'Pending graph uses a different observer freshness window');
     assert.ok(waiting.at <= during.at && during.at <= recovered.outcome.observedAt && during.at < closure.at && input.subject === during.root &&
       during.root === graph.root && input.direction === 'dependencies' && !during.truncated,
     'Supply a complete dependency graph captured while the pilot order was awaiting acknowledgment');
@@ -393,6 +420,7 @@ export function verifyPilotReview(plan, {
     ...(approval && { workflowOwner: approval.workflowOwner, authorizationSha256: approval.authorizationSha256,
       approvedAt: approval.approvedAt, approver: approval.approver }),
     ...(approvedOrder && { approvedOrder, approvedOrderVerified: true }),
+    ...(openingFailure && { openingFailure }),
     ...(approval?.coordinatorBuild && { coordinatorBuild: approval.coordinatorBuild, coordinatorBuildVerified: true }),
     ...(authorization !== undefined && { authorizationRecordVerified: true }),
     ...(approval?.preflightSha256 && { preflightSha256: approval.preflightSha256, connectorPreflightsVerified: Boolean(connectorReview) }),
@@ -430,6 +458,7 @@ export function verifyPilotReviewBundle(bundle, scope, requireLive = false, now 
   requireShape(evidence.cbomEvidence, ['inventory', 'health']);
   checkPilotEnrollment(enrollment, authorizationBytes, preflights, scope, requireLive);
   const review = verifyPilotReview(enrollment, { ...evidence, preflights, authorization: authorizationBytes }, scope, now);
+  if (requireLive) assert.ok(review.openingFailure, 'Live pilot verification requires a signed probe for the approved opening failure');
   assertPilotIncidentResponse(review.incidentMetrics);
   if (requireLive || review.approvedDestinations) assertPilotApprovedDestinations(review);
   assert.ok(review.certificateImpact && !review.certificateImpact.truncated, 'Supply a complete reverse certificate impact query');
@@ -531,6 +560,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
           assert.ok(review.connectorReview.ingressCorrelation === 'matched' && review.connectorReview.ownershipReady,
             'Live pilot verification requires matched connector ingress and ownership');
           assert.ok(review.approvedOrderVerified, 'Live pilot verification requires the approved test order and window');
+          assert.ok(review.openingFailure, 'Live pilot verification requires a signed probe for the approved opening failure');
         }
         if (requireLive || requireResponse) assertPilotIncidentResponse(review.incidentMetrics);
         if (requireLive || (requireResponse && review.approvedDestinations)) assertPilotApprovedDestinations(review);
