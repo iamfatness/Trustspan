@@ -115,7 +115,7 @@ ingest('token', [item('shadow result', { algorithm: 'es256', lifetimeSeconds: 30
 for (const [profile, reason] of [['artifact', 'provenance-rejected'], ['federation', 'issuer-denied'], ['webhook', 'invalid-signature']]) {
   ingest(profile, [item(reason, { outcome: 'failed', reason })], 13);
 }
-const report = trust.runtimeReport(target, workflow.id, start + 14);
+const report = trust.runtimeReport(target, workflow.id, start + 14, { includeWindowReceipts: true });
 const tokenRow = report.sources.find(item => item.rule.profile === 'token');
 assert.deepEqual(tokenRow.counts, { passed: 0, failed: 2, unknown: 1 });
 assert.equal(tokenRow.status, 'degraded');
@@ -126,6 +126,7 @@ assert.equal(verifiedRuntime.degraded, 5);
 assert.deepEqual(verifiedRuntime.sourceCompromises, [], 'A high failure rate does not establish compromise');
 assert.equal(verifiedRuntime.sourcesWithReceipts, 5);
 assert.equal(verifiedRuntime.signalLatency.length, 5);
+assert.ok(verifiedRuntime.windowCoverage.every(row => row.status === 'receipt-verified'));
 const tokenLatency = verifiedRuntime.signalLatency.find(item => item.source === 'token-east');
 assert.equal(tokenLatency.sourceEventAt, at(8));
 assert.equal(tokenLatency.queuedAt, at(12));
@@ -149,10 +150,12 @@ wrongTls.coverageEvidence.latest = tokenRow.coverageEvidence.latest;
 assert.throws(() => verifyTrustExport(seal(wrongCoverage, coordinator.privateKey), 'trust-runtime-report', scope),
   /outside the report scope/);
 const legacy = openSignedEnvelope(report.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
+delete legacy.windowEvidenceVersion;
 delete legacy.sourceEvidenceVersion;
 delete legacy.signalEvidenceVersion;
 for (const row of legacy.sources) {
   delete row.coverageEvidence;
+  delete row.windowReceipts;
   delete row.latestAnomaly;
   delete row.compromises;
   delete row.compromiseCount;
@@ -212,7 +215,7 @@ assert.throws(() => signTelemetry(telemetryBatch(config('token'), [wrongKind], '
 const compromisedBatch = telemetryBatch(config('token'), [compromise], 'normalized', at(30_032));
 assert.equal(trust.observeTelemetry(target, workflow.id, signTelemetry(compromisedBatch, adapter.privateKey), start + 30_032).accepted, 1);
 assert.equal(ingest('token', [compromise], 30_033).accepted, 0, 'Repeated source reports do not queue another notice');
-const reported = trust.runtimeReport(target, workflow.id, start + 30_034);
+const reported = trust.runtimeReport(target, workflow.id, start + 30_034, { includeWindowReceipts: true });
 const afterCompromise = reported.sources.find(row => row.rule.profile === 'token');
 assert.deepEqual(afterCompromise.counts, tokenRow.counts);
 assert.equal(afterCompromise.failurePercent, tokenRow.failurePercent);
@@ -221,6 +224,13 @@ assert.deepEqual(afterCompromise.compromises.reports[0].event, compromise);
 assert.equal(trust.view(target, start + 30_034).workflows[0].health.state, 'healthy');
 const verifiedCompromise = verifyTrustExport(reported.evidence, 'trust-runtime-report', scope);
 assert.equal(verifiedCompromise.sourceCompromises.length, 1);
+assert.equal(verifiedCompromise.windowCoverage.find(row => row.source === 'token-east').status, 'receipt-verified');
+const inflated = openSignedEnvelope(reported.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
+const inflatedToken = inflated.sources.find(row => row.rule.source === 'token-east');
+inflatedToken.counts.passed++;
+inflatedToken.failurePercent = inflatedToken.counts.failed * 100 / (inflatedToken.counts.failed + inflatedToken.counts.passed);
+assert.throws(() => verifyTrustExport(seal(inflated, coordinator.privateKey), 'trust-runtime-report', scope),
+  /Runtime counts differ from signed window receipts/);
 assert.equal(verifiedCompromise.sourceCompromises[0].subjectSha256, compromise.compromise.subjectSha256);
 assert.equal(verifiedCompromise.sourceCompromises[0].path, path);
 const forged = openSignedEnvelope(reported.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
@@ -416,6 +426,20 @@ assert.equal(artifactAfterGap.latestAnomaly.measurement, null, 'A timer-triggere
 const verifiedAfterGap = verifyTrustExport(afterGap.evidence, 'trust-runtime-report', scope, new Map(), start + 130_001);
 assert.ok(!verifiedAfterGap.signalLatency.some(item => item.source === 'artifact-east'));
 assert.equal(verifiedAfterGap.unmeasuredAnomalies, 1);
+const overlapping = item('overlapping runtime event', { at: at(130_010) });
+ingest('webhook', [overlapping], 130_010);
+ingest('webhook', [overlapping, item('second accepted event', { at: at(130_011) })], 130_011);
+const replayed = trust.runtimeReport(target, workflow.id, start + 130_011, { includeWindowReceipts: true });
+assert.equal(replayed.sources.find(row => row.rule.source === 'webhook-east').counts.passed, 2);
+assert.deepEqual(verifyTrustExport(replayed.evidence, 'trust-runtime-report', scope, new Map(), start + 130_011)
+  .windowCoverage.find(row => row.source === 'webhook-east'), { source: 'webhook-east', status: 'receipt-verified', receipts: 2 });
+for (let offset = 130_012; offset <= 130_030; offset++) {
+  ingest('webhook', [item('bounded batch ' + offset, { at: at(offset) })], offset);
+}
+const truncated = trust.runtimeReport(target, workflow.id, start + 130_031, { includeWindowReceipts: true });
+assert.equal(truncated.sources.find(row => row.rule.source === 'webhook-east').counts.passed, 21);
+assert.deepEqual(verifyTrustExport(truncated.evidence, 'trust-runtime-report', scope, new Map(), start + 130_031)
+  .windowCoverage.find(row => row.source === 'webhook-east'), { source: 'webhook-east', status: 'truncated' });
 if (process.env.TRUSTSPAN_RUNTIME_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_RUNTIME_EVIDENCE, JSON.stringify({
   scope: 'Synthetic checkout activity, fixture Grail queries, and isolated Teams receiver',
   verification, anomaly: report.evidence, sourceOutage: sourceOutage.evidence, inventory: cbom, health: inventoryHealth,

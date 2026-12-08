@@ -1808,7 +1808,7 @@ function paintRuntime(parent, target, workflow) {
     }
   }, false);
   trustAction(put(details, 'form', '', 'trust-form'), 'Download signed runtime report', async credential => {
-    const report = await request(route, credential, undefined, workflowRoute);
+    const report = await request(route + '?includeWindowReceipts=true', credential, undefined, workflowRoute);
     if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-runtime', report.evidence);
   }, false);
 }

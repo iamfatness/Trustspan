@@ -708,7 +708,8 @@ async function handle(req, res) {
         Date.now(), { includeCarryIn: carryIn === 'true' }));
     }
     if (req.method === 'GET' && action === 'health-export') return json(res, 200, trust.healthReport(target, id));
-    if (req.method === 'GET' && action === 'runtime-report') return json(res, 200, trust.runtimeReport(target, id));
+    if (req.method === 'GET' && action === 'runtime-report') return json(res, 200, trust.runtimeReport(target, id, Date.now(),
+      { includeWindowReceipts: url.searchParams.get('includeWindowReceipts') === 'true' }));
     if (req.method === 'GET' && action === 'consumer-report') return json(res, 200, trust.consumerReport(target, id));
     if (req.method === 'POST') {
       if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
