@@ -8,7 +8,7 @@ Use one customer-owned staging workflow and one dedicated test order. The review
 | --- | --- |
 | Workflow owner and partner contact | The staging target, accountable workflow owner, assigned support group, exact read-only order-acknowledgment check, approved test order and failure window, and the authorization record for the exercise. |
 | Connector owners | A scoped Dynatrace read identity and the exact Smartscape ingress service ID. A scoped ServiceNow read identity, the ingress CI first, the in-scope downstream CIs, and the expected relationship directions. |
-| Coordinator operator | The enrolled workflow revision and policy, the ingress, affected partner, control and internal paths and their observer IDs, and an approved staging destination for opening and recovery notices. |
+| Coordinator operator | The enrolled workflow revision and policy, the ingress, affected partner, control and internal paths and their observer IDs, and the named support-group route and endpoint fingerprint approved for opening and recovery notices. |
 | Approver and independent reviewer | The approver signs enrollment before the baseline. The reviewer obtains the trusted target verification file independently of the incident exports and has access to the exact, reviewed authorization record. |
 
 Keep connector credentials in the deployment secret store and signing keys with their assigned holders. Transfer connector results, identifiers, and signed evidence through the approved partner channel. A rehearsal with the packaged local scenario remains [fixture evidence](candidate-package.md#verify-the-partner-outage-in-a-candidate-package). Use source or an approved package that includes the current offline review command for customer qualification.
@@ -25,7 +25,7 @@ node src/trust-pilot-review.mjs connectors dynatrace-result.json servicenow-resu
 
 Check that `ingressCorrelation` is `matched` and `ownershipReady` is true. Review the relationship gaps and the latest trace coverage separately. If the partner relationship needs a manual declaration, confirm it with the workflow owner and retain the same declaration from the pending checkpoint through recovery.
 
-Complete `pilot-plan.json` using the [enrollment example](trust-operations.md#approve-the-partner-order-pilot) and the confirmed target, workflow revision, observer IDs, and authorization digest. The approver runs the following command before the first capture. Include the same preflight results in the reviewer handoff.
+Complete `pilot-plan.json` using the [enrollment example](trust-operations.md#approve-the-partner-order-pilot) and the confirmed target, workflow revision, observer IDs, authorization digest, and approved route fingerprints. The approver runs the following command before the first capture. Include the same preflight results in the reviewer handoff.
 
 ```sh
 node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approver.pem \
@@ -56,7 +56,7 @@ node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.j
 
 The review checks the exact target, workflow revision and policy, confirmed opening and recovery deliveries, the operator acknowledgment and mitigation, and the same-order business acknowledgment. Record detection, routing and verified recovery times alongside Unknown coverage. Retain the signed artifacts for any reported finding. [Review field reference](trust-operations.md#verify-the-partner-order-pilot-offline)
 
-When a backup receiver participates, retain the signed backup delivery record and the authorized destination in the review. [Backup incident destinations](trust-operations.md#configure-a-backup-incident-destination)
+Check `destinationDeliveries.opening` and `destinationDeliveries.recovery` for the route, endpoint fingerprint, and acceptance time. A primary match requires the enrolled support group. A backup match requires a separately approved backup. The incident acknowledgment records the responder action separately. [Backup incident destinations](trust-operations.md#configure-a-backup-incident-destination)
 
 For the full handoff, take a post-recovery signed workflow-health snapshot and export the signed CBOM. Within that snapshot's freshness window, export the signed reverse impact query for the certificate on the affected partner path and observer. Retain Unknown observers and dependencies in the exports. [Cryptographic inventory](trust-operations.md#export-the-cryptographic-inventory) · [Consumer queries](trust-operations.md#trace-directed-trust-across-service-boundaries)
 

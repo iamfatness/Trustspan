@@ -1002,6 +1002,13 @@ Prepare the plan before collecting the baseline. Use the confirmed workflow, pol
   "evidenceClass": "live-customer",
   "workflowOwner": "<workflow owner reference>",
   "authorizationSha256": "<reviewed pilot authorization digest>",
+  "destinations": {
+    "primary": {
+      "route": "partner-on-call",
+      "type": "teams",
+      "endpointSha256": "<approved HTTPS endpoint fingerprint>"
+    }
+  },
   "enrollment": {
     "schemaVersion": 2,
     "targetSha256": "<target digest>",
@@ -1023,6 +1030,14 @@ Prepare the plan before collecting the baseline. Use the confirmed workflow, pol
 
 Use `fixture` for a synthetic run, `owned-staging` for an owned staging run, or `live-customer` for an approved customer or partner environment. An approver signs the reviewed plan using their enrolled key.
 
+Set `destinations.primary` to the named route configured for the enrolled support group. If the pilot has an authorized backup, add `destinations.backup` with its own route name, type, and endpoint fingerprint. Obtain each fingerprint locally by passing a protected JSON file with a single `url` field containing the approved HTTPS endpoint.
+
+```sh
+node src/trust-pilot-review.mjs destination-fingerprint destination.json
+```
+
+Copy only the resulting `endpointSha256` into the plan. The fingerprint covers the exact endpoint, including its path and query. Keep endpoint credentials in the integration configuration and obtain a new approval and baseline if the approved endpoint changes. Signed incident exports record the named routes that accepted opening and recovery notices, their response group, and their endpoint fingerprints.
+
 ```sh
 node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approver.pem --authorization pilot-authorization.pdf > approved-pilot.json
 ```
@@ -1037,7 +1052,7 @@ node src/trust-pilot-review.mjs enrollment approved-pilot.json verification.json
   --dynatrace dynatrace-result.json --servicenow servicenow-result.json > enrollment-review.json
 ```
 
-The command verifies the approver signature, target scope, authorization digest, and both preflight digests. It also checks that the preflights correlate to the same ingress and that ownership is available for the scoped CIs. The output identifies the approved workflow revision and policy and preserves Unknown trace coverage for review. For a fixture or owned-staging rehearsal, omit `--require-live-evidence`. The completed pilot review checks the enrolled route against the signed baseline and verifies the recovery separately.
+The command verifies the approver signature, target scope, authorization digest, and both preflight digests. It checks that the preflights correlate to the same ingress and that ownership is available for the scoped CIs. The output identifies the approved destinations, workflow revision, and policy, and preserves Unknown trace coverage for review. For a fixture or owned-staging rehearsal, omit `--require-live-evidence`. The completed review also matches both delivery receipts to a destination approved for the pilot.
 
 ### Capture the partner-order pilot
 

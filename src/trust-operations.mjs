@@ -52,11 +52,14 @@ export class TrustOperations {
       ' attempts INTEGER NOT NULL DEFAULT 0, sent_at TEXT,confirmed_at TEXT,document TEXT NOT NULL);' +
       'CREATE INDEX IF NOT EXISTS trust_notifications_due ON trust_notifications(scope,next_attempt) WHERE sent_at IS NULL;' +
       "CREATE INDEX IF NOT EXISTS trust_notifications_workflow ON trust_notifications(scope,json_extract(document,'$.workflow')) WHERE sent_at IS NULL;" +
-      'CREATE TABLE IF NOT EXISTS trust_notification_deliveries (id TEXT PRIMARY KEY,sent_at TEXT NOT NULL);' +
+      'CREATE TABLE IF NOT EXISTS trust_notification_deliveries (id TEXT PRIMARY KEY,sent_at TEXT NOT NULL,binding TEXT);' +
       'CREATE TABLE IF NOT EXISTS trust_notification_failures (id TEXT PRIMARY KEY, reason TEXT NOT NULL);'
     );
     if (!db.prepare('PRAGMA table_info(trust_notifications)').all().some(column => column.name === 'confirmed_at')) {
       db.exec('ALTER TABLE trust_notifications ADD COLUMN confirmed_at TEXT');
+    }
+    if (!db.prepare('PRAGMA table_info(trust_notification_deliveries)').all().some(column => column.name === 'binding')) {
+      db.exec('ALTER TABLE trust_notification_deliveries ADD COLUMN binding TEXT');
     }
     this.#dueNotifications = db.prepare('SELECT event.id,event.scope,event.attempts,event.document FROM trust_notifications event' +
       ' WHERE event.scope=? AND event.sent_at IS NULL AND event.next_attempt<=?' +
@@ -846,9 +849,14 @@ export class TrustOperations {
   exportIncident(target, workflow, id, now = Date.now()) {
     const scope = this.scope(target);
     const incident = this.incident(target, workflow, id);
+    const deliveries = incident.deliveries.map(delivery => {
+      const acceptedDestinations = this.notificationStatus.acceptedForEvent(delivery.id);
+      return acceptedDestinations.length ? { ...delivery, acceptedDestinations } : delivery;
+    });
     const evidence = this.db.prepare('SELECT document FROM trust_incident_checks WHERE scope=? AND event=?');
     return seal({ schemaVersion: 1, kind: 'trust-incident', targetSha256: scope.selected.targetSha256, workflow,
-      at: date(now), ...incident, checks: incident.events.map(event => parsed(evidence.get(scope.selected.targetSha256, hash(event)))) }, scope.privateKey);
+      at: date(now), ...incident, deliveries,
+      checks: incident.events.map(event => parsed(evidence.get(scope.selected.targetSha256, hash(event)))) }, scope.privateKey);
   }
 
   tick(target, now = Date.now()) {
@@ -983,8 +991,8 @@ export class TrustOperations {
           ...lines.map(text => ({ type: 'TextBlock', text, wrap: true }))],
         ...(event.incidentUrl && { actions: [{ type: 'Action.OpenUrl', title: 'Open incident', url: event.incidentUrl }] }) },
       }] };
-      const destination = { id: route.type + ':' + route.id, kind: route.type, name: route.id, url: route.url, payload };
-      if (route.backup) backup = { ...destination, id: incidentBackupRouteId(route.type, route.id) };
+      const destination = { id: route.type + ':' + route.id, kind: route.type, name: route.id, group: route.group || null, url: route.url, payload };
+      if (route.backup) backup = { ...destination, id: incidentBackupRouteId(route.type, route.id), backup: true };
       else destinations.push(destination);
     }
     try {
@@ -1015,7 +1023,7 @@ export class TrustOperations {
           state = 'destination-rejected';
           assert.ok(response.ok, 'Notification webhook rejected delivery');
           state = 'confirmation-missing';
-          db.prepare('INSERT OR IGNORE INTO trust_notification_deliveries VALUES (?,?)').run(deliveryId, date(now));
+          this.notificationStatus.accepted(destination, date(now), date(clock()), url, event.kind);
         } catch (error) {
           this.notificationStatus.failed(item.id, deliveryId, state);
           throw error;

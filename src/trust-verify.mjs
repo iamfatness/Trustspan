@@ -10,7 +10,7 @@ import { pathChecks, summaryState, validateVantages, verifiedRetirement } from '
 import { matchOutcomeRule, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { evaluateDecision, matchDecisionRule, summarizeDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { verifyTransition } from './trust-transitions.mjs';
-import { incidentBackupRouteId, isIncidentNotice, validateIncidentBackup } from './trust-notification-status.mjs';
+import { incidentBackupRouteId, isIncidentCheckpointNotice, isIncidentNotice, validateIncidentBackup, verifyIncidentDestinations } from './trust-notification-status.mjs';
 import { verifyIncidentAssignments } from './trust-incident-assignment.mjs';
 import { verifyCbom } from './trust-cbom.mjs';
 import { consumerAssociation, verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
@@ -343,6 +343,14 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.ok(payload.events.length > 0 && payload.events[0].open && payload.events.length === payload.checks.length,
       'Incident timeline is incomplete');
     for (const delivery of payload.deliveries ?? []) {
+      if (Object.hasOwn(delivery, 'acceptedDestinations')) {
+        const event = delivery.kind === 'trust-incident-opened' ? payload.events[0] : payload.events.at(-1);
+        assert.ok(isIncidentCheckpointNotice(delivery.kind) &&
+          (delivery.kind === 'trust-incident-opened' ? event.open : !event.open), 'Destination receipt is outside an incident checkpoint');
+        assert.equal(delivery.id, hash({ kind: delivery.kind, target: scope.selected.targetId, ...event }),
+          'Destination receipt belongs to another incident notice');
+        verifyIncidentDestinations(delivery, event, payload.at);
+      }
       if (Object.hasOwn(delivery, 'backup')) {
         const { backup } = delivery;
         requireShape(backup, ['route', 'type', 'deliveryId', 'reason']);
