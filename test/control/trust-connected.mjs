@@ -2480,6 +2480,31 @@ try {
   discoveryReports['synthetic-impact'] = syntheticImpact;
   assert.equal(restoredDiscovery.failure.at, failedDiscovery.failure.at);
   assert.notEqual(restoredDiscovery.success.snapshotSha256, baselineDiscovery.success.snapshotSha256);
+  const canary = 'storage-key-checkout';
+  const topologyBeforeCanary = await (await setup('topology', 'operator')).json();
+  assert.equal((await setup('topology', 'operator', {
+    revision: topologyBeforeCanary.revision, kind: 'workflow', id: canary,
+    value: { name: 'Storage key checkout', entry: partnerTo },
+  })).status, 200);
+  const canaryDraft = await api('');
+  const [canaryPath] = canaryDraft.snapshot.workflows.find(item => item.id === canary).edges;
+  const canaryWorkflow = await api('/' + canary + '/confirm', { snapshot: canaryDraft.snapshotHash, requiredPaths: [canaryPath.id],
+    successCriterion: 'Checkout recorded', maxAgeSeconds: 120, outcomes: { [canaryPath.id]: partnerOutcome } });
+  const canaryPolicy = hash('storage key checkout policy');
+  const canaryApi = (action, input) => api('/' + canary + '/' + action, input);
+  await canaryApi('monitor', { version: canaryWorkflow.version, policy: canaryPolicy });
+  const canaryBinding = { targetSha256: selected.targetSha256, workflow: canary, version: canaryWorkflow.version,
+    path: canaryPath.id, policy: canaryPolicy, lane: 'live' };
+  const canaryProbe = provider => runTrustProbe({ ...canaryBinding, url: provider + '/checkout', expectedStatus: 200,
+    expectedBodySha256, disallowedIdentities: [], caFile: trusted.cert, signingKeyFile, correlateOutcome: true });
+  async function recordCanaryOrder() {
+    const { operationSha256 } = await canaryApi('check', await canaryProbe(origin));
+    assert.ok(applicationOperations.has(operationSha256));
+    await canaryApi('outcome', signWorkflowOutcome({ ...canaryBinding, operationSha256,
+      assertion: partnerOutcome.assertion, source: partnerOutcome.source, provenance: partnerOutcome.provenance,
+      eventSha256: hash({ operationSha256, kind: 'recorded' }), observedAt: new Date().toISOString(), result: 'passed' }, application.privateKey));
+  }
+  await recordCanaryOrder();
   child.kill();
   await childExit;
   await startCoordinator(randomBytes(32).toString('hex'));
@@ -2500,25 +2525,22 @@ try {
   const existingRecovery = await read(reviewerAccess, root + '/' + partnerWorkflowId + '/incident-export?id=' + incidentIdForPartner);
   assert.equal(verifyTrustExport(existingRecovery, 'trust-incident', verifying).recoveryVerified, true);
 
-  await partnerApi('check', await probeInternal());
-  await partnerApi('check', await probeGateway());
-  await (await submitOrder(controlPath, 'control-partner'))();
-  await (await submitOrder(partnerPath, 'replacement-partner'))();
-  assert.equal(verifyHealth(await partnerApi('health-export')).status, 'healthy');
+  assert.equal(verifyHealth(await canaryApi('health-export')).status, 'healthy');
   for (let attempt = 0; attempt < 2; attempt++) {
     await delay(5);
-    await partnerApi('check', await partnerProbe(partnerPath, badOrigin + '/partner-orders', { correlateOutcome: true }));
+    const rejection = await canaryApi('check', await canaryProbe(badOrigin));
+    assert.equal(rejection.trust, 'rejected');
   }
-  const lockedIncident = verifyHealth(await partnerApi('health-export')).incident;
+  const lockedIncident = verifyHealth(await canaryApi('health-export')).incident;
   assert.equal(lockedIncident.open, true);
-  await (await submitOrder(partnerPath, 'replacement-partner'))();
-  const lockedIncidentExport = () => read(reviewerAccess, root + '/' + partnerWorkflowId + '/incident-export?id=' + lockedIncident.id);
+  await recordCanaryOrder();
+  const lockedIncidentExport = () => read(reviewerAccess, root + '/' + canary + '/incident-export?id=' + lockedIncident.id);
   await delay(1100);
   discoveryReports['storage-key-queued-incident'] = await lockedIncidentExport();
   assert.equal(verifyTrustExport(discoveryReports['storage-key-queued-incident'], 'trust-incident', verifying).recoveryVerified, true);
   const queued = openSignedEnvelope(discoveryReports['storage-key-queued-incident'], 'trust-incident', [verifying.coordinator]).payload.deliveries;
   assert.deepEqual(queued.map(delivery => delivery.kind), ['trust-incident-opened', 'trust-incident-recovered']);
-  assert.ok(queued.every(delivery => delivery.deliveredAt === null && !delivery.acceptedDestinations));
+  assert.ok(queued.every(delivery => delivery.deliveredAt === null && delivery.attempts === 0 && !delivery.acceptedDestinations));
 
   child.kill();
   await childExit;

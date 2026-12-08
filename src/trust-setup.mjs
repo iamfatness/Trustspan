@@ -78,14 +78,17 @@ export class TrustSetup {
   }
 
   open(target, value) {
-    if (!this.key) return null;
-    const scope = this.scope(target);
+    assert.ok(this.key, 'The stored integration credentials require their deployment storage key');
+    const [iv, payload, final, tag] = JSON.parse(value).map(encoded => Buffer.from(encoded, 'base64'));
+    const cipher = createDecipheriv('aes-256-gcm', this.key, iv);
+    cipher.setAAD(Buffer.from(this.scope(target)));
+    cipher.setAuthTag(tag);
+    return JSON.parse(Buffer.concat([cipher.update(payload), cipher.update(final), cipher.final()]));
+  }
+
+  #discoveryCredentials(target, value) {
     try {
-      const [iv, payload, final, tag] = JSON.parse(value).map(encoded => Buffer.from(encoded, 'base64'));
-      const cipher = createDecipheriv('aes-256-gcm', this.key, iv);
-      cipher.setAAD(Buffer.from(scope));
-      cipher.setAuthTag(tag);
-      return JSON.parse(Buffer.concat([cipher.update(payload), cipher.update(final), cipher.final()]));
+      return this.open(target, value);
     } catch {
       return null;
     }
@@ -135,7 +138,7 @@ export class TrustSetup {
     const row = this.row(target);
     if (row) {
       const config = JSON.parse(row.document);
-      const credentials = this.open(target, row.secrets);
+      const credentials = this.#discoveryCredentials(target, row.secrets);
       return { source: 'console', revision: row.revision, storageReady: Boolean(this.key), config,
         credentials: Object.keys(credentials ?? {}), ...(!credentials && { credentialsUnavailable: true }) };
     }
@@ -203,7 +206,7 @@ export class TrustSetup {
         ciIds, relationshipDepth: depth, relationshipTypeIds, fields: serviceNow.fields },
       notifications: routes, refreshSeconds: raw.refreshSeconds, ...(incidentOrigin && { incidentOrigin }),
     };
-    const secrets = row ? this.open(target, row.secrets) : {};
+    const secrets = row ? this.#discoveryCredentials(target, row.secrets) : {};
     assert.ok(secrets, discoveryCredentialError);
     assert.ok(input.credentials && typeof input.credentials === 'object' && !Array.isArray(input.credentials), 'Invalid credential fields');
     for (const provider of ['dynatrace', 'serviceNow']) {
@@ -246,7 +249,7 @@ export class TrustSetup {
     const row = this.row(target);
     if (!row) return this.bootstrap.get(target);
     const raw = JSON.parse(row.document);
-    const credentials = this.open(target, row.secrets);
+    const credentials = this.#discoveryCredentials(target, row.secrets);
     const env = {};
     function authentication(provider, prefix) {
       if (raw[provider].authMode === 'oauth') {
