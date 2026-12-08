@@ -11,7 +11,7 @@ Use one customer-owned staging workflow and one dedicated test order. The review
 | Coordinator operator | The enrolled workflow revision and policy, the ingress, affected partner, control and internal paths and their observer IDs, and an approved staging destination for opening and recovery notices. |
 | Approver and independent reviewer | The approver signs enrollment before the baseline. The reviewer obtains the trusted target verification file independently of the incident exports and has access to the exact, reviewed authorization record. |
 
-Keep credentials and signing keys in the deployment secret store. Transfer the connector results, identifiers, and signed evidence through the approved partner channel. A rehearsal with the packaged local scenario remains [fixture evidence](candidate-package.md#verify-the-partner-outage-in-a-candidate-package). Use source or an approved package that includes the current offline review command for customer qualification.
+Keep connector credentials in the deployment secret store and signing keys with their assigned holders. Transfer connector results, identifiers, and signed evidence through the approved partner channel. A rehearsal with the packaged local scenario remains [fixture evidence](candidate-package.md#verify-the-partner-outage-in-a-candidate-package). Use source or an approved package that includes the current offline review command for customer qualification.
 
 ## Check discovery and enroll
 
