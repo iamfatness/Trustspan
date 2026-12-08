@@ -14,11 +14,12 @@ import { hash } from '../../src/release-state.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { signAdcsInventory } from '../../src/trust-adcs.mjs';
 import { signDecision } from '../../src/trust-decisions.mjs';
+import { traverseGraph } from '../../src/trust-graph.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
-import { approvePilotEnrollment, verifyPilotReview } from '../../src/trust-pilot-review.mjs';
+import { approvePilotEnrollment, verifyPilotReview, verifyPilotReviewBundle } from '../../src/trust-pilot-review.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { cbomReference } from '../../src/trust-cbom.mjs';
 import { signWindowsStores } from '../../src/trust-windows-store.mjs';
@@ -1360,6 +1361,43 @@ try {
   assert.throws(() => verifyPilotReview(pilotEnrollment, {
     ...pilotSnapshots, cbomEvidence: { inventory: signedCbom, health: missingObserver }, consumerImpact: dependencyGraph,
   }, verifying), /reverse impact query/);
+  const bundleArgs = [pilotReviewArgs[0], 'create-bundle', ...cbomReviewArgs.slice(1), '--consumer-impact', impactFile];
+  const bundle = JSON.parse(execFileSync(process.execPath, bundleArgs, { encoding: 'utf8' }));
+  const bundleFile = files('pilot-review-bundle.json', bundle);
+  const bundleReviewArgs = [pilotReviewArgs[0], 'verify-bundle', bundleFile, pilotVerification];
+  const bundleReview = JSON.parse(execFileSync(process.execPath, bundleReviewArgs, { encoding: 'utf8' }));
+  assert.equal(bundleReview.completeBundleVerified, true);
+  assert.equal(bundleReview.bundleSha256, hash(bundle));
+  assert.deepEqual(bundleReview.evidenceSha256, reviewWithImpact.evidenceSha256);
+  assert.deepEqual(bundleReview.certificateImpact, reviewWithImpact.certificateImpact);
+  assert.equal(bundleReview.cbomCoverage.unknownPairs, 1);
+  const missingImpact = spawnSync(process.execPath, bundleArgs.slice(0, -2), { encoding: 'utf8' });
+  assert.equal(missingImpact.status, 2);
+  assert.match(missingImpact.stderr, /requires both preflights, all snapshots, scoped CBOM, and reverse impact evidence/);
+  assert.equal(missingImpact.stdout, '');
+  const liveBundle = spawnSync(process.execPath, [...bundleReviewArgs, '--require-live-evidence'], { encoding: 'utf8' });
+  assert.equal(liveBundle.status, 2);
+  assert.match(liveBundle.stderr, /requires a signed live-customer enrollment/);
+  for (const [substituted, error] of [
+    [{ ...bundle, authorization: Buffer.from(authorization + '\n').toString('base64url') }, /authorization record does not match/],
+    [{ ...bundle, preflights: changedPreflights }, /Connector reports differ/],
+    [{ ...bundle, evidence: { ...bundle.evidence, recovery: incidentWithoutOpeningNotice } }, /requires a confirmed opening notice/],
+    [{ ...bundle, evidence: { ...bundle.evidence, consumerImpact: dependencyGraph } }, /reverse impact query/],
+  ]) assert.throws(() => verifyPilotReviewBundle(substituted, verifying), error);
+  assert.throws(() => verifyPilotReviewBundle(bundle, verificationScope(otherVerification)));
+  const { payload: limitedImpact } = openSignedEnvelope(partnerConsumerImpact, 'trust-graph-impact', [verifying.coordinator]);
+  const { revision, at: impactAt, name, configuration, evidenceSources, documents, ...projection } = limitedImpact.graph;
+  limitedImpact.graph.truncated = true;
+  limitedImpact.graph.revision = hash({ ...projection, truncated: true });
+  limitedImpact.input.revision = limitedImpact.graph.revision;
+  limitedImpact.result = traverseGraph(limitedImpact.graph, limitedImpact.input);
+  const cappedImpact = seal(limitedImpact, coordinator.privateKey);
+  assert.equal(verifyTrustExport(cappedImpact, 'trust-graph-impact', verifying).truncated, true);
+  assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, consumerImpact: cappedImpact } }, verifying),
+    /complete reverse certificate impact query/);
+  if (process.env.TRUSTSPAN_PARTNER_BUNDLE_EVIDENCE) {
+    writeFileSync(process.env.TRUSTSPAN_PARTNER_BUNDLE_EVIDENCE, JSON.stringify(bundle, null, 2) + '\n');
+  }
   const mismatched = structuredClone(portableInventory);
   const observationTimestamp = mismatched.bom.services
     .filter(service => service.properties.some(property =>
