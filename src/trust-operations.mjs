@@ -11,7 +11,7 @@ import { prepareConsumerBundles } from './trust-bundles.mjs';
 import { runtimeAlerts, TrustTelemetry, validateTelemetry, validateTelemetryRules } from './trust-telemetry.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { incidentSignals, TrustIncidentRelationships } from './trust-incident-relationships.mjs';
-import { notificationIncidentLink, TrustNotificationStatus } from './trust-notification-status.mjs';
+import { incidentBackupRouteId, isIncidentNotice, notificationIncidentLink, TrustNotificationStatus } from './trust-notification-status.mjs';
 
 const date = time => new Date(time).toISOString();
 const parsed = row => row ? JSON.parse(row.document) : null;
@@ -57,7 +57,7 @@ export class TrustOperations {
     if (!db.prepare('PRAGMA table_info(trust_notifications)').all().some(column => column.name === 'confirmed_at')) {
       db.exec('ALTER TABLE trust_notifications ADD COLUMN confirmed_at TEXT');
     }
-    this.#dueNotifications = db.prepare('SELECT event.id,event.attempts,event.document FROM trust_notifications event' +
+    this.#dueNotifications = db.prepare('SELECT event.id,event.scope,event.attempts,event.document FROM trust_notifications event' +
       ' WHERE event.scope=? AND event.sent_at IS NULL AND event.next_attempt<=?' +
       " AND NOT EXISTS (SELECT 1 FROM trust_notifications prior WHERE prior.scope=event.scope AND prior.sent_at IS NULL" +
       " AND prior.rowid<event.rowid AND json_extract(prior.document,'$.workflow')=json_extract(event.document,'$.workflow'))" +
@@ -644,10 +644,12 @@ export class TrustOperations {
     assert.ok(events.length, 'Incident is outside this workflow or target');
     const actions = this.db.prepare('SELECT document FROM trust_incident_actions WHERE scope=? AND incident=? ORDER BY rowid')
       .all(scope, id).map(parsed);
-    const deliveries = this.db.prepare("SELECT id,attempts,sent_at,confirmed_at,json_extract(document,'$.kind') AS kind FROM trust_notifications" +
+    const deliveries = this.db.prepare("SELECT id,attempts,sent_at,confirmed_at,json_extract(document,'$.kind') AS kind," +
+      " json_extract(document,'$.deliveryBackup') AS backup FROM trust_notifications" +
       " WHERE scope=? AND json_extract(document,'$.id')=? ORDER BY rowid").all(scope, id)
-      .map(({ id, attempts, sent_at, confirmed_at, kind }) => ({
+      .map(({ id, attempts, sent_at, confirmed_at, kind, backup }) => ({
         id, attempts, deliveredAt: sent_at, kind, ...(confirmed_at && { confirmedAt: confirmed_at }),
+        ...(backup && { backup: JSON.parse(backup) }),
       }));
     return { id, events, actions, deliveries };
   }
@@ -702,6 +704,7 @@ export class TrustOperations {
     const opening = report.deliveries.find(item => item.kind === 'trust-incident-opened');
     const routeEvents = [...new Set([opening, sent].filter(Boolean))].map(item => ({
       kind: item.kind, routes: this.notificationStatus.forEvent(item.id),
+      ...(item.backup && { backup: item.backup }),
     })).filter(item => item.routes.length);
     const waitingForEarlierAlert = sent && !sent.deliveredAt && !sent.attempts &&
       report.deliveries.slice(0, -1).some(item => !item.deliveredAt);
@@ -917,7 +920,9 @@ export class TrustOperations {
     for (const variable of new Set(slackGroups)) {
       destinations.push({ id: 'slack:' + variable, kind: 'slack', name: null, url: process.env[variable], payload: slack });
     }
+    let backup;
     for (const route of config.routes ?? []) {
+      if (route.backup && !isIncidentNotice(event.kind)) continue;
       if (route.group && !event.recipients.includes(route.group)) continue;
       let payload = event;
       if (route.type === 'slack') payload = slack;
@@ -927,12 +932,20 @@ export class TrustOperations {
           ...lines.map(text => ({ type: 'TextBlock', text, wrap: true }))],
         ...(event.incidentUrl && { actions: [{ type: 'Action.OpenUrl', title: 'Open incident', url: event.incidentUrl }] }) },
       }] };
-      destinations.push({ id: route.type + ':' + route.id, kind: route.type, name: route.id, url: route.url, payload });
+      const destination = { id: route.type + ':' + route.id, kind: route.type, name: route.id, url: route.url, payload };
+      if (route.backup) backup = { ...destination, id: incidentBackupRouteId(route.type, route.id) };
+      else destinations.push(destination);
     }
     try {
-      const routes = this.notificationStatus.deliveries(item.id, destinations);
-      assert.ok(routes.length, 'No route configured for this incident');
-      const results = await Promise.allSettled(routes.map(async destination => {
+      assert.ok(destinations.length || backup, 'No route configured for this incident');
+      const routes = this.notificationStatus.deliveries(item.id, backup ? [...destinations, backup] : destinations);
+      const backupRoute = backup ? routes.pop() : null;
+      const useBackupForFollowUp = backupRoute && db.prepare(`
+        SELECT 1 FROM trust_notifications WHERE scope=? AND sent_at IS NOT NULL
+          AND json_extract(document,'$.id')=? AND json_extract(document,'$.deliveryBackup.route')=?
+          AND json_extract(document,'$.deliveryBackup.type')=? LIMIT 1
+      `).get(item.scope, event.id, backupRoute.name, backupRoute.kind);
+      const send = async destination => {
         const { deliveryId } = destination;
         if (!this.notificationStatus.begin(item.id, destination, date(now))) return;
         let state = 'route-unavailable';
@@ -956,10 +969,21 @@ export class TrustOperations {
           this.notificationStatus.failed(item.id, deliveryId, state);
           throw error;
         }
-      }));
-      assert.ok(results.every(result => result.status === 'fulfilled'), 'A notification route was unavailable');
+      };
+      const backupAlreadyReceived = backupRoute && db.prepare('SELECT 1 FROM trust_notification_deliveries WHERE id=?').get(backupRoute.deliveryId);
+      const results = backupAlreadyReceived ? [] : await Promise.allSettled(routes.map(send));
+      const primaryUnavailable = !results.length || results.some(result => result.status === 'rejected');
+      let deliveryBackup;
+      if (backupRoute && (primaryUnavailable || useBackupForFollowUp)) {
+        if (!backupAlreadyReceived) await send(backupRoute);
+        deliveryBackup = { route: backupRoute.name, type: backupRoute.kind, deliveryId: backupRoute.deliveryId,
+          reason: useBackupForFollowUp ? 'incident-follow-up' : 'primary-unavailable' };
+      } else {
+        assert.ok(!primaryUnavailable, 'A notification route was unavailable');
+      }
       this.transaction(() => {
-        db.prepare('UPDATE trust_notifications SET sent_at=?,confirmed_at=? WHERE id=?').run(date(now), date(clock()), item.id);
+        db.prepare('UPDATE trust_notifications SET sent_at=?,confirmed_at=?,document=coalesce(?,document) WHERE id=?')
+          .run(date(now), date(clock()), deliveryBackup ? JSON.stringify({ ...event, deliveryBackup }) : null, item.id);
         db.prepare('DELETE FROM trust_notification_failures WHERE id=?').run(item.id);
       });
     } catch {
@@ -967,7 +991,7 @@ export class TrustOperations {
       this.transaction(() => {
         db.prepare('UPDATE trust_notifications SET next_attempt=? WHERE id=?').run(now + wait, item.id);
         db.prepare('INSERT INTO trust_notification_failures VALUES (?,?) ON CONFLICT(id) DO UPDATE SET reason=excluded.reason')
-          .run(item.id, destinations.length ? 'retrying' : 'unrouted');
+          .run(item.id, destinations.length || backup ? 'retrying' : 'unrouted');
       });
     }
   }

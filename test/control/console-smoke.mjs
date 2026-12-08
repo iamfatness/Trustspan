@@ -448,14 +448,23 @@ try {
   await page.getByLabel('Seed CI sys IDs').fill('1'.repeat(32));
   await page.getByLabel('Incident console origin').fill('https://127.0.0.1:1');
   await page.getByLabel('Webhook URL').fill('https://127.0.0.1:1/teams?sig=browser-test-teams');
+  await page.getByRole('button', { name: 'Add destination' }).click();
+  const backupDestination = page.getByRole('group', { name: 'Destination', exact: true }).last();
+  await backupDestination.getByLabel('Delivery type').selectOption('webhook');
+  await backupDestination.getByRole('checkbox', { name: 'Use as incident backup' }).press('Space');
+  assert.ok(await backupDestination.getByRole('checkbox', { name: 'Use as incident backup' }).isChecked());
+  assert.equal(await backupDestination.getByLabel('ServiceNow support group sys ID').isVisible(), false);
+  await backupDestination.getByLabel('Webhook URL').fill('https://127.0.0.1:1/backup?sig=browser-test-backup');
   const saved = page.waitForResponse(response => response.url().endsWith('/integrations') && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Save and discover' }).click();
   const response = await saved;
   assert.ok(response.ok(), await response.text());
-  assert.doesNotMatch(await response.text(), /browser-test-dt|browser-test-sn|browser-test-teams/);
+  assert.doesNotMatch(await response.text(), /browser-test-dt|browser-test-sn|browser-test-teams|browser-test-backup/);
   assert.equal(response.request().postDataJSON().config.dynatrace.discoverSynthetic, true);
   assert.equal(response.request().postDataJSON().config.incidentOrigin, 'https://127.0.0.1:1');
+  assert.deepEqual(response.request().postDataJSON().config.notifications.map(route => route.backup ?? false), [false, true]);
   await page.getByText('Stored. Leave blank to keep it.').first().waitFor();
+  assert.ok(await backupDestination.getByRole('checkbox', { name: 'Use as incident backup' }).isChecked());
   await page.setViewportSize({ width: 390, height: 840 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.ok(await discoverSynthetic.isChecked());
@@ -466,6 +475,10 @@ try {
       await page.setViewportSize({ width, height: 840 });
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await destinations.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-alert-links-' + width + '.png') });
+      const selectedBackup = backupDestination.getByRole('checkbox', { name: 'Use as incident backup' });
+      await selectedBackup.focus();
+      assert.ok(await selectedBackup.isChecked());
+      await backupDestination.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-backup-settings-' + width + '.png') });
     }
     await page.setViewportSize({ width: 390, height: 840 });
   }
@@ -1510,6 +1523,11 @@ try {
     const report = await response.json();
     await route.fulfill({ response, json: { ...report, response: { ...report.response,
       requirements: report.response.requirements.map(row => ({ ...row, status: 'verified' })),
+      notification: { status: 'delivered', deliveredAt: new Date().toISOString(), events: [{
+        kind: 'trust-incident-opened', backup: { route: 'incident-backup' },
+        routes: [{ kind: 'teams', name: 'payments-operations', status: 'destination-rejected', attempts: 1 },
+          { kind: 'webhook', name: 'incident-backup', status: 'delivered', attempts: 1 }],
+      }] },
       otherRequirements: [{ from: 'Payments', to: 'Order settlement service', vantage: 'Partner gateway',
         status: 'unverified', supportGroup: 'Financial operations support',
         outcome: 'settlement queued', detail: 'Waiting for the signed settlement result.' }],
@@ -1524,6 +1542,18 @@ try {
   assert.equal(await group.getByRole('button', { name: /Invoice approval/ }).count(), 1);
   assert.equal(await group.getByRole('button', { name: /Refund approval/ }).count(), 0);
   await group.getByRole('button', { name: /Checkout.*Trust failure/ }).click();
+  await inbox.getByText('Delivery by destination', { exact: true }).click();
+  await inbox.getByText('Delivered to backup · incident-backup', { exact: true }).waitFor();
+  await inbox.getByText(/payments-operations · Rejected by destination/).waitFor();
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    for (const width of [390, 1440]) {
+      await inbox.setViewportSize({ width, height: 900 });
+      assert.ok(await inbox.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await inbox.locator('details').filter({ hasText: 'Delivery by destination' }).screenshot({
+        path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-incident-backup-' + width + '.png'),
+      });
+    }
+  }
   await inbox.getByRole('heading', { name: 'Suspected relationship' }).waitFor();
   await inbox.getByText('Shared credential observed · cause unverified', { exact: true }).waitFor();
   await inbox.getByRole('heading', { name: 'Other required checks' }).waitFor();

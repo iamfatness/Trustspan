@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { hash, identifier, requireShape } from './release-state.mjs';
-import { normalizeIncidentOrigin } from './trust-notification-status.mjs';
+import { normalizeIncidentOrigin, validateIncidentBackup } from './trust-notification-status.mjs';
 
 const permissions = ['integrations', 'topology'];
 const ciId = /^[a-f0-9]{32}$/;
@@ -174,13 +174,15 @@ export class TrustSetup {
     assert.ok(Array.isArray(notifications) && notifications.length <= 40, 'Configure up to 40 notification destinations');
     const routeIds = new Set();
     const routes = notifications.map(route => {
-      requireShape(route, ['id', 'type', 'group']);
+      requireShape(route, ['id', 'type', 'group', ...(Object.hasOwn(route, 'backup') ? ['backup'] : [])]);
       assert.match(route.id, /^[a-z0-9-]{1,50}$/);
       assert.ok(!routeIds.has(route.id) && ['slack', 'teams', 'webhook'].includes(route.type), 'Use distinct supported notification routes');
       routeIds.add(route.id);
       assert.ok(!route.group || ciId.test(route.group), 'Enter a valid ServiceNow support group sys ID');
-      return { id: route.id, type: route.type, group: route.group || '' };
+      return { id: route.id, type: route.type, group: route.group || '',
+        ...(Object.hasOwn(route, 'backup') && { backup: route.backup }) };
     });
+    validateIncidentBackup(routes);
     const old = row ? JSON.parse(row.document) : null;
     const incidentOrigin = normalizeIncidentOrigin(hasIncidentOrigin ? raw.incidentOrigin : old?.incidentOrigin);
     assert.ok(!incidentOrigin || this.allowed.has(incidentOrigin), 'Incident console origin is outside the configured endpoint allowlist');

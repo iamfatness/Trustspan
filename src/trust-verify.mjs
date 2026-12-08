@@ -10,6 +10,7 @@ import { pathChecks, summaryState, validateVantages, verifiedRetirement } from '
 import { matchOutcomeRule, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { evaluateDecision, matchDecisionRule, summarizeDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { verifyTransition } from './trust-transitions.mjs';
+import { incidentBackupRouteId, isIncidentNotice, validateIncidentBackup } from './trust-notification-status.mjs';
 import { verifyCbom } from './trust-cbom.mjs';
 import { consumerAssociation, verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
 import { compliantRotationLive, exceptionRequest, orderRequest, rotationExposures, verifyRotationAuthorization } from './trust-emergency.mjs';
@@ -341,6 +342,15 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.ok(payload.events.length > 0 && payload.events[0].open && payload.events.length === payload.checks.length,
       'Incident timeline is incomplete');
     for (const delivery of payload.deliveries ?? []) {
+      if (Object.hasOwn(delivery, 'backup')) {
+        const { backup } = delivery;
+        requireShape(backup, ['route', 'type', 'deliveryId', 'reason']);
+        validateIncidentBackup([{ id: backup.route, type: backup.type, backup: true }]);
+        assert.ok(isIncidentNotice(delivery.kind) && delivery.confirmedAt &&
+          ['primary-unavailable', 'incident-follow-up'].includes(backup.reason), 'Invalid incident backup confirmation');
+        assert.equal(backup.deliveryId, hash({ event: delivery.id, destination: incidentBackupRouteId(backup.type, backup.route) }),
+          'Incident backup confirmation differs from its notification');
+      }
       if (!Object.hasOwn(delivery, 'confirmedAt')) continue;
       assert.ok(Number.isSafeInteger(delivery.attempts) && delivery.attempts > 0 &&
         Number.isFinite(Date.parse(delivery.deliveredAt)) && Number.isFinite(Date.parse(delivery.confirmedAt)) &&
