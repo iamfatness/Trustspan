@@ -1167,6 +1167,16 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         if (job?.replacementFingerprint) node(row, 'p', 'Issued leaf SHA-256 · ' + job.replacementFingerprint, 'meta trust-fingerprint');
         if (job?.actionId) node(row, 'p', 'Issuer request · ' + job.actionId.slice(0, 12), 'meta');
         if (job?.status === 'issuer-review-required') node(row, 'p', 'Refresh the issuer inventory and check the enrolled permissions.', 'meta');
+        for (const completed of jobs.filter(item => item.lineage === policy.lineage && item.completedAt)) {
+          const form = node(row, 'form', '', 'trust-form');
+          const label = 'Completed ' + new Date(completed.completedAt).toLocaleString();
+          node(form, 'p', label + ' · Job ' + completed.id.slice(0, 12), 'meta');
+          const download = perform(form, 'Download signed completion', async () => {
+            const evidence = await api('issuer-renewal?operation=evidence&id=' + completed.id);
+            downloadTrustRecord('renewal-completion-' + completed.id.slice(0, 12), evidence);
+          }, { pending: 'Reading evidence…', success: 'Downloaded.' });
+          download.setAttribute('aria-label', 'Download signed completion · ' + label + ' · Job ' + completed.id.slice(0, 12));
+        }
         if (!job || !['awaiting-csr', 'cancelled', 'provider-rejected'].includes(job.status) ||
             target.issuerActions !== 'operator' || policy.owner !== target.principal) continue;
         const form = node(row, 'form', '', 'trust-form');
