@@ -6,11 +6,12 @@ import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { requireShape } from './release-state.mjs';
 import { verifyIncidentMetrics } from './trust-incident-metrics.mjs';
-import { verifyTransitionCoverage } from './trust-transition-coverage.mjs';
+import { verifyApprovedTransitionCoverage, verifyTransitionCoverage } from './trust-transition-coverage.mjs';
 import { verifyWorkflowCoverage } from './trust-workflow-coverage.mjs';
 
 const evidenceClasses = ['fixture', 'owned-staging', 'live-customer'];
 const countFields = ['attempts', 'legacy', 'successor', 'hybrid', 'other', 'unknown', 'succeeded', 'failed', 'inconclusive'];
+const optionalWorkflowFields = ['incidents', 'transition', 'transitionApproval'];
 const isoTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) &&
   new Date(Date.parse(value)).toISOString() === value;
 
@@ -35,7 +36,8 @@ function reviewIncidents(documents, coverage, scope, { from, to }, now) {
 }
 
 function reviewWorkflow(entry, window, now) {
-  requireShape(entry, ['verification', 'health', ...['incidents', 'transition'].filter(field => Object.hasOwn(entry, field))]);
+  requireShape(entry, ['verification', 'health', ...optionalWorkflowFields.filter(field => Object.hasOwn(entry, field))]);
+  assert.ok(entry.transitionApproval === undefined || entry.transition !== undefined, 'An approved transition requires its signed report');
   const scope = verificationScope(entry.verification);
   const coverage = verifyWorkflowCoverage(entry.health, scope, now);
   assert.ok(coverage.requiredPairs && coverage.at >= window.to &&
@@ -45,12 +47,13 @@ function reviewWorkflow(entry, window, now) {
   const incidents = reviewIncidents(entry.incidents, coverage, scope, window, now);
   let transition = null;
   if (entry.transition !== undefined) {
-    const measured = verifyTransitionCoverage(entry.transition, entry.health, scope, now);
+    const measured = entry.transitionApproval === undefined ? verifyTransitionCoverage(entry.transition, entry.health, scope, now) :
+      verifyApprovedTransitionCoverage(entry.transition, entry.health, entry.transitionApproval, scope, now);
     assert.ok(measured.from === window.from && measured.lowerBound === window.from && measured.to === window.to,
       'Transition evidence must cover the full portfolio window');
-    const { payload } = openSignedEnvelope(entry.transition, 'trust-transition', [scope.coordinator]);
-    transition = { purpose: measured.purpose, selections: payload.selections, totals: measured.totals,
+    transition = { purpose: measured.purpose, selections: measured.selections, totals: measured.totals,
       ...(measured.excludedSshPaths?.length && { excludedSshPaths: measured.excludedSshPaths }),
+      ...(measured.approval && { approval: measured.approval, readiness: measured.readiness }),
       observerCoverage: measured.observerCoverage, evidenceSha256: measured.evidenceSha256.transition };
   }
 
@@ -89,9 +92,18 @@ export function verifyWorkflowPortfolio(packet, now = Date.now()) {
     for (const row of transitions) {
       assert.equal(row.purpose, purpose, 'Transition evidence must use the same cryptographic purpose');
       assert.deepEqual(row.selections, selections, 'Transition evidence must classify the same cryptographic selections');
+      if (row.approval) assert.equal(row.approval.evidenceClass, evidenceClass, 'Transition approval has a different portfolio evidence class');
+    }
+    const readiness = { meetsCriteria: 0, held: 0, notApplicable: 0, unknown: workflows.length };
+    for (const row of transitions) {
+      if (!row.readiness) continue;
+      readiness.unknown--;
+      if (row.readiness.status === 'meets-criteria') readiness.meetsCriteria++;
+      else if (row.readiness.status === 'hold') readiness.held++;
+      else readiness.notApplicable++;
     }
     transition = { purpose, selections, reportingWorkflows: transitions.length,
-      measuredWorkflows: transitions.filter(row => row.totals.attempts > 0).length,
+      measuredWorkflows: transitions.filter(row => row.totals.attempts > 0).length, readiness,
       totals: Object.fromEntries(countFields.map(field => [field, transitions.reduce((sum, row) => sum + row.totals[field], 0)])) };
   }
   return { schemaVersion: 1, kind: 'workflow-portfolio-review', evidenceClass, evidenceClassSource: 'reviewer-declared', window,
@@ -112,11 +124,12 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const packet = read(manifest);
     assert.ok(Array.isArray(packet.workflows), 'Supply signed workflow baselines');
     const workflows = packet.workflows.map(entry => {
-      requireShape(entry, ['verification', 'health', ...['incidents', 'transition'].filter(field => Object.hasOwn(entry, field))]);
+      requireShape(entry, ['verification', 'health', ...optionalWorkflowFields.filter(field => Object.hasOwn(entry, field))]);
       assert.ok(entry.incidents === undefined || Array.isArray(entry.incidents), 'Supply incident evidence as an array');
       return { verification: read(entry.verification), health: read(entry.health),
         ...(entry.incidents !== undefined && { incidents: entry.incidents.map(read) }),
-        ...(entry.transition !== undefined && { transition: read(entry.transition) }) };
+        ...(entry.transition !== undefined && { transition: read(entry.transition) }),
+        ...(entry.transitionApproval !== undefined && { transitionApproval: read(entry.transitionApproval) }) };
     });
     console.log(JSON.stringify(verifyWorkflowPortfolio({ ...packet, workflows }), null, 2));
   } catch (error) {

@@ -1187,7 +1187,7 @@ The result includes the incident digest, workflow revision, freshness window and
 
 Choose a reporting window and at least two critical workflows with comparable signed health captures. Export each health snapshot at or shortly after the window ends, within that workflow's configured freshness period. Assemble the verification files from trusted target enrollment. Use one declared evidence class per review and keep fixture, owned staging, and live customer reviews distinct. The verifier checks the signed target and environment of each export. The reviewer's evidence class is recorded as a declaration.
 
-Save a manifest with paths relative to that file. Include signed incidents that opened within the window and signed TLS transition reports with probe receipts when available. Use the same window, cryptographic purpose, and legacy, successor, and hybrid selections for every transition report.
+Save a manifest with paths relative to that file. Include signed incidents that opened within the window and signed transition reports with probe receipts when available. Use the same window, cryptographic purpose, and legacy, successor, and hybrid selections for every transition report. Include the corresponding `transitionApproval` to verify readiness against that workflow's pre-approved criteria. The approval must use the portfolio's evidence class.
 
 ```json
 {
@@ -1200,7 +1200,8 @@ Save a manifest with paths relative to that file. Include signed incidents that 
       "verification": "east/verification.json",
       "health": "east/health.json",
       "incidents": ["east/incident.json"],
-      "transition": "east/transition.json"
+      "transition": "east/transition.json",
+      "transitionApproval": "east/approved-transition.json"
     },
     {
       "verification": "west/verification.json",
@@ -1215,7 +1216,7 @@ Save a manifest with paths relative to that file. Include signed incidents that 
 node src/trust-portfolio.mjs portfolio-input.json > portfolio-review.json
 ```
 
-The output includes covered and required path/observer counts, unresolved coverage gaps, supplied incident outcomes, and sampled transition counts. Recovery after the window remains unresolved at its cutoff. The median uses verified recovery durations within the window and includes the number of measured incidents. Missing incident or transition exports remain unknown for that workflow. Keep the manifest and original signed exports so a second reviewer can reproduce the measurements offline. [Portfolio acceptance](must-have-features.md#p2--enterprise-qualification-and-scale)
+The output includes covered and required path/observer counts, unresolved coverage gaps, supplied incident outcomes, and sampled transition counts. Each approved transition retains its per-cohort decision and hold reasons. The portfolio counts workflows that meet criteria, are held, are outside the chosen purpose, or have Unknown readiness. A transition with counts and no signed approval has Unknown readiness. Recovery after the window remains unresolved at its cutoff. The median uses verified recovery durations within the window and includes the number of measured incidents. Missing incident exports leave incident coverage Unknown for that workflow. Keep the manifest and original signed exports so a second reviewer can reproduce the measurements offline. [Portfolio acceptance](must-have-features.md#p2--enterprise-qualification-and-scale)
 
 ### Run an emergency rotation
 
