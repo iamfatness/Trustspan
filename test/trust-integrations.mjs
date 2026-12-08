@@ -165,7 +165,7 @@ const queryFixture = ({ visible = true, count = 0, sampled = false, traceMetadat
 const preflightResult = await preflightDynatrace(preflight, { ...preflightOptions, fetcher: queryFixture() });
 assert.deepEqual(preflightResult, {
   schemaVersion: 1, origin: dynatraceOrigin, entity, serviceVisible: true, traceCoverage: 'unknown', traceCoverageReason: 'empty', windowMinutes: 30,
-  windowStart, windowEnd, spanCount: 0,
+  windowStart, windowEnd, spanCount: 0, capture: { startedAt: windowEnd, completedAt: windowEnd },
 });
 assert.equal(preflightCalls.length, 2);
 const { tokenEnv, ...connection } = preflight;
@@ -293,7 +293,8 @@ const cmdbFixture = ({ full = false, entryEntity = entity, partnerEntity = '', s
     ...(full ? [ci(order)] : []),
   ] });
 };
-const limitedCmdb = await preflightServiceNow(cmdbPreflight, { env: preflightEnv, fetcher: cmdbFixture() });
+const limitedCmdb = await preflightServiceNow(cmdbPreflight, { ...preflightOptions, fetcher: cmdbFixture() });
+assert.deepEqual(limitedCmdb.capture, { startedAt: windowEnd, completedAt: windowEnd });
 assert.equal(limitedCmdb.ownershipReady, false);
 assert.equal(limitedCmdb.entryEntity, entity);
 assert.equal(limitedCmdb.entryCorrelation, 'matched');
@@ -304,6 +305,11 @@ assert.deepEqual(limitedCmdb.links.map(link => link.status), ['observed', 'unkno
 assert.equal(cmdbCalls.length, 2);
 const connectorReview = reviewPilotConnectors(preflightResult, limitedCmdb);
 assert.equal(connectorReview.ingressCorrelation, 'matched');
+assert.deepEqual(connectorReview.captures, { dynatrace: preflightResult.capture, serviceNow: limitedCmdb.capture });
+assert.throws(() => reviewPilotConnectors({ ...preflightResult, windowEnd: '2026-11-30T10:46:00.000Z' }, limitedCmdb),
+  /trace query must end within the connector capture/);
+assert.throws(() => reviewPilotConnectors(preflightResult, { ...limitedCmdb, capture: { ...limitedCmdb.capture, completedAt: windowStart } }),
+  /valid UTC interval for the connector preflight capture/);
 assert.equal(connectorReview.traceCoverage, 'unknown');
 assert.equal(connectorReview.ownershipReady, false);
 assert.deepEqual(connectorReview.ciOwnership, limitedCmdb.cis);
