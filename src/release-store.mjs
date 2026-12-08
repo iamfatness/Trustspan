@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { nonce, rsaRetirementProfile, seal } from './operator-evidence.mjs';
+import { nonce, openSignedEnvelope, rsaRetirementProfile, seal } from './operator-evidence.mjs';
 import { assertIncidentDispatch, finished, hash, reduceRelease, sha256 } from './release-state.mjs';
 import { checkpoint, replay, summary, verificationScope } from './release-journal.mjs';
 import { assertPolicyAllowsDispatch, holdSchema, listHolds, recordHold } from './release-policy-hold.mjs';
@@ -118,7 +118,7 @@ export class ReleaseStore {
     return this.db.prepare('SELECT id FROM releases ORDER BY rowid DESC').all().map(({ id }) => summary(this.read(id).state));
   }
 
-  artifactInventory(target, now = Date.now()) {
+  artifactInventory(target, now = Date.now(), { includeEvidence = false } = {}) {
     const current = this.targets.get(target);
     assert.ok(current, 'Target configuration is unavailable');
     const limit = 100;
@@ -126,7 +126,7 @@ export class ReleaseStore {
       ' ORDER BY rowid DESC LIMIT ?').all(target, limit + 1);
     const releases = rows.slice(0, limit).map(({ id }) => this.read(id));
     const latestDeployment = releases.find(({ state }) => state.intent)?.state.releaseId;
-    return { truncated: rows.length > limit, releases: releases.map(({ state, scope }) => {
+    return { truncated: rows.length > limit, releases: releases.map(({ state, scope, documents, checkpoint }) => {
       const { artifact, deployedArtifact, releaseId } = state;
       let deployment = null;
       if (state.intent) {
@@ -137,7 +137,14 @@ export class ReleaseStore {
         const expected = state.intent.direction === 'rollback' ? artifact.recovery : artifact.candidate;
         deployment = { ...deployedArtifact, status, expected: expected.sha256, signer: expected.signer };
       }
-      return { id: releaseId, workflow: artifact.workflow, candidate: artifact.candidate, recovery: artifact.recovery, deployment };
+      let receipt = null;
+      if (includeEvidence && ['observed', 'stale'].includes(deployment?.status) &&
+          Date.parse(deployment.observedAt) <= now && hash(scope.verification) === hash(current.verification)) {
+        const { payload } = openSignedEnvelope(checkpoint, 'release-checkpoint', [scope.coordinator]);
+        if (Date.parse(payload.exportedAt) <= now) receipt = { schemaVersion: 1, events: documents, checkpoint };
+      }
+      return { id: releaseId, workflow: artifact.workflow, candidate: artifact.candidate, recovery: artifact.recovery, deployment,
+        ...(receipt && { receipt }) };
     }) };
   }
 

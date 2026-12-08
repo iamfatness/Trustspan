@@ -15,6 +15,7 @@ import { ReleaseStore } from '../../src/release-store.mjs';
 import { inventoryCbom, signCbom } from '../../src/trust-cbom.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
+import { TrustGraph } from '../../src/trust-graph.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { TrustRollouts } from '../../src/trust-rollouts.mjs';
@@ -29,6 +30,7 @@ const put = (name, contents) => {
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const publisher = key();
+const successorPublisher = key();
 const retired = key();
 const verifier = key();
 const deployer = key();
@@ -41,7 +43,7 @@ const reviewer = key();
 const manifest = { schemaVersion: 1, targetId: 'artifact-stage', environment: 'stage', topology: 'kubernetes-envoy',
   profile: 'gateway-tls', policySha256: hash('checkout-artifact') };
 const config = { manifest, mode: 'deploy', deploymentBinding: hash('artifact fixture deployment'), coordinatorKey: coordinator.publicKey,
-  artifactPolicy: { allowedKeys: [publisher.publicKey], retiredKeys: [retired.publicKey], verifierKey: verifier.publicKey,
+  artifactPolicy: { allowedKeys: [publisher.publicKey, successorPublisher.publicKey], retiredKeys: [retired.publicKey], verifierKey: verifier.publicKey,
     deploymentKey: deployer.publicKey }, trust: { schemaVersion: 1, environment: manifest.environment,
     targetSha256: target(manifest).targetSha256, evidenceKeys: [observer.publicKey, issuingSource.publicKey, distributionSource.publicKey, runtime.publicKey],
     approvalKeys: [reviewer.publicKey],
@@ -82,6 +84,19 @@ const consumers = ['checkout-process', 'partner-bundle'].map((id, index) => ({ i
 const workflow = trust.confirm(targetId, 'checkout', principal.id, { snapshot: hash(snapshot), requiredPaths: [path.id], maxAgeSeconds: 60,
   successCriterion: 'Checkout returns the expected settled-order response', consumers });
 trust.monitor(targetId, workflow.id, principal.id, { version: workflow.version, policy });
+const graph = new TrustGraph(trust, { map: () => ({ workflows: snapshot.workflows }) }, database);
+function impact(now, kind, ref, confidence = 'confirmed') {
+  const view = graph.view(targetId, workflow.id, now);
+  const subject = view.nodes.find(node => node.kind === kind && node.ref === ref);
+  const report = graph.report(targetId, workflow.id, { revision: view.revision, subject: subject.id, direction: 'consumers', action: 'rotate' }, now);
+  const reviewed = verifyTrustExport(report.evidence, 'trust-graph-impact', scope, new Map(), now);
+  assert.equal(reviewed.rootAffected, true);
+  const consumer = report.matches.find(({ node }) => node.ref === entry.id);
+  assert.deepEqual(consumer.owner, owner);
+  assert.equal(consumer.confidence, confidence);
+  assert.equal(consumer.route.length, 2);
+  return report.evidence;
+}
 const binding = { id: workflow.id, version: workflow.version, path: path.id };
 const baselineFile = put('baseline.bin', 'Order approved, baseline');
 const candidateFile = put('candidate.bin', 'Order approved, successor');
@@ -131,7 +146,7 @@ try {
   const retiredManifest = put('retired-manifest.json', await signArtifactManifest(retiredFile, deniedGit, 'retired-build', retired.privateKey));
   const badAdmission = cli('admit-artifact', { artifact: retiredFile, manifest: retiredManifest, git: deniedGit, key: verifierPath }, 1);
   const candidateManifest = cli('sign-artifact', { artifact: candidateFile, git: candidateGit,
-    publisher: 'fixture-build', key: put('publisher.pem', publisher.privateKey) });
+    publisher: 'fixture-successor', key: put('publisher.pem', successorPublisher.privateKey) });
   const successorDigest = await digestArtifact(candidateFile);
   function consumerStage(rule, lane, stage, digest, key, at = new Date().toISOString()) {
     return signConsumerEvidence({ targetSha256: scope.selected.targetSha256, workflow: workflow.id, version: workflow.version, path: rule.path,
@@ -218,6 +233,10 @@ try {
   const mismatch = submit('observe', mountedObservation(wrong, 'deployment', candidateRevision), mismatchId);
   assert.equal(mismatch.status, 'rollback-required');
   assert.equal(mismatch.finding, 'deployed-artifact-mismatch');
+  const mismatchGraph = graph.view(targetId, workflow.id);
+  assert.ok(mismatchGraph.gaps.some(gap => gap.source === mismatchId && gap.reason.includes('signing evidence')));
+  assert.ok(!mismatchGraph.nodes.some(node => node.ref === evidenceKeyId(retired.publicKey)));
+  assert.ok(!mismatchGraph.edges.some(edge => edge.sources.some(item => item.kind === 'artifact-deployment')));
   assert.throws(() => submit('complete', {}, mismatchId), /verified live/);
   await assert.rejects(async () => submit('rollback', { artifactAdmission: await observeAdmission(candidateFile, candidateManifest,
     candidateGit, scope, verifier.privateKey) }, mismatchId), /another Git revision/);
@@ -233,6 +252,7 @@ try {
   const rollbackInventory = signCbom(recoveryInventory.bom, trust.scope(targetId), recoveryInventory.mtlsReceipts);
   const rollbackHealth = trust.healthReport(targetId, workflow.id, recoveryAt);
   assert.equal(verifyCbomCoverage(rollbackInventory, rollbackHealth, scope, Date.now(), recoveryExport).artifactDeployment.role, 'recovery');
+  const rollbackImpact = impact(recoveryAt, 'credential', evidenceKeyId(publisher.publicKey));
 
   const replacement = await approveCandidate();
   const targets = Object.fromEntries(consumers.map(rule => [rule.id, successorDigest]));
@@ -295,6 +315,17 @@ try {
   assert.ok(inventory.releases.some(record => record.candidate.reason === 'retired-signer' && record.deployment === null));
   assert.ok(inventory.releases.some(record => record.deployment?.status === 'historical'));
   assert.equal(inventory.releases.find(record => record.deployment?.status === 'observed')?.id, replacement);
+  const replacementImpact = impact(inventoryAt, 'credential', evidenceKeyId(successorPublisher.publicKey));
+  const algorithmImpact = impact(inventoryAt, 'algorithm', 'artifact-signature:Ed25519');
+  const replacementGraph = graph.view(targetId, workflow.id, inventoryAt);
+  assert.ok(!replacementGraph.nodes.some(node => node.kind === 'credential' && node.ref === evidenceKeyId(publisher.publicKey)));
+  const expiredAt = Date.parse(verified.deployedArtifact.observedAt) + scope.trust.maxObservationAgeSeconds * 1000;
+  const expiredImpact = impact(expiredAt, 'credential', evidenceKeyId(successorPublisher.publicKey), 'unknown');
+  const relabeled = openSignedEnvelope(replacementImpact, 'trust-graph-impact', [scope.coordinator]).payload;
+  const provenSigner = relabeled.graph.edges.find(edge => edge.relation === 'authenticates-with' &&
+    edge.sources.some(item => item.kind === 'artifact-deployment'));
+  delete relabeled.graph.documents[provenSigner.sources[0].reference];
+  assert.throws(() => verifyTrustExport(seal(relabeled, coordinator.privateKey), 'trust-graph-impact', scope), /Artifact release proof is missing/);
   const { bom, mtlsReceipts } = inventoryCbom(trust, { map: () => ({ certificates: [] }) }, targetId, inventoryAt, inventory, [], true);
   const files = bom.components.filter(item => item.type === 'file');
   assert.equal(files.length, 3);
@@ -313,14 +344,16 @@ try {
   assert.throws(() => coverage(signCbom(wrongLink, trust.scope(targetId), mtlsReceipts), releaseExport), /path artifact dependencies differ/);
   if (process.env.TRUSTSPAN_ARTIFACT_CBOM) writeFileSync(process.env.TRUSTSPAN_ARTIFACT_CBOM, JSON.stringify(bom, null, 2) + '\n');
   if (process.env.TRUSTSPAN_ARTIFACT_EVIDENCE) {
-    writeFileSync(process.env.TRUSTSPAN_ARTIFACT_EVIDENCE, JSON.stringify({ schemaVersion: 1, scenario: 'artifact-recovery', sourceRevision: source,
+    writeFileSync(process.env.TRUSTSPAN_ARTIFACT_EVIDENCE, JSON.stringify({ schemaVersion: 2, scenario: 'artifact-recovery', sourceRevision: source,
+      evidenceClass: 'fixture',
       environment: 'Local HTTPS and file-backed deployment fixture',
       manifest: { workflow: workflow.id, version: workflow.version, path: binding.path, target: targetId,
         faults: ['Retired publisher', 'Installed bytes differ from the approved artifact', 'Consumers retain the old artifact after deployment'],
         expected: 'Block the retired signer, roll back mismatched bytes and verify the approved replacement after consumer reload.',
         verifier: 'node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit]' },
       verification: config, blocked: blockedExport, rollback: recoveryExport, replacement: releaseExport, heldRollout, rollout: rolloutExport,
-      inventory: inventoryProof, health: inventoryHealth, rollbackInventory, rollbackHealth }, null, 2) + '\n');
+      inventory: inventoryProof, health: inventoryHealth, rollbackInventory, rollbackHealth,
+      rollbackImpact, replacementImpact, algorithmImpact, expiredImpact }, null, 2) + '\n');
   }
   console.log('Verified retired signer denial, deployment rollback, replacement, stale consumer hold, manual reload, and offline release and rollout evidence.');
 } finally {

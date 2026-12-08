@@ -159,7 +159,7 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
 }
 
 export function verifyArtifactRecovery(report, expectedSource) {
-  checkManifest(report, 'artifact-recovery', expectedSource);
+  checkManifest(report, 'artifact-recovery', expectedSource, [1, 2]);
   const { manifest } = report;
   const scope = verificationScope(report.verification);
   assert.equal(scope.selected.targetId, manifest.target);
@@ -203,7 +203,30 @@ export function verifyArtifactRecovery(report, expectedSource) {
     assert.equal(coverage.artifactDeployment.release, rollback.releaseId);
     assert.equal(coverage.artifactDeployment.role, 'recovery');
   }
+  if (report.schemaVersion === 2) {
+    assert.equal(report.evidenceClass, 'fixture');
+    const checkImpact = (document, release, ref, confidence) => {
+      const payload = signed(document, 'trust-graph-impact', scope);
+      const verified = verifyTrustExport(document, 'trust-graph-impact', scope, scopes,
+        Math.max(Date.now(), Date.parse(payload.at)));
+      assert.equal(verified.workflow, manifest.workflow);
+      assert.equal(payload.result.subject.ref, ref);
+      assert.equal(verified.rootAffected, true);
+      const installed = payload.result.matches.find(match => match.node.kind === 'artifact' && match.node.ref === release.deployedArtifact.sha256);
+      assert.equal(installed?.confidence, confidence);
+      const endpoint = payload.result.matches.find(match => match.route.length === 2 && match.node.kind === 'service');
+      assert.equal(endpoint?.confidence, confidence);
+      assert.ok(endpoint.owner?.id);
+      assert.ok(payload.graph.edges.find(edge => edge.id === installed.route[0]).sources.some(source => source.name === release.releaseId &&
+        source.kind === 'artifact-deployment' && source.path === manifest.path));
+    };
+    checkImpact(report.rollbackImpact, rollback, rollback.artifact.recovery.signer, 'confirmed');
+    checkImpact(report.replacementImpact, replacement, replacement.artifact.candidate.signer, 'confirmed');
+    checkImpact(report.algorithmImpact, replacement, 'artifact-signature:Ed25519', 'confirmed');
+    checkImpact(report.expiredImpact, replacement, replacement.artifact.candidate.signer, 'unknown');
+  }
   return { scenario: report.scenario, retiredSignerDenied: true, rollbackVerified: true, replacementVerified: true,
+    ...(report.schemaVersion === 2 && { signingKeyImpactVerified: true }),
     ...(report.inventory && { artifactInventoryVerified: true }),
     ...(report.rollbackInventory && { rollbackInventoryVerified: true }) };
 }
