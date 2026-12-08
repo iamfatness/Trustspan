@@ -53,6 +53,7 @@ export function verifyIncidentMetrics(document, scope, now = Date.now()) {
     ...(recovered.routes && { recoveryNoticeRoutes: recovered.routes }),
     acknowledgedAt: responseAt('acknowledged'),
     mitigationRecordedAt: responseAt('mitigation'),
+    openingCutoffVerified: verified.openingCutoffVerified,
     observedAt: cutoff?.since ?? null, observedBasis: cutoff ?
       (matchingFinding(cutoff).status === 'unverified' ? 'coverage-gap-deadline' : 'opening-failure-cutoff') : null,
     openedAt: opening.at, routingConfirmedAt: opened.confirmedAt, verifiedRecoveryAt: recoveredAt,
@@ -63,7 +64,8 @@ export function verifyIncidentMetrics(document, scope, now = Date.now()) {
   };
 }
 
-export function assertPilotIncidentResponse({ openingNotice, recoveryNotice, acknowledgedAt, mitigationRecordedAt }) {
+export function assertPilotIncidentResponse({ openingNotice, recoveryNotice, acknowledgedAt, mitigationRecordedAt, openingCutoffVerified }) {
+  assert.equal(openingCutoffVerified, true, 'Pilot response verification requires a verified incident failure cutoff');
   assert.equal(openingNotice, 'confirmed', 'Pilot response verification requires a confirmed opening notice');
   assert.equal(recoveryNotice, 'confirmed', 'Pilot response verification requires a confirmed recovery notice');
   assert.ok(acknowledgedAt, 'Pilot response verification requires a recorded acknowledgment before recovery');

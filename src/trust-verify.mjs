@@ -29,6 +29,7 @@ import { iisDeploymentClient, verifyIisDeployment } from './trust-iis-deployment
 import { validateEffectiveCaa, validateZoneAudit } from './trust-dns.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { incidentWindowKind, verifyIncidentWindow } from './trust-incident-window.mjs';
+import { incidentPairKey, verifyIncidentFailureCutoffs } from './trust-incident-scope.mjs';
 
 function verifyDecisions(item, probe, rule, scope, expected) {
   if (!rule) {
@@ -393,6 +394,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         delivery.deliveredAt <= delivery.confirmedAt && delivery.confirmedAt <= payload.at, 'Invalid notification confirmation time');
     }
     let previous = '';
+    let openingCutoffVerified = false;
     const affectedPairs = new Map();
     const tracksIncidentScope = payload.events.filter(event => event.open).every(event => Array.isArray(event.affected));
     for (const [index, event] of payload.events.entries()) {
@@ -401,9 +403,17 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       assert.ok(event.at >= previous && event.at <= payload.at, 'Incident timeline is out of order');
       assert.ok(event.open || index === payload.events.length - 1, 'Incident was already closed');
       previous = event.at;
+      const check = payload.checks[index];
+      if (check) {
+        verifyPaths(check.paths, scope, { ...check, workflow: payload.workflow, lane: 'live', at: event.at });
+        if (event.open && Array.isArray(event.affected) && (index === 0 || tracksIncidentScope)) {
+          verifyIncidentFailureCutoffs(event, check, affectedPairs);
+          if (index === 0) openingCutoffVerified = true;
+        }
+      }
       const eventPairs = new Set();
       for (const affected of event.affected ?? []) {
-        const key = hash({ path: affected.path, vantage: affected.vantage ?? null });
+        const key = incidentPairKey(affected);
         assert.ok(!eventPairs.has(key), 'Incident repeats an affected path or location');
         eventPairs.add(key);
         if (event.open) {
@@ -412,9 +422,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         }
         else if (tracksIncidentScope) assert.deepEqual(affected, affectedPairs.get(key), 'Recovery scope changed');
       }
-      const check = payload.checks[index];
       if (!check) continue;
-      verifyPaths(check.paths, scope, { ...check, workflow: payload.workflow, lane: 'live', at: event.at });
       if (!event.open) {
         assert.ok(check.state === 'healthy' && check.paths.every(item => item.status === 'healthy'),
           'Recovery requires fresh, passing live checks for every required path');
@@ -432,7 +440,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     const responseAssignments = verifyIncidentAssignments(payload, scope.selected.targetId);
     const closed = !payload.events.at(-1).open;
     return { kind, workflow: payload.workflow, incident: payload.id, status: closed ? 'recovered' : 'open',
-      recoveryVerified: closed && Boolean(payload.checks.at(-1)), actions: payload.actions.length,
+      recoveryVerified: closed && Boolean(payload.checks.at(-1)), openingCutoffVerified, actions: payload.actions.length,
       ...(openingOwners.length && { openingOwners }),
       ...(responseAssignments.length && { responseAssignments }),
       missingEvidenceEvents: payload.checks.filter(item => !item).length, at: payload.at };
