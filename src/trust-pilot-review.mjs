@@ -18,7 +18,7 @@ function checkAt(snapshot, pair) {
   assert.ok(path, 'Pilot path is outside the signed workflow');
   const check = pathChecks(path).find(row => (row.vantage ?? null) === pair.observer);
   assert.ok(check, 'Pilot observer is outside the signed workflow');
-  return { ...check, supportGroup: path.owner?.id ?? null, path: path.path };
+  return { ...check, supportGroup: path.owner?.id ?? null, ownerSource: path.ownerSource, path: path.path };
 }
 
 function validateEnrollment(enrollment, scope) {
@@ -89,9 +89,9 @@ function verifyEnrollmentInputs(approval, authorization, preflights) {
   if (authorization !== undefined) verifyAuthorizationDigest(approval?.authorizationSha256, authorization);
   if (preflights === undefined) return;
   assert.ok(approval?.preflightSha256, 'The signed pilot enrollment does not bind connector preflights');
-  const review = reviewPilotConnectors(preflights.dynatrace, preflights.serviceNow);
-  assert.deepEqual(review.preflightSha256, approval.preflightSha256, 'Connector reports differ from the signed pilot enrollment');
-  return review;
+  assert.deepEqual({ dynatrace: hash(preflights.dynatrace), serviceNow: hash(preflights.serviceNow) }, approval.preflightSha256,
+    'Connector reports differ from the signed pilot enrollment');
+  return reviewPilotConnectors(preflights.dynatrace, preflights.serviceNow);
 }
 
 function checkPilotEnrollment(document, authorization, preflights, scope, requireLive) {
@@ -100,6 +100,7 @@ function checkPilotEnrollment(document, authorization, preflights, scope, requir
   if (requireLive) {
     assert.equal(approval.evidenceClass, 'live-customer', 'Live pilot verification requires a signed live-customer enrollment');
     assert.ok(approval.destinations, 'Live pilot verification requires approved notification destinations');
+    assert.ok(connectorReview.ciOwnership, 'Live pilot enrollment requires per-CI ServiceNow ownership records');
   }
   assert.equal(connectorReview.ingressCorrelation, 'matched',
     `Pilot ingress correlation is ${connectorReview.ingressCorrelation}. Compare the Smartscape service with the entry CI.`);
@@ -166,9 +167,33 @@ export function verifyPilotReview(plan, {
     route.ingress.to.id === route.partner.from.id && route.ingress.to.id === route.control.from.id &&
     route.partner.to.id === route.internal.from.id, 'The approved pilot paths must connect ingress, partner, control, and order intake');
   const connectorEntry = connectorReview && verifyPilotConnectorEntry(connectorReview, route.ingress, approval.evidenceClass);
+  if (approval?.evidenceClass === 'live-customer' && connectorReview) {
+    assert.ok(connectorReview.ciOwnership, 'Live pilot verification requires per-CI ServiceNow ownership records');
+  }
+  const pathOwnership = connectorReview?.ciOwnership && Object.fromEntries(Object.entries(route).map(([role, path]) => {
+    const ciId = path.to.ci?.id?.toLowerCase();
+    const row = connectorReview.ciOwnership.find(item => item.id === ciId);
+    assert.ok(row?.visible && row.ownerId && row.supportGroupId, 'ServiceNow ownership is missing for the approved ' + role + ' path');
+    assert.equal(path.to.ci.owner?.id?.toLowerCase(), row.ownerId, 'Enrolled CI owner differs from ServiceNow for the ' + role + ' path');
+    assert.equal(path.to.ci.support?.id?.toLowerCase(), row.supportGroupId, 'Enrolled CI support group differs from ServiceNow for the ' + role + ' path');
+    return [role, { path: path.id, observer: paths[role].observer, ciId, ownerId: row.ownerId, supportGroupId: row.supportGroupId }];
+  }));
+  function verifySnapshotPaths(snapshot) {
+    for (const [role, pair] of Object.entries(paths)) {
+      const check = checkAt(snapshot, pair);
+      if (!pathOwnership) continue;
+      const expected = pathOwnership[role];
+      const { ci } = check.path.to;
+      assert.equal(ci?.id?.toLowerCase(), expected.ciId, 'Pilot checkpoint changed the enrolled CI for the ' + role + ' path');
+      assert.equal(ci.owner?.id?.toLowerCase(), expected.ownerId, 'Pilot checkpoint CI owner differs from ServiceNow for the ' + role + ' path');
+      assert.ok(ci.support?.id?.toLowerCase() === expected.supportGroupId && check.ownerSource === 'path' &&
+        check.supportGroup?.toLowerCase() === expected.supportGroupId,
+        'Pilot checkpoint routing differs from ServiceNow for the ' + role + ' path');
+    }
+  }
   for (const snapshot of [initial, waiting, firstCheck, finalCheck]) {
     verifyScope({ ...snapshot, workflow: snapshot.workflow ?? incident.workflow });
-    for (const pair of Object.values(paths)) checkAt(snapshot, pair);
+    verifySnapshotPaths(snapshot);
     assert.equal(checkAt(snapshot, paths.control).status, 'healthy', 'Healthy control evidence is missing');
   }
   assert.ok(initial.at <= opening.at && opening.at <= waiting.at && waiting.at <= closure.at, 'Pilot snapshots are out of order');
@@ -209,6 +234,8 @@ export function verifyPilotReview(plan, {
       const to = service(graph, path.to.id);
       const edge = graph.edges.find(item => item.from === from?.id && item.to === to?.id && item.relation === 'calls');
       assert.ok(edge, 'The signed graph is missing the approved ' + role + ' path');
+      if (pathOwnership) assert.equal(to.owner?.id?.toLowerCase(), pathOwnership[role].supportGroupId,
+        'Pilot graph routing differs from ServiceNow for the ' + role + ' path');
       return [role, edge];
     }));
     assert.equal(service(graph, route.partner.to.id).owner?.id, enrollment.supportGroup);
@@ -243,6 +270,9 @@ export function verifyPilotReview(plan, {
     cbomCoverage = verifyCbomCoverage(cbomEvidence.inventory, cbomEvidence.health, scope, now);
     verifyScope({ workflow: cbomCoverage.workflow, version: cbomCoverage.workflowRevision, policy: cbomCoverage.policy });
     assert.ok(cbomCoverage.healthAt >= closure.at, 'Pilot CBOM requires signed workflow health captured at or after recovery');
+    if (pathOwnership) {
+      verifySnapshotPaths(openSignedEnvelope(cbomEvidence.health, 'workflow-health', [scope.coordinator]).payload);
+    }
   }
 
   let certificateImpact;
@@ -275,6 +305,7 @@ export function verifyPilotReview(plan, {
     ...(authorization !== undefined && { authorizationRecordVerified: true }),
     ...(approval?.preflightSha256 && { preflightSha256: approval.preflightSha256, connectorPreflightsVerified: Boolean(connectorReview) }),
     ...(connectorReview && { connectorReview: { ...connectorReview, ...connectorEntry } }),
+    ...(pathOwnership && { pathOwnership }),
     version: enrollment.version, policy: enrollment.policy, supportGroup: enrollment.supportGroup, incident: incident.id,
     orderAcknowledgedAt: recovered.outcome.observedAt, recoveryVerifiedAt: closure.at, manualDependencyRecorded: Boolean(manual),
     internalObserverGap: { ...paths.internal, graphAt: graph.at },

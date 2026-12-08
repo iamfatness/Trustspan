@@ -89,7 +89,7 @@ jobs:
           )
           node test/control/verify-matrix.mjs rehearsal "$GITHUB_SHA"
           node test/control/verify-rsa-matrix.mjs rsa "$GITHUB_SHA"
-          node test/control/verify-partner-outage.mjs rehearsal/partner-order-outage.json "$GITHUB_SHA" --require-approved-destinations
+          node test/control/verify-partner-outage.mjs rehearsal/partner-order-outage.json "$GITHUB_SHA" --require-pilot-ci-ownership
           node test/control/verify-delegated-action.mjs rehearsal/delegated-agent-action.json "$GITHUB_SHA" --require-verifier-receipts
           npm ci --ignore-scripts --omit=dev --prefix "$RUNNER_TEMP/cli"
           node "$RUNNER_TEMP/cli/test/control/verify-recovery-scenarios.mjs" rehearsal "$GITHUB_SHA" \
@@ -253,8 +253,8 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/rsa-evidence,dst=/rsa,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/installed-partner-outage.json,dst=/installed-partner-outage.json,readonly" \
             --workdir /kit --entrypoint sh "trustspan-coordinator:$RELEASE_VERSION" -ec '
-              node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-approved-destinations
-              node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-approved-destinations
+              node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-pilot-ci-ownership
+              node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-pilot-ci-ownership
               node test/control/verify-rsa-matrix.mjs /rsa "$1"
               node test/control/verify-delegated-action.mjs /proof/delegated-agent-action.json "$1" --require-verifier-receipts
               node test/control/verify-reload-drill.mjs /proof/process-reload-drill.json "$1"

@@ -1089,11 +1089,14 @@ try {
   const authorizationFile = files('pilot-authorization.json', authorization);
   const pilotVerification = files('pilot-verification.json', verification);
   const preflightIngress = 'SERVICE-0123456789ABCDEF';
+  const scopedPilotCis = [gatewayPath, partnerPath, controlPath, internalPath].map(({ to }) => ({
+    id: to.ci.id, visible: true, ownerId: to.ci.owner.id, supportGroupId: to.ci.support.id,
+  }));
   const pilotPreflights = {
     dynatrace: { schemaVersion: 1, origin: 'https://pilot.dynatrace.example', entity: preflightIngress, serviceVisible: true,
       traceCoverage: 'unknown', traceCoverageReason: 'sampled', spanCount: null },
     serviceNow: { schemaVersion: 1, origin: 'https://pilot.servicenow.example', entryEntity: preflightIngress,
-      entryCiId: ciId('order-gateway'), entryCorrelation: 'matched', ownershipReady: true, links: [] },
+      entryCiId: ciId('order-gateway'), entryCorrelation: 'matched', ownershipReady: true, cis: scopedPilotCis, links: [] },
   };
   const dynatraceArgs = ['--dynatrace', files('pilot-dynatrace.json', pilotPreflights.dynatrace)];
   const preflightArgs = [...dynatraceArgs, '--servicenow', files('pilot-servicenow.json', pilotPreflights.serviceNow)];
@@ -1114,6 +1117,15 @@ try {
   assert.deepEqual(enrollmentReview.approvedDestinations, destinations);
   assert.equal(enrollmentReview.connectorReview.ingressCorrelation, 'matched');
   assert.equal(enrollmentReview.connectorReview.traceCoverage, 'unknown');
+  const { cis: omittedCiOwnership, ...legacyServiceNow } = pilotPreflights.serviceNow;
+  const withoutCiOwnership = approvePilotEnrollment({ ...pilotPlan, evidenceClass: 'live-customer',
+    preflightSha256: { dynatrace: hash(pilotPreflights.dynatrace), serviceNow: hash(legacyServiceNow) },
+  }, approver.privateKey, verifying);
+  const missingCiRecords = spawnSync(process.execPath, [...enrollmentCommand,
+    files('pilot-without-ci-ownership.json', withoutCiOwnership), pilotVerification, ...authorizationArgs,
+    ...dynatraceArgs, '--servicenow', files('pilot-legacy-servicenow.json', legacyServiceNow), '--require-live-evidence'], { encoding: 'utf8' });
+  assert.equal(missingCiRecords.status, 2);
+  assert.match(missingCiRecords.stderr, /Live pilot enrollment requires per-CI ServiceNow ownership records/);
   const otherServiceNow = { ...pilotPreflights.serviceNow, entryEntity: 'SERVICE-AAAAAAAAAAAAAAAA' };
   const wrongIngressArgs = ['--servicenow', files('pilot-servicenow-wrong-ingress.json', otherServiceNow)];
   for (const [args, expected] of [
@@ -1131,7 +1143,8 @@ try {
   }
   for (const [name, serviceNow, expected] of [
     ['wrong-ingress', otherServiceNow, /Pilot ingress correlation is mismatch/],
-    ['missing-ownership', { ...pilotPreflights.serviceNow, ownershipReady: false }, /Confirm the owner and support group/],
+    ['missing-ownership', { ...pilotPreflights.serviceNow, ownershipReady: false, cis: scopedPilotCis.map((row, index) =>
+      index === 1 ? { ...row, supportGroupId: null } : row) }, /Confirm the owner and support group/],
   ]) {
     const receipt = approvePilotEnrollment({
       ...pilotPlan, preflightSha256: { dynatrace: hash(pilotPreflights.dynatrace), serviceNow: hash(serviceNow) },
@@ -1312,16 +1325,38 @@ try {
   assert.equal(pilotReview.connectorReview.ingressCorrelation, 'matched');
   assert.equal(pilotReview.connectorReview.entryCiVerified, true);
   assert.equal(pilotReview.connectorReview.smartscapeIngressVerified, false);
+  assert.equal(Object.keys(pilotReview.pathOwnership).length, 4);
+  assert.equal(pilotReview.pathOwnership.partner.supportGroupId, partnerOwner);
+  assert.equal(pilotReview.pathOwnership.partner.ownerId, ciId('trading-partner owner'));
   assert.equal(verifyPilotReview(pilotEnrollment, pilotSnapshots, verifying).connectorPreflightsVerified, false);
   const changedPreflights = { ...pilotPreflights, serviceNow: { ...pilotPreflights.serviceNow, ownershipReady: false } };
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, preflights: changedPreflights }, verifying),
     /Connector reports differ from the signed pilot enrollment/);
-  const otherCi = { ...pilotPreflights, serviceNow: { ...pilotPreflights.serviceNow, entryCiId: ciId('trading-partner') } };
+  const [ingressCiOwnership, partnerCiOwnership, ...otherCis] = scopedPilotCis;
+  const otherCi = { ...pilotPreflights, serviceNow: { ...pilotPreflights.serviceNow, entryCiId: ciId('trading-partner'),
+    cis: [partnerCiOwnership, ingressCiOwnership, ...otherCis] } };
   const otherCiApproval = approvePilotEnrollment({
     ...pilotPlan, preflightSha256: { dynatrace: hash(otherCi.dynatrace), serviceNow: hash(otherCi.serviceNow) },
   }, approver.privateKey, verifying, Date.parse(approvedAt));
   assert.throws(() => verifyPilotReview(otherCiApproval, { ...pilotSnapshots, preflights: otherCi }, verifying),
     /enrolled entry CI/);
+  for (const [ciRows, expected] of [
+    [[ingressCiOwnership, ...otherCis], /ownership is missing for the approved partner path/],
+    [[ingressCiOwnership, { ...partnerCiOwnership, ownerId: ciId('other owner') }, ...otherCis],
+      /Enrolled CI owner differs from ServiceNow for the partner path/],
+    [[ingressCiOwnership, { ...partnerCiOwnership, supportGroupId: ciId('other group') }, ...otherCis],
+      /Enrolled CI support group differs from ServiceNow for the partner path/],
+  ]) {
+    const preflights = { ...pilotPreflights, serviceNow: { ...pilotPreflights.serviceNow, cis: ciRows } };
+    const approval = approvePilotEnrollment({ ...pilotPlan,
+      preflightSha256: { dynatrace: hash(preflights.dynatrace), serviceNow: hash(preflights.serviceNow) },
+    }, approver.privateKey, verifying, Date.parse(approvedAt));
+    assert.throws(() => verifyPilotReview(approval, { ...pilotSnapshots, preflights }, verifying), expected);
+  }
+  const controlFallbackHealth = openHealth(waitingForOrder);
+  controlFallbackHealth.paths.find(item => item.path.id === controlPath.id).ownerSource = 'workflow-fallback';
+  assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, preflights: pilotPreflights,
+    pending: seal(controlFallbackHealth, coordinator.privateKey) }, verifying), /checkpoint routing differs from ServiceNow for the control path/);
   assert.equal(pilotReview.pendingCoverage.workflowRevision, partnerWorkflow.version);
   assert.equal(pilotReview.pendingCoverage.missingEvidencePairs, 1);
   assert.deepEqual(pilotReview.incidentMetrics, measures);
