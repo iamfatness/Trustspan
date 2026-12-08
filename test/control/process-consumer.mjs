@@ -21,6 +21,8 @@ import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
 import { inspectTrustBundle } from '../../src/trust-bundles.mjs';
 import { inventoryCbom } from '../../src/trust-cbom.mjs';
 import { TrustGraph, traverseGraph } from '../../src/trust-graph.mjs';
+import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
+import { runTrustProbe } from '../../src/trust-probe.mjs';
 
 const pemDirectory = mkdtempSync(join(tmpdir(), 'trustspan-process-'));
 const socketPath = join(pemDirectory, 'state.sock');
@@ -50,12 +52,15 @@ const [issuer, distribution, runtime] = [makeKey(), makeKey(), makeKey()];
 const rule = { id: binding.consumer, path: binding.path, vantage: binding.vantage, store: 'static-bundle', refresh: 'manual',
   issuer: evidenceKeyId(issuer.publicKey), distribution: evidenceKeyId(distribution.publicKey), runtime: evidenceKeyId(runtime.publicKey) };
 const observer = makeKey();
+const application = makeKey();
+const outcome = { assertion: 'checkout-accepted', source: 'checkout-app', signer: evidenceKeyId(application.publicKey),
+  provenance: 'application' };
 const coordinator = makeKey();
 const publicKey = key => key.publicKey.export({ format: 'pem', type: 'spki' });
 const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: publicKey(coordinator), trust: {
   schemaVersion: 1, environment: manifest.environment, targetSha256: binding.targetSha256, maxObservationAgeSeconds: 120,
   maxApprovalAgeSeconds: 120, approvalKeys: [publicKey(makeKey())],
-  evidenceKeys: [issuer, distribution, runtime, observer].map(publicKey),
+  evidenceKeys: [issuer, distribution, runtime, observer, application].map(publicKey),
 } };
 const scope = { ...verificationScope(verification), privateKey: coordinator.privateKey };
 const database = new DatabaseSync(':memory:');
@@ -116,6 +121,7 @@ try {
     declaredDigest: oldDigest, bundlePem: oldBundle.toString('ascii'), issuer: null, distribution: null, runtime: null };
   const confirmation = { snapshot: hash(graph),
     requiredPaths: [binding.path, partnerPath], successCriterion: 'Checkout accepted', maxAgeSeconds: 120, consumers: [rule, partnerRule],
+    outcomes: { [binding.path]: outcome },
     vantages: { [binding.path]: [{ id: binding.vantage, signer: evidenceKeyId(observer.publicKey) }] } };
   workflow = trust.confirm(target, binding.workflow, 'fixture-operator', confirmation, Date.parse(start));
   const registered = workflow.consumers.find(item => item.id === partnerRule.id);
@@ -130,6 +136,7 @@ try {
   const identity = { key: pem('checkout-key'), cert: pem('checkout') };
   const seen = new WeakMap();
   const bundleState = bytes => ({ digest: digest(bytes), stateAt: stamp(), bundlePem: bytes.toString('ascii') });
+  let applicationReceipt;
   const service = httpsServer({ ...identity, ca: readFileSync(bundle), requestCert: true, rejectUnauthorized: true },
     (incoming, response) => {
       if (incoming.method !== 'GET' || incoming.url !== '/checkout') {
@@ -137,11 +144,23 @@ try {
         return;
       }
       const effective = seen.get(incoming.socket);
-      response.end('checkout accepted', () => { exercised = { ...effective, stateAt: stamp() }; });
+      const operationSha256 = incoming.headers['x-trustspan-operation'];
+      response.end('checkout accepted', () => {
+        const stateAt = stamp();
+        exercised = { ...effective, stateAt, ...(operationSha256 && { operationSha256 }) };
+        if (operationSha256) {
+          const { targetSha256, workflow, version, path, policy, lane, vantage } = binding;
+          applicationReceipt = signWorkflowOutcome({ targetSha256, workflow, version, path, policy, lane, vantage,
+            assertion: outcome.assertion, source: outcome.source, provenance: outcome.provenance, operationSha256,
+            observedAt: stateAt, eventSha256: hash({ operationSha256, assertion: outcome.assertion }), result: 'passed' }, application.privateKey);
+        }
+      });
     });
   loaded = bundleState(readFileSync(bundle));
   assert.throws(() => runtimeConsumerEvents(binding, { loaded: { ...loaded, bundlePem: newBundle.toString('ascii') }, exercised }),
     /does not match the effective digest/);
+  assert.throws(() => runtimeConsumerEvents(binding, { loaded: { ...loaded, operationSha256: hash('load') }, exercised }),
+    /Unexpected or missing fields/);
   service.on('secureConnection', socket => seen.set(socket, loaded));
   service.listen(0, '127.0.0.1');
   servers.push(service);
@@ -162,6 +181,19 @@ try {
     connection.on('error', reject);
     connection.end();
   });
+  const signingKeyFile = join(pemDirectory, 'probe-key.pem');
+  writeFileSync(signingKeyFile, observer.privateKey);
+  async function probeCheckout(operationSha256) {
+    const { consumer, ...probeBinding } = binding;
+    const check = await runTrustProbe({ ...probeBinding, signingKeyFile,
+      url: 'https://127.0.0.1:' + service.address().port + '/checkout', caFile: join(pemDirectory, 'server-root.pem'),
+      clientCertFile: join(pemDirectory, 'new-client.pem'), clientKeyFile: join(pemDirectory, 'new-client-key.pem'),
+      expectedStatus: 200, expectedBodySha256: digest('checkout accepted'), operationSha256, disallowedIdentities: [],
+    });
+    assert.equal(openSignedEnvelope(check, 'workflow-check', [observer.publicKey]).payload.operation, 'passed');
+    trust.observe(target, binding.workflow, check);
+    return check;
+  }
 
   assert.equal(await checkout('old-client'), 'checkout accepted');
   const newDigest = digest(newBundle);
@@ -236,16 +268,34 @@ try {
   assert.equal(assess(newDigest).status, 'exercised-different-digest');
   const awaitingUse = report(0);
   await assert.rejects(checkout('old-client'));
-  assert.equal(await checkout('new-client'), 'checkout accepted');
-  await collect();
+  const operationSha256 = randomBytes(32).toString('hex');
+  const checkoutProbe = await probeCheckout(operationSha256);
+  const events = await collect();
+  assert.equal(events.find(event => event.stage === 'exercised').operationSha256, operationSha256);
+  assert.equal(events.find(event => event.stage === 'loaded').operationSha256, undefined);
   assert.equal(assess(newDigest).status, 'ready');
   const ready = report(1);
   const afterImpact = impactReport(trust, topology, target, subject);
   assert.deepEqual(afterImpact.workflows[0].matches.map(match => match.path.id), [partnerPath]);
   assert.equal(verifyTrustExport(afterImpact.evidence, 'trust-impact', scope).consumerObserved, undefined);
   const reviewPlan = { schemaVersion: 1, workflow: binding.workflow, version: binding.version,
-    policy: binding.policy, consumer: rule.id, previousDigest: oldDigest, replacementDigest: newDigest };
-  const reviewEvidence = { before: awaitingLoad, after: ready, beforeImpact: beforeImpact.evidence, afterImpact: afterImpact.evidence };
+    policy: binding.policy, consumer: rule.id, previousDigest: oldDigest, replacementDigest: newDigest, requireWorkflowOutcome: true };
+  const stageEvidence = { before: awaitingLoad, after: ready, beforeImpact: beforeImpact.evidence, afterImpact: afterImpact.evidence };
+  assert.throws(() => verifyReloadReview(reviewPlan, stageEvidence, scope), /Supply signed workflow health/);
+  assert.throws(() => verifyReloadReview(reviewPlan, { ...stageEvidence, workflowHealth: trust.healthReport(target, binding.workflow) }, scope),
+    /fresh passing signed application outcome/);
+  const confirmedReceipt = applicationReceipt;
+  trust.observeOutcome(target, binding.workflow, confirmedReceipt);
+  const workflowHealth = trust.healthReport(target, binding.workflow);
+  const reviewEvidence = { ...stageEvidence, workflowHealth };
+  const verified = verifyReloadReview(reviewPlan, reviewEvidence, scope);
+  assert.deepEqual(verified.workflowOutcome, { operationSha256, assertion: outcome.assertion, observedAt: exercised.stateAt,
+    probeSha256: hash(checkoutProbe), outcomeSha256: hash(confirmedReceipt), useSha256: hash(assess(newDigest).stages.exercised.evidence) });
+  assert.equal(verified.consumerReadiness, 'held');
+  await probeCheckout(randomBytes(32).toString('hex'));
+  trust.observeOutcome(target, binding.workflow, applicationReceipt);
+  assert.throws(() => verifyReloadReview(reviewPlan, { ...stageEvidence, workflowHealth: trust.healthReport(target, binding.workflow) }, scope),
+    /signed workflow check refers to a different operation/);
   const incompleteImpact = openSignedEnvelope(afterImpact.evidence, 'trust-impact', [coordinator.publicKey]).payload;
   incompleteImpact.workflows = [];
   assert.throws(() => verifyReloadReview(reviewPlan, { ...reviewEvidence, afterImpact: seal(incompleteImpact, coordinator.privateKey) }, scope),
@@ -291,6 +341,7 @@ try {
       policy: binding.policy, consumer: rule.id, partner: partnerRule.id, oldDigest, newDigest,
       states: { awaitingLoad, awaitingUse, ready, lostCollector },
       impact: { before: beforeImpact.evidence, after: afterImpact.evidence },
+      workflowHealth,
       caGraph: { before: beforeCaGraph.evidence, after: afterCaGraph.evidence, replacement: replacementCaGraph.evidence,
         stale: staleCaGraph.evidence },
     }, coordinator.privateKey);
