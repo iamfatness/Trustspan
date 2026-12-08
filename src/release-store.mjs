@@ -68,7 +68,7 @@ export class ReleaseStore {
     assertIncidentDispatch(state, scope, now);
     if (state.intent.direction === 'promotion') {
       if (state.artifact) this.#assertArtifactWorkflow(state);
-      this.checkWorkflowPromotion?.(state, now);
+      this.checkWorkflowPromotion?.(state, now, 'dispatch');
     }
   }
 

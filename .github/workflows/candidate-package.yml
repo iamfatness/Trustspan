@@ -98,7 +98,7 @@ jobs:
           node test/control/verify-delegated-action.mjs rehearsal/delegated-agent-action.json "$GITHUB_SHA" --require-verifier-receipts
           npm ci --ignore-scripts --omit=dev --prefix "$RUNNER_TEMP/cli"
           node "$RUNNER_TEMP/cli/test/control/verify-recovery-scenarios.mjs" rehearsal "$GITHUB_SHA" \
-            --require-signed-cbom --require-short-renewal --require-artifact-impact --require-scoped-waves
+            --require-signed-cbom --require-short-renewal --require-artifact-impact --require-scoped-waves --require-dispatch-evidence
           node test/control/verify-reload-drill.mjs rehearsal/process-reload-drill.json "$GITHUB_SHA" --require-ca-impact
           node test/control/verify-pinned-consumer.mjs rehearsal/pinned-consumer-reload.json "$GITHUB_SHA"
           node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA" --require-cohort-readiness --require-approved-criteria
@@ -274,8 +274,8 @@ jobs:
               node test/control/verify-federated-refresh.mjs /proof/installed-federated-verifier-refresh.json "$1" --require-cache-evidence
               node test/control/verify-graph-source-refresh.mjs /proof/graph-source-refresh.json "$1"
               node test/control/verify-graph-source-refresh.mjs /proof/installed-graph-source-refresh.json "$1"
-              node test/control/verify-recovery-scenarios.mjs /proof "$1" --require-signed-cbom --require-short-renewal --require-artifact-impact --require-scoped-waves
-              node test/control/verify-recovery-scenarios.mjs /proof/installed-recovery-scenarios "$1" --require-signed-cbom --require-short-renewal --require-artifact-impact --require-scoped-waves
+              node test/control/verify-recovery-scenarios.mjs /proof "$1" --require-signed-cbom --require-short-renewal --require-artifact-impact --require-scoped-waves --require-dispatch-evidence
+              node test/control/verify-recovery-scenarios.mjs /proof/installed-recovery-scenarios "$1" --require-signed-cbom --require-short-renewal --require-artifact-impact --require-scoped-waves --require-dispatch-evidence
               node src/trust-portfolio.mjs /proof/workflow-portfolio/portfolio-input.json --require-incident-windows
               node src/trust-portfolio.mjs /proof/installed-workflow-portfolio/portfolio-input.json --require-incident-windows
               node fixtures/verify-risk-routing.mjs /proof/advisory-routing "$1"

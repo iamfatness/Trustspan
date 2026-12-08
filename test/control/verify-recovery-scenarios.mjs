@@ -51,7 +51,7 @@ function verifyRotationInventory(document, scope, path, check, { workflow, versi
     'Inventory path certificate differs from the signed observation');
 }
 
-export function verifyEmergencyRotation(report, expectedSource, { requireSignedCbom = false, requireScopedWaves = false } = {}) {
+export function verifyEmergencyRotation(report, expectedSource, { requireSignedCbom = false, requireScopedWaves = false, requireDispatchEvidence = false } = {}) {
   checkManifest(report, 'emergency-rotation', expectedSource, requireSignedCbom ? [2] : [1, 2]);
   const { manifest } = report;
   assert.equal(new Set(manifest.targets).size, 2);
@@ -156,9 +156,9 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
       verifyRotationInventory(after.cbom, scope, match.path.id, check, { ...proof, at: completed.at });
     }
   }
-  if (requireScopedWaves) assert.ok(report.plannedRollout, 'Current package requires scoped planned rollout evidence');
+  if (requireScopedWaves || requireDispatchEvidence) assert.ok(report.plannedRollout, 'Current package requires scoped planned rollout evidence');
   if (report.plannedRollout) {
-    const { evidenceClass, destinationHold, completionHold, completed: plannedCompletion } = report.plannedRollout;
+    const { evidenceClass, destinationHold, dispatchHold, completionHold, completed: plannedCompletion } = report.plannedRollout;
     assert.equal(evidenceClass, 'fixture');
     const [destination, cutover, final] = [destinationHold, completionHold, plannedCompletion].map(verifiedRollout);
     assert.ok(destination.rollout.id === cutover.rollout.id && cutover.rollout.id === final.rollout.id);
@@ -169,12 +169,25 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
     assert.deepEqual(cutover.rollout.waves.map(wave => wave.status), ['verified', 'verified']);
     assert.equal(cutover.result.status, 'awaiting-final-evidence');
     assert.equal(cutover.rollout.blockedReason, 'Fresh post-cutover evidence is required in ' + manifest.targets[1]);
+    if (requireDispatchEvidence) assert.ok(dispatchHold, 'Current package requires a dispatch recheck checkpoint');
+    if (dispatchHold) {
+      const dispatch = verifiedRollout(dispatchHold);
+      assert.equal(dispatch.rollout.id, final.rollout.id);
+      assert.ok(destination.rollout.at < dispatch.rollout.at && dispatch.rollout.at < cutover.rollout.at);
+      assert.equal(dispatch.result.status, 'held');
+      assert.deepEqual(dispatch.rollout.waves.map(wave => wave.status), ['verified', 'deploying']);
+      assert.ok(dispatch.rollout.blockedReason.includes(manifest.targets[1] + ' needs passing shadow'));
+      assert.ok(dispatch.rollout.promotionDecisions[1]);
+      assert.equal(dispatch.rollout.waveDispatches[1], null);
+      assert.equal(final.result.waveDispatchesVerified, manifest.targets.length);
+    }
     assert.equal(final.result.waveTargetsVerified, manifest.targets.length);
     assert.equal(final.result.retired, true);
   }
   return { scenario: report.scenario, targets: manifest.targets, retirementVerified: true, externalGapRecorded: true,
     signedInventoriesVerified: report.schemaVersion === 2 ? report.before.length + report.after.length : 0,
-    ...(report.plannedRollout && { plannedWaveTargetsVerified: manifest.targets.length }) };
+    ...(report.plannedRollout && { plannedWaveTargetsVerified: manifest.targets.length }),
+    ...(report.plannedRollout?.dispatchHold && { plannedWaveDispatchesVerified: manifest.targets.length }) };
 }
 
 export function verifyArtifactRecovery(report, expectedSource, { requireArtifactImpact = false } = {}) {
@@ -302,12 +315,12 @@ export function verifyShortCertificateRenewal(report, expectedSource) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [directory, source, ...flags] = process.argv.slice(2);
-  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-artifact-impact', '--require-scoped-waves'].includes(flag)),
-    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-artifact-impact] [--require-scoped-waves]');
+  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-artifact-impact', '--require-scoped-waves', '--require-dispatch-evidence'].includes(flag)),
+    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-artifact-impact] [--require-scoped-waves] [--require-dispatch-evidence]');
   const read = name => JSON.parse(readFileSync(join(directory, name), 'utf8'));
   const requireSignedCbom = flags.includes('--require-signed-cbom');
   console.log(JSON.stringify(verifyEmergencyRotation(read('emergency-rotation.json'), source, { requireSignedCbom,
-    requireScopedWaves: flags.includes('--require-scoped-waves') })));
+    requireScopedWaves: flags.includes('--require-scoped-waves'), requireDispatchEvidence: flags.includes('--require-dispatch-evidence') })));
   console.log(JSON.stringify(verifyArtifactRecovery(read('artifact-recovery.json'), source,
     { requireArtifactImpact: flags.includes('--require-artifact-impact') })));
   const renewal = 'short-certificate-renewal.json';

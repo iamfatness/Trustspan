@@ -5,6 +5,8 @@ import { verifiedRetirement } from './trust-vantages.mjs';
 import { consumerTargets } from './trust-consumers.mjs';
 import { compliantRotationLive, exceptionRequest, orderRequest, RotationApprovals, rotationExposures, verifyRotationAuthorization } from './trust-emergency.mjs';
 
+const parsed = row => row ? JSON.parse(row.document) : null;
+
 export class TrustRollouts {
   constructor(store, trust) {
     this.store = store;
@@ -15,7 +17,8 @@ export class TrustRollouts {
       'CREATE TABLE IF NOT EXISTS trust_rollouts (id TEXT PRIMARY KEY, scope TEXT NOT NULL, document TEXT NOT NULL);' +
       'CREATE TABLE IF NOT EXISTS trust_rollout_members (release_id TEXT PRIMARY KEY, rollout_id TEXT NOT NULL REFERENCES trust_rollouts(id), position INTEGER NOT NULL);' +
       'CREATE TABLE IF NOT EXISTS trust_rollout_completions (id TEXT PRIMARY KEY REFERENCES trust_rollouts(id), document TEXT NOT NULL, at TEXT NOT NULL, retired INTEGER NOT NULL);' +
-      'CREATE TABLE IF NOT EXISTS trust_wave_decisions (release_id TEXT PRIMARY KEY, document TEXT NOT NULL);'
+      'CREATE TABLE IF NOT EXISTS trust_wave_decisions (release_id TEXT PRIMARY KEY, document TEXT NOT NULL);' +
+      'CREATE TABLE IF NOT EXISTS trust_wave_dispatches (release_id TEXT PRIMARY KEY, document TEXT NOT NULL);'
     );
   }
 
@@ -104,6 +107,7 @@ export class TrustRollouts {
         policy: input.policy, since: input.since, retiredIdentity: input.retiredIdentity, waves,
         ...(targets && { consumerTargets: targets }),
         ...(input.emergency && { emergency: true }),
+        ...(scopedWaves && { dispatchEvidence: true }),
         createdAt: new Date(now).toISOString(), actor: principal.id };
       this.db.prepare('INSERT INTO trust_rollouts VALUES (?,?,?)').run(id, hashOfScope, JSON.stringify(plan));
       const bind = this.db.prepare('INSERT OR IGNORE INTO trust_rollout_members VALUES (?,?,?)');
@@ -266,28 +270,37 @@ export class TrustRollouts {
     const wave = plan.waves[membership.position];
     assert.equal(release.releaseId, wave.id, 'Release was superseded in the rollout');
     assert.equal(release.proposalSha256, wave.proposalSha256, 'Rollout proposal revision changed');
+    const promotion = record === true;
+    const dispatch = record === 'dispatch' && plan.dispatchEvidence === true;
     if (wave.workflowBinding) {
+      const capture = promotion || dispatch;
       assert.equal(release.targetSha256, wave.workflowBinding.targetSha256, 'Wave release belongs to another target scope');
-      const gate = this.#destinationGate(plan, membership.position, now, record);
+      const gate = this.#destinationGate(plan, membership.position, now, capture);
       const blocked = gate.shadow.consumerProof?.find(row => row.status !== 'ready');
       assert.ok(!blocked, blocked && 'Rollout held: ' + wave.target + ' · ' + blocked.rule.id + ' · ' + blocked.status.replaceAll('-', ' '));
-      if (record) {
-        const decision = seal({ schemaVersion: 1, kind: 'trust-wave-decision', at: new Date(now).toISOString(), rollout: plan.id,
-          release: wave.id, proposalSha256: wave.proposalSha256, position: membership.position, ...gate },
+      if (capture) {
+        const decision = seal({ schemaVersion: 1, kind: dispatch ? 'trust-wave-dispatch' : 'trust-wave-decision',
+          at: new Date(now).toISOString(), rollout: plan.id, release: wave.id, proposalSha256: wave.proposalSha256,
+          position: membership.position, ...(dispatch && { operationId: release.intent.operationId }), ...gate },
         this.trust.scope(plan.target).privateKey);
-        this.db.prepare('INSERT INTO trust_wave_decisions VALUES (?,?)').run(wave.id, JSON.stringify(decision));
+        if (dispatch) {
+          this.db.prepare('INSERT INTO trust_wave_dispatches VALUES (?,?) ON CONFLICT(release_id) DO UPDATE SET document=excluded.document')
+            .run(wave.id, JSON.stringify(decision));
+        } else {
+          this.db.prepare('INSERT INTO trust_wave_decisions VALUES (?,?)').run(wave.id, JSON.stringify(decision));
+        }
       }
       return;
     }
     if (plan.emergency) {
-      const gate = this.#rotationGate(plan, membership.position, now, record);
+      const gate = this.#rotationGate(plan, membership.position, now, promotion);
       const at = new Date(now).toISOString();
       const scope = this.trust.scope(plan.target);
       let exception = null;
       if (rotationExposures(gate.shadow.consumerProof).length) {
         const request = exceptionRequest(plan, wave, gate.shadow.consumerProof);
         exception = this.rotationApprovals.current(request, at);
-        if (!record && release.intent) {
+        if (!promotion && release.intent) {
           const row = this.db.prepare('SELECT document FROM trust_wave_decisions WHERE release_id=?').get(wave.id);
           assert.ok(row, 'Original emergency wave approval is missing');
           exception = openSignedEnvelope(JSON.parse(row.document), 'trust-wave-decision', [scope.coordinator]).payload.exception;
@@ -295,7 +308,7 @@ export class TrustRollouts {
         assert.ok(exception, 'Rollout held: ' + request.exposures.map(item => item.consumer + ' · ' + item.status.replaceAll('-', ' ')).join(', '));
         verifyRotationAuthorization(exception, request, scope, at);
       }
-      if (record) {
+      if (promotion) {
         const decision = seal({ schemaVersion: 1, kind: 'trust-wave-decision', at, rollout: plan.id, release: wave.id,
           proposalSha256: wave.proposalSha256, position: membership.position, ...gate, exception }, scope.privateKey);
         this.db.prepare('INSERT INTO trust_wave_decisions VALUES (?,?)').run(wave.id, JSON.stringify(decision));
@@ -313,10 +326,10 @@ export class TrustRollouts {
       assert.equal(health.state, 'healthy', 'Rollout held: the live workflow is unhealthy or unverified');
     }
     const proof = plan.consumerTargets ? this.trust.consumers.assess(workflow, this.trust.scope(plan.target),
-      plan.policy, lane, now, since, plan.consumerTargets, record) : null;
+      plan.policy, lane, now, since, plan.consumerTargets, promotion) : null;
     const blockedConsumer = proof?.find(row => row.status !== 'ready');
     assert.ok(!blockedConsumer, blockedConsumer && 'Rollout held: ' + blockedConsumer.rule.id + ' · ' + blockedConsumer.status.replaceAll('-', ' '));
-    if (record) {
+    if (promotion) {
       const decision = seal({ schemaVersion: 1, kind: 'trust-wave-decision', rollout: plan.id, release: wave.id,
         workflow: plan.workflowId, version: plan.version, policy: plan.policy, targetSha256: plan.scope, lane, since,
         maxAgeSeconds: workflow.maxAgeSeconds, proposalSha256: wave.proposalSha256, position: membership.position,
@@ -331,13 +344,17 @@ export class TrustRollouts {
 
   view(plan, includeEvidence = false, now = Date.now()) {
     const histories = plan.waves.map(wave => this.store.read(wave.id));
+    const dispatch = id => parsed(this.db.prepare('SELECT document FROM trust_wave_dispatches WHERE release_id=?').get(id));
+    const dispatches = plan.dispatchEvidence ? plan.waves.map(wave => dispatch(wave.id)) : null;
     const waves = plan.waves.map((wave, index) => ({ ...wave, status: histories[index].state.status }));
     const next = histories.findIndex(history => history.state.status !== 'verified');
     const completed = this.db.prepare('SELECT at,retired FROM trust_rollout_completions WHERE id=?').get(plan.id);
     if (completed && !includeEvidence) return { ...plan, waves, status: 'complete', completedAt: completed.at,
       blockedReason: null, retired: Boolean(completed.retired), ...(plan.emergency && { usedExceptions: this.#usedExceptions(plan) }) };
     let blockedReason = null;
-    if (next !== -1 && waves[next].status === 'approved') {
+    const pendingDispatch = next !== -1 && dispatches && !dispatches[next] &&
+      waves[next].status === 'deploying' && histories[next].state.intent?.direction === 'promotion';
+    if (next !== -1 && (waves[next].status === 'approved' || pendingDispatch)) {
       try {
         this.assertPromotion(histories[next].state, now);
       } catch (error) {
@@ -361,6 +378,7 @@ export class TrustRollouts {
           if (retired) status = 'verified';
           else blockedReason = 'Fresh replacement and retired-identity rejection are required in every wave target';
         } else if (plan.waves[0].workflowBinding) {
+          assert.ok(!dispatches || dispatches.every(Boolean), 'Signed dispatch evidence is missing for a verified wave');
           waveLive = plan.waves.map((wave, index) => this.#waveProof(plan, wave, 'live', histories[index].timeline.at(-1).at, now, includeEvidence));
           const blocked = waveLive.find((proof, index) => !compliantRotationLive(proof, plan.waves[index].workflowBinding.retiredIdentity));
           if (blocked) blockedReason = 'Fresh post-cutover evidence is required in ' + blocked.target;
@@ -418,6 +436,7 @@ export class TrustRollouts {
       return row ? JSON.parse(row.document) : null;
     };
     return includeEvidence ? { ...result, evidence, maxAgeSeconds,
+      ...(dispatches && { waveDispatches: dispatches, recoveryDispatches: (plan.recoveries ?? []).map(wave => dispatch(wave.id)) }),
       promotionDecisions: plan.waves.map(wave => decision(wave.id)),
       recoveryDecisions: (plan.recoveries ?? []).map(wave => decision(wave.id)),
       releaseExports: plan.waves.map(wave => this.store.export(wave.id)),
