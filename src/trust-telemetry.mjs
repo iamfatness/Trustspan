@@ -12,6 +12,8 @@ const failures = {
   federation: ['invalid-signature', 'issuer-denied', 'audience-denied', 'expired', 'policy-denied'],
   webhook: ['invalid-signature', 'signer-denied', 'expired', 'replay-denied', 'policy-denied'],
 };
+const compromiseResult = 'compromise-reported';
+const compromiseLimit = 20;
 const algorithm = /^[a-z0-9][a-z0-9_.+-]{0,63}$/;
 const date = time => new Date(time).toISOString();
 const validTime = value => Number.isFinite(Date.parse(value)) && value === date(Date.parse(value));
@@ -25,7 +27,8 @@ export function validateTelemetryRules(value, paths, keys, vantages, reserved) {
   const enrolled = new Set(keys.map(evidenceKeyId));
   const sources = new Set();
   return value.map(rule => {
-    requireShape(rule, fields);
+    requireShape(rule, [...fields, ...(Object.hasOwn(rule, 'allowCompromiseReports') ? ['allowCompromiseReports'] : [])]);
+    if (Object.hasOwn(rule, 'allowCompromiseReports')) assert.equal(typeof rule.allowCompromiseReports, 'boolean');
     assert.match(rule.source, identifier);
     assert.ok(!sources.has(rule.source), 'Runtime source IDs must be unique within a workflow');
     assert.ok(pathsById.has(rule.path), 'Runtime telemetry is outside required paths');
@@ -58,7 +61,7 @@ export function validateTelemetry(event) {
   const seen = new Set();
   for (const item of event.events) {
     requireShape(item, ['id', 'at', 'outcome', 'reason', 'algorithm', 'lifetimeSeconds', 'operationSha256',
-      ...(Object.hasOwn(item, 'tlsPeer') ? ['tlsPeer'] : [])]);
+      ...(Object.hasOwn(item, 'tlsPeer') ? ['tlsPeer'] : []), ...(item.outcome === compromiseResult ? ['compromise'] : [])]);
     assert.match(item.id, sha256);
     assert.ok(!seen.has(item.id), 'Telemetry batch repeats an event ID');
     seen.add(item.id);
@@ -72,6 +75,15 @@ export function validateTelemetry(event) {
       assert.ok(event.profile === 'tls' && item.outcome === 'passed' && /^tlsv1(?:\.[0-3])?$/.test(item.algorithm ?? ''),
         'A verified TLS peer requires an accepted TLS event');
       for (const value of Object.values(item.tlsPeer)) assert.match(value, sha256);
+    }
+    if (item.outcome === compromiseResult) {
+      requireShape(item.compromise, ['subjectKind', 'subjectSha256', 'assessment']);
+      assert.ok(['key', 'certificate', 'issuer', 'identity'].includes(item.compromise.subjectKind), 'Use a supported compromise subject');
+      assert.match(item.compromise.subjectSha256, sha256);
+      assert.ok(['suspected', 'confirmed'].includes(item.compromise.assessment), 'Use the source assessment of the compromise');
+      assert.ok(item.reason === 'source-report' && item.algorithm === null && item.lifetimeSeconds === null,
+        'Submit a source report as a distinct observation');
+      continue;
     }
     assert.ok(item.outcome === 'passed' && item.reason === 'accepted' || item.outcome === 'unknown' && item.reason === 'unobserved' ||
       item.outcome === 'failed' && failures[event.profile].includes(item.reason), 'Use a normalized result for the enrolled telemetry profile');
@@ -134,7 +146,7 @@ export class TrustTelemetry {
       .get(scope, workflow, source, event.batchSha256);
     if (previous) {
       assert.equal(hash(JSON.parse(previous.document)), hash(document), 'Conflicting reuse of telemetry batch ID');
-      return 0;
+      return { accepted: 0, compromises: [] };
     }
     const batch = this.db.prepare('INSERT OR IGNORE INTO trust_runtime_batches VALUES (?,?,?,?,?,?,?,?,?,?)')
       .run(...base, event.observedAt, date(now), event.batchSha256, event.coverage, JSON.stringify(document));
@@ -142,17 +154,20 @@ export class TrustTelemetry {
     const insert = this.db.prepare('INSERT OR IGNORE INTO trust_runtime_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
     const lookup = this.db.prepare('SELECT document,version,stream FROM trust_runtime_events WHERE scope=? AND workflow=? AND source=? AND event=?');
     let accepted = 0;
+    const compromises = [];
     for (const item of event.events) {
       const { result, reason } = classification(rule, item);
-      if (insert.run(...base, item.at, date(now), item.id, result, reason, JSON.stringify(item), event.batchSha256).changes) accepted++;
-      else {
+      if (insert.run(...base, item.at, date(now), item.id, result, reason, JSON.stringify(item), event.batchSha256).changes) {
+        accepted++;
+        if (result === compromiseResult) compromises.push(item);
+      } else {
         const prior = lookup.get(scope, workflow, source, item.id);
         assert.equal(prior.version, version, 'Telemetry event ID was already used in another workflow revision');
         assert.equal(prior.stream, stream, 'Telemetry event ID was already used in another lane or policy');
         assert.equal(hash(JSON.parse(prior.document)), hash(item), 'Conflicting reuse of telemetry event ID');
       }
     }
-    return accepted;
+    return { accepted, compromises };
   }
 
   summary(workflow, scope, policy, lane, now, since, { detail = false, source } = {}) {
@@ -176,9 +191,16 @@ export class TrustTelemetry {
       const eventFilter = ' FROM trust_runtime_events WHERE scope=? AND workflow=? AND version=? AND source=? AND stream=? AND occurred_at>=?' +
         ' AND occurred_at<=? AND received_at<=?';
       const params = [...keys, start, at, at];
+      const outcomesOnly = eventFilter + " AND result<>'" + compromiseResult + "'";
+      const compromises = detail && rule.allowCompromiseReports ? this.compromiseReceipts(eventFilter, params) : null;
       const counts = { passed: 0, failed: 0, unknown: 0 };
       const findings = [];
+      let compromiseCount = 0;
       for (const row of this.db.prepare('SELECT result,reason,count(*) AS total' + eventFilter + ' GROUP BY result,reason ORDER BY reason').all(...params)) {
+        if (row.result === compromiseResult) {
+          compromiseCount += row.total;
+          continue;
+        }
         counts[row.result] += row.total;
         if (row.result !== 'passed') findings.push({ reason: row.reason, count: row.total });
       }
@@ -186,7 +208,7 @@ export class TrustTelemetry {
       const rate = known ? counts.failed * 100 / known : null;
       const expiresAt = date(Date.parse(last?.observed_at ?? since) + rule.heartbeatSeconds * 1000);
       const status = coverageStatus(at, expiresAt, last?.coverage ?? null, Boolean(tainted || gap), known, rate, rule);
-      const recent = detail ? this.db.prepare('SELECT document,result,reason' + eventFilter + ' ORDER BY occurred_at DESC,event LIMIT 20')
+      const recent = detail ? this.db.prepare('SELECT document,result,reason' + outcomesOnly + ' ORDER BY occurred_at DESC,event LIMIT 20')
         .all(...params).map(row => ({ event: JSON.parse(row.document), result: row.result, reason: row.reason })) : null;
       const coverageEvidence = detail ? {
         latest: last ? JSON.parse(last.document) : null,
@@ -195,8 +217,19 @@ export class TrustTelemetry {
       } : null;
       return { rule, path: workflow.paths.find(item => item.id === rule.path), status, start, counts, findings, failurePercent: rate,
         lastHeartbeat: last?.observed_at ?? null, expiresAt,
-        ...(detail && { recent, coverageEvidence, latestAnomaly: this.latestAnomaly(keys, since, at) }) };
+        ...(detail && { recent, coverageEvidence, latestAnomaly: this.latestAnomaly(keys, since, at) }),
+        ...(rule.allowCompromiseReports && { compromiseCount }), ...(compromises && { compromises }) };
     });
+  }
+
+  compromiseReceipts(eventFilter, params) {
+    const rows = this.db.prepare(`SELECT e.document, b.document AS receipt FROM
+      (SELECT scope,workflow,source,batch,event,document,occurred_at${eventFilter} AND result=?
+        ORDER BY occurred_at DESC,event LIMIT ?) e
+      JOIN trust_runtime_batches b ON b.scope=e.scope AND b.workflow=e.workflow AND b.source=e.source AND b.batch=e.batch
+      ORDER BY e.occurred_at DESC,e.event`).all(...params, compromiseResult, compromiseLimit + 1);
+    return { reports: rows.slice(0, compromiseLimit).map(({ document, receipt }) => ({ event: JSON.parse(document), receipt: JSON.parse(receipt) })),
+      truncated: rows.length > compromiseLimit };
   }
 
   peerSources(workflow, scope, now) {
@@ -407,6 +440,7 @@ export function verifyRuntimeReport(report, scope) {
   const includesSignalLatency = Object.hasOwn(report, 'signalEvidenceVersion');
   if (includesSignalLatency) assert.ok(includesCoverage && report.signalEvidenceVersion === 1, 'Unsupported runtime signal evidence version');
   const signalLatency = [];
+  const sourceCompromises = [];
   let unmeasuredAnomalies = 0;
   const sources = new Set();
   let sourcesWithReceipts = 0;
@@ -451,12 +485,34 @@ export function verifyRuntimeReport(report, scope) {
     assert.equal(findings.reduce((sum, item) => sum + item.count, 0), counts.failed + counts.unknown);
     assert.ok(row.recent.length <= Math.min(20, known + counts.unknown));
     for (const item of row.recent) {
+      assert.notEqual(item.event.outcome, compromiseResult, 'A source compromise report is outside anomaly counts');
       assert.ok(validTime(item.event.at) && item.event.at >= row.start && item.event.at <= report.at);
       assert.deepEqual({ result: item.result, reason: item.reason }, classification(rule, item.event));
     }
     if (row.status === 'within-threshold' || row.status === 'degraded') {
       assert.ok(known >= rule.minSamples);
       assert.equal(row.status === 'degraded', row.failurePercent > rule.maxFailurePercent);
+    }
+    if (Object.hasOwn(rule, 'allowCompromiseReports')) assert.equal(typeof rule.allowCompromiseReports, 'boolean');
+    if (rule.allowCompromiseReports === true) {
+      const { compromises } = row;
+      requireShape(compromises, ['reports', 'truncated']);
+      assert.ok(Array.isArray(compromises.reports) && compromises.reports.length <= compromiseLimit &&
+        typeof compromises.truncated === 'boolean' && bounded(row.compromiseCount, 0, Number.MAX_SAFE_INTEGER) &&
+        compromises.reports.length === Math.min(row.compromiseCount, compromiseLimit) && compromises.truncated === (row.compromiseCount > compromiseLimit),
+      'Invalid source compromise report limit');
+      const events = new Set();
+      for (const { event, receipt } of compromises.reports) {
+        const batch = verifyCoverageReceipt(receipt, report, rule, scope);
+        assert.ok(batch?.events.some(item => item.id === event.id && item.outcome === compromiseResult && hash(item) === hash(event)),
+          'Compromise claim differs from the signed source report');
+        assert.ok(event.at >= row.start && event.at <= report.at && !events.has(event.id), 'Compromise report is outside the window or repeated');
+        events.add(event.id);
+        sourceCompromises.push({ source: rule.source, path: rule.path, observer: rule.vantage, eventSha256: event.id, observedAt: event.at,
+          ...event.compromise, truncated: compromises.truncated });
+      }
+    } else {
+      assert.ok(!Object.hasOwn(row, 'compromises') && !Object.hasOwn(row, 'compromiseCount'), 'Compromise reports require explicit source enrollment');
     }
     if (includesSignalLatency) {
       const sample = verifyAnomaly(row.latestAnomaly, report, rule, scope);
@@ -465,6 +521,6 @@ export function verifyRuntimeReport(report, scope) {
     }
   }
   return { kind: report.kind, workflow: report.workflow, cohorts: sources.size,
-    degraded: report.sources.filter(row => row.status === 'degraded').length, at: report.at,
+    degraded: report.sources.filter(row => row.status === 'degraded').length, at: report.at, sourceCompromises,
     ...(includesCoverage && { sourcesWithReceipts }), ...(includesSignalLatency && { signalLatency, unmeasuredAnomalies }) };
 }

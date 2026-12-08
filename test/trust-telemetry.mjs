@@ -41,7 +41,8 @@ const graph = trust.discover(target, { workflows: [{ id: 'checkout', name: 'Chec
   edges: [{ id: path, from, to: entry, sources: ['configured-entry'] }] }] }, start);
 const rules = telemetryProfiles.map(profile => ({ path, source: profile + '-east', profile, vantage: 'storefront',
   signer: evidenceKeyId(adapter.publicKey), heartbeatSeconds: 30, windowSeconds: 60, minSamples: 1, maxFailurePercent: 25,
-  allowedAlgorithms: profile === 'token' ? ['es256'] : [], maxLifetimeSeconds: profile === 'token' ? 900 : null }));
+  allowedAlgorithms: profile === 'token' ? ['es256'] : [], maxLifetimeSeconds: profile === 'token' ? 900 : null,
+  ...(profile === 'token' && { allowCompromiseReports: true }) }));
 const input = { snapshot: hash(graph), requiredPaths: [path], successCriterion: 'Order accepted and settled', maxAgeSeconds: 120,
   vantages: { [path]: [{ id: 'storefront', signer: evidenceKeyId(observer.publicKey) }] },
   decisions: { [path]: { profile: 'signed-webhook', action: 'settle-order', source: 'settlement-verifier', signer: evidenceKeyId(verifier.publicKey),
@@ -122,6 +123,7 @@ assert.equal(tokenRow.recent.find(item => item.event.operationSha256 === operati
 assert.equal(tokenRow.recent.find(item => item.event.operationSha256 === operationSha256).correlated.verifier.result, 'accepted');
 const verifiedRuntime = verifyTrustExport(report.evidence, 'trust-runtime-report', scope, new Map(), start + 14);
 assert.equal(verifiedRuntime.degraded, 5);
+assert.deepEqual(verifiedRuntime.sourceCompromises, [], 'A high failure rate does not establish compromise');
 assert.equal(verifiedRuntime.sourcesWithReceipts, 5);
 assert.equal(verifiedRuntime.signalLatency.length, 5);
 const tokenLatency = verifiedRuntime.signalLatency.find(item => item.source === 'token-east');
@@ -152,6 +154,9 @@ delete legacy.signalEvidenceVersion;
 for (const row of legacy.sources) {
   delete row.coverageEvidence;
   delete row.latestAnomaly;
+  delete row.compromises;
+  delete row.compromiseCount;
+  delete row.rule.allowCompromiseReports;
 }
 assert.equal(verifyTrustExport(seal(legacy, coordinator.privateKey), 'trust-runtime-report', scope).sourcesWithReceipts, undefined);
 assert.equal(trust.view(target, start + 14).workflows[0].health.state, 'healthy', 'Passive anomalies are separate from verified workflow outcomes');
@@ -193,6 +198,49 @@ const notifications = [];
 await trust.deliver(target, { routes: [{ id: 'ops', group: group.id, type: 'teams', url: 'https://fixture.invalid/teams' }] },
   async (_, options) => { notifications.push(JSON.parse(options.body)); return new Response(null, { status: 204 }); }, start + 30_030);
 assert.ok(notifications[0].attachments[0].content.body.some(block => block.text.includes('trust-runtime-anomaly')));
+
+const compromise = item('security provider reported signing key compromise', { at: at(30_031),
+  outcome: 'compromise-reported', reason: 'source-report',
+  compromise: { subjectKind: 'key', subjectSha256: hash('affected signing key'), assessment: 'confirmed' },
+});
+const unauthorized = telemetryBatch(config('artifact'), [compromise], 'normalized', at(30_032));
+assert.throws(() => trust.observeTelemetry(target, workflow.id, signTelemetry(unauthorized, adapter.privateKey), start + 30_032),
+  /not enrolled to report compromise/);
+const wrongKind = { ...compromise, compromise: { ...compromise.compromise, subjectKind: 'unrecognized' } };
+assert.throws(() => signTelemetry(telemetryBatch(config('token'), [wrongKind], 'normalized', at(30_032)), adapter.privateKey),
+  /supported compromise subject/);
+const compromisedBatch = telemetryBatch(config('token'), [compromise], 'normalized', at(30_032));
+assert.equal(trust.observeTelemetry(target, workflow.id, signTelemetry(compromisedBatch, adapter.privateKey), start + 30_032).accepted, 1);
+assert.equal(ingest('token', [compromise], 30_033).accepted, 0, 'Repeated source reports do not queue another notice');
+const reported = trust.runtimeReport(target, workflow.id, start + 30_034);
+const afterCompromise = reported.sources.find(row => row.rule.profile === 'token');
+assert.deepEqual(afterCompromise.counts, tokenRow.counts);
+assert.equal(afterCompromise.failurePercent, tokenRow.failurePercent);
+assert.equal(trust.view(target, start + 30_034).workflows[0].runtimeStatus.find(row => row.rule.profile === 'token').compromiseCount, 1);
+assert.deepEqual(afterCompromise.compromises.reports[0].event, compromise);
+assert.equal(trust.view(target, start + 30_034).workflows[0].health.state, 'healthy');
+const verifiedCompromise = verifyTrustExport(reported.evidence, 'trust-runtime-report', scope);
+assert.equal(verifiedCompromise.sourceCompromises.length, 1);
+assert.equal(verifiedCompromise.sourceCompromises[0].subjectSha256, compromise.compromise.subjectSha256);
+assert.equal(verifiedCompromise.sourceCompromises[0].path, path);
+const forged = openSignedEnvelope(reported.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
+forged.sources.find(row => row.rule.profile === 'token').compromises.reports[0].event.compromise.assessment = 'suspected';
+assert.throws(() => verifyTrustExport(seal(forged, coordinator.privateKey), 'trust-runtime-report', scope),
+  /Compromise claim differs from the signed source report/);
+const routed = db.prepare("SELECT id,document FROM trust_notifications WHERE json_extract(document,'$.kind')='trust-runtime-compromise-reported'").all();
+assert.equal(routed.length, 1);
+assert.deepEqual(JSON.parse(routed[0].document).recipients, [group.id]);
+await trust.deliver(target, { routes: [{ id: 'ops', group: group.id, type: 'teams', url: 'https://fixture.invalid/teams' }] },
+  async (_, options) => { notifications.push(JSON.parse(options.body)); return new Response(null, { status: 204 }); }, start + 30_034);
+assert.ok(notifications.some(item => item.attachments[0].content.body.some(block => block.text.includes('trust-runtime-compromise-reported'))));
+if (process.env.TRUSTSPAN_COMPROMISE_EVIDENCE) {
+  const sourceRevision = process.env.GITHUB_SHA;
+  assert.match(sourceRevision, /^[a-f0-9]{40}$/);
+  const evidence = seal({ schemaVersion: 1, kind: 'runtime-compromise-fixture', evidenceClass: 'fixture', sourceRevision,
+    anomaly: report.evidence, compromise: reported.evidence, health: trust.healthReport(target, workflow.id, start + 30_034),
+  }, coordinator.privateKey);
+  writeFileSync(process.env.TRUSTSPAN_COMPROMISE_EVIDENCE, JSON.stringify({ verification, evidence }) + '\n');
+}
 
 const livePeer = { ...meshEvents.passed, at: at(30_031) };
 ingest('tls', [livePeer], 30_031);

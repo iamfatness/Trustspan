@@ -22,6 +22,11 @@ const parsed = row => row ? JSON.parse(row.document) : null;
 const passesAfter = (check, since) => check.status === 'healthy' && check.observedAt > since &&
   (!check.outcome || check.outcome.observedAt > since) &&
   (check.decisions ?? []).every(item => item.observedAt > since);
+function runtimeSupportGroup(workflow, discovery, path) {
+  const currentPath = discovery?.edges.find(item => item.id === path.id);
+  return (currentPath ?? path).to.ci?.support ?? discovery?.entry.ci?.support ?? workflow.entry.ci.support;
+}
+
 const incidentScope = event => event.affected ?? event.findings.map(item =>
   ({ path: item.path, ...(item.vantage && { vantage: item.vantage }), since: event.at }));
 
@@ -84,10 +89,10 @@ export class TrustOperations {
     this.#dueNotifications = db.prepare('SELECT event.id,event.scope,event.attempts,event.document FROM trust_notifications event' +
       ' WHERE event.scope=? AND event.sent_at IS NULL AND event.next_attempt<=?' +
       " AND json_extract(event.document,'$.supersededBy') IS NULL" +
-      " AND (json_extract(event.document,'$.kind')='trust-risk-recommendation' OR NOT EXISTS (" +
+      " AND (json_extract(event.document,'$.kind') IN ('trust-risk-recommendation','trust-runtime-compromise-reported') OR NOT EXISTS (" +
       'SELECT 1 FROM trust_notifications prior WHERE prior.scope=event.scope AND prior.sent_at IS NULL' +
       " AND json_extract(prior.document,'$.supersededBy') IS NULL" +
-      " AND json_extract(prior.document,'$.kind') IS NOT 'trust-risk-recommendation'" +
+      " AND coalesce(json_extract(prior.document,'$.kind'),'') NOT IN ('trust-risk-recommendation','trust-runtime-compromise-reported')" +
       " AND prior.rowid<event.rowid AND json_extract(prior.document,'$.workflow')=json_extract(event.document,'$.workflow')))" +
       ' ORDER BY event.rowid LIMIT ?');
   }
@@ -476,9 +481,13 @@ export class TrustOperations {
       const rule = workflow.telemetry?.find(item => item.source === payload.source);
       assert.ok(rule && rule.signer === signer && rule.path === payload.path && rule.vantage === payload.vantage && rule.profile === payload.profile,
         'Telemetry is outside its enrolled source, path, location, profile, or signer');
-      const accepted = this.telemetry.record(payload, document, rule, now);
+      const reports = payload.events.filter(item => item.outcome === 'compromise-reported');
+      assert.ok(!reports.length || rule.allowCompromiseReports, 'This runtime source is not enrolled to report compromise');
+      assert.ok(!reports.length || observed <= now, 'A signed compromise report batch cannot be dated after receipt');
+      const { accepted, compromises } = this.telemetry.record(payload, document, rule, now);
       if (payload.lane === 'live' && payload.policy === workflow.policy) {
         this.updateRuntime(target, workflow, now, rule.source, accepted > 0 && observed <= now ? payload.batchSha256 : null);
+        if (compromises.length) this.queueSourceCompromises(target, workflow, rule, compromises, now);
       }
       return { source: payload.source, accepted, coverage: payload.coverage, observedAt: payload.observedAt };
     });
@@ -510,6 +519,25 @@ export class TrustOperations {
     return { ...report, evidence: seal(report, scope.privateKey) };
   }
 
+  queueSourceCompromises(target, workflow, rule, reports, now) {
+    const scope = this.scope(target).selected.targetSha256;
+    const discovery = this.snapshot(target)?.workflows.find(item => item.id === workflow.id);
+    const path = workflow.paths.find(item => item.id === rule.path);
+    const supportGroup = runtimeSupportGroup(workflow, discovery, path);
+    const since = date(Math.max(Date.parse(workflow.monitoringSince), now - rule.windowSeconds * 1000));
+    const insert = this.db.prepare('INSERT OR IGNORE INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)');
+    for (const report of reports) {
+      if (report.at < since) continue;
+      const { subjectKind, subjectSha256, assessment } = report.compromise;
+      const id = hash({ scope, workflow: workflow.id, version: workflow.version, policy: workflow.policy, source: rule.source, event: report.id });
+      const message = { id, kind: 'trust-runtime-compromise-reported', target, workflow: workflow.id, name: workflow.name,
+        at: date(now), recipients: [supportGroup.id], findings: [{ path: path.id, from: path.from.name, to: path.to.name,
+          vantage: rule.vantage, supportGroup, status: 'compromise-reported',
+          detail: rule.source + ' reports ' + assessment + ' compromise of ' + subjectKind + ' ' + subjectSha256.slice(0, 12) }] };
+      insert.run(id, scope, now, JSON.stringify(message));
+    }
+  }
+
   updateRuntime(target, workflow, now, source, batch = null) {
     if (!workflow.policy || !workflow.telemetry?.length) return;
     const scope = this.scope(target);
@@ -520,8 +548,7 @@ export class TrustOperations {
       if (previous === row.status || (!runtimeAlerts.includes(row.status) &&
         !(row.status === 'within-threshold' && runtimeAlerts.includes(previous)))) continue;
       const path = row.path;
-      const currentPath = discovery?.edges.find(item => item.id === path.id);
-      const supportGroup = (currentPath ?? path).to.ci?.support ?? discovery?.entry.ci?.support ?? workflow.entry.ci.support;
+      const supportGroup = runtimeSupportGroup(workflow, discovery, path);
       const message = { id: hash({ scope: scope.selected.targetSha256, workflow: workflow.id, version: workflow.version, source: row.rule.source }),
         kind: row.status === 'within-threshold' ? 'trust-runtime-within-threshold' : row.status === 'degraded' ? 'trust-runtime-anomaly' : 'trust-runtime-coverage-gap',
         at: date(now), target, workflow: workflow.id, name: workflow.name, recipients: [supportGroup.id],
@@ -1001,7 +1028,7 @@ export class TrustOperations {
     const drain = async () => {
       while (next < ready.length) await this.#deliverNotification(target, config, fetcher, attemptedAt, ready[next++], clock);
     };
-    // Preserve incident order per workflow. Advisory holds and retries have their own delivery order.
+    // Preserve incident order per workflow. Advisory and source compromise notifications have independent queues.
     const results = await Promise.allSettled([drain(), drain()]);
     const failed = results.find(result => result.status === 'rejected');
     if (failed) throw failed.reason;
