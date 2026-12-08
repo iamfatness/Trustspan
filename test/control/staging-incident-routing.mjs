@@ -15,12 +15,13 @@ const route = 'stage-support';
 const backupRoute = 'stage-backup';
 const successorRoute = 'stage-on-call';
 const notices = ['trust-incident-opened', 'trust-incident-recovered'];
+const reassignment = 'trust-incident-reassigned';
 const acceptance = 'staging-incident-acceptance';
 const rejection = 'staging-incident-rejection';
 const ownership = 'staging-servicenow-ownership';
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
 
-function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = false, successor = false }) {
+function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = false, successor = false, handoff = false }) {
   const metrics = verifyIncidentMetrics(drill.incident, scope);
   assertPilotIncidentResponse(metrics);
   const { payload: incident } = openSignedEnvelope(drill.incident, 'trust-incident', [scope.coordinator]);
@@ -49,7 +50,7 @@ function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = fa
     for (const check of incident.checks) assert.deepEqual(check.coordinatorBuild, pending.coordinatorBuild);
   }
   assert.ok(incident.events[0].at <= pending.at && pending.at <= metrics.verifiedRecoveryAt);
-  assert.equal(drill.receipts.length, notices.length, 'Expected one signed receiver acceptance per notice');
+  assert.equal(drill.receipts.length, notices.length + (handoff ? 2 : 0), 'Missing an expected signed receiver acceptance');
   const receipts = drill.receipts.map(document => openSignedEnvelope(document, acceptance, [receiver]).payload);
   const rejections = (drill.rejections ?? []).map(document => openSignedEnvelope(document, rejection, [receiver]).payload);
   assert.equal(rejections.length, backup ? 4 : 0, 'Expected the signed primary and backup rejections for the retry drill');
@@ -76,9 +77,10 @@ function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = fa
     const expectedRoute = backup ? backupRoute : successor ? successorRoute : route;
     const destination = delivery.acceptedDestinations?.find(item => item.route === expectedRoute && item.type === 'webhook' &&
       item.group === (backup ? null : group) && item.backup === backup);
-    assert.ok(destination && delivery.acceptedDestinations.length === 1, 'Coordinator evidence is missing the expected staging destination');
+    assert.ok(destination && delivery.acceptedDestinations.length === (handoff && index === 1 ? 2 : 1),
+      'Coordinator evidence is missing the expected staging destination');
     const expectedRejections = rejections.filter(receipt => receipt.notice === kind);
-    const receipt = receipts.find(item => item.notice === kind);
+    const receipt = receipts.find(item => item.deliveryId === destination.deliveryId);
     verifyReceipt(receipt, delivery, destination.deliveryId, false);
     assert.ok(destination.attemptedAt <= receipt.at && receipt.at <= destination.acceptedAt,
       'Receiver acceptance is outside the coordinator delivery interval');
@@ -112,13 +114,37 @@ function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = fa
     } else assert.equal(delivery.backup, undefined);
     return { kind, route: expectedRoute, group, deliveryId: receipt.deliveryId, acceptedAt: receipt.at };
   });
+  let handoffEvidence;
+  if (handoff) {
+    assert.equal(metrics.responseAssignments.length, 1);
+    const [assignment] = metrics.responseAssignments;
+    assert.deepEqual(assignment.fromGroups, [group]);
+    assert.equal(assignment.group.id, routing.primaryGroup);
+    assert.equal(assignment.notification.acceptedDestinations.length, 1);
+    const prove = (kind, known) => {
+      const delivery = incident.deliveries.find(item => item.kind === kind);
+      const destination = delivery.acceptedDestinations.find(item => item.route === route && !item.backup && item.group === routing.primaryGroup);
+      assert.ok(destination, 'Expected acceptance from the assigned team');
+      if (known) assert.equal(destination.acceptedAt, known);
+      const receipt = receipts.find(item => item.deliveryId === destination.deliveryId);
+      assert.ok(receipt, 'Missing the assigned team receiver signature');
+      verifyReceipt(receipt, delivery, destination.deliveryId, false);
+      assert.ok(destination.attemptedAt <= receipt.at && receipt.at <= destination.acceptedAt);
+      return { route, acceptedAt: receipt.at, deliveryId: receipt.deliveryId };
+    };
+    assert.ok(assignment.notification.assignedTeamAcceptedAt, 'The assigned team must accept the handoff');
+    const accepted = prove(reassignment, assignment.notification.assignedTeamAcceptedAt);
+    assert.ok(confirmed[0].acceptedAt <= assignment.at && assignment.at <= accepted.acceptedAt && accepted.acceptedAt <= pending.at);
+    handoffEvidence = { group: assignment.group.id, assignment: accepted, recovery: prove(notices[1]) };
+  }
   return { workflow: incident.workflow, recoveryVerified: true, incident: incident.id, receiverPod, receipts: confirmed,
     ...(group !== 'checkout-support' && { openedAt: incident.events[0].at, path: affected.path.id, version: pending.version, policy: pending.policy }),
-    operation: affected.operationSha256, build: pending.coordinatorBuild, ...(backup && { retryIdVerified: true, rejections: rejections.length }) };
+    operation: affected.operationSha256, build: pending.coordinatorBuild, ...(backup && { retryIdVerified: true, rejections: rejections.length }),
+    ...(handoffEvidence && { handoff: handoffEvidence }) };
 }
 
-function verifyOwnershipChange(change, primary, fallback, scope, receiver, sourceRevision) {
-  const successor = verifyCase(change, scope, receiver, sourceRevision, { group: routing.successorGroup, successor: true });
+function verifyOwnershipChange(change, primary, fallback, scope, receiver, sourceRevision, handoff) {
+  const successor = verifyCase(change, scope, receiver, sourceRevision, { group: routing.successorGroup, successor: true, handoff });
   assert.deepEqual(successor.build, primary.build);
   for (const field of ['workflow', 'version', 'policy', 'path', 'receiverPod']) {
     assert.equal(successor[field], primary[field]);
@@ -159,10 +185,14 @@ function verifyOwnershipChange(change, primary, fallback, scope, receiver, sourc
 function verify(packet, sourceRevision, flag) {
   assert.match(sourceRevision, /^[a-f0-9]{40}$/);
   assert.equal(packet.sourceRevision, sourceRevision);
-  assert.equal(packet.schemaVersion, 1);
+  assert.ok([1, 2].includes(packet.schemaVersion));
+  const handoff = packet.schemaVersion === 2;
   assert.ok(['owned-staging', 'fixture'].includes(packet.evidenceClass));
-  if (flag) assert.ok(packet.fallback, 'Installed routing evidence must include the fallback drill');
-  if (flag === '--require-ownership-change') assert.ok(packet.ownershipChange, 'Installed routing evidence must include the ServiceNow ownership change');
+  if (flag || handoff) assert.ok(packet.fallback, 'Installed routing evidence must include the fallback drill');
+  if (handoff || ['--require-ownership-change', '--require-handoff'].includes(flag)) {
+    assert.ok(packet.ownershipChange, 'Installed routing evidence must include the ServiceNow ownership change');
+  }
+  if (flag === '--require-handoff') assert.ok(handoff, 'Installed routing evidence must include the signed assigned-team handoff');
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
   const receiver = createPublicKey(packet.receiverPublicKey);
@@ -179,13 +209,13 @@ function verify(packet, sourceRevision, flag) {
     assert.notEqual(fallback.incident, primary.incident);
     assert.notEqual(fallback.operation, primary.operation);
   }
-  const ownershipChange = packet.ownershipChange && verifyOwnershipChange(packet.ownershipChange, primary, fallback, scope, receiver, sourceRevision);
+  const ownershipChange = packet.ownershipChange && verifyOwnershipChange(packet.ownershipChange, primary, fallback, scope, receiver, sourceRevision, handoff);
   return { evidenceClass: packet.evidenceClass, sourceRevision, ...primary, ...(fallback && { fallback }),
     ...(ownershipChange && { ownershipChange }), verificationSha256: hash(packet.verification) };
 }
 
 async function captureConfirmedNotice(directory, requested, flag) {
-  assert.ok(notices.includes(requested));
+  assert.ok([...notices, reassignment].includes(requested));
   const { verification } = read(join(directory, 'config.json')).targets[0];
   const scope = verificationScope(verification);
   const { payload: initial } = openSignedEnvelope(read(join(directory, 'workflow-before.json')), 'trust-incident', [scope.coordinator]);
@@ -193,7 +223,8 @@ async function captureConfirmedNotice(directory, requested, flag) {
   const base = 'https://localhost:28788/api/v1/trust-workflows/' + scope.selected.targetId + '/' + initial.workflow + '/';
   const options = () => ({ headers: { authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(5000) });
   const backup = flag === '--backup';
-  const expectedRoute = backup ? backupRoute : flag === '--successor' ? successorRoute : route;
+  const expectedRoutes = backup ? [backupRoute] : flag !== '--successor' || requested === reassignment ? [route] :
+    requested === notices[0] ? [successorRoute] : [successorRoute, route];
   const inspectFailure = backup && requested === notices[0];
   let sawRetry = false;
   let verifiedRetry = false;
@@ -218,7 +249,7 @@ async function captureConfirmedNotice(directory, requested, flag) {
         item.name === name && item.status === 'destination-rejected')));
       verifiedRetry = true;
     }
-    if (event?.confirmedAt && event.acceptedDestinations?.some(item => item.route === expectedRoute && item.backup === backup)) {
+    if (event?.confirmedAt && expectedRoutes.every(name => event.acceptedDestinations?.some(item => item.route === name && item.backup === backup))) {
       assert.ok(!inspectFailure || sawRetry, 'Incident response must show both rejected routes while the notice is retrying');
       assert.ok(!inspectFailure || !event.routeStates || verifiedRetry, 'The signed incident must verify the failed routes before the backup accepts');
       verifyIncidentMetrics(report, scope);
@@ -231,7 +262,8 @@ async function captureConfirmedNotice(directory, requested, flag) {
 }
 
 const [mode, file, source, flag, ...extra] = process.argv.slice(2);
-const flags = { wait: ['--backup', '--successor'], assemble: ['--fixture'], verify: ['--require-fallback', '--require-ownership-change'] };
+const flags = { wait: ['--backup', '--successor'], assemble: ['--fixture'],
+  verify: ['--require-fallback', '--require-ownership-change', '--require-handoff'] };
 assert.ok(Object.hasOwn(flags, mode) && file && source && !extra.length && (!flag || flags[mode].includes(flag)),
   'Usage: node test/control/staging-incident-routing.mjs wait|assemble|verify input notice-kind-or-source-commit [mode flag]');
 if (mode === 'wait') {
@@ -254,11 +286,11 @@ if (mode === 'wait') {
     const collect = type => records.filter(record => record.kind === type && record.incident === payload.id).map(record => record.document);
     return { incident, pending: read(join(directory, 'workflow-pending.json')), receipts: collect(acceptance), rejections: collect(rejection) };
   }
-  const packet = { schemaVersion: 1, evidenceClass: flag ? 'fixture' : 'owned-staging', sourceRevision: source, verification,
+  const packet = { schemaVersion: 2, evidenceClass: flag ? 'fixture' : 'owned-staging', sourceRevision: source, verification,
     receiverPublicKey, ...readCase(join(file, 'routing-primary')), fallback: readCase(join(file, 'routing-fallback')),
     ownershipChange: { ...readCase(file), refreshed: read(join(file, 'workflow-new-owner.json')),
       observations: records.filter(record => record.kind === ownership).map(record => record.document) } };
-  verify(packet, source, '--require-ownership-change');
+  verify(packet, source, '--require-handoff');
   console.log(JSON.stringify(packet));
 } else {
   console.log(JSON.stringify(verify(read(file === '-' ? 0 : file), source, flag)));
