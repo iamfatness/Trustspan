@@ -5,7 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { evidenceKeyId, seal, target } from '../src/operator-evidence.mjs';
+import { evidenceKeyId, openSignedEnvelope, seal, target } from '../src/operator-evidence.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
@@ -78,8 +78,9 @@ function enroll(config, locations, supportGroup) {
     },
     incidentId(offset) { return trust.view(targetId, end + offset).workflows[0].incident.id; },
     incident(id, offset) { return trust.exportIncident(targetId, workflow, id, end + offset); },
+    health(offset = 0) { return trust.healthReport(targetId, workflow, end + offset); },
     incidentWindow(windowFrom = from, windowTo = to, includeCarryIn = true) {
-      return trust.incidentWindow(targetId, workflow, windowFrom, windowTo, end, { includeCarryIn });
+      return trust.incidentWindow(targetId, workflow, windowFrom, windowTo, Math.max(end, Date.parse(windowTo)), { includeCarryIn });
     },
     evidence(input = transitionInput) {
       return { verification: config, health: trust.healthReport(targetId, workflow, end),
@@ -124,6 +125,7 @@ try {
   assert.equal(result.incidents.openedWithinWindow, 1);
   assert.equal(result.incidents.carriedIn, 1);
   assert.equal(result.incidents.unresolvedAtWindowEnd, 1);
+  assert.equal(result.incidents.unresolvedInSubmittedEvidence, 1);
   assert.equal(result.incidents.recoveredWithinWindow, 1);
   assert.equal(result.incidents.recoveryTimingSamples, 1);
   assert.ok(result.incidents.medianRecoveryMs > 0);
@@ -179,6 +181,8 @@ try {
   assert.deepEqual(withoutCriteria.transition.readiness, oneMeasured.transition.readiness);
   assert.equal(oneMeasured.incidents.reportingWorkflows, 1);
   assert.equal(oneMeasured.incidents.verifiedWindows, 1);
+  assert.equal(oneMeasured.incidents.unresolvedAtWindowEnd, null);
+  assert.equal(oneMeasured.incidents.unresolvedInSubmittedEvidence, 0);
   assert.throws(() => verifyWorkflowPortfolio({ ...input, workflows: [first, { verification: delayed, health: second.health }] },
     Date.now(), { requireIncidentWindows: true }), /Every workflow requires a verified incident window/);
   assert.equal(oneMeasured.workflows.find(row => row.target === 'checkout-west').incidents, null);
@@ -189,7 +193,25 @@ try {
   ] });
   assert.equal(noOpenings.incidents.records, 0);
   assert.equal(noOpenings.incidents.verifiedWindows, 2);
+  assert.equal(noOpenings.incidents.carryInWindows, 0);
+  assert.equal(noOpenings.incidents.unresolvedAtWindowEnd, null);
   assert.ok(noOpenings.workflows.every(row => row.incidents.length === 0));
+  const settledWindow = { from: time(750), to: time(1_000) };
+  const emptyBacklog = verifyWorkflowPortfolio({ ...input, ...settledWindow, workflows: [
+    { verification: complete, health: active.health(1_000), incidentWindow: active.incidentWindow(settledWindow.from, settledWindow.to) },
+    { verification: delayed, health: waiting.health(1_000), incidentWindow: waiting.incidentWindow(settledWindow.from, settledWindow.to) },
+  ] }, Date.now(), { requireCarryIn: true });
+  assert.equal(emptyBacklog.incidents.records, 0);
+  assert.equal(emptyBacklog.incidents.unresolvedAtWindowEnd, 0);
+
+  const { payload: oldIncident } = openSignedEnvelope(first.incidents[0], 'trust-incident', [verificationScope(complete).coordinator]);
+  for (const event of oldIncident.events) delete event.affected;
+  const olderReview = verifyWorkflowPortfolio({ ...input, workflows: [
+    { ...first, incidents: [seal(oldIncident, coordinator.privateKey)] }, second,
+  ] });
+  assert.equal(olderReview.incidents.recoveredWithinWindow, 1);
+  assert.equal(olderReview.incidents.recoveryTimingSamples, 0);
+  assert.equal(olderReview.incidents.medianRecoveryMs, null);
   const closedAtStart = time(-20_000);
   const carried = (fromTime, includeEast) => verifyWorkflowPortfolio({ ...input, from: fromTime, workflows: [
     { verification: complete, health: first.health, incidentWindow: active.incidentWindow(fromTime),
@@ -219,8 +241,13 @@ try {
   writeFileSync(manifest, JSON.stringify({ ...input, workflows: files }));
   const offline = JSON.parse(execFileSync(process.execPath, ['src/trust-portfolio.mjs', manifest, '--require-incident-windows', '--require-carry-in'], { encoding: 'utf8' }));
   assert.deepEqual(offline, result);
+  const incomplete = join(directory, 'incomplete-portfolio-input.json');
+  const { verification: lateVerification, health: lateHealth } = files[1];
+  writeFileSync(incomplete, JSON.stringify({ ...input, workflows: [files[0], { verification: lateVerification, health: lateHealth }] }));
+  const incompleteReview = JSON.parse(execFileSync(process.execPath, ['src/trust-portfolio.mjs', incomplete], { encoding: 'utf8' }));
+  assert.deepEqual(incompleteReview, oneMeasured);
   if (process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE) cpSync(directory, process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE, { recursive: true });
-  console.log('Verified support ownership, signed incident carry-in, recovery timing, and approved transition readiness across two targets.');
+  console.log('Verified support ownership, complete and partial incident windows, recovery timing, and approved transition readiness across two targets.');
 } finally {
   store.close();
   rmSync(directory, { recursive: true, force: true });
