@@ -632,7 +632,23 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       'A destination consumer did not verify the replacement in rehearsal');
   }
 
-  function verifyDispatch(document, wave, release, journal, enrolled) {
+  function verifyEmergencyGate(decision, wave) {
+    assert.notEqual(decision.approvedOrder.actor, payload.actor, 'The emergency order must be approved independently');
+    verifyRotationAuthorization(decision.approvedOrder, orderRequest(payload), scope, decision.at);
+    verifyDestinationGate(decision, wave);
+    if (!rotationExposures(decision.shadow.consumerProof).length) {
+      assert.equal(decision.exception, null, 'Unneeded emergency exception at this gate');
+      return null;
+    }
+    assert.ok(decision.exception, 'Emergency override approval is missing');
+    assert.notEqual(decision.exception.actor, payload.actor, 'The emergency exception must be approved independently');
+    const request = exceptionRequest(payload, wave, decision.shadow.consumerProof);
+    const approval = verifyRotationAuthorization(decision.exception, request, scope, decision.at);
+    return { release: wave.id, target: wave.target, actor: decision.exception.actor, reason: approval.reason,
+      expiresAt: approval.expiresAt, exposures: request.exposures };
+  }
+
+  function verifyDispatch(document, promotionDecision, wave, release, journal, enrolled) {
     const promoted = release.timeline.find(event => event.action === 'promote');
     const withdrawn = release.timeline.find(event => event.action === 'withdraw');
     if (withdrawn) assert.equal(document, null, 'A withdrawn operation cannot have signed dispatch evidence');
@@ -656,7 +672,13 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       const { state } = replay(journal.events.slice(0, promoted.sequence), enrolled);
       validateApproval(state, state.approval, enrolled, Date.parse(dispatch.at));
     }
-    verifyPlannedGate(dispatch, wave);
+    if (payload.emergency) {
+      verifyEmergencyGate(dispatch, wave);
+      if (dispatch.exception) {
+        const { payload: original } = openSignedEnvelope(promotionDecision, 'trust-wave-decision', [scope.coordinator]);
+        assert.deepEqual(dispatch.exception, original.exception, 'Dispatch must use the original wave exception');
+      }
+    } else verifyPlannedGate(dispatch, wave);
   }
 
   function verifyWave(wave, document, release) {
@@ -682,17 +704,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       return;
     }
     if (payload.emergency) {
-      assert.notEqual(decision.approvedOrder.actor, payload.actor, 'The emergency order must be approved independently');
-      verifyRotationAuthorization(decision.approvedOrder, orderRequest(payload), scope, decision.at);
-      verifyDestinationGate(decision, wave);
-      if (rotationExposures(decision.shadow.consumerProof).length) {
-        assert.ok(decision.exception, 'Emergency override approval is missing');
-        assert.notEqual(decision.exception.actor, payload.actor, 'The emergency exception must be approved independently');
-        const request = exceptionRequest(payload, wave, decision.shadow.consumerProof);
-        const approval = verifyRotationAuthorization(decision.exception, request, scope, decision.at);
-        usedExceptions.push({ release: wave.id, target: wave.target, actor: decision.exception.actor,
-          reason: approval.reason, expiresAt: approval.expiresAt, exposures: request.exposures });
-      } else assert.equal(decision.exception, null, 'Unexpected emergency exception');
+      const exception = verifyEmergencyGate(decision, wave);
+      if (exception) usedExceptions.push(exception);
       return;
     }
     assert.equal(decision.workflow, payload.workflowId);
@@ -711,7 +724,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.ok(payload.dispatchEvidence && payload.dispatchApprovalRequired === true, 'Dispatch approval requires signed dispatch evidence');
   }
   if (Object.hasOwn(payload, 'dispatchEvidence')) {
-    assert.ok(scopedWaves && payload.dispatchEvidence === true, 'Dispatch evidence requires a scoped planned rollout');
+    assert.ok((scopedWaves || payload.emergency) && payload.dispatchEvidence === true, 'Dispatch evidence requires scoped waves');
     assert.equal(payload.waveDispatches.length, payload.waves.length);
     assert.equal(payload.recoveryDispatches.length, (payload.recoveries ?? []).length);
   }
@@ -725,7 +738,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.equal(release.status, wave.status);
     const positioned = { ...wave, position: index };
     verifyWave(positioned, payload.promotionDecisions[index], release);
-    if (payload.dispatchEvidence) verifyDispatch(payload.waveDispatches[index], positioned, release, payload.releaseExports[index], enrolled);
+    if (payload.dispatchEvidence) verifyDispatch(payload.waveDispatches[index], payload.promotionDecisions[index], positioned, release, payload.releaseExports[index], enrolled);
     confirmed.push(release);
     return release;
   });
@@ -733,7 +746,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     requireShape(payload.queuedWithdrawal, ['release', 'operationId']);
     const index = payload.waves.findIndex(wave => wave.id === payload.queuedWithdrawal.release);
     assert.ok(payload.dispatchEvidence && released[index]?.status === 'deploying' && !payload.waveDispatches[index],
-      'Withdrawal requires a queued planned wave without a dispatch decision');
+      'Withdrawal requires a queued wave without a dispatch decision');
     const promoted = released[index].timeline.at(-1);
     assert.equal(promoted.action, 'promote');
     assert.equal(payload.queuedWithdrawal.operationId, released[index].releaseId + '-' + promoted.sequence);
@@ -752,7 +765,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.ok(['rolled-back', 'expired'].includes(recovered.status));
     assert.equal(recovered.timeline.at(-1).at, wave.recoveredAt);
     verifyWave(wave, payload.recoveryDecisions[index], recovered);
-    if (payload.dispatchEvidence) verifyDispatch(payload.recoveryDispatches[index], wave, recovered, payload.recoveryExports[index], enrolled);
+    if (payload.dispatchEvidence) verifyDispatch(payload.recoveryDispatches[index], payload.recoveryDecisions[index], wave, recovered, payload.recoveryExports[index], enrolled);
   }
   if (payload.emergency) {
     const byRelease = rows => [...rows].sort((a, b) => a.release.localeCompare(b.release));
@@ -784,7 +797,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         payload.rotationLive.every((proof, index) => compliantRotationLive(proof, payload.waves[index].rotation.retiredIdentity)),
         'Emergency retirement requires current verified live evidence in every wave target');
     } else assert.equal(payload.retired, false, 'Emergency retirement is unverified');
-    return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at };
+    return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at,
+      ...(payload.status === 'verified' && payload.dispatchEvidence && { waveDispatchesVerified: payload.waves.length }) };
   }
   if (scopedWaves) {
     if (payload.waveLive) {

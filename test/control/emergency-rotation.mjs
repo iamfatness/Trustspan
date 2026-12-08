@@ -171,7 +171,25 @@ try {
   assert.throws(() => submit(east, 'promote', {}), /pinned-verifier/);
   stages(east, 'rehearsal', east.names[0], east.retired);
   submit(east, 'promote', {});
-  assert.throws(() => store.assertDispatch(store.pending()[0], now + 30_000), /Emergency approval expired/);
+  const expiredWave = store.pending().find(state => state.releaseId === east.release);
+  now += 30_000;
+  assert.throws(() => store.assertDispatch(expiredWave, now), /Emergency approval expired/);
+  const expiredException = rollouts.export(plan.id, operator, now);
+  const { payload: heldByException } = openSignedEnvelope(expiredException, 'trust-rollout', [east.scope.coordinator]);
+  assert.equal(heldByException.status, 'held');
+  assert.equal(heldByException.waveDispatches[0], null);
+  rollouts.withdraw(plan.id, operator, { release: expiredWave.releaseId, operationId: expiredWave.intent.operationId }, hash(nonce()), ++now);
+  prepareRelease(east);
+  rollouts.replaceWave(plan.id, operator, { previous: expiredWave.releaseId, replacement: east.release }, ++now);
+  probe(east, 'rehearsal');
+  stages(east, 'rehearsal', east.names[0], east.retired);
+  stages(east, 'rehearsal', east.names[1], east.retired);
+  stages(east, 'rehearsal', east.names[2], null);
+  const replacementException = rollouts.rotationRequest(plan.id, approver, 'exception', now);
+  assert.equal(replacementException.release, east.release);
+  rollouts.authorizeRotation(plan.id, approver,
+    authorize(replacementException, 'Approve corrective work for the replacement release while consumers are serviced', 20_000), now);
+  submit(east, 'promote', {});
   apply(east);
   probe(east, 'live');
   stages(east, 'live', east.names[0], east.retired);
@@ -198,7 +216,20 @@ try {
   stages(west, 'live', west.names[0]);
   assert.equal(rollouts.complete(plan.id, operator, now).status, 'complete');
   const completed = rollouts.export(plan.id, operator, now);
-  assert.equal(verifyTrustExport(completed, 'trust-rollout', east.scope, scopes, now).retired, true);
+  const verifiedEmergency = verifyTrustExport(completed, 'trust-rollout', east.scope, scopes, now);
+  assert.equal(verifiedEmergency.retired, true);
+  assert.equal(verifiedEmergency.waveDispatchesVerified, 2);
+  const { payload: replacedProof } = openSignedEnvelope(completed, 'trust-rollout', [east.scope.coordinator]);
+  assert.equal(replacedProof.recoveryDispatches[0], null);
+  const { payload: dispatchProof } = openSignedEnvelope(replacedProof.waveDispatches[0], 'trust-wave-dispatch', [east.scope.coordinator]);
+  const differentValidException = {
+    actor: approver.id, receivedAt: dispatchProof.at,
+    document: signRotationAuthorization(replacementException, 'Different valid approval for the same proposed exception',
+      dispatchProof.at, at(10_000), east.reviewer.privateKey),
+  };
+  replacedProof.waveDispatches[0] = seal({ ...dispatchProof, exception: differentValidException }, east.scope.privateKey);
+  assert.throws(() => verifyTrustExport(seal(replacedProof, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
+    /original wave exception/);
   const after = fixture.map(ctx => {
     const report = transitionReport(trust, ctx.id, { workflow: 'checkout', purpose: 'tls-key-establishment',
       lane: 'live', policy: null, from: at(-60_000), to: null, selections: { legacy: ['X25519'], successor: [], hybrid: ['X25519MLKEM768'] } }, now);
@@ -217,8 +248,8 @@ try {
       consumers: { pinned: east.names[0], reload: east.names[1], external: east.names[2] },
       faults: ['Pinned predecessor', 'Missed process reload', 'Unavailable partner runtime evidence', 'Retired identity still accepted'],
       expected: 'Hold the next wave until required paths verify replacement use and reject the retired identity.',
-      verifier: 'node test/control/verify-recovery-scenarios.mjs evidence-directory source-commit --require-signed-cbom --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal' },
-    verification: fixture.map(ctx => ctx.config), before, graphProof, held, interveningHold, response, completed, after,
+      verifier: 'node test/control/verify-recovery-scenarios.mjs evidence-directory source-commit --require-signed-cbom --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch' },
+    verification: fixture.map(ctx => ctx.config), before, graphProof, held, expiredException, interveningHold, response, completed, after,
   };
   const { payload: mismatchedCbom } = openSignedEnvelope(after[0].cbom, 'trust-cbom', [east.scope.coordinator]);
   const certificate = mismatchedCbom.bom.components.find(item =>
@@ -313,7 +344,7 @@ try {
     /different deployment operation/);
   rotation.plannedRollout = { evidenceClass: 'fixture', destinationHold, dispatchHold, expiredApproval, completionHold, completed: plannedCompletion };
   verifyEmergencyRotation(rotation, source, { requireSignedCbom: true, requireScopedWaves: true,
-    requireDispatchEvidence: true, requireQueuedWithdrawal: true });
+    requireDispatchEvidence: true, requireQueuedWithdrawal: true, requireEmergencyDispatch: true });
   const footprintDir = mkdtempSync(join(tmpdir(), 'trustspan-rollout-footprint-'));
   try {
     const snapshot = join(footprintDir, 'rollout.sqlite');
@@ -321,7 +352,7 @@ try {
     const input = { snapshot, sha256: digest(readFileSync(snapshot)), before: at() };
     const profiles = await Promise.all(fixture.map(async ({ scope }) =>
       verifyEvidenceRetention(await profileEvidenceRetention(input, scope, now), scope, now)));
-    for (const [family, expected] of [['rollout-promotion-decisions', 5], ['rollout-dispatch-decisions', 2], ['rollout-completions', 2]]) {
+    for (const [family, expected] of [['rollout-promotion-decisions', 6], ['rollout-dispatch-decisions', 4], ['rollout-completions', 2]]) {
       assert.equal(profiles[0].counts[family].all.records, expected);
       assert.ok(profiles[0].counts[family].all.bytes > 0);
       assert.deepEqual(profiles[1].counts[family].all, { records: 0, bytes: 0 });

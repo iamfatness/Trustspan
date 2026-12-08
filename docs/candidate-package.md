@@ -206,7 +206,7 @@ node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refre
 
 ## Verify emergency rotation and supply-chain recovery
 
-The candidate evidence archive also includes `emergency-rotation.json` and `artifact-recovery.json`. An independent install runner reproduces both scenarios from the extracted CLI and verifies the installed and packaged reports against the source commit. Both are **fixture** evidence. The emergency drill uses two isolated targets, and artifact recovery uses local HTTPS and a file-backed deployment. The signed reports carry the hold, the affected paths and consumer state, the manual response, and the recovery evidence.
+The candidate evidence archive also includes `emergency-rotation.json` and `artifact-recovery.json`. An independent install runner reproduces both scenarios from the extracted CLI and verifies the installed and packaged reports against the source commit. Both are **fixture** evidence. The emergency drill uses two isolated targets, and artifact recovery uses local HTTPS and a file-backed deployment. The signed reports carry the hold, the affected paths and consumer state, the manual response, and the recovery evidence. The emergency drill also records an override expiring while its deployment is queued. The verifier checks the signed withdrawal, the replacement wave's scoped approval at dispatch, and the deployment operation for each destination.
 
 Each target's signed CycloneDX snapshots tie the predecessor and successor certificates to the same workflow path and revision. The offline verifier checks source attribution and freshness against the signed observations before the hold and after retirement. It verifies both the packaged and independently reproduced reports with networking disabled.
 
@@ -215,7 +215,7 @@ The recovery archive also contains a planned two-target rollout fixture. It veri
 The current artifact drill also checks reverse impact from the rollback and replacement signing keys and the replacement signature algorithm. It verifies the installed digest against the signed deployment, links the consuming service to its owner, and confirms that expiry changes the dependency to Unknown. [Directed trust graph](trust-operations.md#trace-directed-trust-across-service-boundaries)
 
 ```sh
-node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(cat /path/to/SOURCE_COMMIT)" --require-signed-cbom --require-artifact-impact --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal
+node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(cat /path/to/SOURCE_COMMIT)" --require-signed-cbom --require-artifact-impact --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch
 ```
 
 ## Verify advisory routing offline

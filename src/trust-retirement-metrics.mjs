@@ -19,6 +19,8 @@ function measureWave(rollout, wave, index, scope, waveScope) {
   const proof = rollout.rotationLive?.[index];
   const signedDecision = rollout.promotionDecisions[index];
   const decision = signedDecision ? openSignedEnvelope(signedDecision, 'trust-wave-decision', [scope.coordinator]).payload : null;
+  const dispatchDocument = rollout.waveDispatches?.[index];
+  const dispatch = dispatchDocument ? openSignedEnvelope(dispatchDocument, 'trust-wave-dispatch', [scope.coordinator]).payload : null;
   const rehearsal = decision ? decision.shadow :
     rollout.shadow?.target === wave.target ? rollout.shadow : null;
   const paths = (proof ?? rehearsal)?.evidence.paths;
@@ -44,7 +46,8 @@ function measureWave(rollout, wave, index, scope, waveScope) {
   return {
     target: wave.target, environment: waveScope.selected.environment, release: wave.id,
     workflowRevision: rotation.version, policy: rotation.policy, releaseStatus: wave.status,
-    orderReceivedAt: decision?.approvedOrder.receivedAt ?? null, promotedAt, releaseVerifiedAt,
+    orderReceivedAt: decision?.approvedOrder.receivedAt ?? null, promotedAt,
+    dispatchedAt: dispatch?.at ?? null, dispatchOrderReceivedAt: dispatch?.approvedOrder.receivedAt ?? null, releaseVerifiedAt,
     monitoringSince: proof?.monitoringSince ?? null, eligibleSince: proof?.since ?? null,
     freshnessSeconds: proof?.maxAgeSeconds ?? null, requiredPairs: pairs?.length ?? null,
     verifiedPairs: pairs?.filter(pair => pair.status === 'verified').length ?? null, pairs,
