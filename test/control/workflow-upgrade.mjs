@@ -9,8 +9,9 @@ import { hash } from '../../src/release-state.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
-const [mode, directory] = process.argv.slice(2);
-assert.ok(['open', 'recover'].includes(mode) && directory, 'Usage: node test/control/workflow-upgrade.mjs open|recover state-directory');
+const [mode, directory, port = '28789', ...extra] = process.argv.slice(2);
+assert.ok(['open', 'recover'].includes(mode) && directory && ['28788', '28789'].includes(port) && !extra.length,
+  'Usage: node test/control/workflow-upgrade.mjs open|recover state-directory [port]');
 const path = name => join(directory, name);
 const read = name => JSON.parse(readFileSync(path(name), 'utf8'));
 const write = (name, value) => writeFileSync(path(name), JSON.stringify(value) + '\n');
@@ -21,7 +22,7 @@ const observer = readFileSync(path('observer-signing.key'), 'utf8');
 const application = readFileSync(path('application-signing.key'), 'utf8');
 const tokens = Object.fromEntries(['operator', 'reviewer'].map(role => [role,
   readFileSync(path('fixture-' + role + '.token'), 'utf8')]));
-const base = 'https://localhost:28789/api/v1/trust-workflows/' + scope.selected.targetId + '/' + binding.workflow + '/';
+const base = 'https://localhost:' + port + '/api/v1/trust-workflows/' + scope.selected.targetId + '/' + binding.workflow + '/';
 async function request(route, body) {
   const headers = { authorization: 'Bearer ' + tokens[body ? 'operator' : 'reviewer'] };
   const options = body ? { method: 'POST', body: JSON.stringify(body), headers: { ...headers, 'content-type': 'application/json' } } : { headers };
