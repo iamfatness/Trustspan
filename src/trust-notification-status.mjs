@@ -11,6 +11,7 @@ const validDestinationTime = value => typeof value === 'string' && Number.isFini
 
 export const isIncidentNotice = kind => incidentKinds.has(kind);
 export const isIncidentCheckpointNotice = kind => ['trust-incident-opened', 'trust-incident-recovered'].includes(kind);
+export const isIncidentReceiptNotice = kind => isIncidentCheckpointNotice(kind) || kind === 'trust-incident-reassigned';
 export const incidentBackupRouteId = (type, route) => type + ':incident-backup:' + route;
 
 export function incidentDestinationFingerprint(value) {
@@ -170,7 +171,7 @@ export class TrustNotificationStatus {
 
   accepted(destination, attemptedAt, acceptedAt, url, kind) {
     const { deliveryId, name, kind: type, group = null, backup = false } = destination;
-    const binding = isIncidentCheckpointNotice(kind) && typeof name === 'string' && configuredRouteName.test(name) ? JSON.stringify({
+    const binding = isIncidentReceiptNotice(kind) && typeof name === 'string' && configuredRouteName.test(name) ? JSON.stringify({
       route: name, type, endpointSha256: incidentDestinationFingerprint(url), group, backup, acceptedAt,
     }) : null;
     this.db.prepare('INSERT OR IGNORE INTO trust_notification_deliveries (id,sent_at,binding) VALUES (?,?,?)')

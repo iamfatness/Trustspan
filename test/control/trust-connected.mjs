@@ -574,6 +574,13 @@ try {
   const backupMetrics = verifyIncidentMetrics(backupRouting, verificationScope(verification));
   assert.equal(backupMetrics.openingNoticeBackup.reason, 'primary-unavailable');
   assert.equal(backupMetrics.recoveryNoticeBackup.reason, 'incident-follow-up');
+  const [verifiedAssignment] = backupMetrics.responseAssignments;
+  assert.equal(verifiedAssignment.group.id, reassignment.group);
+  const handoffReceipt = verifiedAssignment.notification.acceptedDestinations.find(item => item.route === 'checkout-operations');
+  assert.equal(handoffReceipt.group, reassignment.group);
+  assert.equal(handoffReceipt.endpointSha256, incidentDestinationFingerprint(origin + '/route/checkout-operations'));
+  assert.equal(verifiedAssignment.notification.assignedTeamAcceptedAt, handoffReceipt.acceptedAt);
+  assert.equal(verifiedAssignment.notification.routes.find(item => item.deliveryId === handoffReceipt.deliveryId).status, 'delivered');
   const failedPrimary = backupMetrics.openingNoticeRoutes.find(item => item.name === 'payments-on-call');
   const acceptedBackup = backupMetrics.openingNoticeRoutes.find(item => item.name === 'incident-backup');
   assert.equal(failedPrimary.status, 'destination-rejected');
@@ -585,6 +592,23 @@ try {
   assert.equal((await request(access, incidentEndpoint, { ...reassignment, request: randomUUID(), group: ciId(paymentsSupport),
     previousAssignment: reassignment.request })).status, 409);
   const { payload: badHandoff } = openSignedEnvelope(backupRouting, 'trust-incident', [verificationScope(verification).coordinator]);
+  const wrongTeam = structuredClone(badHandoff);
+  wrongTeam.deliveries.find(item => item.kind === 'trust-incident-reassigned').acceptedDestinations
+    .find(item => item.route === 'checkout-operations').group = ciId(paymentsSupport);
+  assert.throws(() => verifyTrustExport(seal(wrongTeam, coordinator.privateKey), 'trust-incident', verificationScope(verification)),
+    /Destination support group differs from the incident recipients/);
+  const borrowedAcceptance = structuredClone(badHandoff);
+  borrowedAcceptance.deliveries.find(item => item.kind === 'trust-incident-reassigned').acceptedDestinations =
+    borrowedAcceptance.deliveries.find(item => item.kind === 'trust-incident-recovered').acceptedDestinations.filter(item => item.backup);
+  assert.throws(() => verifyTrustExport(seal(borrowedAcceptance, coordinator.privateKey), 'trust-incident', verificationScope(verification)),
+    /Destination receipt belongs to another notification/);
+  const backupOnly = structuredClone(badHandoff);
+  const backupHandoff = backupOnly.deliveries.find(item => item.kind === 'trust-incident-reassigned');
+  backupHandoff.acceptedDestinations = backupHandoff.acceptedDestinations.filter(item => item.backup);
+  backupHandoff.routeStates = backupHandoff.routeStates.filter(item => item.name !== 'checkout-operations');
+  const [unconfirmedTeam] = verifyIncidentMetrics(seal(backupOnly, coordinator.privateKey), verificationScope(verification)).responseAssignments;
+  assert.ok(unconfirmedTeam.notification.confirmedAt);
+  assert.equal(unconfirmedTeam.notification.assignedTeamAcceptedAt, null);
   for (const kind of ['trust-incident-opened', 'trust-incident-recovered']) {
     const notice = badHandoff.deliveries.find(delivery => delivery.kind === kind);
     const receipt = notice.acceptedDestinations.find(destination => destination.backup);

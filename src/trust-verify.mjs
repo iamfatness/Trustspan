@@ -362,7 +362,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.ok(payload.events.length > 0 && payload.events[0].open && payload.events.length === payload.checks.length,
       'Incident timeline is incomplete');
     for (const delivery of payload.deliveries ?? []) {
-      if (Object.hasOwn(delivery, 'acceptedDestinations') || Object.hasOwn(delivery, 'routeStates')) {
+      if (delivery.kind !== 'trust-incident-reassigned' && (Object.hasOwn(delivery, 'acceptedDestinations') || Object.hasOwn(delivery, 'routeStates'))) {
         const event = delivery.kind === 'trust-incident-opened' ? payload.events[0] : payload.events.at(-1);
         assert.ok(isIncidentCheckpointNotice(delivery.kind) &&
           (delivery.kind === 'trust-incident-opened' ? event.open : !event.open), 'Destination receipt is outside an incident checkpoint');
