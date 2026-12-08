@@ -229,6 +229,8 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     assert.ok(pilot.internalObserverGap.expiresAt <= pilot.internalObserverGap.graphAt);
     if (report.partnerConsumerImpact) assert.equal(pilot.internalObserverGap.healthAt, gap.at);
     assert.equal(pilot.baselineCoverage.coveredPercent, 100);
+    assert.equal(pilot.controlCoverage.path, manifest.paths.control);
+    assert.equal(pilot.controlCoverage.checkpoints.length, recovered.events.length + 2);
     assert.throws(() => verifyPilotReview(enrollment, { ...snapshots, pending: report.deniedPartner }, scope), /accepted verifier observation/);
     if (report.pendingGraph) {
       assert.equal(pilot.pendingTraceCoverage.reason, 'sampled');
