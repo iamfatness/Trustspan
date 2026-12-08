@@ -6,7 +6,8 @@ import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { digest, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, releaseId, requireShape, sha256 } from './release-state.mjs';
-import { verifyCbomCoverage } from './trust-cbom-coverage.mjs';
+import { workflowCbomEvidenceKind } from './trust-cbom.mjs';
+import { verifyCbomCoverage, verifyWorkflowCbomEvidence } from './trust-cbom-coverage.mjs';
 import { reviewPilotConnectors, verifyPilotConnectorEntry } from './trust-discovery.mjs';
 import { assertPilotIncidentResponse, verifyIncidentMetrics } from './trust-incident-metrics.mjs';
 import { incidentWindowKind } from './trust-incident-window.mjs';
@@ -506,7 +507,8 @@ export function verifyPilotReview(plan, {
   let partnerHealthCheck;
   let postRecoveryControl;
   if (cbomEvidence) {
-    cbomCoverage = verifyCbomCoverage(cbomEvidence.inventory, cbomEvidence.health, scope, now);
+    cbomCoverage = Object.hasOwn(cbomEvidence, 'kind') ? verifyWorkflowCbomEvidence(cbomEvidence, scope, now) :
+      verifyCbomCoverage(cbomEvidence.inventory, cbomEvidence.health, scope, now);
     if (live) assert.ok(cbomCoverage.workflowScoped, 'Live pilot review requires a workflow-scoped CBOM');
     verifyExportBuild('cbom', openSignedEnvelope(cbomEvidence.inventory, 'trust-cbom', [scope.coordinator]).payload);
     verifyScope({ workflow: cbomCoverage.workflow, version: cbomCoverage.workflowRevision, policy: cbomCoverage.policy });
@@ -626,7 +628,7 @@ export function verifyPilotReviewBundle(bundle, scope, requireLive = false, now 
     evidence.cbomEvidence.inventory && evidence.cbomEvidence.health,
   'Pilot bundle requires both preflights, all snapshots, scoped CBOM, and reverse impact evidence');
   requireShape(evidence, [...requiredEvidence, ...(Object.hasOwn(evidence, 'incidentWindow') ? ['incidentWindow'] : [])]);
-  requireShape(evidence.cbomEvidence, ['inventory', 'health']);
+  if (!Object.hasOwn(evidence.cbomEvidence, 'kind')) requireShape(evidence.cbomEvidence, ['inventory', 'health']);
   checkPilotEnrollment(enrollment, authorizationBytes, preflights, scope, requireLive);
   const review = verifyPilotReview(enrollment, { ...evidence, preflights, authorization: authorizationBytes }, scope, now);
   assertPilotIncidentResponse(review.incidentMetrics);
@@ -649,6 +651,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const { positionals: args, values } = parseArgs({ allowPositionals: true, options: {
       authorization: { type: 'string' }, dynatrace: { type: 'string' }, servicenow: { type: 'string' },
       'require-live-evidence': { type: 'boolean' }, cbom: { type: 'string' }, 'cbom-health': { type: 'string' },
+      'cbom-evidence': { type: 'string' },
       'consumer-impact': { type: 'string' }, 'incident-window': { type: 'string' }, 'require-incident-response': { type: 'boolean' },
     } });
     const { dynatrace: dynatraceFile, servicenow: serviceNowFile } = values;
@@ -658,13 +661,16 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const requireLive = values['require-live-evidence'];
     const requireResponse = values['require-incident-response'];
     const cbomHealth = values['cbom-health'];
+    const cbomEvidence = values['cbom-evidence'];
     const impactFile = values['consumer-impact'];
     const incidentWindowFile = values['incident-window'];
     assert.ok(incidentWindowFile === undefined || !['connectors', 'approve', 'enrollment'].includes(args[0]),
       'Supply --incident-window when verifying a completed pilot');
     assert.equal(values.cbom !== undefined, cbomHealth !== undefined, 'Supply both --cbom and --cbom-health');
-    assert.ok(impactFile === undefined || values.cbom !== undefined, 'Supply --cbom and --cbom-health with --consumer-impact');
-    assert.ok(values.cbom === undefined || !['connectors', 'approve'].includes(args[0]),
+    assert.ok(cbomEvidence === undefined || values.cbom === undefined, 'Choose one CBOM capture format');
+    const hasCbom = cbomEvidence !== undefined || values.cbom !== undefined;
+    assert.ok(impactFile === undefined || hasCbom, 'Supply CBOM evidence with --consumer-impact');
+    assert.ok(!hasCbom || !['connectors', 'approve', 'enrollment'].includes(args[0]),
       'Supply CBOM coverage when verifying a completed pilot');
     assert.ok(!requireLive || !['connectors', 'approve', 'destination-fingerprint'].includes(args[0]),
       'Use --require-live-evidence when verifying enrollment or completed pilot evidence');
@@ -723,13 +729,16 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
         'Usage: node src/trust-pilot-review.mjs [create-bundle] approved-pilot.json verification.json baseline.json pending.json incident.json graph.json [pending-graph.json] [--authorization FILE]');
       const enrollment = read(plan);
       const scope = verificationScope(read(verification));
+      const cbomPacket = cbomEvidence !== undefined ? read(cbomEvidence) : undefined;
+      if (cbomEvidence !== undefined) assert.equal(cbomPacket?.kind, workflowCbomEvidenceKind, 'Supply a workflow CBOM evidence packet');
       const evidence = {
         baseline: read(baseline), pending: read(pending), recovery: read(recovery), graph: read(graph),
         ...(pendingGraph && { pendingGraph: read(pendingGraph) }),
         ...(incidentWindowFile && { incidentWindow: read(incidentWindowFile) }),
         ...(values.authorization !== undefined && { authorization: readFileSync(values.authorization) }),
         preflights,
-        ...(values.cbom !== undefined && { cbomEvidence: { inventory: read(values.cbom), health: read(cbomHealth) } }),
+        ...(hasCbom && { cbomEvidence: cbomPacket ??
+          { inventory: read(values.cbom), health: read(cbomHealth) } }),
         ...(impactFile !== undefined && { consumerImpact: read(impactFile) }),
       };
       if (createBundle) {

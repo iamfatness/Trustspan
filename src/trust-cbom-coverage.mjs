@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
-import { hash } from './release-state.mjs';
+import { hash, requireShape } from './release-state.mjs';
 import { cbomReference, cbomSshComponents, cbomTlsComponents, cbomVerifierComponents, cbomWorkflowReference, cbomWorkflowScope,
-  isSshHostKeyRef } from './trust-cbom.mjs';
+  isSshHostKeyRef, workflowCbomEvidenceKind } from './trust-cbom.mjs';
 import { evaluateDecision } from './trust-decisions.mjs';
 import { sshOperation } from './trust-ssh.mjs';
 import { verifyCbomPeerBatches } from './trust-telemetry.mjs';
@@ -161,8 +161,13 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
     verifyTrustExport(document, kind, scope, new Map(), now);
     return openSignedEnvelope(document, kind, [scope.coordinator]).payload;
   }
-  const { bom, at, targetSha256, mtlsReceipts } = verify(inventory, 'trust-cbom');
+  const { bom, at, targetSha256, mtlsReceipts, workflowHealthSha256 } = verify(inventory, 'trust-cbom');
   const snapshot = verify(health, 'workflow-health');
+  const healthDigest = hash(health);
+  if (workflowHealthSha256 !== undefined) {
+    assert.equal(workflowHealthSha256, healthDigest, 'CBOM was captured with a different signed workflow health export');
+    assert.equal(at, snapshot.at, 'Bound CBOM and workflow health have different capture times');
+  }
   const millis = Date.parse(at);
   const freshnessSeconds = snapshot.maxAgeSeconds;
   assert.ok(millis >= Date.parse(snapshot.at) && millis < Date.parse(snapshot.at) + freshnessSeconds * 1000,
@@ -257,22 +262,35 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
   return { targetSha256, environment: scope.selected.environment, workflow: snapshot.workflow, workflowRevision: snapshot.version,
     policy: snapshot.policy, at, healthAt: snapshot.at, freshnessSeconds, requiredPairs: pairs.length,
     ...(workflowScope !== undefined && { workflowScoped: true }),
+    ...(workflowHealthSha256 !== undefined && { workflowHealthBound: true }),
     observedPairs: pairs.filter(pair => pair.tlsCoverage === 'observed').length,
     unknownPairs: pairs.filter(pair => pair.tlsCoverage === 'unknown').length, pairs,
     ...(sshPairs.length && { sshRequiredPairs: sshPairs.length, sshHostVerifiedPairs: sshPairs.filter(pair => pair.ssh.hostTrust === 'verified').length,
       sshUserVerifiedPairs: sshPairs.filter(pair => pair.ssh.userTrust === 'accepted').length }),
     ...(artifactDeployment && { artifactDeployment }),
-    evidenceSha256: { inventory: hash(inventory), health: hash(health), ...(artifactDeployment && { artifactRelease: hash(artifactRelease) }) } };
+    evidenceSha256: { inventory: hash(inventory), health: healthDigest, ...(artifactDeployment && { artifactRelease: hash(artifactRelease) }) } };
+}
+
+export function verifyWorkflowCbomEvidence(bundle, scope, now = Date.now(), artifactRelease) {
+  requireShape(bundle, ['schemaVersion', 'kind', 'inventory', 'health']);
+  assert.equal(bundle.schemaVersion, 1, 'Unsupported workflow CBOM evidence version');
+  assert.equal(bundle.kind, workflowCbomEvidenceKind, 'Supply a workflow CBOM evidence packet');
+  const coverage = verifyCbomCoverage(bundle.inventory, bundle.health, scope, now, artifactRelease);
+  assert.ok(coverage.workflowHealthBound, 'Workflow CBOM evidence requires a signed health commitment');
+  return coverage;
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
     const [inventory, health, verification, artifactRelease, ...extra] = process.argv.slice(2);
-    assert.ok(inventory && health && verification && !extra.length,
-      'Usage: node src/trust-cbom-coverage.mjs cbom.json workflow-health.json verification.json [artifact-release.json]');
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
-    console.log(JSON.stringify(verifyCbomCoverage(read(inventory), read(health), verificationScope(read(verification)), Date.now(),
-      artifactRelease ? read(artifactRelease) : undefined)));
+    assert.ok(inventory && health && verification && !extra.length,
+      'Usage: node src/trust-cbom-coverage.mjs [cbom.json workflow-health.json | --bundle workflow-cbom-evidence.json] verification.json [artifact-release.json]');
+    const scope = verificationScope(read(verification));
+    const release = artifactRelease ? read(artifactRelease) : undefined;
+    const review = inventory === '--bundle' ? verifyWorkflowCbomEvidence(read(health), scope, Date.now(), release) :
+      verifyCbomCoverage(read(inventory), read(health), scope, Date.now(), release);
+    console.log(JSON.stringify(review));
   } catch (error) {
     console.error(error.message.split('\n')[0]);
     process.exitCode = 2;

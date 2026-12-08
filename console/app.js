@@ -1944,10 +1944,10 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
       if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-live-health', evidence);
     }, false);
     const cbomForm = put(article, 'form', '', 'trust-form');
-    trustAction(cbomForm, 'Download signed workflow CBOM', async credential => {
-      const query = new URLSearchParams({ format: 'signed', workflow: workflow.id });
+    trustAction(cbomForm, 'Download workflow CBOM evidence', async credential => {
+      const query = new URLSearchParams({ format: 'evidence', workflow: workflow.id });
       const inventory = await request('/' + row.target + '/cbom?' + query, credential, undefined, '/trust-settings');
-      if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-cbom', inventory);
+      if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-cbom-evidence', inventory);
     }, false);
   }
   if (role !== 'operator') return;

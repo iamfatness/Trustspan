@@ -33,7 +33,7 @@ import { EstateWorkloads, exportEstate, exportEstateSelection, searchEstate } fr
 import { IisDeployments } from './trust-iis-deployment.mjs';
 import { ManagedKeyActions } from './trust-managed-key-actions.mjs';
 import { currentImpactSubjects, impactReport } from './trust-impact.mjs';
-import { inventoryCbom, signCbom } from './trust-cbom.mjs';
+import { inventoryCbom, signCbom, workflowCbomEvidenceKind } from './trust-cbom.mjs';
 import { transitionReport } from './trust-transitions.mjs';
 import { cirgAdvisory, RiskRecommendations } from './trust-risk.mjs';
 
@@ -352,14 +352,23 @@ async function handle(req, res) {
       }
       if (action === 'managed-key-action') return json(res, 200, keyActions.report(target, url.searchParams.get('id')));
       if (action === 'cbom') {
-        const now = Date.now();
-        const signed = url.searchParams.get('format') === 'signed';
+        const format = url.searchParams.get('format');
+        const paired = format === 'evidence';
+        const signed = paired || format === 'signed';
         const workflows = url.searchParams.getAll('workflow');
-        if (workflows.length && (workflows.length !== 1 || !identifier.test(workflows[0]))) problem(400, 'Choose one confirmed workflow');
-        const inventory = inventoryCbom(trust, topology, target, now, store.artifactInventory(target, now),
-          managedKeys.view(target, now).sources, signed, { workflowId: workflows[0] });
-        if (signed) return json(res, 200, signCbom(inventory.bom, trust.scope(target), inventory.mtlsReceipts, trust.coordinatorBuild));
-        return json(res, 200, inventory);
+        if ((paired || workflows.length) && (workflows.length !== 1 || !identifier.test(workflows[0]))) problem(400, 'Choose one confirmed workflow');
+        const [workflowId] = workflows;
+        const capture = () => {
+          const now = Date.now();
+          const health = paired ? trust.healthReport(target, workflowId, now) : undefined;
+          const inventory = inventoryCbom(trust, topology, target, now, store.artifactInventory(target, now),
+            managedKeys.view(target, now).sources, signed, { workflowId });
+          if (!signed) return inventory;
+          const document = signCbom(inventory.bom, trust.scope(target), inventory.mtlsReceipts, trust.coordinatorBuild,
+            { workflowHealthSha256: health && hash(health) });
+          return paired ? { schemaVersion: 1, kind: workflowCbomEvidenceKind, inventory: document, health } : document;
+        };
+        return json(res, 200, paired ? trust.transaction(capture, { deferred: true }) : capture());
       }
       if (action === 'issuers') {
         const canEdit = setup.can(principal, target, 'integrations');

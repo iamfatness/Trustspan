@@ -703,15 +703,15 @@ curl -fsS -H "Authorization: Bearer $TRUSTSPAN_TOKEN" \
 node src/trust-verify.mjs trust-cbom cbom-evidence.json verification.json
 ```
 
-For a workflow coverage review, open **Trust health** and select **Download live workflow evidence**, then **Download signed workflow CBOM** on the same workflow. For a CLI review, set `TRUSTSPAN_WORKFLOW` to the confirmed workflow ID. The scoped export includes material observed or declared on those paths and artifact records bound to the same workflow revision. The reviewer checks the signed scope, including the active policy and monitoring session, and verifies that the inventory contains exactly the services in the signed workflow health. A live pilot handoff requires this workflow-scoped export. [TO-12 acceptance](trust-observability-spec.md#functional-requirements)
+For a workflow coverage review, open **Trust health** and select **Download workflow CBOM evidence**. This exports the scoped inventory and its signed workflow health in one packet. The coordinator captures both from one database snapshot and includes the health digest in the signed inventory. For a CLI capture, set `TRUSTSPAN_WORKFLOW` to the confirmed workflow ID. The scoped export includes material observed or declared on those paths and artifact records bound to the same workflow revision. The reviewer checks the signed scope, including the active policy and monitoring session, and verifies that the inventory contains exactly the services in the signed workflow health. [TO-12 acceptance](trust-observability-spec.md#functional-requirements)
 
 ```sh
 curl -fsS -H "Authorization: Bearer $TRUSTSPAN_TOKEN" \
-  "$TRUSTSPAN_ORIGIN/api/v1/trust-settings/$TRUSTSPAN_TARGET/cbom?format=signed&workflow=$TRUSTSPAN_WORKFLOW" > cbom-evidence.json
-node src/trust-cbom-coverage.mjs cbom-evidence.json workflow-health.json verification.json
+  "$TRUSTSPAN_ORIGIN/api/v1/trust-settings/$TRUSTSPAN_TARGET/cbom?format=evidence&workflow=$TRUSTSPAN_WORKFLOW" > workflow-cbom-evidence.json
+node src/trust-cbom-coverage.mjs --bundle workflow-cbom-evidence.json verification.json
 ```
 
-The review checks the TLS classification, cipher suite, server public key, certificate signature, and key establishment when observed. SSH verification checks the configured host and user CA pins, host verification, and user certificate acceptance separately. Only fresh verified use creates runtime dependency links. A rejected user certificate remains visible as tested. The review reports the support group and Unknown coverage for each path. If an observation changed between downloads, capture both exports again.
+The review checks the TLS classification, cipher suite, server public key, certificate signature, and key establishment when observed. SSH verification checks the configured host and user CA pins, host verification, and user certificate acceptance separately. Only fresh verified use creates runtime dependency links. A rejected user certificate remains visible as tested. The review reports the support group and Unknown coverage for each path. To review older separate captures, use `node src/trust-cbom-coverage.mjs cbom-evidence.json workflow-health.json verification.json`.
 
 To replay the SSH review with fixture evidence, download `ssh-workflow.json` or `ssh-host-ca.json` from the `trustspan-ssh-workflow` CI artifact. Export `.recovered.inventory`, `.recovered.report`, and `.verification` into the three input files. Use the `hostRejected`, `userRejected`, or `declared` snapshot where present to compare coverage before recovery.
 

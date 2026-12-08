@@ -27,7 +27,7 @@ import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mj
 import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
 import { approvePilotEnrollment, assertPilotApprovedDestinations, verifyPilotReview, verifyPilotReviewBundle } from '../../src/trust-pilot-review.mjs';
 import { incidentDestinationFingerprint } from '../../src/trust-notification-status.mjs';
-import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
+import { verifyCbomCoverage, verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { cbomReference } from '../../src/trust-cbom.mjs';
 import { signWindowsStores } from '../../src/trust-windows-store.mjs';
 import partnerScenario from '../../fixtures/partner-outage.v2.json' with { type: 'json' };
@@ -1543,7 +1543,10 @@ try {
   await (await submitOrder(controlPath, 'control-partner'))();
   await (await submitOrder(partnerPath, 'replacement-partner'))();
   await delay(Math.max(0, internalExpiry - Date.now()));
-  const missingObserver = await partnerApi('health-export');
+  const cbomRoute = '/api/v1/trust-settings/' + manifest.targetId + '/';
+  const cbomEvidenceAction = 'cbom?' + new URLSearchParams({ format: 'evidence', workflow: partnerWorkflowId });
+  const inventoryPacket = await read(reviewerAccess, cbomRoute + cbomEvidenceAction);
+  const { inventory: signedCbom, health: missingObserver } = inventoryPacket;
   assert.equal(verifyHealth(missingObserver).status, 'unverified');
   assert.equal(currentCheck(missingObserver, internalPath).locations[0].status, 'unverified');
   assert.equal(currentCheck(missingObserver, partnerPath).status, 'healthy');
@@ -1869,17 +1872,29 @@ try {
     assert.match(result.stderr, diagnostic);
     assert.equal(result.stdout, '');
   }
-  const cbomRoute = '/api/v1/trust-settings/' + manifest.targetId + '/';
-  const signedCbom = await read(reviewerAccess, cbomRoute + scopedCbomAction);
-  assert.equal((await request(otherOperatorAccess, cbomRoute + scopedCbomAction)).status, 403);
+  assert.equal((await request(otherOperatorAccess, cbomRoute + cbomEvidenceAction)).status, 403);
+  assert.equal((await request(reviewerAccess, cbomRoute + 'cbom?format=evidence')).status, 400);
   assert.equal((await request(reviewerAccess, cbomRoute + scopedCbomAction + '&workflow=checkout')).status, 400);
   assert.equal((await request(reviewerAccess, cbomRoute + 'cbom?workflow=missing-workflow')).status, 409);
   const verifiedCbom = verifyTrustExport(signedCbom, 'trust-cbom', verifying);
   assert.ok(verifiedCbom.tlsUnknown > 0);
   const { payload: portableInventory } = openSignedEnvelope(signedCbom, 'trust-cbom', [verifying.coordinator]);
   assert.doesNotMatch(JSON.stringify(portableInventory.bom), /internal-order-observer|partner on-call|localhost/);
-  const coverage = verifyCbomCoverage(signedCbom, missingObserver, verifying);
+  const coverage = verifyWorkflowCbomEvidence(inventoryPacket, verifying);
   assert.equal(coverage.workflowScoped, true);
+  assert.equal(coverage.workflowHealthBound, true);
+  assert.equal(coverage.at, coverage.healthAt);
+  const separatelyCapturedHealth = await partnerApi('health-export');
+  assert.notEqual(hash(separatelyCapturedHealth), hash(missingObserver));
+  assert.throws(() => verifyWorkflowCbomEvidence({ ...inventoryPacket, health: separatelyCapturedHealth }, verifying),
+    /CBOM was captured with a different signed workflow health export/);
+  const mismatchedCaptureTime = structuredClone(portableInventory);
+  mismatchedCaptureTime.at = mismatchedCaptureTime.bom.metadata.timestamp = new Date(Date.parse(coverage.at) + 1).toISOString();
+  assert.throws(() => verifyWorkflowCbomEvidence({ ...inventoryPacket, inventory: seal(mismatchedCaptureTime, coordinator.privateKey) }, verifying),
+    /Bound CBOM and workflow health have different capture times/);
+  const unboundCbom = await read(reviewerAccess, cbomRoute + scopedCbomAction);
+  assert.throws(() => verifyWorkflowCbomEvidence({ ...inventoryPacket, inventory: unboundCbom }, verifying),
+    /Workflow CBOM evidence requires a signed health commitment/);
   assert.equal(verifyPilotReview(liveEnrollment, { ...liveReviewInputs,
     cbomEvidence: { inventory: signedCbom, health: missingObserver },
   }, verifying).cbomCoverage.workflowScoped, true);
@@ -1909,6 +1924,10 @@ try {
   assert.equal(pilotReview.cbomCoverage, undefined);
   const cbomFile = files('pilot-cbom.json', signedCbom);
   const cbomHealthFile = files('pilot-cbom-health.json', missingObserver);
+  const inventoryPacketFile = files('pilot-cbom-evidence.json', inventoryPacket);
+  const inventoryReview = JSON.parse(execFileSync(process.execPath, ['src/trust-cbom-coverage.mjs', '--bundle', inventoryPacketFile,
+    pilotVerification], { encoding: 'utf8' }));
+  assert.deepEqual(inventoryReview, coverage);
   const cbomReviewArgs = [...fullReviewArgs, '--cbom', cbomFile, '--cbom-health', cbomHealthFile];
   const reviewWithCbom = JSON.parse(execFileSync(process.execPath, cbomReviewArgs, { encoding: 'utf8' }));
   assert.deepEqual(reviewWithCbom.cbomCoverage, coverage);
@@ -1924,9 +1943,9 @@ try {
   delete transportOnlyHandoff.paths.find(path => path.path.id === controlPath.id).outcome;
   const transportHandoff = seal(transportOnlyHandoff, coordinator.privateKey);
   assert.equal(verifyHealth(transportHandoff).status, 'unverified');
-  assert.deepEqual(verifyCbomCoverage(signedCbom, transportHandoff, verifying).pairs, coverage.pairs);
+  assert.deepEqual(verifyCbomCoverage(unboundCbom, transportHandoff, verifying).pairs, coverage.pairs);
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, preflights: pilotPreflights,
-    cbomEvidence: { inventory: signedCbom, health: transportHandoff },
+    cbomEvidence: { inventory: unboundCbom, health: transportHandoff },
   }, verifying), /Signed control outcome requirement differs from the approved application outcome at post-recovery-cbom/);
   const incompleteCbomReview = spawnSync(process.execPath, [...fullReviewArgs, '--cbom', cbomFile], { encoding: 'utf8' });
   assert.equal(incompleteCbomReview.status, 2);
@@ -1956,15 +1975,17 @@ try {
   assert.throws(() => verifyPilotReview(pilotEnrollment, {
     ...pilotSnapshots, cbomEvidence: { inventory: signedCbom, health: missingObserver }, consumerImpact: dependencyGraph,
   }, verifying), /reverse impact query/);
-  const bundleArgs = [pilotReviewArgs[0], 'create-bundle', ...cbomReviewArgs.slice(1), '--consumer-impact', impactFile];
+  const bundleArgs = [pilotReviewArgs[0], 'create-bundle', ...fullReviewArgs.slice(1), '--cbom-evidence', inventoryPacketFile,
+    '--consumer-impact', impactFile];
   const bundle = JSON.parse(execFileSync(process.execPath, bundleArgs, { encoding: 'utf8' }));
   const bundleFile = files('pilot-review-bundle.json', bundle);
   const bundleReviewArgs = [pilotReviewArgs[0], 'verify-bundle', bundleFile, pilotVerification];
   const bundleReview = JSON.parse(execFileSync(process.execPath, bundleReviewArgs, { encoding: 'utf8' }));
   assert.equal(bundleReview.completeBundleVerified, true);
+  assert.equal(bundleReview.cbomCoverage.workflowHealthBound, true);
   assert.deepEqual(bundleReview.controlCoverage.postRecovery, reviewWithCbom.controlCoverage.postRecovery);
   assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence,
-    cbomEvidence: { inventory: signedCbom, health: transportHandoff },
+    cbomEvidence: { inventory: unboundCbom, health: transportHandoff },
   } }, verifying), /Signed control outcome requirement differs from the approved application outcome at post-recovery-cbom/);
   assert.equal(bundleReview.connectorOriginsVerified, true);
   assert.deepEqual(bundleReview.partnerRelationship, pilotReview.partnerRelationship);

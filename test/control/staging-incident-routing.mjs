@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { evidenceKeyId, openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash, requireShape, sha256 } from '../../src/release-state.mjs';
+import { verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { assertPilotIncidentResponse, verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
 import { incidentBackupRouteId } from '../../src/trust-notification-status.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
@@ -187,8 +188,8 @@ function verifyOwnershipChange(change, primary, fallback, scope, receiver, sourc
 function verify(packet, sourceRevision, flag) {
   assert.match(sourceRevision, /^[a-f0-9]{40}$/);
   assert.equal(packet.sourceRevision, sourceRevision);
-  assert.ok([1, 2].includes(packet.schemaVersion));
-  const handoff = packet.schemaVersion === 2;
+  assert.ok([1, 2, 3].includes(packet.schemaVersion));
+  const handoff = packet.schemaVersion >= 2;
   assert.ok(['owned-staging', 'fixture'].includes(packet.evidenceClass));
   if (flag || handoff) assert.ok(packet.fallback, 'Installed routing evidence must include the fallback drill');
   if (handoff || ['--require-ownership-change', '--require-handoff'].includes(flag)) {
@@ -197,7 +198,12 @@ function verify(packet, sourceRevision, flag) {
   if (['--require-handoff', '--require-incident-window'].includes(flag)) {
     assert.ok(handoff, 'Installed routing evidence must include the signed assigned-team handoff');
   }
-  if (flag === '--require-incident-window') assert.ok(packet.incidentWindow, 'Installed routing evidence requires the signed incident window');
+  if (packet.schemaVersion >= 3 || ['--require-incident-window', '--require-cbom-evidence'].includes(flag)) {
+    assert.ok(packet.incidentWindow, 'Installed routing evidence requires the signed incident window');
+  }
+  if (packet.schemaVersion >= 3 || flag === '--require-cbom-evidence') {
+    assert.ok(packet.cbomEvidence, 'Installed staging evidence requires a bound workflow CBOM capture');
+  }
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
   const receiver = createPublicKey(packet.receiverPublicKey);
@@ -227,8 +233,24 @@ function verify(packet, sourceRevision, flag) {
       ({ id: drill.incident, openedAt: drill.openedAt, closedAt: drill.recoveryVerifiedAt })), 'The signed incident window differs from the recorded drills');
     incidentWindow = { from: verified.from, to: verified.to, incidents: verified.incidents, evidenceSha256: hash(packet.incidentWindow) };
   }
+  let cbomEvidence;
+  if (packet.cbomEvidence) {
+    const reviewed = verifyWorkflowCbomEvidence(packet.cbomEvidence, scope);
+    const health = openSignedEnvelope(packet.cbomEvidence.health, 'workflow-health', [scope.coordinator]).payload;
+    const inventory = openSignedEnvelope(packet.cbomEvidence.inventory, 'trust-cbom', [scope.coordinator]).payload;
+    assert.deepEqual(health.coordinatorBuild, primary.build);
+    assert.deepEqual(inventory.coordinatorBuild, primary.build);
+    assert.ok(health.workflow === primary.workflow && health.version === primary.version && health.policy === primary.policy &&
+      health.since === primary.monitoringSince && health.state === 'healthy' && !health.incident?.open &&
+      incidentWindow && health.at >= incidentWindow.to, 'Capture staging workflow inventory after the verified routing drills');
+    assert.equal(reviewed.pairs.length, 1);
+    assert.equal(reviewed.pairs[0].path, primary.path);
+    cbomEvidence = { at: reviewed.at, requiredPairs: reviewed.requiredPairs, healthBound: reviewed.workflowHealthBound,
+      evidenceSha256: reviewed.evidenceSha256 };
+  }
   return { evidenceClass: packet.evidenceClass, sourceRevision, ...primary, ...(fallback && { fallback }),
-    ...(ownershipChange && { ownershipChange }), ...(incidentWindow && { incidentWindow }), verificationSha256: hash(packet.verification) };
+    ...(ownershipChange && { ownershipChange }), ...(incidentWindow && { incidentWindow }),
+    ...(cbomEvidence && { cbomEvidence }), verificationSha256: hash(packet.verification) };
 }
 
 async function captureConfirmedNotice(directory, requested, flag) {
@@ -280,7 +302,7 @@ async function captureConfirmedNotice(directory, requested, flag) {
 
 const [mode, file, source, flag, ...extra] = process.argv.slice(2);
 const flags = { wait: ['--backup', '--successor'], assemble: ['--fixture'],
-  verify: ['--require-fallback', '--require-ownership-change', '--require-handoff', '--require-incident-window'] };
+  verify: ['--require-fallback', '--require-ownership-change', '--require-handoff', '--require-incident-window', '--require-cbom-evidence'] };
 assert.ok(Object.hasOwn(flags, mode) && file && source && !extra.length && (!flag || flags[mode].includes(flag)),
   'Usage: node test/control/staging-incident-routing.mjs wait|assemble|verify input notice-kind-or-source-commit [mode flag]');
 if (mode === 'wait') {
@@ -303,9 +325,10 @@ if (mode === 'wait') {
     const collect = type => records.filter(record => record.kind === type && record.incident === payload.id).map(record => record.document);
     return { incident, pending: read(join(directory, 'workflow-pending.json')), receipts: collect(acceptance), rejections: collect(rejection) };
   }
-  const packet = { schemaVersion: 2, evidenceClass: flag ? 'fixture' : 'owned-staging', sourceRevision: source, verification,
+  const packet = { schemaVersion: flag ? 2 : 3, evidenceClass: flag ? 'fixture' : 'owned-staging', sourceRevision: source, verification,
     receiverPublicKey, ...readCase(join(file, 'routing-primary')), fallback: readCase(join(file, 'routing-fallback')),
     incidentWindow: read(join(file, 'workflow-incident-window.json')),
+    ...(!flag && { cbomEvidence: read(join(file, 'workflow-cbom-evidence.json')) }),
     ownershipChange: { ...readCase(file), refreshed: read(join(file, 'workflow-new-owner.json')),
       observations: records.filter(record => record.kind === ownership).map(record => record.document) } };
   verify(packet, source, '--require-incident-window');
