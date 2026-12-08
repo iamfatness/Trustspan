@@ -183,11 +183,14 @@ export class RiskRecommendations {
       checks.some(row => row.state === 'stale') ? 'stale' : declarations.length ? 'declared' : 'coverage-gap';
     const priority = { urgency: advisory.urgency, ...impact, confidence: certainty,
       score: priorities[advisory.urgency] * 100 + impact.weight * 10 + confidence[certainty] };
+    const canNotify = advisory.disposition === 'actionable' && owners.size > 0;
+    const notificationId = canNotify ? hash({ scope: this.trust.scope(target).selected.targetSha256,
+      revision: record.revision, workflow: workflow.id, version: workflow.version, policy: workflow.policy,
+      monitoringSince: workflow.monitoringSince, recipients: [...owners.keys()].sort() }) : null;
     return { workflow: workflow.id, name: workflow.name, version: workflow.version, operation: workflow.successCriterion,
       owner: workflow.entry.ci.support ?? null, recipients: [...owners.values()], priority, checks, declarations,
       action: certainty === 'coverage-gap' ? 'Collect the missing signed observations before deciding applicability.' : advisory.action,
-      verification: advisory.verification, emergencyActive: false,
-      canNotify: advisory.disposition === 'actionable' && owners.size > 0 };
+      verification: advisory.verification, emergencyActive: false, canNotify, notificationId };
   }
 
   report(target, id, offset = 0, now = Date.now()) {
@@ -199,31 +202,35 @@ export class RiskRecommendations {
     const scope = this.trust.scope(target).selected.targetSha256;
     const notification = this.db.prepare(`
       SELECT n.sent_at FROM trust_risk_decisions d JOIN trust_notifications n ON n.id=d.id
-      WHERE d.scope=? AND json_extract(d.document,'$.advisory')=? AND
-        json_extract(d.document,'$.recommendation.workflow')=? ORDER BY d.rowid DESC LIMIT 1
+      WHERE d.scope=? AND d.id=?
     `);
     return { ...record, offset, next: ranked.length > offset + 25 ? offset + 25 : null, total: ranked.length,
       results: ranked.slice(offset, offset + 25).map(row => {
-        const notice = notification.get(scope, id, row.workflow);
+        const notice = row.notificationId && notification.get(scope, row.notificationId);
         return notice ? { ...row, notification: notice.sent_at ? 'Delivered' : 'Queued' } : row;
       }) };
   }
 
   notify(target, actor, input, now = Date.now()) {
-    requireShape(input, ['advisory', 'workflow', 'revision']);
+    const hasNotificationId = Object.hasOwn(input ?? {}, 'notificationId');
+    requireShape(input, ['advisory', 'workflow', 'revision', ...(hasNotificationId ? ['notificationId'] : [])]);
     return this.trust.transaction(() => {
       const record = this.list(target).find(row => row.advisory.id === input.advisory);
       assert.ok(record?.advisory.disposition === 'actionable' && record.revision === input.revision, 'Choose a reviewed actionable advisory');
       const workflow = this.trust.workflow(target, input.workflow);
       const recommendation = this.#recommendation(target, workflow, record, now);
       assert.ok(recommendation?.canNotify, 'A fresh signed match and a responsible team are required');
+      const id = recommendation.notificationId;
+      if (hasNotificationId) assert.equal(input.notificationId, id, 'Recommendation changed; reload before notifying the team');
       const scope = this.trust.scope(target).selected.targetSha256;
       const recipients = recommendation.recipients.map(owner => owner.id).sort();
-      const id = hash({ scope, revision: record.revision, workflow: workflow.id, recipients });
       const saved = this.db.prepare('SELECT document FROM trust_risk_decisions WHERE scope=? AND id=?').get(scope, id);
       if (saved) return JSON.parse(saved.document);
-      const decision = { id, actor, at: new Date(now).toISOString(), advisory: record.advisory.id, revision: record.revision, recommendation };
+      const binding = { workflowRevision: workflow.version, policy: workflow.policy, monitoringSince: workflow.monitoringSince };
+      const decision = { id, actor, at: new Date(now).toISOString(), advisory: record.advisory.id, revision: record.revision,
+        ...binding, recommendation };
       const event = { id, kind: 'trust-risk-recommendation', target, workflow: workflow.id, name: workflow.name, recipients, advisory: record.advisory,
+        ...binding,
         findings: recommendation.checks.filter(row => row.state === 'observed').map(row => ({ from: row.from, to: row.to,
           ...(row.location && { vantage: row.location }), status: row.algorithm + (row.parameter ? '-' + row.parameter : ''), detail: recommendation.action })) };
       this.db.prepare('INSERT INTO trust_risk_decisions VALUES (?,?,?)').run(scope, id, JSON.stringify(decision));

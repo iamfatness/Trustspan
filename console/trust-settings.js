@@ -149,7 +149,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           if (data.notify && row.canNotify && !row.notification) {
             const form = node(result, 'form', '', 'trust-form');
             perform(form, 'Notify responsible team', async () => {
-              await api('risk-advisories?operation=notify', { advisory: advisory.id, revision: report.revision, workflow: row.workflow });
+              await api('risk-advisories?operation=notify', { advisory: advisory.id, revision: report.revision, workflow: row.workflow,
+                notificationId: row.notificationId });
               await load(offset);
             });
           }

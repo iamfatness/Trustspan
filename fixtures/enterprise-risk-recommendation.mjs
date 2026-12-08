@@ -120,16 +120,17 @@ try {
     from: { kind: 'service', ref: declared.entry.id, name: 'Declared signing service' },
     to: { kind: 'algorithm', ref: 'certificate-signature:2.16.840.1.101.3.4.3.19', name: 'ML-DSA-87' }, relation: 'uses-algorithm',
   }] }, now);
-  function observe(workflow, transport) {
+  function observe(workflow, transport, activePolicy = policy, at = now + 1) {
     trust.observe(targetId, workflow.id, seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: scope.selected.targetSha256,
-      workflow: workflow.id, version: workflow.version, path: workflow.paths[0].id, policy, lane: 'live',
-      observedAt: date(now + 1), identitySha256: hash(workflow.id + ' TLS leaf'), trust: 'accepted', operation: 'passed',
-      detail: 'Fixture workflow completed', transport }, observer.privateKey), now + 1);
+      workflow: workflow.id, version: workflow.version, path: workflow.paths[0].id, policy: activePolicy, lane: 'live',
+      observedAt: date(at), identitySha256: hash(workflow.id + ' TLS leaf'), trust: 'accepted', operation: 'passed',
+      detail: 'Fixture workflow completed', transport }, observer.privateKey), at);
   }
   observe(checkout, { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', keyExchange: 'X25519MLKEM768',
     publicKeyAlgorithm: 'ml-dsa', rsaBits: null, curve: null, signatureOid: '2.16.840.1.101.3.4.3.18' });
-  observe(legacy, { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', keyExchange: 'X25519',
-    publicKeyAlgorithm: 'rsa', rsaBits: 1024, curve: null, signatureOid: '1.2.840.113549.1.1.11' });
+  const legacyTransport = { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', keyExchange: 'X25519',
+    publicKeyAlgorithm: 'rsa', rsaBits: 1024, curve: null, signatureOid: '1.2.840.113549.1.1.11' };
+  observe(legacy, legacyTransport);
 
   const cirg = risk.review(targetId, operator.id, cirgAdvisory(), now + 2);
   assert.throws(() => risk.review(targetId, operator.id, { ...cirgAdvisory(), disposition: 'actionable', urgency: 'urgent' }, now + 2), /monitoring advisory/);
@@ -164,7 +165,15 @@ try {
   assert.equal(recommendation.owner.id, owner.id);
   assert.equal(recommendation.canNotify, true);
   const request = { advisory: actionable.advisory.id, revision: actionable.revision, workflow: legacy.id };
-  const notification = risk.notify(targetId, operator.id, request, now + 5);
+  const historicalId = hash({ scope: scope.selected.targetSha256, revision: actionable.revision, workflow: legacy.id, recipients: [owner.id] });
+  const historicalDecision = { ...request, id: historicalId, recommendation: { workflow: legacy.id, version: legacy.version } };
+  store.db.prepare('INSERT INTO trust_risk_decisions VALUES (?,?,?)')
+    .run(scope.selected.targetSha256, historicalId, JSON.stringify(historicalDecision));
+  store.db.prepare('INSERT INTO trust_notifications (id,scope,next_attempt,sent_at,document) VALUES (?,?,?,?,?)')
+    .run(historicalId, scope.selected.targetSha256, now + 4, date(now + 4), JSON.stringify({ workflow: legacy.id }));
+  assert.equal(risk.report(targetId, actionable.advisory.id, 0, now + 5).results[0].notification, undefined);
+  const notification = risk.notify(targetId, operator.id, { ...request, notificationId: recommendation.notificationId }, now + 5);
+  assert.notEqual(notification.id, historicalId);
   assert.deepEqual(risk.notify(targetId, operator.id, request, now + 6), notification);
   const sends = [];
   const routes = { routes: [{ id: 'owner', group: owner.id, type: 'webhook', url: 'https://owner.example.invalid/risk' },
@@ -202,13 +211,60 @@ try {
   assert.equal(store.read(releaseId).state.status, 'approved');
   assert.equal(risk.report(targetId, actionable.advisory.id, 0, now + 9).results[0].notification, 'Delivered');
   await verifyApi(cirg);
+
+  const otherPolicy = hash('replacement monitoring policy');
+  trust.monitor(targetId, legacy.id, operator.id, { version: legacy.version, policy: otherPolicy }, now + 10);
+  assert.throws(() => risk.notify(targetId, operator.id, request, now + 11), /fresh signed match/);
+  observe(legacy, legacyTransport, otherPolicy, now + 12);
+  const changedPolicy = risk.report(targetId, actionable.advisory.id, 0, now + 13).results[0];
+  assert.equal(changedPolicy.notification, undefined);
+  assert.throws(() => risk.notify(targetId, operator.id, { ...request, notificationId: notification.id }, now + 13),
+    /Recommendation changed/);
+  const policyNotification = risk.notify(targetId, operator.id, { ...request, notificationId: changedPolicy.notificationId }, now + 13);
+  assert.equal(policyNotification.policy, otherPolicy);
+  assert.equal(policyNotification.monitoringSince, date(now + 10));
+  assert.equal(risk.report(targetId, actionable.advisory.id, 0, now + 13).results[0].notification, 'Queued');
+  await trust.deliver(targetId, routes, async (url, options) => {
+    assert.equal(url.hostname, 'owner.example.invalid');
+    const event = JSON.parse(options.body);
+    assert.equal(event.id, policyNotification.id);
+    assert.equal(event.policy, otherPolicy);
+    assert.equal(event.workflowRevision, legacy.version);
+    return new Response(null, { status: 204 });
+  }, now + 14);
+  assert.equal(risk.report(targetId, actionable.advisory.id, 0, now + 14).results[0].notification, 'Delivered');
+
+  trust.monitor(targetId, legacy.id, operator.id, { version: legacy.version, policy }, now + 15);
+  observe(legacy, legacyTransport, policy, now + 16);
+  const restarted = risk.report(targetId, actionable.advisory.id, 0, now + 17).results[0];
+  assert.notEqual(restarted.notificationId, notification.id, 'Returning to a policy starts a new monitoring session');
+  assert.equal(restarted.notification, undefined);
+  const revised = trust.confirm(targetId, legacy.id, operator.id, { snapshot, requiredPaths: [legacy.paths[0].id],
+    maxAgeSeconds: legacy.maxAgeSeconds, successCriterion: 'Complete a gateway request and confirm its acknowledgment' }, now + 18);
+  observe(revised, legacyTransport, policy, now + 19);
+  const changedRevision = risk.report(targetId, actionable.advisory.id, 0, now + 20).results[0];
+  assert.notEqual(changedRevision.notificationId, restarted.notificationId);
+  assert.equal(changedRevision.notification, undefined);
+  const revisionNotice = risk.notify(targetId, operator.id, { ...request, notificationId: changedRevision.notificationId }, now + 20);
+  assert.equal(revisionNotice.workflowRevision, revised.version);
+  const gatewaySupport = { id: 'gateway', name: 'Gateway support' };
+  const services = drafts.map(row => row.id === legacy.id ? { ...row.entry, ci: { ...row.entry.ci, support: gatewaySupport } } : row.entry);
+  trust.discover(targetId, { workflows: drafts.map((row, index) => ({ ...row, entry: services[index],
+    edges: row.edges.map(edge => ({ ...edge, to: services[index] })) })), services, unmatched: [] }, now + 21);
+  const reassigned = risk.report(targetId, actionable.advisory.id, 0, now + 22).results[0];
+  assert.equal(reassigned.version, revised.version, 'Updated discovery routing does not change the signed workflow revision');
+  assert.notEqual(reassigned.notificationId, revisionNotice.id);
+  assert.deepEqual(reassigned.recipients, [gatewaySupport]);
+  assert.equal(reassigned.notification, undefined);
+  assert.throws(() => risk.notify(targetId, operator.id, { ...request, notificationId: revisionNotice.id }, now + 22),
+    /Recommendation changed/);
   if (process.env.TRUSTSPAN_CIRG_DEMO_REPORT) {
     const { advisory, total, results } = cirgReport;
     writeFileSync(process.env.TRUSTSPAN_CIRG_DEMO_REPORT, JSON.stringify({
       schemaVersion: 1, data: 'synthetic', advisory, total, results,
     }, null, 2) + '\n');
   }
-  console.log('Reviewed CIRG and actionable fixture verified observed and declared exposure, owner routing, and independent approval.');
+  console.log('Reviewed CIRG and actionable fixture verified exposure, revision-scoped owner routing, and independent approval.');
 } finally {
   store.close();
   rmSync(location, { recursive: true, force: true });
