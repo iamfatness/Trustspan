@@ -24,6 +24,7 @@ export function discoveryCoverage({ refreshSeconds, snapshotAt, success, lastRes
 export function verifyDiscoveryHealth(payload, scope) {
   requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'at', 'refreshSeconds', 'snapshotAt',
     'success', 'failure', 'lastAttempt', 'lastResult', 'coverage',
+    ...(Object.hasOwn(payload, 'configurationRevision') ? ['configurationRevision'] : []),
     ...(Object.hasOwn(payload, 'credentialsUnavailable') ? ['credentialsUnavailable'] : []),
     ...(Object.hasOwn(payload, 'coordinatorBuild') ? ['coordinatorBuild'] : [])]);
   const { at, refreshSeconds, snapshotAt, success, failure, lastAttempt, lastResult, coverage } = payload;
@@ -33,6 +34,10 @@ export function verifyDiscoveryHealth(payload, scope) {
   if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
   assert.ok(validTime(at, at), 'Invalid discovery report time');
   assert.ok(refreshSeconds === null || Number.isSafeInteger(refreshSeconds) && refreshSeconds >= 60 && refreshSeconds <= 86400);
+  if (Object.hasOwn(payload, 'configurationRevision')) {
+    assert.match(payload.configurationRevision, sha256);
+    assert.notEqual(refreshSeconds, null, 'An integration revision requires an enrolled connection');
+  }
   if (Object.hasOwn(payload, 'credentialsUnavailable')) {
     assert.ok(payload.credentialsUnavailable === true && refreshSeconds !== null, 'Credential availability requires an enrolled connection');
   }

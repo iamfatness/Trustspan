@@ -302,7 +302,7 @@ async function handle(req, res) {
     if (req.method === 'GET') return json(res, 200, { workflows: trust.list(transitionsTarget).map(({ id, name, policy }) => ({ id, name, policy })) });
     return json(res, 200, transitionReport(trust, transitionsTarget, await body(req)));
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|certificate-transparency-report|google-ca-report|acm-discovery|issuer-action|issuer-renewal|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-search|windows-fleet-enroll|windows-fleet-report|windows-dns-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-provider-association|dns-write-access|dns-action|risk-advisories)$/.exec(path);
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|integration-history|access|topology|discover|issuers|refresh-issuer|certificate-transparency-report|google-ca-report|acm-discovery|issuer-action|issuer-renewal|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-search|windows-fleet-enroll|windows-fleet-report|windows-dns-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-provider-association|dns-write-access|dns-action|risk-advisories)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
@@ -324,11 +324,12 @@ async function handle(req, res) {
       problem(404, 'Unknown risk advisory operation');
     }
     if (action === 'access' && principal.role !== 'admin') problem(403, 'Target admin access is required');
-    if (['integrations', 'discover'].includes(action) && !setup.can(principal, target, 'integrations')) {
+    if (['integrations', 'integration-history', 'discover'].includes(action) && !setup.can(principal, target, 'integrations')) {
       problem(403, 'Integration management access is required');
     }
     if (req.method === 'GET') {
       if (action === 'integrations') return json(res, 200, { ...setup.view(target), discovery: discovery.status(target) });
+      if (action === 'integration-history') return json(res, 200, setup.integrationHistory(target));
       if (action === 'access') return json(res, 200, { principals: setup.access(target, principals) });
       if (action === 'topology') return json(res, 200, topology.map(target));
       if (action === 'windows-fleet') return json(res, 200, windowsFleet.view(target, setup.can(principal, target, 'topology') ||

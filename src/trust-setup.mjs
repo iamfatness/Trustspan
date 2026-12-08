@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { hash, identifier, requireShape } from './release-state.mjs';
+import { seal } from './operator-evidence.mjs';
 import { discoveryCredentialError } from './trust-discovery-health.mjs';
+import { integrationChangeFields, integrationChangeKind, integrationHistoryKind, integrationHistoryLimit } from './trust-integration-history.mjs';
 import { normalizeIncidentOrigin, validateIncidentBackup } from './trust-notification-status.mjs';
 
 const permissions = ['integrations', 'topology'];
@@ -54,7 +56,9 @@ export class TrustSetup {
       'CREATE TABLE IF NOT EXISTS trust_access (scope TEXT NOT NULL, principal TEXT NOT NULL, capability TEXT NOT NULL, enabled INTEGER NOT NULL,' +
       ' PRIMARY KEY(scope,principal,capability));' +
       'CREATE TABLE IF NOT EXISTS trust_setup_audit (scope TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,' +
-      ' subject TEXT NOT NULL, at TEXT NOT NULL);'
+      ' subject TEXT NOT NULL, at TEXT NOT NULL);' +
+      'CREATE TABLE IF NOT EXISTS trust_integration_changes (scope TEXT NOT NULL,revision TEXT NOT NULL,prior_revision TEXT,document TEXT NOT NULL,' +
+      ' PRIMARY KEY(scope,revision));'
     );
   }
 
@@ -206,8 +210,9 @@ export class TrustSetup {
         ciIds, relationshipDepth: depth, relationshipTypeIds, fields: serviceNow.fields },
       notifications: routes, refreshSeconds: raw.refreshSeconds, ...(incidentOrigin && { incidentOrigin }),
     };
-    const secrets = row ? this.#discoveryCredentials(target, row.secrets) : {};
-    assert.ok(secrets, discoveryCredentialError);
+    const originalCredentials = row ? this.#discoveryCredentials(target, row.secrets) : {};
+    assert.ok(originalCredentials, discoveryCredentialError);
+    const secrets = { ...originalCredentials };
     assert.ok(input.credentials && typeof input.credentials === 'object' && !Array.isArray(input.credentials), 'Invalid credential fields');
     for (const provider of ['dynatrace', 'serviceNow']) {
       if (old && (old[provider].origin !== config[provider].origin || old[provider].authMode !== config[provider].authMode)) {
@@ -231,11 +236,18 @@ export class TrustSetup {
     }
     const changes = this.secretBox(target, secrets);
     const revision = hash({ config, changes });
+    const priorRevision = row?.revision ?? null;
+    const targetSha256 = this.scope(target);
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      assert.equal(this.row(target)?.revision ?? null, priorRevision, 'Settings changed. Reload before saving.');
+      const receipt = seal({ schemaVersion: 1, kind: integrationChangeKind, targetSha256, at: new Date().toISOString(),
+        actor, priorRevision, revision, ...integrationChangeFields(old, config, originalCredentials, secrets) }, this.scopes.get(target).privateKey);
       this.db.prepare('INSERT INTO trust_setup VALUES (?,?,?,?) ON CONFLICT(scope) DO UPDATE SET' +
         ' revision=excluded.revision,document=excluded.document,secrets=excluded.secrets')
-        .run(this.scope(target), revision, JSON.stringify(config), changes);
+        .run(targetSha256, revision, JSON.stringify(config), changes);
+      this.db.prepare('INSERT INTO trust_integration_changes VALUES (?,?,?,?)')
+        .run(targetSha256, revision, priorRevision, JSON.stringify(receipt));
       this.audit(target, actor, 'save-integrations', target);
       this.db.exec('COMMIT');
     } catch (error) {
@@ -243,6 +255,18 @@ export class TrustSetup {
       throw error;
     }
     return this.view(target);
+  }
+
+  integrationHistory(target, now) {
+    const targetSha256 = this.scope(target);
+    const rows = this.db.prepare('SELECT settings.revision,changes.prior_revision,changes.document FROM trust_setup settings' +
+      ' LEFT JOIN trust_integration_changes changes ON changes.scope=settings.scope WHERE settings.scope=?' +
+      ' ORDER BY changes.rowid DESC LIMIT ?').all(targetSha256, integrationHistoryLimit).reverse();
+    const currentRevision = rows.at(-1)?.revision ?? null;
+    const olderHistoryUnknown = (rows[0]?.document ? rows[0].prior_revision : currentRevision) !== null;
+    const changes = rows.flatMap(row => row.document ? [JSON.parse(row.document)] : []);
+    return seal({ schemaVersion: 1, kind: integrationHistoryKind, targetSha256, at: new Date(now ?? Date.now()).toISOString(),
+      currentRevision, olderHistoryUnknown, changes }, this.scopes.get(target).privateKey);
   }
 
   effective(target) {

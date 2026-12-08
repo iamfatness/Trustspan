@@ -100,6 +100,7 @@ let acknowledgeOrders = true;
 let sampledPartnerTraces = false;
 let unavailablePartnerTraces = false;
 let unavailableCmdb = false;
+let dynatraceAccess = 'dt-access';
 const delegatedAttempts = new Map();
 const checkoutGrant = { schemaVersion: 1, kind: 'fixture-grant', action: 'settle-order', actorSha256: hash('checkout-agent'),
   principalSha256: hash('checkout-customer'), issuerSha256: evidenceKeyId(grantIssuer.publicKey), audienceSha256: hash('settlement-audience') };
@@ -196,15 +197,15 @@ try {
         assert.equal(input.get('client_secret'), 'fixture-only');
         const dynatrace = url.pathname.startsWith('/sso/');
         assert.equal(input.get('client_id'), dynatrace ? 'fixture-dt' : 'fixture-sn');
-        return send({ access_token: dynatrace ? 'dt-access' : 'sn-access' });
+        return send({ access_token: dynatrace ? dynatraceAccess : 'sn-access' });
       }
       if (url.pathname.endsWith('/query:execute')) {
-        assert.equal(req.headers.authorization, 'Bearer dt-access');
+        assert.equal(req.headers.authorization, 'Bearer ' + dynatraceAccess);
         const { query } = JSON.parse(await body(req));
         return send({ state: 'SUCCEEDED', requestToken: query });
       }
       if (url.pathname.endsWith('/query:poll')) {
-        assert.equal(req.headers.authorization, 'Bearer dt-access');
+        assert.equal(req.headers.authorization, 'Bearer ' + dynatraceAccess);
         const supplied = url.searchParams.get('request-token');
         const selectIngress = 'toSmartscapeId(' + JSON.stringify(partnerIngress) + ')';
         if (supplied.startsWith('smartscapeNodes SERVICE')) {
@@ -2557,6 +2558,29 @@ try {
     return evidence;
   });
   assert.equal(verifyTrustExport(discoveryReports['storage-key-delivered-incident'], 'trust-incident', verifying).recoveryVerified, true);
+  const integrationHistoryPath = graphRoute + '/integration-history';
+  assert.equal((await request(reviewerAccess, integrationHistoryPath)).status, 403);
+  assert.equal((await request(otherOperatorAccess, integrationHistoryPath)).status, 403);
+  const priorConnection = await (await setup('integrations', 'operator')).json();
+  dynatraceAccess = 'fixture-rotated-dynatrace-credential';
+  const rotated = await read(access, graphRoute + '/integrations', { revision: priorConnection.revision,
+    config: priorConnection.config, credentials: { dynatraceToken: dynatraceAccess } });
+  discoveryReports['integration-history'] = await read(access, integrationHistoryPath);
+  const integrationHistory = verifyTrustExport(discoveryReports['integration-history'], 'trust-integration-history', verifying);
+  assert.equal(integrationHistory.currentRevision, rotated.revision);
+  assert.equal(integrationHistory.changes.at(-1).priorRevision, priorConnection.revision);
+  assert.equal(integrationHistory.changes.at(-1).actor, 'operator');
+  assert.deepEqual(integrationHistory.changes.at(-1).changedConfiguration, []);
+  assert.deepEqual(integrationHistory.changes.at(-1).changedCredentials, ['dynatraceToken']);
+  assert.doesNotMatch(JSON.stringify(integrationHistory), /fixture-rotated-dynatrace-credential|dt-access|sn-access|https:\/\//);
+  await until('discovery with the rotated Dynatrace credential', async () => {
+    const reviewed = verifyTrustExport(await getDiscovery(), discoveryKind, verifying);
+    return reviewed.success?.currentConfiguration && reviewed.coverage.status === 'current' ? reviewed : null;
+  });
+  discoveryReports['credential-rotation'] = await getDiscovery();
+  const rotatedHealth = verifyTrustExport(discoveryReports['credential-rotation'], discoveryKind, verifying);
+  assert.equal(rotatedHealth.configurationRevision, integrationHistory.currentRevision);
+  assert.ok(rotatedHealth.success.at >= integrationHistory.changes.at(-1).at);
   if (process.env.TRUSTSPAN_DISCOVERY_HEALTH_EVIDENCE) {
     const directory = process.env.TRUSTSPAN_DISCOVERY_HEALTH_EVIDENCE;
     mkdirSync(directory, { recursive: true });

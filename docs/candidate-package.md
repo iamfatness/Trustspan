@@ -100,7 +100,7 @@ RC 25 adds existing-issuer certificate deployment and rollback on dedicated NGIN
 The `discovery-health` fixture in the release evidence shows successful Dynatrace and ServiceNow discovery, a trace outage with partial coverage, a ServiceNow outage with stale retained topology, the same stale topology after restarting the coordinator, and a successful refresh. The impact reports follow a trace-only dependency through loss and restoration of discovery coverage. A separate signed report verifies the declared ingress from an enrolled synthetic monitor. [Discovery health in the console](trust-operations.md#verify-discovery-freshness-offline)
 
 ```sh
-for checkpoint in baseline partial before-failure failed restarted restored storage-key-unavailable storage-key-restored; do
+for checkpoint in baseline partial before-failure failed restarted restored storage-key-unavailable storage-key-restored credential-rotation; do
   node src/trust-verify.mjs trust-discovery-health "discovery-health/$checkpoint.json" discovery-health/verification.json
 done
 for checkpoint in current stale restored synthetic storage-key; do
@@ -109,9 +109,12 @@ done
 for checkpoint in queued delivered; do
   node src/trust-verify.mjs trust-incident "discovery-health/storage-key-$checkpoint-incident.json" discovery-health/verification.json
 done
+node src/trust-verify.mjs trust-integration-history discovery-health/integration-history.json discovery-health/verification.json
 ```
 
 The storage-key fixture restarts the coordinator with an incorrect integration storage key. The reviewer can still verify the retained topology and incident outcome. The next restart restores the original key and delivers the queued opening and recovery with the same notice IDs.
+
+The integration history includes a scoped Dynatrace credential replacement. The fixture connector accepts the new credential, and the signed discovery health capture records current coverage. The signed change shows the operator, revisions, and the changed slot. [Integration history procedure](trust-operations.md#verify-integration-changes-offline)
 
 ## Verify the partner outage in a candidate package
 

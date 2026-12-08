@@ -222,5 +222,30 @@ await restarted.deliver(east, backupOnly, backupReceiver, sentAt + 32_000);
 await restarted.deliver(east, backupOnly, backupReceiver, sentAt + 32_000);
 assert.deepEqual(backupRequests, [['/backup', unrouted.id]]);
 assert.equal(db.prepare('SELECT reason FROM trust_notification_failures WHERE id=?').get(hash(advisory)).reason, 'unrouted');
+const savedConnection = setup.view(east);
+const replacement = setup.save(east, operator.id, { revision: savedConnection.revision, config: savedConnection.config,
+  credentials: { dynatraceToken: 'fixture-new-dynatrace-secret' } });
+const history = setup.integrationHistory(east);
+const reviewedHistory = verifyTrustExport(history, 'trust-integration-history', scopes.get(east));
+const latestChange = reviewedHistory.changes.at(-1);
+assert.equal(reviewedHistory.currentRevision, replacement.revision);
+assert.equal(latestChange.priorRevision, savedConnection.revision);
+assert.deepEqual(latestChange.changedConfiguration, []);
+assert.deepEqual(latestChange.changedCredentials, ['dynatraceToken']);
+assert.doesNotMatch(JSON.stringify(reviewedHistory), /fixture-new-dynatrace-secret|fixture-token|fixture-only|https:\/\//);
+assert.throws(() => verifyTrustExport(history, 'trust-integration-history', scopes.get(west)), /another target/);
+const { payload: brokenChain } = openSignedEnvelope(history, 'trust-integration-history', [coordinator.publicKey]);
+brokenChain.changes.splice(brokenChain.changes.length - 2, 1);
+assert.throws(() => verifyTrustExport(seal(brokenChain, coordinator.privateKey), 'trust-integration-history', scopes.get(east)),
+  /missing or reordered change/);
+const legacyRevision = hash('previously installed source');
+db.prepare('INSERT INTO trust_setup VALUES (?,?,?,?)').run(scopes.get(west).selected.targetSha256, legacyRevision,
+  JSON.stringify(config), setup.secretBox(west, credentials));
+assert.deepEqual(verifyTrustExport(setup.integrationHistory(west), 'trust-integration-history', scopes.get(west)).changes, []);
+const afterMigration = setup.save(west, operator.id, { revision: legacyRevision, config, credentials: {} });
+const legacyHistory = verifyTrustExport(setup.integrationHistory(west), 'trust-integration-history', scopes.get(west));
+assert.equal(legacyHistory.olderHistoryUnknown, true);
+assert.equal(legacyHistory.currentRevision, afterMigration.revision);
+assert.equal(legacyHistory.changes[0].priorRevision, legacyRevision);
 db.close();
 console.log('Verified scoped RBAC, encrypted connector settings, signed certificate links, and authenticated incident links in Slack, Teams, and generic webhook payloads.');
