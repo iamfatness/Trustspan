@@ -1419,6 +1419,25 @@ try {
   assert.deepEqual(pilotReview.approvedOrder, approvedOrder);
   assert.equal(pilotReview.openingFailure.operationSha256, approvedOrder.failureOperationSha256);
   assert.equal(pilotReview.openingFailure.probeSha256, hash(failureReceipt));
+  const pilotIncident = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]).payload;
+  assert.ok(pilotIncident.checks.length > 2);
+  assert.equal(pilotReview.controlCoverage.path, controlPath.id);
+  assert.equal(pilotReview.controlCoverage.checkpoints.length, pilotIncident.events.length + 2);
+  assert.ok(pilotReview.controlCoverage.checkpoints.every(check => check.probeSha256 && check.outcomeSha256));
+  const missingMiddle = structuredClone(pilotIncident);
+  missingMiddle.checks[1] = null;
+  assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, recovery: seal(missingMiddle, coordinator.privateKey) }, verifying),
+    /signed evidence for every recorded checkpoint/);
+  const failedMiddle = structuredClone(pilotIncident);
+  const failedControl = failedMiddle.checks[1].paths.find(path => path.path.id === controlPath.id);
+  const signedOutcome = openSignedEnvelope(failedControl.outcome.evidence, 'workflow-outcome', verifying.trust.evidenceKeys).payload;
+  failedControl.status = 'broken';
+  failedControl.outcome = { ...failedControl.outcome, status: 'failed',
+    evidence: seal({ ...signedOutcome, result: 'failed' }, application.privateKey) };
+  const failedControlPacket = seal(failedMiddle, coordinator.privateKey);
+  assert.equal(verifyTrustExport(failedControlPacket, 'trust-incident', verifying).recoveryVerified, true);
+  assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, recovery: failedControlPacket }, verifying),
+    /Healthy control evidence is missing at incident-updated/);
   const pendingPayload = openHealth(waitingForOrder);
   const otherSession = seal({ ...pendingPayload, since: new Date(Date.parse(pendingPayload.since) - 1000).toISOString() }, coordinator.privateKey);
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, pending: otherSession }, verifying),

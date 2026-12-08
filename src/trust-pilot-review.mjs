@@ -226,9 +226,10 @@ export function verifyPilotReview(plan, {
   assert.equal(incident.workflow, enrollment.workflow);
   const opening = incident.events[0];
   const closure = incident.events.at(-1);
+  assert.ok(incident.checks.length === incident.events.length && incident.events.every((_, index) => incident.checks[index]),
+    'Pilot incident requires signed evidence for every recorded checkpoint');
   const firstCheck = incident.checks[0];
   const finalCheck = incident.checks.at(-1);
-  assert.ok(firstCheck, 'Pilot incident is missing opening observations');
   const route = Object.fromEntries(Object.entries(paths).map(([role, pair]) => [role, checkAt(initial, pair).path]));
   assert.ok(route.ingress.from.id === 'entry:' + enrollment.workflow &&
     route.ingress.to.id === route.partner.from.id && route.ingress.to.id === route.control.from.id &&
@@ -258,16 +259,26 @@ export function verifyPilotReview(plan, {
         'Pilot checkpoint routing differs from ServiceNow for the ' + role + ' path');
     }
   }
-  for (const checkpoint of [initial, waiting, ...incident.checks]) {
-    verifyBuild(checkpoint);
-    assert.equal(checkpoint.since, initial.since, 'Pilot checkpoints belong to different monitoring sessions');
-    assert.equal(checkpoint.maxAgeSeconds, initial.maxAgeSeconds, 'Pilot checkpoints use different observation freshness windows');
-  }
-  for (const snapshot of [initial, waiting, firstCheck, finalCheck]) {
+  const checkpoints = [
+    { snapshot: initial, at: initial.at, checkpoint: 'baseline' },
+    { snapshot: waiting, at: waiting.at, checkpoint: 'order-pending' },
+    ...incident.events.map((event, index) => ({ snapshot: incident.checks[index], at: event.at,
+      checkpoint: !event.open ? 'incident-recovered' : index === 0 ? 'incident-opened' : 'incident-updated' })),
+  ].sort((left, right) => left.at.localeCompare(right.at));
+  const controlCheckpoints = checkpoints.map(({ snapshot, at, checkpoint }) => {
+    verifyBuild(snapshot);
+    assert.equal(snapshot.since, initial.since, 'Pilot checkpoints belong to different monitoring sessions');
+    assert.equal(snapshot.maxAgeSeconds, initial.maxAgeSeconds, 'Pilot checkpoints use different observation freshness windows');
     verifyScope({ ...snapshot, workflow: snapshot.workflow ?? incident.workflow });
     verifySnapshotPaths(snapshot);
-    assert.equal(checkAt(snapshot, paths.control).status, 'healthy', 'Healthy control evidence is missing');
-  }
+    const control = checkAt(snapshot, paths.control);
+    assert.ok(control.status === 'healthy' && control.evidence && control.observedAt <= at &&
+      (!control.outcome || control.outcome.observedAt <= at), 'Healthy control evidence is missing at ' + checkpoint);
+    return { checkpoint, at, observedAt: control.observedAt, probeSha256: hash(control.evidence),
+      ...(control.outcome?.evidence && { outcomeSha256: hash(control.outcome.evidence) }) };
+  });
+  assert.ok(incident.events.every(event => !event.affected?.some(item => item.path === paths.control.path &&
+    (item.vantage ?? null) === paths.control.observer)), 'The control observer entered the incident recovery scope');
   assert.ok(initial.at <= opening.at && opening.at <= waiting.at && waiting.at <= closure.at, 'Pilot snapshots are out of order');
   assert.ok(!initial.incident?.open);
   assert.deepEqual(waiting.incident, { id: incident.id, open: true });
@@ -429,6 +440,7 @@ export function verifyPilotReview(plan, {
     version: enrollment.version, policy: enrollment.policy, supportGroup: enrollment.supportGroup, incident: incident.id,
     orderAcknowledgedAt: recovered.outcome.observedAt, recoveryVerifiedAt: closure.at, manualDependencyRecorded: Boolean(manual),
     internalObserverGap,
+    controlCoverage: { ...paths.control, checkpoints: controlCheckpoints },
     baselineCoverage: measureWorkflowCoverage(initial, initial.at),
     pendingCoverage: measureWorkflowCoverage(waiting, waiting.at),
     incidentMetrics,
