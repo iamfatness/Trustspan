@@ -350,8 +350,9 @@ async function handle(req, res) {
       if (action === 'managed-key-action') return json(res, 200, keyActions.report(target, url.searchParams.get('id')));
       if (action === 'cbom') {
         const now = Date.now();
-        const inventory = inventoryCbom(trust, topology, target, now, store.artifactInventory(target, now), managedKeys.view(target, now).sources);
-        if (url.searchParams.get('format') === 'signed') return json(res, 200, signCbom(inventory.bom, trust.scope(target)));
+        const signed = url.searchParams.get('format') === 'signed';
+        const inventory = inventoryCbom(trust, topology, target, now, store.artifactInventory(target, now), managedKeys.view(target, now).sources, signed);
+        if (signed) return json(res, 200, signCbom(inventory.bom, trust.scope(target), inventory.mtlsReceipts));
         return json(res, 200, inventory);
       }
       if (action === 'issuers') {
