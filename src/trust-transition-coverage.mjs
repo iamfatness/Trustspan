@@ -27,11 +27,11 @@ function validateReadinessCriteria(criteria, purpose, selections) {
     'Choose a positive minimum attempt count');
 }
 
-function reviewReadiness(report, health, criteria) {
+function reviewReadiness(report, health, criteria, assessedAt) {
   validateReadinessCriteria(criteria, report.purpose, report.selections);
 
   const accepted = new Set(criteria.acceptedSelections);
-  const freshnessCutoff = Date.parse(health.at) - report.maxAgeSeconds * 1000;
+  const freshnessCutoff = Date.parse(assessedAt) - report.maxAgeSeconds * 1000;
   const adoption = (successes, attempts) => ({
     attempts, successfulAcceptedAttempts: successes,
     adoptionPercent: attempts ? successes * 100 / attempts : null,
@@ -57,7 +57,8 @@ function reviewReadiness(report, health, criteria) {
   const aggregate = adoption(cohorts.reduce((sum, item) => sum + item.successfulAcceptedAttempts, 0), report.totals.attempts);
   const status = !cohorts.length ? 'not-applicable' : reasons.length || cohorts.some(item => item.reasons.length) ? 'hold' : 'meets-criteria';
   return { status,
-    assessedAt: health.at, workflowHealthStatus: health.state, criteria, criteriaSha256: hash(criteria), aggregate, reasons, cohorts };
+    assessedAt, workflowHealthStatus: health.state, ...(assessedAt !== health.at && { workflowHealthCapturedAt: health.at }),
+    criteria, criteriaSha256: hash(criteria), aggregate, reasons, cohorts };
 }
 
 function openTransitionApproval(document, scope) {
@@ -84,7 +85,7 @@ export function approveTransitionCriteria(plan, scope, key, now = Date.now()) {
   return document;
 }
 
-export function verifyTransitionCoverage(transition, workflowHealth, scope, now = Date.now(), criteria) {
+export function verifyTransitionCoverage(transition, workflowHealth, scope, now = Date.now(), criteria, { assessAtWindowEnd = false } = {}) {
   const summary = verifyTrustExport(transition, 'trust-transition', scope, new Map(), now);
   verifyTrustExport(workflowHealth, 'workflow-health', scope, new Map(), now);
   assert.ok(summary.lane === 'live' && Object.hasOwn(summary, 'probeReceiptsVerified'),
@@ -126,13 +127,13 @@ export function verifyTransitionCoverage(transition, workflowHealth, scope, now 
     observerCoverage: report.cohorts.map(({ path, vantage, available, counts, coverage, freshness }) =>
       ({ path, observer: vantage, available, counts, coverage, freshness })),
     evidenceSha256: { transition: hash(transition), workflowHealth: hash(workflowHealth) },
-    ...(criteria !== undefined && { readiness: reviewReadiness(report, health, criteria) }),
+    ...(criteria !== undefined && { readiness: reviewReadiness(report, health, criteria, assessAtWindowEnd ? report.to : health.at) }),
   };
 }
 
-export function verifyApprovedTransitionCoverage(transition, workflowHealth, approval, scope, now = Date.now()) {
+export function verifyApprovedTransitionCoverage(transition, workflowHealth, approval, scope, now = Date.now(), options) {
   const { payload: plan, signer } = openTransitionApproval(approval, scope);
-  const review = verifyTransitionCoverage(transition, workflowHealth, scope, now, plan.criteria);
+  const review = verifyTransitionCoverage(transition, workflowHealth, scope, now, plan.criteria, options);
   assert.ok(review.workflow === plan.workflow && review.workflowRevision === plan.version && review.policy === plan.policy &&
     review.monitoringSince === plan.monitoringSince, 'Transition evidence belongs to another approved workflow or monitoring session');
   assert.ok(review.from === plan.from && review.to === plan.to, 'Transition evidence uses a different approved observation window');

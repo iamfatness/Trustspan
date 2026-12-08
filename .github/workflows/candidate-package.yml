@@ -105,6 +105,7 @@ jobs:
           node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition
           node test/control/verify-graph-source-refresh.mjs rehearsal/graph-source-refresh.json "$GITHUB_SHA" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission --require-ingestion-bundles
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/portfolio-input.json --require-earlier-sessions
+          node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/post-cutoff-capture.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/cross-session-open.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/cross-session-recovered.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/fixtures/verify-risk-routing.mjs" rehearsal/advisory-routing "$GITHUB_SHA"
@@ -284,7 +285,7 @@ jobs:
               node test/control/verify-recovery-scenarios.mjs /proof "$1" --require-signed-cbom --require-short-renewal --require-artifact-impact --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-monitoring-policy-change
               node test/control/verify-recovery-scenarios.mjs /proof/installed-recovery-scenarios "$1" --require-signed-cbom --require-short-renewal --require-artifact-impact --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-monitoring-policy-change
               for portfolio in workflow-portfolio installed-workflow-portfolio; do
-                for scenario in portfolio-input cross-session-open cross-session-recovered; do
+                for scenario in portfolio-input post-cutoff-capture cross-session-open cross-session-recovered; do
                   node src/trust-portfolio.mjs "/proof/$portfolio/$scenario.json" --require-earlier-sessions
                 done
               done

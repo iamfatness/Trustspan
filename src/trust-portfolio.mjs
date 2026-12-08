@@ -78,17 +78,13 @@ function reviewWorkflow(entry, window, now) {
   requireShape(entry, ['verification', 'health', ...optionalWorkflowFields.filter(field => Object.hasOwn(entry, field))]);
   assert.ok(entry.transitionApproval === undefined || entry.transition !== undefined, 'An approved transition requires its signed report');
   const scope = verificationScope(entry.verification);
-  const coverage = verifyWorkflowCoverage(entry.health, scope, now);
-  assert.ok(coverage.requiredPairs && coverage.at >= window.to &&
-    Date.parse(coverage.at) < Date.parse(window.to) + coverage.freshnessSeconds * 1000,
-  'Export workflow health at the end of the portfolio window within the enrolled freshness period');
+  const coverage = verifyWorkflowCoverage(entry.health, scope, now, { windowEnd: window.to });
 
   let incidentWindow;
   if (entry.incidentWindow !== undefined) {
     incidentWindow = verifyTrustExport(entry.incidentWindow, incidentWindowKind, scope, new Map(), now);
-    const { payload: health } = openSignedEnvelope(entry.health, 'workflow-health', [scope.coordinator]);
     assert.ok(incidentWindow.workflow === coverage.workflow && incidentWindow.version === coverage.workflowRevision &&
-      incidentWindow.policy === coverage.policy && incidentWindow.monitoringSince === health.since,
+      incidentWindow.policy === coverage.policy && incidentWindow.monitoringSince === coverage.monitoringSince,
     'Incident window differs from the signed workflow health');
     assert.ok(incidentWindow.from === window.from && incidentWindow.to === window.to, 'Incident window differs from the portfolio window');
   }
@@ -100,7 +96,7 @@ function reviewWorkflow(entry, window, now) {
   let transition = null;
   if (entry.transition !== undefined) {
     const measured = entry.transitionApproval === undefined ? verifyTransitionCoverage(entry.transition, entry.health, scope, now) :
-      verifyApprovedTransitionCoverage(entry.transition, entry.health, entry.transitionApproval, scope, now);
+      verifyApprovedTransitionCoverage(entry.transition, entry.health, entry.transitionApproval, scope, now, { assessAtWindowEnd: true });
     assert.ok(measured.from === window.from && measured.lowerBound === window.from && measured.to === window.to,
       'Transition evidence must cover the full portfolio window');
     transition = { purpose: measured.purpose, selections: measured.selections, totals: measured.totals,
