@@ -1,12 +1,50 @@
 import assert from 'node:assert/strict';
-import { hash, identifier, sha256 } from './release-state.mjs';
+import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 
 const routeName = /^[a-z0-9][a-z0-9-]{0,49}$/;
+const configuredRouteName = /^[a-z0-9-]{1,50}$/;
 const incidentKinds = new Set(['trust-incident-opened', 'trust-incident-updated', 'trust-incident-recovered', 'trust-incident-reassigned']);
 const routeKinds = ['slack', 'teams', 'webhook'];
+const validDestinationTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) &&
+  new Date(value).toISOString() === value;
 
 export const isIncidentNotice = kind => incidentKinds.has(kind);
+export const isIncidentCheckpointNotice = kind => ['trust-incident-opened', 'trust-incident-recovered'].includes(kind);
 export const incidentBackupRouteId = (type, route) => type + ':incident-backup:' + route;
+
+export function incidentDestinationFingerprint(value) {
+  const url = new URL(value);
+  assert.ok(url.protocol === 'https:' && !url.username && !url.password && !url.hash, 'Expected an HTTPS notification destination');
+  return hash({ httpsEndpoint: url.href });
+}
+
+export function validateIncidentDestination(destination) {
+  requireShape(destination, ['route', 'type', 'endpointSha256']);
+  assert.ok(typeof destination.route === 'string' && configuredRouteName.test(destination.route) && routeKinds.includes(destination.type),
+    'Choose a named Slack, Teams, or webhook destination');
+  assert.match(destination.endpointSha256, sha256, 'Supply the notification destination fingerprint');
+}
+
+export function verifyIncidentDestinations(delivery, event, exportedAt) {
+  if (delivery.acceptedDestinations === undefined) return;
+  assert.ok(event && Array.isArray(delivery.acceptedDestinations) && delivery.acceptedDestinations.length > 0,
+    'Destination receipts require an incident notice');
+  const seen = new Set();
+  for (const receipt of delivery.acceptedDestinations) {
+    const { deliveryId, group, backup, attemptedAt, acceptedAt, ...destination } = receipt;
+    validateIncidentDestination(destination);
+    assert.equal(typeof backup, 'boolean');
+    assert.ok(group === null || (typeof group === 'string' && group.length > 0 && event.recipients.includes(group)),
+      'Destination support group differs from the incident recipients');
+    if (backup) assert.equal(group, null);
+    const destinationId = backup ? incidentBackupRouteId(destination.type, destination.route) : destination.type + ':' + destination.route;
+    assert.equal(deliveryId, hash({ event: delivery.id, destination: destinationId }), 'Destination receipt belongs to another notification');
+    assert.ok(!seen.has(deliveryId), 'Notification repeats a destination receipt');
+    seen.add(deliveryId);
+    assert.ok(validDestinationTime(attemptedAt) && validDestinationTime(acceptedAt) && event.at <= attemptedAt &&
+      attemptedAt <= acceptedAt && acceptedAt <= (delivery.confirmedAt ?? exportedAt), 'Destination acceptance time is outside the incident notice');
+  }
+}
 
 export function validateIncidentBackup(routes = []) {
   const backups = routes.filter(route => {
@@ -91,6 +129,23 @@ export class TrustNotificationStatus {
 
   failed(event, deliveryId, state) {
     this.db.prepare('UPDATE trust_notification_routes SET state=? WHERE event_id=? AND delivery_id=?').run(state, event, deliveryId);
+  }
+
+  accepted(destination, attemptedAt, acceptedAt, url, kind) {
+    const { deliveryId, name, kind: type, group = null, backup = false } = destination;
+    const binding = isIncidentCheckpointNotice(kind) && typeof name === 'string' && configuredRouteName.test(name) ? JSON.stringify({
+      route: name, type, endpointSha256: incidentDestinationFingerprint(url), group, backup, acceptedAt,
+    }) : null;
+    this.db.prepare('INSERT OR IGNORE INTO trust_notification_deliveries (id,sent_at,binding) VALUES (?,?,?)')
+      .run(deliveryId, attemptedAt, binding);
+  }
+
+  acceptedForEvent(event) {
+    return this.db.prepare(`
+      SELECT r.delivery_id AS deliveryId, d.sent_at AS attemptedAt, d.binding
+      FROM trust_notification_routes r JOIN trust_notification_deliveries d ON d.id=r.delivery_id
+      WHERE r.event_id=? AND d.binding IS NOT NULL ORDER BY r.delivery_id
+    `).all(event).map(({ binding, ...receipt }) => ({ ...JSON.parse(binding), ...receipt }));
   }
 
   forEvent(event) {

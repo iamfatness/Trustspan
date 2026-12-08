@@ -8,6 +8,7 @@ import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { verifyCbomCoverage } from './trust-cbom-coverage.mjs';
 import { reviewPilotConnectors, verifyPilotConnectorEntry } from './trust-discovery.mjs';
 import { assertPilotIncidentResponse, verifyIncidentMetrics } from './trust-incident-metrics.mjs';
+import { incidentDestinationFingerprint, validateIncidentDestination } from './trust-notification-status.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 import { measureWorkflowCoverage } from './trust-workflow-coverage.mjs';
@@ -43,10 +44,21 @@ function validateEnrollment(enrollment, scope) {
 function openPilotEnrollment(document, scope) {
   const { signer, payload } = openSignedEnvelope(document, 'trust-pilot-enrollment', scope.trust.approvalKeys);
   requireShape(payload, ['schemaVersion', 'kind', 'enrollment', 'evidenceClass', 'workflowOwner', 'authorizationSha256', 'approvedAt',
-    ...(Object.hasOwn(payload, 'preflightSha256') ? ['preflightSha256'] : [])]);
+    ...(Object.hasOwn(payload, 'preflightSha256') ? ['preflightSha256'] : []),
+    ...(Object.hasOwn(payload, 'destinations') ? ['destinations'] : [])]);
   if (Object.hasOwn(payload, 'preflightSha256')) {
     requireShape(payload.preflightSha256, ['dynatrace', 'serviceNow']);
     for (const report of Object.values(payload.preflightSha256)) assert.match(report, sha256);
+  }
+  if (Object.hasOwn(payload, 'destinations')) {
+    const { destinations } = payload;
+    const hasBackup = Object.hasOwn(destinations ?? {}, 'backup');
+    requireShape(destinations, ['primary', ...(hasBackup ? ['backup'] : [])]);
+    validateIncidentDestination(destinations.primary);
+    if (hasBackup) {
+      validateIncidentDestination(destinations.backup);
+      assert.notEqual(destinations.primary.endpointSha256, destinations.backup.endpointSha256, 'Choose a separate backup endpoint');
+    }
   }
   validateEnrollment(payload.enrollment, scope);
   assert.equal(payload.enrollment.schemaVersion, 2, 'Signed enrollment requires the v2 pilot plan');
@@ -61,7 +73,8 @@ function openPilotEnrollment(document, scope) {
 
 export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
   requireShape(plan, ['enrollment', 'evidenceClass', 'workflowOwner', 'authorizationSha256',
-    ...(Object.hasOwn(plan, 'preflightSha256') ? ['preflightSha256'] : [])]);
+    ...(Object.hasOwn(plan, 'preflightSha256') ? ['preflightSha256'] : []),
+    ...(Object.hasOwn(plan, 'destinations') ? ['destinations'] : [])]);
   const document = seal({ ...plan, schemaVersion: 1, kind: 'trust-pilot-enrollment', approvedAt: new Date(now).toISOString() }, key);
   openPilotEnrollment(document, scope);
   return document;
@@ -84,13 +97,37 @@ function verifyEnrollmentInputs(approval, authorization, preflights) {
 function checkPilotEnrollment(document, authorization, preflights, scope, requireLive) {
   const approval = openPilotEnrollment(document, scope);
   const connectorReview = verifyEnrollmentInputs(approval, authorization, preflights);
-  if (requireLive) assert.equal(approval.evidenceClass, 'live-customer', 'Live pilot verification requires a signed live-customer enrollment');
+  if (requireLive) {
+    assert.equal(approval.evidenceClass, 'live-customer', 'Live pilot verification requires a signed live-customer enrollment');
+    assert.ok(approval.destinations, 'Live pilot verification requires approved notification destinations');
+  }
   assert.equal(connectorReview.ingressCorrelation, 'matched',
     `Pilot ingress correlation is ${connectorReview.ingressCorrelation}. Compare the Smartscape service with the entry CI.`);
   assert.ok(connectorReview.ownershipReady, 'Confirm the owner and support group on each scoped ServiceNow CI');
-  const { approver, approvedAt, authorizationSha256, evidenceClass, enrollment, workflowOwner } = approval;
+  const { approver, approvedAt, authorizationSha256, destinations, evidenceClass, enrollment, workflowOwner } = approval;
   return { enrollmentVerified: true, evidenceClass, environment: scope.selected.environment, enrollment, workflowOwner,
-    approver, approvedAt, authorizationSha256, enrollmentSha256: hash(document), connectorReview };
+    approver, approvedAt, authorizationSha256, enrollmentSha256: hash(document), connectorReview,
+    ...(destinations && { approvedDestinations: destinations }) };
+}
+
+function approvedDestinationReceipts(incident, destinations, group) {
+  const matched = (kind, event) => {
+    const delivery = incident.deliveries?.find(item => item.kind === kind);
+    if (!delivery?.confirmedAt || !event.recipients.includes(group)) return [];
+    return (delivery.acceptedDestinations ?? []).filter(receipt => {
+      const expected = receipt.backup ? destinations.backup : destinations.primary;
+      return expected && receipt.group === (receipt.backup ? null : group) &&
+        ['route', 'type', 'endpointSha256'].every(field => receipt[field] === expected[field]);
+    });
+  };
+  return { opening: matched('trust-incident-opened', incident.events[0]),
+    recovery: matched('trust-incident-recovered', incident.events.at(-1)) };
+}
+
+export function assertPilotApprovedDestinations(review) {
+  assert.ok(review.approvedDestinations, 'Pilot review requires approved notification destinations');
+  assert.ok(review.destinationDeliveries.opening.length, 'An approved destination must accept the opening notice');
+  assert.ok(review.destinationDeliveries.recovery.length, 'An approved destination must accept the recovery notice');
 }
 
 export function verifyPilotReview(plan, {
@@ -231,6 +268,8 @@ export function verifyPilotReview(plan, {
 
   return { targetSha256: enrollment.targetSha256, environment: scope.selected.environment, workflow: enrollment.workflow,
     evidenceClass: approval?.evidenceClass ?? null,
+    ...(approval?.destinations && { approvedDestinations: approval.destinations,
+      destinationDeliveries: approvedDestinationReceipts(incident, approval.destinations, enrollment.supportGroup) }),
     ...(approval && { workflowOwner: approval.workflowOwner, authorizationSha256: approval.authorizationSha256,
       approvedAt: approval.approvedAt, approver: approval.approver }),
     ...(authorization !== undefined && { authorizationRecordVerified: true }),
@@ -269,6 +308,7 @@ export function verifyPilotReviewBundle(bundle, scope, requireLive = false, now 
   checkPilotEnrollment(enrollment, authorizationBytes, preflights, scope, requireLive);
   const review = verifyPilotReview(enrollment, { ...evidence, preflights, authorization: authorizationBytes }, scope, now);
   assertPilotIncidentResponse(review.incidentMetrics);
+  if (requireLive || review.approvedDestinations) assertPilotApprovedDestinations(review);
   assert.ok(review.certificateImpact && !review.certificateImpact.truncated, 'Supply a complete reverse certificate impact query');
   return { ...review, completeBundleVerified: true, bundleSha256: hash(bundle) };
 }
@@ -301,7 +341,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     assert.ok(impactFile === undefined || values.cbom !== undefined, 'Supply --cbom and --cbom-health with --consumer-impact');
     assert.ok(values.cbom === undefined || !['connectors', 'approve'].includes(args[0]),
       'Supply CBOM coverage when verifying a completed pilot');
-    assert.ok(!requireLive || !['connectors', 'approve'].includes(args[0]),
+    assert.ok(!requireLive || !['connectors', 'approve', 'destination-fingerprint'].includes(args[0]),
       'Use --require-live-evidence when verifying enrollment or completed pilot evidence');
     assert.ok(!requireResponse || !['connectors', 'approve', 'enrollment'].includes(args[0]),
       'Use --require-incident-response when verifying a completed pilot');
@@ -309,7 +349,12 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       assert.ok(values.authorization !== undefined && preflights,
         'Live pilot verification requires --authorization and both connector reports');
     }
-    if (args[0] === 'connectors') {
+    if (args[0] === 'destination-fingerprint') {
+      const [, destination, ...extra] = args;
+      assert.ok(destination && !extra.length && !Object.keys(values).length,
+        'Usage: node src/trust-pilot-review.mjs destination-fingerprint destination.json');
+      console.log(JSON.stringify({ endpointSha256: incidentDestinationFingerprint(read(destination).url) }));
+    } else if (args[0] === 'connectors') {
       const [, dynatrace, serviceNow, ...extra] = args;
       assert.ok(dynatrace && serviceNow && !extra.length && values.authorization === undefined && !preflights,
         'Usage: node src/trust-pilot-review.mjs connectors dynatrace-result.json servicenow-result.json');
@@ -364,6 +409,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
             'Live pilot verification requires matched connector ingress and ownership');
         }
         if (requireLive || requireResponse) assertPilotIncidentResponse(review.incidentMetrics);
+        if (requireLive || (requireResponse && review.approvedDestinations)) assertPilotApprovedDestinations(review);
         console.log(JSON.stringify(review));
       }
     }
