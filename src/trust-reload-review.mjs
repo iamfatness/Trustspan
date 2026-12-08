@@ -8,19 +8,37 @@ import { consumerAssociation, currentConsumerStage } from './trust-consumers.mjs
 import { verifyTrustExport } from './trust-verify.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 
+function replacementTiming(row, context, replacementDigest, loaded, exercised) {
+  const at = Date.parse(context.at);
+  const age = context.maxAgeSeconds * 1000;
+  const currentDeliveryStage = stage => {
+    const { event } = row.stages[stage];
+    return event?.digest === replacementDigest && Date.parse(event.observedAt) + age > at &&
+      (!event.validUntil || event.validUntil > context.at) ? event.stateAt : null;
+  };
+  const issuedAt = currentDeliveryStage('issued');
+  const distributedAt = currentDeliveryStage('distributed');
+  const loadedAt = loaded?.digest === replacementDigest ? loaded.stateAt : null;
+  const exercisedAt = exercised?.digest === replacementDigest ? exercised.stateAt : null;
+  const elapsed = (start, end) => start && end && start <= end ? Date.parse(end) - Date.parse(start) : null;
+  return { issuedAt, distributedAt, loadedAt, exercisedAt, distributionMs: elapsed(issuedAt, distributedAt),
+    reloadMs: elapsed(distributedAt, loadedAt), firstUseMs: elapsed(loadedAt, exercisedAt) };
+}
+
 function runtimeCheckpoint(row, context, kind, previousDigest, replacementDigest) {
   const current = stage => currentConsumerStage(row, stage, context) ? row.stages[stage].event : null;
   const loaded = current('loaded');
   const exercised = current('exercised');
   const previous = consumerAssociation(row, previousDigest, context, kind);
   const previousStages = (previous?.matching ?? []).filter(({ stage }) => current(stage)).map(({ stage }) => stage);
-  const exactReplacement = row.status === 'ready' && loaded?.digest === replacementDigest && exercised?.digest === replacementDigest;
+  const timing = replacementTiming(row, context, replacementDigest, loaded, exercised);
+  const exactReplacement = [timing.distributionMs, timing.reloadMs, timing.firstUseMs].every(Number.isInteger);
   let status = 'runtime-unknown';
   if (previousStages.length) status = 'previous-material-observed';
   else if (exactReplacement) status = 'replacement-verified';
-  else if (loaded?.digest === replacementDigest) status = 'replacement-use-unverified';
+  else if (loaded?.digest === replacementDigest && exercised?.digest !== replacementDigest) status = 'replacement-use-unverified';
   else if (loaded?.digest || exercised?.digest) status = 'replacement-unverified';
-  return { status, previousStages,
+  return { status, previousStages, replacementTiming: timing,
     loaded: loaded?.digest ? { digest: loaded.digest, at: loaded.stateAt } : null,
     exercised: exercised?.digest ? { digest: exercised.digest, at: exercised.stateAt } : null,
     ...(previous && { declaredPrevious: previous.declared }) };
