@@ -239,6 +239,10 @@ if [[ -n "${TRUSTSPAN_IDENTITY_ROTATION_EVIDENCE:-}" ]]; then
   identity_jwks initial
 fi
 
+if [[ -n "${TRUSTSPAN_FAILED_UPGRADE_EVIDENCE:-}" ]]; then
+  bash test/control/staging-failed-upgrade.sh "$state" "$chart_path" "$image"
+fi
+
 if [[ -n "${TRUSTSPAN_BASELINE_ARCHIVE:-}" ]]; then
   kill "$forward"
   wait "$forward" 2>/dev/null || true

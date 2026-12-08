@@ -84,7 +84,7 @@ jobs:
             test/control/google-ca.mjs \
             test/trust-telemetry.mjs test/control/verify-runtime-compromise.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs test/control/verify-reload-drill.mjs test/control/negotiated-transition.mjs \
             test/control/pinned-consumer.mjs test/control/verify-pinned-consumer.mjs test/control/staging-incident-routing.mjs \
-            test/control/staging-identity-rotation.mjs \
+            test/control/staging-identity-rotation.mjs test/control/coordinator-upgrade.mjs \
             | tar -xf - -C "$RUNNER_TEMP/cli"
           (
             cd "$RUNNER_TEMP/cli"
@@ -265,6 +265,7 @@ jobs:
           TRUSTSPAN_ROUTING_EVIDENCE="$RUNNER_TEMP/staging-incident-routing.json" \
           TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE="$RUNNER_TEMP/evidence/installed-adapter-lifecycle" \
           TRUSTSPAN_IDENTITY_ROTATION_EVIDENCE="$RUNNER_TEMP/installed-identity-rotation.json" \
+          TRUSTSPAN_FAILED_UPGRADE_EVIDENCE="$RUNNER_TEMP/installed-failed-upgrade.json" \
             bash test/coordinator-install.sh "$RUNNER_TEMP/fresh-install"
       - name: Verify acceptance evidence offline from the installed kit
         run: |
@@ -334,6 +335,15 @@ jobs:
             --mount "type=bind,src=$PWD,dst=/source,readonly" \
             --workdir /source --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
             test/control/coordinator-upgrade.mjs verify - "$GITHUB_SHA" --require-workflow < "$RUNNER_TEMP/coordinator-upgrade.json"
+          docker run --rm -i --pull never --network none --read-only \
+            --mount "type=bind,src=$PWD,dst=/source,readonly" \
+            --workdir /source --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
+            test/control/coordinator-upgrade.mjs verify-rollback - "$GITHUB_SHA" < "$RUNNER_TEMP/installed-failed-upgrade.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-installed-failed-upgrade
+          path: ${{ runner.temp }}/installed-failed-upgrade.json
+          if-no-files-found: error
       - name: Verify installed incident routing offline
         run: |
           docker run --rm -i --pull never --network none --read-only \
