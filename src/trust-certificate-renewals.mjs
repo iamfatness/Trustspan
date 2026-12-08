@@ -1,10 +1,22 @@
 import assert from 'node:assert/strict';
 import { seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
+import { pathChecks } from './trust-vantages.mjs';
 
 const hour = 3_600_000;
 const terminalWithoutIssuance = ['cancelled', 'provider-rejected'];
 const iso = time => new Date(time).toISOString();
+const nextSteps = {
+  'awaiting-csr': 'Attach the destination CSR and request approval.',
+  'issuer-review-required': 'Refresh the issuer inventory and check the enrolled permissions.',
+  pending: 'Get the issuer request independently approved.',
+  approved: 'Dispatch the approved issuer request.',
+  cancelled: 'Review the cancelled request and submit a new one if appropriate.',
+  'provider-pending': 'Check the pending issuer request and reconcile its result.',
+  uncertain: 'Reconcile provider state before attempting another request.',
+  'provider-rejected': 'Review the issuer rejection before resubmitting.',
+  'issued-awaiting-client': 'Check deployment of the issued leaf and run the required client and business checks.',
+};
 
 export class CertificateRenewals {
   constructor(trust, issuers, actions, setup, writable) {
@@ -124,13 +136,77 @@ export class CertificateRenewals {
   tick(targets, now = Date.now()) {
     if (!this.writable() || now < this.nextTick) return;
     this.nextTick = now + 30_000;
-    const scopes = new Set([...targets].map(target => this.setup.scope(target)));
+    const scopes = new Map([...targets].map(target => [this.setup.scope(target), target]));
     this.trust.transaction(() => {
-      for (const scope of scopes) {
+      for (const [scope, target] of scopes) {
         const rows = this.db.prepare('SELECT document FROM trust_certificate_renewal_policies WHERE scope=?').all(scope);
-        for (const row of rows) this.#queue(scope, JSON.parse(row.document), now);
+        let topology;
+        let workflows;
+        for (const row of rows) {
+          const policy = JSON.parse(row.document);
+          this.#queue(scope, policy, now);
+          if (now < Date.parse(policy.escalationAt)) continue;
+          const job = this.#job(scope, hash({ scope, lineage: policy.lineage, expiresAt: policy.expiresAt }));
+          const progress = this.#progress(target, job, policy, now);
+          if (!progress.escalation) continue;
+          const paths = progress.action?.proposal.impact.length ?
+            this.#reviewedPaths(progress.action, workflows ??= this.trust.view(target, now).workflows) :
+            (topology ??= this.issuers.readTopology(target)).certificates.find(item => item.sha256 === job.fingerprint)?.paths ?? [];
+          this.#queueEscalation(target, scope, job, progress, paths, now);
+        }
       }
     });
+  }
+
+  #progress(target, job, policy, now) {
+    const action = this.#action(target, job);
+    const current = policy?.expiresAt === job.expiresAt && policy.fingerprint === job.fingerprint;
+    const clientVerified = Boolean(job.completion) || (action?.status === 'provider-applied' && (!current ||
+      this.actions.report(target, action.proposal.id, now).client === 'verified'));
+    const escalation = !current || clientVerified ? null :
+      now >= Date.parse(job.expiresAt) ? 'expired' : now >= Date.parse(policy.escalationAt) ? 'urgent' : null;
+    let blocked = false;
+    if (current && !action) {
+      try {
+        const { source, access } = this.#enrolled(target, job.provider, job.fingerprint, now);
+        blocked = source.revision !== policy.providerRevision || access.revision !== policy.accessRevision;
+      } catch { blocked = true; }
+    }
+    const status = clientVerified ? 'client-verified' : action?.status === 'provider-applied' ? 'issued-awaiting-client' :
+      action?.status ?? (blocked ? 'issuer-review-required' : 'awaiting-csr');
+    return { action, current, escalation, status };
+  }
+
+  #reviewedPaths(action, workflows) {
+    // The reviewed paths still identify the workflow after its endpoint stops serving the predecessor.
+    return action.proposal.impact.flatMap(match => {
+      const workflow = workflows.find(item => item.id === match.workflow && item.version === match.version);
+      const path = workflow?.health.paths.find(item => item.path.id === match.path);
+      if (!path || !pathChecks(path).some(check => (check.vantage ?? null) === match.vantage)) return [];
+      return [{ workflow: match.workflow, vantage: match.vantage, owner: path.owner,
+        connection: { from: path.path.from.name, to: path.path.to.name } }];
+    });
+  }
+
+  #queueEscalation(target, scope, job, { action, escalation, status }, paths, now) {
+    const kind = 'certificate-renewal-' + escalation;
+    const detail = job.lineage + ' · Expires ' + job.expiresAt + ' · ' +
+      (nextSteps[status] ?? 'Check issuer request status and reconcile the provider result.');
+    const byWorkflow = new Map();
+    for (const path of paths) {
+      if (!path.owner?.id) continue;
+      if (!byWorkflow.has(path.workflow)) byWorkflow.set(path.workflow, []);
+      byWorkflow.get(path.workflow).push({ ...path.connection, vantage: path.vantage, supportGroup: path.owner, status, detail });
+    }
+    const insert = this.db.prepare('INSERT OR IGNORE INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)');
+    for (const [workflow, findings] of byWorkflow) {
+      const id = hash({ scope, job: job.id, workflow, kind });
+      const recipients = [...new Set(findings.map(path => path.supportGroup.id))].sort();
+      const event = { id, kind, target, workflow, name: workflow, at: iso(now), recipients, findings,
+        renewalJob: job.id, lineage: job.lineage, expiresAt: job.expiresAt, fingerprint: job.fingerprint,
+        issuer: job.provider, actionId: action?.proposal.id ?? null };
+      insert.run(id, scope, now, JSON.stringify(event));
+    }
   }
 
   view(target, now = Date.now()) {
@@ -140,23 +216,10 @@ export class CertificateRenewals {
     const byLineage = new Map(policies.map(policy => [policy.lineage, policy]));
     const jobs = this.db.prepare('SELECT document FROM trust_certificate_renewal_jobs WHERE scope=? ORDER BY expires_at DESC LIMIT 200')
       .all(scope).map(({ document }) => {
-        const { completion, ...job } = JSON.parse(document);
+        const record = JSON.parse(document);
+        const { completion, ...job } = record;
         const policy = byLineage.get(job.lineage);
-        const action = this.#action(target, job);
-        const current = policy?.expiresAt === job.expiresAt && policy.fingerprint === job.fingerprint;
-        const clientVerified = Boolean(completion) || (action?.status === 'provider-applied' && (!current ||
-          this.actions.report(target, action.proposal.id, now).client === 'verified'));
-        const escalation = !current || clientVerified ? null :
-          now >= Date.parse(job.expiresAt) ? 'expired' : now >= Date.parse(policy.escalationAt) ? 'urgent' : null;
-        let blocked = false;
-        if (current && !action) {
-          try {
-            const { source, access } = this.#enrolled(target, job.provider, job.fingerprint, now);
-            blocked = source.revision !== policy.providerRevision || access.revision !== policy.accessRevision;
-          } catch { blocked = true; }
-        }
-        const status = clientVerified ? 'client-verified' : action?.status === 'provider-applied' ? 'issued-awaiting-client' :
-          action?.status ?? (blocked ? 'issuer-review-required' : 'awaiting-csr');
+        const { action, current, escalation, status } = this.#progress(target, record, policy, now);
         return { ...job, owner: policy?.owner ?? null, current, escalation, status,
           ...(completion && { completedAt: completion.at }),
           actionId: action?.proposal?.id ?? null, replacementFingerprint: action?.providerResult?.fingerprint ?? null };

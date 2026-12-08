@@ -211,9 +211,11 @@ The console tracks the CertCentral request separately from issuer evidence and l
 
 Under **Issuer lifecycle**, open a current Vault PKI or CertCentral leaf with renewal actions enabled. Use **Schedule certificate renewal** to enroll its lineage ID, lead time and urgent window. The coordinator queues one job per lineage and certificate expiry. The owner and expiry remain visible if issuer access or inventory needs attention.
 
-In **Scheduled certificate renewals**, the owner attaches the destination's CSR to a due job. This creates the same independently approved issuer action used for a manual replacement. A confirmed issuance keeps the job in **Issued awaiting client** until fresh signed checks verify the exact replacement and the enrolled workflow. The queue flags urgent or expired certificates while those checks are pending. To schedule the next cycle, enroll the verified replacement under the same lineage ID.
+In **Scheduled certificate renewals**, the owner attaches the destination's CSR to a due job. This creates the same independently approved issuer action used for a manual replacement. A confirmed issuance keeps the job in **Issued awaiting client** until fresh signed checks verify the exact replacement and the enrolled workflow. To schedule the next cycle, enroll the verified replacement under the same lineage ID.
 
-When the owner advances a schedule, the coordinator retains the completed job's signed issuer and client evidence with both schedule revisions. Find the completed job ID and its `completedAt` field in `renewals.jobs` from `GET /api/v1/trust-settings/{target}/issuers`. Download the record with a target-scoped token and verify it offline with the trusted target configuration.
+The queue flags urgent or expired jobs while renewal is blocked and sends one alert per mapped workflow at each escalation stage through the configured support-group notification routes. Alerts include the lineage, expiry, blocking stage and next step. A job with no mapped support group remains visible in the queue. Review [workflow ownership and exit criteria](trust-observability-plan.md) when onboarding a critical workflow.
+
+When the owner advances a schedule, the coordinator retains the completed job's signed issuer and client evidence with both schedule revisions. Open the lineage and select **Download signed completion** for the completed job. API clients can find the job ID and its `completedAt` field in `renewals.jobs` from `GET /api/v1/trust-settings/{target}/issuers`. Verify the record offline with the trusted target configuration.
 
 ```sh
 curl --fail --silent --show-error -H "Authorization: Bearer $TRUSTSPAN_TOKEN" \

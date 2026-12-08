@@ -330,12 +330,36 @@ extendedKeyUsage = serverAuth
   assert.equal(renewals.view(target).jobs.length, 0);
   const renewalPolicy = renewals.configure(target, operator, { ...scheduled, leadHours: 26, escalationHours: 25, revision: future.revision });
   assert.equal(renewals.view(target).jobs.length, 1);
+  const renewalNotices = () => db.prepare("SELECT document FROM trust_notifications WHERE json_extract(document,'$.lineage')=?")
+    .all(scheduled.lineage).map(row => JSON.parse(row.document));
   const restarted = new CertificateRenewals(trust, lifecycle, actions, setup, () => true);
+  new CertificateRenewals(trust, lifecycle, actions, setup, () => false).tick([target]);
+  assert.equal(renewalNotices().length, 0);
   restarted.tick([target], Date.now() + 35_000);
   const [job] = restarted.view(target).jobs;
   assert.equal(job.escalation, 'urgent');
   assert.equal(job.status, 'awaiting-csr');
   assert.equal(restarted.view(target).jobs.length, 1);
+  renewals.tick([target], Date.now() + 70_000);
+  assert.equal(renewalNotices().length, 1);
+  const [urgentNotice] = renewalNotices();
+  assert.equal(urgentNotice.kind, 'certificate-renewal-urgent');
+  assert.equal(urgentNotice.workflow, workflow.id);
+  assert.deepEqual(urgentNotice.recipients, [group.id]);
+  assert.equal(urgentNotice.findings[0].status, 'awaiting-csr');
+  assert.match(urgentNotice.findings[0].detail, /Attach the destination CSR/);
+  const delivered = [];
+  const routes = { routes: [
+    { id: 'payments', type: 'webhook', group: group.id, url: 'https://notifications.fixture.invalid/payments' },
+    { id: 'unrelated', type: 'webhook', group: 'different-team', url: 'https://notifications.fixture.invalid/other' },
+  ] };
+  const notifyFixture = async (url, request) => {
+    if (JSON.parse(request.body).renewalJob === job.id) delivered.push(url.pathname);
+    return new Response(null, { status: 200 });
+  };
+  // The delivery queue drains one event per workflow in each pass.
+  for (let attempt = 0; attempt < 3; attempt++) await trust.deliver(target, routes, notifyFixture, Date.now() + 70_000);
+  assert.deepEqual(delivered, ['/payments']);
   assert.equal(signCalls, 0);
   await assert.rejects(restarted.propose(target, { ...operator, id: 'another-operator' }, job.id, { csr: renew.csr }), /enrolled owner/);
   const requested = await restarted.propose(target, operator, job.id, { csr: renew.csr });
@@ -381,6 +405,13 @@ extendedKeyUsage = serverAuth
   assert.equal(renewals.view(target).jobs[0].status, 'issued-awaiting-client');
   assert.throws(() => renewals.configure(target, operator, advance), /Verify the renewed leaf/);
   assert.throws(() => renewals.evidence(target, job.id), /no signed renewal completion record/);
+  const pastExpiry = Date.parse(job.expiresAt) + 1_000;
+  restarted.tick([target], pastExpiry);
+  const expiredNotice = renewalNotices().find(item => item.kind === 'certificate-renewal-expired');
+  assert.equal(expiredNotice.actionId, requested.proposal.id);
+  assert.deepEqual(expiredNotice.recipients, [group.id]);
+  assert.equal(expiredNotice.findings[0].status, 'issued-awaiting-client');
+  assert.match(expiredNotice.findings[0].detail, /required client and business checks/);
   successorResponse = 'checkout passed';
   const serving = await probe(servers[1], { crlFile: path('issuer.crl.pem'),
     retiredChallenge: { url: 'https://localhost:' + servers[0].address().port + '/', identitySha256: priorFingerprint } });
@@ -413,6 +444,8 @@ extendedKeyUsage = serverAuth
   assert.ok(verifiedCompletion.replacementValiditySeconds < verifiedCompletion.predecessorValiditySeconds);
   assert.ok(verifiedCompletion.replacementExpiresAt > verifiedCompletion.predecessorExpiresAt);
   const restartedAfterCompletion = new CertificateRenewals(trust, lifecycle, actions, setup, () => true);
+  restartedAfterCompletion.tick([target], pastExpiry + 35_000);
+  assert.equal(renewalNotices().filter(item => item.renewalJob === job.id).length, 2);
   const afterProbeExpiry = Date.parse(verifiedCompletion.completedAt) + 5 * 60_000;
   assert.equal(actions.report(target, requested.proposal.id, afterProbeExpiry).client, 'unverified');
   assert.deepEqual(restartedAfterCompletion.evidence(target, job.id), completion);
