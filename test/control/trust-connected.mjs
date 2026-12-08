@@ -851,11 +851,53 @@ try {
     serviceNow: { schemaVersion: 1, origin: 'https://pilot.servicenow.example', entryEntity: preflightIngress,
       entryCiId: ciId('order-gateway'), entryCorrelation: 'matched', ownershipReady: true, links: [] },
   };
-  const preflightArgs = ['--dynatrace', files('pilot-dynatrace.json', pilotPreflights.dynatrace),
-    '--servicenow', files('pilot-servicenow.json', pilotPreflights.serviceNow)];
+  const dynatraceArgs = ['--dynatrace', files('pilot-dynatrace.json', pilotPreflights.dynatrace)];
+  const preflightArgs = [...dynatraceArgs, '--servicenow', files('pilot-servicenow.json', pilotPreflights.serviceNow)];
   const pilotEnrollment = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-review.mjs', 'approve',
     files('pilot-plan.json', pilotPlan), pilotVerification, files('pilot-approver.pem', approver.privateKey),
     '--authorization', authorizationFile, ...preflightArgs], { encoding: 'utf8' }));
+  const enrollmentFile = files('approved-pilot.json', pilotEnrollment);
+  const enrollmentCommand = ['src/trust-pilot-review.mjs', 'enrollment'];
+  const enrollmentArgs = [...enrollmentCommand, enrollmentFile, pilotVerification];
+  const authorizationArgs = ['--authorization', authorizationFile];
+  const fullEnrollmentArgs = [...enrollmentArgs, ...authorizationArgs, ...preflightArgs];
+  const enrollmentReview = JSON.parse(execFileSync(process.execPath, fullEnrollmentArgs, { encoding: 'utf8' }));
+  assert.equal(enrollmentReview.enrollmentVerified, true);
+  assert.equal(enrollmentReview.evidenceClass, 'fixture');
+  assert.equal(enrollmentReview.enrollment.targetSha256, selected.targetSha256);
+  assert.equal(enrollmentReview.enrollment.version, partnerWorkflow.version);
+  assert.equal(enrollmentReview.enrollmentSha256, hash(pilotEnrollment));
+  assert.equal(enrollmentReview.connectorReview.ingressCorrelation, 'matched');
+  assert.equal(enrollmentReview.connectorReview.traceCoverage, 'unknown');
+  const otherServiceNow = { ...pilotPreflights.serviceNow, entryEntity: 'SERVICE-AAAAAAAAAAAAAAAA' };
+  const wrongIngressArgs = ['--servicenow', files('pilot-servicenow-wrong-ingress.json', otherServiceNow)];
+  for (const [args, expected] of [
+    [enrollmentArgs, /requires --authorization and both connector reports/],
+    [[...fullEnrollmentArgs, '--require-live-evidence'], /requires a signed live-customer enrollment/],
+    [[...enrollmentArgs, '--authorization', files('changed-pilot-authorization.json', authorization + '\n'), ...preflightArgs],
+      /authorization record does not match/],
+    [[...enrollmentArgs, ...authorizationArgs, ...dynatraceArgs, ...wrongIngressArgs],
+      /Connector reports differ from the signed pilot enrollment/],
+  ]) {
+    const rejected = spawnSync(process.execPath, args, { encoding: 'utf8' });
+    assert.equal(rejected.status, 2);
+    assert.match(rejected.stderr, expected);
+    assert.equal(rejected.stdout, '');
+  }
+  for (const [name, serviceNow, expected] of [
+    ['wrong-ingress', otherServiceNow, /Pilot ingress correlation is mismatch/],
+    ['missing-ownership', { ...pilotPreflights.serviceNow, ownershipReady: false }, /Confirm the owner and support group/],
+  ]) {
+    const receipt = approvePilotEnrollment({
+      ...pilotPlan, preflightSha256: { dynatrace: hash(pilotPreflights.dynatrace), serviceNow: hash(serviceNow) },
+    }, approver.privateKey, verifying);
+    const args = [...enrollmentCommand, files('pilot-enrollment-' + name + '.json', receipt), pilotVerification,
+      ...authorizationArgs, ...dynatraceArgs, '--servicenow', files('pilot-servicenow-' + name + '.json', serviceNow)];
+    const rejected = spawnSync(process.execPath, args, { encoding: 'utf8' });
+    assert.equal(rejected.status, 2);
+    assert.match(rejected.stderr, expected);
+    assert.equal(rejected.stdout, '');
+  }
   const partnerApi = (action, input) => api('/' + partnerWorkflowId + '/' + action, input);
   await partnerApi('monitor', { version: partnerWorkflow.version, policy: partnerPolicy });
   const internalKey = files('internal-observer.pem', internalObserver.privateKey);
@@ -999,7 +1041,7 @@ try {
     /authorization record does not match/);
   assert.throws(() => verifyPilotReview(approvedPlan, { ...pilotSnapshots, authorization }, verifying), /requires a signed pilot enrollment/);
   const pilotReviewArgs = ['src/trust-pilot-review.mjs',
-    files('approved-pilot.json', pilotEnrollment), pilotVerification,
+    enrollmentFile, pilotVerification,
     files('pilot-baseline.json', baselineHealth), files('pilot-pending.json', waitingForOrder),
     files('pilot-incident.json', partnerRecovery), files('pilot-graph.json', dependencyGraph),
     files('pilot-pending-graph.json', pendingGraph)];
