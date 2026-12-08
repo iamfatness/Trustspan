@@ -11,8 +11,9 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import routing from '../../fixtures/staging-incident-routing.v1.json' with { type: 'json' };
 
 const [mode, directory, port = '28789', ...extra] = process.argv.slice(2);
-assert.ok(['enroll', 'refresh-owner', 'open', 'reassign', 'recover', 'incident-window'].includes(mode) && directory && ['28788', '28789'].includes(port) && !extra.length,
-  'Usage: node test/control/workflow-upgrade.mjs enroll|refresh-owner|open|reassign|recover|incident-window state-directory [port]');
+assert.ok(['enroll', 'refresh-owner', 'open', 'reassign', 'recover', 'incident-window', 'cbom-evidence'].includes(mode) && directory &&
+  ['28788', '28789'].includes(port) && !extra.length,
+'Usage: node test/control/workflow-upgrade.mjs enroll|refresh-owner|open|reassign|recover|incident-window|cbom-evidence state-directory [port]');
 const path = name => join(directory, name);
 const read = name => JSON.parse(readFileSync(path(name), 'utf8'));
 const write = (name, value) => writeFileSync(path(name), JSON.stringify(value) + '\n');
@@ -26,10 +27,10 @@ const tokens = Object.fromEntries(['operator', 'reviewer'].map(role => [role,
 const base = 'https://localhost:' + port + '/api/v1/trust-workflows/' + scope.selected.targetId;
 const workflowId = binding?.workflow ?? 'checkout';
 const request = (route, body) => requestAt('/' + workflowId + '/' + route, body);
-async function requestAt(route, body) {
+async function requestAt(route, body, endpoint = base) {
   const headers = { authorization: 'Bearer ' + tokens[body ? 'operator' : 'reviewer'] };
   const options = body ? { method: 'POST', body: JSON.stringify(body), headers: { ...headers, 'content-type': 'application/json' } } : { headers };
-  const res = await fetch(base + route, { ...options, signal: AbortSignal.timeout(10_000) });
+  const res = await fetch(endpoint + route, { ...options, signal: AbortSignal.timeout(10_000) });
   const data = await res.json();
   assert.ok(res.ok, data.error ?? 'Workflow upgrade request failed');
   return data;
@@ -103,6 +104,10 @@ if (mode === 'enroll') {
   const window = verifyTrustExport(report, 'workflow-incident-window', scope);
   assert.equal(window.to, checkpoint.at);
   write('workflow-incident-window.json', report);
+} else if (mode === 'cbom-evidence') {
+  const endpoint = 'https://localhost:' + port + '/api/v1/trust-settings/' + scope.selected.targetId;
+  const query = new URLSearchParams({ format: 'evidence', workflow: workflowId });
+  write('workflow-cbom-evidence.json', await requestAt('/cbom?' + query, undefined, endpoint));
 } else {
   const { payload } = openSignedEnvelope(read('workflow-before.json'), 'trust-incident', [scope.coordinator]);
   write('workflow-after.json', await exportIncident(payload.id));

@@ -309,7 +309,7 @@ jobs:
           docker run --rm -i --pull never --network none --read-only \
             --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
             --workdir /kit --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
-            test/control/staging-incident-routing.mjs verify - "$GITHUB_SHA" --require-incident-window < "$RUNNER_TEMP/staging-incident-routing.json"
+            test/control/staging-incident-routing.mjs verify - "$GITHUB_SHA" --require-cbom-evidence < "$RUNNER_TEMP/staging-incident-routing.json"
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-staging-incident-routing
