@@ -1097,6 +1097,12 @@ Prepare the plan before collecting the baseline. Use the confirmed workflow, pol
     "policy": "<policy digest>",
     "supportGroup": "<partner support group ID>",
     "outcome": "order-acknowledged",
+    "controlOutcome": {
+      "assertion": "order-acknowledged",
+      "source": "control-order-intake",
+      "signer": "<enrolled control application signing key digest>",
+      "provenance": "application"
+    },
     "manualDependency": true,
     "paths": {
       "ingress": { "path": "<ingress path digest>", "observer": null },
@@ -1112,7 +1118,7 @@ Use `fixture` for a synthetic run, `owned-staging` for an owned staging run, or 
 
 For a packaged coordinator, add `coordinatorBuild` with `version` from the approved package and `sourceRevision` from its verified `SOURCE_COMMIT` manifest. The signed health and incident checkpoints record the build read at coordinator startup. The offline review compares the approved build with each recorded checkpoint and returns `coordinatorBuildVerified` after the match. Verify the package signature and digests before trusting the build identity. [Package verification](candidate-package.md)
 
-Generate two opaque references before approval, for example with `openssl rand -hex 32`. Put `approvedOrder.failureOperationSha256` in the opening failure probe's `operationSha256` field. Put `approvedOrder.operationSha256` in the probe that submits the authorized test order. The probe sends the reference in `X-Trustspan-Operation`, and the verifier and application signer use that reference for the same attempt. Use distinct operation references for baseline and control checks. A new test-order attempt needs its own approved reference.
+Generate two opaque references before approval, for example with `openssl rand -hex 32`. Put `approvedOrder.failureOperationSha256` in the opening failure probe's `operationSha256` field. Put `approvedOrder.operationSha256` in the probe that submits the authorized test order. The probe sends the reference in `X-Trustspan-Operation`, and the verifier and application signer use that reference for the same attempt. Configure the control path's required application outcome with the same assertion, source, signer, and provenance as `enrollment.controlOutcome`. Collect fresh passing signed application receipts for the control throughout the review. Use a distinct control operation reference from the approved failure and test order. A new test-order attempt needs its own approved reference.
 
 Set `destinations.primary` to the named route configured for the enrolled support group. If the pilot has an authorized backup, add `destinations.backup` with its own route name, type, and endpoint fingerprint. Obtain each fingerprint locally by passing a protected JSON file with a single `url` field containing the approved HTTPS endpoint.
 
@@ -1160,7 +1166,7 @@ Give the reviewer the five captured exports, the signed `approved-pilot.json`, a
 node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json --authorization pilot-authorization.pdf
 ```
 
-The verifier checks that approval preceded the signed baseline and that the target, workflow revision and policy match across exports. The enrolled paths must lead from the workflow entry to the gateway, from the gateway to both the partner and the healthy control, and from the partner to order intake. Each dependency graph must start at that workflow entry and include all four paths. The verifier checks the affected partner observer, responsible support group, and application acknowledgment for the approved pending order. The failure, order observation, and acknowledgment must fall within the approved window for a live review. The output records the signed evidence class and approval, baseline coverage, recovery time, observer gaps and export digests. Historical unsigned v1 and v2 enrollments still verify their corresponding exports and return a null evidence class.
+The verifier checks that approval preceded the signed baseline and that the target, workflow revision and policy match across exports. The enrolled paths must lead from the workflow entry to the gateway, from the gateway to both the partner and the healthy control, and from the partner to order intake. Each dependency graph must start at that workflow entry and include all four paths. The verifier checks the affected partner observer, responsible support group, and application acknowledgment for the approved pending order. The failure, order observation, and acknowledgment must fall within the approved window for a live review. Live review also requires a passing, correlated receipt from the approved control application at baseline, while the partner order is pending, and for every incident checkpoint. Read `controlCoverage.applicationOutcomeVerified` and the corresponding `outcomeSha256` values. The output records the signed evidence class and approval, baseline coverage, recovery time, observer gaps and export digests. Historical unsigned v1 and v2 enrollments still verify their corresponding exports and return a null evidence class.
 
 Use `baselineCoverage` and `pendingCoverage` to compare required path and observer pairs at the two captures. The `incidentMetrics` section includes detection, confirmed routing and verified recovery times, along with coverage at incident opening and closure. A missing timing appears as `null`. Check `openingNotice` for the delivery status and `observedBasis` to distinguish a failed check from an expired observation.
 

@@ -124,7 +124,7 @@ jobs:
           TRUSTSPAN_DELEGATED_ACTION_EVIDENCE: ${{ runner.temp }}/delegated-agent-action.json
         run: |
           node test/control/trust-connected.mjs
-          node test/control/verify-partner-outage.mjs "$TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE" "$GITHUB_SHA" --require-authorized-pilot-order --require-pilot-incident-window
+          node test/control/verify-partner-outage.mjs "$TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE" "$GITHUB_SHA" --require-authorized-pilot-order --require-pilot-incident-window --require-control-outcome
           node test/control/verify-delegated-action.mjs "$TRUSTSPAN_DELEGATED_ACTION_EVIDENCE" "$GITHUB_SHA" --require-verifier-receipts
       - uses: actions/upload-artifact@v4
         with:

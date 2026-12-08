@@ -11,6 +11,7 @@ import { reviewPilotConnectors, verifyPilotConnectorEntry } from './trust-discov
 import { assertPilotIncidentResponse, verifyIncidentMetrics } from './trust-incident-metrics.mjs';
 import { incidentWindowKind } from './trust-incident-window.mjs';
 import { incidentDestinationFingerprint, validateIncidentDestination } from './trust-notification-status.mjs';
+import { validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 import { measureWorkflowCoverage } from './trust-workflow-coverage.mjs';
@@ -58,7 +59,7 @@ function reviewInternalObserverGap(graph, edge, pair, recovery, closedAt, scope)
 
 function validateEnrollment(enrollment, scope) {
   requireShape(enrollment, ['schemaVersion', 'targetSha256', 'workflow', 'version', 'policy', 'supportGroup', 'outcome', 'paths',
-    'manualDependency']);
+    'manualDependency', ...(Object.hasOwn(enrollment, 'controlOutcome') ? ['controlOutcome'] : [])]);
   assert.ok([1, 2].includes(enrollment.schemaVersion), 'Unsupported pilot enrollment version');
   assert.equal(enrollment.targetSha256, scope.selected.targetSha256);
   for (const field of ['version', 'policy']) assert.match(enrollment[field], sha256);
@@ -74,6 +75,10 @@ function validateEnrollment(enrollment, scope) {
     if (pair.observer !== null) assert.match(pair.observer, identifier);
   }
   assert.equal(new Set(Object.values(paths).map(pair => pair.path)).size, 4, 'Choose distinct pilot workflow paths');
+  if (Object.hasOwn(enrollment, 'controlOutcome')) {
+    validateOutcomeRequirements({ [paths.control.path]: enrollment.controlOutcome }, [{ id: paths.control.path }], scope.trust.evidenceKeys);
+    assert.equal(enrollment.controlOutcome.provenance, 'application', 'The approved control outcome requires application provenance');
+  }
 }
 
 function openPilotEnrollment(document, scope) {
@@ -117,6 +122,9 @@ function openPilotEnrollment(document, scope) {
   validateEnrollment(payload.enrollment, scope);
   assert.equal(payload.enrollment.schemaVersion, 2, 'Signed enrollment requires the v2 pilot plan');
   assert.ok(['fixture', 'owned-staging', 'live-customer'].includes(payload.evidenceClass), 'Unknown pilot evidence class');
+  if (payload.evidenceClass === 'live-customer') {
+    assert.ok(payload.enrollment.controlOutcome, 'Live pilot enrollment requires an approved control application outcome');
+  }
   assert.ok(typeof payload.workflowOwner === 'string' && /^[^\x00-\x1f\x7f]{1,160}$/.test(payload.workflowOwner) &&
     payload.workflowOwner.trim() === payload.workflowOwner, 'Supply the accountable workflow owner reference');
   assert.match(payload.authorizationSha256, sha256, 'Supply the digest of the reviewed pilot authorization');
@@ -266,6 +274,7 @@ export function verifyPilotReview(plan, {
     ...incident.events.map((event, index) => ({ snapshot: incident.checks[index], at: event.at,
       checkpoint: !event.open ? 'incident-recovered' : index === 0 ? 'incident-opened' : 'incident-updated' })),
   ].sort((left, right) => left.at.localeCompare(right.at));
+  const partial = checkAt(waiting, paths.partner);
   const controlCheckpoints = checkpoints.map(({ snapshot, at, checkpoint }) => {
     verifyBuild(snapshot);
     assert.equal(snapshot.since, initial.since, 'Pilot checkpoints belong to different monitoring sessions');
@@ -275,6 +284,15 @@ export function verifyPilotReview(plan, {
     const control = checkAt(snapshot, paths.control);
     assert.ok(control.status === 'healthy' && control.evidence && control.observedAt <= at &&
       (!control.outcome || control.outcome.observedAt <= at), 'Healthy control evidence is missing at ' + checkpoint);
+    if (enrollment.controlOutcome) {
+      assert.deepEqual(snapshot.requiredOutcomes?.[paths.control.path], enrollment.controlOutcome,
+        'Signed control outcome requirement differs from the approved application outcome at ' + checkpoint);
+      assert.ok(control.outcome?.evidence && control.outcome.status === 'passed',
+        'Signed passing control application outcome is missing at ' + checkpoint);
+      assert.notEqual(control.operationSha256, partial.operationSha256, 'Use a distinct control operation from the pilot order');
+      assert.notEqual(control.operationSha256, approval?.approvedOrder?.failureOperationSha256,
+        'Use a distinct control operation from the approved failure');
+    }
     return { checkpoint, at, observedAt: control.observedAt, probeSha256: hash(control.evidence),
       ...(control.outcome?.evidence && { outcomeSha256: hash(control.outcome.evidence) }) };
   });
@@ -302,7 +320,6 @@ export function verifyPilotReview(plan, {
   const affectedPartner = opening.affected?.find(pair => pair.path === paths.partner.path && (pair.vantage ?? null) === paths.partner.observer);
   assert.ok(affectedPartner, 'The partner observer is missing from the incident recovery scope');
 
-  const partial = checkAt(waiting, paths.partner);
   const recovered = checkAt(finalCheck, paths.partner);
   assert.equal(partial.supportGroup, enrollment.supportGroup);
   assert.equal(recovered.supportGroup, enrollment.supportGroup);
@@ -453,7 +470,8 @@ export function verifyPilotReview(plan, {
     version: enrollment.version, policy: enrollment.policy, supportGroup: enrollment.supportGroup, incident: incident.id,
     orderAcknowledgedAt: recovered.outcome.observedAt, recoveryVerifiedAt: closure.at, manualDependencyRecorded: Boolean(manual),
     internalObserverGap,
-    controlCoverage: { ...paths.control, checkpoints: controlCheckpoints },
+    controlCoverage: { ...paths.control, checkpoints: controlCheckpoints,
+      ...(approval && enrollment.controlOutcome && { approvedOutcome: enrollment.controlOutcome, applicationOutcomeVerified: true }) },
     baselineCoverage: measureWorkflowCoverage(initial, initial.at),
     pendingCoverage: measureWorkflowCoverage(waiting, waiting.at),
     incidentMetrics, ...(reviewedIncidentWindow && { incidentWindow: reviewedIncidentWindow }),

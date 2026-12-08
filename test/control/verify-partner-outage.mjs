@@ -200,6 +200,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   let approvedOpeningVerified = false;
   let coordinatorBuildVerified = false;
   let pilotIncidentWindowVerified = false;
+  let controlOutcomeVerified = false;
   if (report.baselineHealth) {
     const enrollment = { schemaVersion: report.pendingGraph ? 2 : 1, targetSha256: scope.selected.targetSha256, workflow: manifest.workflow,
       version: manifest.version, policy: manifest.policy, supportGroup: manifest.supportGroup, outcome: manifest.outcome,
@@ -241,6 +242,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     assert.equal(pilot.baselineCoverage.coveredPercent, 100);
     assert.equal(pilot.controlCoverage.path, manifest.paths.control);
     assert.equal(pilot.controlCoverage.checkpoints.length, recovered.events.length + 2);
+    controlOutcomeVerified = pilot.controlCoverage.applicationOutcomeVerified === true;
     assert.throws(() => verifyPilotReview(enrollment, { ...snapshots, pending: report.deniedPartner }, scope), /accepted verifier observation/);
     if (report.pendingGraph) {
       assert.equal(pilot.pendingTraceCoverage.reason, 'sampled');
@@ -286,6 +288,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     ...(report.partnerConsumerImpact && pilotReviewVerified && { certificateImpactVerified: true }),
     ...(pilotReviewVerified && { pilotReviewVerified }),
     ...(pilotIncidentWindowVerified && { pilotIncidentWindowVerified }),
+    ...(controlOutcomeVerified && { controlOutcomeVerified }),
     ...(pendingTraceCoverageVerified && { pendingTraceCoverageVerified }),
     ...(connectorPreflightsVerified && { connectorPreflightsVerified }),
     ...(connectorIngressVerified && { connectorIngressVerified }),
@@ -300,9 +303,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const [report, source, ...flags] = process.argv.slice(2);
   const pilotFlags = ['--require-pilot-evidence', '--require-pending-graph', '--require-signed-enrollment', '--require-incident-response',
     '--require-pilot-bundle', '--require-approved-destinations', '--require-pilot-ci-ownership', '--require-authorized-pilot-order',
-    '--require-coordinator-build', '--require-pilot-incident-window'];
+    '--require-coordinator-build', '--require-pilot-incident-window', '--require-control-outcome'];
   assert.ok(report && flags.every(flag => ['--require-binding', '--require-graph', ...pilotFlags].includes(flag)),
-    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window]');
+    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window] [--require-control-outcome]');
   const evidence = JSON.parse(readFileSync(report, 'utf8'));
   const requirePilotEvidence = flags.some(flag => pilotFlags.includes(flag));
   if (flags.includes('--require-graph') || requirePilotEvidence) {
@@ -310,9 +313,11 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   }
   if (requirePilotEvidence) assert.ok(evidence.signedCbom, 'Missing signed CBOM');
   const result = verifyPartnerOutage(evidence, source, flags.length > 0);
+  const requireControlOutcome = flags.includes('--require-control-outcome');
+  if (requireControlOutcome) assert.ok(result.controlOutcomeVerified, 'Missing approved control application outcome');
   const requireBuild = flags.includes('--require-coordinator-build');
   const requireIncidentWindow = flags.includes('--require-pilot-incident-window');
-  const requireApprovedOrder = requireBuild || requireIncidentWindow || flags.includes('--require-authorized-pilot-order');
+  const requireApprovedOrder = requireBuild || requireIncidentWindow || requireControlOutcome || flags.includes('--require-authorized-pilot-order');
   if (requireIncidentWindow) assert.ok(result.pilotIncidentWindowVerified, 'Missing signed pilot incident window');
   const requireCiOwnership = requireApprovedOrder || flags.includes('--require-pilot-ci-ownership');
   const requireDestinations = requireCiOwnership || flags.includes('--require-approved-destinations');

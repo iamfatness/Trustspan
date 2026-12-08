@@ -1211,7 +1211,7 @@ try {
     ...(coordinatorBuild && { coordinatorBuild }),
     enrollment: { schemaVersion: 2, targetSha256: selected.targetSha256, workflow: partnerWorkflowId,
       version: partnerWorkflow.version, policy: partnerPolicy, supportGroup: partnerOwner, outcome: partnerOutcome.assertion,
-      manualDependency: true, paths: { ingress: { path: gatewayPath.id, observer: null }, partner: { path: partnerPath.id, observer: null },
+      controlOutcome: partnerOutcome, manualDependency: true, paths: { ingress: { path: gatewayPath.id, observer: null }, partner: { path: partnerPath.id, observer: null },
         control: { path: controlPath.id, observer: null }, internal: { path: internalPath.id, observer: internalVantage } } },
   };
   const authorization = canonicalJSON(partnerScenario);
@@ -1500,8 +1500,28 @@ try {
   const pilotIncident = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]).payload;
   assert.ok(pilotIncident.checks.length > 2);
   assert.equal(pilotReview.controlCoverage.path, controlPath.id);
+  assert.deepEqual(pilotReview.controlCoverage.approvedOutcome, partnerOutcome);
+  assert.equal(pilotReview.controlCoverage.applicationOutcomeVerified, true);
+  const transportOnly = openHealth(baselineHealth);
+  delete transportOnly.requiredOutcomes[controlPath.id];
+  delete transportOnly.paths.find(path => path.path.id === controlPath.id).outcome;
+  const transportOnlyBaseline = seal(transportOnly, coordinator.privateKey);
+  assert.equal(verifyHealth(transportOnlyBaseline).status, 'healthy');
+  assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, baseline: transportOnlyBaseline }, verifying),
+    /Signed control outcome requirement differs from the approved application outcome at baseline/);
+  const { controlOutcome, ...legacyEnrollment } = pilotPlan.enrollment;
+  assert.throws(() => approvePilotEnrollment({ ...pilotPlan, evidenceClass: 'live-customer', enrollment: legacyEnrollment },
+    approver.privateKey, verifying), /Live pilot enrollment requires an approved control application outcome/);
+  const differentControl = approvePilotEnrollment({ ...pilotPlan, enrollment: { ...pilotPlan.enrollment,
+    controlOutcome: { ...controlOutcome, assertion: 'different-control-assertion' } } }, approver.privateKey, verifying, Date.parse(approvedAt));
+  assert.throws(() => verifyPilotReview(differentControl, pilotSnapshots, verifying),
+    /Signed control outcome requirement differs from the approved application outcome at baseline/);
   assert.equal(pilotReview.controlCoverage.checkpoints.length, pilotIncident.events.length + 2);
   assert.ok(pilotReview.controlCoverage.checkpoints.every(check => check.probeSha256 && check.outcomeSha256));
+  const controlOperation = openHealth(baselineHealth).paths.find(path => path.path.id === controlPath.id).operationSha256;
+  const reusedFailure = approvePilotEnrollment({ ...pilotPlan, approvedOrder: { ...approvedOrder, failureOperationSha256: controlOperation } },
+    approver.privateKey, verifying, Date.parse(approvedAt));
+  assert.throws(() => verifyPilotReview(reusedFailure, pilotSnapshots, verifying), /Use a distinct control operation from the approved failure/);
   const missingMiddle = structuredClone(pilotIncident);
   missingMiddle.checks[1] = null;
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, recovery: seal(missingMiddle, coordinator.privateKey) }, verifying),
