@@ -385,7 +385,7 @@ export function verifyShortCertificateRenewal(report, expectedSource) {
     predecessorValiditySeconds: verified.predecessorValiditySeconds, replacementValiditySeconds: verified.replacementValiditySeconds,
     ...(verified.replacementLifetimeLimitMet && { maximumReplacementLifetimeHours: verified.maximumReplacementLifetimeHours,
       replacementLifetimeLimitMet: true }),
-    shorterLifetimeVerified: true, heldOnFailedOperation: true, deadlineMet: true, completionVerified: true };
+    shorterLifetimeVerified: true, heldOnFailedOperation: true, deadlineMet: true, completionVerified: true, timing: verified.timing };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

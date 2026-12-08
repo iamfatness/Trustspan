@@ -22,7 +22,7 @@ import { consumerAssociation, verifyConsumerProof, verifyConsumerReport } from '
 import { compliantRotationLive, exceptionRequest, orderRequest, rotationExposures, verifyRotationAuthorization } from './trust-emergency.mjs';
 import { validateTelemetryRules, verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
 import { graphSourceReceiptKind, verifyGraphImpact, verifyGraphSourceReceipt, verifyTargetGraphImpact } from './trust-graph.mjs';
-import { azureVersionClients, issuerClientState, verifyIssuerApproval } from './trust-issuer-actions.mjs';
+import { azureVersionClients, issuerClientState, issuerImpactCheck, verifyIssuerApproval } from './trust-issuer-actions.mjs';
 import { verifyCertificateTransparencyReport } from './trust-certificate-transparency.mjs';
 import { keyPreparationSince, managedKeyClient, readyToRetire, retiresKey, verifyManagedKeyAction } from './trust-managed-key-actions.mjs';
 import { dnsChangeClient, verifyDnsChangeRecord } from './trust-dns-actions.mjs';
@@ -35,6 +35,28 @@ import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { incidentWindowKind, verifyIncidentWindow } from './trust-incident-window.mjs';
 import { incidentPairKey, verifyIncidentFailureCutoffs } from './trust-incident-scope.mjs';
 import { certificateLifetimeSeconds, validateRenewalLifetimeLimit } from './trust-certificate-renewals.mjs';
+
+function renewalTiming({ at, approval, providerResult, proposal, observations }) {
+  const issuerConfirmedAt = providerResult.at;
+  const issuerConfirmed = Date.parse(issuerConfirmedAt);
+  const advanced = Date.parse(at);
+  const approvalAccepted = Date.parse(approval.at);
+  const checks = proposal.impact.map(item => issuerImpactCheck(item, observations));
+  const probes = checks.map(check => check.observedAt);
+  const outcomes = checks.flatMap(check => check.outcome ? [check.outcome.receivedAt] : []);
+  const decisions = checks.flatMap(check => (check.decisions ?? []).map(receipt => receipt.receivedAt));
+  const timestamps = [...probes, ...outcomes, ...decisions];
+  const withinWindow = time => Date.parse(time) >= issuerConfirmed && Date.parse(time) <= advanced;
+  const firstRetainedProbeAt = probes.every(withinWindow) ? [...probes].sort()[0] : null;
+  const lastRequiredApplicationReceiptAt = outcomes.every(withinWindow) ? [...outcomes].sort().at(-1) ?? null : null;
+  const latestRequiredEvidenceAt = timestamps.every(withinWindow) ? timestamps.sort().at(-1) : null;
+  const sinceIssuer = time => time ? Date.parse(time) - issuerConfirmed : null;
+  return { approvalAcceptedAt: approval.at, issuerConfirmedAt, firstRetainedProbeAt, lastRequiredApplicationReceiptAt, latestRequiredEvidenceAt,
+    requiredClientChecks: probes.length, requiredApplicationReceipts: outcomes.length, requiredVerifierReceipts: decisions.length,
+    approvalToIssuerConfirmationMs: approvalAccepted <= issuerConfirmed ? issuerConfirmed - approvalAccepted : null,
+    issuerToFirstRetainedProbeMs: sinceIssuer(firstRetainedProbeAt),
+    issuerToLatestRequiredEvidenceMs: sinceIssuer(latestRequiredEvidenceAt), issuerToScheduleAdvancementMs: sinceIssuer(at) };
+}
 
 function verifyDecisions(item, probe, rule, scope, expected) {
   if (!rule) {
@@ -227,7 +249,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       Date.parse(next.expiresAt) > Math.max(Date.parse(prior.expiresAt), Date.parse(at)),
       'Renewal completion requires a replacement that extends the expiry');
     const verified = verifyTrustExport(issuerEvidence, 'issuer-action-report', scope, waveScopes, now);
-    const { payload: { proposal, providerResult } } = openSignedEnvelope(issuerEvidence, 'issuer-action-report', [scope.coordinator]);
+    const { payload: issuance } = openSignedEnvelope(issuerEvidence, 'issuer-action-report', [scope.coordinator]);
+    const { proposal, providerResult } = issuance;
     assert.ok(verified.action === 'renew' && verified.client === 'verified' && verified.at === at,
       'Renewal completion requires verified replacement use at schedule advancement');
     assert.equal(proposal.provider, prior.provider, 'The verified action belongs to another issuer');
@@ -265,7 +288,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       predecessorValiditySeconds: certificateLifetimeSeconds(predecessor),
       replacementValiditySeconds,
       ...(maximumReplacementLifetimeHours !== undefined && { maximumReplacementLifetimeHours, replacementLifetimeLimitMet: true }),
-      completedAt: at, deadlineMet: Date.parse(at) < Date.parse(predecessorExpiresAt), nextScheduleRevision: revision };
+      completedAt: at, deadlineMet: Date.parse(at) < Date.parse(predecessorExpiresAt), nextScheduleRevision: revision,
+      timing: renewalTiming(issuance) };
   }
   if (kind === 'trust-target-graph-impact') return verifyTargetGraphImpact(payload, scope);
   if (kind === 'windows-fleet-report') return verifyWindowsFleetReport(payload, scope);
