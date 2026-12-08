@@ -97,10 +97,12 @@ RC 25 adds existing-issuer certificate deployment and rollback on dedicated NGIN
 
 ## Verify the partner outage in a candidate package
 
+Current fixtures include the coordinator's signed incident window from baseline through recovery. The verifier checks that this interval contains the approved incident and its verified closure.
+
 The [partner outage manifest](../fixtures/partner-outage.v2.json) fixes the order path, healthy control, owner, observer locations and freshness window. Candidate builds include `partner-order-outage.json` in `trustspan-release-evidence.zip`. The package job repeats the scenario using the extracted CLI. The fixture runs the Dynatrace and ServiceNow preflight commands against local HTTPS providers. The offline reviewer verifies that both reports identify the enrolled Smartscape ingress and retains sampled trace coverage and the missing partner relationship. A signed record binds the manifest, workflow revision, source commit and evidence set. The [original fixture manifest](../fixtures/partner-outage.v1.json) remains available for archived packets. After validating the package manifest and installing the locked CLI dependencies, run the following command without network access.
 
 ```sh
-node test/control/verify-partner-outage.mjs /path/to/partner-order-outage.json "$(cat /path/to/SOURCE_COMMIT)" --require-signed-enrollment
+node test/control/verify-partner-outage.mjs /path/to/partner-order-outage.json "$(cat /path/to/SOURCE_COMMIT)" --require-pilot-incident-window
 ```
 
 The independent approval binds the fixture label and workflow owner to the enrollment before the baseline. The pending dependency graph verifies that trace coverage was Unknown while the order still awaited acknowledgment and that the declared partner dependency retained its owner. The post-recovery graph records the missing internal observer separately. The CBOM review checks every required path and observer against signed workflow health, including the missing internal TLS evidence and the observed partner certificate. For an earlier packet with a pending graph, use `--require-pending-graph`. Use `--require-pilot-evidence` for an earlier packet with just a signed CBOM and post-recovery graph.

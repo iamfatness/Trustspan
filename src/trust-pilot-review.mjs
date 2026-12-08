@@ -9,6 +9,7 @@ import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { verifyCbomCoverage } from './trust-cbom-coverage.mjs';
 import { reviewPilotConnectors, verifyPilotConnectorEntry } from './trust-discovery.mjs';
 import { assertPilotIncidentResponse, verifyIncidentMetrics } from './trust-incident-metrics.mjs';
+import { incidentWindowKind } from './trust-incident-window.mjs';
 import { incidentDestinationFingerprint, validateIncidentDestination } from './trust-notification-status.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
@@ -194,7 +195,7 @@ export function assertPilotApprovedDestinations(review) {
 }
 
 export function verifyPilotReview(plan, {
-  baseline, pending, recovery, graph: dependencyGraph, pendingGraph, authorization, preflights, cbomEvidence, consumerImpact,
+  baseline, pending, recovery, graph: dependencyGraph, pendingGraph, authorization, preflights, cbomEvidence, consumerImpact, incidentWindow,
 }, scope, now = Date.now()) {
   const approval = plan && Object.hasOwn(plan, 'protected') ? openPilotEnrollment(plan, scope) : null;
   const enrollment = approval ? approval.enrollment : plan;
@@ -280,6 +281,18 @@ export function verifyPilotReview(plan, {
   assert.ok(incident.events.every(event => !event.affected?.some(item => item.path === paths.control.path &&
     (item.vantage ?? null) === paths.control.observer)), 'The control observer entered the incident recovery scope');
   assert.ok(initial.at <= opening.at && opening.at <= waiting.at && waiting.at <= closure.at, 'Pilot snapshots are out of order');
+  let reviewedIncidentWindow;
+  if (incidentWindow) {
+    const window = verifyTrustExport(incidentWindow, incidentWindowKind, scope, new Map(), now);
+    verifyScope(window);
+    assert.equal(window.monitoringSince, initial.since, 'Pilot incident window belongs to another monitoring session');
+    assert.equal(window.from, initial.at, 'Pilot incident window must start at the baseline capture');
+    assert.equal(window.to, closure.at, 'Pilot incident window must end at the signed recovery');
+    assert.deepEqual(window.incidents, [{ id: incident.id, openedAt: opening.at, closedAt: closure.at }],
+      'Pilot window must contain exactly the approved incident and its verified recovery');
+    reviewedIncidentWindow = { from: window.from, to: window.to, at: window.at, recordedIncidents: window.incidents.length,
+      evidenceSha256: hash(incidentWindow) };
+  }
   assert.ok(!initial.incident?.open);
   assert.deepEqual(waiting.incident, { id: incident.id, open: true });
   assert.equal(initial.state, 'healthy', 'Pilot baseline requires a healthy workflow with fresh evidence');
@@ -443,12 +456,13 @@ export function verifyPilotReview(plan, {
     controlCoverage: { ...paths.control, checkpoints: controlCheckpoints },
     baselineCoverage: measureWorkflowCoverage(initial, initial.at),
     pendingCoverage: measureWorkflowCoverage(waiting, waiting.at),
-    incidentMetrics,
+    incidentMetrics, ...(reviewedIncidentWindow && { incidentWindow: reviewedIncidentWindow }),
     ...(cbomCoverage && { cbomCoverage }),
     ...(certificateImpact && { certificateImpact }),
     ...(pendingTraceCoverage && { pendingTraceCoverage }),
     evidenceSha256: { baseline: hash(baseline), pending: hash(pending), recovery: hash(recovery), graph: hash(dependencyGraph),
-      ...(pendingGraph && { pendingGraph: hash(pendingGraph) }), ...(approval && { enrollment: hash(plan) }),
+      ...(pendingGraph && { pendingGraph: hash(pendingGraph) }), ...(reviewedIncidentWindow && { incidentWindow: hash(incidentWindow) }),
+      ...(approval && { enrollment: hash(plan) }),
       ...(cbomCoverage && { cbomInventory: hash(cbomEvidence.inventory), cbomHealth: hash(cbomEvidence.health) }),
       ...(certificateImpact && { consumerImpact: hash(consumerImpact) }) } };
 }
@@ -466,11 +480,14 @@ export function verifyPilotReviewBundle(bundle, scope, requireLive = false, now 
   assert.ok(preflights.dynatrace && preflights.serviceNow && requiredEvidence.every(field => evidence?.[field]) &&
     evidence.cbomEvidence.inventory && evidence.cbomEvidence.health,
   'Pilot bundle requires both preflights, all snapshots, scoped CBOM, and reverse impact evidence');
-  requireShape(evidence, requiredEvidence);
+  requireShape(evidence, [...requiredEvidence, ...(Object.hasOwn(evidence, 'incidentWindow') ? ['incidentWindow'] : [])]);
   requireShape(evidence.cbomEvidence, ['inventory', 'health']);
   checkPilotEnrollment(enrollment, authorizationBytes, preflights, scope, requireLive);
   const review = verifyPilotReview(enrollment, { ...evidence, preflights, authorization: authorizationBytes }, scope, now);
-  if (requireLive) assert.ok(review.openingFailure, 'Live pilot verification requires a signed probe for the approved opening failure');
+  if (requireLive) {
+    assert.ok(review.openingFailure, 'Live pilot verification requires a signed probe for the approved opening failure');
+    assert.ok(review.incidentWindow, 'Live pilot verification requires the signed incident window');
+  }
   assertPilotIncidentResponse(review.incidentMetrics);
   if (requireLive || review.approvedDestinations) assertPilotApprovedDestinations(review);
   assert.ok(review.certificateImpact && !review.certificateImpact.truncated, 'Supply a complete reverse certificate impact query');
@@ -491,7 +508,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const { positionals: args, values } = parseArgs({ allowPositionals: true, options: {
       authorization: { type: 'string' }, dynatrace: { type: 'string' }, servicenow: { type: 'string' },
       'require-live-evidence': { type: 'boolean' }, cbom: { type: 'string' }, 'cbom-health': { type: 'string' },
-      'consumer-impact': { type: 'string' }, 'require-incident-response': { type: 'boolean' },
+      'consumer-impact': { type: 'string' }, 'incident-window': { type: 'string' }, 'require-incident-response': { type: 'boolean' },
     } });
     const { dynatrace: dynatraceFile, servicenow: serviceNowFile } = values;
     assert.equal(dynatraceFile !== undefined, serviceNowFile !== undefined, 'Supply both --dynatrace and --servicenow reports');
@@ -501,6 +518,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const requireResponse = values['require-incident-response'];
     const cbomHealth = values['cbom-health'];
     const impactFile = values['consumer-impact'];
+    const incidentWindowFile = values['incident-window'];
+    assert.ok(incidentWindowFile === undefined || !['connectors', 'approve', 'enrollment'].includes(args[0]),
+      'Supply --incident-window when verifying a completed pilot');
     assert.equal(values.cbom !== undefined, cbomHealth !== undefined, 'Supply both --cbom and --cbom-health');
     assert.ok(impactFile === undefined || values.cbom !== undefined, 'Supply --cbom and --cbom-health with --consumer-impact');
     assert.ok(values.cbom === undefined || !['connectors', 'approve'].includes(args[0]),
@@ -558,6 +578,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       const evidence = {
         baseline: read(baseline), pending: read(pending), recovery: read(recovery), graph: read(graph),
         ...(pendingGraph && { pendingGraph: read(pendingGraph) }),
+        ...(incidentWindowFile && { incidentWindow: read(incidentWindowFile) }),
         ...(values.authorization !== undefined && { authorization: readFileSync(values.authorization) }),
         preflights,
         ...(values.cbom !== undefined && { cbomEvidence: { inventory: read(values.cbom), health: read(cbomHealth) } }),
@@ -573,6 +594,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
             'Live pilot verification requires matched connector ingress and ownership');
           assert.ok(review.approvedOrderVerified, 'Live pilot verification requires the approved test order and window');
           assert.ok(review.openingFailure, 'Live pilot verification requires a signed probe for the approved opening failure');
+          assert.ok(review.incidentWindow, 'Live pilot verification requires the signed incident window');
         }
         if (requireLive || requireResponse) assertPilotIncidentResponse(review.incidentMetrics);
         if (requireLive || (requireResponse && review.approvedDestinations)) assertPilotApprovedDestinations(review);
