@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,7 +17,7 @@ import { ReleaseStore } from '../src/release-store.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { RiskRecommendations } from '../src/trust-risk.mjs';
 import { TrustRollouts } from '../src/trust-rollouts.mjs';
-import { compareEvidenceRetention, profileEvidenceRetention, verifyEvidenceRetention } from '../src/trust-retention.mjs';
+import { compareEvidenceRetention, profileEvidenceRetention, verifyEvidenceRetention, verifyEvidenceRetentionSnapshot } from '../src/trust-retention.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
 import { startEstateNotificationReceiver } from './control/estate-restore.mjs';
 
@@ -499,6 +499,15 @@ try {
   writeFileSync(earlierPath, JSON.stringify(earlierReport));
   writeFileSync(laterPath, JSON.stringify(report));
   writeFileSync(verificationPath, JSON.stringify(verification));
+  const verifiedProfile = JSON.parse(execFileSync(process.execPath, [...cli, 'verify', '--report', laterPath,
+    '--verification', verificationPath, '--snapshot', settled], { encoding: 'utf8' }));
+  assert.deepEqual(verifiedProfile, { ...profile, snapshotVerified: true, snapshotBytes: settledProof.bytes });
+  await assert.rejects(verifyEvidenceRetentionSnapshot(report, scope, earlierBackup), /Snapshot digest differs/);
+  const wrongCounts = openSignedEnvelope(report, 'trust-evidence-footprint', [scope.coordinator]).payload;
+  wrongCounts.counts['workflow-checks'].all.bytes++;
+  const signedWrongCounts = seal(wrongCounts, coordinator.privateKey);
+  assert.equal(verifyEvidenceRetention(signedWrongCounts, scope).storedPayloadBytes, profile.storedPayloadBytes + 1);
+  await assert.rejects(verifyEvidenceRetentionSnapshot(signedWrongCounts, scope, settled), /Signed evidence counts differ/);
   const comparison = JSON.parse(execFileSync(process.execPath, [...cli, 'compare', '--earlier', earlierPath,
     '--later', laterPath, '--verification', verificationPath], { encoding: 'utf8' }));
   assert.equal(comparison.earlier.snapshotSha256, earlierProof.sha256);
@@ -507,6 +516,17 @@ try {
   assert.equal(comparison.countsDelta['workflow-checks'].older.records, 1);
   assert.equal(comparison.countsDelta['incident-actions'].all.records, 2);
   assert.ok(comparison.storedPayloadBytesDelta > 0);
+  const verifiedComparison = JSON.parse(execFileSync(process.execPath, [...cli, 'compare', '--earlier', earlierPath,
+    '--later', laterPath, '--verification', verificationPath, '--earlier-snapshot', earlierBackup, '--later-snapshot', settled], { encoding: 'utf8' }));
+  assert.deepEqual(verifiedComparison, { ...comparison, snapshotsVerified: true, snapshotBytesDelta: settledProof.bytes - earlierProof.bytes });
+  const footprintEvidence = process.env.TRUSTSPAN_FOOTPRINT_EVIDENCE;
+  if (footprintEvidence) {
+    mkdirSync(footprintEvidence, { recursive: true });
+    for (const [name, file] of Object.entries({ 'earlier.sqlite': earlierBackup, 'later.sqlite': settled,
+      'earlier-footprint.json': earlierPath, 'later-footprint.json': laterPath, 'verification.json': verificationPath })) {
+      copyFileSync(file, join(footprintEvidence, name));
+    }
+  }
   assert.equal(compareEvidenceRetention(report, earlierReport, scope).storedPayloadBytesDelta, -comparison.storedPayloadBytesDelta);
   assert.deepEqual(await verifySnapshot(settled, settledProof.sha256), settledProof);
   const other = { ...targets.get(targetId), selected: { ...scope.selected, targetSha256: hash('other target') } };
@@ -531,6 +551,7 @@ try {
   }
   const archivedProfile = seal(versionOne, coordinator.privateKey);
   assert.equal(verifyEvidenceRetention(archivedProfile, scope).profileVersion, undefined);
+  assert.equal((await verifyEvidenceRetentionSnapshot(archivedProfile, scope, earlierBackup)).snapshotVerified, true);
   const mixed = compareEvidenceRetention(archivedProfile, report, scope);
   assert.equal(mixed.countsDelta['workflow-checks'].all.records, 2);
   assert.equal(mixed.countsDelta['rollout-dispatch-decisions'], null);
