@@ -6,9 +6,9 @@ import { sha256 } from '../../src/release-state.mjs';
 import { verifyFederatedCache } from '../../src/trust-federated-cache.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
-const [file, sourceRevision, mode, ...extra] = process.argv.slice(2);
-assert.ok(file && !extra.length && (mode === undefined || mode === '--require-cache-evidence'),
-  'Usage: node test/control/verify-federated-refresh.mjs evidence.json source-commit [--require-cache-evidence]');
+const [file, sourceRevision, ...flags] = process.argv.slice(2);
+assert.ok(file && flags.every(flag => ['--require-cache-evidence', '--require-signature-impact'].includes(flag)),
+  'Usage: node test/control/verify-federated-refresh.mjs evidence.json source-commit [--require-cache-evidence] [--require-signature-impact]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -25,7 +25,7 @@ assert.equal(new Set(credentials).size, 3);
 assert.deepEqual(staleCache.credentials, [retiredCredentialSha256]);
 assert.deepEqual(refreshedCache.credentials, [retiredCredentialSha256, successorCredentialSha256]);
 const includesCacheEvidence = Boolean(fixture.staleCacheEvidence || fixture.refreshedCacheEvidence);
-if (mode === '--require-cache-evidence') assert.ok(includesCacheEvidence, 'Missing signed verifier cache observations');
+if (flags.includes('--require-cache-evidence')) assert.ok(includesCacheEvidence, 'Missing signed verifier cache observations');
 if (includesCacheEvidence) {
   for (const [document, health, expected] of [
     [fixture.staleCacheEvidence, fixture.stale, staleCache],
@@ -109,6 +109,32 @@ assert.equal(recovered.decisions[0].decision.credentialSha256, successorCredenti
 assert.equal(recovered.decisions[1].status, 'rejected');
 assert.equal(recovered.decisions[1].decision.reason, 'retired-credential');
 assert.equal(recovered.decisions[1].decision.credentialSha256, retiredCredentialSha256);
+const includesSignatureImpact = Boolean(fixture.staleSignatureImpact || fixture.recoveredSignatureImpact);
+if (flags.includes('--require-signature-impact')) assert.ok(includesSignatureImpact, 'Missing signed token signature impact');
+if (includesSignatureImpact) {
+  const affectedVerifier = baseline.requiredDecisions[affected].source;
+  const controlVerifier = baseline.requiredDecisions[control].source;
+  for (const checkpoint of [
+    { document: fixture.staleSignatureImpact, at: stale.at, sources: [controlVerifier], gap: true },
+    { document: fixture.recoveredSignatureImpact, at: incident.at, sources: [affectedVerifier, controlVerifier], gap: false },
+  ]) {
+    const result = verifyTrustExport(checkpoint.document, 'trust-graph-impact', scope);
+    const { graph, input } = signed(checkpoint.document, 'trust-graph-impact');
+    assert.equal(graph.at, checkpoint.at);
+    assert.equal(graph.workflow, fixture.workflow);
+    assert.equal(graph.version, fixture.version);
+    assert.equal(graph.policy, fixture.policy);
+    assert.ok(result.rootAffected && result.workflowDependency.owner?.id === 'payments');
+    const signature = graph.nodes.find(node => node.id === input.subject);
+    assert.equal(signature?.kind, 'algorithm');
+    assert.equal(signature.ref, 'token-signature:ES256');
+    const references = graph.edges.filter(edge => edge.to === signature.id && edge.relation === 'uses-algorithm');
+    assert.deepEqual(references.flatMap(edge => edge.sources.filter(source => source.kind === 'verifier' && source.status === 'observed')
+      .map(source => source.name)).sort(), [...checkpoint.sources].sort());
+    assert.equal(graph.gaps.some(gap => gap.source === affectedVerifier && gap.reason === 'Token signing algorithm is unverified'), checkpoint.gap);
+  }
+}
 console.log(JSON.stringify({ workflow: fixture.workflow, evidenceClass: fixture.evidenceClass, staleVerifierVerified: true,
   healthyControlVerified: true, businessRecoveryVerified: true, predecessorRejectionVerified: true,
-  ...(includesCacheEvidence && { verifierCacheReceiptsVerified: 2 }) }));
+  ...(includesCacheEvidence && { verifierCacheReceiptsVerified: 2 }),
+  ...(includesSignatureImpact && { tokenSignatureImpactVerified: true }) }));

@@ -53,6 +53,7 @@ export function createFederatedAccessVerifier(config, signingKey, { keySet, now 
     let claims;
     let key;
     let keyRef = absentCredential;
+    let tokenSignatureAlgorithm = null;
     let decision = ['denied', 'invalid-signature'];
     if (token) {
       try {
@@ -64,6 +65,7 @@ export function createFederatedAccessVerifier(config, signingKey, { keySet, now 
           requiredClaims: ['sub', 'client_id', 'iat', 'exp', 'jti'], maxTokenAge: maxLifetimeSeconds, currentDate: checkedAt,
         }));
         keyRef = await credential(key);
+        tokenSignatureAlgorithm = oidc.algorithm;
         const audience = [claims.aud].flat();
         const scopes = typeof claims.scope === 'string' ? claims.scope.split(' ') : [];
         if (audience.length !== 1 || audience[0] !== oidc.audience) decision = ['denied', 'audience-mismatch'];
@@ -78,6 +80,7 @@ export function createFederatedAccessVerifier(config, signingKey, { keySet, now 
         if (key && (error.code === 'ERR_JWT_CLAIM_VALIDATION_FAILED' || error.code === 'ERR_JWT_EXPIRED')) {
           claims = error.payload;
           keyRef = await credential(key);
+          tokenSignatureAlgorithm = oidc.algorithm;
         }
       }
     }
@@ -86,7 +89,7 @@ export function createFederatedAccessVerifier(config, signingKey, { keySet, now 
     const observedAt = checkedAt.toISOString();
     const eventSha256 = hash({ binding, operationSha256, purpose, result, reason, keyRef, observedAt });
     const evidence = signDecision({ ...binding, profile: 'federated-session', operationSha256, eventSha256,
-      purpose, observedAt, result, reason, credentialSha256: keyRef, issuerSha256: ref(claims?.iss),
+      purpose, observedAt, result, reason, credentialSha256: keyRef, issuerSha256: ref(claims?.iss), tokenSignatureAlgorithm,
       audienceSha256: audience.length === 1 ? ref(audience[0]) : null }, signingKey);
     return { authorized: result === 'accepted' && purpose === 'operation', evidence };
   };
