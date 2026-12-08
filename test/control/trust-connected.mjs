@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { canonicalJSON, digest, evidenceKeyId, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
+import { canonicalJSON, digest, evidenceKeyId, measurement, nonce, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
 import { readCoordinatorBuild } from '../../src/coordinator-build.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
@@ -345,6 +345,44 @@ try {
     return result;
   }
   const api = (path, data) => read(access, root + path, data);
+
+  const releasePath = '/api/v1/releases';
+  const releaseSource = hash('connected source revision').slice(0, 40);
+  const candidateRevision = hash('connected candidate');
+  const measureRelease = (scope, phase, revision) => {
+    const challenge = nonce();
+    const raw = { schemaVersion: 1, challenge, targetSha256: scope.targetSha256, revision,
+      checks: ['client-tls', 'upstream-tls', 'workload'].map(id => ({ id, verdict: 'pass' })) };
+    return seal(measurement(raw, scope, challenge, revision, new Date().toISOString(), releaseSource, phase), observer.privateKey);
+  };
+  async function proposeRelease(token, scope) {
+    const response = await fetch(base + releasePath, { method: 'POST', headers: { authorization: 'Bearer ' + token,
+      'content-type': 'application/json', 'idempotency-key': hash(nonce()) },
+    body: JSON.stringify({ target: scope.targetId, proposal: {
+      baseline: measureRelease(scope, 'baseline', hash('connected baseline')),
+      candidate: measureRelease(scope, 'promotion', candidateRevision), sourceCommit: releaseSource,
+      baselineGit: hash('baseline commit').slice(0, 40), candidateGit: hash('candidate commit').slice(0, 40), expectedRevision: candidateRevision,
+    } }) });
+    const result = await response.json();
+    assert.ok(response.ok, result.error);
+    return result.releaseId;
+  }
+  const localRelease = await proposeRelease(access, selected);
+  const isolatedRelease = await proposeRelease(otherOperatorAccess, target(otherManifest));
+  assert.deepEqual((await read(reviewerAccess, releasePath)).releases.map(item => item.releaseId), [localRelease]);
+  assert.equal((await read(reviewerAccess, releasePath + '/' + localRelease)).releaseId, localRelease);
+  assert.ok((await read(reviewerAccess, releasePath + '/' + localRelease + '/export')).checkpoint);
+  const nonexistentRelease = nonce();
+  for (const suffix of ['', '/export', '/verification', '/approval-request']) {
+    const unavailable = async id => {
+      const response = await request(reviewerAccess, releasePath + '/' + id + suffix);
+      return { status: response.status, body: await response.json() };
+    };
+    const expected = { status: 404, body: { error: 'Unknown release' } };
+    assert.deepEqual(await unavailable(isolatedRelease), expected);
+    assert.deepEqual(await unavailable(nonexistentRelease), expected);
+  }
+
   const initial = await until('discovery snapshot', async () => {
     const view = await api('');
     return view.snapshot ? view : null;

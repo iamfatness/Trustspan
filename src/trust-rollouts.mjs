@@ -60,8 +60,8 @@ export class TrustRollouts {
       const prior = this.db.prepare('SELECT document FROM trust_rollouts WHERE id=?').get(id);
       if (prior) return this.read(id, principal);
       const waves = input.waves.map((id, index) => {
-        const history = this.store.read(id);
-        assert.ok(history && principal.targets.includes(history.state.target), 'Release not available to this operator');
+        const history = this.store.read(id, principal.targets);
+        assert.ok(history, 'Release not available to this operator');
         assert.equal(history.state.status, 'approved', 'Waves must reference independently approved releases');
         if (index === 0) assert.equal(history.state.target, target, 'Start the rollout in its coordinating workflow target');
         let rotation;
@@ -118,11 +118,9 @@ export class TrustRollouts {
 
   read(id, principal) {
     assert.match(id, sha256);
-    const record = this.db.prepare('SELECT document FROM trust_rollouts WHERE id=?').get(id);
-    assert.ok(record, 'Unknown trust rollout');
-    const plan = JSON.parse(record.document);
-    if (principal) assert.ok([plan.target, ...plan.waves.map(wave => wave.target)]
-      .every(target => principal.targets.includes(target)), 'Role lacks access to this trust rollout');
+    const plan = parsed(this.db.prepare('SELECT document FROM trust_rollouts WHERE id=?').get(id));
+    assert.ok(plan && (!principal || [plan.target, ...plan.waves.map(wave => wave.target)]
+      .every(target => principal.targets.includes(target))), 'Unknown trust rollout');
     return plan;
   }
 
@@ -149,7 +147,7 @@ export class TrustRollouts {
         'Resolve the earlier rollout wave first');
       const previous = this.store.read(input.previous);
       assert.ok(['rolled-back', 'expired'].includes(previous.state.status), 'Verify rollback or expire the unopened wave first');
-      const replacement = this.store.read(input.replacement);
+      const replacement = this.store.read(input.replacement, [previous.state.target]);
       assert.ok(replacement && replacement.state.target === previous.state.target && replacement.state.status === 'approved',
         'Use a new independently approved release for the same target');
       const rotation = plan.waves[position].rotation;

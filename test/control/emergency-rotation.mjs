@@ -148,7 +148,11 @@ try {
   assert.throws(() => submit(east, 'promote', {}), /independent, current emergency order/);
   const order = rollouts.rotationRequest(plan.id, approver, 'order', now);
   assert.throws(() => rollouts.authorizeRotation(plan.id, operator, authorize(order, 'Internal approval is invalid', 30_000), now), /Independent approver/);
-  assert.throws(() => rollouts.rotationRequest(plan.id, { ...approver, targets: [east.id] }, 'order', now), /lacks access/);
+  const limitedApprover = { ...approver, targets: [east.id] };
+  for (const inaccessible of [plan.id, hash('unknown rollout')]) {
+    assert.throws(() => rollouts.rotationRequest(inaccessible, limitedApprover, 'order', now), { message: 'Unknown trust rollout' });
+    assert.throws(() => rollouts.export(inaccessible, limitedApprover, now), { message: 'Unknown trust rollout' });
+  }
   rollouts.authorizeRotation(plan.id, approver, authorize(order, 'Validate east before switching west', 90_000), now);
   assert.throws(() => rollouts.rotationRequest(plan.id, approver, 'exception', now), /passing shadow/);
   probe(east, 'rehearsal');
@@ -294,7 +298,7 @@ try {
   assert.equal(verifyTrustExport(dispatchHold, 'trust-rollout', east.scope, scopes, now).status, 'held');
   const withdrawn = store.pending().find(state => state.releaseId === west.release);
   const withdrawalRequest = { release: withdrawn.releaseId, operationId: withdrawn.intent.operationId };
-  assert.throws(() => rollouts.withdraw(planned.id, { ...operator, targets: [west.id] }, withdrawalRequest, hash(nonce()), now), /scope|available|access/i);
+  assert.throws(() => rollouts.withdraw(planned.id, { ...operator, targets: [west.id] }, withdrawalRequest, hash(nonce()), now), { message: 'Unknown trust rollout' });
   assert.throws(() => rollouts.withdraw(planned.id, operator, { ...withdrawalRequest, operationId: 'another operation' }, hash(nonce()), now),
     /Withdrawal belongs to a different operation/);
   now += 60_001;

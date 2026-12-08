@@ -203,7 +203,7 @@ async function handle(req, res) {
       dnsActions: ['operator', 'approver'].includes(principal.role) ? principal.role : null,
       keyActions: ['operator', 'approver'].includes(principal.role) ? principal.role : null, principal: principal.id })) });
   if (path === '/api/v1/releases' && req.method === 'GET') {
-    return json(res, 200, { releases: store.list().filter(item => principal.targets.includes(item.target)) });
+    return json(res, 200, { releases: store.list(principal.targets) });
   }
   if (adcsRunnerRoute && req.method === 'POST') {
     const [, target] = adcsRunnerRoute;
@@ -781,10 +781,9 @@ async function handle(req, res) {
   }
   const [, , , type, id, action, excess] = path.split('/');
   if (type !== 'releases' || !releaseId.test(id ?? '') || excess !== undefined) problem(404, 'Unknown release endpoint');
-  const history = store.read(id);
+  const history = store.read(id, principal.targets);
   if (!history) problem(404, 'Unknown release');
   const { state } = history;
-  allow(principal, state.target);
   if (req.method === 'GET') {
     if (!action) return json(res, 200, { ...summary(state), timeline: history.timeline, proposal: {
       sourceCommit: state.proposal.sourceCommit, baselineGit: state.proposal.baselineGit, candidateGit: state.proposal.candidateGit,
