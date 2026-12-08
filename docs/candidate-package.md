@@ -111,6 +111,16 @@ An isolated owned deployment opens a checkout incident, records operator respons
 node test/control/coordinator-upgrade.mjs verify-rollback installed-failed-upgrade.json "$(cat SOURCE_COMMIT)"
 ```
 
+## Verify incident delivery after failover
+
+Download the candidate's `trustspan-estate-failover-fixture` artifact. The mixed-estate rehearsal saves signed incident reports from the held and recovered standby for all 24 synthetic checkouts. The receiver signs each opening, recovery, and interrupted response independently. The verifier checks the preserved operator actions and incident history, matches receipt signatures to the coordinator's accepted route, and requires the opening retry to reuse its delivery ID before recovery is delivered. [Enterprise operator acceptance](next-major-release-plan.md#enterprise-operator-release-acceptance) · [TO-06 and TO-08](trust-observability-spec.md#functional-requirements)
+
+```sh
+node test/control/verify-estate-failover.mjs estate-failover.json "$(cat SOURCE_COMMIT)"
+```
+
+The packet establishes continuity and delivery in the loopback fixture. The rehearsal log reports the elapsed time and measured ingestion and query activity for that run.
+
 ## Verify monitoring restore on deployed storage
 
 The `trustspan-installed-pvc-restore` artifact contains a signed two-target standby recovery and its exact archived SQLite snapshot. The owned staging rehearsal verifies a held write, rejects reconciliation with one missing approval, and verifies the original checkout's recovery after restoring onto a separate persistent volume claim. [Backup and restore procedure](coordinator-backup.md)
