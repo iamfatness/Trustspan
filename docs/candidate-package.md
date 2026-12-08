@@ -105,11 +105,13 @@ node test/control/verify-partner-outage.mjs /path/to/partner-order-outage.json "
 
 The independent approval binds the fixture label and workflow owner to the enrollment before the baseline. The pending dependency graph verifies that trace coverage was Unknown while the order still awaited acknowledgment and that the declared partner dependency retained its owner. The post-recovery graph records the missing internal observer separately. The CBOM review checks every required path and observer against signed workflow health, including the missing internal TLS evidence and the observed partner certificate. For an earlier packet with a pending graph, use `--require-pending-graph`. Use `--require-pilot-evidence` for an earlier packet with just a signed CBOM and post-recovery graph.
 
-The same connected fixture generation also records `delegated-agent-action.json`. An independent runner reproduces the authorized action, revocation, unaffected authorized control, and recovery from the extracted CLI. This fixture uses a local HTTPS verifier and application outcome signer.
+The same connected fixture generation also records `delegated-agent-action.json`. An independent runner reproduces the authorized action, revocation, unaffected authorized control, and recovery from the extracted CLI. The fixture uses a local HTTPS verifier and application outcome signer. Current candidates verify the legacy denial, successor acceptance, and unaffected control using their signed probe and verifier receipts, scoped to the enrolled workflow. [TO-15 cohort review](trust-operations.md#measure-cryptographic-transitions)
 
 ```sh
 node test/control/verify-delegated-action.mjs /path/to/delegated-agent-action.json "$(cat /path/to/SOURCE_COMMIT)"
 ```
+
+Add `--require-verifier-receipts` to require the independent credential transition proof in current candidates.
 
 ## Verify coordinator upgrade persistence
 

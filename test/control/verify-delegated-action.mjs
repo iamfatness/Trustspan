@@ -4,9 +4,10 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash, sha256 } from '../../src/release-state.mjs';
+import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
-export function verifyDelegatedAction(report, expectedSource) {
+export function verifyDelegatedAction(report, expectedSource, requireReceipts = false) {
   assert.equal(report.schemaVersion, 1);
   assert.equal(report.scenario, 'delegated-agent-action');
   if (expectedSource !== undefined) assert.equal(report.sourceRevision, expectedSource);
@@ -108,11 +109,22 @@ export function verifyDelegatedAction(report, expectedSource) {
   assert.deepEqual(transitionEvidence.selections.successor, [successor.credentialSha256]);
   assert.equal(transition.totals.legacy, 1);
   assert.equal(transition.totals.successor, 1);
-  return { workflow: manifest.workflow, controlStayedHealthy: true, retiredGrantRejected: true, recoveryVerified: true };
+  if (requireReceipts) assert.ok(report.transitionWorkflowHealth, 'Missing signed workflow scope for credential transition receipts');
+  let credentialTransitionVerified;
+  if (report.transitionWorkflowHealth) {
+    const coverage = verifyTransitionCoverage(report.transition, report.transitionWorkflowHealth, scope);
+    assert.equal(coverage.probeReceiptsVerified, 3);
+    assert.equal(coverage.verifierReceiptsVerified, 3);
+    assert.deepEqual(new Set(coverage.observerCoverage.map(row => row.path)), new Set([manifest.affected, manifest.control]));
+    credentialTransitionVerified = true;
+  }
+  return { workflow: manifest.workflow, controlStayedHealthy: true, retiredGrantRejected: true, recoveryVerified: true,
+    ...(credentialTransitionVerified && { credentialTransitionVerified }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const [report, source, ...extra] = process.argv.slice(2);
-  assert.ok(report && !extra.length, 'Usage: node test/control/verify-delegated-action.mjs report.json [source-commit]');
-  console.log(JSON.stringify(verifyDelegatedAction(JSON.parse(readFileSync(report, 'utf8')), source)));
+  const [report, source, flag, ...extra] = process.argv.slice(2);
+  assert.ok(report && (flag === undefined || flag === '--require-verifier-receipts') && !extra.length,
+    'Usage: node test/control/verify-delegated-action.mjs report.json [source-commit] [--require-verifier-receipts]');
+  console.log(JSON.stringify(verifyDelegatedAction(JSON.parse(readFileSync(report, 'utf8')), source, flag === '--require-verifier-receipts')));
 }

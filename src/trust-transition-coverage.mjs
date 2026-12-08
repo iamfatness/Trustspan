@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, requireShape } from './release-state.mjs';
+import { credentialTransitionProfile } from './trust-transitions.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 function reviewReadiness(report, health, criteria) {
@@ -32,7 +33,8 @@ function reviewReadiness(report, health, criteria) {
     const attempts = cohort.samples.length;
     const measures = adoption(successes.length, attempts);
     const current = cohort.samples.some(sample => Date.parse(sample.at) > freshnessCutoff);
-    const currentAccepted = successes.some(sample => Date.parse(sample.at) > freshnessCutoff);
+    const currentAccepted = successes.some(sample => Date.parse(sample.at) > freshnessCutoff &&
+      (sample.verifierAt === undefined || Date.parse(sample.verifierAt) > freshnessCutoff));
     const reasons = [];
     if (!cohort.available) reasons.push('no-observations');
     if (cohort.coverage === 'truncated') reasons.push('truncated');
@@ -52,7 +54,7 @@ export function verifyTransitionCoverage(transition, workflowHealth, scope, now 
   const summary = verifyTrustExport(transition, 'trust-transition', scope, new Map(), now);
   verifyTrustExport(workflowHealth, 'workflow-health', scope, new Map(), now);
   assert.ok(summary.lane === 'live' && Object.hasOwn(summary, 'probeReceiptsVerified'),
-    'Supply a live TLS transition report with signed probe receipts');
+    'Supply a live transition report with signed probe receipts');
   const { payload: report } = openSignedEnvelope(transition, 'trust-transition', [scope.coordinator]);
   const { payload: health } = openSignedEnvelope(workflowHealth, 'workflow-health', [scope.coordinator]);
   assert.equal(report.workflow.id, health.workflow, 'Transition report belongs to another workflow');
@@ -62,7 +64,13 @@ export function verifyTransitionCoverage(transition, workflowHealth, scope, now 
     report.maxAgeSeconds === health.maxAgeSeconds, 'Transition window differs from the signed monitoring session');
 
   const pair = (path, observer) => JSON.stringify([path, observer]);
-  const enrolled = new Map(health.paths.flatMap(({ path }) => (health.requiredLocations?.[path.id] ?? [null])
+  const profile = credentialTransitionProfile(report.purpose);
+  const paths = health.paths.filter(({ path }) => !profile || health.requiredDecisions?.[path.id]?.profile === profile);
+  if (profile) {
+    const rules = Object.fromEntries(paths.map(({ path }) => [path.id, health.requiredDecisions[path.id]]));
+    assert.deepEqual(report.decisionRules, rules, 'Transition verifier rules differ from the signed workflow');
+  }
+  const enrolled = new Map(paths.flatMap(({ path }) => (health.requiredLocations?.[path.id] ?? [null])
     .map(location => [pair(path.id, location?.id ?? null), location?.signer ?? null])));
   assert.equal(report.cohorts.length, enrolled.size, 'Transition report must include every enrolled path and observer');
   for (const cohort of report.cohorts) {
