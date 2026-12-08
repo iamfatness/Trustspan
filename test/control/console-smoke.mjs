@@ -8,7 +8,7 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as wait } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { inventoryStatement } from '../../src/release-inventory.mjs';
 import { observeAdmission, signArtifactManifest } from '../../src/release-artifacts.mjs';
@@ -1906,10 +1906,23 @@ try {
   assert.equal(graphSource.id, 'checkout-trust');
   const checkoutGraph = { kind: 'service', ref: entry.id, name: entry.name };
   const queueGraph = { kind: 'queue', ref: 'settlement-queue', name: 'Settlement queue' };
-  const posted = signGraphSnapshot({ targetSha256: selected.targetSha256, workflow: 'checkout', version: savedGraph.version,
+  const adapterSnapshot = { targetSha256: selected.targetSha256, workflow: 'checkout', version: savedGraph.version,
     enrollment: graphSource.enrollment, source: graphSource.id, observedAt: new Date().toISOString(), coverage: 'complete',
-    edges: [{ from: checkoutGraph, to: queueGraph, relation: 'publishes-to' }] }, graphObserver.privateKey);
-  assert.equal((await send('collector', 'graph-source', posted)).status, 200);
+    edges: [{ from: checkoutGraph, to: queueGraph, relation: 'publishes-to' }] };
+  const collectorConfig = put('graph-collector.json', { snapshot: adapterSnapshot, signingKeyFile: put('graph-adapter.pem', graphObserver.privateKey),
+    coordinator: { origin: base, target: selected.targetId, tokenEnv: 'TRUSTSPAN_GRAPH_FIXTURE_TOKEN' } });
+  const graphCollector = fileURLToPath(new URL('../../src/trust-graph-collector.mjs', import.meta.url));
+  const runCollector = () => JSON.parse(execFileSync(process.execPath, [graphCollector, collectorConfig], {
+    encoding: 'utf8', env: { ...process.env, TRUSTSPAN_GRAPH_FIXTURE_TOKEN: roles.collector },
+  }));
+  const applied = runCollector();
+  const duplicate = runCollector();
+  for (const [result, disposition] of [[applied, 'applied'], [duplicate, 'duplicate']]) {
+    assert.equal(result.disposition, disposition);
+    const receipt = verifyTrustExport(result.receipt, 'trust-graph-source-receipt', verificationScope(verification));
+    assert.equal(receipt.disposition, disposition);
+    assert.equal(receipt.snapshotSha256, hash(signGraphSnapshot(adapterSnapshot, graphObserver.privateKey)));
+  }
   await page.getByRole('button', { name: 'Reload graph' }).click();
   await page.getByLabel('Start at', { exact: true }).selectOption({ label: 'Settlement queue · queue' });
   await sources.click();

@@ -660,6 +660,17 @@ node src/trust-verify.mjs trust-target-graph-impact target-graph-report.json ver
 
 An adapter can submit the same v1 payload using its own signer. The [reference signer](../fixtures/sign-graph-source.mjs) uses Node's standard library and signs the original UTF-8 JSON bytes. After the keyless payload check, run `node fixtures/sign-graph-source.mjs snapshot.json adapter-key.pem` to emit the JSON envelope. In its protected header, set `alg` to `EdDSA`, `typ` to `trustspan-trust-graph-source+jws`, and `kid` to the lowercase SHA-256 hex digest of the signer's DER SubjectPublicKeyInfo. Sign the ASCII string formed by joining the unpadded base64url header and payload with a period, using Ed25519. Submit the resulting `protected`, `payload`, and base64url `signature` fields as JSON to `POST /api/v1/trust-workflows/{target}/{workflow}/graph-source` with the enrolled collector credential.
 
+A successful submission returns an ingestion result. `applied` records a new snapshot. `duplicate` records an exact replay of the retained snapshot. `older` records an ignored snapshot whose observation predates the retained snapshot. A conflicting submission at the same timestamp is rejected. The result's `receipt` is signed by the coordinator and identifies the enrolled source, submitted digest, and retained digest and observation time.
+
+To save and verify that receipt, use the collector result JSON and the target's trusted verification file.
+
+~~~sh
+jq '.receipt' graph-collector-result.json > graph-source-receipt.json
+node src/trust-verify.mjs trust-graph-source-receipt graph-source-receipt.json verification.json
+~~~
+
+Use the signed graph export to check freshness, coverage, and the impact of the retained snapshot. [Packaged adapter fixture](candidate-package.md#verify-a-graph-source-refresh)
+
 The signed reports preserve graph revisions, proposed action, traversal and source evidence. Target-wide reports give the number of searched workflows and flag limits. New reports also include a single coordinator query measurement. Elapsed time covers graph construction and traversal up to evidence assembly, before signing and HTTP delivery. The verifier checks the included graph sizes and age of the oldest recorded graph source observation. Use multiple reports from the enrolled pilot before publishing latency percentiles. Replay with `node test/trust-graph.mjs`. Set `TRUSTSPAN_GRAPH_EVIDENCE` to retain the checkout, returns and partial-source evidence from the fixture.
 
 The offline verifier reports confirmed, potential, and Unknown matches separately. Each reachable workflow entry includes the dependency confidence, support owner, and ordered edge IDs for the verified route. Use these results to identify who needs to assess the change. Workflow health or rehearsal evidence establishes the business impact. [TO-13 acceptance](trust-observability-spec.md#functional-requirements) · [Trust Observability plan](trust-observability-plan.md)

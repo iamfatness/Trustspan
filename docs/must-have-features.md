@@ -56,7 +56,7 @@ Trustspan-owned staging also exercised an externally managed certificate rollout
 | Capability | Requirement and milestone | Exit evidence |
 | --- | --- | --- |
 | Federation and delegated agents | TO-09, TO-11, TO-16, M3 | Qualify one issuer and downstream verifier. Link a stale signing key or retired grant to a failed operation, show the healthy control, and verify recovery offline. |
-| Independent adapter and broader mechanism coverage | TO-09, TO-12, TO-16, M4 | An external team implements the signed source contract and verifies an enrolled workflow. Extend to additional Windows, DNS, SSH, or signing surfaces when a required customer workflow uses them. |
+| Independent adapter and broader mechanism coverage | TO-09, TO-12, TO-16, M4 | An external team implements the signed source contract and verifies the ingestion receipt and the effect on an enrolled workflow. Extend to additional Windows, DNS, SSH, or signing surfaces when a required customer workflow uses them. |
 | Customer infrastructure, retention and recovery | TO-05, TO-08, TO-10, M4–M5 | Verify scope isolation, upgrade, and signed standby recovery on the intended infrastructure. Establish retention, capacity, and service objectives from pilot measurements. |
 | Portfolio reporting | TO-04, TO-05, TO-08, TO-15, M5 | Compare coverage, verified incident windows and recovery times, approved transition readiness, and unresolved gaps over one window across signed workflow baselines. [Offline portfolio review](trust-operations.md#review-workflow-evidence-across-targets) |
 

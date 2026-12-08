@@ -6,8 +6,9 @@ import { hash } from '../../src/release-state.mjs';
 import { verifyGraphSourceRecovery } from '../../src/trust-graph-source-review.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
-const [file, sourceRevision, ...extra] = process.argv.slice(2);
-assert.ok(file && !extra.length, 'Usage: node test/control/verify-graph-source-refresh.mjs evidence.json source-commit');
+const [file, sourceRevision, flag, ...extra] = process.argv.slice(2);
+assert.ok(file && (flag === undefined || flag === '--require-ingestion-receipts') && !extra.length,
+  'Usage: node test/control/verify-graph-source-refresh.mjs evidence.json source-commit [--require-ingestion-receipts]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -49,6 +50,24 @@ if (fixture.beforeExpiry) {
     /Capture baseline, expiry, and refresh in order/);
 }
 const meshSource = record => record.graph.evidenceSources.find(source => source.id === 'mesh-east');
+if (flag) assert.ok(fixture.ingestionReceipts, 'Current package requires signed graph ingestion receipts');
+if (fixture.ingestionReceipts) {
+  const current = meshSource(restored);
+  const receipts = fixture.ingestionReceipts.map(document => verifyTrustExport(document, 'trust-graph-source-receipt', scope));
+  assert.deepEqual(receipts.map(receipt => receipt.disposition), ['applied', 'duplicate', 'older']);
+  assert.ok(receipts[0].at < receipts[1].at && receipts[1].at < receipts[2].at && receipts[2].at < restored.at);
+  for (const receipt of receipts) {
+    assert.equal(receipt.workflow, restored.graph.workflow);
+    assert.equal(receipt.version, restored.graph.version);
+    assert.equal(receipt.source, current.id);
+    assert.equal(receipt.enrollment, current.enrollment);
+    assert.equal(receipt.signer, current.signer);
+    assert.equal(receipt.currentSnapshotSha256, current.receipt);
+    assert.equal(receipt.currentObservedAt, current.observedAt);
+  }
+  assert.equal(receipts[2].coverage, 'unavailable');
+  assert.equal(current.status, 'current');
+}
 const federationSource = record => record.graph.evidenceSources.find(source => source.id === 'verifier-east');
 const inventorySource = record => record.graph.evidenceSources.find(source => source.id === 'deploy-manifest');
 const matches = (record, ref) => record.result.matches.find(match => match.node.ref === ref);
@@ -118,4 +137,5 @@ assert.deepEqual(across.records.map(record => [record.graph.workflow,
 console.log(JSON.stringify({ evidenceClass: fixture.evidenceClass, sourceRevision, workflow: baseline.graph.workflow,
   workflowRevision: baseline.graph.version, affectedWorkflows: 2, sourceFreshnessSeconds: meshSource(baseline).maxAgeSeconds,
   independentSourceRefreshVerified: true, confidenceRestored: true, partnerUnknown: true,
+  ...(fixture.ingestionReceipts && { ingestionReceiptsVerified: fixture.ingestionReceipts.length }),
   forwardQuery: forwardSummary.queryMeasurement, targetQuery: acrossSummary.queryMeasurement }));

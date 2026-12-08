@@ -114,6 +114,33 @@ export function validateGraphSnapshot(event) {
   return event;
 }
 
+export const graphSourceReceiptKind = 'trust-graph-source-receipt';
+
+export function verifyGraphSourceReceipt(payload, scope) {
+  requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'version', 'source', 'enrollment', 'signer',
+    'coverage', 'disposition', 'observedAt', 'snapshotSha256', 'currentObservedAt', 'currentSnapshotSha256', 'at']);
+  assert.equal(payload.schemaVersion, 1);
+  assert.equal(payload.kind, graphSourceReceiptKind);
+  assert.equal(payload.targetSha256, scope.selected.targetSha256);
+  assert.match(payload.workflow, identifier);
+  assert.match(payload.source, identifier);
+  for (const field of ['version', 'enrollment', 'snapshotSha256', 'currentSnapshotSha256']) assert.match(payload[field], sha256);
+  assert.ok(scope.trust.evidenceKeys.map(evidenceKeyId).includes(payload.signer), 'Graph receipt identifies an unknown signer');
+  assert.ok(sourceCoverage.includes(payload.coverage));
+  assert.ok(['applied', 'duplicate', 'older'].includes(payload.disposition));
+  assert.ok([payload.at, payload.observedAt, payload.currentObservedAt].every(validTime));
+  assert.ok(Date.parse(payload.observedAt) <= Date.parse(payload.at) + 5000 &&
+    Date.parse(payload.observedAt) >= Date.parse(payload.at) - 86400000, 'Snapshot observation was outside the receipt window');
+  if (payload.disposition === 'older') {
+    assert.ok(payload.observedAt < payload.currentObservedAt && payload.snapshotSha256 !== payload.currentSnapshotSha256,
+      'An older snapshot must differ from the current snapshot');
+  } else {
+    assert.equal(payload.observedAt, payload.currentObservedAt);
+    assert.equal(payload.snapshotSha256, payload.currentSnapshotSha256);
+  }
+  return payload;
+}
+
 export function signGraphSnapshot(event, key) {
   return seal(validateGraphSnapshot({ schemaVersion: graphSourceVersion, kind: graphSourceKind, ...event }), key);
 }
@@ -217,15 +244,25 @@ export class TrustGraph {
       const fields = [payload.targetSha256, id, payload.version, rule.enrollment, rule.id];
       const previous = this.db.prepare('SELECT latest,observed_at,complete FROM trust_graph_source WHERE scope=? AND workflow=?' +
         ' AND version=? AND enrollment=? AND source=?').get(...fields);
+      const snapshotSha256 = hash(document);
+      let disposition = 'applied';
+      let currentObservedAt = payload.observedAt;
+      let currentSnapshotSha256 = snapshotSha256;
       if (previous && previous.observed_at >= payload.observedAt) {
-        if (previous.observed_at === payload.observedAt) assert.equal(hash(JSON.parse(previous.latest)), hash(document), 'Conflicting graph source snapshot timestamp');
-        return { applied: false, coverage: payload.coverage };
+        currentObservedAt = previous.observed_at;
+        currentSnapshotSha256 = hash(JSON.parse(previous.latest));
+        disposition = currentObservedAt === payload.observedAt ? 'duplicate' : 'older';
+        if (disposition === 'duplicate') assert.equal(currentSnapshotSha256, snapshotSha256, 'Conflicting graph source snapshot timestamp');
+      } else {
+        const encoded = JSON.stringify(document);
+        this.db.prepare('INSERT INTO trust_graph_source VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET latest=excluded.latest,' +
+          ' complete=excluded.complete, observed_at=excluded.observed_at')
+          .run(...fields, encoded, payload.coverage === 'complete' ? encoded : previous?.complete ?? null, payload.observedAt);
       }
-      const encoded = JSON.stringify(document);
-      this.db.prepare('INSERT INTO trust_graph_source VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET latest=excluded.latest,' +
-        ' complete=excluded.complete, observed_at=excluded.observed_at')
-        .run(...fields, encoded, payload.coverage === 'complete' ? encoded : previous?.complete ?? null, payload.observedAt);
-      return { applied: true, coverage: payload.coverage };
+      const { targetSha256, workflow, version, enrollment, source, coverage, observedAt } = payload;
+      const receipt = seal({ schemaVersion: 1, kind: graphSourceReceiptKind, targetSha256, workflow, version, source, enrollment, signer,
+        coverage, disposition, observedAt, snapshotSha256, currentObservedAt, currentSnapshotSha256, at: date(now) }, scope.privateKey);
+      return { applied: disposition === 'applied', coverage, disposition, receipt };
     });
   }
 
