@@ -13,7 +13,7 @@ import { evaluateDecision, matchDecisionRule, summarizeDecisions, validateDecisi
 import { verifyTransition } from './trust-transitions.mjs';
 import { incidentBackupRouteId, isIncidentCheckpointNotice, isIncidentNotice, validateIncidentBackup, verifyIncidentDestinations,
   verifyIncidentRouteStates } from './trust-notification-status.mjs';
-import { verifyIncidentAssignments, verifyOpeningOwnership } from './trust-incident-assignment.mjs';
+import { verifyIncidentActions, verifyOpeningOwnership } from './trust-incident-assignment.mjs';
 import { verifyCbom } from './trust-cbom.mjs';
 import { consumerAssociation, verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
 import { compliantRotationLive, exceptionRequest, orderRequest, rotationExposures, verifyRotationAuthorization } from './trust-emergency.mjs';
@@ -450,7 +450,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       }
     }
     const openingOwners = verifyOpeningOwnership(payload.events[0], payload.checks[0]);
-    const responseAssignments = verifyIncidentAssignments(payload, scope.selected.targetId);
+    const responseAssignments = verifyIncidentActions(payload, scope.selected.targetId);
     const closed = !payload.events.at(-1).open;
     return { kind, workflow: payload.workflow, incident: payload.id, status: closed ? 'recovered' : 'open',
       recoveryVerified: closed && Boolean(payload.checks.at(-1)), openingCutoffVerified, actions: payload.actions.length,

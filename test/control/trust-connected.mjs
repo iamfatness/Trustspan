@@ -1520,7 +1520,19 @@ try {
   assert.deepEqual(recoveredPartner.events[0].recipients, [partnerOwner]);
   assert.deepEqual(recoveredPartner.actions.map(action => action.type), ['acknowledged', 'mitigation']);
   assert.equal(measures.acknowledgedAt, recoveredPartner.actions[0].at);
+  assert.equal(measures.acknowledgedBy, 'operator');
   assert.equal(measures.mitigationRecordedAt, recoveredPartner.actions[1].at);
+  assert.equal(measures.mitigationRecordedBy, 'operator');
+  const [partnerAcknowledgment, partnerMitigation] = recoveredPartner.actions;
+  for (const [actions, expected] of [
+    [[{ ...partnerAcknowledgment, actor: '' }, partnerMitigation], /Invalid incident response actor/],
+    [[partnerAcknowledgment, { ...partnerMitigation, note: '' }], /invalid incident mitigation reason/],
+    [[partnerAcknowledgment, { ...partnerMitigation, request: partnerAcknowledgment.request }], /Repeated incident response request/],
+    [[partnerAcknowledgment, { ...partnerMitigation, at: new Date(Date.parse(recoveredPartner.at) + 1).toISOString() }],
+      /response is outside the signed incident timeline/],
+  ]) {
+    assert.throws(() => verifyIncidentMetrics(seal({ ...recoveredPartner, actions }, coordinator.privateKey), verifying), expected);
+  }
   assert.ok(measures.recoveryNoticeConfirmedAt >= measures.verifiedRecoveryAt);
   assert.ok(recoveredPartner.deliveries.some(delivery => delivery.kind === 'trust-incident-opened' && delivery.deliveredAt));
   assert.ok(recoveredPartner.deliveries.some(delivery => delivery.kind === 'trust-incident-recovered' && delivery.deliveredAt));
