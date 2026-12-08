@@ -10,7 +10,7 @@ import { finished } from './release-state.mjs';
 import { restoreSchema } from './restore-guard.mjs';
 import { recoverInterruptedNotificationAttempts } from './trust-notification-status.mjs';
 
-async function fileDigest(path) {
+export async function fileDigest(path) {
   const hash = createHash('sha256');
   for await (const bytes of createReadStream(path)) hash.update(bytes);
   return hash.digest('hex');

@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { openSignedEnvelope, seal } from './operator-evidence.mjs';
-import { verifySnapshot } from './release-backup.mjs';
+import { fileDigest, verifySnapshot } from './release-backup.mjs';
 import { loadConfig } from './release-config.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, requireShape, sha256 } from './release-state.mjs';
@@ -40,35 +40,42 @@ function noSidecars(snapshot) {
   }
 }
 
-export async function profileEvidenceRetention(input, scope, now = Date.now()) {
-  requireShape(input, ['snapshot', 'sha256', 'before']);
-  assert.ok(validTime(input.before) && Date.parse(input.before) <= now, 'Set a UTC cutoff at or before the report time');
-  const filename = resolve(input.snapshot);
+async function countSnapshotEvidence({ snapshot, sha256: expected, before }, targetSha256, families) {
+  const filename = resolve(snapshot);
   noSidecars(filename);
-  await verifySnapshot(filename, input.sha256, { immutable: true });
+  const snapshotProof = await verifySnapshot(filename, expected, { immutable: true });
   noSidecars(filename);
   const uri = pathToFileURL(filename);
   uri.searchParams.set('immutable', '1');
   const db = new DatabaseSync(uri, { readOnly: true });
+  let counts;
   try {
     const exists = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
     const total = 'count(*) AS records, coalesce(sum(length(CAST(evidence.document AS BLOB))),0) AS bytes';
-    const counts = Object.fromEntries(Object.entries(sources).map(([name, [table, timestamp, join]]) => {
+    counts = Object.fromEntries(Object.entries(families).map(([name, [table, timestamp, join]]) => {
       if (!exists.get(table)) return [name, null];
-      const scopeId = scope.selected.targetSha256;
       const query = 'SELECT ' + total + ' FROM ' + table + ' evidence' + (join ? ' ' + join : '') +
         ' WHERE ' + (join ? 'rollout' : 'evidence') + '.scope=?';
-      const all = { ...db.prepare(query).get(scopeId) };
+      const all = { ...db.prepare(query).get(targetSha256) };
       if (!timestamp) return [name, { all }];
-      const older = { ...db.prepare(query + ' AND evidence.' + timestamp + '<?').get(scopeId, input.before) };
+      const older = { ...db.prepare(query + ' AND evidence.' + timestamp + '<?').get(targetSha256, before) };
       return [name, { all, older }];
     }));
-    const { targetSha256, environment } = scope.selected;
-    return seal({ schemaVersion: 1, profileVersion: 2, kind: 'trust-evidence-footprint', at: date(now), targetSha256,
-      environment, snapshotSha256: input.sha256, before: input.before, counts }, scope.privateKey);
   } finally {
     db.close();
   }
+  assert.equal(await fileDigest(filename), expected, 'Snapshot changed while measuring retained evidence');
+  noSidecars(filename);
+  return { counts, snapshotBytes: snapshotProof.bytes };
+}
+
+export async function profileEvidenceRetention(input, scope, now = Date.now()) {
+  requireShape(input, ['snapshot', 'sha256', 'before']);
+  assert.ok(validTime(input.before) && Date.parse(input.before) <= now, 'Set a UTC cutoff at or before the report time');
+  const { targetSha256, environment } = scope.selected;
+  const { counts } = await countSnapshotEvidence(input, targetSha256, sources);
+  return seal({ schemaVersion: 1, profileVersion: 2, kind: 'trust-evidence-footprint', at: date(now), targetSha256,
+    environment, snapshotSha256: input.sha256, before: input.before, counts }, scope.privateKey);
 }
 
 export function verifyEvidenceRetention(document, scope, now = Date.now()) {
@@ -99,6 +106,15 @@ export function verifyEvidenceRetention(document, scope, now = Date.now()) {
   return { ...payload, storedPayloadBytes };
 }
 
+export async function verifyEvidenceRetentionSnapshot(document, scope, snapshot, now = Date.now()) {
+  const report = verifyEvidenceRetention(document, scope, now);
+  const { snapshotSha256, targetSha256, before, profileVersion } = report;
+  const { counts, snapshotBytes } = await countSnapshotEvidence({ snapshot, sha256: snapshotSha256, before }, targetSha256,
+    profileVersion === 2 ? sources : observationSources);
+  assert.deepEqual(report.counts, counts, 'Signed evidence counts differ from the verified snapshot');
+  return { ...report, snapshotVerified: true, snapshotBytes };
+}
+
 export function compareEvidenceRetention(earlier, later, scope, now = Date.now()) {
   const start = verifyEvidenceRetention(earlier, scope, now);
   const end = verifyEvidenceRetention(later, scope, now);
@@ -127,6 +143,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       snapshot: { type: 'string' }, sha256: { type: 'string' }, before: { type: 'string' },
       config: { type: 'string' }, target: { type: 'string' }, report: { type: 'string' }, verification: { type: 'string' },
       earlier: { type: 'string' }, later: { type: 'string' },
+      'earlier-snapshot': { type: 'string' }, 'later-snapshot': { type: 'string' },
     } });
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
     let result;
@@ -137,12 +154,26 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       assert.ok(scope, 'Unknown coordinator target');
       result = await profileEvidenceRetention(input, scope);
     } else if (mode === 'compare') {
-      requireShape(values, ['earlier', 'later', 'verification']);
-      result = compareEvidenceRetention(read(values.earlier), read(values.later), verificationScope(read(values.verification)));
+      const withSnapshots = values['earlier-snapshot'] !== undefined || values['later-snapshot'] !== undefined;
+      requireShape(values, ['earlier', 'later', 'verification', ...(withSnapshots ? ['earlier-snapshot', 'later-snapshot'] : [])]);
+      const earlier = read(values.earlier);
+      const later = read(values.later);
+      const scope = verificationScope(read(values.verification));
+      result = compareEvidenceRetention(earlier, later, scope);
+      if (withSnapshots) {
+        const [start, end] = await Promise.all([
+          verifyEvidenceRetentionSnapshot(earlier, scope, values['earlier-snapshot']),
+          verifyEvidenceRetentionSnapshot(later, scope, values['later-snapshot']),
+        ]);
+        result = { ...result, snapshotsVerified: true, snapshotBytesDelta: end.snapshotBytes - start.snapshotBytes };
+      }
     } else {
       assert.equal(mode, 'verify', 'Choose profile, verify, or compare');
-      requireShape(values, ['report', 'verification']);
-      result = verifyEvidenceRetention(read(values.report), verificationScope(read(values.verification)));
+      requireShape(values, ['report', 'verification', ...(values.snapshot !== undefined ? ['snapshot'] : [])]);
+      const report = read(values.report);
+      const scope = verificationScope(read(values.verification));
+      result = values.snapshot === undefined ? verifyEvidenceRetention(report, scope) :
+        await verifyEvidenceRetentionSnapshot(report, scope, values.snapshot);
     }
     console.log(JSON.stringify(result));
   } catch (error) {
