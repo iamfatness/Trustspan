@@ -23,13 +23,20 @@ const observationSources = {
 };
 const waveScope = 'JOIN trust_rollout_members member ON member.release_id=evidence.release_id ' +
   'JOIN trust_rollouts rollout ON rollout.id=member.rollout_id';
-const sources = {
+const decisionSources = {
   ...observationSources,
   'rollout-promotion-decisions': ['trust_wave_decisions', null, waveScope],
   'rollout-dispatch-decisions': ['trust_wave_dispatches', null, waveScope],
   'rollout-completions': ['trust_rollout_completions', 'at', 'JOIN trust_rollouts rollout ON rollout.id=evidence.id'],
   'advisory-decisions': ['trust_risk_decisions', null],
 };
+const sources = {
+  ...decisionSources,
+  'graph-settings': ['trust_graph_settings', null],
+  'graph-latest-snapshots': ['trust_graph_source', 'observed_at', null, 'latest'],
+  'graph-complete-snapshots': ['trust_graph_source', null, null, 'complete'],
+};
+const profileSources = new Map([[undefined, observationSources], [2, decisionSources], [3, sources]]);
 const date = value => new Date(value).toISOString();
 const validTime = value => Number.isFinite(Date.parse(value)) && value === date(Date.parse(value));
 const safeCount = value => Number.isSafeInteger(value) && value >= 0;
@@ -51,9 +58,10 @@ async function countSnapshotEvidence({ snapshot, sha256: expected, before }, tar
   let counts;
   try {
     const exists = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
-    const total = 'count(*) AS records, coalesce(sum(length(CAST(evidence.document AS BLOB))),0) AS bytes';
-    counts = Object.fromEntries(Object.entries(families).map(([name, [table, timestamp, join]]) => {
+    counts = Object.fromEntries(Object.entries(families).map(([name, [table, timestamp, join, column = 'document']]) => {
       if (!exists.get(table)) return [name, null];
+      const payload = 'evidence.' + column;
+      const total = 'count(' + payload + ') AS records, coalesce(sum(length(CAST(' + payload + ' AS BLOB))),0) AS bytes';
       const query = 'SELECT ' + total + ' FROM ' + table + ' evidence' + (join ? ' ' + join : '') +
         ' WHERE ' + (join ? 'rollout' : 'evidence') + '.scope=?';
       const all = { ...db.prepare(query).get(targetSha256) };
@@ -74,7 +82,7 @@ export async function profileEvidenceRetention(input, scope, now = Date.now()) {
   assert.ok(validTime(input.before) && Date.parse(input.before) <= now, 'Set a UTC cutoff at or before the report time');
   const { targetSha256, environment } = scope.selected;
   const { counts } = await countSnapshotEvidence(input, targetSha256, sources);
-  return seal({ schemaVersion: 1, profileVersion: 2, kind: 'trust-evidence-footprint', at: date(now), targetSha256,
+  return seal({ schemaVersion: 1, profileVersion: 3, kind: 'trust-evidence-footprint', at: date(now), targetSha256,
     environment, snapshotSha256: input.sha256, before: input.before, counts }, scope.privateKey);
 }
 
@@ -82,17 +90,18 @@ export function verifyEvidenceRetention(document, scope, now = Date.now()) {
   const { payload } = openSignedEnvelope(document, 'trust-evidence-footprint', [scope.coordinator]);
   requireShape(payload, ['schemaVersion', 'kind', 'at', 'targetSha256', 'environment', 'snapshotSha256', 'before', 'counts',
     ...(Object.hasOwn(payload, 'profileVersion') ? ['profileVersion'] : [])]);
-  if (Object.hasOwn(payload, 'profileVersion')) assert.equal(payload.profileVersion, 2, 'Unsupported evidence footprint profile');
+  const families = profileSources.get(payload.profileVersion);
+  assert.ok(families, 'Unsupported evidence footprint profile');
   assert.equal(payload.targetSha256, scope.selected.targetSha256);
   assert.equal(payload.environment, scope.selected.environment);
   assert.ok(validTime(payload.before) && validTime(payload.at) && payload.before <= payload.at && Date.parse(payload.at) <= now + 5_000,
     'Invalid cutoff or report time');
   assert.match(payload.snapshotSha256, sha256);
-  requireShape(payload.counts, Object.keys(payload.profileVersion === 2 ? sources : observationSources));
+  requireShape(payload.counts, Object.keys(families));
   let storedPayloadBytes = 0;
   for (const [name, row] of Object.entries(payload.counts)) {
     if (row === null) continue;
-    requireShape(row, sources[name][1] ? ['all', 'older'] : ['all']);
+    requireShape(row, families[name][1] ? ['all', 'older'] : ['all']);
     for (const count of Object.values(row)) {
       requireShape(count, ['records', 'bytes']);
       assert.ok(safeCount(count.records) && safeCount(count.bytes) && (count.records ? count.bytes > 0 : count.bytes === 0),
@@ -110,7 +119,7 @@ export async function verifyEvidenceRetentionSnapshot(document, scope, snapshot,
   const report = verifyEvidenceRetention(document, scope, now);
   const { snapshotSha256, targetSha256, before, profileVersion } = report;
   const { counts, snapshotBytes } = await countSnapshotEvidence({ snapshot, sha256: snapshotSha256, before }, targetSha256,
-    profileVersion === 2 ? sources : observationSources);
+    profileSources.get(profileVersion));
   assert.deepEqual(report.counts, counts, 'Signed evidence counts differ from the verified snapshot');
   return { ...report, snapshotVerified: true, snapshotBytes };
 }
