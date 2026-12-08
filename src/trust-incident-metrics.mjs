@@ -43,6 +43,7 @@ export function verifyIncidentMetrics(document, scope, now = Date.now()) {
     openingNoticeAttempts: opened.attempts,
     openingNotice: opened.status,
     ...(verified.openingOwners && { openingNoticeOwners: verified.openingOwners }),
+    ...(verified.responseAssignments && { responseAssignments: verified.responseAssignments }),
     ...(opened.backup && { openingNoticeBackup: opened.backup }),
     ...(opened.routes && { openingNoticeRoutes: opened.routes }),
     recoveryNoticeAttempts: recovered.attempts,

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { hash, identifier, requireShape } from './release-state.mjs';
+import { verifyIncidentDestinations, verifyIncidentRouteStates } from './trust-notification-status.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 
 export const incidentResponseRequest = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -34,12 +35,14 @@ export function verifyOpeningOwnership(event, checkpoint) {
 export function verifyIncidentAssignments(payload, target) {
   const assignments = payload.actions.filter(action => action.type === 'reassigned');
   const superseded = (payload.deliveries ?? []).filter(delivery => Object.hasOwn(delivery, 'supersededBy'));
-  if (!assignments.length && !superseded.length) return [];
+  const handoffs = (payload.deliveries ?? []).filter(delivery => delivery.kind === 'trust-incident-reassigned');
+  if (!assignments.length && !superseded.length && !handoffs.length) return [];
   const events = new Map(payload.events.filter(event => event.open).map(event => [hash(event), event]));
   const deliveries = new Map(payload.deliveries?.map(delivery => [delivery.id, delivery]));
   const latest = payload.events.at(-1);
   const requests = new Set();
   const notices = new Set();
+  const verified = [];
   let prior = null;
   for (const action of assignments) {
     requireShape(action, ['type', 'request', 'actor', 'at', 'note', 'group', 'previousAssignment', 'fromGroups', 'incidentStateSha256']);
@@ -60,11 +63,24 @@ export function verifyIncidentAssignments(payload, target) {
     const originalGroups = prior ? [prior.group.id] : event.recipients;
     assert.deepEqual(action.fromGroups, originalGroups, 'Incident assignment differs from the previous response groups');
     assert.ok(originalGroups.length !== 1 || originalGroups[0] !== action.group.id, 'Incident is already assigned to that team');
-    const notification = hash(assignmentNotice(target, event, action));
-    assert.equal(deliveries.get(notification)?.kind, 'trust-incident-reassigned', 'Missing matching incident assignment notification');
-    notices.add(notification);
+    const message = assignmentNotice(target, event, action);
+    const id = hash(message);
+    const delivery = deliveries.get(id);
+    assert.equal(delivery?.kind, 'trust-incident-reassigned', 'Missing matching incident assignment notification');
+    verifyIncidentDestinations(delivery, message, payload.at);
+    verifyIncidentRouteStates(delivery, message, payload.at);
+    const acceptedDestinations = delivery.acceptedDestinations ?? [];
+    const assignedTeamAcceptedAt = acceptedDestinations.filter(receipt => !receipt.backup && receipt.group === action.group.id)
+      .map(receipt => receipt.acceptedAt).sort()[0] ?? null;
+    verified.push({ actor: action.actor, at: action.at, group: action.group, fromGroups: action.fromGroups, notification: {
+      id, attempts: delivery.attempts, confirmedAt: delivery.confirmedAt ?? null, assignedTeamAcceptedAt,
+      ...(delivery.supersededBy && { supersededBy: delivery.supersededBy }), acceptedDestinations, routes: delivery.routeStates ?? [],
+    } });
+    notices.add(id);
     prior = action;
   }
+  assert.ok(handoffs.length === notices.size && handoffs.every(delivery => notices.has(delivery.id)),
+    'Incident assignment notification has no matching response action');
   const order = new Map(payload.deliveries.map((delivery, index) => [delivery.id, index]));
   for (const delivery of superseded) {
     assert.ok(notices.has(delivery.supersededBy) && order.get(delivery.id) < order.get(delivery.supersededBy),
@@ -72,5 +88,5 @@ export function verifyIncidentAssignments(payload, target) {
   }
   if (!latest.open) assert.ok(assignments.every(action => latest.recipients.includes(action.group.id)),
     'Incident recovery omitted a response group from the assignment history');
-  return assignments.map(({ actor, at, group, fromGroups }) => ({ actor, at, group, fromGroups }));
+  return verified;
 }
