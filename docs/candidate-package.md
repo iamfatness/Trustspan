@@ -127,6 +127,16 @@ Download the `trustspan-coordinator-upgrade` workflow artifact and verify it off
 node test/control/coordinator-upgrade.mjs verify /path/to/coordinator-upgrade.json "$(cat /path/to/SOURCE_COMMIT)" --require-workflow
 ```
 
+## Verify incident routing on the installed coordinator
+
+The candidate install workflow runs a synthetic checkout on a disposable Kubernetes cluster. The coordinator sends opening and recovery notices to a named test webhook. The receiver signs each acceptance with its own key, and the checkout stays open after transport recovers until the same operation has a signed application acknowledgment.
+
+After the install check passes, download the `trustspan-staging-incident-routing` workflow artifact. The offline verifier matches the receiver signatures to the destination receipts in the signed incident. It checks the source commit, the support group, the incident and delivery IDs, and the pending and recovered states. This exercises owned staging with a test receiver. Customer delivery requires its own evidence. [Partner pilot handoff](partner-order-pilot.md#hand-off-the-offline-review)
+
+```sh
+node test/control/staging-incident-routing.mjs verify /path/to/staging-incident-routing.json "$(cat /path/to/SOURCE_COMMIT)"
+```
+
 ## Verify a graph source refresh
 
 The signed fixture `graph-source-refresh.json` traces checkout through a queue, a workload, a service account, and a federation issuer. It also traces consumers of the issuer key across checkout and returns. Refreshing the deployment inventory removes its old artifact link while retaining the queue relationship from the mesh collector. Partial and stale mesh reports lower confidence in the checkout route. A complete refresh signed by the [standalone adapter example](../fixtures/sign-graph-source.mjs) restores it while independent federation evidence remains current and the external partner remains Unknown.

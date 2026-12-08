@@ -12,6 +12,7 @@ const scope = { ...verificationScope(verification), privateKey: readFileSync(coo
 const target = scope.selected.targetId;
 const database = new DatabaseSync('/var/lib/trustspan/release.sqlite');
 try {
+  database.exec('PRAGMA busy_timeout=5000');
   const trust = new TrustOperations(database, new Map([[target, scope]]));
   const id = 'checkout';
   const owner = { id: 'checkout-support', name: 'Checkout support' };

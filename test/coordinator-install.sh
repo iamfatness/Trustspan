@@ -50,11 +50,22 @@ const coordinator = key();
 const observer = key();
 const application = key();
 const signer = key();
+const receiver = key();
 const manifest = { schemaVersion: 1, environment: 'staging', targetId: 'fixture', topology: 'operator-runner',
   profile: 'upload-rotation', policySha256: digest('package-fixture-policy') };
 write('coordinator-signing.key', coordinator.privateKey);
 write('observer-signing.key', observer.privateKey);
 write('application-signing.key', application.privateKey);
+write('receiver-signing.key', receiver.privateKey);
+write('receiver-verification.pem', receiver.publicKey);
+write('trust-integrations.json', JSON.stringify({ schemaVersion: 1, targets: {
+  fixture: { entries: [{ id: 'checkout', name: 'Checkout' }],
+    dynatrace: { origin: issuer, tokenEnv: 'FIXTURE_DISCOVERY_TOKEN' },
+    serviceNow: { origin: issuer, tokenEnv: 'FIXTURE_DISCOVERY_TOKEN', ciIds: ['checkout'] },
+    notifications: { routes: [{ id: 'stage-support', type: 'webhook', group: 'checkout-support',
+      url: issuer + '/incident-notifications' }] },
+  },
+} }));
 write('config.json', JSON.stringify({ schemaVersion: 1, principals: ['reviewer', 'operator'].map(role => ({
   id: role, subject: 'fixture-' + role, role, targets: ['fixture'], approvalKeyId: null,
 })),
@@ -72,8 +83,10 @@ for (const subject of ['fixture-reviewer', 'fixture-operator', 'unassigned']) {
 }
 JS
 "${kube[@]}" create configmap issuer-ca --from-file="ca.pem=$state/ca.pem"
-"${kube[@]}" create configmap issuer-jwks --from-file="jwks.json=$state/jwks.json"
-"${kube[@]}" create secret generic coordinator-config --from-file="$state/config.json" --from-file="$state/coordinator-signing.key"
+"${kube[@]}" create configmap issuer-jwks --from-file="jwks.json=$state/jwks.json" --from-file="test/control/staging-incident-receiver.mjs"
+"${kube[@]}" create secret generic staging-receiver-key --from-file="$state/receiver-signing.key"
+"${kube[@]}" create secret generic coordinator-config --from-file="$state/config.json" --from-file="$state/coordinator-signing.key" \
+  --from-file="$state/trust-integrations.json"
 "${kube[@]}" apply -f - <<YAML
 apiVersion: apps/v1
 kind: Deployment
@@ -92,27 +105,24 @@ spec:
         - name: issuer
           image: "$image"
           imagePullPolicy: IfNotPresent
-          command: ["node", "-e"]
-          args:
-            - |
-              const { readFileSync } = require('node:fs');
-              require('node:https').createServer({
-                cert: readFileSync('/tls/tls.crt'),
-                key: readFileSync('/tls/tls.key')
-              }, (req, res) => {
-                if (req.url !== '/jwks.json') return res.writeHead(404).end();
-                res.writeHead(200, {'content-type': 'application/json'}).end(readFileSync('/issuer/jwks.json'));
-              }).listen(8443, '0.0.0.0');
+          command: ["node", "--preserve-symlinks-main", "/app/test/control/staging-incident-receiver.mjs"]
+          args: ["/app/test/control/jwks.json", "/tls/tls.crt", "/tls/tls.key", "/receiver/receiver-signing.key"]
+          env:
+            - {name: TRUSTSPAN_ROUTING_SOURCE, value: "${GITHUB_SHA:-}"}
+            - name: TRUSTSPAN_RECEIVER_POD
+              valueFrom: {fieldRef: {fieldPath: metadata.uid}}
           ports: [{containerPort: 8443}]
           readinessProbe:
             tcpSocket: {port: 8443}
             periodSeconds: 2
           volumeMounts:
-            - {name: keys, mountPath: /issuer, readOnly: true}
+            - {name: keys, mountPath: /app/test/control, readOnly: true}
             - {name: tls, mountPath: /tls, readOnly: true}
+            - {name: receiver, mountPath: /receiver, readOnly: true}
       volumes:
         - {name: keys, configMap: {name: issuer-jwks}}
         - {name: tls, secret: {secretName: issuer-tls}}
+        - {name: receiver, secret: {secretName: staging-receiver-key}}
 ---
 apiVersion: v1
 kind: Service
@@ -124,10 +134,23 @@ spec:
 YAML
 
 chart=(--set "image=$image" --set configSecret=coordinator-config --set tlsSecret=coordinator-tls --set issuerCAConfigMap=issuer-ca)
+if [[ -n "${TRUSTSPAN_ROUTING_EVIDENCE:-}" ]]; then
+  "${kube[@]}" create secret generic coordinator-integrations --from-literal=FIXTURE_DISCOVERY_TOKEN=fixture-only
+  chart+=(--set trustIntegrations.enabled=true --set trustIntegrations.credentialsSecret=coordinator-integrations)
+fi
 helm lint "$chart_path" "${chart[@]}"
-"${kube[@]}" rollout status deployment/issuer --timeout=120s
+wait_for_deployment() {
+  local deployment="$1"
+  if ! "${kube[@]}" rollout status "deployment/$deployment" --timeout=120s; then
+    "${kube[@]}" get pods -o wide || true
+    "${kube[@]}" logs "deployment/$deployment" --tail=40 || true
+    "${kube[@]}" logs "deployment/$deployment" --previous --tail=40 || true
+    return 1
+  fi
+}
+wait_for_deployment issuer
 helm upgrade --install coordinator "$chart_path" --kube-context "$context" --namespace "$ns" "${chart[@]}"
-"${kube[@]}" rollout status deployment/coordinator --timeout=120s
+wait_for_deployment coordinator
 if [[ -n "${TRUSTSPAN_IMAGE_ARCHIVE:-}" && -n "${GITHUB_SHA:-}" ]]; then
   test "$("${kube[@]}" exec deployment/coordinator -- cat /app/SOURCE_COMMIT)" = "$GITHUB_SHA"
 fi
@@ -154,6 +177,16 @@ for subject in fixture-reviewer unassigned; do
 done
 echo 'The packaged coordinator started on Kubernetes with a persistent database and enforced the enrolled HTTPS identity.'
 
+if [[ -n "${TRUSTSPAN_ROUTING_EVIDENCE:-}" ]]; then
+  "${kube[@]}" exec -i deployment/coordinator -- node --input-type=module < test/control/seed-upgrade-workflow.mjs > "$state/workflow-binding.json"
+  NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs open "$state" 28788
+  NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-incident-routing.mjs wait "$state" trust-incident-opened
+  NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs recover "$state" 28788
+  NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-incident-routing.mjs wait "$state" trust-incident-recovered
+  "${kube[@]}" logs deployment/issuer > "$state/receiver-receipts.jsonl"
+  node test/control/staging-incident-routing.mjs assemble "$state" "$GITHUB_SHA" > "$TRUSTSPAN_ROUTING_EVIDENCE"
+fi
+
 if [[ -n "${TRUSTSPAN_BASELINE_ARCHIVE:-}" ]]; then
   kill "$forward"
   wait "$forward" 2>/dev/null || true
@@ -169,7 +202,7 @@ if [[ -n "${TRUSTSPAN_BASELINE_ARCHIVE:-}" ]]; then
     "${upgrade_chart[@]}" --set "image=$baseline_image"
 
   start_upgrade_forward() {
-    "${kube[@]}" rollout status deployment/coordinator-upgrade --timeout=120s
+    wait_for_deployment coordinator-upgrade
     "${kube[@]}" port-forward --address 127.0.0.1 deployment/coordinator-upgrade 28789:8788 > "$state/upgrade-forward.log" 2>&1 &
     forward=$!
     curl "${curl_options[@]}" --fail --retry 8 --retry-delay 1 --retry-connrefused https://localhost:28789/health | jq -e '.status == "ready"'
