@@ -15,6 +15,8 @@ import { approvalRequest, hash } from '../src/release-state.mjs';
 import { approveRestoration, restorationRequest, resumeRestoration, verifyMonitoringRestoreSet } from '../src/release-restore.mjs';
 import { ReleaseStore } from '../src/release-store.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
+import { RiskRecommendations } from '../src/trust-risk.mjs';
+import { TrustRollouts } from '../src/trust-rollouts.mjs';
 import { compareEvidenceRetention, profileEvidenceRetention, verifyEvidenceRetention } from '../src/trust-retention.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
 import { startEstateNotificationReceiver } from './control/estate-restore.mjs';
@@ -375,6 +377,8 @@ try {
     operation: passing ? 'passed' : 'unverified', detail: passing ? 'Payment authorized' : 'TLS certificate rejected',
   }, observer.privateKey);
   trust.observe(targetId, workflow.id, signedCheck(monitoringAt + 1, true), monitoringAt + 1);
+  new TrustRollouts(store, trust);
+  new RiskRecommendations(trust);
   const earlierBackup = join(root, 'earlier-evidence.sqlite');
   const earlierProof = await snapshotDatabase(database, earlierBackup);
   trust.observe(targetId, workflow.id, signedCheck(monitoringAt + 2, false), monitoringAt + 2);
@@ -481,7 +485,9 @@ try {
     '--snapshot', settled, '--sha256', settledProof.sha256, '--before', before], { encoding: 'utf8' });
   const report = JSON.parse(result);
   const profile = verifyEvidenceRetention(report, scope);
+  assert.equal(profile.profileVersion, 2);
   assert.equal(profile.counts['workflow-checks'].all.records, 3);
+  assert.deepEqual(profile.counts['advisory-decisions'].all, { records: 0, bytes: 0 });
   assert.equal(profile.counts['workflow-checks'].older.records, 2);
   assert.equal(profile.counts['incident-actions'].all.records, 2);
   assert.ok(!Object.hasOwn(profile.counts['incident-actions'], 'older'));
@@ -518,6 +524,17 @@ try {
   const differentTables = compareEvidenceRetention(seal(olderProfile, coordinator.privateKey), report, scope);
   assert.equal(differentTables.countsDelta['runtime-batches'], null);
   assert.equal(differentTables.storedPayloadBytesDelta, null);
+  const versionOne = openSignedEnvelope(earlierReport, 'trust-evidence-footprint', [scope.coordinator]).payload;
+  delete versionOne.profileVersion;
+  for (const family of ['rollout-promotion-decisions', 'rollout-dispatch-decisions', 'rollout-completions', 'advisory-decisions']) {
+    delete versionOne.counts[family];
+  }
+  const archivedProfile = seal(versionOne, coordinator.privateKey);
+  assert.equal(verifyEvidenceRetention(archivedProfile, scope).profileVersion, undefined);
+  const mixed = compareEvidenceRetention(archivedProfile, report, scope);
+  assert.equal(mixed.countsDelta['workflow-checks'].all.records, 2);
+  assert.equal(mixed.countsDelta['rollout-dispatch-decisions'], null);
+  assert.equal(mixed.storedPayloadBytesDelta, null);
   const altered = openSignedEnvelope(report, 'trust-evidence-footprint', [scope.coordinator]).payload;
   altered.counts['workflow-checks'].older.records = 4;
   assert.throws(() => verifyEvidenceRetention(seal(altered, coordinator.privateKey), scope), /Older records cannot exceed/);
