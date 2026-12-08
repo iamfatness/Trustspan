@@ -72,6 +72,8 @@ node src/trust-retention.mjs verify --report evidence-footprint.json \
   --verification verification.json --snapshot release-backup.sqlite
 ```
 
+Add `--workflow partner-order` to `profile` to measure one confirmed workflow within the selected target. Version 4 signs the workflow ID and its confirmed revision from the backup, and includes the retained records across that workflow's revisions. It attributes historical incident actions and checkpoints through their saved incident events. The offline verifier checks the revision and recounts the selected workflow from the same backup. Compare two snapshots of the same workflow to see its net evidence growth and the confirmed revision at each checkpoint. [Workflow retention requirement](must-have-features.md#p2--enterprise-qualification-and-scale)
+
 With the snapshot and the trusted public verification configuration, a reviewer can check the signature and digest and recompute every count read-only without the coordinator signing key. `snapshotVerified` confirms the recount, and `snapshotBytes` reports the precise size of the whole backup file. The `verify` command can also validate the signed report on its own. Missing tables are reported as null for older snapshots. The evidence counts cover the named workflow tables and exclude SQLite pages and indexes, released artifacts, and records already removed by the runtime telemetry lifecycle. Use multiple pilot snapshots and restore timings to set capacity and retention objectives. A cutoff in this report is a measurement boundary. [M5 acceptance](trust-observability-plan.md#delivery-sequence)
 
 To measure net change for one target, use the same cutoff when profiling the two backups. Compare the independently captured backups in capture order. The output records the input snapshot and report digests, then subtracts the earlier record and payload byte counts from the later ones.
@@ -84,7 +86,7 @@ node src/trust-retention.mjs compare --earlier earlier-footprint.json \
 
 A comparison with both snapshots verifies the two profiles against the underlying backups and reports the whole-file `snapshotBytesDelta` alongside the target-scoped payload change. A missing table or a category absent from an archived profile yields a null comparison for that category. The combined payload byte change is null when the profile versions or table availability differ. Different cutoffs still allow total counts to be compared, with the older-record comparison left null. Use the backup capture times and restore timings from the pilot when sizing capacity. Profile timestamps record when reports were generated.
 
-To reproduce the synthetic backup comparison from the candidate, run `test/release-backup.mjs` with `TRUSTSPAN_FOOTPRINT_EVIDENCE` set to an output directory. The fixture saves both backups, signed profiles, and their public verification configuration.
+To reproduce the synthetic backup comparison from the candidate, run `test/release-backup.mjs` with `TRUSTSPAN_FOOTPRINT_EVIDENCE` set to an output directory. The fixture saves both backups, the target and checkout profiles, and their public verification configuration.
 
 ## Resume a monitoring-only coordinator
 
