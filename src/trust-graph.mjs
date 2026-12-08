@@ -530,17 +530,18 @@ export function verifyTargetGraphImpact(payload, scope) {
   assert.equal(typeof payload.truncated, 'boolean');
   assert.deepEqual(payload.records[0].input, payload.input);
   const workflows = new Set();
-  let affected = 0;
+  const workflowDependencies = [];
   for (const item of payload.records) {
     assert.ok(!workflows.has(item.graph.workflow), 'The graph report repeats a workflow');
     workflows.add(item.graph.workflow);
     assert.deepEqual(item.input, { ...payload.input, revision: item.graph.revision });
     const valid = verifyGraphImpact({ ...item, kind: 'trust-graph-impact', at: payload.at }, scope);
-    if (valid.rootAffected) affected++;
+    if (valid.workflowDependency) workflowDependencies.push(valid.workflowDependency);
     if (valid.truncated) assert.ok(payload.truncated);
   }
   verifyQueryMeasurement(payload.queryMeasurement, payload.records.map(record => record.graph), payload.scanned);
-  return { kind: payload.kind, scanned: payload.scanned, matched: payload.records.length, affectedWorkflows: affected,
+  return { kind: payload.kind, scanned: payload.scanned, matched: payload.records.length, affectedWorkflows: workflowDependencies.length,
+    workflowDependencies,
     truncated: payload.truncated, at: payload.at, ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }) };
 }
 
@@ -844,8 +845,12 @@ export function verifyGraphImpact(payload, scope) {
   }
   assert.deepEqual(result, traverseGraph(graph, input), 'Graph traversal differs from the signed dependency snapshot');
   verifyQueryMeasurement(payload.queryMeasurement, [graph], 1);
+  const matchesByConfidence = { confirmed: 0, potential: 0, unknown: 0 };
+  for (const match of result.matches) matchesByConfidence[match.confidence]++;
+  const root = input.direction === 'consumers' && result.matches.find(match => match.node.id === graph.root);
+  const workflowDependency = root ? { workflow: graph.workflow, confidence: root.confidence, owner: root.owner, route: root.route } : null;
   return { kind: payload.kind, workflow: graph.workflow, revision, direction: input.direction, affected: result.matches.length,
-    rootAffected: result.rootAffected, truncated: result.truncated, at,
+    rootAffected: result.rootAffected, matchesByConfidence, workflowDependency, truncated: result.truncated, at,
     ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }) };
 }
 

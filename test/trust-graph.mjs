@@ -130,6 +130,12 @@ assert.equal(study.alternatives[0].alternative.ref, replacement.ref);
 assert.ok(study.gaps.some(item => item.reason === 'External dependencies are unverified'));
 const verifiedStudy = verifyTrustExport(study.evidence, 'trust-graph-impact', scope, new Map(), start + 10);
 assert.equal(verifiedStudy.rootAffected, true);
+assert.deepEqual(verifiedStudy.matchesByConfidence, { confirmed: study.matches.filter(match => match.confidence === 'confirmed').length,
+  potential: study.matches.filter(match => match.confidence === 'potential').length,
+  unknown: study.matches.filter(match => match.confidence === 'unknown').length });
+assert.ok(verifiedStudy.matchesByConfidence.unknown > 0);
+assert.deepEqual(verifiedStudy.workflowDependency, { workflow: 'checkout', confidence: 'confirmed', owner,
+  route: study.matches.find(match => match.node.id === active.root).route });
 assert.deepEqual(verifiedStudy.queryMeasurement, study.queryMeasurement);
 assert.equal(verifiedStudy.queryMeasurement.includedNodes, active.nodes.length);
 assert.equal(verifiedStudy.queryMeasurement.includedEdges, active.edges.length);
@@ -140,6 +146,8 @@ assert.deepEqual(targetStudy.workflows.map(item => [item.workflow, item.matches.
   [['checkout', 'confirmed'], ['returns', 'potential']]);
 const verifiedTarget = verifyTrustExport(targetStudy.evidence, 'trust-target-graph-impact', scope, new Map(), start + 10);
 assert.equal(verifiedTarget.affectedWorkflows, 2);
+assert.deepEqual(verifiedTarget.workflowDependencies.map(({ workflow, confidence, owner }) => [workflow, confidence, owner.id]),
+  [['checkout', 'confirmed', 'ops'], ['returns', 'potential', 'ops']]);
 assert.deepEqual(verifiedTarget.queryMeasurement, targetStudy.queryMeasurement);
 assert.equal(verifiedTarget.queryMeasurement.scannedWorkflows, 2);
 assert.equal(verifiedTarget.queryMeasurement.includedEdges, targetStudy.workflows.reduce((count, workflow) => count + workflow.edges.length, 0));
@@ -190,6 +198,8 @@ assert.ok(limitedReport.gaps.some(item => item.node === limited.root && item.sou
 assert.equal(verifyTrustExport(limitedReport.evidence, 'trust-graph-impact', scope, new Map(), start + 19).rootAffected, true);
 const stale = reviewAt(60_018);
 assert.equal(stale.matches.find(match => match.node.id === active.root).confidence, 'unknown');
+const staleSummary = verifyTrustExport(stale.evidence, 'trust-graph-impact', scope, new Map(), start + 60_018);
+assert.equal(staleSummary.workflowDependency.confidence, 'unknown');
 const adapterDirectory = mkdtempSync(join(tmpdir(), 'trustspan-graph-adapter-'));
 try {
   const signingKeyFile = join(adapterDirectory, 'adapter-key.pem');
