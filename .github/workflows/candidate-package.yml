@@ -276,11 +276,10 @@ jobs:
             test/control/coordinator-upgrade.mjs verify - "$GITHUB_SHA" --require-workflow < "$RUNNER_TEMP/coordinator-upgrade.json"
       - name: Verify installed incident routing offline
         run: |
-          docker run --rm --pull never --network none --read-only \
+          docker run --rm -i --pull never --network none --read-only \
             --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
-            --mount "type=bind,src=$RUNNER_TEMP/staging-incident-routing.json,dst=/routing.json,readonly" \
             --workdir /kit --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
-            test/control/staging-incident-routing.mjs verify /routing.json "$GITHUB_SHA"
+            test/control/staging-incident-routing.mjs verify - "$GITHUB_SHA" < "$RUNNER_TEMP/staging-incident-routing.json"
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-staging-incident-routing

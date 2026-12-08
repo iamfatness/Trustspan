@@ -108,5 +108,5 @@ if (mode === 'wait') {
   verify(packet, source);
   console.log(JSON.stringify(packet));
 } else {
-  console.log(JSON.stringify(verify(read(file), source)));
+  console.log(JSON.stringify(verify(read(file === '-' ? 0 : file), source)));
 }
