@@ -692,6 +692,10 @@ node src/trust-cbom-coverage.mjs cbom-evidence.json workflow-health.json verific
 
 To replay the SSH review with fixture evidence, download `ssh-workflow.json` or `ssh-host-ca.json` from the `trustspan-ssh-workflow` CI artifact. Export `.recovered.inventory`, `.recovered.report`, and `.verification` into the three input files. Use the `hostRejected`, `userRejected`, or `declared` snapshot where present to compare coverage before recovery.
 
+For enrolled Envoy mTLS sources, the coverage command checks both the client and its verified issuer against the same collector-signed event. It verifies the workflow, policy, live lane, observer, signing key, and freshness before accepting dependency links. An enrolled source without an eligible peer reports Unknown. An older export with peer claims and no collector receipts reports unverified coverage. Source status and truncation remain as reported by the coordinator, and the peer checks leave business outcome and active TLS probe coverage independent.
+
+Replay the Envoy fixture with the `.inventory`, `.health`, and `.verification` fields of `envoy-mtls.json` from the `trustspan-envoy-mtls` CI artifact. [TO-12 acceptance](trust-observability-spec.md#functional-requirements) · [Trust Observability plan](trust-observability-plan.md)
+
 The inventory also shows separately signed verifier decisions, including denials, stale evidence, and retired-credential checks. The workflow coverage command verifies each credential reference, its role, and its decision against the signed probe and verifier receipts. Runtime dependencies require a fresh probe and a fresh accepted operation decision. Denied and retired-credential checks remain visible as evidence. Artifact releases show candidate and recovery admission decisions alongside independently observed installed bytes. A current matching installed digest is linked to its enrolled workflow revision and path. The portable BOM uses opaque references for credential and artifact identifiers.
 
 ### Measure cryptographic transitions

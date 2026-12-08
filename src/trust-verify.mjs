@@ -15,7 +15,7 @@ import { verifyIncidentAssignments } from './trust-incident-assignment.mjs';
 import { verifyCbom } from './trust-cbom.mjs';
 import { consumerAssociation, verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
 import { compliantRotationLive, exceptionRequest, orderRequest, rotationExposures, verifyRotationAuthorization } from './trust-emergency.mjs';
-import { verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
+import { validateTelemetryRules, verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
 import { verifyGraphImpact, verifyTargetGraphImpact } from './trust-graph.mjs';
 import { azureVersionClients, issuerClientState, verifyIssuerApproval } from './trust-issuer-actions.mjs';
 import { verifyCertificateTransparencyReport } from './trust-certificate-transparency.mjs';
@@ -102,6 +102,11 @@ function verifyPaths(paths, scope, expected) {
     scope.trust.evidenceKeys, vantages) : {};
   const decisions = expected.requiredDecisions ? validateDecisionRequirements(expected.requiredDecisions, paths.map(item => item.path),
     scope.trust.evidenceKeys, vantages, outcomes) : {};
+  if (Object.hasOwn(expected, 'requiredTelemetry')) {
+    const reserved = new Set([...Object.values(vantages).flat().map(item => item.signer),
+      ...Object.values(decisions).map(item => item.signer), ...Object.values(outcomes).map(item => item.signer)]);
+    validateTelemetryRules(expected.requiredTelemetry, paths.map(item => item.path), scope.trust.evidenceKeys, vantages, reserved);
+  }
   function verifyCheck(item, path, location) {
     assert.equal(item.vantage, location?.id, 'Location projection differs from the required location');
     if (!item.evidence) {

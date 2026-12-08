@@ -207,17 +207,31 @@ export class TrustTelemetry {
     }));
   }
 
-  verifiedPeers(workflow, scope, now) {
-    const query = this.db.prepare(`SELECT json_extract(document,'$.tlsPeer.certificateSha256') AS certificateSha256,
-      json_extract(document,'$.tlsPeer.verifiedIssuerSha256') AS verifiedIssuerSha256,
-      max(occurred_at) AS observedAt FROM trust_runtime_events
-      WHERE scope=? AND workflow=? AND version=? AND source=? AND stream=? AND occurred_at>=?
-        AND occurred_at<=? AND received_at<=? AND result='passed' AND json_type(document,'$.tlsPeer')='object'
-      GROUP BY certificateSha256,verifiedIssuerSha256 ORDER BY observedAt DESC, certificateSha256, verifiedIssuerSha256 LIMIT 21`);
+  verifiedPeers(workflow, scope, now, includeReceipts = false) {
+    const query = this.db.prepare(`WITH peers AS (
+      SELECT json_extract(e.document,'$.tlsPeer.certificateSha256') AS certificateSha256,
+        json_extract(e.document,'$.tlsPeer.verifiedIssuerSha256') AS verifiedIssuerSha256, e.occurred_at AS observedAt, e.event, e.batch
+      FROM trust_runtime_events e JOIN trust_runtime_batches b
+        ON b.scope=e.scope AND b.workflow=e.workflow AND b.source=e.source AND b.batch=e.batch
+      WHERE e.scope=? AND e.workflow=? AND e.version=? AND e.source=? AND e.stream=? AND e.occurred_at>=?
+        AND e.occurred_at<=? AND e.received_at<=? AND e.result='passed' AND b.observed_at<=? AND json_type(e.document,'$.tlsPeer')='object'
+    ), ranked AS (
+      SELECT *, row_number() OVER (PARTITION BY certificateSha256,verifiedIssuerSha256 ORDER BY observedAt DESC,event) AS rank FROM peers
+    ) SELECT * FROM ranked WHERE rank=1 ORDER BY observedAt DESC,certificateSha256,verifiedIssuerSha256 LIMIT 21`);
+    const batch = includeReceipts && this.db.prepare('SELECT document FROM trust_runtime_batches WHERE scope=? AND workflow=? AND source=? AND batch=?');
     return this.peerSources(workflow, scope, now).flatMap(({ rule, status, keys }) => {
-      const rows = query.all(...keys);
+      const rows = query.all(...keys, date(now));
+      const selected = rows.slice(0, 20);
+      const batches = new Map();
+      if (batch) {
+        for (const row of selected) if (!batches.has(row.batch)) {
+          batches.set(row.batch, { receipt: JSON.parse(batch.get(scope, workflow.id, rule.source, row.batch).document), events: [] });
+        }
+        for (const row of selected) batches.get(row.batch).events.push(row.event);
+      }
       return rows.length ? [{ path: rule.path, vantage: rule.vantage, source: rule.source, status,
-        truncated: rows.length > 20, peers: rows.slice(0, 20).map(row => ({ ...row })) }] : [];
+        truncated: rows.length > 20, peers: selected.map(({ certificateSha256, verifiedIssuerSha256, observedAt }) =>
+          ({ certificateSha256, verifiedIssuerSha256, observedAt })), ...(batch && { batches: [...batches.values()] }) }] : [];
     });
   }
 
@@ -330,6 +344,30 @@ function verifyCoverageReceipt(document, report, rule, scope) {
   }
   assert.ok(payload.observedAt >= report.since && payload.observedAt <= report.at, 'Runtime coverage receipt is outside the monitoring interval');
   return payload;
+}
+
+export function verifyCbomPeerBatches(batches, health, rule, scope, at) {
+  assert.ok(Array.isArray(batches) && batches.length > 0 && batches.length <= 20, 'Invalid CBOM mTLS receipt count');
+  const peers = [];
+  const seenBatches = new Set();
+  const seenPeers = new Set();
+  for (const { receipt, events } of batches) {
+    const batch = verifyCoverageReceipt(receipt, { ...health, at }, rule, scope);
+    assert.ok(batch && !seenBatches.has(batch.batchSha256), 'Missing or duplicate CBOM mTLS receipt');
+    seenBatches.add(batch.batchSha256);
+    assert.ok(Array.isArray(events) && events.length && peers.length + events.length <= 20, 'Invalid CBOM mTLS event count');
+    for (const id of events) {
+      const event = batch.events.find(item => item.id === id);
+      assert.ok(event?.tlsPeer && classification(rule, event).result === 'passed', 'CBOM mTLS receipt lacks an accepted peer');
+      assert.ok(event.at >= health.since && Date.parse(at) - Date.parse(event.at) < rule.heartbeatSeconds * 1000,
+        'CBOM mTLS event is outside the current monitoring window');
+      const peer = hash(event.tlsPeer);
+      assert.ok(!seenPeers.has(peer), 'Duplicate CBOM mTLS peer');
+      seenPeers.add(peer);
+      peers.push({ ...event.tlsPeer, observedAt: event.at });
+    }
+  }
+  return peers;
 }
 
 function verifyAnomaly(signal, report, rule, scope) {

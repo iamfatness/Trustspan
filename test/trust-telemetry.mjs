@@ -11,7 +11,8 @@ import { TrustOperations } from '../src/trust-operations.mjs';
 import { signTelemetry, telemetryProfiles } from '../src/trust-telemetry.mjs';
 import { telemetryBatch, readTelemetrySource } from '../src/trust-telemetry-collector.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
-import { inventoryCbom } from '../src/trust-cbom.mjs';
+import { inventoryCbom, signCbom } from '../src/trust-cbom.mjs';
+import { verifyCbomCoverage } from '../src/trust-cbom-coverage.mjs';
 import { currentImpactSubjects, impactReport } from '../src/trust-impact.mjs';
 import { runEnvoyMtls } from './control/envoy-mtls.mjs';
 
@@ -198,7 +199,9 @@ const rehearsalCertificate = hash('rehearsal client leaf');
 ingest('tls', [{ ...livePeer, id: hash('rehearsal peer'), tlsPeer: {
   ...livePeer.tlsPeer, certificateSha256: rehearsalCertificate,
 } }], 30_032, 'complete', { lane: 'rehearsal' });
-const inventoryAt = offset => inventoryCbom(trust, { map: () => ({ certificates: [] }) }, target, start + offset);
+const emptyInventory = { map: () => ({ certificates: [] }) };
+const inventoryAt = (offset, includePeerReceipts) =>
+  inventoryCbom(trust, emptyInventory, target, start + offset, undefined, undefined, includePeerReceipts);
 const currentInventory = inventoryAt(30_032);
 const storefront = currentInventory.rows.find(row => row.vantage === 'storefront');
 assert.deepEqual(storefront.peerEvidence[0].peers, [{ certificateSha256, verifiedIssuerSha256, observedAt: livePeer.at }]);
@@ -211,6 +214,47 @@ assert.ok(peerComponents.every(item => currentInventory.bom.dependencies.some(ed
 assert.doesNotMatch(JSON.stringify(currentInventory), new RegExp(rehearsalCertificate));
 assert.equal(inventoryAt(30_030).rows.some(row => row.peerEvidence), false, 'Exclude evidence received after export time');
 assert.equal(inventoryAt(60_032).rows.some(row => row.peerEvidence), false, 'Exclude stale evidence');
+const signedInventory = inventoryAt(30_032, true);
+const inventoryHealth = trust.healthReport(target, workflow.id, start + 30_032);
+const cbom = signCbom(signedInventory.bom, scope, signedInventory.mtlsReceipts);
+const covered = verifyCbomCoverage(cbom, inventoryHealth, scope);
+assert.equal(covered.pairs[0].tlsCoverage, 'unknown', 'Passive mTLS evidence cannot fill active TLS probe coverage');
+assert.equal(covered.pairs[0].mtls.peersVerified, 1);
+assert.equal(covered.pairs[0].mtls.sources[0].status, 'verified-observations');
+assert.equal(covered.pairs[0].mtls.sources[0].reportedStatus, 'partial');
+const legacyCbom = signCbom(currentInventory.bom, scope);
+assert.deepEqual(verifyCbomCoverage(legacyCbom, inventoryHealth, scope).pairs[0].mtls, { peersVerified: 0, status: 'unverified' });
+const staleInventory = inventoryAt(60_032, true);
+const staleHealth = trust.healthReport(target, workflow.id, start + 60_032);
+assert.deepEqual(verifyCbomCoverage(signCbom(staleInventory.bom, scope, staleInventory.mtlsReceipts), staleHealth, scope)
+  .pairs[0].mtls.sources, [{ source: 'tls-east', status: 'unknown', peersVerified: 0 }]);
+
+function rejectCbom(change, reason) {
+  const payload = openSignedEnvelope(cbom, 'trust-cbom', [coordinator.publicKey]).payload;
+  change(payload);
+  assert.throws(() => verifyCbomCoverage(seal(payload, coordinator.privateKey), inventoryHealth, scope), reason);
+}
+rejectCbom(payload => { payload.mtlsReceipts = []; }, /mTLS source receipts differ/);
+rejectCbom(payload => { payload.mtlsReceipts[0].source = 'another-collector'; }, /source is unenrolled/);
+rejectCbom(payload => { payload.mtlsReceipts[0].batches[0].events = [hash('different event')]; }, /lacks an accepted peer/);
+const replaceReceipt = (payload, change) => {
+  const batch = payload.mtlsReceipts[0].batches[0];
+  const statement = openSignedEnvelope(batch.receipt, 'workflow-telemetry', [adapter.publicKey]).payload;
+  change(statement);
+  batch.receipt = signTelemetry(statement, adapter.privateKey);
+};
+rejectCbom(payload => replaceReceipt(payload, statement => { statement.lane = 'rehearsal'; }), /outside the report scope/);
+rejectCbom(payload => replaceReceipt(payload, statement => { statement.vantage = 'another-observer'; }), /outside the report scope/);
+rejectCbom(payload => replaceReceipt(payload, statement => { statement.events[0].at = at(1); }), /outside the current monitoring window/);
+rejectCbom(payload => {
+  const property = payload.bom.services[0].properties.find(item => item.name === 'trustspan:mtls-verified-peer');
+  const pair = JSON.parse(property.value);
+  property.value = JSON.stringify({ ...pair, client: pair.verifiedIssuer, verifiedIssuer: pair.client });
+}, /peer pairs differ from signed telemetry/);
+rejectCbom(payload => {
+  const edge = payload.bom.dependencies[0];
+  edge.dependsOn = edge.dependsOn.filter(ref => !ref.startsWith('urn:trustspan:certificate:'));
+}, /certificate dependencies differ/);
 const topology = { map: () => ({ revision: hash('mesh fixture topology'), certificates: [], corrections: [], services: [], workflows: graph.workflows }) };
 const subject = id => ({ kind: 'certificate', id });
 const impactAt = (id, now) => impactReport(trust, topology, target, subject(id), now);
@@ -248,9 +292,14 @@ if (process.argv.includes('--envoy')) {
   assert.equal(observed.events.find(item => item.outcome === 'failed').tlsPeer, undefined);
   const leaf = assertImpact(accepted.peerFingerprint, 'client', now);
   const issuer = assertImpact(accepted.verifiedIssuerFingerprint, 'verified-issuer', now);
+  const inventory = inventoryAt(now - start, true);
+  const inventoryProof = signCbom(inventory.bom, scope, inventory.mtlsReceipts);
+  const health = trust.healthReport(target, workflow.id, now);
+  assert.equal(verifyCbomCoverage(inventoryProof, health, scope).pairs[0].mtls.peersVerified, 1);
   if (process.env.TRUSTSPAN_MTLS_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_MTLS_EVIDENCE, JSON.stringify({
     scope: 'Disposable loopback Envoy listener with fixture certificates and a scoped checkout workflow',
-    envoy: { version, image }, verification, leafImpact: leaf.evidence, issuerImpact: issuer.evidence,
+    evidenceClass: 'fixture', sourceCommit: process.env.GITHUB_SHA ?? null,
+    envoy: { version, image }, verification, leafImpact: leaf.evidence, issuerImpact: issuer.evidence, inventory: inventoryProof, health,
   }, null, 2) + '\n');
   console.log('Verified live Envoy client and issuer fingerprints, reported handshake rejection, and signed workflow ownership.');
 }
@@ -287,7 +336,7 @@ assert.ok(!verifiedAfterGap.signalLatency.some(item => item.source === 'artifact
 assert.equal(verifiedAfterGap.unmeasuredAnomalies, 1);
 if (process.env.TRUSTSPAN_RUNTIME_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_RUNTIME_EVIDENCE, JSON.stringify({
   scope: 'Synthetic checkout activity, fixture Grail queries, and isolated Teams receiver',
-  verification, anomaly: report.evidence, sourceOutage: sourceOutage.evidence,
+  verification, anomaly: report.evidence, sourceOutage: sourceOutage.evidence, inventory: cbom, health: inventoryHealth,
 }, null, 2) + '\n');
 db.close();
 console.log('Verified normalized runtime signals, scoped operation correlation, heartbeat and threshold rules, deduplication, Grail collection, and Teams routing.');
