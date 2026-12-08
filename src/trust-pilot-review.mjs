@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { digest, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
-import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
+import { hash, identifier, releaseId, requireShape, sha256 } from './release-state.mjs';
 import { verifyCbomCoverage } from './trust-cbom-coverage.mjs';
 import { reviewPilotConnectors, verifyPilotConnectorEntry } from './trust-discovery.mjs';
 import { assertPilotIncidentResponse, verifyIncidentMetrics } from './trust-incident-metrics.mjs';
@@ -86,10 +86,17 @@ function openPilotEnrollment(document, scope) {
   requireShape(payload, ['schemaVersion', 'kind', 'enrollment', 'evidenceClass', 'workflowOwner', 'authorizationSha256', 'approvedAt',
     ...(Object.hasOwn(payload, 'preflightSha256') ? ['preflightSha256'] : []),
     ...(Object.hasOwn(payload, 'preflightNotBefore') ? ['preflightNotBefore'] : []),
+    ...(Object.hasOwn(payload, 'partnerRelationship') ? ['partnerRelationship'] : []),
     ...(Object.hasOwn(payload, 'destinations') ? ['destinations'] : []),
     ...(Object.hasOwn(payload, 'approvedOrder') ? ['approvedOrder'] : []),
     ...(Object.hasOwn(payload, 'coordinatorBuild') ? ['coordinatorBuild'] : [])]);
   if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
+  if (Object.hasOwn(payload, 'partnerRelationship')) {
+    const { partnerRelationship } = payload;
+    requireShape(partnerRelationship, ['from', 'to', 'typeId']);
+    for (const id of Object.values(partnerRelationship)) assert.match(id, releaseId, 'Use lowercase ServiceNow sys IDs');
+    assert.notEqual(partnerRelationship.from, partnerRelationship.to, 'The partner relationship requires distinct CIs');
+  }
   if (Object.hasOwn(payload, 'approvedOrder')) {
     const { approvedOrder } = payload;
     const hasFailureOperation = Object.hasOwn(approvedOrder, 'failureOperationSha256');
@@ -125,6 +132,7 @@ function openPilotEnrollment(document, scope) {
   assert.ok(['fixture', 'owned-staging', 'live-customer'].includes(payload.evidenceClass), 'Unknown pilot evidence class');
   if (payload.evidenceClass === 'live-customer') {
     assert.ok(payload.enrollment.controlOutcome, 'Live pilot enrollment requires an approved control application outcome');
+    assert.ok(payload.partnerRelationship, 'Live pilot enrollment requires a reviewed ServiceNow partner relationship');
   }
   assert.ok(typeof payload.workflowOwner === 'string' && /^[^\x00-\x1f\x7f]{1,160}$/.test(payload.workflowOwner) &&
     payload.workflowOwner.trim() === payload.workflowOwner, 'Supply the accountable workflow owner reference');
@@ -143,6 +151,7 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
   requireShape(plan, ['enrollment', 'evidenceClass', 'workflowOwner', 'authorizationSha256',
     ...(Object.hasOwn(plan, 'preflightSha256') ? ['preflightSha256'] : []),
     ...(Object.hasOwn(plan, 'preflightNotBefore') ? ['preflightNotBefore'] : []),
+    ...(Object.hasOwn(plan, 'partnerRelationship') ? ['partnerRelationship'] : []),
     ...(Object.hasOwn(plan, 'destinations') ? ['destinations'] : []),
     ...(Object.hasOwn(plan, 'approvedOrder') ? ['approvedOrder'] : []),
     ...(Object.hasOwn(plan, 'coordinatorBuild') ? ['coordinatorBuild'] : [])]);
@@ -178,7 +187,17 @@ function verifyEnrollmentInputs(approval, authorization, preflights) {
     assert.ok(!approval.preflightNotBefore || startedAt >= approval.preflightNotBefore,
       provider + ' connector preflight began before the approved capture time');
   }
-  return { ...review, ...(complete && { captureVerified: true }),
+  const approvedLink = approval.partnerRelationship;
+  let partnerRelationship;
+  if (approvedLink) {
+    const [first, ...duplicates] = review.relationshipChecks.filter(({ from, to, typeId }) =>
+      from === approvedLink.from && to === approvedLink.to && typeId === approvedLink.typeId);
+    assert.ok(first && duplicates.length === 0, 'Supply exactly one preflight check for the approved ServiceNow partner relationship');
+    assert.ok(first.status === 'observed' || approval.enrollment.manualDependency,
+      'An unverified ServiceNow partner relationship requires an approved manual dependency');
+    partnerRelationship = first;
+  }
+  return { ...review, ...(complete && { captureVerified: true }), ...(partnerRelationship && { partnerRelationship }),
     ...(approval.preflightNotBefore && { approvedCaptureNotBefore: approval.preflightNotBefore }) };
 }
 
@@ -286,6 +305,12 @@ export function verifyPilotReview(plan, {
     assert.equal(path.to.ci.support?.id?.toLowerCase(), row.supportGroupId, 'Enrolled CI support group differs from ServiceNow for the ' + role + ' path');
     return [role, { path: path.id, observer: paths[role].observer, ciId, ownerId: row.ownerId, supportGroupId: row.supportGroupId }];
   }));
+  const partnerRelationship = connectorReview?.partnerRelationship;
+  if (partnerRelationship) {
+    assert.ok(partnerRelationship.from === route.partner.from.ci?.id?.toLowerCase() &&
+      partnerRelationship.to === route.partner.to.ci?.id?.toLowerCase(),
+    'The approved ServiceNow relationship does not connect the enrolled partner CIs');
+  }
   function verifySnapshotPaths(snapshot) {
     for (const [role, pair] of Object.entries(paths)) {
       const check = checkAt(snapshot, pair);
@@ -406,11 +431,18 @@ export function verifyPilotReview(plan, {
       return [role, edge];
     }));
     assert.equal(service(graph, route.partner.to.id).owner?.id, enrollment.supportGroup);
+    if (partnerRelationship && !enrollment.manualDependency) {
+      const relationshipSha256 = hash(approval.partnerRelationship);
+      assert.ok(edges.partner.sources.some(source => source.kind === 'cmdb' && source.relationshipSha256?.includes(relationshipSha256)),
+        'The signed graph is missing ServiceNow provenance for the approved partner relationship');
+    }
     return { edges, connectorOriginsMatched,
       declaration: edges.partner.sources.find(source => source.kind === 'manual' && source.status === 'declared' && source.reference) };
   }
   const { edges, declaration: manual, connectorOriginsMatched: recoveryOriginsMatched } = verifyGraphRoute(graph);
   if (enrollment.manualDependency) assert.ok(manual, 'Missing signed operator declaration for the partner dependency');
+  if (partnerRelationship && enrollment.manualDependency) assert.ok(manual.at <= initial.at,
+    'Declare the partner relationship before the signed baseline');
   const internalObserverGap = reviewInternalObserverGap(graph, edges.internal, paths.internal, finalCheck, closure.at, scope);
 
   let pendingTraceCoverage;
@@ -467,7 +499,10 @@ export function verifyPilotReview(plan, {
     assert.ok(input.direction === 'consumers' && result.rootAffected, 'Supply a reverse impact query that reaches the pilot workflow');
     assert.equal(impactGraph.monitoringSince, graph.monitoringSince, 'Reverse impact belongs to another monitoring session');
     assert.equal(impactGraph.maxAgeSeconds, graph.maxAgeSeconds, 'Reverse impact uses a different observer freshness window');
-    impactOriginsMatched = verifyGraphRoute(impactGraph).connectorOriginsMatched;
+    const impactRoute = verifyGraphRoute(impactGraph);
+    impactOriginsMatched = impactRoute.connectorOriginsMatched;
+    if (partnerRelationship && enrollment.manualDependency) assert.equal(impactRoute.declaration?.reference, manual.reference,
+      'The reverse impact graph must retain the signed partner declaration');
     const healthAt = Date.parse(cbomCoverage.healthAt);
     const graphAt = Date.parse(impactGraph.at);
     assert.ok(graphAt >= healthAt && graphAt < healthAt + cbomCoverage.freshnessSeconds * 1000,
@@ -506,6 +541,9 @@ export function verifyPilotReview(plan, {
     ...(authorization !== undefined && { authorizationRecordVerified: true }),
     ...(approval?.preflightSha256 && { preflightSha256: approval.preflightSha256, connectorPreflightsVerified: Boolean(connectorReview) }),
     ...(connectorReview && { connectorReview: { ...connectorReview, ...connectorEntry } }),
+    ...(partnerRelationship && { partnerRelationship: { ...partnerRelationship,
+      provenance: enrollment.manualDependency ? 'signed-manual' : 'servicenow',
+      ...(enrollment.manualDependency && { declarationSha256: manual.reference }) } }),
     ...(recoveryOriginsMatched && pendingOriginsMatched && impactOriginsMatched && { connectorOriginsVerified: true }),
     ...(pathOwnership && { pathOwnership }),
     version: enrollment.version, policy: enrollment.policy, supportGroup: enrollment.supportGroup, incident: incident.id,

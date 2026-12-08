@@ -1214,6 +1214,7 @@ try {
     from: new Date().toISOString(),
     to: new Date(Date.now() + 5 * 60_000).toISOString() };
   const coordinatorBuild = readCoordinatorBuild();
+  const partnerRelationship = { from: partnerPath.from.ci.id, to: partnerPath.to.ci.id, typeId: ciId('depends') };
   const pilotPlan = {
     evidenceClass: partnerScenario.evidenceClass,
     workflowOwner: ciId('order operations'),
@@ -1221,6 +1222,7 @@ try {
     destinations,
     approvedOrder,
     preflightNotBefore: approvedOrder.from,
+    partnerRelationship,
     ...(coordinatorBuild && { coordinatorBuild }),
     enrollment: { schemaVersion: 2, targetSha256: selected.targetSha256, workflow: partnerWorkflowId,
       version: partnerWorkflow.version, policy: partnerPolicy, supportGroup: partnerOwner, outcome: partnerOutcome.assertion,
@@ -1269,6 +1271,7 @@ try {
   assert.deepEqual(enrollmentReview.approvedOrder, approvedOrder);
   assert.equal(enrollmentReview.connectorReview.ingressCorrelation, 'matched');
   assert.equal(enrollmentReview.connectorReview.traceCoverage, 'unknown');
+  assert.deepEqual(enrollmentReview.connectorReview.partnerRelationship, { ...partnerRelationship, status: 'missing' });
   assert.equal(enrollmentReview.connectorReview.captureVerified, true);
   assert.equal(enrollmentReview.connectorReview.approvedCaptureNotBefore, approvedOrder.from);
   assert.deepEqual(enrollmentReview.connectorReview.captures, { dynatrace: dynatrace.capture, serviceNow: serviceNow.capture });
@@ -1490,6 +1493,10 @@ try {
   assert.equal(pathImpactResponse.status, 200);
   const { evidence: dependencyGraph } = await pathImpactResponse.json();
   verifyTrustExport(dependencyGraph, 'trust-graph-impact', verifying);
+  const controlRelationship = { ...partnerRelationship, to: controlPath.to.ci.id };
+  const controlSources = impactGraph.edges.find(edge => edge.from === impactGraph.nodes.find(node => node.ref === controlPath.from.id)?.id &&
+    edge.to === impactGraph.nodes.find(node => node.ref === controlPath.to.id)?.id).sources;
+  assert.ok(controlSources.some(source => source.kind === 'cmdb' && source.relationshipSha256.includes(hash(controlRelationship))));
   const pilotWindow = await partnerApi('incident-window?' + new URLSearchParams({
     from: openHealth(baselineHealth).at, to: measures.verifiedRecoveryAt,
   }));
@@ -1502,6 +1509,30 @@ try {
     preflightSha256: { dynatrace: hash(pilotPreflights.dynatrace), serviceNow: hash(pilotPreflights.serviceNow) } };
   const liveEnrollment = approvePilotEnrollment(livePlan, approver.privateKey, verifying, Date.parse(approvedAt));
   const liveReviewInputs = { ...pilotSnapshots, authorization, preflights: pilotPreflights };
+  const { partnerRelationship: unusedRelationship, ...planWithoutRelationship } = livePlan;
+  assert.throws(() => approvePilotEnrollment(planWithoutRelationship, approver.privateKey, verifying, Date.parse(approvedAt)),
+    /requires a reviewed ServiceNow partner relationship/);
+  const noManualPath = { ...livePlan.enrollment, manualDependency: false };
+  const manualFlagOmitted = approvePilotEnrollment({ ...livePlan, enrollment: noManualPath }, approver.privateKey, verifying, Date.parse(approvedAt));
+  assert.throws(() => verifyPilotReview(manualFlagOmitted, liveReviewInputs, verifying),
+    /unverified ServiceNow partner relationship requires an approved manual dependency/);
+  const [controlLink, partnerLink] = serviceNow.links;
+  const reversed = { ...partnerRelationship, from: partnerRelationship.to, to: partnerRelationship.from };
+  for (const [relationship, links, enrollment, expected] of [
+    [partnerRelationship, [controlLink], livePlan.enrollment, /exactly one preflight check for the approved ServiceNow partner relationship/],
+    [partnerRelationship, [controlLink, partnerLink, partnerLink], livePlan.enrollment,
+      /exactly one preflight check for the approved ServiceNow partner relationship/],
+    [reversed, [controlLink, { ...reversed, status: 'missing' }], livePlan.enrollment,
+      /does not connect the enrolled partner CIs/],
+    [partnerRelationship, [controlLink, { ...partnerLink, status: 'observed' }], noManualPath,
+      /missing ServiceNow provenance for the approved partner relationship/],
+  ]) {
+    const preflights = { dynatrace, serviceNow: { ...serviceNow, links } };
+    const approval = approvePilotEnrollment({ ...livePlan, partnerRelationship: relationship, enrollment,
+      preflightSha256: { dynatrace: hash(dynatrace), serviceNow: hash(preflights.serviceNow) },
+    }, approver.privateKey, verifying, Date.parse(approvedAt));
+    assert.throws(() => verifyPilotReview(approval, { ...liveReviewInputs, preflights }, verifying), expected);
+  }
   const { capture: serviceNowCapture, ...serviceNowWithoutCapture } = serviceNow;
   for (const [report, expected] of [
     [serviceNowWithoutCapture, /requires recorded capture times for both connector preflights/],
@@ -1550,6 +1581,12 @@ try {
   const pilotReview = JSON.parse(execFileSync(process.execPath, fullReviewArgs, { encoding: 'utf8' }));
   assert.equal(pilotReview.connectorReview.captureVerified, true);
   assert.equal(pilotReview.connectorOriginsVerified, true);
+  assert.deepEqual(pilotReview.partnerRelationship, { ...partnerRelationship, status: 'missing',
+    provenance: 'signed-manual', declarationSha256: graphDeclaration(dependencyGraph).reference });
+  function graphDeclaration(document) {
+    const { payload: { graph } } = openSignedEnvelope(document, 'trust-graph-impact', [verifying.coordinator]);
+    return graph.edges.flatMap(edge => edge.sources).find(source => source.kind === 'manual' && source.reference);
+  }
   const implicitLiveArgs = pilotReviewArgs.map(file => file === enrollmentFile ? files('live-enrollment-scope-test.json', liveEnrollment) : file);
   const implicitLiveReview = spawnSync(process.execPath, implicitLiveArgs, { encoding: 'utf8' });
   assert.equal(implicitLiveReview.status, 2);
@@ -1784,6 +1821,7 @@ try {
   const bundleReview = JSON.parse(execFileSync(process.execPath, bundleReviewArgs, { encoding: 'utf8' }));
   assert.equal(bundleReview.completeBundleVerified, true);
   assert.equal(bundleReview.connectorOriginsVerified, true);
+  assert.deepEqual(bundleReview.partnerRelationship, pilotReview.partnerRelationship);
   assert.equal(bundleReview.incidentWindow.evidenceSha256, hash(pilotWindow));
   assertPilotApprovedDestinations(bundleReview);
   for (const kind of ['opening', 'recovery']) {
@@ -1848,6 +1886,38 @@ try {
   const pendingWithoutOrigins = editGraphImpact(pendingGraph, graph => { delete graph.connectorOriginSha256; });
   assert.throws(() => verifyPilotReview(liveEnrollment, { ...liveReviewInputs, pendingGraph: pendingWithoutOrigins }, verifying),
     /signed pilot graph is missing connector origin digests/);
+  const observedPreflights = { dynatrace, serviceNow: { ...serviceNow, links: [controlLink, { ...partnerLink, status: 'observed' }] } };
+  const observedEnrollment = approvePilotEnrollment({ ...livePlan, enrollment: noManualPath,
+    preflightSha256: { dynatrace: hash(dynatrace), serviceNow: hash(observedPreflights.serviceNow) },
+  }, approver.privateKey, verifying, Date.parse(approvedAt));
+  function addCmdbPartner(document, relationship) {
+    return editGraphImpact(document, graph => {
+      const declaration = graphDeclaration(document);
+      const partner = graph.edges.find(edge => edge.sources.some(source => source.reference === declaration.reference));
+      partner.sources.push({ name: 'cmdb', kind: 'cmdb', status: 'declared', at: null, reference: null,
+        relationshipSha256: [hash(relationship)] });
+    });
+  }
+  const currentRelationship = { ...liveReviewInputs, preflights: observedPreflights,
+    graph: addCmdbPartner(dependencyGraph, partnerRelationship), pendingGraph: addCmdbPartner(pendingGraph, partnerRelationship) };
+  assert.deepEqual(verifyPilotReview(observedEnrollment, currentRelationship, verifying).partnerRelationship,
+    { ...partnerRelationship, status: 'observed', provenance: 'servicenow' });
+  assert.throws(() => verifyPilotReview(observedEnrollment, { ...currentRelationship,
+    pendingGraph: addCmdbPartner(pendingGraph, { ...partnerRelationship, typeId: ciId('incorrect type') }),
+  }, verifying), /missing ServiceNow provenance for the approved partner relationship/);
+  const lateDeclaration = editGraphImpact(dependencyGraph, graph => {
+    const { reference } = graphDeclaration(dependencyGraph);
+    const source = graph.edges.flatMap(edge => edge.sources).find(item => item.reference === reference);
+    const { payload } = openSignedEnvelope(graph.documents[reference], 'trust-path-declaration', [verifying.coordinator]);
+    const at = new Date(Date.parse(openHealth(baselineHealth).at) + 1).toISOString();
+    const revised = seal({ ...payload, at }, coordinator.privateKey);
+    delete graph.documents[reference];
+    source.at = at;
+    source.reference = hash(revised);
+    graph.documents[source.reference] = revised;
+  });
+  assert.throws(() => verifyPilotReview(liveEnrollment, { ...liveReviewInputs, graph: lateDeclaration }, verifying),
+    /Declare the partner relationship before the signed baseline/);
   const editReverseImpact = edit => editGraphImpact(partnerConsumerImpact, edit);
   const cappedImpact = editReverseImpact(graph => { graph.truncated = true; });
   assert.equal(verifyTrustExport(cappedImpact, 'trust-graph-impact', verifying).truncated, true);

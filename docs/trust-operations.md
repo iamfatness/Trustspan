@@ -54,7 +54,7 @@ Run the ServiceNow preflight independently when the read connection is available
 }
 ```
 
-For OAuth, use `oauth` in place of `tokenEnv`, with `clientIdEnv`, `clientSecretEnv`, and the approved `scope` if required. Supply credentials through the local environment or secret manager. Omit `expectedLinks` to check CI ownership and ingress correlation alone. Set `table` or the `fields.owner` and `fields.support` overrides when the pilot uses custom CMDB mappings.
+For OAuth, use `oauth` in place of `tokenEnv`, with `clientIdEnv`, `clientSecretEnv`, and the approved `scope` if required. Supply credentials through the local environment or secret manager. Omit `expectedLinks` for an ownership-only diagnostic. Include the directed gateway-to-partner CI relationship for the signed customer pilot. Set `table` or the `fields.owner` and `fields.support` overrides when the pilot uses custom CMDB mappings.
 
 ```sh
 node src/trust-servicenow-preflight.mjs servicenow-preflight.json
@@ -1071,13 +1071,18 @@ node src/trust-verify.mjs trust-rollout rollout.json east-verification.json west
 
 ### Approve the partner-order pilot
 
-Prepare the plan before collecting the baseline. Use the confirmed workflow, policy, required path and observer IDs, partner support group, and order acknowledgment assertion. Record the accountable workflow owner, the SHA-256 digest of the exact reviewed authorization file, and the approved test order's opaque operation reference and UTC window. Keep the authorization record with its owner for audit. The verifier uses the approver public key pinned in the trusted target verification file.
+Prepare the plan before collecting the baseline. Use the confirmed workflow, policy, required path and observer IDs, partner support group, and order acknowledgment assertion. Record the exact directed ServiceNow relationship you reviewed, the accountable workflow owner, the SHA-256 digest of the exact reviewed authorization file, and the approved test order's opaque operation reference and UTC window. Keep the authorization record with its owner for audit. The verifier uses the approver public key pinned in the trusted target verification file.
 
 ```json
 {
   "evidenceClass": "live-customer",
   "workflowOwner": "<workflow owner reference>",
   "authorizationSha256": "<reviewed pilot authorization digest>",
+  "partnerRelationship": {
+    "from": "<gateway CI sys_id>",
+    "to": "<partner CI sys_id>",
+    "typeId": "<dependency relationship type sys_id>"
+  },
   "approvedOrder": {
     "failureOperationSha256": "<64 lowercase hexadecimal digits for the controlled failure>",
     "operationSha256": "<64 lowercase hexadecimal digits>",
@@ -1117,6 +1122,8 @@ Prepare the plan before collecting the baseline. Use the confirmed workflow, pol
 ```
 
 Use `fixture` for a synthetic run, `owned-staging` for an owned staging run, or `live-customer` for an approved customer or partner environment. An approver signs the reviewed plan using their enrolled key.
+
+Use lowercase sys IDs matching the ServiceNow preflight. If the relationship was missing or unknown, set `enrollment.manualDependency` to `true` and record the declaration before the signed baseline. Review verifies the same declaration in the pending, recovery and reverse impact graphs. When the relationship was observed and the plan uses ServiceNow provenance, the signed graphs must contain the exact directed relationship and type reviewed at preflight.
 
 For a packaged coordinator, add `coordinatorBuild` with `version` from the approved package and `sourceRevision` from its verified `SOURCE_COMMIT` manifest. The signed health and incident checkpoints record the build read at coordinator startup. The offline review compares the approved build with each recorded checkpoint and returns `coordinatorBuildVerified` after the match. Verify the package signature and digests before trusting the build identity. [Package verification](candidate-package.md)
 

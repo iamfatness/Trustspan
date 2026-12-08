@@ -343,17 +343,19 @@ export function reviewPilotConnectors(dynatrace, serviceNow) {
     assert.equal(serviceNow.ownershipReady, ciOwnership.every(row => row.visible && row.ownerId && row.supportGroupId),
       'ServiceNow ownership status differs from the listed CIs');
   }
-  const linksNeedingReview = serviceNow.links.map(link => {
+  const relationshipChecks = serviceNow.links.map(link => {
     requireShape(link, ['from', 'to', 'typeId', 'status']);
     assert.ok([link.from, link.to, link.typeId].every(id => typeof id === 'string' && sysId.test(id)) &&
       ['observed', 'missing', 'unknown'].includes(link.status), 'Invalid ServiceNow relationship check');
-    return link;
-  }).filter(link => link.status !== 'observed');
+    return { from: link.from.toLowerCase(), to: link.to.toLowerCase(), typeId: link.typeId.toLowerCase(), status: link.status };
+  });
+  const linksNeedingReview = serviceNow.links.filter(link => link.status !== 'observed');
   const connectorOriginSha256 = connectorOriginDigests(dynatrace.origin, serviceNow.origin);
   return {
     ingressEntity, entryCiId: serviceNow.entryCiId, ingressCorrelation, ownershipReady: serviceNow.ownershipReady,
     ...(ciOwnership && { ciOwnership }),
     traceCoverage: dynatrace.traceCoverage,
+    relationshipChecks,
     linksNeedingReview,
     preflightSha256: { dynatrace: hash(dynatrace), serviceNow: hash(serviceNow) },
     ...(connectorOriginSha256 && { connectorOriginSha256 }),
@@ -507,6 +509,7 @@ export function discoverWorkflows(config, { topology, spans, cmdb, relationships
         if (!prior.lastSeen || time > prior.lastSeen) prior.lastSeen = time;
       }
       edges.set(id, prior);
+      return prior;
     }
 
     // A Smartscape monitor-to-service association does not identify the monitor's request spans.
@@ -561,7 +564,12 @@ export function discoverWorkflows(config, { topology, spans, cmdb, relationships
         if (dest.startsWith('cmdb:') && !servicesById.has(dest)) {
           servicesById.set(dest, { id: dest, name: cis.get(row.to).name, ci: cis.get(row.to) });
         }
-        edge(from, dest, 'cmdb');
+        const dependency = edge(from, dest, 'cmdb');
+        if (dependency && row.typeId) {
+          const relationshipSha256 = hash({ from: row.from, to: row.to, typeId: row.typeId });
+          const fingerprints = dependency.cmdbRelationshipSha256 ??= [];
+          if (!fingerprints.includes(relationshipSha256)) fingerprints.push(relationshipSha256);
+        }
         if (reachable.has(dest)) continue;
         reachable.add(dest);
         queue.push(dest);

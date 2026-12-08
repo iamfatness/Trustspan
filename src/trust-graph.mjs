@@ -317,7 +317,8 @@ export class TrustGraph {
         const at = trace ? item.lastSeen ?? null : declaration?.at ?? null;
         const freshTrace = name === 'trace' && !traceCoverage && Date.parse(at) + workflow.maxAgeSeconds * 1000 > now;
         attach({ from: service(item.from), to: service(item.to), relation: 'calls' },
-          { name, kind: trace ? 'trace' : name, status: freshTrace ? 'observed' : trace ? 'unknown' : 'declared', at },
+          { name, kind: trace ? 'trace' : name, status: freshTrace ? 'observed' : trace ? 'unknown' : 'declared', at,
+            ...(name === 'cmdb' && item.cmdbRelationshipSha256 && { relationshipSha256: [...item.cmdbRelationshipSha256].sort() }) },
           [item.from.ci?.support ?? null, item.to.ci?.support ?? null], declaration?.evidence);
       }
     }
@@ -864,6 +865,14 @@ export function verifyGraphImpact(payload, scope) {
       } else {
         const kinds = ['configured-entry', 'topology', 'cmdb', 'manual', 'rule', 'artifact-release', 'trace'];
         assert.ok(kinds.includes(source.kind), 'Unknown graph evidence type');
+        if (Object.hasOwn(source, 'relationshipSha256')) {
+          assert.ok(source.name === 'cmdb' && source.kind === 'cmdb' && edge.relation === 'calls' &&
+            from.kind === 'service' && to.kind === 'service', 'ServiceNow relationship digests require a service call from CMDB');
+          const fingerprints = source.relationshipSha256;
+          assert.ok(Array.isArray(fingerprints) && fingerprints.length, 'Missing ServiceNow relationship digests');
+          assert.deepEqual(fingerprints, [...new Set(fingerprints)].sort(), 'Duplicate or unordered ServiceNow relationship digests');
+          for (const fingerprint of fingerprints) assert.match(fingerprint, sha256);
+        }
         if (source.kind === 'manual' && source.name === 'manual' && source.reference !== null) {
           assert.ok(typeof source.reference === 'string' && Object.hasOwn(documents, source.reference), 'Manual path declaration receipt is missing');
           const document = documents[source.reference];
