@@ -1434,19 +1434,23 @@ function telemetryFields(parent, path, enrolled) {
     refreshProfile();
     const allowed = field(item, 'Allowed protocols or algorithms (optional)', 'text', rule.allowedAlgorithms?.join(', '));
     allowed.required = false;
+    const compromise = field(item, 'Accept signed compromise reports from this source', 'checkbox');
+    compromise.checked = rule.allowCompromiseReports === true;
+    compromise.required = false;
     const remove = put(item, 'button', 'Remove runtime source', 'plain');
     remove.type = 'button';
     remove.addEventListener('click', () => { rows.delete(item); item.remove(); add.focus(); });
-    rows.set(item, { source, vantage, profile, signer, thresholds, allowed });
+    rows.set(item, { source, vantage, profile, signer, thresholds, allowed, compromise });
     return source;
   }
   for (const rule of enrolled) append(rule);
   add.addEventListener('click', () => append({}).focus());
-  return () => [...rows.values()].map(({ source, vantage, profile, signer, thresholds, allowed }) => {
+  return () => [...rows.values()].map(({ source, vantage, profile, signer, thresholds, allowed, compromise }) => {
     for (const input of [source, signer]) {
       if (!input.value.trim()) { input.focus(); throw new Error('Enter a source ID and an enrolled signing key digest.'); }
     }
     return { source: source.value.trim(), path: path.id, vantage: vantage.value.trim() || null, profile: profile.value, signer: signer.value.trim(),
+      ...(compromise.checked && { allowCompromiseReports: true }),
       allowedAlgorithms: allowed.value.toLowerCase().split(/[,\s]+/).filter(Boolean),
       ...Object.fromEntries(Object.entries(thresholds).map(([key, input]) =>
         [key, !input.disabled && input.value ? input.valueAsNumber : null])) };
@@ -1770,6 +1774,7 @@ function paintRuntime(parent, target, workflow) {
     put(row, 'p', [item.path.from.name + ' → ' + item.path.to.name, item.rule.profile.toUpperCase(),
       item.lastHeartbeat ? 'Heartbeat ' + new Date(item.lastHeartbeat).toLocaleString() : 'Awaiting heartbeat'].join(' · '), 'meta');
     put(row, 'p', item.counts.passed + ' passed · ' + item.counts.failed + ' failed · ' + item.counts.unknown + ' unknown', 'meta');
+    if (item.compromiseCount) put(row, 'p', item.compromiseCount + ' compromise reports from this source', 'meta');
     if (item.findings.length) put(row, 'p', item.findings.map(finding => label(finding.reason) + ' (' + finding.count + ')').join(' · '), 'meta');
   }
   if (!workflow.policy) return;
@@ -1781,7 +1786,7 @@ function paintRuntime(parent, target, workflow) {
     output.replaceChildren();
     for (const cohort of report.sources) {
       put(output, 'h4', cohort.rule.source);
-      if (!cohort.recent.length) put(output, 'p', 'No events in the decision window.', 'meta');
+      if (!cohort.recent.length) put(output, 'p', 'No telemetry results in the decision window.', 'meta');
       const list = put(output, 'ul', '', 'trust-paths');
       for (const item of cohort.recent) {
         const event = put(list, 'li', [new Date(item.event.at).toLocaleString(), label(item.result), label(item.reason)].join(' · '), 'trust-path');
@@ -1789,6 +1794,16 @@ function paintRuntime(parent, target, workflow) {
           item.correlated.verifier && 'Verifier ' + label(item.correlated.verifier.result),
           item.correlated.outcome && 'Application ' + label(item.correlated.outcome.result)].filter(Boolean).join(' · '), 'meta');
         else if (item.event.operationSha256) put(event, 'p', 'No matching workflow operation observed.', 'meta');
+      }
+      if (cohort.compromises?.reports.length) {
+        put(output, 'h5', 'Compromise reported by source');
+        const reports = put(output, 'ul', '', 'trust-paths');
+        for (const { event } of cohort.compromises.reports) {
+          const { assessment, subjectKind, subjectSha256 } = event.compromise;
+          const row = put(reports, 'li', [new Date(event.at).toLocaleString(), label(assessment), label(subjectKind)].join(' · '), 'trust-path');
+          put(row, 'code', subjectSha256, 'trust-fingerprint');
+        }
+        if (cohort.compromises.truncated) put(output, 'p', 'Showing the 20 most recent source reports.', 'meta');
       }
     }
   }, false);

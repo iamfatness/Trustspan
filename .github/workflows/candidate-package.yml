@@ -82,7 +82,7 @@ jobs:
             test/trust-federated-access.mjs test/control/verify-federated-refresh.mjs test/control/certificate-transparency.mjs test/control/acme-protocol.mjs test/control/acme-retirement.mjs \
             test/trust-graph.mjs test/control/verify-graph-source-refresh.mjs \
             test/control/google-ca.mjs \
-            test/trust-telemetry.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs test/control/verify-reload-drill.mjs test/control/negotiated-transition.mjs \
+            test/trust-telemetry.mjs test/control/verify-runtime-compromise.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs test/control/verify-reload-drill.mjs test/control/negotiated-transition.mjs \
             test/control/pinned-consumer.mjs test/control/verify-pinned-consumer.mjs test/control/staging-incident-routing.mjs \
             | tar -xf - -C "$RUNNER_TEMP/cli"
           (
@@ -235,7 +235,7 @@ jobs:
             node test/trust-dns.mjs
             TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE="$RUNNER_TEMP/evidence/installed-federated-verifier-refresh.json" node test/trust-federated-access.mjs
             TRUSTSPAN_GRAPH_SOURCE_EVIDENCE="$RUNNER_TEMP/evidence/installed-graph-source-refresh.json" node test/trust-graph.mjs
-            node test/trust-telemetry.mjs
+            TRUSTSPAN_COMPROMISE_EVIDENCE="$RUNNER_TEMP/evidence/installed-runtime-compromise.json" node test/trust-telemetry.mjs
             node test/trust-integrations.mjs
             TRUSTSPAN_RELOAD_DRILL_EVIDENCE="$RUNNER_TEMP/evidence/installed-process-reload-drill.json" node test/control/process-consumer.mjs
             TRUSTSPAN_PINNED_RELOAD_EVIDENCE="$RUNNER_TEMP/evidence/installed-pinned-consumer-reload.json" node test/control/pinned-consumer.mjs
@@ -268,6 +268,7 @@ jobs:
               node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-authorized-pilot-order --require-pilot-incident-window --require-control-outcome
               node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-coordinator-build --require-pilot-incident-window --require-control-outcome
               node test/control/verify-rsa-matrix.mjs /rsa "$1"
+              node test/control/verify-runtime-compromise.mjs /proof/installed-runtime-compromise.json "$1"
               node test/control/verify-monitoring-archive.mjs /proof/installed-monitoring-restore.json "$1" \
                 --require-incident-continuity --snapshot /proof/installed-monitoring-backup.sqlite
               node test/control/verify-delegated-action.mjs /proof/delegated-agent-action.json "$1" --require-verifier-receipts
@@ -318,6 +319,11 @@ jobs:
           path: |
             ${{ runner.temp }}/evidence/installed-monitoring-restore.json
             ${{ runner.temp }}/evidence/installed-monitoring-backup.sqlite
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-runtime-compromise
+          path: ${{ runner.temp }}/evidence/installed-runtime-compromise.json
           if-no-files-found: error
   packaged-rsa:
     needs: build
