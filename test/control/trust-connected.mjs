@@ -1277,6 +1277,11 @@ try {
     ...dynatraceArgs, '--servicenow', files('pilot-legacy-servicenow.json', legacyServiceNow), '--require-live-evidence'], { encoding: 'utf8' });
   assert.equal(missingCiRecords.status, 2);
   assert.match(missingCiRecords.stderr, /Live pilot enrollment requires per-CI ServiceNow ownership records/);
+  const implicitLiveEnrollment = spawnSync(process.execPath, [...enrollmentCommand,
+    files('pilot-without-ci-ownership.json'), pilotVerification, ...authorizationArgs,
+    ...dynatraceArgs, '--servicenow', files('pilot-legacy-servicenow.json')], { encoding: 'utf8' });
+  assert.equal(implicitLiveEnrollment.status, 2);
+  assert.match(implicitLiveEnrollment.stderr, /Live pilot enrollment requires per-CI ServiceNow ownership records/);
   const otherServiceNow = { ...pilotPreflights.serviceNow, entryEntity: 'SERVICE-AAAAAAAAAAAAAAAA' };
   const wrongIngressArgs = ['--servicenow', files('pilot-servicenow-wrong-ingress.json', otherServiceNow)];
   for (const [args, expected] of [
@@ -1484,6 +1489,27 @@ try {
     graph: dependencyGraph, pendingGraph, incidentWindow: pilotWindow };
   const { payload: { enrollment: approvedPlan, evidenceClass, workflowOwner, authorizationSha256, approvedAt } } =
     openSignedEnvelope(pilotEnrollment, 'trust-pilot-enrollment', verifying.trust.approvalKeys);
+  // Test the stricter live-customer branch with ephemeral fixture keys. The exported packet retains its fixture enrollment.
+  const livePlan = { ...pilotPlan, evidenceClass: 'live-customer',
+    preflightSha256: { dynatrace: hash(pilotPreflights.dynatrace), serviceNow: hash(pilotPreflights.serviceNow) } };
+  const liveEnrollment = approvePilotEnrollment(livePlan, approver.privateKey, verifying, Date.parse(approvedAt));
+  const liveReviewInputs = { ...pilotSnapshots, authorization, preflights: pilotPreflights };
+  for (const [inputs, expected] of [
+    [{ ...liveReviewInputs, authorization: undefined }, /requires the reviewed authorization and both connector reports/],
+    [{ ...liveReviewInputs, preflights: undefined }, /requires the reviewed authorization and both connector reports/],
+    [{ ...liveReviewInputs, incidentWindow: undefined }, /requires the signed incident window/],
+  ]) assert.throws(() => verifyPilotReview(liveEnrollment, inputs, verifying), expected);
+  const emptyAuthorization = Buffer.alloc(0);
+  const withoutAuthorizationRecord = approvePilotEnrollment({ ...livePlan, authorizationSha256: digest(emptyAuthorization) },
+    approver.privateKey, verifying, Date.parse(approvedAt));
+  assert.throws(() => verifyPilotReview(withoutAuthorizationRecord, { ...liveReviewInputs, authorization: emptyAuthorization }, verifying),
+    /Supply a nonempty reviewed pilot authorization record/);
+  const liveApprovalWithoutFiles = spawnSync(process.execPath, ['src/trust-pilot-review.mjs', 'approve',
+    files('live-approval-draft.json', { ...pilotPlan, evidenceClass: 'live-customer' }), pilotVerification, files('pilot-approver.pem'),
+  ], { encoding: 'utf8' });
+  assert.equal(liveApprovalWithoutFiles.status, 2);
+  assert.match(liveApprovalWithoutFiles.stderr, /Live pilot approval requires --authorization and both connector reports/);
+  assert.equal(liveApprovalWithoutFiles.stdout, '');
   const misplacedIngress = approvePilotEnrollment({ evidenceClass, workflowOwner, authorizationSha256,
     enrollment: { ...approvedPlan, paths: { ...approvedPlan.paths, ingress: approvedPlan.paths.control, control: approvedPlan.paths.ingress } },
   }, approver.privateKey, verifying, Date.parse(approvedAt));
@@ -1500,6 +1526,11 @@ try {
   const fullReviewArgs = [...pilotReviewArgs, '--authorization', authorizationFile, ...preflightArgs,
     '--incident-window', files('pilot-incident-window.json', pilotWindow)];
   const pilotReview = JSON.parse(execFileSync(process.execPath, fullReviewArgs, { encoding: 'utf8' }));
+  const implicitLiveArgs = pilotReviewArgs.map(file => file === enrollmentFile ? files('live-enrollment-scope-test.json', liveEnrollment) : file);
+  const implicitLiveReview = spawnSync(process.execPath, implicitLiveArgs, { encoding: 'utf8' });
+  assert.equal(implicitLiveReview.status, 2);
+  assert.match(implicitLiveReview.stderr, /requires the reviewed authorization and both connector reports/);
+  assert.equal(implicitLiveReview.stdout, '');
   for (const [args, expected] of [
     [pilotReviewArgs, /requires --authorization and both connector reports/],
     [fullReviewArgs, /requires a signed live-customer enrollment/],
@@ -1654,6 +1685,8 @@ try {
   const incidentWithoutOpeningNotice = seal({ ...recoveredPartner, deliveries: recoveredPartner.deliveries
     .filter(delivery => delivery.kind !== 'trust-incident-opened') }, coordinator.privateKey);
   const reviewWithoutOpeningNotice = verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, recovery: incidentWithoutOpeningNotice }, verifying);
+  assert.throws(() => verifyPilotReview(liveEnrollment, { ...liveReviewInputs, recovery: incidentWithoutOpeningNotice }, verifying),
+    /requires a confirmed opening notice/);
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.openingNotice, 'not-recorded');
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.routingMs, null);
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.recoveryNotice, 'confirmed');
@@ -1767,6 +1800,7 @@ try {
     [{ ...bundle, authorization: Buffer.from(authorization + '\n').toString('base64url') }, /authorization record does not match/],
     [{ ...bundle, preflights: changedPreflights }, /Connector reports differ/],
     [{ ...bundle, evidence: { ...bundle.evidence, recovery: incidentWithoutOpeningNotice } }, /requires a confirmed opening notice/],
+    [{ ...bundle, enrollment: liveEnrollment, evidence: { ...bundle.evidence, incidentWindow: undefined } }, /requires the signed incident window/],
     [{ ...bundle, evidence: { ...bundle.evidence, consumerImpact: dependencyGraph } }, /reverse impact query/],
   ]) assert.throws(() => verifyPilotReviewBundle(substituted, verifying), error);
   assert.throws(() => verifyPilotReviewBundle(bundle, verificationScope(otherVerification)));
