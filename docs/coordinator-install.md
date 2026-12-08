@@ -15,6 +15,10 @@ Supply `config.json` in the configuration Secret along with coordinator signing 
 
 Add `oidc` to the coordinator configuration. Provide the exact HTTPS issuer, JWKS URL on the same origin, audience and signing algorithm. The supported algorithms are ES256 and RS256. Replace each principal's token hash with the exact access-token `sub` from your issuer. Continue to assign the target list and role in the enrollment. Approval still requires the independent signing key tied to that role.
 
+Set `oidc.jwksCacheSeconds` to control how long the coordinator reuses the issuer's public key set. It defaults to 60 seconds and accepts 5–600 seconds. A retired token can continue to verify while a cached key set still lists its signer. After the cache expires, the coordinator needs a successful JWKS read before it authenticates a request. Publish the successor alongside the current key, verify scoped access with a successor-signed token, remove the predecessor at the issuer, and confirm rejection of a still-unexpired predecessor token after refresh.
+
+An authenticated reviewer, operator, approver, or administrator can request `GET /api/v1/session/evidence?target=<enrolled-target>` using their OIDC access token. Save the signed JSON and verify it with `node src/trust-verify.mjs trust-access-session session.json verification.json`. The report records the enrolled principal, role and target, exact public signing-key fingerprint, token digest and validity times. Reviewers can verify the accepted key change without collecting bearer token values. [Production administration acceptance](next-major-release-plan.md#enterprise-maturity-work)
+
 ```json
 {
   "oidc": {

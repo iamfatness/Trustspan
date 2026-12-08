@@ -4,10 +4,10 @@ import { createServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { caRetirementPreview } from './ca-retirement.mjs';
 import { readCoordinatorBuild } from './coordinator-build.mjs';
-import { evidenceKeyId, openSignedEnvelope, rsaRetirementProfile } from './operator-evidence.mjs';
+import { evidenceKeyId, openSignedEnvelope, rsaRetirementProfile, seal } from './operator-evidence.mjs';
 import { reconcileArgo } from './release-argo.mjs';
 import { loadConfig } from './release-config.mjs';
-import { identityVerifier } from './release-identity.mjs';
+import { accessSessionKind, identityVerifier } from './release-identity.mjs';
 import { summary } from './release-journal.mjs';
 import { getInventory, inventorySchema, saveInventory } from './release-inventory.mjs';
 import { hash, identifier, releaseId, requireShape } from './release-state.mjs';
@@ -160,7 +160,8 @@ async function handle(req, res) {
     return json(res, 200, { status: guard && !guard.reconciled_at ? 'reconcile-only' : 'ready' });
   }
   if (!path.startsWith('/api/v1/')) problem(404, 'Unknown endpoint');
-  const principal = await authenticate(req.headers.authorization);
+  const sessionEvidence = path === '/api/v1/session/evidence' && req.method === 'GET';
+  const principal = await authenticate(req.headers.authorization, sessionEvidence);
   if (!principal) problem(401, 'Supply an enrolled access token');
   const workflowRoute = /^\/api\/v1\/trust-workflows\/([a-z][a-z0-9-]{0,62})(?:\/([a-z][a-z0-9-]{0,62})(?:\/([a-z-]+))?)?$/.exec(path);
   const adcsRunnerRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/adcs-runner$/.exec(path);
@@ -210,6 +211,16 @@ async function handle(req, res) {
       issuerActions: ['operator', 'approver'].includes(principal.role) ? principal.role : null,
       dnsActions: ['operator', 'approver'].includes(principal.role) ? principal.role : null,
       keyActions: ['operator', 'approver'].includes(principal.role) ? principal.role : null, principal: principal.id })) });
+  if (sessionEvidence) {
+    const target = url.searchParams.get('target');
+    if (!target) problem(400, 'Select an enrolled target');
+    allow(principal, target);
+    if (!principal.sessionEvidence) problem(409, 'Signed session evidence requires an OIDC access token');
+    const scope = targets.get(target);
+    return json(res, 200, seal({ schemaVersion: 1, kind: accessSessionKind, at: new Date().toISOString(),
+      targetSha256: scope.selected.targetSha256, principal: principal.id, role: principal.role, credential: principal.sessionEvidence,
+      ...(trust.coordinatorBuild && { coordinatorBuild: trust.coordinatorBuild }) }, scope.privateKey));
+  }
   if (path === '/api/v1/releases' && req.method === 'GET') {
     return json(res, 200, { releases: store.list(principal.targets) });
   }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { createServer } from 'node:https';
 import { seal } from '../../src/operator-evidence.mjs';
 import { hash, sha256 } from '../../src/release-state.mjs';
@@ -14,7 +15,9 @@ if (sourceRevision) {
   assert.match(receiverPod, /^[a-f0-9-]{36}$/);
 }
 const receiptKey = readFileSync(receiptKeyFile);
-const jwks = readFileSync(jwksFile);
+const identityStage = process.env.TRUSTSPAN_IDENTITY_STAGE ?? 'initial';
+assert.ok(['initial', 'overlap', 'retired'].includes(identityStage));
+const jwks = readFileSync(identityStage === 'initial' ? jwksFile : join(dirname(jwksFile), 'jwks-' + identityStage + '.json'));
 const routing = JSON.parse(readFileSync(new URL('./staging-incident-routing.v1.json', import.meta.url), 'utf8'));
 const accepted = new Set();
 const deferred = new Set();
