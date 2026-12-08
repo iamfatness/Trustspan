@@ -4,8 +4,8 @@ import { verifyGoogleCaReport } from './trust-google-ca.mjs';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
-import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
-import { hash, requireShape } from './release-state.mjs';
+import { replay, verificationScope, verifyReleaseExport } from './release-journal.mjs';
+import { hash, requireShape, validateApproval } from './release-state.mjs';
 import { pathChecks, summaryState, validateVantages, verifiedRetirement } from './trust-vantages.mjs';
 import { matchOutcomeRule, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { evaluateDecision, matchDecisionRule, summarizeDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
@@ -632,8 +632,10 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       'A destination consumer did not verify the replacement in rehearsal');
   }
 
-  function verifyDispatch(document, wave, release) {
+  function verifyDispatch(document, wave, release, journal, enrolled) {
     const promoted = release.timeline.find(event => event.action === 'promote');
+    const withdrawn = release.timeline.find(event => event.action === 'withdraw');
+    if (withdrawn) assert.equal(document, null, 'A withdrawn operation cannot have signed dispatch evidence');
     const receipt = promoted && release.timeline.find(event => event.sequence > promoted.sequence && event.action === 'receipt');
     if (!document) {
       assert.ok(!receipt, 'Signed dispatch evidence is missing for a deployed wave');
@@ -650,6 +652,10 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.ok(Number.isFinite(Date.parse(dispatch.at)) && new Date(Date.parse(dispatch.at)).toISOString() === dispatch.at &&
       dispatch.at >= promoted.at && dispatch.at <= payload.at && (!receipt || dispatch.at <= receipt.at),
       'Dispatch evidence is outside the promotion and receipt window');
+    if (payload.dispatchApprovalRequired) {
+      const { state } = replay(journal.events.slice(0, promoted.sequence), enrolled);
+      validateApproval(state, state.approval, enrolled, Date.parse(dispatch.at));
+    }
     verifyPlannedGate(dispatch, wave);
   }
 
@@ -701,6 +707,9 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       assert.ok(decision.consumerProof.every(row => row.status === 'ready'), 'A required consumer did not verify the replacement');
     }
   }
+  if (Object.hasOwn(payload, 'dispatchApprovalRequired')) {
+    assert.ok(payload.dispatchEvidence && payload.dispatchApprovalRequired === true, 'Dispatch approval requires signed dispatch evidence');
+  }
   if (Object.hasOwn(payload, 'dispatchEvidence')) {
     assert.ok(scopedWaves && payload.dispatchEvidence === true, 'Dispatch evidence requires a scoped planned rollout');
     assert.equal(payload.waveDispatches.length, payload.waves.length);
@@ -716,10 +725,19 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.equal(release.status, wave.status);
     const positioned = { ...wave, position: index };
     verifyWave(positioned, payload.promotionDecisions[index], release);
-    if (payload.dispatchEvidence) verifyDispatch(payload.waveDispatches[index], positioned, release);
+    if (payload.dispatchEvidence) verifyDispatch(payload.waveDispatches[index], positioned, release, payload.releaseExports[index], enrolled);
     confirmed.push(release);
     return release;
   });
+  if (payload.queuedWithdrawal) {
+    requireShape(payload.queuedWithdrawal, ['release', 'operationId']);
+    const index = payload.waves.findIndex(wave => wave.id === payload.queuedWithdrawal.release);
+    assert.ok(payload.dispatchEvidence && released[index]?.status === 'deploying' && !payload.waveDispatches[index],
+      'Withdrawal requires a queued planned wave without a dispatch decision');
+    const promoted = released[index].timeline.at(-1);
+    assert.equal(promoted.action, 'promote');
+    assert.equal(payload.queuedWithdrawal.operationId, released[index].releaseId + '-' + promoted.sequence);
+  }
   const recoveries = payload.recoveries ?? [];
   assert.equal(recoveries.length, payload.recoveryExports.length);
   assert.equal(recoveries.length, payload.recoveryDecisions.length);
@@ -734,7 +752,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.ok(['rolled-back', 'expired'].includes(recovered.status));
     assert.equal(recovered.timeline.at(-1).at, wave.recoveredAt);
     verifyWave(wave, payload.recoveryDecisions[index], recovered);
-    if (payload.dispatchEvidence) verifyDispatch(payload.recoveryDispatches[index], wave, recovered);
+    if (payload.dispatchEvidence) verifyDispatch(payload.recoveryDispatches[index], wave, recovered, payload.recoveryExports[index], enrolled);
   }
   if (payload.emergency) {
     const byRelease = rows => [...rows].sort((a, b) => a.release.localeCompare(b.release));

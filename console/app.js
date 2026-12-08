@@ -2016,6 +2016,10 @@ function paintTrustHealth(targets, rollouts, availableReleases) {
       trustAction(put(card, 'form', '', 'trust-form'), 'Promote ' + next.target,
         credential => request('/' + next.id + '/promote', credential, {}));
     }
+    if (role === 'operator' && rollout.queuedWithdrawal) {
+      trustAction(put(card, 'form', '', 'trust-form'), 'Withdraw queued wave',
+        credential => request('/' + rollout.id + '/withdraw-wave', credential, rollout.queuedWithdrawal, '/trust-rollouts'));
+    }
     if (role === 'operator' && next && ['rolled-back', 'expired'].includes(next.status)) {
       const replacement = put(card, 'form', '', 'trust-form');
       const release = field(replacement, 'Replacement approved release ID', 'text');
