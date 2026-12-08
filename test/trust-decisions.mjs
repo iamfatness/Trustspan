@@ -3,6 +3,8 @@ import { generateKeyPairSync } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { evidenceKeyId, openSignedEnvelope, seal } from '../src/operator-evidence.mjs';
 import { hash } from '../src/release-state.mjs';
+import { cbomReference, inventoryCbom, signCbom } from '../src/trust-cbom.mjs';
+import { verifyCbomCoverage } from '../src/trust-cbom-coverage.mjs';
 import { signDecision } from '../src/trust-decisions.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
@@ -14,7 +16,8 @@ const verifier = generate();
 const coordinator = generate();
 const now = Date.now();
 const time = offset => new Date(now + offset).toISOString();
-const scope = { selected: { targetSha256: hash('checkout-stage') }, coordinator: coordinator.publicKey, privateKey: coordinator.privateKey,
+const scope = { selected: { targetSha256: hash('checkout-stage'), environment: 'credential-cbom-fixture' },
+  coordinator: coordinator.publicKey, privateKey: coordinator.privateKey,
   trust: { evidenceKeys: [probe.publicKey, verifier.publicKey] } };
 const db = new DatabaseSync(':memory:');
 const trust = new TrustOperations(db, new Map([['checkout-stage', scope]]));
@@ -103,6 +106,30 @@ const recovered = health(21).incident;
 assert.equal(recovered.open, false);
 const incident = trust.exportIncident(target, workflow.id, recovered.id, now + 21);
 assert.equal(verifyTrustExport(incident, 'trust-incident', scope, new Map(), now + 21).recoveryVerified, true);
+const cbomAt = offset => inventoryCbom(trust, { map: () => ({ certificates: [] }) }, target, now + offset).bom;
+const signedHealth = trust.healthReport(target, workflow.id, now + 21);
+const recoveredInventory = cbomAt(21);
+const review = (inventory, offset = 21) => verifyCbomCoverage(signCbom(inventory, scope), signedHealth, scope, now + offset);
+const accepted = review(recoveredInventory).pairs[0].verifiers;
+assert.deepEqual(accepted.map(({ purpose, status, runtimeUse }) => [purpose, status, runtimeUse]),
+  [['operation', 'accepted', true], ['retirement', 'rejected', false]]);
+assert.equal(accepted[0].credentialRef, cbomReference(scope.selected.targetSha256, 'credential', successor));
+assert.equal(accepted[1].credentialRef, cbomReference(scope.selected.targetSha256, 'credential', retiredCredentialSha256));
+const staleProbe = review(cbomAt(60_019), 60_019).pairs[0].verifiers;
+assert.deepEqual(staleProbe.map(({ purpose, status, runtimeUse }) => [purpose, status, runtimeUse]),
+  [['operation', 'accepted', false], ['retirement', 'rejected', false]]);
+const regenerated = structuredClone(recoveredInventory);
+const pathService = regenerated.services.find(row => row.properties.some(prop => prop.name === 'trustspan:verifier-evidence'));
+regenerated.dependencies.find(row => row.ref === pathService['bom-ref']).dependsOn.push(accepted[1].credentialRef);
+assert.throws(() => review(regenerated), /credential runtime dependencies differ/);
+const substituted = structuredClone(recoveredInventory);
+substituted.services[0].properties.find(item => item.name === 'trustspan:verifier-evidence').value =
+  'delegated-action:operation:accepted:' + accepted[1].credentialRef;
+assert.throws(() => review(substituted), /verifier decisions differ/);
+const expiredInventory = cbomAt(60_021);
+const laterHealth = trust.healthReport(target, workflow.id, now + 60_020);
+const later = verifyCbomCoverage(signCbom(expiredInventory, scope), laterHealth, scope, now + 60_021).pairs[0].verifiers;
+assert.deepEqual(later.map(({ status, runtimeUse }) => [status, runtimeUse]), [['stale', false], ['stale', false]]);
 const omitted = openSignedEnvelope(incident, 'trust-incident', [coordinator.publicKey]).payload;
 omitted.checks.at(-1).paths[0].decisions.pop();
 assert.throws(() => verifyTrustExport(seal(omitted, coordinator.privateKey), 'trust-incident', scope, new Map(), now + 21), /omits a required/);
