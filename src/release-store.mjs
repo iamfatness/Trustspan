@@ -6,6 +6,8 @@ import { checkpoint, replay, summary, verificationScope } from './release-journa
 import { assertPolicyAllowsDispatch, holdSchema, listHolds, recordHold } from './release-policy-hold.mjs';
 import { restoreGuard, restoreSchema } from './restore-guard.mjs';
 
+const visibleTargets = 'releases.target IN (SELECT value FROM json_each(?))';
+
 export class ReleaseStore {
   constructor(path, targets) {
     this.targets = targets;
@@ -116,17 +118,22 @@ export class ReleaseStore {
     this.db.close();
   }
 
-  read(id) {
+  read(id, targets) {
+    const scopeFilter = targets === undefined ? '' : ' AND ' + visibleTargets;
+    const params = targets === undefined ? [id] : [id, JSON.stringify(targets)];
     const rows = this.db.prepare('SELECT verification, checkpoint, document FROM releases JOIN events ON releases.id=events.release_id' +
-      ' WHERE releases.id=? ORDER BY sequence').all(id);
+      ' WHERE releases.id=?' + scopeFilter + ' ORDER BY sequence').all(...params);
     if (!rows.length) return null;
     const scope = verificationScope(JSON.parse(rows[0].verification));
     const documents = rows.map(row => JSON.parse(row.document));
     return { ...replay(documents, scope), documents, scope, checkpoint: JSON.parse(rows[0].checkpoint) };
   }
 
-  list() {
-    return this.db.prepare('SELECT id FROM releases ORDER BY rowid DESC').all().map(({ id }) => summary(this.read(id).state));
+  list(targets) {
+    const scopeFilter = targets === undefined ? '' : ' WHERE ' + visibleTargets;
+    const params = targets === undefined ? [] : [JSON.stringify(targets)];
+    return this.db.prepare('SELECT id FROM releases' + scopeFilter + ' ORDER BY rowid DESC')
+      .all(...params).map(({ id }) => summary(this.read(id).state));
   }
 
   artifactInventory(target, now = Date.now(), { includeEvidence = false } = {}) {
