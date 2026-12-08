@@ -159,5 +159,52 @@ assert.deepEqual(delivered.get('hooks.slack.com').blocks[0].elements[0].elements
   { type: 'link', text: 'Open incident', url: expectedUrl });
 assert.equal(delivered.get('events.fixture.example').incidentUrl, expectedUrl);
 assert.doesNotMatch(JSON.stringify(delivered.get('hooks.slack.com')), /fixture-only|fixture-token|fixture-secret/);
+
+const backup = { id: 'incident-backup', type: 'webhook', group: '', backup: true };
+const backupSettings = { ...savedByOlderConsole.config, notifications: [...savedByOlderConsole.config.notifications, backup] };
+const saveRoutes = notifications => setup.save(east, operator.id, { revision: savedByOlderConsole.revision,
+  credentials: { 'route:incident-backup': webhookOrigin + '/backup' }, config: { ...backupSettings, notifications } });
+assert.throws(() => saveRoutes([...savedByOlderConsole.config.notifications, { ...backup, group }]), /applies to all support groups/);
+assert.throws(() => saveRoutes([...backupSettings.notifications, { ...backup, id: 'second-backup' }]), /one incident backup/);
+assert.equal(saveRoutes(backupSettings.notifications).config.notifications.at(-1).backup, true);
+const outageEvent = { ...linkedEvent, id: hash('primary delivery unavailable') };
+const outageDelivery = hash(outageEvent);
+db.prepare('INSERT INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)')
+  .run(outageDelivery, scopes.get(east).selected.targetSha256, sentAt, JSON.stringify(outageEvent));
+const attempts = [];
+const receiver = async (url, request) => {
+  if (url.pathname !== '/backup' && url.hostname !== 'fixture.logic.azure.com') return new Response(null, { status: 202 });
+  attempts.push([url.pathname, request.headers['idempotency-key']]);
+  const backupSucceeded = url.pathname === '/backup' && attempts.filter(([path]) => path === '/backup').length > 1;
+  return new Response(null, { status: backupSucceeded ? 202 : 503 });
+};
+await trust.deliver(east, setup.effective(east).notifications, receiver, sentAt);
+assert.equal(db.prepare('SELECT reason FROM trust_notification_failures WHERE id=?').get(outageDelivery).reason, 'retrying');
+const restarted = new TrustOperations(db, scopes);
+await restarted.deliver(east, setup.effective(east).notifications, receiver, sentAt + 31_000);
+assert.equal(attempts.length, 4);
+assert.deepEqual(attempts.slice(0, 2), attempts.slice(2));
+assert.ok(db.prepare('SELECT confirmed_at FROM trust_notifications WHERE id=?').get(outageDelivery).confirmed_at);
+const storedBackup = JSON.parse(db.prepare('SELECT document FROM trust_notifications WHERE id=?').get(outageDelivery).document).deliveryBackup;
+assert.equal(storedBackup.reason, 'primary-unavailable');
+assert.equal(storedBackup.deliveryId, attempts[1][1]);
+assert.equal(restarted.notificationStatus.forEvent(outageDelivery).find(route => route.name === 'operations').status, 'destination-rejected');
+
+const backupOnly = { routes: setup.effective(east).notifications.routes.filter(route => route.backup) };
+const unrouted = { ...outageEvent, id: hash('no primary route for this incident') };
+const advisory = { ...outageEvent, id: hash('unrouted advisory'), kind: 'risk-advisory' };
+const queued = db.prepare('INSERT INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)');
+for (const document of [unrouted, advisory]) {
+  queued.run(hash(document), scopes.get(east).selected.targetSha256, sentAt, JSON.stringify(document));
+}
+const backupRequests = [];
+const backupReceiver = async (url, request) => {
+  backupRequests.push([url.pathname, JSON.parse(request.body).id]);
+  return new Response(null, { status: 202 });
+};
+await restarted.deliver(east, backupOnly, backupReceiver, sentAt + 32_000);
+await restarted.deliver(east, backupOnly, backupReceiver, sentAt + 32_000);
+assert.deepEqual(backupRequests, [['/backup', unrouted.id]]);
+assert.equal(db.prepare('SELECT reason FROM trust_notification_failures WHERE id=?').get(hash(advisory)).reason, 'unrouted');
 db.close();
 console.log('Verified scoped RBAC, encrypted connector settings, signed certificate links, and authenticated incident links in Slack, Teams, and generic webhook payloads.');

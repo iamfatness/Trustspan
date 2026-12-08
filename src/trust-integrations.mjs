@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { discoverWorkflows, fetchDiscovery } from './trust-discovery.mjs';
 import { identifier } from './release-state.mjs';
-import { normalizeIncidentOrigin } from './trust-notification-status.mjs';
+import { normalizeIncidentOrigin, validateIncidentBackup } from './trust-notification-status.mjs';
 
 const parallelDeliveryTargets = 4;
 
@@ -29,6 +29,7 @@ export function loadTrustIntegrations(filename, targets) {
     assert.ok(Number.isSafeInteger(refreshSeconds) && refreshSeconds >= 60 && refreshSeconds <= 86400,
       'Invalid discovery refresh interval');
     const incidentOrigin = normalizeIncidentOrigin(config.notifications?.incidentOrigin);
+    validateIncidentBackup(config.notifications?.routes);
     integrations.set(target, { ...config, refreshSeconds,
       ...(incidentOrigin && { notifications: { ...config.notifications, incidentOrigin } }) });
   }

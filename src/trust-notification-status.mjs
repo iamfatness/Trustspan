@@ -3,6 +3,22 @@ import { hash, identifier, sha256 } from './release-state.mjs';
 
 const routeName = /^[a-z0-9][a-z0-9-]{0,49}$/;
 const incidentKinds = new Set(['trust-incident-opened', 'trust-incident-updated', 'trust-incident-recovered']);
+const routeKinds = ['slack', 'teams', 'webhook'];
+
+export const isIncidentNotice = kind => incidentKinds.has(kind);
+export const incidentBackupRouteId = (type, route) => type + ':incident-backup:' + route;
+
+export function validateIncidentBackup(routes = []) {
+  const backups = routes.filter(route => {
+    assert.ok(!Object.hasOwn(route, 'backup') || typeof route.backup === 'boolean', 'Choose whether the destination is an incident backup');
+    return route.backup;
+  });
+  assert.ok(backups.length <= 1, 'Choose one incident backup destination per target');
+  for (const route of backups) {
+    assert.ok(typeof route.id === 'string' && routeName.test(route.id) && routeKinds.includes(route.type) && !route.group,
+      'An incident backup destination applies to all support groups on its target');
+  }
+}
 
 export function normalizeIncidentOrigin(value = '') {
   if (value === '') return '';
@@ -19,7 +35,7 @@ export function normalizeIncidentOrigin(value = '') {
 }
 
 export function notificationIncidentLink(origin, target, event) {
-  if (!origin || !incidentKinds.has(event.kind) || !identifier.test(target) ||
+  if (!origin || !isIncidentNotice(event.kind) || !identifier.test(target) ||
     !identifier.test(event.workflow ?? '') || !sha256.test(event.id ?? '')) return '';
   const url = new URL('/incidents', origin);
   url.search = new URLSearchParams({ target, workflow: event.workflow, incident: event.id });

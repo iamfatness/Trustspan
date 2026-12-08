@@ -703,6 +703,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     const deliveries = section(form, 'Incident destinations');
     const incidentOrigin = field(deliveries, 'Incident console origin', { type: 'url', value: config.incidentOrigin ?? '',
       optional: true, hint: 'Use the allowlisted HTTPS address of this console to add a link to incident alerts.' });
+    const backupHint = node(deliveries, 'p', 'One backup can receive failed alerts for this target and follow those incidents through recovery.', 'meta');
+    backupHint.id = 'trust-incident-backup-hint';
     const destinationList = node(deliveries, 'div', '', 'trust-notification-list');
     const rows = [];
     const add = node(deliveries, 'button', 'Add destination', 'plain');
@@ -713,13 +715,18 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const panel = node(destinationList, 'fieldset', '', 'trust-notification');
       node(panel, 'legend', 'Destination');
       const type = field(panel, 'Delivery type', { choices: routeChoices, value: current.type ?? 'slack' });
+      const backup = field(panel, 'Use as incident backup', { type: 'checkbox', value: current.backup });
+      backup.setAttribute('aria-describedby', backupHint.id);
       const group = field(panel, 'ServiceNow support group sys ID', { value: current.group ?? '', optional: true,
         hint: 'Leave blank to receive incidents for all support groups on this target.' });
+      const showScope = () => { group.closest('label').hidden = backup.checked; };
+      backup.addEventListener('change', showScope);
+      showScope();
       const url = field(panel, 'Webhook URL', { type: 'password', optional: true,
         hint: view.credentials.includes('route:' + id) ? 'Stored. Leave blank to keep it.' : 'Use the URL supplied by the destination.' });
       const remove = node(panel, 'button', 'Remove destination', 'plain');
       remove.type = 'button';
-      const row = { id, type, group, url };
+      const row = { id, type, backup, group, url };
       rows.push(row);
       remove.addEventListener('click', () => {
         rows.splice(rows.indexOf(row), 1);
@@ -744,7 +751,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         serviceNow: { origin: snow.origin.value.trim(), authMode: snow.mode.value, ciIds: split(ids.value.toLowerCase()),
           relationshipDepth: Number(depth.value), relationshipTypeIds: split(relationship.value.toLowerCase()),
           fields: Object.fromEntries(Object.entries(ownership).map(([key, input]) => [key, input.value.trim()])) },
-        notifications: rows.map(row => ({ id: row.id, type: row.type.value, group: row.group.value.trim().toLowerCase() })),
+        notifications: rows.map(row => ({ id: row.id, type: row.type.value,
+          group: row.backup.checked ? '' : row.group.value.trim().toLowerCase(), ...(row.backup.checked && { backup: true }) })),
       } });
       await refreshDiscovery();
     });

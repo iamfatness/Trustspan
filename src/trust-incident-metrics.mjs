@@ -17,6 +17,7 @@ function noticeMetrics(delivery, eventAt, exportedAt) {
     elapsed(delivery.deliveredAt, delivery.confirmedAt) !== null && elapsed(delivery.confirmedAt, exportedAt) !== null
     ? delivery.confirmedAt : null;
   return { attempts: delivery?.attempts ?? null, confirmedAt,
+    ...(confirmedAt && delivery.backup && { backup: delivery.backup }),
     status: confirmedAt ? 'confirmed' : delivery?.deliveredAt ? 'delivery-time-unverified' : delivery ? 'unconfirmed' : 'not-recorded' };
 }
 
@@ -40,9 +41,11 @@ export function verifyIncidentMetrics(document, scope, now = Date.now()) {
     workflow: payload.workflow, incident: payload.id, evidenceSha256: hash(document),
     openingNoticeAttempts: opened.attempts,
     openingNotice: opened.status,
+    ...(opened.backup && { openingNoticeBackup: opened.backup }),
     recoveryNoticeAttempts: recovered.attempts,
     recoveryNotice: recovered.status,
     recoveryNoticeConfirmedAt: recovered.confirmedAt,
+    ...(recovered.backup && { recoveryNoticeBackup: recovered.backup }),
     acknowledgedAt: responseAt('acknowledged'),
     mitigationRecordedAt: responseAt('mitigation'),
     observedAt: cutoff?.since ?? null, observedBasis: cutoff ?

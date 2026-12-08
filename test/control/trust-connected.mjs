@@ -93,6 +93,7 @@ const controlGrant = seal({ ...checkoutGrant, credentialSha256: hash('fixture-co
 const retiredGrantDigest = hash('fixture-original-grant');
 const revokedGrants = new Set();
 let paymentsSupport = 'payments operations';
+let rejectPaymentsNotice = false;
 const receipts = [];
 const routedReceipts = [];
 const teamsReceipts = [];
@@ -241,7 +242,7 @@ try {
         assert.equal(req.method, 'POST');
         assert.match(req.headers['idempotency-key'], /^[a-f0-9]{64}$/);
         routedReceipts.push({ route: url.pathname.slice('/route/'.length), event: JSON.parse(await body(req)) });
-        return res.writeHead(204).end();
+        return res.writeHead(rejectPaymentsNotice && url.pathname === '/route/payments-on-call' ? 503 : 204).end();
       }
       if (url.pathname === '/teams') {
         teamsReceipts.push(JSON.parse(await body(req)));
@@ -293,7 +294,8 @@ try {
       webhook: { url: origin + '/incident', tokenEnv: 'FIXTURE_WEBHOOK_TOKEN' },
       routes: [['payments-operations', 'payments operations'], ['payments-on-call', 'payments on-call'],
         ['checkout-operations', 'checkout operations']]
-        .map(([id, group]) => ({ id, group: ciId(group), type: 'webhook', url: origin + '/route/' + id })),
+        .map(([id, group]) => ({ id, group: ciId(group), type: 'webhook', url: origin + '/route/' + id }))
+        .concat({ id: 'incident-backup', backup: true, type: 'webhook', url: origin + '/route/incident-backup' }),
     } },
     [otherManifest.targetId]: {
       ...discoveryConfig, entries: [{ ...checkoutEntry, name: 'Isolated checkout' }],
@@ -492,6 +494,39 @@ try {
   await postProbe(payments.id);
   const fallbackRouting = await verifyRoutedRecovery(fallbackIncident, 'checkout-operations', 'checkout operations');
   paymentsSupport = 'payments on-call';
+  await api('/discover', {});
+  await until('restored payments support group', async () => {
+    const view = await api('');
+    return view.workflows[0].health.paths.find(item => item.path.id === payments.id)?.owner?.name === paymentsSupport;
+  });
+  rejectPaymentsNotice = true;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await delay(5);
+    await postProbe(payments.id, { url: badOrigin });
+  }
+  const backupIncident = await until('backup opening notification', () => routedReceipts.find(item =>
+    item.route === 'incident-backup' && item.event.kind === 'trust-incident-opened')?.event);
+  const backupOpening = await until('confirmed backup delivery in incident triage', async () => {
+    const { response } = await readResponse(backupIncident.id);
+    return response.notification.events?.find(item => item.kind === 'trust-incident-opened' && item.backup);
+  });
+  assert.equal(backupOpening.backup.reason, 'primary-unavailable');
+  assert.deepEqual(backupOpening.routes.map(route => [route.name, route.status]), [
+    [null, 'delivered'], ['payments-on-call', 'destination-rejected'], ['incident-backup', 'delivered'],
+  ]);
+  rejectPaymentsNotice = false;
+  await postProbe(payments.id);
+  const backupRouting = await until('backup recovery confirmed and exportable', async () => {
+    const signed = await api('/checkout/incident-export?id=' + backupIncident.id);
+    return verifyIncidentMetrics(signed, verificationScope(verification)).recoveryNoticeBackup ? signed : null;
+  });
+  const backupMetrics = verifyIncidentMetrics(backupRouting, verificationScope(verification));
+  assert.equal(backupMetrics.openingNoticeBackup.reason, 'primary-unavailable');
+  assert.equal(backupMetrics.recoveryNoticeBackup.reason, 'incident-follow-up');
+  assert.deepEqual(routedReceipts.filter(item => item.event.id === backupIncident.id && item.route === 'incident-backup')
+    .map(item => item.event.kind), ['trust-incident-opened', 'trust-incident-recovered']);
+  assert.ok(routedReceipts.some(item => item.event.id === backupIncident.id && item.route === 'payments-on-call' &&
+    item.event.kind === 'trust-incident-recovered'));
 
   const policy = hash('candidate-checkout-policy');
   const since = new Date().toISOString();
@@ -1400,7 +1435,7 @@ try {
         signedDirectoryCaCompromiseDelivered: true, dnsFailureClassifiedAndRecoveryDelivered: true,
         transitiveImpactWithCoverageGaps: true, windowsStoreInventoryJoinedAsPotentialImpact: true, independentApplicationRecovery: true,
         delegatedAuthorizationAndRetirement: true, delegatedCredentialTransition: true },
-      verification, reassignedRouting, fallbackRouting, rehearsal: evidence, impact: observed.evidence,
+      verification, reassignedRouting, fallbackRouting, backupRouting, rehearsal: evidence, impact: observed.evidence,
       targetIsolation: { reviewerHealth, reviewerIncident, otherVerification, otherHealth, otherIncident: otherExport },
       incident: incidentBundle, applicationIncident: recoveredOutcomeIncident,
       delegationIncident, credentialImpact: grantImpact.evidence, graphImpact: graphReport.evidence, transition: transition.evidence,

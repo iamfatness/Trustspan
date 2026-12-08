@@ -895,6 +895,7 @@ function paintInboxDetail(incident, initialReport) {
       for (const event of delivery.events) {
         put(details, 'p', { 'trust-incident-opened': 'Opening alert', 'trust-incident-updated': 'Incident update',
           'trust-incident-recovered': 'Recovery alert' }[event.kind] ?? 'Alert', 'meta');
+        if (event.backup) put(details, 'p', 'Delivered to backup · ' + event.backup.route, 'meta');
         const routes = put(details, 'ul', '', 'trust-paths');
         for (const route of event.routes) {
           const destination = { webhook: 'Webhook', slack: 'Slack', teams: 'Microsoft Teams' }[route.kind] ?? 'Destination';

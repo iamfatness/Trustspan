@@ -56,4 +56,6 @@ node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.j
 
 The review checks the exact target, workflow revision and policy, confirmed opening and recovery deliveries, the operator acknowledgment and mitigation, and the same-order business acknowledgment. Record detection, routing and verified recovery times alongside Unknown coverage. Retain the signed artifacts for any reported finding. [Review field reference](trust-operations.md#verify-the-partner-order-pilot-offline)
 
+When a backup receiver participates, retain the signed backup delivery record and the authorized destination in the review. [Backup incident destinations](trust-operations.md#configure-a-backup-incident-destination)
+
 For the Phase 2 baseline, take an additional post-recovery signed health snapshot and export the signed CBOM within its freshness window. Append `--cbom cbom.json --cbom-health cbom-health.json` to join those files to the incident review. Keep the signed consumer query for the affected certificate alongside that packet. [Cryptographic inventory](trust-operations.md#export-the-cryptographic-inventory) · [Consumer queries](trust-operations.md#trace-directed-trust-across-service-boundaries)
