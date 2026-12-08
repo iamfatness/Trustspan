@@ -158,6 +158,8 @@ try {
   assert.deepEqual(withoutCriteria.transition.readiness, oneMeasured.transition.readiness);
   assert.equal(oneMeasured.incidents.reportingWorkflows, 1);
   assert.equal(oneMeasured.incidents.verifiedWindows, 1);
+  assert.throws(() => verifyWorkflowPortfolio({ ...input, workflows: [first, { verification: delayed, health: second.health }] },
+    Date.now(), { requireIncidentWindows: true }), /Every workflow requires a verified incident window/);
   assert.equal(oneMeasured.workflows.find(row => row.target === 'checkout-west').incidents, null);
   const noOpeningsFrom = time(-5000);
   const noOpenings = verifyWorkflowPortfolio({ ...input, from: noOpeningsFrom, workflows: [
@@ -181,7 +183,7 @@ try {
   });
   const manifest = join(directory, 'portfolio-input.json');
   writeFileSync(manifest, JSON.stringify({ ...input, workflows: files }));
-  const offline = JSON.parse(execFileSync(process.execPath, ['src/trust-portfolio.mjs', manifest], { encoding: 'utf8' }));
+  const offline = JSON.parse(execFileSync(process.execPath, ['src/trust-portfolio.mjs', manifest, '--require-incident-windows'], { encoding: 'utf8' }));
   assert.deepEqual(offline, result);
   if (process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE) cpSync(directory, process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE, { recursive: true });
   console.log('Verified signed portfolio coverage, recovery timing, and approved transition readiness across two targets with a stale cohort.');
