@@ -17,6 +17,8 @@ import { TrustOperations } from '../../src/trust-operations.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { readSshCaOutcome, readSshOutcome, sshEndpoint, sshOperation } from '../../src/trust-ssh.mjs';
 import { TrustTopology } from '../../src/trust-topology.mjs';
+import { transitionReport } from '../../src/trust-transitions.mjs';
+import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const real = process.env.TRUSTSPAN_TEST_SSHD === '1';
@@ -181,6 +183,19 @@ try {
   assert.equal(report(recovered).status, 'healthy');
   assert.ok(recovered.cbom.dependencies[0].dependsOn.some(ref => ref.includes('ssh-user-certificate')));
   sshCoverage(recovered, 'verified', 'accepted');
+  const tlsPurpose = 'tls-key-establishment';
+  const sshOnlyTransition = transitionReport(trust, target, { workflow, purpose: tlsPurpose, lane: 'live', policy,
+    from: trust.workflow(target, workflow).monitoringSince, to: null, includeReceipts: true,
+    selections: { legacy: ['x25519'], successor: [], hybrid: ['x25519mlkem768'] } });
+  const transitionHealth = trust.healthReport(target, workflow);
+  const tlsCriteria = {
+    schemaVersion: 1, purpose: tlsPurpose, acceptedSelections: ['x25519mlkem768'],
+    minimumAdoptionPercent: 90, minimumAttemptsPerCohort: 1,
+  };
+  const sshOnlyCoverage = verifyTransitionCoverage(sshOnlyTransition.evidence, transitionHealth, scope, Date.now(), tlsCriteria);
+  assert.equal(sshOnlyCoverage.readiness.status, 'not-applicable');
+  assert.equal(sshOnlyCoverage.totals.attempts, 0);
+  assert.deepEqual(sshOnlyCoverage.excludedSshPaths, [path.id]);
   const wrongPin = structuredClone(recovered.cbom);
   wrongPin.services[0].properties.find(item => item.name === 'trustspan:ssh-host-key-pin').value = tested;
   assert.throws(() => coverage({ ...recovered, inventory: signCbom(wrongPin, scope) }), /SSH pins, checks, or provenance differ/);
@@ -198,6 +213,7 @@ try {
   if (process.env.TRUSTSPAN_SSH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_SSH_EVIDENCE, JSON.stringify({
     source: real ? 'Disposable OpenSSH user certificate authentication' : 'OpenSSH keys with simulated client diagnostics',
     verification, declared, hostRejected, userRejected, recovered,
+    tlsTransition: { report: sshOnlyTransition.evidence, health: transitionHealth, criteria: tlsCriteria },
   }, null, 2) + '\n');
 
   const caWorkflow = 'host-ca-access';

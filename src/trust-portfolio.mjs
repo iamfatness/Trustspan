@@ -50,6 +50,7 @@ function reviewWorkflow(entry, window, now) {
       'Transition evidence must cover the full portfolio window');
     const { payload } = openSignedEnvelope(entry.transition, 'trust-transition', [scope.coordinator]);
     transition = { purpose: measured.purpose, selections: payload.selections, totals: measured.totals,
+      ...(measured.excludedSshPaths?.length && { excludedSshPaths: measured.excludedSshPaths }),
       observerCoverage: measured.observerCoverage, evidenceSha256: measured.evidenceSha256.transition };
   }
 

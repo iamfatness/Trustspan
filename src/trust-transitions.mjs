@@ -3,6 +3,7 @@ import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { checkStream } from './trust-vantages.mjs';
 import { evaluateDecision, matchDecisionRule, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
+import { sshOperation } from './trust-ssh.mjs';
 
 const date = value => new Date(value).toISOString();
 const isoTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) && date(Date.parse(value)) === value;
@@ -15,6 +16,10 @@ const sampleLimit = 1500;
 const receiptLimit = 250;
 
 export const credentialTransitionProfile = purpose => Object.hasOwn(profiles, purpose) ? profiles[purpose] : null;
+
+export function sshTransitionExclusions(paths, locations) {
+  return paths.filter(({ id }) => locations?.[id]?.[0]?.endpoint?.operation === sshOperation).map(({ id }) => id).sort();
+}
 
 function normalizeSelection(input, purpose) {
   requireShape(input, selections);
@@ -92,40 +97,44 @@ export function transitionReport(trust, target, input, now = Date.now()) {
   const profile = credentialTransitionProfile(input.purpose);
   const { includeReceipts = false } = input;
   assert.ok(typeof includeReceipts === 'boolean', 'Choose whether to include signed receipts');
-  const cohorts = workflow.paths.filter(path => !profile || workflow.decisions?.[path.id]?.profile === profile).flatMap(path =>
+  const excludedSshPaths = profile ? [] : sshTransitionExclusions(workflow.paths, workflow.vantages);
+  const excluded = new Set(excludedSshPaths);
+  const cohorts = workflow.paths.filter(path => profile ? workflow.decisions?.[path.id]?.profile === profile : !excluded.has(path.id)).flatMap(path =>
     (workflow.vantages?.[path.id] ?? [null]).map(location => ({ path: path.id, from: path.from.name, to: path.to.name,
       vantage: location?.id ?? null, available: 0, latest: null, samples: [],
       ...(includeReceipts && { observerKey: location?.signer ?? null }) })));
-  assert.ok(cohorts.length, 'No required paths are enrolled for this cryptographic purpose');
-  const streams = cohorts.flatMap((row, index) => [index, row.path, checkStream(policy, input.lane, row.vantage)]);
-  const enrolled = `WITH enrolled (cohort,path,stream) AS (VALUES ${cohorts.map(() => '(?,?,?)').join(',')}) `;
-  const clause = ' FROM enrolled s JOIN trust_checks c ON c.path=s.path AND c.policy=s.stream' +
-    ' WHERE c.scope=? AND c.workflow=? AND c.version=? AND c.observed_at>? AND c.observed_at>=? AND c.observed_at<=?';
-  const select = columns => enrolled + 'SELECT ' + columns + clause;
-  const params = [...streams, scope.selected.targetSha256, workflow.id, workflow.version, from, lowerBound, to];
-  for (const row of trust.db.prepare(select('s.cohort, count(*) AS available, max(c.observed_at) AS latest') +
-    ' GROUP BY s.cohort').all(...params)) Object.assign(cohorts[row.cohort], { available: row.available, latest: row.latest });
+  assert.ok(cohorts.length || excludedSshPaths.length, 'No required paths are enrolled for this cryptographic purpose');
   const probeReceipts = {};
   const verifierReceipts = {};
-  for (const row of trust.db.prepare(select('s.cohort,c.document') +
-    ' ORDER BY c.observed_at DESC,s.cohort LIMIT ?').all(...params, includeReceipts ? receiptLimit : sampleLimit)) {
-    const evidence = JSON.parse(row.document);
-    const { payload: check } = openSignedEnvelope(evidence, 'workflow-check', scope.trust.evidenceKeys);
-    const rule = workflow.decisions?.[check.path];
-    const verifier = profile ? trust.decisions.operationInWindow(check, rule, scope.trust.evidenceKeys, lowerBound, to) : null;
-    const selection = profile ? verifier?.payload.credentialSha256 : tlsSelection(check, input.purpose);
-    const result = profile ? credentialResult(rule, verifier?.payload, workflow.maxAgeSeconds) :
-      tlsResult(check, selection);
-    const observationSha256 = hash(evidence);
-    const verifierSha256 = verifier ? hash(verifier.evidence) : null;
-    if (includeReceipts) probeReceipts[observationSha256] = evidence;
-    if (includeReceipts && verifier) verifierReceipts[verifierSha256] = verifier.evidence;
-    cohorts[row.cohort].samples.push({ at: check.observedAt, selection: selection?.toLowerCase() ?? null, result, observationSha256,
-      ...(verifier && { verifierSha256, verifierAt: verifier.payload.observedAt }) });
+  if (cohorts.length) {
+    const streams = cohorts.flatMap((row, index) => [index, row.path, checkStream(policy, input.lane, row.vantage)]);
+    const enrolled = `WITH enrolled (cohort,path,stream) AS (VALUES ${cohorts.map(() => '(?,?,?)').join(',')}) `;
+    const clause = ' FROM enrolled s JOIN trust_checks c ON c.path=s.path AND c.policy=s.stream' +
+      ' WHERE c.scope=? AND c.workflow=? AND c.version=? AND c.observed_at>? AND c.observed_at>=? AND c.observed_at<=?';
+    const select = columns => enrolled + 'SELECT ' + columns + clause;
+    const params = [...streams, scope.selected.targetSha256, workflow.id, workflow.version, from, lowerBound, to];
+    for (const row of trust.db.prepare(select('s.cohort, count(*) AS available, max(c.observed_at) AS latest') +
+      ' GROUP BY s.cohort').all(...params)) Object.assign(cohorts[row.cohort], { available: row.available, latest: row.latest });
+    for (const row of trust.db.prepare(select('s.cohort,c.document') +
+      ' ORDER BY c.observed_at DESC,s.cohort LIMIT ?').all(...params, includeReceipts ? receiptLimit : sampleLimit)) {
+      const evidence = JSON.parse(row.document);
+      const { payload: check } = openSignedEnvelope(evidence, 'workflow-check', scope.trust.evidenceKeys);
+      const rule = workflow.decisions?.[check.path];
+      const verifier = profile ? trust.decisions.operationInWindow(check, rule, scope.trust.evidenceKeys, lowerBound, to) : null;
+      const selection = profile ? verifier?.payload.credentialSha256 : tlsSelection(check, input.purpose);
+      const result = profile ? credentialResult(rule, verifier?.payload, workflow.maxAgeSeconds) : tlsResult(check, selection);
+      const observationSha256 = hash(evidence);
+      const verifierSha256 = verifier ? hash(verifier.evidence) : null;
+      if (includeReceipts) probeReceipts[observationSha256] = evidence;
+      if (includeReceipts && verifier) verifierReceipts[verifierSha256] = verifier.evidence;
+      cohorts[row.cohort].samples.push({ at: check.observedAt, selection: selection?.toLowerCase() ?? null, result, observationSha256,
+        ...(verifier && { verifierSha256, verifierAt: verifier.payload.observedAt }) });
+    }
   }
   const report = { workflow: { id: workflow.id, name: workflow.name, version: workflow.version }, environment: scope.selected.environment,
     audience: 'signed-probe-attempts', purpose: input.purpose, lane: input.lane, policy, from, to, lowerBound, selections: choices,
     maxAgeSeconds: workflow.maxAgeSeconds, cohorts: cohorts.map(cohort => ({ ...cohort, ...summarize(cohort, choices, to, workflow.maxAgeSeconds) })),
+    ...(!profile && { excludedSshPaths }),
     totals: counts(cohorts.flatMap(item => item.samples), choices) };
   const decisionRules = profile && Object.fromEntries(Object.entries(workflow.decisions).filter(([, rule]) => rule.profile === profile));
   return { ...report, evidence: seal({ schemaVersion: 1, kind: 'trust-transition', targetSha256: scope.selected.targetSha256,
@@ -202,7 +211,14 @@ export function verifyTransition(report, scope) {
     assert.ok(report.probeReceipts && typeof report.probeReceipts === 'object' && !Array.isArray(report.probeReceipts) &&
       Object.keys(report.probeReceipts).length <= receiptLimit, 'Invalid transition probe receipts');
   }
-  assert.ok(report.cohorts.length > 0 && report.cohorts.length <= 1200);
+  const { excludedSshPaths } = report;
+  if (excludedSshPaths !== undefined) {
+    assert.ok(!profile && Array.isArray(excludedSshPaths) && excludedSshPaths.length <= 100 &&
+      excludedSshPaths.every(value => typeof value === 'string' && sha256.test(value)), 'Invalid SSH transition exclusions');
+    assert.deepEqual(excludedSshPaths, [...new Set(excludedSshPaths)].sort(), 'Duplicate or unsorted SSH transition exclusions');
+  }
+  const excluded = new Set(excludedSshPaths);
+  assert.ok((report.cohorts.length > 0 || excluded.size) && report.cohorts.length <= 1200);
   if (includesDecisions) {
     assert.ok(report.verifierReceipts && typeof report.verifierReceipts === 'object' && !Array.isArray(report.verifierReceipts) &&
       Object.keys(report.verifierReceipts).length <= receiptLimit, 'Invalid transition verifier receipts');
@@ -214,6 +230,7 @@ export function verifyTransition(report, scope) {
   }
   for (const cohort of report.cohorts) {
     assert.match(cohort.path, sha256);
+    assert.ok(!excluded.has(cohort.path), 'Transition report includes an excluded SSH path');
     if (cohort.vantage !== null) assert.match(cohort.vantage, identifier);
     if (includesReceipts) {
       assert.ok(cohort.vantage === null ? cohort.observerKey === null : observerKeys.has(cohort.observerKey),
@@ -236,6 +253,8 @@ export function verifyTransition(report, scope) {
       }
       if (includesReceipts) verifyProbeReceipt(report, cohort, sample, scope, receipts);
     }
+    if (cohort.samples.length) assert.ok(cohort.samples.some(sample => sample.at === cohort.latest),
+      'Transition cohort latest observation differs from the sample manifest');
     assert.deepEqual({ counts: cohort.counts, coverage: cohort.coverage, freshness: cohort.freshness },
       summarize(cohort, report.selections, report.to, report.maxAgeSeconds), 'Transition cohort totals or freshness differ from the sample manifest');
   }
@@ -247,6 +266,7 @@ export function verifyTransition(report, scope) {
   return { kind: report.kind, workflow: report.workflow.id, purpose: report.purpose, lane: report.lane, totals: report.totals,
     cohorts: report.cohorts.length, stale: report.cohorts.filter(item => item.freshness === 'stale').length,
     truncated: report.cohorts.some(item => item.coverage === 'truncated'), at: report.at,
+    ...(excludedSshPaths !== undefined && { excludedSshPaths }),
     ...(includesReceipts && { probeReceiptsVerified: distinctSamples.size }),
     ...(includesDecisions && { verifierReceiptsVerified: receipts.decisions.size }) };
 }

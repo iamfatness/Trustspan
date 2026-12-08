@@ -15,6 +15,7 @@ import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
+import { sshEndpoint } from '../../src/trust-ssh.mjs';
 import { transitionReport } from '../../src/trust-transitions.mjs';
 import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
@@ -70,12 +71,19 @@ async function generate(file, sourceRevision) {
     const owner = { id: 'checkout-support', name: 'Checkout support' };
     const service = { id: 'checkout', name: 'Checkout acknowledgment', ci: { id: 'checkout', support: owner, owner } };
     const path = hash({ from: entry.id, to: service.id });
+    const gateway = { id: 'automation-gateway', name: 'Maintenance gateway', ci: { id: 'automation-gateway', support: owner, owner } };
+    const sshPath = hash({ from: service.id, to: gateway.id });
     const start = Date.now();
     const discovery = trust.discover(targetId, { workflows: [{ id: workflowId, name: 'Checkout', entry: service,
-      edges: [{ id: path, from: entry, to: service, sources: ['configured-entry'] }] }] }, start);
+      edges: [{ id: path, from: entry, to: service, sources: ['configured-entry'] },
+        { id: sshPath, from: service, to: gateway, sources: ['manual'] }] }] }, start);
     const workflow = trust.confirm(targetId, workflowId, 'fixture-operator', {
-      snapshot: hash(discovery), requiredPaths: [path], successCriterion: body, maxAgeSeconds: 120,
-      vantages: { [path]: locations.map(id => ({ id, signer: evidenceKeyId(observers.get(id).publicKey) })) },
+      snapshot: hash(discovery), requiredPaths: [path, sshPath], successCriterion: body, maxAgeSeconds: 120,
+      vantages: {
+        [path]: locations.map(id => ({ id, signer: evidenceKeyId(observers.get(id).publicKey) })),
+        [sshPath]: [{ id: 'storefront', signer: evidenceKeyId(observers.get('storefront').publicKey),
+          endpoint: sshEndpoint('ssh://127.0.0.1:22', hash('maintenance host pin'), hash('maintenance user CA')) }],
+      },
     }, start);
     const policy = hash('TLS transition rehearsal');
     trust.monitor(targetId, workflowId, 'fixture-operator', { version: workflow.version, policy }, start);
@@ -105,7 +113,19 @@ async function generate(file, sourceRevision) {
     const scope = verificationScope(verification);
     assert.equal(verifyTrustExport(report, 'trust-transition', scope).probeReceiptsVerified, probes.length);
     const workflowHealth = trust.healthReport(targetId, workflowId);
-    assert.equal(verifyTransitionCoverage(report, workflowHealth, scope).observerCoverage.length, locations.length);
+    const checked = verifyTransitionCoverage(report, workflowHealth, scope);
+    assert.equal(checked.observerCoverage.length, locations.length);
+    assert.deepEqual(checked.excludedSshPaths, [sshPath]);
+    const unauthorizedScope = openSignedEnvelope(report, 'trust-transition', [scope.coordinator]).payload;
+    unauthorizedScope.excludedSshPaths = [hash('unrelated SSH path')];
+    assert.throws(() => verifyTransitionCoverage(seal(unauthorizedScope, coordinator.privateKey), workflowHealth, scope),
+      /SSH exclusions differ from the signed workflow/);
+    const wrongLatest = openSignedEnvelope(report, 'trust-transition', [scope.coordinator]).payload;
+    wrongLatest.cohorts[0].latest = new Date(Date.parse(wrongLatest.cohorts[0].latest) + 1).toISOString();
+    wrongLatest.to = [wrongLatest.to, wrongLatest.cohorts[0].latest].sort().at(-1);
+    wrongLatest.at = wrongLatest.to;
+    assert.throws(() => verifyTrustExport(seal(wrongLatest, coordinator.privateKey), 'trust-transition', scope),
+      /latest observation differs from the sample manifest/);
     const settlement = cohorts.find(cohort => cohort.vantage === 'settlement');
     const delayedWorkflowHealth = trust.healthReport(targetId, workflowId, Date.parse(settlement.latest) + maxAgeSeconds * 1000);
     const readReadiness = (changes, rules) => verifyTransitionCoverage(
@@ -173,7 +193,7 @@ async function generate(file, sourceRevision) {
       /Missing or mismatched transition probe receipt/);
     const observerIds = Object.fromEntries([...observers].map(([location, pair]) => [location, evidenceKeyId(pair.publicKey)]));
     const evidence = seal({ schemaVersion: 1, kind: 'negotiated-tls-transition', evidenceClass: 'fixture',
-      sourceRevision, path, observerIds, report, probes, workflowHealth, delayedWorkflowHealth }, coordinator.privateKey);
+      sourceRevision, path, sshPath, observerIds, report, probes, workflowHealth, delayedWorkflowHealth }, coordinator.privateKey);
     writeFileSync(file, JSON.stringify({ verification, evidence }, null, 2) + '\n');
   } finally {
     tls.DEFAULT_ECDH_CURVE = defaultGroups;
@@ -205,6 +225,7 @@ function verify(file, sourceRevision, requireReadiness) {
     const coverage = verifyTransitionCoverage(payload.report, payload.workflowHealth, scope);
     assert.equal(coverage.probeReceiptsVerified, documents.size);
     assert.deepEqual(coverage.observerCoverage.map(cohort => cohort.observer).sort(), [...locations].sort());
+    if (payload.sshPath) assert.deepEqual(coverage.excludedSshPaths, [payload.sshPath]);
   }
   if (payload.delayedWorkflowHealth) {
     const healthy = verifyTransitionCoverage(payload.report, payload.workflowHealth, scope, undefined, criteria).readiness;
@@ -252,6 +273,7 @@ function verify(file, sourceRevision, requireReadiness) {
   console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevision, version: report.workflow.version,
     observers: locations, freshnessSeconds: report.maxAgeSeconds, totals: summary.totals,
     ...(payload.delayedWorkflowHealth && { verifiedAggregateWithStaleCohort: true }),
+    ...(payload.sshPath && { excludedSshPaths: summary.excludedSshPaths }),
     ...(report.probeReceipts && { probeReceiptsVerified: summary.probeReceiptsVerified }) }));
 }
 
