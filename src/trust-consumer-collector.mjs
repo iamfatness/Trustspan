@@ -52,8 +52,10 @@ export function runtimeConsumerEvents(binding, snapshot, now = Date.now()) {
   return ['loaded', 'exercised'].map(stage => {
     const state = snapshot?.[stage] ?? null;
     let bundleMembers;
+    let operationSha256;
     if (state !== null) {
-      requireShape(state, ['digest', 'stateAt', ...(Object.hasOwn(state, 'bundlePem') ? ['bundlePem'] : [])]);
+      requireShape(state, ['digest', 'stateAt', ...(Object.hasOwn(state, 'bundlePem') ? ['bundlePem'] : []),
+        ...(stage === 'exercised' && Object.hasOwn(state, 'operationSha256') ? ['operationSha256'] : [])]);
       assert.match(state.digest, sha256);
       assert.ok(typeof state.stateAt === 'string' && Date.parse(state.stateAt) <= now && state.stateAt === timestamp(Date.parse(state.stateAt)),
         'Process state time must be UTC and cannot be in the future');
@@ -62,9 +64,13 @@ export function runtimeConsumerEvents(binding, snapshot, now = Date.now()) {
         assert.equal(bundle.digest, state.digest, 'The reported CA bundle does not match the effective digest');
         bundleMembers = bundle.members;
       }
+      if (Object.hasOwn(state, 'operationSha256')) {
+        assert.match(state.operationSha256, sha256);
+        operationSha256 = state.operationSha256;
+      }
     }
     return { ...binding, stage, digest: state?.digest ?? null, stateAt: state?.stateAt ?? null, observedAt: timestamp(now), validUntil: null,
-      ...(bundleMembers && { bundleMembers }) };
+      ...(bundleMembers && { bundleMembers }), ...(operationSha256 && { operationSha256 }) };
   });
 }
 

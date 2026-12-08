@@ -105,7 +105,8 @@ export function consumerBundles(row, context) {
 export function validateConsumerEvidence(event) {
   requireShape(event, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'version', 'path', 'policy', 'lane', 'vantage',
     'consumer', 'stage', 'digest', 'stateAt', 'observedAt', 'validUntil',
-    ...(Object.hasOwn(event, 'bundleMembers') ? ['bundleMembers'] : [])]);
+    ...(Object.hasOwn(event, 'bundleMembers') ? ['bundleMembers'] : []),
+    ...(Object.hasOwn(event, 'operationSha256') ? ['operationSha256'] : [])]);
   for (const key of ['targetSha256', 'version', 'path', 'policy']) assert.match(event[key], sha256);
   for (const key of ['workflow', 'consumer']) assert.match(event[key], identifier);
   if (event.vantage !== null) assert.match(event.vantage, identifier);
@@ -113,6 +114,10 @@ export function validateConsumerEvidence(event) {
   if (Object.hasOwn(event, 'bundleMembers')) {
     assert.ok(event.digest, 'Bundle members require an observed digest');
     validateBundleMembers(event.bundleMembers);
+  }
+  if (Object.hasOwn(event, 'operationSha256')) {
+    assert.ok(event.stage === 'exercised' && event.digest, 'An operation reference requires observed use of the trust material');
+    assert.match(event.operationSha256, sha256);
   }
   assert.ok(stages.includes(event.stage) && ['live', 'rehearsal'].includes(event.lane), 'Invalid consumer stage or lane');
   assert.ok(validTime(event.observedAt), 'Invalid consumer observation time');

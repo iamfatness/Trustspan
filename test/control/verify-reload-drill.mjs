@@ -6,9 +6,9 @@ import { hash } from '../../src/release-state.mjs';
 import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
-const [file, sourceRevision, flag, ...extra] = process.argv.slice(2);
-assert.ok(file && sourceRevision && !extra.length && (flag === undefined || flag === '--require-ca-impact'),
-  'Usage: node test/control/verify-reload-drill.mjs evidence.json source-commit [--require-ca-impact]');
+const [file, sourceRevision, ...flags] = process.argv.slice(2);
+assert.ok(file && sourceRevision && flags.every(flag => ['--require-ca-impact', '--require-workflow-outcome'].includes(flag)),
+  'Usage: node test/control/verify-reload-drill.mjs evidence.json source-commit [--require-ca-impact] [--require-workflow-outcome]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -17,7 +17,8 @@ const drill = signedPayload(evidence, 'process-reload-drill');
 assert.equal(drill.schemaVersion, 1);
 assert.equal(drill.evidenceClass, 'fixture');
 assert.equal(drill.sourceRevision, sourceRevision);
-if (flag === '--require-ca-impact') assert.ok(drill.caGraph, 'Candidate reload evidence must include directed CA impact');
+if (flags.includes('--require-ca-impact')) assert.ok(drill.caGraph, 'Candidate reload evidence must include directed CA impact');
+if (flags.includes('--require-workflow-outcome')) assert.ok(drill.workflowHealth, 'Candidate reload evidence must include the signed workflow outcome');
 assert.equal(drill.process, 'Linux Node.js loopback mTLS checkout');
 assert.match(drill.oldDigest, /^[a-f0-9]{64}$/);
 assert.match(drill.newDigest, /^[a-f0-9]{64}$/);
@@ -92,10 +93,16 @@ for (const [name, checkpoint, expectedMatches] of [
 
 const review = verifyReloadReview({ schemaVersion: 1, workflow: drill.workflow, version: drill.version,
   policy: drill.policy, consumer: drill.consumer, previousDigest: drill.oldDigest, replacementDigest: drill.newDigest,
-}, { before: drill.states.awaitingLoad, after: drill.states.ready, beforeImpact: drill.impact.before, afterImpact: drill.impact.after }, scope);
+  requireWorkflowOutcome: flags.includes('--require-workflow-outcome'),
+}, { before: drill.states.awaitingLoad, after: drill.states.ready, beforeImpact: drill.impact.before, afterImpact: drill.impact.after,
+  ...(drill.workflowHealth && { workflowHealth: drill.workflowHealth }) }, scope);
 assert.deepEqual(review.remainingImpact.map(item => [item.path, item.supportGroup, item.confidence]),
   [[ready.partner.rule.path, 'partner-support', 'potential']]);
 assert.ok(review.remainingGaps.some(item => item.path === ready.partner.rule.path));
+if (drill.workflowHealth) {
+  assert.equal(review.workflowOutcome.operationSha256, ready.consumer.stages.exercised.event.operationSha256);
+  assert.equal(review.workflowOutcome.useSha256, hash(ready.consumer.stages.exercised.evidence));
+}
 
 if (drill.caGraph) {
   const phases = [
@@ -148,5 +155,6 @@ console.log(JSON.stringify({
   observer: ready.consumer.rule.vantage, freshnessSeconds: ready.state.maxAgeSeconds, sampledConsumers: 2, reloads: 1,
   distributionMs: review.distributionMs, reloadMs: review.reloadMs, firstUseMs: review.firstUseMs,
   partnerRuntimeUnknown: true, readinessClearedOnCollectorLoss: true,
+  ...(review.workflowOutcome && { workflowOutcome: review.workflowOutcome }),
   ...(drill.caGraph && { directedCaConsumersVerified: true }),
 }));
