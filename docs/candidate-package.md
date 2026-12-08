@@ -111,6 +111,14 @@ An isolated owned deployment opens a checkout incident, records operator respons
 node test/control/coordinator-upgrade.mjs verify-rollback installed-failed-upgrade.json "$(cat SOURCE_COMMIT)"
 ```
 
+## Verify monitoring restore on deployed storage
+
+The `trustspan-installed-pvc-restore` artifact contains a signed two-target standby recovery and its exact archived SQLite snapshot. The owned staging rehearsal verifies a held write, rejects reconciliation with one missing approval, and verifies the original checkout's recovery after restoring onto a separate persistent volume claim. [Backup and restore procedure](coordinator-backup.md)
+
+```sh
+node test/control/staging-monitoring-restore.mjs verify restore.json "$(cat SOURCE_COMMIT)" snapshot.sqlite
+```
+
 ## Verify discovery freshness
 
 The `discovery-health` fixture in the release evidence shows successful Dynatrace and ServiceNow discovery, a trace outage with partial coverage, a ServiceNow outage with stale retained topology, the same stale topology after restarting the coordinator, and a successful refresh. The impact reports follow a trace-only dependency through loss and restoration of discovery coverage. A separate signed report verifies the declared ingress from an enrolled synthetic monitor. [Discovery health in the console](trust-operations.md#verify-discovery-freshness-offline)
