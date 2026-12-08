@@ -600,6 +600,13 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       assert.notEqual(replacement, binding.retiredIdentity);
     }
   }
+  function liveEvidenceSince(monitoringSince, deploymentAt, at) {
+    assert.ok(typeof monitoringSince === 'string' && Number.isFinite(Date.parse(monitoringSince)) &&
+      new Date(Date.parse(monitoringSince)).toISOString() === monitoringSince && monitoringSince <= at,
+    'Invalid rollout monitoring session start');
+    return monitoringSince > deploymentAt ? monitoringSince : deploymentAt;
+  }
+
   function verifyWaveProof(proof, wave, at, lane, since, baseline = false) {
     const binding = wave.rotation ?? wave.workflowBinding;
     const enrolled = waveScopes.get(wave.target);
@@ -615,9 +622,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.equal(proof.lane, lane);
     assert.equal(proof.at, at);
     if (lane === 'live' && !baseline) {
-      assert.ok(typeof proof.monitoringSince === 'string' && Number.isFinite(Date.parse(proof.monitoringSince)) &&
-        new Date(Date.parse(proof.monitoringSince)).toISOString() === proof.monitoringSince && proof.monitoringSince <= at);
-      assert.equal(proof.since, proof.monitoringSince > since ? proof.monitoringSince : since);
+      assert.equal(proof.since, liveEvidenceSince(proof.monitoringSince, since, at));
     } else assert.equal(proof.since, since);
     assert.ok(Number.isSafeInteger(proof.maxAgeSeconds) && proof.maxAgeSeconds >= 60 && proof.maxAgeSeconds <= 86400);
     const { evidence, consumerProof } = proof;
@@ -843,10 +848,11 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         ...(payload.dispatchEvidence && { waveDispatchesVerified: payload.waves.length }) }) };
   }
   if (payload.evidence) {
+    const deploymentAt = released.at(-1).timeline.at(-1).at;
+    const since = Object.hasOwn(payload, 'monitoringSince') ? liveEvidenceSince(payload.monitoringSince, deploymentAt, payload.at) : deploymentAt;
     const context = { ...payload, requiredLocations: payload.evidence.requiredLocations,
       requiredOutcomes: payload.evidence.requiredOutcomes, requiredDecisions: payload.evidence.requiredDecisions,
-      workflow: payload.workflowId, lane: 'live', consumerProof: payload.consumerReadiness,
-      since: released.at(-1).timeline.at(-1).at };
+      workflow: payload.workflowId, lane: 'live', consumerProof: payload.consumerReadiness, since };
     verifyPaths(payload.evidence.paths, scope, context);
     if (payload.consumerTargets) verifyConsumerProof(payload.consumerReadiness, payload.consumerTargets, payload.evidence.paths, scope, context);
   }

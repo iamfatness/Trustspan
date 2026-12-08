@@ -180,7 +180,8 @@ export class TrustRollouts {
 
   #waveProof(plan, wave, lane, since, now, includeEvidence) {
     const { target } = wave;
-    const binding = wave.rotation ?? wave.workflowBinding;
+    const binding = wave.rotation ?? wave.workflowBinding ?? { targetSha256: plan.scope, version: plan.version, policy: plan.policy,
+      consumerTargets: plan.consumerTargets ?? {} };
     const scope = this.trust.scope(target);
     const workflow = this.workflow({ ...plan, target, scope: binding.targetSha256, version: binding.version });
     if (lane === 'live') {
@@ -391,6 +392,7 @@ export class TrustRollouts {
     const last = histories.at(-1).timeline.at(-1);
     let evidence = null;
     let maxAgeSeconds = null;
+    let monitoringSince;
     let consumerReadiness = null;
     let rotationLive = null;
     let waveLive = null;
@@ -414,11 +416,8 @@ export class TrustRollouts {
           }
         } else {
           assert.equal(plan.waves.length, 1, 'Rollout held: completion requires evidence from each wave target');
-          const workflow = this.workflow(plan);
-          maxAgeSeconds = workflow.maxAgeSeconds;
-          evidence = this.trust.evaluate(plan.target, workflow, plan.policy, now, last.at);
-          consumerReadiness = plan.consumerTargets ? this.trust.consumers.assess(workflow, this.trust.scope(plan.target),
-            plan.policy, 'live', now, last.at, plan.consumerTargets, includeEvidence) : null;
+          ({ evidence, maxAgeSeconds, monitoringSince, consumerProof: consumerReadiness } =
+            this.#waveProof(plan, plan.waves[0], 'live', last.at, now, includeEvidence));
           const ready = !consumerReadiness || consumerReadiness.every(row => row.status === 'ready');
           retired = plan.retiredIdentity !== null && ready && verifiedRetirement(evidence.paths, plan.retiredIdentity);
           if (!ready) blockedReason = 'Fresh replacement evidence is required from every enrolled consumer';
@@ -430,7 +429,7 @@ export class TrustRollouts {
         status = 'held';
       }
     }
-    const result = { ...plan, waves, status, blockedReason, retired,
+    const result = { ...plan, waves, status, blockedReason, retired, ...(monitoringSince && { monitoringSince }),
       ...(pendingDispatch && { queuedWithdrawal: { release: waves[next].id, operationId: histories[next].state.intent.operationId } }), ...(consumerReadiness && { consumerReadiness }),
       ...(rotationLive && { rotationLive }), ...(waveLive && includeEvidence && { waveLive }) };
     if (plan.emergency) {
