@@ -1272,6 +1272,10 @@ try {
   assert.equal(enrollmentReview.connectorReview.captureVerified, true);
   assert.equal(enrollmentReview.connectorReview.approvedCaptureNotBefore, approvedOrder.from);
   assert.deepEqual(enrollmentReview.connectorReview.captures, { dynatrace: dynatrace.capture, serviceNow: serviceNow.capture });
+  assert.deepEqual(enrollmentReview.connectorReview.connectorOriginSha256, {
+    dynatrace: hash({ provider: 'dynatrace', origin }),
+    serviceNow: hash({ provider: 'servicenow', origin }),
+  });
   const { cis: omittedCiOwnership, ...legacyServiceNow } = pilotPreflights.serviceNow;
   const withoutCiOwnership = approvePilotEnrollment({ ...pilotPlan, evidenceClass: 'live-customer',
     preflightSha256: { dynatrace: hash(pilotPreflights.dynatrace), serviceNow: hash(legacyServiceNow) },
@@ -1545,6 +1549,7 @@ try {
     '--incident-window', files('pilot-incident-window.json', pilotWindow)];
   const pilotReview = JSON.parse(execFileSync(process.execPath, fullReviewArgs, { encoding: 'utf8' }));
   assert.equal(pilotReview.connectorReview.captureVerified, true);
+  assert.equal(pilotReview.connectorOriginsVerified, true);
   const implicitLiveArgs = pilotReviewArgs.map(file => file === enrollmentFile ? files('live-enrollment-scope-test.json', liveEnrollment) : file);
   const implicitLiveReview = spawnSync(process.execPath, implicitLiveArgs, { encoding: 'utf8' });
   assert.equal(implicitLiveReview.status, 2);
@@ -1778,6 +1783,7 @@ try {
   const bundleReviewArgs = [pilotReviewArgs[0], 'verify-bundle', bundleFile, pilotVerification];
   const bundleReview = JSON.parse(execFileSync(process.execPath, bundleReviewArgs, { encoding: 'utf8' }));
   assert.equal(bundleReview.completeBundleVerified, true);
+  assert.equal(bundleReview.connectorOriginsVerified, true);
   assert.equal(bundleReview.incidentWindow.evidenceSha256, hash(pilotWindow));
   assertPilotApprovedDestinations(bundleReview);
   for (const kind of ['opening', 'recovery']) {
@@ -1823,14 +1829,26 @@ try {
     [{ ...bundle, evidence: { ...bundle.evidence, consumerImpact: dependencyGraph } }, /reverse impact query/],
   ]) assert.throws(() => verifyPilotReviewBundle(substituted, verifying), error);
   assert.throws(() => verifyPilotReviewBundle(bundle, verificationScope(otherVerification)));
-  function editReverseImpact(edit) {
-    const { payload } = openSignedEnvelope(partnerConsumerImpact, 'trust-graph-impact', [verifying.coordinator]);
+  function editGraphImpact(document, edit) {
+    const { payload } = openSignedEnvelope(document, 'trust-graph-impact', [verifying.coordinator]);
     edit(payload.graph, payload.input);
     const { revision, at, name, configuration, evidenceSources, documents, ...projection } = payload.graph;
     payload.graph.revision = payload.input.revision = hash(projection);
     payload.result = traverseGraph(payload.graph, payload.input);
     return seal(payload, coordinator.privateKey);
   }
+  for (const [key, provider] of [['graph', 'serviceNow'], ['pendingGraph', 'dynatrace'], ['consumerImpact', 'serviceNow']]) {
+    const changed = editGraphImpact(bundle.evidence[key], graph => {
+      graph.connectorOriginSha256[provider] = hash('another connector origin');
+    });
+    assert.ok(verifyTrustExport(changed, 'trust-graph-impact', verifying));
+    assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, [key]: changed } }, verifying),
+      /Signed pilot graph connector origins differ from the reviewed preflights/);
+  }
+  const pendingWithoutOrigins = editGraphImpact(pendingGraph, graph => { delete graph.connectorOriginSha256; });
+  assert.throws(() => verifyPilotReview(liveEnrollment, { ...liveReviewInputs, pendingGraph: pendingWithoutOrigins }, verifying),
+    /signed pilot graph is missing connector origin digests/);
+  const editReverseImpact = edit => editGraphImpact(partnerConsumerImpact, edit);
   const cappedImpact = editReverseImpact(graph => { graph.truncated = true; });
   assert.equal(verifyTrustExport(cappedImpact, 'trust-graph-impact', verifying).truncated, true);
   assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, consumerImpact: cappedImpact } }, verifying),

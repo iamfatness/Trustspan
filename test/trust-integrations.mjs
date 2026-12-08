@@ -355,6 +355,7 @@ const mixedPreflight = await preflightServiceNow(cmdbPreflight, { env: preflight
 assert.equal(mixedPreflight.entryCorrelation, 'matched');
 const mixedData = await fetchDiscovery(pilotDiscovery, { env: preflightEnv, fetcher: mixedCase });
 const mixedGraph = discoverWorkflows(pilotDiscovery, mixedData);
+assert.deepEqual(mixedGraph.connectorOriginSha256, reviewPilotConnectors(preflightResult, mixedPreflight).connectorOriginSha256);
 assert.equal(mixedGraph.workflows[0].entry.id, entity, 'The workflow keeps its original Dynatrace service identifier');
 assert.equal(mixedGraph.workflows[0].entry.ci.id, mixedPreflight.entryCiId);
 assert.equal(mixedGraph.workflows[0].entry.ci.support.id, groupId);

@@ -40,6 +40,14 @@ function origin(value) {
   return parsed.origin;
 }
 
+function connectorOriginDigests(dynatrace, serviceNow) {
+  if (!dynatrace || !serviceNow) return undefined;
+  return {
+    dynatrace: hash({ provider: 'dynatrace', origin: origin(dynatrace) }),
+    serviceNow: hash({ provider: 'servicenow', origin: origin(serviceNow) }),
+  };
+}
+
 function secret(name, env) {
   assert.match(name, envName, 'Expected a connector credential environment variable');
   const value = env[name];
@@ -341,12 +349,14 @@ export function reviewPilotConnectors(dynatrace, serviceNow) {
       ['observed', 'missing', 'unknown'].includes(link.status), 'Invalid ServiceNow relationship check');
     return link;
   }).filter(link => link.status !== 'observed');
+  const connectorOriginSha256 = connectorOriginDigests(dynatrace.origin, serviceNow.origin);
   return {
     ingressEntity, entryCiId: serviceNow.entryCiId, ingressCorrelation, ownershipReady: serviceNow.ownershipReady,
     ...(ciOwnership && { ciOwnership }),
     traceCoverage: dynatrace.traceCoverage,
     linksNeedingReview,
     preflightSha256: { dynatrace: hash(dynatrace), serviceNow: hash(serviceNow) },
+    ...(connectorOriginSha256 && { connectorOriginSha256 }),
     ...(Object.keys(captures).length && { captures }),
   };
 }
@@ -409,6 +419,7 @@ export async function fetchDiscovery(config, { fetcher = fetch, env = process.en
 }
 
 export function discoverWorkflows(config, { topology, spans, cmdb, relationships, synthetics = [], traceCoverage }, previous) {
+  const connectorOriginSha256 = connectorOriginDigests(config.dynatrace?.origin, config.serviceNow?.origin);
   const traceScope = hash({ origin: config.dynatrace?.origin ?? null, query: config.dynatrace?.traceQuery ?? null,
     entries: config.entries.map(({ id, entity, route, discoverRoutes }) => ({ id, entity, route: route ?? null, discoverRoutes: Boolean(discoverRoutes) })) });
   const history = traceCoverage && previous?.traceScope === traceScope ? previous.workflows : [];
@@ -574,7 +585,8 @@ export function discoverWorkflows(config, { topology, spans, cmdb, relationships
   }
   const enrolledEntities = new Set(workflows.flatMap(workflow => [workflow.entry.id,
     ...workflow.edges.flatMap(edge => [edge.from.id, edge.to.id])]));
-  return { workflows, traceScope, ...(traceCoverage && { traceCoverage }), unmatched: unmatched.filter(item => enrolledEntities.has(item.id)),
+  return { workflows, traceScope, ...(traceCoverage && { traceCoverage }), ...(connectorOriginSha256 && { connectorOriginSha256 }),
+    unmatched: unmatched.filter(item => enrolledEntities.has(item.id)),
     services: [...servicesById.values()].filter(item => enrolledEntities.has(item.id)), ciRecords: cmdb,
     ciOptions: cmdb.map(ci => ({ id: ci.id, name: ci.name })) };
 }
