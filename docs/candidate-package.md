@@ -164,8 +164,10 @@ For archives through RC 23, use that release's source checkout and verifier. Whe
 The package carries `process-reload-drill.json` from a disposable Linux mTLS checkout. The old bundle remains effective after the new file is delivered. Reload changes effective trust, and a new successful request supplies the evidence of use. A signed observation of an unavailable collector clears the resulting readiness. The same packet records the external partner and its owner before and after the local reload. That partner still has unknown runtime coverage.
 
 ```sh
-node test/control/verify-reload-drill.mjs /path/to/process-reload-drill.json "$(cat /path/to/SOURCE_COMMIT)"
+node test/control/verify-reload-drill.mjs /path/to/process-reload-drill.json "$(cat /path/to/SOURCE_COMMIT)" --require-ca-impact
 ```
+
+The current candidate checks require the signed reverse CA query before and after reload, the replacement CA query, and its state at expiry. Omit `--require-ca-impact` when verifying an archived drill that predates those checkpoints. [Directed consumer queries](trust-operations.md#trace-directed-trust-across-service-boundaries) · [Consumer load and use](must-have-features.md#p1--planned-cryptographic-change)
 
 The verifier reports the workflow revision, observer, freshness window, sample size, and observed intervals for distribution, reload, and first use. The same [offline reload review](trust-operations.md#track-what-each-consumer-loaded) compares the consumer stages and impact reports and verifies that the external partner's coverage gap remains. These intervals describe one fixture reload. The install runner repeats the drill and verifies both exports without network access.
 

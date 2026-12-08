@@ -6,8 +6,9 @@ import { hash } from '../../src/release-state.mjs';
 import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
-const [file, sourceRevision, ...extra] = process.argv.slice(2);
-assert.ok(file && !extra.length, 'Usage: node test/control/verify-reload-drill.mjs evidence.json source-commit');
+const [file, sourceRevision, flag, ...extra] = process.argv.slice(2);
+assert.ok(file && sourceRevision && !extra.length && (flag === undefined || flag === '--require-ca-impact'),
+  'Usage: node test/control/verify-reload-drill.mjs evidence.json source-commit [--require-ca-impact]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -16,6 +17,7 @@ const drill = signedPayload(evidence, 'process-reload-drill');
 assert.equal(drill.schemaVersion, 1);
 assert.equal(drill.evidenceClass, 'fixture');
 assert.equal(drill.sourceRevision, sourceRevision);
+if (flag === '--require-ca-impact') assert.ok(drill.caGraph, 'Candidate reload evidence must include directed CA impact');
 assert.equal(drill.process, 'Linux Node.js loopback mTLS checkout');
 assert.match(drill.oldDigest, /^[a-f0-9]{64}$/);
 assert.match(drill.newDigest, /^[a-f0-9]{64}$/);
