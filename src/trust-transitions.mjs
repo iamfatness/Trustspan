@@ -21,7 +21,8 @@ export function sshTransitionExclusions(paths, locations) {
   return paths.filter(({ id }) => locations?.[id]?.[0]?.endpoint?.operation === sshOperation).map(({ id }) => id).sort();
 }
 
-function normalizeSelection(input, purpose) {
+export function normalizeTransitionSelections(input, purpose) {
+  assert.ok(purposes.includes(purpose), 'Choose a cryptographic purpose');
   requireShape(input, selections);
   const dictionary = Object.fromEntries(selections.map(bucket => {
     assert.ok(Array.isArray(input[bucket]) && input[bucket].length <= 20, 'Choose up to twenty values per transition category');
@@ -92,7 +93,7 @@ export function transitionReport(trust, target, input, now = Date.now()) {
   assert.ok(isoTime(from) && isoTime(to) && Date.parse(from) < Date.parse(to) && Date.parse(to) <= now &&
     Date.parse(to) - Date.parse(from) <= 7 * 86400000, 'Select an observation window of up to seven days ending no later than now');
   const lowerBound = input.lane === 'live' && workflow.monitoringSince > from ? workflow.monitoringSince : from;
-  const choices = normalizeSelection(input.selections, input.purpose);
+  const choices = normalizeTransitionSelections(input.selections, input.purpose);
   const scope = trust.scope(target);
   const profile = credentialTransitionProfile(input.purpose);
   const { includeReceipts = false } = input;
@@ -197,7 +198,7 @@ export function verifyTransition(report, scope) {
   assert.ok(isoTime(report.from) && isoTime(report.lowerBound) && isoTime(report.to) && report.from < report.to &&
     report.from <= report.lowerBound && report.to <= report.at && Date.parse(report.to) - Date.parse(report.from) <= 7 * 86400000);
   assert.ok(Number.isSafeInteger(report.maxAgeSeconds) && report.maxAgeSeconds >= 60 && report.maxAgeSeconds <= 86400);
-  assert.deepEqual(report.selections, normalizeSelection(report.selections, report.purpose));
+  assert.deepEqual(report.selections, normalizeTransitionSelections(report.selections, report.purpose));
   const distinct = new Set();
   const distinctSamples = new Set();
   const receipts = { decisions: new Set(), operations: new Set(), verifierKeys: new Set() };

@@ -1,17 +1,22 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { openSignedEnvelope } from './operator-evidence.mjs';
+import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
-import { hash, requireShape } from './release-state.mjs';
-import { credentialTransitionProfile, sshTransitionExclusions } from './trust-transitions.mjs';
+import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
+import { credentialTransitionProfile, normalizeTransitionSelections, sshTransitionExclusions } from './trust-transitions.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
-function reviewReadiness(report, health, criteria) {
+const approvalKind = 'trust-transition-approval';
+const approvalFields = ['schemaVersion', 'evidenceClass', 'workflow', 'version', 'policy', 'monitoringSince', 'from', 'to', 'selections', 'criteria'];
+const date = time => new Date(time).toISOString();
+const isoTime = value => Number.isFinite(Date.parse(value)) && value === date(Date.parse(value));
+
+function validateReadinessCriteria(criteria, purpose, selections) {
   requireShape(criteria, ['schemaVersion', 'purpose', 'acceptedSelections', 'minimumAdoptionPercent', 'minimumAttemptsPerCohort']);
   assert.equal(criteria.schemaVersion, 1, 'Unsupported transition criteria version');
-  assert.equal(criteria.purpose, report.purpose, 'Transition criteria specify another cryptographic purpose');
-  const successors = [...report.selections.successor, ...report.selections.hybrid];
+  assert.equal(criteria.purpose, purpose, 'Transition criteria specify another cryptographic purpose');
+  const successors = [...selections.successor, ...selections.hybrid];
   assert.ok(Array.isArray(criteria.acceptedSelections) && criteria.acceptedSelections.length > 0 &&
     new Set(criteria.acceptedSelections).size === criteria.acceptedSelections.length &&
     criteria.acceptedSelections.every(selection => successors.includes(selection)),
@@ -20,6 +25,10 @@ function reviewReadiness(report, health, criteria) {
     criteria.minimumAdoptionPercent <= 100, 'Choose an adoption threshold above zero and at most 100 percent');
   assert.ok(Number.isSafeInteger(criteria.minimumAttemptsPerCohort) && criteria.minimumAttemptsPerCohort > 0,
     'Choose a positive minimum attempt count');
+}
+
+function reviewReadiness(report, health, criteria) {
+  validateReadinessCriteria(criteria, report.purpose, report.selections);
 
   const accepted = new Set(criteria.acceptedSelections);
   const freshnessCutoff = Date.parse(health.at) - report.maxAgeSeconds * 1000;
@@ -49,6 +58,30 @@ function reviewReadiness(report, health, criteria) {
   const status = !cohorts.length ? 'not-applicable' : reasons.length || cohorts.some(item => item.reasons.length) ? 'hold' : 'meets-criteria';
   return { status,
     assessedAt: health.at, workflowHealthStatus: health.state, criteria, criteriaSha256: hash(criteria), aggregate, reasons, cohorts };
+}
+
+function openTransitionApproval(document, scope) {
+  const { payload, signer } = openSignedEnvelope(document, approvalKind, scope.trust.approvalKeys);
+  requireShape(payload, [...approvalFields, 'kind', 'targetSha256', 'approvedAt']);
+  assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Transition approval targets another environment');
+  assert.ok(['fixture', 'owned-staging', 'live-customer'].includes(payload.evidenceClass), 'Choose the evidence environment');
+  assert.match(payload.workflow, identifier);
+  assert.match(payload.version, sha256);
+  assert.match(payload.policy, sha256);
+  const { monitoringSince, from, to, approvedAt, selections, criteria } = payload;
+  assert.ok([monitoringSince, from, to, approvedAt].every(isoTime) && monitoringSince <= from &&
+    from < to && Date.parse(to) - Date.parse(from) <= 7 * 86400000, 'Supply a UTC transition window within the enrolled monitoring session');
+  assert.ok(approvedAt <= from, 'Approve transition criteria before the observation window starts');
+  assert.deepEqual(selections, normalizeTransitionSelections(selections, criteria?.purpose), 'Use normalized approved transition selections');
+  validateReadinessCriteria(criteria, criteria.purpose, selections);
+  return { payload, signer };
+}
+
+export function approveTransitionCriteria(plan, scope, key, now = Date.now()) {
+  requireShape(plan, approvalFields);
+  const document = seal({ ...plan, kind: approvalKind, targetSha256: scope.selected.targetSha256, approvedAt: date(now) }, key);
+  openTransitionApproval(document, scope);
+  return document;
 }
 
 export function verifyTransitionCoverage(transition, workflowHealth, scope, now = Date.now(), criteria) {
@@ -88,7 +121,8 @@ export function verifyTransitionCoverage(transition, workflowHealth, scope, now 
 
   return {
     ...summary, targetSha256: report.targetSha256, environment: report.environment, workflowRevision: health.version, policy: health.policy,
-    from: report.from, to: report.to, lowerBound: report.lowerBound, freshnessSeconds: report.maxAgeSeconds,
+    from: report.from, to: report.to, lowerBound: report.lowerBound, monitoringSince: health.since, selections: report.selections,
+    freshnessSeconds: report.maxAgeSeconds,
     observerCoverage: report.cohorts.map(({ path, vantage, available, counts, coverage, freshness }) =>
       ({ path, observer: vantage, available, counts, coverage, freshness })),
     evidenceSha256: { transition: hash(transition), workflowHealth: hash(workflowHealth) },
@@ -96,16 +130,37 @@ export function verifyTransitionCoverage(transition, workflowHealth, scope, now 
   };
 }
 
+export function verifyApprovedTransitionCoverage(transition, workflowHealth, approval, scope, now = Date.now()) {
+  const { payload: plan, signer } = openTransitionApproval(approval, scope);
+  const review = verifyTransitionCoverage(transition, workflowHealth, scope, now, plan.criteria);
+  assert.ok(review.workflow === plan.workflow && review.workflowRevision === plan.version && review.policy === plan.policy &&
+    review.monitoringSince === plan.monitoringSince, 'Transition evidence belongs to another approved workflow or monitoring session');
+  assert.ok(review.from === plan.from && review.to === plan.to, 'Transition evidence uses a different approved observation window');
+  assert.ok(Date.parse(review.to) <= now, 'The approved transition observation window has not closed');
+  assert.deepEqual(review.selections, plan.selections, 'Transition evidence uses different approved selections');
+  return { ...review, approval: { signer, approvedAt: plan.approvedAt, evidenceClass: plan.evidenceClass, sha256: hash(approval) } };
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    const [transition, workflowHealth, verification, criteria, ...extra] = process.argv.slice(2);
-    assert.ok(transition && workflowHealth && verification && !extra.length,
-      'Usage: node src/trust-transition-coverage.mjs transition.json workflow-health.json verification.json [criteria.json]');
+    const args = process.argv.slice(2);
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
-    const result = verifyTransitionCoverage(read(transition), read(workflowHealth), verificationScope(read(verification)),
-      Date.now(), criteria === undefined ? undefined : read(criteria));
-    console.log(JSON.stringify(result));
-    if (result.readiness && result.readiness.status !== 'meets-criteria') process.exitCode = 1;
+    if (args[0] === 'approve') {
+      const [, plan, verification, key, ...extra] = args;
+      assert.ok(plan && verification && key && !extra.length,
+        'Usage: node src/trust-transition-coverage.mjs approve plan.json verification.json approver.pem');
+      console.log(JSON.stringify(approveTransitionCriteria(read(plan), verificationScope(read(verification)), readFileSync(key, 'utf8'))));
+    } else {
+      const approved = args[0] === 'verify-approved';
+      const [transition, workflowHealth, verification, criteria, ...extra] = approved ? args.slice(1) : args;
+      assert.ok(transition && workflowHealth && verification && (!approved || criteria) && !extra.length,
+        'Usage: node src/trust-transition-coverage.mjs [verify-approved] transition.json workflow-health.json verification.json [criteria-or-approval.json]');
+      const scope = verificationScope(read(verification));
+      const result = approved ? verifyApprovedTransitionCoverage(read(transition), read(workflowHealth), read(criteria), scope) :
+        verifyTransitionCoverage(read(transition), read(workflowHealth), scope, Date.now(), criteria === undefined ? undefined : read(criteria));
+      console.log(JSON.stringify(result));
+      if (result.readiness && result.readiness.status !== 'meets-criteria') process.exitCode = 1;
+    }
   } catch (error) {
     console.error(error.message.split('\n')[0]);
     process.exitCode = 2;

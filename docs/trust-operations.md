@@ -748,6 +748,13 @@ Adoption divides successful attempts using the configured selections by all incl
 
 The CLI returns 0 when the criteria pass, 1 for a hold, and 2 for invalid input or evidence. Keep the criteria and both signed exports with the result. The criteria are operator input and the assessment describes the signed checkpoint. The result shows workflow health separately. [Business recovery and retirement](#rehearse-promote-recover-and-verify) use their own signed verification.
 
+For a planned change, have an enrolled approver sign the criteria before the observation window starts. Set `schemaVersion` to 1 and `evidenceClass` to `fixture`, `owned-staging`, or `live-customer` in `transition-plan.json`. Include the workflow ID as `workflow`, its `version`, its monitoring `policy`, and its `monitoringSince` value from signed workflow health. Use the planned UTC `from` and `to` times, the exact `selections` object for the measurement, and the criteria object above as `criteria`. Keep the approval and both signed exports together. The verifier checks the independent approval key, exact window, and signed cohort coverage at the health checkpoint. [Planned cryptographic change](must-have-features.md#p1--planned-cryptographic-change)
+
+```sh
+node src/trust-transition-coverage.mjs approve transition-plan.json verification.json approver.pem > approved-transition.json
+node src/trust-transition-coverage.mjs verify-approved transition.json workflow-health.json verification.json approved-transition.json
+```
+
 ### Track what each consumer loaded
 
 In **Trust health**, open a discovered workflow and expand **Trust consumers** on a required path. Add a consumer for each store or instance that should participate in retirement. Choose its observer location when the path has enrolled locations, store type, and refresh method. Pin the key digests for the issuer, distribution source, and runtime collector. Add their public keys to the target evidence enrollment. A consumer may be enrolled before its sources are available. Trustspan shows the missing source and holds replacement verification until it has evidence.
