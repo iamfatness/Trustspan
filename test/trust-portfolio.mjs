@@ -10,6 +10,7 @@ import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { verifyWorkflowPortfolio } from '../src/trust-portfolio.mjs';
+import { verifyWorkflowCoverage } from '../src/trust-workflow-coverage.mjs';
 import { approveTransitionCriteria } from '../src/trust-transition-coverage.mjs';
 import { transitionReport } from '../src/trust-transitions.mjs';
 
@@ -46,14 +47,16 @@ const scopes = [complete, delayed].map(entry => [entry.manifest.targetId, { ...v
 const trust = new TrustOperations(store, new Map(scopes));
 const ingress = { id: 'entry:checkout', name: 'Customer ingress' };
 const support = { id: 'checkout-operations', name: 'Checkout operations' };
+const pathSupport = { id: 'checkout-api-support', name: 'Checkout API support' };
 const checkout = { id: 'checkout-api', name: 'Checkout API', ci: { id: 'checkout-api', support, owner: support } };
 const path = { id: hash({ from: ingress.id, to: checkout.id }), from: ingress, to: checkout, sources: ['configured-entry'] };
 const directory = mkdtempSync(join(tmpdir(), 'trustspan-portfolio-'));
 
-function enroll(config, locations) {
+function enroll(config, locations, supportGroup) {
   const targetId = config.manifest.targetId;
   const start = end - 130_000;
-  const snapshot = trust.discover(targetId, { workflows: [{ id: workflow, name: 'Checkout', entry: checkout, edges: [path] }],
+  const enrolledPath = { ...path, to: { ...checkout, ci: { ...checkout.ci, support: supportGroup } } };
+  const snapshot = trust.discover(targetId, { workflows: [{ id: workflow, name: 'Checkout', entry: checkout, edges: [enrolledPath] }],
     unmatched: [] }, start);
   const { version } = trust.confirm(targetId, workflow, 'fixture-operator', { snapshot: hash(snapshot),
     requiredPaths: [path.id], successCriterion: 'Checkout acknowledged', maxAgeSeconds: 60,
@@ -88,8 +91,8 @@ function enroll(config, locations) {
 try {
   const edge = ['edge-observer', east];
   const pinned = ['pinned-observer', west];
-  const active = enroll(complete, [edge]);
-  const waiting = enroll(delayed, [edge, pinned]);
+  const active = enroll(complete, [edge], pathSupport);
+  const waiting = enroll(delayed, [edge, pinned], null);
   active.check(-80_000, edge, 'X25519');
   active.check(-40_000, edge, 'X25519', false);
   active.check(-39_000, edge, 'X25519', false);
@@ -130,8 +133,18 @@ try {
   assert.equal(result.transition.measuredWorkflows, 2);
   assert.deepEqual(result.transition.readiness, { meetsCriteria: 1, held: 1, notApplicable: 0, unknown: 0 });
   const delayedRow = result.workflows.find(row => row.target === 'checkout-west');
-  assert.equal(delayedRow.coverage.gaps[0].observer, pinned[0]);
-  assert.equal(delayedRow.coverage.gaps[0].staleEvidence, true);
+  const activeCoverage = verifyWorkflowCoverage(first.health, verificationScope(complete));
+  assert.deepEqual(activeCoverage.pairs[0].supportGroup, pathSupport);
+  assert.equal(activeCoverage.pairs[0].ownerSource, 'path');
+  const staleGap = delayedRow.coverage.gaps.find(gap => gap.observer === pinned[0]);
+  assert.equal(staleGap.staleEvidence, true);
+  assert.deepEqual(staleGap.supportGroup, support);
+  assert.equal(staleGap.ownerSource, 'workflow-fallback');
+  const fallbackGap = delayedRow.coverage.gaps.find(gap => gap.observer === edge[0]);
+  assert.equal(fallbackGap.staleEvidence, false);
+  assert.equal(fallbackGap.ownerFallback, true);
+  assert.deepEqual(fallbackGap.supportGroup, support);
+  assert.equal(delayedRow.coverage.coveredPairs, 1);
   assert.equal(delayedRow.transition.observerCoverage.find(row => row.observer === pinned[0]).freshness, 'stale');
   assert.equal(delayedRow.transition.readiness.aggregate.meetsTarget, true);
   assert.ok(delayedRow.transition.readiness.cohorts.find(cohort => cohort.observer === pinned[0]).reasons.includes('stale'));
@@ -206,7 +219,7 @@ try {
   const offline = JSON.parse(execFileSync(process.execPath, ['src/trust-portfolio.mjs', manifest, '--require-incident-windows', '--require-carry-in'], { encoding: 'utf8' }));
   assert.deepEqual(offline, result);
   if (process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE) cpSync(directory, process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE, { recursive: true });
-  console.log('Verified signed incident carry-in, recovery timing, and approved transition readiness across two targets with a stale cohort.');
+  console.log('Verified support ownership, signed incident carry-in, recovery timing, and approved transition readiness across two targets.');
 } finally {
   store.close();
   rmSync(directory, { recursive: true, force: true });

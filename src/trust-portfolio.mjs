@@ -84,8 +84,9 @@ function reviewWorkflow(entry, window, now) {
   }
 
   const { targetSha256, environment, workflow, workflowRevision, policy, pairs, ...summary } = coverage;
+  const gaps = pairs.filter(pair => pair.missingEvidence || pair.staleEvidence || pair.inconclusive || !pair.ownerRecorded || pair.ownerFallback);
   return { target: scope.selected.targetId, targetSha256, environment, workflow, workflowRevision, policy,
-    coverage: { ...summary, gaps: pairs.filter(pair => pair.missingEvidence || pair.staleEvidence || pair.inconclusive || !pair.ownerRecorded) },
+    coverage: { ...summary, gaps },
     incidents, ...(incidentWindow && { incidentWindow: { at: incidentWindow.at, evidenceSha256: hash(entry.incidentWindow),
       ...(incidentWindow.includesCarryIn && { includesCarryIn: true }) } }), transition };
 }

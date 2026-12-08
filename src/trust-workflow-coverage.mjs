@@ -20,6 +20,8 @@ export function measureWorkflowCoverage(snapshot, at) {
     const staleEvidence = ages.some(age => age >= freshnessSeconds * 1000);
     const inconclusive = !missingEvidence && !staleEvidence && check.status === 'unverified';
     return { path: path.id, observer: check.vantage ?? null, status: check.status, ownerRecorded, ownerFallback,
+      supportGroup: ownerRecorded ? { id: owner.id, name: owner.name ?? null } : null,
+      ownerSource: ownerRecorded ? ownerSource ?? null : null,
       missingEvidence, staleEvidence, inconclusive };
   }));
   const coveredPairs = pairs.filter(pair => pair.ownerRecorded && !pair.missingEvidence && !pair.staleEvidence && !pair.inconclusive).length;
