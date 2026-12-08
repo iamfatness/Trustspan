@@ -36,15 +36,37 @@ export function verifyOpeningOwnership(event, checkpoint) {
   return owners;
 }
 
-export function verifyIncidentAssignments(payload, target) {
+export function verifyIncidentActions(payload, target) {
+  assert.ok(Array.isArray(payload.actions), 'Invalid incident response records');
+  const openedAt = payload.events[0].at;
+  const latest = payload.events.at(-1);
+  const requests = new Set();
+  let acknowledged = false;
+  for (const action of payload.actions) {
+    assert.match(action.request, incidentResponseRequest, 'Invalid incident response request identifier');
+    assert.ok(!requests.has(action.request), 'Repeated incident response request');
+    requests.add(action.request);
+    assert.match(action.actor, identifier, 'Invalid incident response actor');
+    const at = Date.parse(action.at);
+    assert.ok(Number.isFinite(at) && new Date(at).toISOString() === action.at && action.at >= openedAt && action.at <= payload.at,
+      'Incident response is outside the signed incident timeline');
+    if (action.type === 'reassigned') continue;
+    requireShape(action, ['type', 'request', 'actor', 'at', 'note']);
+    if (action.type === 'acknowledged') {
+      assert.ok(!acknowledged && action.note === '' && (latest.open || action.at <= latest.at), 'Invalid incident acknowledgment');
+      acknowledged = true;
+    } else {
+      assert.equal(action.type, 'mitigation', 'Unknown incident response type');
+      assert.ok(typeof action.note === 'string' && action.note.trim() && action.note === action.note.trim() && action.note.length <= 1600,
+        'Missing or invalid incident mitigation reason');
+    }
+  }
   const assignments = payload.actions.filter(action => action.type === 'reassigned');
   const superseded = (payload.deliveries ?? []).filter(delivery => Object.hasOwn(delivery, 'supersededBy'));
   const handoffs = (payload.deliveries ?? []).filter(delivery => delivery.kind === 'trust-incident-reassigned');
   if (!assignments.length && !superseded.length && !handoffs.length) return [];
   const events = new Map(payload.events.filter(event => event.open).map(event => [hash(event), event]));
   const deliveries = new Map(payload.deliveries?.map(delivery => [delivery.id, delivery]));
-  const latest = payload.events.at(-1);
-  const requests = new Set();
   const notices = new Set();
   const verified = [];
   let prior = null;
@@ -54,14 +76,10 @@ export function verifyIncidentAssignments(payload, target) {
     assert.match(action.group.id, incidentSupportGroup);
     assert.ok(typeof action.group.name === 'string' && action.group.name.trim() && action.group.name.length <= 160,
       'Invalid incident response team');
-    assert.match(action.request, incidentResponseRequest);
-    assert.match(action.actor, identifier);
-    assert.ok(!requests.has(action.request), 'Repeated incident assignment request');
-    requests.add(action.request);
     assert.ok(typeof action.note === 'string' && action.note.trim() && action.note.length <= 1600, 'Missing incident assignment reason');
     assert.equal(action.previousAssignment, prior?.request ?? null, 'Incident assignment history is discontinuous');
     const event = events.get(action.incidentStateSha256);
-    assert.ok(event && Number.isFinite(Date.parse(action.at)) && event.at <= action.at && action.at <= payload.at &&
+    assert.ok(event && event.at <= action.at &&
       (!prior || prior.at <= action.at) && (latest.open || action.at <= latest.at),
     'Incident assignment is outside the open incident timeline');
     const originalGroups = prior ? [prior.group.id] : event.recipients;

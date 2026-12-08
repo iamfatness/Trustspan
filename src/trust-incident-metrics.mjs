@@ -35,8 +35,9 @@ export function verifyIncidentMetrics(document, scope, now = Date.now()) {
   const recoveredAt = verified.recoveryVerified ? ending.at : null;
   const opened = noticeMetrics(payload.deliveries?.find(item => item.kind === 'trust-incident-opened'), opening.at, payload.at);
   const recovered = noticeMetrics(payload.deliveries?.find(item => item.kind === 'trust-incident-recovered'), recoveredAt, payload.at);
-  const responseAt = type => payload.actions.find(action => action.type === type && elapsed(opening.at, action.at) !== null &&
-    elapsed(action.at, recoveredAt ?? payload.at) !== null)?.at ?? null;
+  const responseAction = type => payload.actions.find(action => action.type === type && action.at <= (recoveredAt ?? payload.at));
+  const acknowledgment = responseAction('acknowledged');
+  const mitigation = responseAction('mitigation');
   return {
     targetSha256: payload.targetSha256, environment: scope.selected.environment,
     workflow: payload.workflow, incident: payload.id, evidenceSha256: hash(document),
@@ -51,8 +52,10 @@ export function verifyIncidentMetrics(document, scope, now = Date.now()) {
     recoveryNoticeConfirmedAt: recovered.confirmedAt,
     ...(recovered.backup && { recoveryNoticeBackup: recovered.backup }),
     ...(recovered.routes && { recoveryNoticeRoutes: recovered.routes }),
-    acknowledgedAt: responseAt('acknowledged'),
-    mitigationRecordedAt: responseAt('mitigation'),
+    acknowledgedAt: acknowledgment?.at ?? null,
+    acknowledgedBy: acknowledgment?.actor ?? null,
+    mitigationRecordedAt: mitigation?.at ?? null,
+    mitigationRecordedBy: mitigation?.actor ?? null,
     openingCutoffVerified: verified.openingCutoffVerified,
     observedAt: cutoff?.since ?? null, observedBasis: cutoff ?
       (matchingFinding(cutoff).status === 'unverified' ? 'coverage-gap-deadline' : 'opening-failure-cutoff') : null,
@@ -64,12 +67,13 @@ export function verifyIncidentMetrics(document, scope, now = Date.now()) {
   };
 }
 
-export function assertPilotIncidentResponse({ openingNotice, recoveryNotice, acknowledgedAt, mitigationRecordedAt, openingCutoffVerified }) {
+export function assertPilotIncidentResponse({ openingNotice, recoveryNotice, acknowledgedAt, acknowledgedBy,
+  mitigationRecordedAt, mitigationRecordedBy, openingCutoffVerified }) {
   assert.equal(openingCutoffVerified, true, 'Pilot response verification requires a verified incident failure cutoff');
   assert.equal(openingNotice, 'confirmed', 'Pilot response verification requires a confirmed opening notice');
   assert.equal(recoveryNotice, 'confirmed', 'Pilot response verification requires a confirmed recovery notice');
-  assert.ok(acknowledgedAt, 'Pilot response verification requires a recorded acknowledgment before recovery');
-  assert.ok(mitigationRecordedAt, 'Pilot response verification requires a recorded mitigation before recovery');
+  assert.ok(acknowledgedAt && acknowledgedBy, 'Pilot response verification requires a recorded acknowledgment before recovery');
+  assert.ok(mitigationRecordedAt && mitigationRecordedBy, 'Pilot response verification requires a recorded mitigation before recovery');
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
