@@ -246,6 +246,11 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
       pilotIncidentWindowVerified = true;
     }
     assert.equal(pilot.orderAcknowledgedAt, restored.outcome.observedAt);
+    assert.equal(pilot.orderAcknowledgmentSha256, hash(restored.outcome.evidence));
+    const accepted = transportRestored.decisions.find(decision => decision.purpose === 'operation');
+    assert.deepEqual(pilot.pendingOrder, { operationSha256: transportRestored.operationSha256, checkpointAt: waiting.at,
+      transport: { observedAt: transportRestored.observedAt, probeSha256: hash(transportRestored.evidence) },
+      verifier: { observedAt: accepted.observedAt, decisionSha256: hash(accepted.evidence) }, acknowledgment: 'missing' });
     assert.equal(pilot.internalObserverGap.status, 'stale');
     assert.ok(pilot.recoveryVerifiedAt < pilot.internalObserverGap.expiresAt);
     assert.ok(pilot.internalObserverGap.expiresAt <= pilot.internalObserverGap.graphAt);
