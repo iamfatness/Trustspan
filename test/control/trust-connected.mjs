@@ -17,7 +17,7 @@ import { verificationScope } from '../../src/release-journal.mjs';
 import { signAdcsInventory } from '../../src/trust-adcs.mjs';
 import { signDecision } from '../../src/trust-decisions.mjs';
 import { traverseGraph } from '../../src/trust-graph.mjs';
-import { verifyGraphSourceIngestion } from '../../src/trust-graph-source-review.mjs';
+import { verifyGraphSourceIngestion, verifyGraphSourceQualification } from '../../src/trust-graph-source-review.mjs';
 import { signTelemetry } from '../../src/trust-telemetry.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
@@ -2327,6 +2327,56 @@ try {
       evidenceClass: 'fixture', sourceRevision: process.env.GITHUB_SHA, verification,
       applied: appliedGraph, duplicate: duplicateGraph, older: olderGraph, impact: adapterImpact,
     }, null, 2) + '\n');
+  }
+  const qualificationQueue = { kind: 'queue', ref: 'qualified-order-queue', name: 'Qualified order queue' };
+  const qualificationSnapshot = { schemaVersion: 1, kind: 'trust-graph-source', ...observedGraph,
+    observedAt: new Date().toISOString(), edges: [{ ...observedGraph.edges[0], to: qualificationQueue }] };
+  function signAdapterSnapshot(snapshot) {
+    return JSON.parse(execFileSync(process.execPath, ['fixtures/sign-graph-source.mjs',
+      files('independent-source-snapshot.json', snapshot), adapterKey], { encoding: 'utf8' }));
+  }
+  async function submitAdapterSnapshot(submission) {
+    const response = await read(collectorAccess, adapterEndpoint, submission);
+    return { receipt: response.receipt, submission };
+  }
+  const submission = signAdapterSnapshot(qualificationSnapshot);
+  const applied = await submitAdapterSnapshot(submission);
+  const duplicate = await submitAdapterSnapshot(submission);
+  const older = await submitAdapterSnapshot(signAdapterSnapshot({ ...qualificationSnapshot, coverage: 'unavailable', edges: [],
+    observedAt: new Date(Date.parse(qualificationSnapshot.observedAt) - 1).toISOString() }));
+  const currentGraph = await read(reviewerAccess, graphRoute + '/graph' + graphQuery);
+  const queueId = currentGraph.nodes.find(node => node.kind === qualificationQueue.kind && node.ref === qualificationQueue.ref).id;
+  const queryFor = subject => read(reviewerAccess, graphRoute + '/graph-impact' + graphQuery, {
+    revision: currentGraph.revision, subject, direction: 'consumers', action: 'rotate',
+  });
+  const { evidence: qualificationImpact } = await queryFor(queueId);
+  const qualification = { schemaVersion: 1, kind: 'graph-source-qualification', evidenceClass: 'fixture', applied, duplicate, older,
+    impact: qualificationImpact };
+  const adapterReview = verifyGraphSourceQualification(qualification, verifying);
+  assert.equal(adapterReview.workflow, partnerWorkflowId);
+  assert.equal(adapterReview.query.subject.ref, qualificationQueue.ref);
+  assert.equal(adapterReview.retainedSnapshotSha256, hash(submission));
+  assert.deepEqual(adapterReview.receipts.map(receipt => receipt.disposition), ['applied', 'duplicate', 'older']);
+  const entryMatch = adapterReview.query.matches[0];
+  assert.equal(entryMatch.node.id, currentGraph.root);
+  assert.ok(entryMatch.owner?.id);
+  assert.equal(entryMatch.relationships.length, 1);
+  assert.throws(() => verifyGraphSourceQualification({ ...qualification, duplicate: older }, verifying), /signed duplicate ingestion result/);
+  assert.throws(() => verifyGraphSourceQualification({ ...qualification, impact: adapterImpact }, verifying),
+    /complete graph query after the last submission/);
+  const partnerNode = currentGraph.nodes.find(node => node.kind === 'service' && node.ref === partnerPath.to.id);
+  const { evidence: unrelatedQuery } = await queryFor(partnerNode.id);
+  assert.equal(verifyTrustExport(unrelatedQuery, 'trust-graph-impact', verifying).rootAffected, true);
+  assert.throws(() => verifyGraphSourceQualification({ ...qualification, impact: unrelatedQuery }, verifying),
+    /signed workflow query must traverse a relationship from the applied snapshot/);
+  const qualificationFile = files('graph-source-qualification.json', qualification);
+  assert.deepEqual(JSON.parse(execFileSync(process.execPath,
+    ['src/trust-graph-source-review.mjs', '--verify-qualification', pilotVerification, qualificationFile], { encoding: 'utf8' })), adapterReview);
+  if (process.env.TRUSTSPAN_GRAPH_QUALIFICATION_EVIDENCE) {
+    const directory = process.env.TRUSTSPAN_GRAPH_QUALIFICATION_EVIDENCE;
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, 'qualification.json'), JSON.stringify(qualification, null, 2) + '\n');
+    writeFileSync(join(directory, 'verification.json'), JSON.stringify(verification, null, 2) + '\n');
   }
   assert.deepEqual(fixtureErrors, []);
   if (process.env.TRUSTSPAN_CONNECTED_EVIDENCE) {

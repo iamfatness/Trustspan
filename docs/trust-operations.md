@@ -679,6 +679,24 @@ The offline verifier reports confirmed, potential, and Unknown matches separatel
 
 Choose one workflow and one read-only source in the approved exercise environment. Confirm the workflow's path and owner. The adapter team implements the v1 snapshot and signing contract, registers its public evidence key, and uses **Enroll or update a graph source** to get the binding for that workflow. Submit a fresh complete snapshot with a relationship the responder expects to trace.
 
+Save the exact signed submission and coordinator response as `applied-submission.json` and `applied-response.json`. Retry the same signed envelope and save `duplicate-response.json`. Submit a separately signed snapshot with an earlier observation time and save the envelope and response as `older-submission.json` and `older-response.json`. Capture `impact.json` after the three receipts by querying from the workflow entry or tracing a dependency back to it through the adapter's relationship. Set the evidence class to `fixture`, `owned-staging`, or `live-customer` according to the environment used.
+
+```sh
+jq -n --arg evidenceClass owned-staging \
+  --slurpfile current applied-submission.json --slurpfile prior older-submission.json \
+  --slurpfile applied applied-response.json --slurpfile duplicate duplicate-response.json \
+  --slurpfile older older-response.json --slurpfile impact impact.json \
+  '{schemaVersion:1, kind:"graph-source-qualification", evidenceClass:$evidenceClass,
+    applied:{receipt:$applied[0].receipt, submission:$current[0]},
+    duplicate:{receipt:$duplicate[0].receipt, submission:$current[0]},
+    older:{receipt:$older[0].receipt, submission:$prior[0]}, impact:$impact[0]}' > qualification.json
+node src/trust-graph-source-review.mjs --verify-qualification verification.json qualification.json
+```
+
+The reviewer provides the trusted target's verification file independently. The command checks that all three receipts preserve the same retained snapshot and that a signed query reaches the approved workflow through one of its relationships. It reports the affected node, route, confidence, support owner, and gaps. A verified packet records the evidence class declared by its author. Record the independent team's implementation revision and responder findings separately.
+
+After verifying the handoff and retry behavior, exercise expiry and refresh on the same enrollment.
+
 1. In **Directed trust graph**, trace the selected dependency or consumer and use **Download signed graph report** to save `baseline.json`.
 2. Pause the exercise collector until the source exceeds its enrolled freshness window. Repeat the same query and save `expired.json`. The responder identifies the stale source, the affected relationship, and the dependencies still supported by other evidence.
 3. Resume collection and submit a new complete snapshot. Retain the adapter's signed submission and the coordinator's applied receipt in `collector-result.json`, or keep separate files when using your own adapter. Repeat the query and save `restored.json`. Keep the same workflow revision, source enrollment, and query across the drill.
