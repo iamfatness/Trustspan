@@ -79,6 +79,7 @@ jobs:
             test/trust-graph.mjs test/control/verify-graph-source-refresh.mjs \
             test/control/google-ca.mjs \
             test/trust-telemetry.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs test/control/verify-reload-drill.mjs test/control/negotiated-transition.mjs \
+            test/control/pinned-consumer.mjs test/control/verify-pinned-consumer.mjs \
             | tar -xf - -C "$RUNNER_TEMP/cli"
           (
             cd "$RUNNER_TEMP/cli"
@@ -92,10 +93,11 @@ jobs:
           node test/control/verify-delegated-action.mjs rehearsal/delegated-agent-action.json "$GITHUB_SHA"
           node test/control/verify-recovery-scenarios.mjs rehearsal "$GITHUB_SHA" --require-signed-cbom
           node test/control/verify-reload-drill.mjs rehearsal/process-reload-drill.json "$GITHUB_SHA"
+          node test/control/verify-pinned-consumer.mjs rehearsal/pinned-consumer-reload.json "$GITHUB_SHA"
           node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA"
           node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA" --require-cache-evidence
           node test/control/verify-graph-source-refresh.mjs rehearsal/graph-source-refresh.json "$GITHUB_SHA"
-          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json process-reload-drill.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json)
+          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json process-reload-drill.json pinned-consumer-reload.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json)
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
           printf '%s\n' "$GITHUB_SHA" > dist/SOURCE_COMMIT
           (cd dist && sha256sum SOURCE_COMMIT *.tar.gz *.tgz *.zip *.spdx.json > SHA256SUMS)
@@ -223,6 +225,7 @@ jobs:
             node test/trust-telemetry.mjs
             node test/trust-integrations.mjs
             TRUSTSPAN_RELOAD_DRILL_EVIDENCE="$RUNNER_TEMP/evidence/installed-process-reload-drill.json" node test/control/process-consumer.mjs
+            TRUSTSPAN_PINNED_RELOAD_EVIDENCE="$RUNNER_TEMP/evidence/installed-pinned-consumer-reload.json" node test/control/pinned-consumer.mjs
             node test/control/certificate-transparency.mjs
             node test/control/acme-protocol.mjs
             node test/control/acme-retirement.mjs
@@ -253,6 +256,8 @@ jobs:
               node test/control/verify-rsa-matrix.mjs /rsa "$1"
               node test/control/verify-reload-drill.mjs /proof/process-reload-drill.json "$1"
               node test/control/verify-reload-drill.mjs /proof/installed-process-reload-drill.json "$1"
+              node test/control/verify-pinned-consumer.mjs /proof/pinned-consumer-reload.json "$1"
+              node test/control/verify-pinned-consumer.mjs /proof/installed-pinned-consumer-reload.json "$1"
               node test/control/negotiated-transition.mjs --verify /proof/negotiated-transition.json "$1"
               node test/control/verify-federated-refresh.mjs /proof/federated-verifier-refresh.json "$1" --require-cache-evidence
               node test/control/verify-federated-refresh.mjs /proof/installed-federated-verifier-refresh.json "$1" --require-cache-evidence
