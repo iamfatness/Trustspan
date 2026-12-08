@@ -660,6 +660,12 @@ node src/trust-verify.mjs trust-target-graph-impact target-graph-report.json ver
 
 An adapter can submit the same v1 payload using its own signer. The [reference signer](../fixtures/sign-graph-source.mjs) uses Node's standard library and signs the original UTF-8 JSON bytes. After the keyless payload check, run `node fixtures/sign-graph-source.mjs snapshot.json adapter-key.pem` to emit the JSON envelope. In its protected header, set `alg` to `EdDSA`, `typ` to `trustspan-trust-graph-source+jws`, and `kid` to the lowercase SHA-256 hex digest of the signer's DER SubjectPublicKeyInfo. Sign the ASCII string formed by joining the unpadded base64url header and payload with a period, using Ed25519. Submit the resulting `protected`, `payload`, and base64url `signature` fields as JSON to `POST /api/v1/trust-workflows/{target}/{workflow}/graph-source` with the enrolled collector credential.
 
+Before posting, use a recent signed graph export to check the signed adapter envelope against the target, workflow revision, source enrollment, signer, and receipt window. The report forecasts the disposition against the snapshot retained at the graph's capture time. Use the coordinator's signed receipt to verify the actual disposition.
+
+~~~sh
+node src/trust-graph-source-review.mjs --verify-submission verification.json graph-report.json submitted.json
+~~~
+
 A successful submission returns an ingestion result. `applied` records a new snapshot. `duplicate` records an exact replay of the retained snapshot. `older` records an ignored snapshot whose observation predates the retained snapshot. A conflicting submission at the same timestamp is rejected. The result's `receipt` is signed by the coordinator and identifies the enrolled source, submitted digest, and retained digest and observation time.
 
 Use `--include-submission` to keep the exact signed snapshot beside the coordinator receipt. The verifier uses the target's trusted verification file and checks both signatures, their scope, and the recorded disposition. This works for applied, duplicate, and older submissions.

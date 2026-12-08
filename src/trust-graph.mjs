@@ -116,6 +116,10 @@ export function validateGraphSnapshot(event) {
 }
 
 export const graphSourceReceiptKind = 'trust-graph-source-receipt';
+export function graphSourceObservationInRange(observedAt, now) {
+  const observed = Date.parse(observedAt);
+  return observed <= now + 5000 && observed >= now - 86400000;
+}
 
 export function verifyGraphSourceReceipt(payload, scope) {
   requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'version', 'source', 'enrollment', 'signer',
@@ -130,8 +134,7 @@ export function verifyGraphSourceReceipt(payload, scope) {
   assert.ok(sourceCoverage.includes(payload.coverage));
   assert.ok(['applied', 'duplicate', 'older'].includes(payload.disposition));
   assert.ok([payload.at, payload.observedAt, payload.currentObservedAt].every(validTime));
-  assert.ok(Date.parse(payload.observedAt) <= Date.parse(payload.at) + 5000 &&
-    Date.parse(payload.observedAt) >= Date.parse(payload.at) - 86400000, 'Snapshot observation was outside the receipt window');
+  assert.ok(graphSourceObservationInRange(payload.observedAt, Date.parse(payload.at)), 'Snapshot observation was outside the receipt window');
   if (payload.disposition === 'older') {
     assert.ok(payload.observedAt < payload.currentObservedAt && payload.snapshotSha256 !== payload.currentSnapshotSha256,
       'An older snapshot must differ from the current snapshot');
@@ -236,8 +239,7 @@ export class TrustGraph {
     validateGraphSnapshot(payload);
     assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Graph evidence belongs to another target');
     assert.equal(payload.workflow, id, 'Graph evidence belongs to another workflow');
-    const observed = Date.parse(payload.observedAt);
-    assert.ok(observed <= now + 5000 && observed >= now - 86400000, 'Graph evidence is outside the receipt window');
+    assert.ok(graphSourceObservationInRange(payload.observedAt, now), 'Graph evidence is outside the receipt window');
     return this.trust.transaction(() => {
       assert.equal(payload.version, this.trust.workflow(target, id).version, 'Workflow changed since this snapshot was issued');
       const rule = this.settings(target, id).sources.find(item => item.id === payload.source);

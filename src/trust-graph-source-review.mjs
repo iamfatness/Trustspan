@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape } from './release-state.mjs';
-import { graphSourceReceiptKind, validateGraphSnapshot } from './trust-graph.mjs';
+import { graphSourceObservationInRange, graphSourceReceiptKind, validateGraphSnapshot } from './trust-graph.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 function verifySubmissionReceipt(ingestion, scope, now) {
@@ -29,6 +29,31 @@ export function verifyGraphSourceIngestion(result, scope, now = Date.now()) {
   assert.equal(coverage, verified.coverage, 'Graph ingestion coverage differs from the signed receipt');
   assert.equal(applied, verified.disposition === 'applied', 'Graph ingestion apply status differs from the signed receipt');
   return verified;
+}
+
+export function verifyGraphSourceSubmission(submission, impact, scope, now = Date.now()) {
+  const { payload, signer } = openSignedEnvelope(submission, 'trust-graph-source', scope.trust.evidenceKeys);
+  validateGraphSnapshot(payload);
+  assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Graph evidence belongs to another target');
+  assert.ok(graphSourceObservationInRange(payload.observedAt, now), 'Graph evidence is outside the receipt window');
+  verifyTrustExport(impact, 'trust-graph-impact', scope, new Map(), now);
+  const { payload: { graph } } = openSignedEnvelope(impact, 'trust-graph-impact', [scope.coordinator]);
+  assert.ok(payload.workflow === graph.workflow && payload.version === graph.version, 'Graph evidence belongs to another workflow revision');
+  const source = graph.evidenceSources.find(item => item.id === payload.source);
+  assert.ok(source && source.enrollment === payload.enrollment && source.signer === signer,
+    'Graph snapshot is outside the enrolled source or signer');
+  const snapshotSha256 = hash(submission);
+  const currentSnapshotSha256 = source.receipt;
+  const currentObservedAt = source.observedAt;
+  if (payload.observedAt === currentObservedAt) {
+    assert.equal(snapshotSha256, currentSnapshotSha256, 'Conflicting graph source snapshot timestamp');
+  }
+  const expectedDisposition = currentObservedAt === null || payload.observedAt > currentObservedAt ? 'applied' :
+    payload.observedAt === currentObservedAt ? 'duplicate' : 'older';
+  return { targetSha256: payload.targetSha256, environment: scope.selected.environment, workflow: payload.workflow,
+    workflowRevision: payload.version, source: payload.source, enrollment: payload.enrollment, signer, observedAt: payload.observedAt,
+    coverage: payload.coverage, snapshotSha256, currentSnapshotSha256, currentObservedAt, expectedDisposition,
+    graphAt: graph.at, graphRevision: graph.revision, graphSha256: hash(impact) };
 }
 
 export function verifyGraphSourceQualification(packet, scope, now = Date.now()) {
@@ -157,7 +182,11 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   try {
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
     const [source, verification, baseline, expired, restored, option, receipt, submission, ...extra] = process.argv.slice(2);
-    if (source === '--verify-qualification') {
+    if (source === '--verify-submission') {
+      assert.ok(verification && baseline && expired && restored === undefined,
+        'Usage: node src/trust-graph-source-review.mjs --verify-submission verification.json graph-report.json submitted.json');
+      console.log(JSON.stringify(verifyGraphSourceSubmission(read(expired), read(baseline), verificationScope(read(verification)))));
+    } else if (source === '--verify-qualification') {
       assert.ok(verification && baseline && expired === undefined,
         'Usage: node src/trust-graph-source-review.mjs --verify-qualification verification.json qualification.json');
       console.log(JSON.stringify(verifyGraphSourceQualification(read(baseline), verificationScope(read(verification)))));

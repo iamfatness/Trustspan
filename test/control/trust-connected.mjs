@@ -17,7 +17,7 @@ import { verificationScope } from '../../src/release-journal.mjs';
 import { signAdcsInventory } from '../../src/trust-adcs.mjs';
 import { signDecision } from '../../src/trust-decisions.mjs';
 import { traverseGraph } from '../../src/trust-graph.mjs';
-import { verifyGraphSourceIngestion, verifyGraphSourceQualification } from '../../src/trust-graph-source-review.mjs';
+import { verifyGraphSourceIngestion, verifyGraphSourceQualification, verifyGraphSourceSubmission } from '../../src/trust-graph-source-review.mjs';
 import { signTelemetry } from '../../src/trust-telemetry.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
@@ -2331,15 +2331,23 @@ try {
   const qualificationQueue = { kind: 'queue', ref: 'qualified-order-queue', name: 'Qualified order queue' };
   const qualificationSnapshot = { schemaVersion: 1, kind: 'trust-graph-source', ...observedGraph,
     observedAt: new Date().toISOString(), edges: [{ ...observedGraph.edges[0], to: qualificationQueue }] };
-  function signAdapterSnapshot(snapshot) {
+  function signAdapterSnapshot(snapshot, key = adapterKey) {
     return JSON.parse(execFileSync(process.execPath, ['fixtures/sign-graph-source.mjs',
-      files('independent-source-snapshot.json', snapshot), adapterKey], { encoding: 'utf8' }));
+      files('independent-source-snapshot.json', snapshot), key], { encoding: 'utf8' }));
   }
   async function submitAdapterSnapshot(submission) {
     const response = await read(collectorAccess, adapterEndpoint, submission);
     return { receipt: response.receipt, submission };
   }
   const submission = signAdapterSnapshot(qualificationSnapshot);
+  const preflight = verifyGraphSourceSubmission(submission, adapterImpact, verifying);
+  assert.equal(preflight.expectedDisposition, 'applied');
+  assert.equal(preflight.currentSnapshotSha256, hash(appliedGraph.submission));
+  assert.deepEqual(JSON.parse(execFileSync(process.execPath, ['src/trust-graph-source-review.mjs', '--verify-submission',
+    pilotVerification, files('adapter-prior-graph.json', adapterImpact), files('adapter-signed-submission.json', submission)],
+  { encoding: 'utf8' })), preflight);
+  assert.throws(() => verifyGraphSourceSubmission(signAdapterSnapshot(qualificationSnapshot, signingKeyFile), adapterImpact, verifying),
+    /outside the enrolled source or signer/);
   const applied = await submitAdapterSnapshot(submission);
   const duplicate = await submitAdapterSnapshot(submission);
   const older = await submitAdapterSnapshot(signAdapterSnapshot({ ...qualificationSnapshot, coverage: 'unavailable', edges: [],
@@ -2350,6 +2358,10 @@ try {
     revision: currentGraph.revision, subject, direction: 'consumers', action: 'rotate',
   });
   const { evidence: qualificationImpact } = await queryFor(queueId);
+  assert.equal(verifyGraphSourceSubmission(submission, qualificationImpact, verifying).expectedDisposition, 'duplicate');
+  assert.equal(verifyGraphSourceSubmission(older.submission, qualificationImpact, verifying).expectedDisposition, 'older');
+  const conflicting = signAdapterSnapshot({ ...qualificationSnapshot, coverage: 'partial' });
+  assert.throws(() => verifyGraphSourceSubmission(conflicting, qualificationImpact, verifying), /Conflicting graph source snapshot timestamp/);
   const qualification = { schemaVersion: 1, kind: 'graph-source-qualification', evidenceClass: 'fixture', applied, duplicate, older,
     impact: qualificationImpact };
   const adapterReview = verifyGraphSourceQualification(qualification, verifying);
