@@ -107,7 +107,7 @@ export class TrustRollouts {
         policy: input.policy, since: input.since, retiredIdentity: input.retiredIdentity, waves,
         ...(targets && { consumerTargets: targets }),
         ...(input.emergency && { emergency: true }),
-        ...(scopedWaves && { dispatchEvidence: true, dispatchApprovalRequired: true }),
+        ...((scopedWaves || input.emergency) && { dispatchEvidence: true, dispatchApprovalRequired: true }),
         createdAt: new Date(now).toISOString(), actor: principal.id };
       this.db.prepare('INSERT INTO trust_rollouts VALUES (?,?,?)').run(id, hashOfScope, JSON.stringify(plan));
       const bind = this.db.prepare('INSERT OR IGNORE INTO trust_rollout_members VALUES (?,?,?)');
@@ -276,10 +276,10 @@ export class TrustRollouts {
 
   assertWithdrawal(release) {
     const membership = this.db.prepare('SELECT rollout_id,position FROM trust_rollout_members WHERE release_id=?').get(release.releaseId);
-    assert.ok(membership, 'Queued withdrawal requires a planned rollout');
+    assert.ok(membership, 'Queued withdrawal requires dispatch tracking');
     const plan = this.read(membership.rollout_id);
     assert.ok(plan.dispatchEvidence && plan.waves[membership.position]?.id === release.releaseId,
-      'Queued withdrawal requires a current planned wave with dispatch tracking');
+      'Queued withdrawal requires a current wave with dispatch tracking');
     assert.ok(!this.db.prepare('SELECT 1 FROM trust_wave_dispatches WHERE release_id=?').get(release.releaseId),
       'Dispatch has already been admitted. Reconcile the recorded deployment instead.');
   }
@@ -293,34 +293,37 @@ export class TrustRollouts {
     assert.equal(release.proposalSha256, wave.proposalSha256, 'Rollout proposal revision changed');
     const promotion = record === true;
     const dispatch = record === 'dispatch' && plan.dispatchEvidence === true;
-    if (wave.workflowBinding) {
-      const capture = promotion || dispatch;
-      assert.equal(release.targetSha256, wave.workflowBinding.targetSha256, 'Wave release belongs to another target scope');
+    const capture = promotion || dispatch;
+    if (dispatch) {
+      const current = this.store.read(wave.id);
+      assert.ok(current.state.status === 'deploying' && current.state.intent?.operationId === release.intent?.operationId,
+        'The queued promotion changed before dispatch');
+      validateApproval(current.state, current.state.approval, current.scope, now);
+    }
+    const save = gate => {
+      if (!capture) return;
+      const decision = seal({ schemaVersion: 1, kind: dispatch ? 'trust-wave-dispatch' : 'trust-wave-decision',
+        at: new Date(now).toISOString(), rollout: plan.id, release: wave.id, proposalSha256: wave.proposalSha256,
+        position: membership.position, ...(dispatch && { operationId: release.intent.operationId }), ...gate },
+      this.trust.scope(plan.target).privateKey);
       if (dispatch) {
-        const current = this.store.read(wave.id);
-        assert.ok(current.state.status === 'deploying' && current.state.intent?.operationId === release.intent?.operationId,
-          'The queued promotion changed before dispatch');
-        validateApproval(current.state, current.state.approval, current.scope, now);
+        this.db.prepare('INSERT INTO trust_wave_dispatches VALUES (?,?) ON CONFLICT(release_id) DO UPDATE SET document=excluded.document')
+          .run(wave.id, JSON.stringify(decision));
+      } else {
+        this.db.prepare('INSERT INTO trust_wave_decisions VALUES (?,?)').run(wave.id, JSON.stringify(decision));
       }
+    };
+    if (wave.workflowBinding) {
+      assert.equal(release.targetSha256, wave.workflowBinding.targetSha256, 'Wave release belongs to another target scope');
       const gate = this.#destinationGate(plan, membership.position, now, capture);
       const blocked = gate.shadow.consumerProof?.find(row => row.status !== 'ready');
       assert.ok(!blocked, blocked && 'Rollout held: ' + wave.target + ' · ' + blocked.rule.id + ' · ' + blocked.status.replaceAll('-', ' '));
-      if (capture) {
-        const decision = seal({ schemaVersion: 1, kind: dispatch ? 'trust-wave-dispatch' : 'trust-wave-decision',
-          at: new Date(now).toISOString(), rollout: plan.id, release: wave.id, proposalSha256: wave.proposalSha256,
-          position: membership.position, ...(dispatch && { operationId: release.intent.operationId }), ...gate },
-        this.trust.scope(plan.target).privateKey);
-        if (dispatch) {
-          this.db.prepare('INSERT INTO trust_wave_dispatches VALUES (?,?) ON CONFLICT(release_id) DO UPDATE SET document=excluded.document')
-            .run(wave.id, JSON.stringify(decision));
-        } else {
-          this.db.prepare('INSERT INTO trust_wave_decisions VALUES (?,?)').run(wave.id, JSON.stringify(decision));
-        }
-      }
+      save(gate);
       return;
     }
     if (plan.emergency) {
-      const gate = this.#rotationGate(plan, membership.position, now, promotion);
+      assert.equal(release.targetSha256, wave.rotation.targetSha256, 'Wave release belongs to another target scope');
+      const gate = this.#rotationGate(plan, membership.position, now, capture);
       const at = new Date(now).toISOString();
       const scope = this.trust.scope(plan.target);
       let exception = null;
@@ -335,11 +338,7 @@ export class TrustRollouts {
         assert.ok(exception, 'Rollout held: ' + request.exposures.map(item => item.consumer + ' · ' + item.status.replaceAll('-', ' ')).join(', '));
         verifyRotationAuthorization(exception, request, scope, at);
       }
-      if (promotion) {
-        const decision = seal({ schemaVersion: 1, kind: 'trust-wave-decision', at, rollout: plan.id, release: wave.id,
-          proposalSha256: wave.proposalSha256, position: membership.position, ...gate, exception }, scope.privateKey);
-        this.db.prepare('INSERT INTO trust_wave_decisions VALUES (?,?)').run(wave.id, JSON.stringify(decision));
-      }
+      save({ ...gate, exception });
       return;
     }
     assert.equal(plan.waves.length, 1, 'Rollout held: plan independently approved releases with current enrollment for each target');
@@ -401,13 +400,13 @@ export class TrustRollouts {
     let status = blockedReason ? 'held' : next === -1 ? 'awaiting-final-evidence' : waves[next].status;
     if (next === -1) {
       try {
+        assert.ok(!dispatches || dispatches.every(Boolean), 'Signed dispatch evidence is missing for a verified wave');
         if (plan.emergency) {
           rotationLive = plan.waves.map((wave, index) => this.#waveProof(plan, wave, 'live', histories[index].timeline.at(-1).at, now, includeEvidence));
           retired = rotationLive.every((proof, index) => compliantRotationLive(proof, plan.waves[index].rotation.retiredIdentity));
           if (retired) status = 'verified';
           else blockedReason = 'Fresh replacement and retired-identity rejection are required in every wave target';
         } else if (plan.waves[0].workflowBinding) {
-          assert.ok(!dispatches || dispatches.every(Boolean), 'Signed dispatch evidence is missing for a verified wave');
           waveLive = plan.waves.map((wave, index) => this.#waveProof(plan, wave, 'live', histories[index].timeline.at(-1).at, now, includeEvidence));
           const blocked = waveLive.find((proof, index) => !compliantRotationLive(proof, plan.waves[index].workflowBinding.retiredIdentity));
           if (blocked) blockedReason = 'Fresh post-cutover evidence is required in ' + blocked.target;

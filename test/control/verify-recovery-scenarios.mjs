@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { replay, verificationScope, verifyReleaseExport } from '../../src/release-journal.mjs';
 import { hash, validateApproval } from '../../src/release-state.mjs';
+import { exceptionRequest, verifyRotationAuthorization } from '../../src/trust-emergency.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { pathChecks } from '../../src/trust-vantages.mjs';
 import { verifyRetirementMetrics } from '../../src/trust-retirement-metrics.mjs';
@@ -51,7 +52,7 @@ function verifyRotationInventory(document, scope, path, check, { workflow, versi
     'Inventory path certificate differs from the signed observation');
 }
 
-export function verifyEmergencyRotation(report, expectedSource, { requireSignedCbom = false, requireScopedWaves = false, requireDispatchEvidence = false, requireQueuedWithdrawal = false } = {}) {
+export function verifyEmergencyRotation(report, expectedSource, { requireSignedCbom = false, requireScopedWaves = false, requireDispatchEvidence = false, requireQueuedWithdrawal = false, requireEmergencyDispatch = false } = {}) {
   checkManifest(report, 'emergency-rotation', expectedSource, requireSignedCbom ? [2] : [1, 2]);
   const { manifest } = report;
   assert.equal(new Set(manifest.targets).size, 2);
@@ -87,6 +88,28 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
   assert.equal(intervening.retired, false);
   assert.equal(intervening.rotationLive[0].consumerProof.find(row => row.rule.id === reload).status, 'loaded-different-digest');
   assert.equal(completed.retired, true);
+  if (requireEmergencyDispatch) assert.ok(report.expiredException, 'Current package requires an expired emergency exception checkpoint');
+  if (report.expiredException) {
+    const expired = verifiedRollout(report.expiredException);
+    assert.equal(expired.rollout.id, completed.id);
+    assert.ok(initial.at < expired.rollout.at && expired.rollout.at < intervening.at);
+    assert.equal(expired.result.status, 'held');
+    assert.equal(expired.rollout.waves[0].status, 'deploying');
+    assert.equal(expired.rollout.waveDispatches[0], null);
+    const promoted = signed(expired.rollout.promotionDecisions[0], 'trust-wave-decision', first);
+    const request = exceptionRequest(expired.rollout, expired.rollout.waves[0], promoted.shadow.consumerProof);
+    assert.throws(() => verifyRotationAuthorization(promoted.exception, request, first, expired.rollout.at), /Emergency approval expired/);
+    const [withdrawn] = completed.recoveries;
+    assert.equal(withdrawn.id, expired.rollout.waves[0].id);
+    assert.equal(withdrawn.replacement, completed.waves[0].id);
+    const withdrawnRelease = completed.recoveryExports[0];
+    assert.equal(releaseAtSource(withdrawnRelease, first, report.sourceRevision).status, 'expired');
+    const last = signed(withdrawnRelease.events.at(-1), 'release-event', first);
+    assert.equal(last.action, 'withdraw');
+    assert.equal(last.data.operationId, expired.rollout.queuedWithdrawal.operationId);
+    assert.equal(completed.recoveryDispatches[0], null);
+    assert.equal(verifiedRollout(report.completed).result.waveDispatchesVerified, manifest.targets.length);
+  }
   const measuredHold = verifyRetirementMetrics(report.interveningHold, first, scopes);
   assert.equal(measuredHold.verifiedAt, null);
   assert.equal(measuredHold.waves[0].verifiedPairs, 1);
@@ -100,6 +123,10 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
     assert.equal(wave.unresolvedConsumers.length, 0);
     assert.equal(wave.eligibleSince, [wave.monitoringSince, wave.releaseVerifiedAt].sort().at(-1));
     assert.ok(wave.orderReceivedAt <= wave.promotedAt && wave.latestRequiredObservationAt <= wave.verifiedAt);
+    if (report.expiredException) {
+      assert.ok(wave.dispatchedAt && wave.dispatchOrderReceivedAt <= wave.dispatchedAt &&
+        wave.promotedAt <= wave.dispatchedAt && wave.dispatchedAt <= wave.releaseVerifiedAt);
+    }
     assert.equal(wave.timeToRetirementEvidenceMs, Date.parse(wave.latestRequiredObservationAt) - Date.parse(wave.eligibleSince));
     assert.ok(wave.timeFromMonitoringToRetirementEvidenceMs >= wave.timeToRetirementEvidenceMs);
     assert.ok(wave.timeToRetirementEvidenceMs >= 0);
@@ -208,6 +235,7 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
   }
   return { scenario: report.scenario, targets: manifest.targets, retirementVerified: true, externalGapRecorded: true,
     signedInventoriesVerified: report.schemaVersion === 2 ? report.before.length + report.after.length : 0,
+    ...(report.expiredException && { emergencyWaveDispatchesVerified: manifest.targets.length, expiredExceptionWithdrawalVerified: true }),
     ...(report.plannedRollout && { plannedWaveTargetsVerified: manifest.targets.length }),
     ...(report.plannedRollout?.dispatchHold && { plannedWaveDispatchesVerified: manifest.targets.length }),
     ...(report.plannedRollout?.expiredApproval && { queuedWithdrawalVerified: true }) };
@@ -338,12 +366,13 @@ export function verifyShortCertificateRenewal(report, expectedSource) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [directory, source, ...flags] = process.argv.slice(2);
-  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-artifact-impact', '--require-scoped-waves', '--require-dispatch-evidence', '--require-queued-withdrawal'].includes(flag)),
-    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-artifact-impact] [--require-scoped-waves] [--require-dispatch-evidence] [--require-queued-withdrawal]');
+  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-artifact-impact', '--require-scoped-waves', '--require-dispatch-evidence', '--require-queued-withdrawal', '--require-emergency-dispatch'].includes(flag)),
+    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-artifact-impact] [--require-scoped-waves] [--require-dispatch-evidence] [--require-queued-withdrawal] [--require-emergency-dispatch]');
   const read = name => JSON.parse(readFileSync(join(directory, name), 'utf8'));
   const requireSignedCbom = flags.includes('--require-signed-cbom');
   console.log(JSON.stringify(verifyEmergencyRotation(read('emergency-rotation.json'), source, { requireSignedCbom,
-    requireScopedWaves: flags.includes('--require-scoped-waves'), requireDispatchEvidence: flags.includes('--require-dispatch-evidence'), requireQueuedWithdrawal: flags.includes('--require-queued-withdrawal') })));
+    requireScopedWaves: flags.includes('--require-scoped-waves'), requireDispatchEvidence: flags.includes('--require-dispatch-evidence'), requireQueuedWithdrawal: flags.includes('--require-queued-withdrawal'),
+    requireEmergencyDispatch: flags.includes('--require-emergency-dispatch') })));
   console.log(JSON.stringify(verifyArtifactRecovery(read('artifact-recovery.json'), source,
     { requireArtifactImpact: flags.includes('--require-artifact-impact') })));
   const renewal = 'short-certificate-renewal.json';
