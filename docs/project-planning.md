@@ -38,7 +38,7 @@ The same workflow must support both planned cryptographic change (post-quantum m
 
 ## Phased Roadmap
 
-Use the [agenda checkpoints](agenda.md#phase-checkpoints) for the current evidence and remaining qualification for each phase. The first customer delivery milestone is an approved partner-order pilot with scoped access, an accountable owner, and independently verified order recovery.
+Use the [agenda checkpoints](agenda.md#phase-checkpoints) for the current evidence and remaining qualification for each phase. The first customer delivery milestone is an approved partner-order pilot with scoped access, an accountable owner, and independently verified order recovery. The [must-have features](must-have-features.md) map pilot evidence and planned cryptographic changes to the technical requirements.
 
 The [certificate deployment and issuance plan](certificate-deployment-plan.md) defines the delivery order for new issuer actions and deployment integrations. The [adapter specification](certificate-deployment-spec.md) defines approval, execution, verification and rollback.
 

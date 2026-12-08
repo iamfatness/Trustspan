@@ -309,7 +309,7 @@ details summary:focus-visible { outline-offset: -3px; }
 .report-body section, .section[id] { scroll-margin-top: 1rem; }
 .report-body h2 { font-size: clamp(1.625rem, 2.8vw, 2.25rem); text-wrap: wrap; }
 .report-body p { color: var(--muted); max-width: 53rem; }
-.report-body ul { padding-inline-start: 1.35rem; color: var(--muted); }
+.report-body ul:not(.trust-capabilities) { padding-inline-start: 1.35rem; color: var(--muted); }
 
 .report-jump, .report-actions { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }
 .report-jump { margin-block: 1.5rem 0; }

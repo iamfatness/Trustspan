@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
-import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
+import 'reflect-metadata';
+import { BasicConstraintsExtension, SubjectAlternativeNameExtension, X509CertificateGenerator } from '@peculiar/x509';
+import { spawn } from 'node:child_process';
+import { generateKeyPairSync, KeyObject, randomBytes, randomUUID, webcrypto } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
@@ -91,12 +93,24 @@ export async function createEnterpriseDemo() {
     rmSync(dir, { recursive: true, force: true });
   }
   try {
-    execFileSync(process.env.TRUSTSPAN_OPENSSL ?? 'openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
-      '-noenc', '-days', '1', '-subj', '/CN=trustspan-demo', '-addext', 'subjectAltName=IP:127.0.0.1',
-      '-keyout', files('fixture.key'), '-out', files('fixture.pem')], { stdio: 'ignore' });
-    const ca = files('fixture.pem');
+    const keys = await webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+    const now = Date.now();
+    const certificate = await X509CertificateGenerator.createSelfSigned({
+      name: 'CN=trustspan-demo',
+      serialNumber: randomBytes(16).toString('hex'),
+      notBefore: new Date(now - 60_000),
+      notAfter: new Date(now + 86_400_000),
+      signingAlgorithm: { name: 'ECDSA', hash: 'SHA-256' },
+      keys,
+      extensions: [new BasicConstraintsExtension(true, undefined, true),
+        new SubjectAlternativeNameExtension([{ type: 'ip', value: '127.0.0.1' }])],
+    }, webcrypto);
+    const cert = certificate.toString('pem');
+    const ca = files('fixture.pem', cert);
     const probeKey = files('probe.pem', probe.privateKey);
-    fixture = createServer({ key: readFileSync(files('fixture.key')), cert: readFileSync(ca) }, async (req, res) => {
+    fixture = createServer({
+      key: KeyObject.from(keys.privateKey).export({ format: 'pem', type: 'pkcs8' }), cert,
+    }, async (req, res) => {
       try {
         const url = new URL(req.url, 'https://127.0.0.1');
         if (url.pathname === '/platform/storage/query/v1/query:execute') {

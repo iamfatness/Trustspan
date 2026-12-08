@@ -114,10 +114,10 @@ Run `node test/control/adcs-actions.mjs` from the source checkout to replay the 
 
 ### Run the enterprise operator demo
 
-Run the demo from the verified CLI archive or a checkout with Node.js 24 and OpenSSL on your path. On Windows, set `TRUSTSPAN_OPENSSL` to the executable if it is outside PATH.
+Use Node.js 24 to run the demo from a verified CLI archive or a source checkout. The current source generates its loopback certificate in Node.js. If you are using RC 25 or an earlier archive, install OpenSSL on your path or set `TRUSTSPAN_OPENSSL` to the executable.
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 node fixtures/enterprise-operator-demo.mjs
 ```
 
@@ -1031,6 +1031,16 @@ Use `baselineCoverage` and `pendingCoverage` to compare required path and observ
 When the approval includes preflight digests, supplying both result files verifies their contents against the approval and checks the ServiceNow entry CI against the signed baseline. A live-customer review with those files also requires the exact Smartscape ingress in the baseline. The resulting `connectorReview` records which identifiers verified alongside the reported ownership and trace coverage. Approval digests alone leave `connectorPreflightsVerified` false.
 
 With `--authorization`, a changed file stops approval or verification. A matching file adds `authorizationRecordVerified: true` to the verified review. The review output includes the digest and verification result. Leave the flag out when the review only has the signed authorization digest.
+
+For the customer pilot, use the current verifier with `--require-live-evidence`. This requires the signed customer enrollment, exact authorization, both preflight reports with matching ingress and ownership ready, and a confirmed opening notice in the signed incident.
+
+```sh
+node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json \
+  --require-live-evidence --authorization pilot-authorization.pdf \
+  --dynatrace dynatrace-result.json --servicenow servicenow-result.json
+```
+
+Keep the recovery notification and operator actions with the incident record. To include the Phase 2 inventory baseline in the same offline review, append `--cbom cbom.json --cbom-health cbom-health.json`. After verified recovery, download the signed workflow health as `cbom-health.json`, then export the signed CBOM within that health snapshot’s freshness window. The review checks that the target, workflow revision, and policy match the incident and reports observed and unknown TLS coverage by path and observer. It includes both input digests. Review the signed reverse impact query alongside the incident packet.
 
 ### Measure workflow coverage offline
 

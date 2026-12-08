@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -897,6 +897,9 @@ try {
   await (await submitOrder(partnerPath, 'original-partner'))();
   const baselineHealth = await partnerApi('health-export');
   assert.equal(verifyHealth(baselineHealth).status, 'healthy');
+  const baselineCbomResponse = await setup('cbom?format=signed', 'operator');
+  assert.equal(baselineCbomResponse.status, 200);
+  const baselineCbom = await baselineCbomResponse.json();
   const beforePartnerOutage = teamsReceipts.length;
   partnerRevoked = true;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -995,12 +998,22 @@ try {
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, authorization: authorization + '\n' }, verifying),
     /authorization record does not match/);
   assert.throws(() => verifyPilotReview(approvedPlan, { ...pilotSnapshots, authorization }, verifying), /requires a signed pilot enrollment/);
-  const pilotReview = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-review.mjs',
+  const pilotReviewArgs = ['src/trust-pilot-review.mjs',
     files('approved-pilot.json', pilotEnrollment), pilotVerification,
     files('pilot-baseline.json', baselineHealth), files('pilot-pending.json', waitingForOrder),
     files('pilot-incident.json', partnerRecovery), files('pilot-graph.json', dependencyGraph),
-    files('pilot-pending-graph.json', pendingGraph), '--authorization', authorizationFile, ...preflightArgs],
-  { encoding: 'utf8' }));
+    files('pilot-pending-graph.json', pendingGraph)];
+  const fullReviewArgs = [...pilotReviewArgs, '--authorization', authorizationFile, ...preflightArgs];
+  const pilotReview = JSON.parse(execFileSync(process.execPath, fullReviewArgs, { encoding: 'utf8' }));
+  for (const [args, expected] of [
+    [pilotReviewArgs, /requires --authorization and both connector reports/],
+    [fullReviewArgs, /requires a signed live-customer enrollment/],
+  ]) {
+    const strictReview = spawnSync(process.execPath, [...args, '--require-live-evidence'], { encoding: 'utf8' });
+    assert.equal(strictReview.status, 2);
+    assert.match(strictReview.stderr, expected);
+    assert.equal(strictReview.stdout, '');
+  }
   assert.equal(pilotReview.manualDependencyRecorded, true);
   assert.equal(pilotReview.authorizationRecordVerified, true);
   assert.equal(pilotReview.connectorPreflightsVerified, true);
@@ -1035,6 +1048,19 @@ try {
   assert.doesNotMatch(JSON.stringify(portableInventory.bom), /internal-order-observer|partner on-call|localhost/);
   const coverage = verifyCbomCoverage(signedCbom, missingObserver, verifying);
   assert.equal(coverage.unknownPairs, 1);
+  assert.equal(pilotReview.cbomCoverage, undefined);
+  const cbomFile = files('pilot-cbom.json', signedCbom);
+  const cbomHealthFile = files('pilot-cbom-health.json', missingObserver);
+  const reviewWithCbom = JSON.parse(execFileSync(process.execPath,
+    [...fullReviewArgs, '--cbom', cbomFile, '--cbom-health', cbomHealthFile], { encoding: 'utf8' }));
+  assert.deepEqual(reviewWithCbom.cbomCoverage, coverage);
+  assert.ok(reviewWithCbom.cbomCoverage.healthAt >= reviewWithCbom.recoveryVerifiedAt);
+  const incompleteCbomReview = spawnSync(process.execPath, [...fullReviewArgs, '--cbom', cbomFile], { encoding: 'utf8' });
+  assert.equal(incompleteCbomReview.status, 2);
+  assert.match(incompleteCbomReview.stderr, /Supply both --cbom and --cbom-health/);
+  assert.throws(() => verifyPilotReview(pilotEnrollment, {
+    ...pilotSnapshots, cbomEvidence: { inventory: baselineCbom, health: baselineHealth },
+  }, verifying), /requires signed workflow health captured at or after recovery/);
   const mismatched = structuredClone(portableInventory);
   const observationTimestamp = mismatched.bom.services
     .filter(service => service.properties.some(property =>
