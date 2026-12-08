@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
+import { hash } from '../../src/release-state.mjs';
 import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
@@ -93,9 +94,57 @@ const review = verifyReloadReview({ schemaVersion: 1, workflow: drill.workflow, 
 assert.deepEqual(review.remainingImpact.map(item => [item.path, item.supportGroup, item.confidence]),
   [[ready.partner.rule.path, 'partner-support', 'potential']]);
 assert.ok(review.remainingGaps.some(item => item.path === ready.partner.rule.path));
+
+if (drill.caGraph) {
+  const phases = [
+    ['before', awaitingLoad, 'confirmed', 'unknown', true],
+    ['after', ready, 'unknown', 'unknown', false],
+    ['replacement', ready, 'confirmed', null, true],
+    ['stale', ready, 'unknown', null, true],
+  ];
+  let previousGraph;
+  for (const [phase, checkpoint, local, external, hasLoadedProof] of phases) {
+    const document = drill.caGraph[phase];
+    const state = checkpoint.consumer.stages.loaded;
+    const expiresAt = Date.parse(state.event.observedAt) + checkpoint.state.maxAgeSeconds * 1000;
+    assert.equal(verifyTrustExport(document, 'trust-graph-impact', scope, new Map(), phase === 'stale' ? expiresAt : Date.now()).rootAffected, true);
+    const record = signedPayload(document, 'trust-graph-impact');
+    assert.equal(record.graph.workflow, drill.workflow);
+    assert.equal(record.graph.version, drill.version);
+    assert.equal(record.graph.policy, drill.policy);
+    assert.equal(record.graph.truncated, false);
+    assert.equal(record.input.action, 'revoke');
+    assert.equal(record.input.direction, 'consumers');
+    const { subject, matches } = record.result;
+    assert.equal(subject.kind, 'certificate');
+    const membership = phase === 'after' ? checkpoint.partner.rule.declaredBundle.members : state.event.bundleMembers;
+    assert.ok(membership.includes(subject.ref));
+    assert.ok(record.at >= checkpoint.state.at);
+    if (previousGraph) {
+      assert.ok(previousGraph.at <= record.at);
+      if (phase !== 'replacement') assert.equal(previousGraph.result.subject.ref, subject.ref);
+      else assert.notEqual(previousGraph.result.subject.ref, subject.ref);
+    }
+    previousGraph = record;
+    const service = ref => matches.find(match => match.node.kind === 'service' && match.node.ref === ref);
+    const checkout = service('checkout');
+    const partner = service('settlement-partner');
+    assert.equal(checkout?.confidence ?? null, local);
+    assert.equal(partner?.confidence ?? null, external);
+    if (checkout) assert.equal(checkout.owner.id, 'payments-support');
+    if (partner) assert.equal(partner.owner.id, 'partner-support');
+    assert.equal(matches.some(match => match.node.ref === drill.workflow + ':' + drill.consumer), phase !== 'after');
+    const proof = record.graph.edges.find(edge => edge.to === subject.id && edge.sources.some(source =>
+      source.kind === 'consumer' && source.reference === hash(state.evidence)));
+    assert.equal(Boolean(proof), hasLoadedProof);
+    if (phase === 'stale') assert.equal(Date.parse(record.at), expiresAt);
+  }
+}
+
 console.log(JSON.stringify({
   evidenceClass: drill.evidenceClass, sourceRevision, workflow: drill.workflow, version: drill.version,
   observer: ready.consumer.rule.vantage, freshnessSeconds: ready.state.maxAgeSeconds, sampledConsumers: 2, reloads: 1,
   distributionMs: review.distributionMs, reloadMs: review.reloadMs, firstUseMs: review.firstUseMs,
   partnerRuntimeUnknown: true, readinessClearedOnCollectorLoss: true,
+  ...(drill.caGraph && { directedCaConsumersVerified: true }),
 }));

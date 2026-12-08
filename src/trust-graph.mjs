@@ -4,6 +4,7 @@ import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { evaluateDecision, matchDecisionRule, validateDecision } from './trust-decisions.mjs';
 import { matchConsumer, validateConsumerEvidence } from './trust-consumers.mjs';
+import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
 import graphSourceSchema from './trust-graph-source.v1.schema.json' with { type: 'json' };
 
 const { endpoint: endpointSchema, edge: edgeSchema } = graphSourceSchema.$defs;
@@ -32,6 +33,10 @@ const traceGapReasons = {
 };
 const traceGap = (root, coverage) => ({ node: root, source: 'dynatrace-traces', reason: traceGapReasons[coverage.reason] });
 const targetLimits = { scanned: 25, included: 10, edges: 2500 };
+
+function loadedBundleMembers(rule, event) {
+  return event.bundleMembers ?? (event.digest === rule.declaredBundle?.digest ? rule.declaredBundle.members : []);
+}
 
 function queryGraphSize(graphs, scannedWorkflows) {
   const observations = graphs.flatMap(graph => graph.sources.flatMap(source => {
@@ -297,14 +302,40 @@ export class TrustGraph {
       const { rule, stages } = consumer;
       const item = paths.get(rule.path);
       const trustStore = added('trust-store', id + ':' + rule.id, rule.id + ' · ' + rule.store);
-      attach({ from: service(item.to), to: trustStore, relation: 'loads-from' },
+      const enrollment = { from: service(item.to), to: trustStore, relation: 'loads-from' };
+      attach(enrollment,
         { name: 'consumer-enrollment', kind: 'rule', status: 'declared', at: workflow.confirmedAt }, [item.to.ci?.support]);
-      if (stages.loaded?.event?.digest) {
+      const { declaredBundle } = rule;
+      if (declaredBundle) {
+        const bundle = added('bundle', declaredBundle.digest, 'Trust bundle');
+        const declaration = { name: rule.id, kind: 'consumer-declaration', at: workflow.confirmedAt, vantage: rule.vantage, path: rule.path, rule };
+        attach({ from: trustStore, to: bundle, relation: 'contains' }, { ...declaration, status: 'unknown' });
+        for (const member of declaredBundle.members) {
+          attach({ from: bundle, to: added('certificate', member, 'CA certificate'), relation: 'contains' }, { ...declaration, status: 'declared' });
+        }
+      }
+      const loaded = stages.loaded;
+      if (loaded.event?.digest) {
         const kind = rule.store === 'certificate-pin' ? 'certificate' : rule.store === 'public-key-pin' ? 'credential' : 'bundle';
-        attach({ from: trustStore, to: added(kind, stages.loaded.event.digest, 'Loaded trust material'), relation: 'contains' },
-          { name: rule.id, kind: 'consumer', status: ['observed', 'different-digest'].includes(stages.loaded.status) ? 'observed' : 'unknown',
-            at: stages.loaded.event.observedAt, vantage: rule.vantage, path: rule.path, rule }, [], stages.loaded.evidence);
-      } else gaps.push({ node: node(trustStore), source: rule.id, reason: 'Effective loaded digest is unverified' });
+        const material = added(kind, loaded.event.digest, kind === 'bundle' ? 'Trust bundle' : 'Loaded trust material');
+        const status = ['observed', 'different-digest'].includes(loaded.status) ? 'observed' : 'unknown';
+        const origin = { name: rule.id, kind: 'consumer', status, at: loaded.event.observedAt, vantage: rule.vantage, path: rule.path, rule };
+        attach({ from: trustStore, to: material, relation: 'contains' }, origin, [], loaded.evidence);
+        if (kind === 'bundle') {
+          const members = loadedBundleMembers(rule, loaded.event);
+          if (status === 'observed' && members.length) {
+            attach(enrollment, { ...origin, fromRef: item.from.id }, [], loaded.evidence);
+          } else if (!members.length) {
+            gaps.push({ node: node(trustStore), source: rule.id, reason: 'Loaded bundle CA membership is unverified' });
+          }
+          for (const member of members) {
+            attach({ from: material, to: added('certificate', member, 'CA certificate'), relation: 'contains' }, origin, [], loaded.evidence);
+          }
+        }
+      }
+      if (!loaded.event?.digest || loaded.status === 'stale') {
+        gaps.push({ node: node(trustStore), source: rule.id, reason: 'Effective loaded digest is unverified' });
+      }
     }
     for (const item of state.artifacts) {
       if (item.workflow.id !== id || item.workflow.version !== workflow.version || !item.deployment?.sha256) continue;
@@ -577,15 +608,43 @@ export function verifyGraphImpact(payload, scope) {
         }
       } else if (source.kind === 'consumer') {
         const { payload: event, signer } = readProof(source.reference, 'workflow-consumer');
+        const { rule } = source;
         validateConsumerEvidence(event);
-        matchConsumer(event, signer, source.rule);
-        assert.ok(event.stage === 'loaded' && event.lane === 'live' && event.policy === graph.policy);
-        const kind = source.rule.store === 'certificate-pin' ? 'certificate' : source.rule.store === 'public-key-pin' ? 'credential' : 'bundle';
-        assert.ok(edge.relation === 'contains' && to.kind === kind && to.ref === event.digest && from.kind === 'trust-store' &&
-          from.ref === graph.workflow + ':' + event.consumer);
+        matchConsumer(event, signer, rule);
+        assert.ok(event.stage === 'loaded' && event.lane === 'live' && event.policy === graph.policy && event.observedAt <= graph.at);
+        assert.ok(source.name === event.consumer && source.path === event.path && source.vantage === event.vantage);
+        const kind = rule.store === 'certificate-pin' ? 'certificate' : rule.store === 'public-key-pin' ? 'credential' : 'bundle';
+        const store = graph.workflow + ':' + event.consumer;
+        if (edge.relation === 'loads-from') {
+          assert.ok(bundleStores.includes(rule.store) && loadedBundleMembers(rule, event).length && source.status === 'observed');
+          assert.ok(from.kind === 'service' && to.kind === 'trust-store' && to.ref === store);
+          assert.equal(event.path, hash({ from: source.fromRef, to: from.ref }));
+        } else if (from.kind === 'bundle') {
+          assert.ok(bundleStores.includes(rule.store) && edge.relation === 'contains' && from.ref === event.digest &&
+            to.kind === 'certificate' && loadedBundleMembers(rule, event).includes(to.ref), 'CA membership differs from the signed loaded bundle');
+        } else {
+          assert.ok(edge.relation === 'contains' && to.kind === kind && to.ref === event.digest && from.kind === 'trust-store' && from.ref === store);
+        }
         assert.equal(source.at, event.observedAt);
         assert.equal(source.status, event.observedAt >= graph.monitoringSince && Date.parse(event.observedAt) + graph.maxAgeSeconds * 1000 > now
           ? 'observed' : 'unknown');
+      } else if (source.kind === 'consumer-declaration') {
+        const { rule } = source;
+        assert.match(rule.id, identifier);
+        assert.match(rule.path, sha256);
+        assert.ok(bundleStores.includes(rule.store) && source.name === rule.id && source.path === rule.path && source.vantage === rule.vantage);
+        assert.ok(validTime(source.at) && source.at <= graph.at);
+        assert.equal(source.reference, null);
+        requireShape(rule.declaredBundle, ['digest', 'members']);
+        const { digest, members } = rule.declaredBundle;
+        assert.match(digest, sha256);
+        validateBundleMembers(members);
+        assert.equal(edge.relation, 'contains');
+        if (from.kind === 'trust-store') {
+          assert.ok(from.ref === graph.workflow + ':' + rule.id && to.kind === 'bundle' && to.ref === digest && source.status === 'unknown');
+        } else {
+          assert.ok(from.kind === 'bundle' && from.ref === digest && to.kind === 'certificate' && members.includes(to.ref) && source.status === 'declared');
+        }
       } else {
         const kinds = ['configured-entry', 'topology', 'cmdb', 'manual', 'rule', 'artifact-release', 'trace'];
         assert.ok(kinds.includes(source.kind), 'Unknown graph evidence type');
