@@ -45,11 +45,11 @@ Automated resume covers settled snapshots whose release history matches the live
 
 Deployment reconciliation requires at least one enrolled deployment target and a verified journal for every enrolled deployment target.
 
-The candidate's `trustspan-monitoring-restore` CI artifact contains the newer synthetic backup and recovery packet. The installed kit can verify its original incident and signed application recovery offline.
+The candidate's `trustspan-monitoring-restore` CI artifact contains the synthetic SQLite backup and its signed recovery packet. The installed kit can verify its original incident and signed application recovery offline.
 
 ```sh
 node test/control/verify-monitoring-archive.mjs installed-monitoring-restore.json "$(cat SOURCE_COMMIT)" \
-  --require-incident-continuity
+  --require-incident-continuity --snapshot installed-monitoring-backup.sqlite
 ```
 
 ## Measure stored workflow evidence
@@ -109,7 +109,7 @@ node src/restore.mjs verify-monitoring-recovery --evidence restore-report.json \
   --incident-after recovered-incident.json
 ```
 
-The verifier checks that the same incident history, signed checkpoints and responder actions carried over. The incident must keep the same workflow revision and policy across the two exports. If the canary uses that workflow, its revision and policy must also match. The canary can use a separate standalone workflow on the same target. The final checkpoint must include post-reconciliation observations for each affected path or observer, including any enrolled application outcome and verifier decision. The output records both reconciliation time and time from reconciliation to verified recovery, along with the count of affected paths and observers backed by signed application outcomes. [M4 and M5 acceptance](trust-observability-plan.md#delivery-sequence)
+The verifier checks that the same incident history, signed checkpoints and responder actions carried over. The incident must keep the same workflow revision and policy across the two exports. If the canary uses that workflow, its revision and policy must also match. The canary can use a separate standalone workflow on the same target. The final checkpoint must include post-reconciliation observations for each affected path or observer, including any enrolled application outcome and verifier decision. The output records both reconciliation time and time from reconciliation to verified recovery, along with the count of affected paths and observers backed by signed application outcomes. Add `--snapshot release-backup.sqlite` to verify the exact archived file read-only. The reviewer checks that it held the incident open and that its recorded events, checkpoints, and responder actions survived the restore. [M4 and M5 acceptance](trust-observability-plan.md#delivery-sequence)
 
 For a multi-target restore, export the full report set. The reviewer prepares `expected-targets.json` as a trusted JSON array containing the verification configuration for every expected monitoring target. The offline check requires one valid report per target and verifies that all reports refer to the same snapshot, hold, and reconciliation time.
 
