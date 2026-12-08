@@ -8,6 +8,7 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { verifyWorkflowCoverage } from '../../src/trust-workflow-coverage.mjs';
 import { verifyPilotReview } from '../../src/trust-pilot-review.mjs';
+import { assertPilotIncidentResponse, verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
 import scenario from '../../fixtures/partner-outage.v1.json' with { type: 'json' };
 
 export function verifyPartnerOutage(report, source, requireBinding = false) {
@@ -231,10 +232,10 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [report, source, flag, ...extra] = process.argv.slice(2);
-  const pilotFlags = ['--require-pilot-evidence', '--require-pending-graph', '--require-signed-enrollment'];
+  const pilotFlags = ['--require-pilot-evidence', '--require-pending-graph', '--require-signed-enrollment', '--require-incident-response'];
   assert.ok(report && !extra.length &&
     (flag === undefined || ['--require-binding', '--require-graph', ...pilotFlags].includes(flag)),
-  'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-signed-enrollment]');
+  'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-incident-response]');
   const evidence = JSON.parse(readFileSync(report, 'utf8'));
   const requirePilotEvidence = pilotFlags.includes(flag);
   if (flag === '--require-graph' || requirePilotEvidence) {
@@ -242,10 +243,12 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   }
   if (requirePilotEvidence) assert.ok(evidence.signedCbom, 'Missing signed CBOM');
   const result = verifyPartnerOutage(evidence, source, flag !== undefined);
-  if (flag === '--require-pending-graph' || flag === '--require-signed-enrollment') {
+  const requireResponse = flag === '--require-incident-response';
+  const requireEnrollment = requireResponse || flag === '--require-signed-enrollment';
+  if (flag === '--require-pending-graph' || requireEnrollment) {
     assert.ok(result.pendingTraceCoverageVerified, 'Missing signed pending trace coverage');
   }
-  if (flag === '--require-signed-enrollment') assert.ok(result.signedEnrollmentVerified, 'Missing independently signed pilot enrollment');
+  if (requireEnrollment) assert.ok(result.signedEnrollmentVerified, 'Missing independently signed pilot enrollment');
   if (requirePilotEvidence) {
     assert.ok(result.manualDeclarationReceiptVerified, 'Missing signed manual path declaration');
     assert.ok(result.pilotReviewVerified, 'Missing verified pilot baseline and recovery sequence');
@@ -256,6 +259,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     assert.ok(archive && graph.edges.some(edge => edge.to === archive.id &&
       edge.sources.some(item => item.name === 'trace-history' && item.status === 'unknown')),
     'The trace-only dependency was not retained as Unknown');
+  }
+  if (requireResponse) {
+    assertPilotIncidentResponse(verifyIncidentMetrics(evidence.partnerRecovery, verificationScope(evidence.verification)));
+    result.incidentResponseVerified = true;
   }
   console.log(JSON.stringify(result));
 }

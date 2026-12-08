@@ -7,7 +7,7 @@ import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { verifyCbomCoverage } from './trust-cbom-coverage.mjs';
 import { reviewPilotConnectors, verifyPilotConnectorEntry } from './trust-discovery.mjs';
-import { verifyIncidentMetrics } from './trust-incident-metrics.mjs';
+import { assertPilotIncidentResponse, verifyIncidentMetrics } from './trust-incident-metrics.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 import { measureWorkflowCoverage } from './trust-workflow-coverage.mjs';
@@ -256,13 +256,14 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const { positionals: args, values } = parseArgs({ allowPositionals: true, options: {
       authorization: { type: 'string' }, dynatrace: { type: 'string' }, servicenow: { type: 'string' },
       'require-live-evidence': { type: 'boolean' }, cbom: { type: 'string' }, 'cbom-health': { type: 'string' },
-      'consumer-impact': { type: 'string' },
+      'consumer-impact': { type: 'string' }, 'require-incident-response': { type: 'boolean' },
     } });
     const { dynatrace: dynatraceFile, servicenow: serviceNowFile } = values;
     assert.equal(dynatraceFile !== undefined, serviceNowFile !== undefined, 'Supply both --dynatrace and --servicenow reports');
     const preflights = dynatraceFile === undefined ? undefined :
       { dynatrace: read(dynatraceFile), serviceNow: read(serviceNowFile) };
     const requireLive = values['require-live-evidence'];
+    const requireResponse = values['require-incident-response'];
     const cbomHealth = values['cbom-health'];
     const impactFile = values['consumer-impact'];
     assert.equal(values.cbom !== undefined, cbomHealth !== undefined, 'Supply both --cbom and --cbom-health');
@@ -271,6 +272,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       'Supply CBOM coverage when verifying a completed pilot');
     assert.ok(!requireLive || !['connectors', 'approve'].includes(args[0]),
       'Use --require-live-evidence when verifying enrollment or completed pilot evidence');
+    assert.ok(!requireResponse || !['connectors', 'approve', 'enrollment'].includes(args[0]),
+      'Use --require-incident-response when verifying a completed pilot');
     if (requireLive) {
       assert.ok(values.authorization !== undefined && preflights,
         'Live pilot verification requires --authorization and both connector reports');
@@ -316,8 +319,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
         assert.equal(review.evidenceClass, 'live-customer', 'Live pilot verification requires a signed live-customer enrollment');
         assert.ok(review.connectorReview.ingressCorrelation === 'matched' && review.connectorReview.ownershipReady,
           'Live pilot verification requires matched connector ingress and ownership');
-        assert.equal(review.incidentMetrics.openingNotice, 'confirmed', 'Live pilot verification requires a confirmed opening notice');
       }
+      if (requireLive || requireResponse) assertPilotIncidentResponse(review.incidentMetrics);
       console.log(JSON.stringify(review));
     }
   } catch (error) {

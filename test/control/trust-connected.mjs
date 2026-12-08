@@ -1195,10 +1195,11 @@ try {
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, authorization: authorization + '\n' }, verifying),
     /authorization record does not match/);
   assert.throws(() => verifyPilotReview(approvedPlan, { ...pilotSnapshots, authorization }, verifying), /requires a signed pilot enrollment/);
+  const pilotIncidentFile = files('pilot-incident.json', partnerRecovery);
   const pilotReviewArgs = ['src/trust-pilot-review.mjs',
     enrollmentFile, pilotVerification,
     files('pilot-baseline.json', baselineHealth), files('pilot-pending.json', waitingForOrder),
-    files('pilot-incident.json', partnerRecovery), files('pilot-graph.json', dependencyGraph),
+    pilotIncidentFile, files('pilot-graph.json', dependencyGraph),
     files('pilot-pending-graph.json', pendingGraph)];
   const fullReviewArgs = [...pilotReviewArgs, '--authorization', authorizationFile, ...preflightArgs];
   const pilotReview = JSON.parse(execFileSync(process.execPath, fullReviewArgs, { encoding: 'utf8' }));
@@ -1237,6 +1238,24 @@ try {
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.routingMs, null);
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.recoveryNotice, 'confirmed');
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.recoveryMs, pilotReview.incidentMetrics.recoveryMs);
+  const responseArgs = [...fullReviewArgs, '--require-incident-response'];
+  const responseReview = JSON.parse(execFileSync(process.execPath, responseArgs, { encoding: 'utf8' }));
+  assert.deepEqual(responseReview, pilotReview);
+  for (const [name, incident, diagnostic] of [
+    ['opening', incidentWithoutOpeningNotice, /requires a confirmed opening notice/],
+    ['recovery', seal({ ...recoveredPartner, deliveries: recoveredPartner.deliveries
+      .filter(delivery => delivery.kind !== 'trust-incident-recovered') }, coordinator.privateKey), /requires a confirmed recovery notice/],
+    ...['acknowledged', 'mitigation'].map(type => [type, seal({ ...recoveredPartner,
+      actions: recoveredPartner.actions.filter(action => action.type !== type),
+    }, coordinator.privateKey), type === 'acknowledged' ? /requires a recorded acknowledgment/ : /requires a recorded mitigation/]),
+  ]) {
+    const missing = files('pilot-missing-' + name + '.json', incident);
+    const args = responseArgs.map(file => file === pilotIncidentFile ? missing : file);
+    const result = spawnSync(process.execPath, args, { encoding: 'utf8' });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, diagnostic);
+    assert.equal(result.stdout, '');
+  }
   const cbomResponse = await setup('cbom?format=signed', 'operator');
   assert.equal(cbomResponse.status, 200);
   const signedCbom = await cbomResponse.json();

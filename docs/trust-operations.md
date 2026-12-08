@@ -1057,7 +1057,7 @@ When the approval includes preflight digests, supplying both result files verifi
 
 With `--authorization`, a changed file stops approval or verification. A matching file adds `authorizationRecordVerified: true` to the verified review. The review output includes the digest and verification result. Leave the flag out when the review only has the signed authorization digest.
 
-For the customer pilot, use the current verifier with `--require-live-evidence`. This requires the signed customer enrollment, exact authorization, both preflight reports with matching ingress and ownership ready, and a confirmed opening notice in the signed incident.
+For the customer pilot, use the current verifier with `--require-live-evidence`. This requires the signed customer enrollment, exact authorization, both preflight reports with matching ingress and ownership ready, confirmed opening and recovery notices, and an acknowledgment and mitigation recorded before recovery. Use `--require-incident-response` on a completed fixture or owned-staging packet to verify the same response requirements under its enrolled evidence class.
 
 ```sh
 node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json \

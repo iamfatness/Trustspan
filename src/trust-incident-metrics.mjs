@@ -55,6 +55,13 @@ export function verifyIncidentMetrics(document, scope, now = Date.now()) {
   };
 }
 
+export function assertPilotIncidentResponse({ openingNotice, recoveryNotice, acknowledgedAt, mitigationRecordedAt }) {
+  assert.equal(openingNotice, 'confirmed', 'Pilot response verification requires a confirmed opening notice');
+  assert.equal(recoveryNotice, 'confirmed', 'Pilot response verification requires a confirmed recovery notice');
+  assert.ok(acknowledgedAt, 'Pilot response verification requires a recorded acknowledgment before recovery');
+  assert.ok(mitigationRecordedAt, 'Pilot response verification requires a recorded mitigation before recovery');
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
     const [report, verification, ...extra] = process.argv.slice(2);
