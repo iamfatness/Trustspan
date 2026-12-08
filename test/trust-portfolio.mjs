@@ -123,6 +123,7 @@ try {
   const input = { schemaVersion: 1, evidenceClass: 'fixture', from, to, workflows: [first, second] };
   const result = verifyWorkflowPortfolio(input);
   assert.equal(result.evidenceClassSource, 'reviewer-declared');
+  assert.deepEqual(result.scope, { source: 'submitted-workflows', workflowCount: 2 });
   assert.deepEqual(result.coverage, { requiredPairs: 3, coveredPairs: 2, coveredPercent: 200 / 3 });
   assert.equal(result.incidents.records, 2);
   assert.equal(result.incidents.verifiedWindows, 2);
@@ -160,6 +161,24 @@ try {
   assert.equal(delayedRow.transition.approval.sha256, hash(second.transitionApproval));
   assert.equal(delayedRow.incidents[0].verifiedRecoveryAt, null);
   assert.equal(delayedRow.incidents[0].carriedIn, true);
+
+  const enrollment = config => ({ targetSha256: config.trust.targetSha256, workflow, verificationSha256: hash(config) });
+  const thirdEnrollment = enrollment(verification('checkout-third'));
+  const roster = { ...input, workflows: [enrollment(delayed), enrollment(complete)] };
+  const scopedReview = (reviewerRoster, packet = input) => verifyWorkflowPortfolio(packet, Date.now(), { roster: reviewerRoster });
+  const scoped = scopedReview(roster);
+  assert.deepEqual(scoped.scope, { source: 'reviewer-roster', workflowCount: 2, rosterSha256: hash(roster) });
+  assert.deepEqual(scoped.incidents, result.incidents);
+  assert.deepEqual(scoped.coverage, result.coverage);
+  assert.throws(() => scopedReview({ ...roster, workflows: [...roster.workflows, thirdEnrollment] }), /Missing workflows [a-f0-9]{64}:checkout/);
+  assert.throws(() => scopedReview({ ...roster, workflows: [roster.workflows[0], thirdEnrollment] }), /Unexpected workflows [a-f0-9]{64}:checkout/);
+  assert.throws(() => scopedReview({ ...roster, workflows: [roster.workflows[0], roster.workflows[0]] }), /Duplicate target and workflow in reviewer roster/);
+  assert.throws(() => scopedReview({ ...roster, from: time(-120_001) }), /window differs from the reviewer roster/);
+  assert.throws(() => scopedReview({ ...roster, evidenceClass: 'owned-staging' }), /evidence class differs from the reviewer roster/);
+  const modifiedEnrollment = { ...complete, trust: { ...complete.trust, maxApprovalAgeSeconds: 121 } };
+  const replacedVerification = { ...input, workflows: [{ ...first, verification: modifiedEnrollment }, second] };
+  assert.deepEqual(verifyWorkflowPortfolio(replacedVerification).coverage, result.coverage);
+  assert.throws(() => scopedReview(roster, replacedVerification), /Verification file differs from the reviewer roster/);
 
   const review = workflows => verifyWorkflowPortfolio({ ...input, workflows });
   const lateWest = { ...second, health: waiting.health(500) };
@@ -343,6 +362,9 @@ try {
   const { manifest, files } = writePacket(input, 'portfolio-input');
   const offline = offlineReview(manifest, '--require-incident-windows', '--require-carry-in', '--require-earlier-sessions');
   assert.deepEqual(offline, result);
+  const rosterPath = join(directory, 'reviewer-roster.json');
+  writeFileSync(rosterPath, JSON.stringify(roster));
+  assert.deepEqual(offlineReview(manifest, '--roster', rosterPath, '--require-earlier-sessions'), scoped);
   const postCutoffManifest = writePacket(postCutoff, 'post-cutoff-capture');
   assert.deepEqual(offlineReview(postCutoffManifest.manifest, '--require-earlier-sessions'), afterWindow);
   const incomplete = join(directory, 'incomplete-portfolio-input.json');
@@ -355,7 +377,7 @@ try {
   assert.deepEqual(offlineReview(crossSessionOpen.manifest, '--require-earlier-sessions'), carryInAcrossPolicy);
   assert.deepEqual(offlineReview(crossSessionRecovered.manifest, '--require-earlier-sessions'), verifiedAcrossPolicy);
   if (process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE) cpSync(directory, process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE, { recursive: true });
-  console.log('Verified cutoff-based coverage and readiness, complete and partial incident windows, and recovery across monitoring sessions.');
+  console.log('Verified the reviewer roster, cutoff-based coverage and readiness, incident windows, and recovery across monitoring sessions.');
 } finally {
   store.close();
   rmSync(directory, { recursive: true, force: true });

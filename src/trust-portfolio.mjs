@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
-import { hash, requireShape, sha256 } from './release-state.mjs';
+import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { verifyIncidentMetrics } from './trust-incident-metrics.mjs';
 import { incidentWindowKind } from './trust-incident-window.mjs';
 import { verifyApprovedTransitionCoverage, verifyTransitionCoverage } from './trust-transition-coverage.mjs';
@@ -16,6 +17,35 @@ const countFields = ['attempts', 'legacy', 'successor', 'hybrid', 'other', 'unkn
 const optionalWorkflowFields = ['incidents', 'incidentWindow', 'transition', 'transitionApproval'];
 const isoTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) &&
   new Date(Date.parse(value)).toISOString() === value;
+const workflowKey = row => row.targetSha256 + ':' + row.workflow;
+
+function verifyRoster(roster, evidenceClass, { from, to }, workflows) {
+  requireShape(roster, ['schemaVersion', 'evidenceClass', 'from', 'to', 'workflows']);
+  assert.equal(roster.schemaVersion, 1, 'Unsupported portfolio roster version');
+  assert.equal(roster.evidenceClass, evidenceClass, 'Portfolio evidence class differs from the reviewer roster');
+  assert.ok(roster.from === from && roster.to === to, 'Portfolio window differs from the reviewer roster');
+  assert.ok(Array.isArray(roster.workflows) && roster.workflows.length >= 2, 'The reviewer roster requires at least two workflows');
+  const expected = new Map();
+  for (const row of roster.workflows) {
+    requireShape(row, ['targetSha256', 'workflow', 'verificationSha256']);
+    assert.match(row.targetSha256, sha256);
+    assert.match(row.workflow, identifier);
+    assert.match(row.verificationSha256, sha256);
+    const key = workflowKey(row);
+    assert.ok(!expected.has(key), 'Duplicate target and workflow in reviewer roster');
+    expected.set(key, row.verificationSha256);
+  }
+  const submitted = new Map(workflows.map(row => [workflowKey(row), row.verificationSha256]));
+  const missing = [...expected.keys()].filter(key => !submitted.has(key));
+  const unexpected = [...submitted.keys()].filter(key => !expected.has(key));
+  assert.ok(!missing.length && !unexpected.length,
+    'Portfolio differs from the reviewer roster. Missing workflows ' + (missing.join(', ') || 'none') +
+    '. Unexpected workflows ' + (unexpected.join(', ') || 'none'));
+  for (const [key, digest] of expected) {
+    assert.equal(submitted.get(key), digest, 'Verification file differs from the reviewer roster for ' + key);
+  }
+  return { source: 'reviewer-roster', workflowCount: expected.size, rosterSha256: hash(roster) };
+}
 
 function verifyIncidentScope(payload, coverage, incidentWindow, to) {
   const sameRevision = check => check?.version === coverage.workflowRevision && check.policy === coverage.policy;
@@ -109,6 +139,7 @@ function reviewWorkflow(entry, window, now) {
   const gaps = pairs.filter(pair => pair.missingEvidence || pair.staleEvidence || pair.inconclusive || !pair.ownerRecorded ||
     pair.ownershipIssue || pair.ownerFallback);
   return { target: scope.selected.targetId, targetSha256, environment, workflow, workflowRevision, policy,
+    verificationSha256: hash(entry.verification),
     coverage: { ...summary, gaps },
     incidents, ...(incidentWindow && { incidentWindow: { at: incidentWindow.at, evidenceSha256: hash(entry.incidentWindow),
       ...(incidentWindow.includesCarryIn && { includesCarryIn: true }),
@@ -116,7 +147,7 @@ function reviewWorkflow(entry, window, now) {
 }
 
 export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncidentWindows = false, requireCarryIn = false,
-  requireEarlierSessions = false } = {}) {
+  requireEarlierSessions = false, roster } = {}) {
   requireShape(packet, ['schemaVersion', 'evidenceClass', 'from', 'to', 'workflows']);
   assert.equal(packet.schemaVersion, 1, 'Unsupported portfolio input version');
   const { evidenceClass, from, to } = packet;
@@ -127,8 +158,10 @@ export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncid
   const window = { from, to };
   const workflows = packet.workflows.map(entry => reviewWorkflow(entry, window, now))
     .sort((a, b) => a.targetSha256.localeCompare(b.targetSha256) || a.workflow.localeCompare(b.workflow));
-  assert.equal(new Set(workflows.map(row => row.targetSha256 + ':' + row.workflow)).size, workflows.length,
+  assert.equal(new Set(workflows.map(workflowKey)).size, workflows.length,
     'Supply each target and workflow only once');
+  const scope = roster === undefined ? { source: 'submitted-workflows', workflowCount: workflows.length } :
+    verifyRoster(roster, evidenceClass, window, workflows);
   const requiredPairs = workflows.reduce((total, row) => total + row.coverage.requiredPairs, 0);
   const coveredPairs = workflows.reduce((total, row) => total + row.coverage.coveredPairs, 0);
   const verifiedWindows = workflows.filter(row => row.incidentWindow).length;
@@ -166,7 +199,7 @@ export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncid
       measuredWorkflows: transitions.filter(row => row.totals.attempts > 0).length, readiness,
       totals: Object.fromEntries(countFields.map(field => [field, transitions.reduce((sum, row) => sum + row.totals[field], 0)])) };
   }
-  return { schemaVersion: 1, kind: 'workflow-portfolio-review', evidenceClass, evidenceClassSource: 'reviewer-declared', window,
+  return { schemaVersion: 1, kind: 'workflow-portfolio-review', evidenceClass, evidenceClassSource: 'reviewer-declared', window, scope,
     coverage: { requiredPairs, coveredPairs, coveredPercent: coveredPairs * 100 / requiredPairs },
     incidents: { reportingWorkflows: workflows.filter(row => row.incidents !== null).length, verifiedWindows, carryInWindows,
       earlierSessionWindows, records: incidents.length,
@@ -181,12 +214,16 @@ export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncid
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    const [filename, ...flags] = process.argv.slice(2);
-    assert.ok(filename && flags.every(flag => ['--require-incident-windows', '--require-carry-in', '--require-earlier-sessions'].includes(flag)),
-      'Usage: node src/trust-portfolio.mjs portfolio-input.json [--require-incident-windows] [--require-carry-in] [--require-earlier-sessions]');
+    const { values, positionals: [filename, ...extra] } = parseArgs({ allowPositionals: true, options: {
+      roster: { type: 'string' }, 'require-incident-windows': { type: 'boolean' },
+      'require-carry-in': { type: 'boolean' }, 'require-earlier-sessions': { type: 'boolean' },
+    } });
+    assert.ok(filename && !extra.length, 'Usage: node src/trust-portfolio.mjs portfolio-input.json [--roster reviewer-roster.json] ' +
+      '[--require-incident-windows] [--require-carry-in] [--require-earlier-sessions]');
     const manifest = resolve(filename);
     const directory = dirname(manifest);
-    const read = file => JSON.parse(readFileSync(resolve(directory, file), 'utf8'));
+    const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
+    const read = file => readJson(resolve(directory, file));
     const packet = read(manifest);
     assert.ok(Array.isArray(packet.workflows), 'Supply signed workflow baselines');
     const workflows = packet.workflows.map(entry => {
@@ -198,10 +235,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
         ...(entry.transition !== undefined && { transition: read(entry.transition) }),
         ...(entry.transitionApproval !== undefined && { transitionApproval: read(entry.transitionApproval) }) };
     });
-    const requireIncidentWindows = flags.includes('--require-incident-windows');
-    const requireCarryIn = flags.includes('--require-carry-in');
-    const requireEarlierSessions = flags.includes('--require-earlier-sessions');
-    console.log(JSON.stringify(verifyWorkflowPortfolio({ ...packet, workflows }, Date.now(), { requireIncidentWindows, requireCarryIn, requireEarlierSessions }), null, 2));
+    const options = { requireIncidentWindows: values['require-incident-windows'], requireCarryIn: values['require-carry-in'],
+      requireEarlierSessions: values['require-earlier-sessions'],
+      ...(values.roster !== undefined && { roster: readJson(resolve(values.roster)) }) };
+    console.log(JSON.stringify(verifyWorkflowPortfolio({ ...packet, workflows }, Date.now(), options), null, 2));
   } catch (error) {
     console.error(error.message.split('\n')[0]);
     process.exitCode = 2;
