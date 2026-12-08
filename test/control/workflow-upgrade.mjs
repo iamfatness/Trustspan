@@ -11,8 +11,8 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import routing from '../../fixtures/staging-incident-routing.v1.json' with { type: 'json' };
 
 const [mode, directory, port = '28789', ...extra] = process.argv.slice(2);
-assert.ok(['enroll', 'refresh-owner', 'open', 'reassign', 'recover'].includes(mode) && directory && ['28788', '28789'].includes(port) && !extra.length,
-  'Usage: node test/control/workflow-upgrade.mjs enroll|refresh-owner|open|reassign|recover state-directory [port]');
+assert.ok(['enroll', 'refresh-owner', 'open', 'reassign', 'recover', 'incident-window'].includes(mode) && directory && ['28788', '28789'].includes(port) && !extra.length,
+  'Usage: node test/control/workflow-upgrade.mjs enroll|refresh-owner|open|reassign|recover|incident-window state-directory [port]');
 const path = name => join(directory, name);
 const read = name => JSON.parse(readFileSync(path(name), 'utf8'));
 const write = (name, value) => writeFileSync(path(name), JSON.stringify(value) + '\n');
@@ -95,6 +95,14 @@ if (mode === 'enroll') {
   const { payload } = openSignedEnvelope(read('workflow-before.json'), 'trust-incident', [scope.coordinator]);
   await request('incident', { incident: payload.id, request: randomUUID(), type: 'reassigned',
     note: 'Hand off the repair to Checkout support.', group: routing.primaryGroup, previousAssignment: null });
+} else if (mode === 'incident-window') {
+  const health = await request('health-export');
+  verifyTrustExport(health, 'workflow-health', scope);
+  const { payload: checkpoint } = openSignedEnvelope(health, 'workflow-health', [scope.coordinator]);
+  const report = await request('incident-window?' + new URLSearchParams({ from: checkpoint.since, to: checkpoint.at }));
+  const window = verifyTrustExport(report, 'workflow-incident-window', scope);
+  assert.equal(window.to, checkpoint.at);
+  write('workflow-incident-window.json', report);
 } else {
   const { payload } = openSignedEnvelope(read('workflow-before.json'), 'trust-incident', [scope.coordinator]);
   write('workflow-after.json', await exportIncident(payload.id));

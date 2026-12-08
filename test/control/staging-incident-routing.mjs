@@ -137,8 +137,10 @@ function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = fa
     assert.ok(confirmed[0].acceptedAt <= assignment.at && assignment.at <= accepted.acceptedAt && accepted.acceptedAt <= pending.at);
     handoffEvidence = { group: assignment.group.id, assignment: accepted, recovery: prove(notices[1]) };
   }
-  return { workflow: incident.workflow, recoveryVerified: true, incident: incident.id, receiverPod, receipts: confirmed,
-    ...(group !== 'checkout-support' && { openedAt: incident.events[0].at, path: affected.path.id, version: pending.version, policy: pending.policy }),
+  return { workflow: incident.workflow, recoveryVerified: true, recoveryVerifiedAt: metrics.verifiedRecoveryAt,
+    incident: incident.id, receiverPod, receipts: confirmed,
+    ...(group !== 'checkout-support' && { openedAt: incident.events[0].at, path: affected.path.id, version: pending.version,
+      policy: pending.policy, monitoringSince: pending.since }),
     operation: affected.operationSha256, build: pending.coordinatorBuild, ...(backup && { retryIdVerified: true, rejections: rejections.length }),
     ...(handoffEvidence && { handoff: handoffEvidence }) };
 }
@@ -192,7 +194,10 @@ function verify(packet, sourceRevision, flag) {
   if (handoff || ['--require-ownership-change', '--require-handoff'].includes(flag)) {
     assert.ok(packet.ownershipChange, 'Installed routing evidence must include the ServiceNow ownership change');
   }
-  if (flag === '--require-handoff') assert.ok(handoff, 'Installed routing evidence must include the signed assigned-team handoff');
+  if (['--require-handoff', '--require-incident-window'].includes(flag)) {
+    assert.ok(handoff, 'Installed routing evidence must include the signed assigned-team handoff');
+  }
+  if (flag === '--require-incident-window') assert.ok(packet.incidentWindow, 'Installed routing evidence requires the signed incident window');
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
   const receiver = createPublicKey(packet.receiverPublicKey);
@@ -210,8 +215,20 @@ function verify(packet, sourceRevision, flag) {
     assert.notEqual(fallback.operation, primary.operation);
   }
   const ownershipChange = packet.ownershipChange && verifyOwnershipChange(packet.ownershipChange, primary, fallback, scope, receiver, sourceRevision, handoff);
+  let incidentWindow;
+  if (packet.incidentWindow) {
+    assert.ok(handoff, 'The signed installed window must cover all three routing drills');
+    const verified = verifyTrustExport(packet.incidentWindow, 'workflow-incident-window', scope);
+    for (const field of ['workflow', 'version', 'policy', 'monitoringSince']) {
+      assert.equal(verified[field], primary[field], 'The signed incident window belongs to another workflow session');
+    }
+    assert.equal(verified.from, verified.monitoringSince);
+    assert.deepEqual(verified.incidents, [primary, fallback, ownershipChange].map(drill =>
+      ({ id: drill.incident, openedAt: drill.openedAt, closedAt: drill.recoveryVerifiedAt })), 'The signed incident window differs from the recorded drills');
+    incidentWindow = { from: verified.from, to: verified.to, incidents: verified.incidents, evidenceSha256: hash(packet.incidentWindow) };
+  }
   return { evidenceClass: packet.evidenceClass, sourceRevision, ...primary, ...(fallback && { fallback }),
-    ...(ownershipChange && { ownershipChange }), verificationSha256: hash(packet.verification) };
+    ...(ownershipChange && { ownershipChange }), ...(incidentWindow && { incidentWindow }), verificationSha256: hash(packet.verification) };
 }
 
 async function captureConfirmedNotice(directory, requested, flag) {
@@ -263,7 +280,7 @@ async function captureConfirmedNotice(directory, requested, flag) {
 
 const [mode, file, source, flag, ...extra] = process.argv.slice(2);
 const flags = { wait: ['--backup', '--successor'], assemble: ['--fixture'],
-  verify: ['--require-fallback', '--require-ownership-change', '--require-handoff'] };
+  verify: ['--require-fallback', '--require-ownership-change', '--require-handoff', '--require-incident-window'] };
 assert.ok(Object.hasOwn(flags, mode) && file && source && !extra.length && (!flag || flags[mode].includes(flag)),
   'Usage: node test/control/staging-incident-routing.mjs wait|assemble|verify input notice-kind-or-source-commit [mode flag]');
 if (mode === 'wait') {
@@ -288,9 +305,10 @@ if (mode === 'wait') {
   }
   const packet = { schemaVersion: 2, evidenceClass: flag ? 'fixture' : 'owned-staging', sourceRevision: source, verification,
     receiverPublicKey, ...readCase(join(file, 'routing-primary')), fallback: readCase(join(file, 'routing-fallback')),
+    incidentWindow: read(join(file, 'workflow-incident-window.json')),
     ownershipChange: { ...readCase(file), refreshed: read(join(file, 'workflow-new-owner.json')),
       observations: records.filter(record => record.kind === ownership).map(record => record.document) } };
-  verify(packet, source, '--require-handoff');
+  verify(packet, source, '--require-incident-window');
   console.log(JSON.stringify(packet));
 } else {
   console.log(JSON.stringify(verify(read(file === '-' ? 0 : file), source, flag)));
