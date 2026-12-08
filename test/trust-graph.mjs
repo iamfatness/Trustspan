@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createPublicKey, generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,7 @@ import { evidenceKeyId, openSignedEnvelope, seal, target as enrollment } from '.
 import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
 import { TrustGraph, signGraphSnapshot, traverseGraph, validateGraphSnapshot, graphSourceReceiptKind } from '../src/trust-graph.mjs';
-import { verifyGraphSourceIngestion, verifyGraphSourceRecovery } from '../src/trust-graph-source-review.mjs';
+import { verifyGraphSourceIngestion, verifyGraphSourceLifecycle, verifyGraphSourceRecovery } from '../src/trust-graph-source-review.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { TrustTopology } from '../src/trust-topology.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
@@ -298,6 +298,22 @@ const unrelated = document => {
 assert.throws(() => verifyGraphSourceRecovery('mesh-east', {
   baseline: unrelated(limitedReport.evidence), expired: unrelated(stale.evidence), restored: unrelated(restored.evidence),
 }, scope), /query must traverse a retained relationship/);
+const [applied, duplicate, older] = ingestionBundles.map(({ receipt, submission }) => ({ receipt, submission }));
+const lifecycle = { schemaVersion: 1, kind: 'graph-source-lifecycle', baseline: limitedReport.evidence, expired: stale.evidence,
+  qualification: { schemaVersion: 1, kind: 'graph-source-qualification', evidenceClass: 'fixture', applied, duplicate, older, impact: restored.evidence } };
+const lifecycleReview = verifyGraphSourceLifecycle(lifecycle, scope);
+assert.deepEqual(lifecycleReview.recovery.query.matches, [entryRecovery]);
+assert.equal(lifecycleReview.qualification.retainedSnapshotSha256, adapterReview.ingestion.snapshotSha256);
+assert.throws(() => verifyGraphSourceLifecycle({ ...lifecycle, baseline: unrelated(lifecycle.baseline) }, scope),
+  /Repeat the same graph query at every checkpoint/);
+assert.throws(() => verifyGraphSourceLifecycle({ ...lifecycle, expired: restored.evidence }, scope),
+  /Capture baseline, expiry, and refresh in order/);
+if (process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE) {
+  const directory = process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE;
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, 'verification.json'), JSON.stringify(verification, null, 2) + '\n');
+  writeFileSync(join(directory, 'lifecycle.json'), JSON.stringify(lifecycle, null, 2) + '\n');
+}
 if (process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE) {
   const sourceRevision = process.env.GITHUB_SHA;
   assert.match(sourceRevision, /^[a-f0-9]{40}$/, 'Set GITHUB_SHA to the source revision of the fixture');

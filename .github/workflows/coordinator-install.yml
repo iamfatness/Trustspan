@@ -1,7 +1,7 @@
 name: Coordinator install and identity
 on:
   pull_request:
-    paths: ['deploy/**', 'fixtures/staging-incident-routing.v1.json', 'src/release-identity.mjs', 'src/release-config.mjs', 'src/release-server.mjs', 'src/trust-notification-status.mjs', 'src/trust-operations.mjs', 'src/trust-verify.mjs', 'test/release-identity.mjs', 'test/coordinator-install.sh', 'test/control/staging-incident*.mjs', 'test/control/seed-upgrade-workflow.mjs', 'test/control/workflow-upgrade.mjs', '.github/workflows/coordinator-install.yml', 'package-lock.json']
+    paths: ['deploy/**', 'fixtures/staging-incident-routing.v1.json', 'fixtures/sign-graph-source.mjs', 'src/release-identity.mjs', 'src/release-config.mjs', 'src/release-server.mjs', 'src/trust-graph*.mjs', 'src/trust-notification-status.mjs', 'src/trust-operations.mjs', 'src/trust-verify.mjs', 'test/release-identity.mjs', 'test/coordinator-install.sh', 'test/control/staging-incident*.mjs', 'test/control/staging-graph-source.mjs', 'test/control/seed-upgrade-workflow.mjs', 'test/control/workflow-upgrade.mjs', '.github/workflows/coordinator-install.yml', 'package-lock.json']
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,14 +24,20 @@ jobs:
         run: |
           npm ci --ignore-scripts
           node test/release-identity.mjs
-      - name: Verify HTTPS identity and incident routing on the Helm install
+      - name: Verify HTTPS identity, incident routing, and adapter expiry on the Helm install
         env:
           TRUSTSPAN_ROUTING_EVIDENCE: ${{ runner.temp }}/staging-incident-routing.json
+          TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE: ${{ runner.temp }}/installed-adapter-lifecycle
         run: |
           go install sigs.k8s.io/kind@v0.33.0
           export PATH="$(go env GOPATH)/bin:$PATH"
           bash test/coordinator-install.sh "$RUNNER_TEMP/trustspan-install"
           node test/control/staging-incident-routing.mjs verify "$TRUSTSPAN_ROUTING_EVIDENCE" "$GITHUB_SHA" --require-cbom-evidence
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-installed-adapter-lifecycle
+          path: ${{ runner.temp }}/installed-adapter-lifecycle/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-staging-incident-routing

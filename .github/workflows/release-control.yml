@@ -105,10 +105,12 @@ jobs:
       - name: Reproduce and verify graph source refresh
         env:
           TRUSTSPAN_GRAPH_SOURCE_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/graph-source-refresh.json
+          TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/graph-source-lifecycle
         run: |
           mkdir -p "$RUNNER_TEMP/recovery-scenarios"
           node test/trust-graph.mjs
           node test/control/verify-graph-source-refresh.mjs "$TRUSTSPAN_GRAPH_SOURCE_EVIDENCE" "$GITHUB_SHA" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission --require-ingestion-bundles
+          node src/trust-graph-source-review.mjs --verify-lifecycle "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/verification.json" "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/lifecycle.json"
       - run: node test/trust-probe.mjs
       - run: node test/trust-dns.mjs
       - run: node test/trust-setup.mjs

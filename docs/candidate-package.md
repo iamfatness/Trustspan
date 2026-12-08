@@ -159,6 +159,12 @@ The `graph-source-qualification` directory contains a separate fixture in which 
 node src/trust-graph-source-review.mjs --verify-qualification graph-source-qualification/verification.json graph-source-qualification/qualification.json
 ```
 
+The `graph-source-lifecycle` fixture combines expiry, refresh, and retry verification for one enrollment and one repeated query. The Helm acceptance job runs the same review against an isolated owned staging install and publishes `trustspan-installed-adapter-lifecycle` separately. That run uses the published reference signer and checks the signed coordinator build. [Adapter acceptance procedure](trust-operations.md#exercise-an-independently-implemented-graph-source)
+
+```sh
+node src/trust-graph-source-review.mjs --verify-lifecycle graph-source-lifecycle/verification.json graph-source-lifecycle/lifecycle.json
+```
+
 ## Verify the shared CA cutover on a current candidate
 
 The [shared CA retirement manifest](../fixtures/shared-ca-retirement.v1.json) defines the two observer locations, policy, expected checks, and evidence files. This is **owned staging** evidence from two independent disposable Kubernetes clusters. Each cluster has three signed rehearsals that block a stale downstream trust bundle, approve a corrected revision, and exercise a recovery revision under the active retirement policy. Each cluster also has five gateway observations in its `trust-overlap` directory. The enrolled observer signs each overlap observation along with its source commit, phase, collection time and manifest digest. The verifier checks acceptance of both chains during overlap, rejection of the retired upstream chain while ingress TLS still works, and successful workload delivery using the replacement chain.
