@@ -204,6 +204,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   let coordinatorBuildVerified = false;
   let pilotIncidentWindowVerified = false;
   let controlOutcomeVerified = false;
+  let postRecoveryControlVerified = false;
   if (report.baselineHealth) {
     const enrollment = { schemaVersion: report.pendingGraph ? 2 : 1, targetSha256: scope.selected.targetSha256, workflow: manifest.workflow,
       version: manifest.version, policy: manifest.policy, supportGroup: manifest.supportGroup, outcome: manifest.outcome,
@@ -253,6 +254,14 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     assert.equal(pilot.controlCoverage.path, manifest.paths.control);
     assert.equal(pilot.controlCoverage.checkpoints.length, recovered.events.length + 2);
     controlOutcomeVerified = pilot.controlCoverage.applicationOutcomeVerified === true;
+    if (controlOutcomeVerified && report.partnerConsumerImpact) {
+      const control = path(gap, 'control');
+      const check = control.locations?.find(item => item.vantage === pilot.controlCoverage.observer) ?? control;
+      assert.ok(check.evidence && check.outcome?.evidence, 'Missing signed control evidence at the post-recovery checkpoint');
+      assert.deepEqual(pilot.controlCoverage.postRecovery, { checkpoint: 'post-recovery-cbom', at: gap.at,
+        observedAt: check.observedAt, probeSha256: hash(check.evidence), outcomeSha256: hash(check.outcome.evidence) });
+      postRecoveryControlVerified = true;
+    }
     assert.throws(() => verifyPilotReview(enrollment, { ...snapshots, pending: report.deniedPartner }, scope), /accepted verifier observation/);
     if (report.pendingGraph) {
       assert.equal(pilot.pendingTraceCoverage.reason, 'sampled');
@@ -305,6 +314,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     ...(pilotReviewVerified && { pilotReviewVerified }),
     ...(pilotIncidentWindowVerified && { pilotIncidentWindowVerified }),
     ...(controlOutcomeVerified && { controlOutcomeVerified }),
+    ...(postRecoveryControlVerified && { postRecoveryControlVerified }),
     ...(pendingTraceCoverageVerified && { pendingTraceCoverageVerified }),
     ...(connectorPreflightsVerified && { connectorPreflightsVerified }),
     ...(preflightCaptureVerified && { preflightCaptureVerified }),
@@ -334,7 +344,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   if (requirePilotEvidence) assert.ok(evidence.signedCbom, 'Missing signed CBOM');
   const result = verifyPartnerOutage(evidence, source, flags.length > 0);
   const requireControlOutcome = flags.includes('--require-control-outcome');
-  if (requireControlOutcome) assert.ok(result.controlOutcomeVerified, 'Missing approved control application outcome');
+  if (requireControlOutcome) {
+    assert.ok(result.controlOutcomeVerified, 'Missing approved control application outcome');
+    assert.ok(result.postRecoveryControlVerified, 'Missing approved control application outcome at the post-recovery checkpoint');
+  }
   const requireExportBuilds = flags.includes('--require-pilot-export-builds');
   const requireBuild = flags.includes('--require-coordinator-build') || requireExportBuilds;
   const requireIncidentWindow = flags.includes('--require-pilot-incident-window');
