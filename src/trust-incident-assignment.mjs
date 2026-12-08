@@ -6,6 +6,10 @@ import { pathChecks } from './trust-vantages.mjs';
 export const incidentResponseRequest = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 export const incidentSupportGroup = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 
+export function assignedTeamAcceptance(destinations, group) {
+  return destinations.filter(receipt => !receipt.backup && receipt.group === group).map(receipt => receipt.acceptedAt).sort()[0] ?? null;
+}
+
 export function assignmentNotice(target, event, action) {
   return { kind: 'trust-incident-reassigned', target, id: event.id, workflow: event.workflow, name: event.name, at: action.at,
     recipients: [action.group.id], assignment: { request: action.request, group: action.group },
@@ -70,8 +74,7 @@ export function verifyIncidentAssignments(payload, target) {
     verifyIncidentDestinations(delivery, message, payload.at);
     verifyIncidentRouteStates(delivery, message, payload.at);
     const acceptedDestinations = delivery.acceptedDestinations ?? [];
-    const assignedTeamAcceptedAt = acceptedDestinations.filter(receipt => !receipt.backup && receipt.group === action.group.id)
-      .map(receipt => receipt.acceptedAt).sort()[0] ?? null;
+    const assignedTeamAcceptedAt = assignedTeamAcceptance(acceptedDestinations, action.group.id);
     verified.push({ actor: action.actor, at: action.at, group: action.group, fromGroups: action.fromGroups, notification: {
       id, attempts: delivery.attempts, confirmedAt: delivery.confirmedAt ?? null, assignedTeamAcceptedAt,
       ...(delivery.supersededBy && { supersededBy: delivery.supersededBy }), acceptedDestinations, routes: delivery.routeStates ?? [],
