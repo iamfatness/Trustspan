@@ -58,7 +58,7 @@ const fixtureCert = name => {
 const ciId = name => hash(name).slice(0, 32);
 const reference = name => ({ value: ciId(name), display_value: name });
 const ci = (name, external, group) => ({ sys_id: ciId(name), name, correlation_id: external,
-  owned_by: reference(name + ' owner'), support_group: reference(group) });
+  owned_by: reference(name + ' owner'), support_group: group ? reference(group) : null });
 const body = async request => {
   const parts = [];
   for await (const chunk of request) parts.push(chunk);
@@ -87,6 +87,7 @@ const retiredGrantDigest = hash('fixture-original-grant');
 const revokedGrants = new Set();
 let paymentsSupport = 'payments operations';
 const receipts = [];
+const routedReceipts = [];
 const teamsReceipts = [];
 let revokedIssuerCertificate = false;
 const fixtureErrors = [];
@@ -229,6 +230,12 @@ try {
         receipts.push(JSON.parse(await body(req)));
         return res.writeHead(204).end();
       }
+      if (url.pathname.startsWith('/route/')) {
+        assert.equal(req.method, 'POST');
+        assert.match(req.headers['idempotency-key'], /^[a-f0-9]{64}$/);
+        routedReceipts.push({ route: url.pathname.slice('/route/'.length), event: JSON.parse(await body(req)) });
+        return res.writeHead(204).end();
+      }
       if (url.pathname === '/teams') {
         teamsReceipts.push(JSON.parse(await body(req)));
         return res.writeHead(202).end();
@@ -267,7 +274,13 @@ try {
       oauth: { origin, clientIdEnv: 'FIXTURE_DT_ID', clientSecretEnv: 'FIXTURE_SECRET' } },
     serviceNow: { origin, ciIds: ['checkout', 'payments', 'settlement'].map(ciId),
       oauth: { clientIdEnv: 'FIXTURE_SN_ID', clientSecretEnv: 'FIXTURE_SECRET' } },
-    notifications: { webhook: { url: origin + '/incident', tokenEnv: 'FIXTURE_WEBHOOK_TOKEN' } },
+    notifications: {
+      webhook: { url: origin + '/incident', tokenEnv: 'FIXTURE_WEBHOOK_TOKEN' },
+      routes: [
+        ['payments-operations', 'payments operations'], ['payments-on-call', 'payments on-call'],
+        ['checkout-operations', 'checkout operations'],
+      ].map(([id, group]) => ({ id, group: ciId(group), type: 'webhook', url: origin + '/route/' + id })),
+    },
   } } });
   child = spawn(process.execPath, ['src/release-server.mjs', config, files('state.sqlite')], {
     windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
@@ -300,6 +313,7 @@ try {
   const payments = discovered.edges.find(path => path.to.id === 'SERVICE-payments');
   const settlement = discovered.edges.find(path => path.to.ci?.name === 'settlement');
   assert.ok(payments.sources.includes('trace'));
+  assert.equal(payments.to.ci.support.id, ciId('payments operations'));
   assert.deepEqual(settlement.sources, ['cmdb']);
   assert.equal(settlement.lastSeen, null);
   const workflow = await api('/checkout/confirm', { snapshot: initial.snapshotHash,
@@ -344,6 +358,44 @@ try {
   const recovered = await until('recovery on the webhook', () => receipts.find(item => item.kind === 'trust-incident-recovered'));
   assert.equal(recovered.id, opened.id);
   assert.equal((await api('')).workflows[0].health.state, 'healthy');
+  const verifyRoutedRecovery = async (incident, route, group) => {
+    await until('group route confirmed recovery for ' + route, async () => {
+      const { response } = await readResponse(incident.id);
+      return response.notification.status === 'delivered' &&
+        response.notification.events.some(event => event.kind === 'trust-incident-recovered' &&
+          event.routes.some(destination => destination.name === route && destination.status === 'delivered'));
+    });
+    assert.deepEqual(routedReceipts.filter(item => item.event.id === incident.id).map(item => [item.route, item.event.kind]),
+      [[route, 'trust-incident-opened'], [route, 'trust-incident-recovered']]);
+    const evidence = await api('/checkout/incident-export?id=' + incident.id);
+    const scope = verificationScope(verification);
+    assert.equal(verifyTrustExport(evidence, 'trust-incident', scope).recoveryVerified, true);
+    const { payload } = openSignedEnvelope(evidence, 'trust-incident', [scope.coordinator]);
+    assert.deepEqual(payload.events[0].recipients, [ciId(group)]);
+    assert.equal(payload.deliveries.filter(item => item.kind === 'trust-incident-recovered' && item.deliveredAt).length, 1);
+    return evidence;
+  };
+  const reassignedRouting = await verifyRoutedRecovery(opened, 'payments-on-call', 'payments on-call');
+
+  paymentsSupport = null;
+  await api('/discover', {});
+  await until('unresolved CMDB support group and workflow fallback', async () => {
+    const view = await api('');
+    const path = view.workflows[0].health.paths.find(item => item.path.id === payments.id);
+    return view.snapshot.unmatched.some(item => item.id === 'SERVICE-payments' && item.reason === 'missing-owner-or-support') &&
+      path?.ownerSource === 'workflow-fallback' && path.owner.id === ciId('checkout operations');
+  });
+  for (let i = 0; i < 2; i++) {
+    await delay(5);
+    await postProbe(payments.id, { url: badOrigin });
+  }
+  const fallbackIncident = await until('incident routed to the workflow support group', () => routedReceipts.find(item =>
+    item.route === 'checkout-operations' && item.event.kind === 'trust-incident-opened')?.event);
+  assert.notEqual(fallbackIncident.id, opened.id);
+  assert.deepEqual(fallbackIncident.recipients, [ciId('checkout operations')]);
+  await postProbe(payments.id);
+  const fallbackRouting = await verifyRoutedRecovery(fallbackIncident, 'checkout-operations', 'checkout operations');
+  paymentsSupport = 'payments on-call';
 
   const policy = hash('candidate-checkout-policy');
   const since = new Date().toISOString();
@@ -1125,12 +1177,13 @@ try {
   if (process.env.TRUSTSPAN_CONNECTED_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_CONNECTED_EVIDENCE, JSON.stringify({
       schemaVersion: 1, scenario: 'connected-checkout-fixture', scope: 'Local HTTPS connector fixtures and webhook receiver',
-      outcomes: { tracedPaymentPath: true, declaredSettlementPath: true, updatedSupportGroup: true,
+      outcomes: { tracedPaymentPath: true, declaredSettlementPath: true, updatedSupportGroup: true, workflowSupportFallback: true,
         liveTlsFailure: true, incidentDelivered: true, recoveryDelivered: true, candidateRehearsalVerifiedOffline: true,
         signedDirectoryCaCompromiseDelivered: true, dnsFailureClassifiedAndRecoveryDelivered: true,
         transitiveImpactWithCoverageGaps: true, windowsStoreInventoryJoinedAsPotentialImpact: true, independentApplicationRecovery: true,
         delegatedAuthorizationAndRetirement: true, delegatedCredentialTransition: true },
-      verification, rehearsal: evidence, impact: observed.evidence, incident: incidentBundle, applicationIncident: recoveredOutcomeIncident,
+      verification, reassignedRouting, fallbackRouting, rehearsal: evidence, impact: observed.evidence,
+      incident: incidentBundle, applicationIncident: recoveredOutcomeIncident,
       delegationIncident, credentialImpact: grantImpact.evidence, graphImpact: graphReport.evidence, transition: transition.evidence,
     }, null, 2) + '\n');
   }
