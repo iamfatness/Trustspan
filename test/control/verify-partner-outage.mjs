@@ -178,6 +178,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   let pendingTraceCoverageVerified = false;
   let signedEnrollmentVerified = false;
   let connectorPreflightsVerified = false;
+  let ciOwnershipVerified = false;
   if (report.baselineHealth) {
     const enrollment = { schemaVersion: report.pendingGraph ? 2 : 1, targetSha256: scope.selected.targetSha256, workflow: manifest.workflow,
       version: manifest.version, policy: manifest.policy, supportGroup: manifest.supportGroup, outcome: manifest.outcome,
@@ -192,6 +193,11 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     if (report.pilotPreflights) {
       assert.equal(pilot.connectorPreflightsVerified, true);
       connectorPreflightsVerified = true;
+    }
+    if (report.pilotPreflights?.serviceNow.cis) {
+      assert.deepEqual(Object.keys(pilot.pathOwnership).sort(), ['control', 'ingress', 'internal', 'partner']);
+      assert.equal(pilot.pathOwnership.partner.supportGroupId, manifest.supportGroup);
+      ciOwnershipVerified = true;
     }
     assert.equal(pilot.orderAcknowledgedAt, restored.outcome.observedAt);
     assert.equal(pilot.baselineCoverage.coveredPercent, 100);
@@ -227,16 +233,17 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     ...(pilotReviewVerified && { pilotReviewVerified }),
     ...(pendingTraceCoverageVerified && { pendingTraceCoverageVerified }),
     ...(connectorPreflightsVerified && { connectorPreflightsVerified }),
+    ...(ciOwnershipVerified && { ciOwnershipVerified }),
     ...(signedEnrollmentVerified && { signedEnrollmentVerified, evidenceClass: scenario.evidenceClass }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [report, source, flag, ...extra] = process.argv.slice(2);
   const pilotFlags = ['--require-pilot-evidence', '--require-pending-graph', '--require-signed-enrollment', '--require-incident-response',
-    '--require-pilot-bundle', '--require-approved-destinations'];
+    '--require-pilot-bundle', '--require-approved-destinations', '--require-pilot-ci-ownership'];
   assert.ok(report && !extra.length &&
     (flag === undefined || ['--require-binding', '--require-graph', ...pilotFlags].includes(flag)),
-  'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-approved-destinations]');
+  'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-pilot-ci-ownership]');
   const evidence = JSON.parse(readFileSync(report, 'utf8'));
   const requirePilotEvidence = pilotFlags.includes(flag);
   if (flag === '--require-graph' || requirePilotEvidence) {
@@ -244,7 +251,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   }
   if (requirePilotEvidence) assert.ok(evidence.signedCbom, 'Missing signed CBOM');
   const result = verifyPartnerOutage(evidence, source, flag !== undefined);
-  const requireDestinations = flag === '--require-approved-destinations';
+  const requireCiOwnership = flag === '--require-pilot-ci-ownership';
+  const requireDestinations = requireCiOwnership || flag === '--require-approved-destinations';
   const requireBundle = requireDestinations || flag === '--require-pilot-bundle';
   const requireResponse = requireBundle || flag === '--require-incident-response';
   const requireEnrollment = requireResponse || flag === '--require-signed-enrollment';
@@ -278,6 +286,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     }, scope);
     const bundleReview = verifyPilotReviewBundle(bundle, scope);
     result.pilotBundleVerified = bundleReview.completeBundleVerified;
+    if (requireCiOwnership) {
+      assert.ok(result.ciOwnershipVerified, 'Missing verified ServiceNow CI ownership for the approved pilot paths');
+      assert.deepEqual(Object.keys(bundleReview.pathOwnership).sort(), ['control', 'ingress', 'internal', 'partner']);
+    }
     if (requireDestinations) {
       assertPilotApprovedDestinations(bundleReview);
       result.approvedDestinationsVerified = true;

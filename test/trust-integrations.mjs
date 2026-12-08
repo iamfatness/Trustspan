@@ -306,7 +306,12 @@ const connectorReview = reviewPilotConnectors(preflightResult, limitedCmdb);
 assert.equal(connectorReview.ingressCorrelation, 'matched');
 assert.equal(connectorReview.traceCoverage, 'unknown');
 assert.equal(connectorReview.ownershipReady, false);
+assert.deepEqual(connectorReview.ciOwnership, limitedCmdb.cis);
 assert.deepEqual(connectorReview.linksNeedingReview, [limitedCmdb.links[1]]);
+assert.throws(() => reviewPilotConnectors(preflightResult, { ...limitedCmdb, ownershipReady: true }),
+  /ownership status differs from the listed CIs/);
+assert.throws(() => reviewPilotConnectors(preflightResult, { ...limitedCmdb, cis: [...limitedCmdb.cis, limitedCmdb.cis[0]] }),
+  /Duplicate ServiceNow CI ownership record/);
 assert.equal(reviewPilotConnectors(preflightResult, { ...limitedCmdb, entryEntity: undefined }).ingressCorrelation, 'unknown');
 const differentEntity = 'SERVICE-0000000000000000';
 const differentIngress = await preflightServiceNow({ ...cmdbPreflight, entryEntity: differentEntity },

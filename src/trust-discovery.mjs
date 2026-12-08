@@ -294,6 +294,25 @@ export function reviewPilotConnectors(dynatrace, serviceNow) {
       ['matched', 'ambiguous', 'mismatch', 'unknown'].includes(serviceNow.entryCorrelation), 'Invalid ServiceNow ingress correlation');
     ingressCorrelation = entryEntity === ingressEntity ? serviceNow.entryCorrelation : 'mismatch';
   }
+  let ciOwnership;
+  if (Object.hasOwn(serviceNow, 'cis')) {
+    assert.ok(Array.isArray(serviceNow.cis) && serviceNow.cis.length > 0 && serviceNow.cis.length <= 200,
+      'Supply one ownership record per scoped ServiceNow CI');
+    ciOwnership = serviceNow.cis.map(row => {
+      requireShape(row, ['id', 'visible', 'ownerId', 'supportGroupId']);
+      assert.match(row.id, sysId);
+      assert.equal(typeof row.visible, 'boolean');
+      for (const id of [row.ownerId, row.supportGroupId]) {
+        if (id !== null) assert.ok(row.visible && typeof id === 'string' && sysId.test(id), 'Invalid ServiceNow CI owner or support reference');
+      }
+      return { id: row.id.toLowerCase(), visible: row.visible, ownerId: row.ownerId?.toLowerCase() ?? null,
+        supportGroupId: row.supportGroupId?.toLowerCase() ?? null };
+    });
+    assert.equal(ciOwnership[0].id, serviceNow.entryCiId.toLowerCase(), 'List the entry CI first in the ServiceNow ownership records');
+    assert.equal(new Set(ciOwnership.map(row => row.id)).size, ciOwnership.length, 'Duplicate ServiceNow CI ownership record');
+    assert.equal(serviceNow.ownershipReady, ciOwnership.every(row => row.visible && row.ownerId && row.supportGroupId),
+      'ServiceNow ownership status differs from the listed CIs');
+  }
   const linksNeedingReview = serviceNow.links.map(link => {
     requireShape(link, ['from', 'to', 'typeId', 'status']);
     assert.ok([link.from, link.to, link.typeId].every(id => typeof id === 'string' && sysId.test(id)) &&
@@ -302,6 +321,7 @@ export function reviewPilotConnectors(dynatrace, serviceNow) {
   }).filter(link => link.status !== 'observed');
   return {
     ingressEntity, entryCiId: serviceNow.entryCiId, ingressCorrelation, ownershipReady: serviceNow.ownershipReady,
+    ...(ciOwnership && { ciOwnership }),
     traceCoverage: dynatrace.traceCoverage,
     linksNeedingReview,
     preflightSha256: { dynatrace: hash(dynatrace), serviceNow: hash(serviceNow) },

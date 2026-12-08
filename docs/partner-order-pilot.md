@@ -23,7 +23,7 @@ node src/trust-servicenow-preflight.mjs servicenow-preflight.json > servicenow-r
 node src/trust-pilot-review.mjs connectors dynatrace-result.json servicenow-result.json > connector-review.json
 ```
 
-Check that `ingressCorrelation` is `matched` and `ownershipReady` is true. Review the relationship gaps and the latest trace coverage separately. If the partner relationship needs a manual declaration, confirm it with the workflow owner and retain the same declaration from the pending checkpoint through recovery.
+Check that `ingressCorrelation` is `matched` and `ownershipReady` is true. Include the destination CI for each enrolled ingress, partner, control, and internal path in the ServiceNow preflight. The offline handoff compares their CI IDs, owners, and support groups with signed workflow health and compares the graph's routing with the same records. Use the signed authorization to identify the accountable owner of the whole workflow. Review relationship gaps and trace coverage separately. If the partner relationship needs a manual declaration, confirm it with the workflow owner and retain the same declaration from the pending checkpoint through recovery.
 
 Complete `pilot-plan.json` using the [enrollment example](trust-operations.md#approve-the-partner-order-pilot) and the confirmed target, workflow revision, observer IDs, authorization digest, and approved route fingerprints. The approver runs the following command before the first capture. Include the same preflight results in the reviewer handoff.
 
