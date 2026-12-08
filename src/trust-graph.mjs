@@ -6,6 +6,7 @@ import { evaluateDecision, matchDecisionRule, validateDecision } from './trust-d
 import { matchConsumer, validateConsumerEvidence } from './trust-consumers.mjs';
 import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
+import { verifyPeerAssociation } from './trust-telemetry.mjs';
 import graphSourceSchema from './trust-graph-source.v1.schema.json' with { type: 'json' };
 
 const { endpoint: endpointSchema, edge: edgeSchema } = graphSourceSchema.$defs;
@@ -373,6 +374,32 @@ export class TrustGraph {
         gaps.push({ node: node(trustStore), source: rule.id, reason: 'Effective loaded digest is unverified' });
       }
     }
+    const tlsSources = (workflow.runtimeStatus ?? []).filter(({ rule }) => rule.profile === 'tls');
+    const peers = tlsSources.length ? this.trust.telemetry.verifiedPeers(workflow, context.targetSha256, now, true) : [];
+    const peerSources = new Map(peers.map(source => [source.source, source]));
+    for (const { rule, status } of tlsSources) {
+      const path = paths.get(rule.path);
+      const destination = service(path.to);
+      const coverage = peerSources.get(rule.source);
+      if (coverage?.truncated || ['awaiting-source', 'insufficient', 'partial', 'stale', 'unavailable'].includes(status)) {
+        gaps.push({ node: node(destination), source: rule.source, vantage: rule.vantage,
+          reason: coverage?.truncated ? 'mTLS peer results reached the source limit' : 'Runtime TLS telemetry coverage is ' + status });
+      }
+      for (const { receipt, events } of coverage?.batches ?? []) {
+        const { payload } = openSignedEnvelope(receipt, 'workflow-telemetry', scope.trust.evidenceKeys);
+        const selected = new Set(events);
+        for (const event of payload.events) {
+          if (!selected.has(event.id)) continue;
+          const { certificateSha256, verifiedIssuerSha256 } = event.tlsPeer;
+          const client = added('certificate', certificateSha256, 'mTLS client certificate');
+          const issuer = added('certificate', verifiedIssuerSha256, 'mTLS verified issuer');
+          const origin = { kind: 'mtls', name: rule.source, status: 'observed', at: event.at, path: rule.path, vantage: rule.vantage,
+            fromRef: path.from.id, toRef: path.to.id, event: event.id, rule };
+          attach({ from: destination, to: client, relation: 'authenticates-with' }, origin, [path.to.ci?.support], receipt);
+          if (certificateSha256 !== verifiedIssuerSha256) attach({ from: client, to: issuer, relation: 'issued-by' }, origin, [], receipt);
+        }
+      }
+    }
     for (const item of state.artifacts) {
       if (item.workflow.id !== id || item.workflow.version !== workflow.version || !item.deployment?.sha256) continue;
       const path = paths.get(item.workflow.path);
@@ -424,7 +451,7 @@ export class TrustGraph {
       owner: draft?.entry.ci?.support ?? workflow.entry.ci.support,
       nodes: [...nodes.values()].filter(node => nodeIds.has(node.id)).sort((a, b) => a.id.localeCompare(b.id)),
       edges: selected, sources: sources.map(({ receipt, completeReceipt, ...state }) => state), gaps: gaps.filter(gap => !gap.node || nodeIds.has(gap.node)),
-      truncated: selected.length !== edges.size };
+      truncated: selected.length !== edges.size || peers.some(source => source.truncated) };
     const revision = hash(published);
     const retained = new Set([...sources.flatMap(source => [source.receipt, source.completeReceipt]),
       ...selected.flatMap(edge => edge.sources.flatMap(source => [source.reference, source.probe]))]);
@@ -622,6 +649,20 @@ export function verifyGraphImpact(payload, scope) {
             assert.ok(to.kind === 'algorithm' && probeAlgorithms(event.transport).some(item => item.ref === to.ref));
           }
         }
+      } else if (source.kind === 'mtls') {
+        const { rule } = source;
+        assert.equal(source.name, rule.source);
+        assert.equal(source.path, hash({ from: source.fromRef, to: source.toRef }));
+        assert.ok(source.status === 'observed' && source.at >= graph.monitoringSince && to.kind === 'certificate');
+        const receipt = documents[source.reference];
+        assert.ok(receipt && hash(receipt) === source.reference, 'mTLS graph receipt is missing or mismatched');
+        assert.ok(['authenticates-with', 'issued-by'].includes(edge.relation));
+        const role = edge.relation === 'issued-by' ? 'verified-issuer' : 'client';
+        const binding = { targetSha256: graph.targetSha256, workflow: graph.workflow, version: graph.version, policy: graph.policy,
+          path: source.path, vantage: source.vantage };
+        const peer = verifyPeerAssociation({ rule, role, observedAt: source.at, event: source.event, receipt }, binding, to.ref, scope, graph.at);
+        if (role === 'client') assert.ok(from.kind === 'service' && from.ref === source.toRef);
+        else assert.ok(from.kind === 'certificate' && from.ref === peer.certificateSha256, 'mTLS issuer edge has a different client');
       } else if (source.kind === 'ssh') {
         const { location } = source;
         assert.equal(location?.endpoint?.operation, sshOperation);

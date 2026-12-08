@@ -14,6 +14,7 @@ import { verifyTrustExport } from '../src/trust-verify.mjs';
 import { inventoryCbom, signCbom } from '../src/trust-cbom.mjs';
 import { verifyCbomCoverage } from '../src/trust-cbom-coverage.mjs';
 import { currentImpactSubjects, impactReport } from '../src/trust-impact.mjs';
+import { TrustGraph, traverseGraph } from '../src/trust-graph.mjs';
 import { runEnvoyMtls } from './control/envoy-mtls.mjs';
 
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
@@ -256,6 +257,7 @@ rejectCbom(payload => {
   edge.dependsOn = edge.dependsOn.filter(ref => !ref.startsWith('urn:trustspan:certificate:'));
 }, /certificate dependencies differ/);
 const topology = { map: () => ({ revision: hash('mesh fixture topology'), certificates: [], corrections: [], services: [], workflows: graph.workflows }) };
+const dependencies = new TrustGraph(trust, topology);
 const subject = id => ({ kind: 'certificate', id });
 const impactAt = (id, now) => impactReport(trust, topology, target, subject(id), now);
 const assertImpact = (id, role, now) => {
@@ -280,6 +282,35 @@ const modifiedImpact = openSignedEnvelope(fixtureImpact.evidence, 'trust-impact'
 modifiedImpact.workflows[0].matches[0].vantage = 'other-location';
 assert.throws(() => verifyTrustExport(seal(modifiedImpact, coordinator.privateKey), 'trust-impact', scope), /outside the impact scope/);
 
+function tracePeer(fingerprint, now, hops) {
+  const view = dependencies.view(target, workflow.id, now);
+  const subject = view.nodes.find(node => node.kind === 'certificate' && node.ref === fingerprint);
+  assert.ok(subject);
+  const result = dependencies.report(target, workflow.id, { revision: view.revision, subject: subject.id,
+    direction: 'consumers', action: 'revoke' }, now);
+  assert.ok(verifyTrustExport(result.evidence, 'trust-graph-impact', scope).rootAffected);
+  const owner = result.matches.find(item => item.node.ref === entry.id);
+  assert.deepEqual([owner.owner.id, owner.confidence, owner.route.length], [group.id, 'confirmed', hops]);
+  return result;
+}
+tracePeer(certificateSha256, start + 30_032, 1);
+const issuerGraph = tracePeer(verifiedIssuerSha256, start + 30_032, 2);
+assert.ok(issuerGraph.gaps.some(gap => gap.source === 'tls-east' && gap.reason.includes('partial')));
+assert.ok(!dependencies.view(target, workflow.id, start + 30_032).nodes.some(node => node.ref === rehearsalCertificate));
+const expiredGraph = dependencies.view(target, workflow.id, start + 60_032);
+assert.ok(!expiredGraph.nodes.some(node => [certificateSha256, verifiedIssuerSha256].includes(node.ref)));
+assert.ok(expiredGraph.gaps.some(gap => gap.source === 'tls-east' && gap.reason.includes('stale')));
+const substituted = openSignedEnvelope(issuerGraph.evidence, 'trust-graph-impact', [coordinator.publicKey]).payload;
+const issue = substituted.graph.edges.find(edge => edge.to === issuerGraph.subject.id && edge.relation === 'issued-by');
+const another = substituted.graph.nodes.find(node => node.kind === 'certificate' && node.ref === signedProbe.identitySha256);
+assert.ok(another);
+issue.from = another.id;
+issue.id = hash({ from: issue.from, to: issue.to, relation: issue.relation });
+const { revision, at: graphAt, name, configuration, evidenceSources, documents, ...projection } = substituted.graph;
+substituted.input.revision = substituted.graph.revision = hash(projection);
+substituted.result = traverseGraph(substituted.graph, substituted.input);
+assert.throws(() => verifyTrustExport(seal(substituted, coordinator.privateKey), 'trust-graph-impact', scope), /mTLS issuer edge has a different client/);
+
 if (process.argv.includes('--envoy')) {
   const { version, image, accepted, rejected } = await runEnvoyMtls();
   const now = Date.now();
@@ -292,6 +323,8 @@ if (process.argv.includes('--envoy')) {
   assert.equal(observed.events.find(item => item.outcome === 'failed').tlsPeer, undefined);
   const leaf = assertImpact(accepted.peerFingerprint, 'client', now);
   const issuer = assertImpact(accepted.verifiedIssuerFingerprint, 'verified-issuer', now);
+  const leafGraphImpact = tracePeer(accepted.peerFingerprint, now, 1);
+  const issuerGraphImpact = tracePeer(accepted.verifiedIssuerFingerprint, now, 2);
   const inventory = inventoryAt(now - start, true);
   const inventoryProof = signCbom(inventory.bom, scope, inventory.mtlsReceipts);
   const health = trust.healthReport(target, workflow.id, now);
@@ -300,6 +333,7 @@ if (process.argv.includes('--envoy')) {
     scope: 'Disposable loopback Envoy listener with fixture certificates and a scoped checkout workflow',
     evidenceClass: 'fixture', sourceCommit: process.env.GITHUB_SHA ?? null,
     envoy: { version, image }, verification, leafImpact: leaf.evidence, issuerImpact: issuer.evidence, inventory: inventoryProof, health,
+    leafGraphImpact: leafGraphImpact.evidence, issuerGraphImpact: issuerGraphImpact.evidence,
   }, null, 2) + '\n');
   console.log('Verified live Envoy client and issuer fingerprints, reported handshake rejection, and signed workflow ownership.');
 }
