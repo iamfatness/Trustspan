@@ -12,7 +12,7 @@ export function summarizeRuntimeCorrelation(probe, verifier, outcome, decisionRu
   return { probeAt: probe.observedAt, probeResult: probe.operation,
     verifier: verifier ? { profile: verifier.profile, result: verifier.result, reason: verifier.reason,
       policyStatus: evaluateDecision(decisionRule, verifier, at, maxAgeSeconds) } : null,
-    outcome: outcome ? { assertion: outcome.assertion, result: outcome.status } : null };
+    outcome: outcome ? { assertion: outcome.assertion, result: outcome.status, provenance: outcome.provenance } : null };
 }
 
 function verifyRules(report, scope) {
@@ -73,20 +73,20 @@ function verifyCorrelationReceipts(receipts, item, source, report, scope, rules)
     decision = payload;
   }
   const outcomeRule = rules.outcomes[path];
-  let outcome = outcomeRule ? { assertion: outcomeRule.assertion, status: 'missing' } : null;
+  let outcome = outcomeRule ? { assertion: outcomeRule.assertion, status: 'missing', provenance: outcomeRule.provenance } : null;
   if (receipts.outcome) {
     const { payload, signer } = open(receipts.outcome, 'workflow-outcome');
     validateOutcome(payload);
     matchOutcomeRule(payload, signer, outcomeRule);
     const expiresAt = Date.parse(payload.observedAt) + report.correlationEvidence.maxAgeSeconds * 1000;
-    outcome = { assertion: payload.assertion, status: expiresAt <= Date.parse(report.at) ? 'stale' : payload.result };
+    outcome = { assertion: payload.assertion, status: expiresAt <= Date.parse(report.at) ? 'stale' : payload.result, provenance: payload.provenance };
   }
   const projection = summarizeRuntimeCorrelation(probe, decision, outcome, decisionRule, Date.parse(report.at), report.correlationEvidence.maxAgeSeconds);
   assert.deepEqual(item.correlated, projection,
     'Runtime operation correlation differs from the role-signed receipts');
   return { source: source.source, path, observer: vantage, eventSha256: item.event.id, operationSha256: probe.operationSha256,
     probeResult: probe.operation, verifierResult: decision?.result ?? null, verifierPolicyStatus: projection.verifier?.policyStatus ?? null,
-    outcomeResult: outcome?.status ?? null,
+    outcomeResult: outcome?.status ?? null, outcomeProvenance: receipts.outcome ? outcome.provenance : null,
     probeReceiptSha256: hash(receipts.probe), verifierReceiptSha256: receipts.verifier ? hash(receipts.verifier) : null,
     outcomeReceiptSha256: receipts.outcome ? hash(receipts.outcome) : null };
 }

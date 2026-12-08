@@ -64,6 +64,7 @@ if (requireOperationCorrelation) {
     assert.equal(link.verifierResult, 'accepted');
     assert.equal(link.verifierPolicyStatus, 'accepted');
     assert.equal(link.outcomeResult, 'passed');
+    assert.equal(link.outcomeProvenance, 'application');
     for (const key of ['probeReceiptSha256', 'verifierReceiptSha256', 'outcomeReceiptSha256']) assert.match(link[key], sha256);
     const { correlationEvidence: enrolled } = packet;
     assert.deepEqual(enrolled.locations, snapshot.requiredLocations ?? {});

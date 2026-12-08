@@ -135,6 +135,7 @@ assert.equal(link.probeResult, 'passed');
 assert.equal(link.verifierResult, 'accepted');
 assert.equal(link.verifierPolicyStatus, 'accepted');
 assert.equal(link.outcomeResult, 'passed');
+assert.equal(link.outcomeProvenance, 'application');
 assert.match(link.outcomeReceiptSha256, /^[a-f0-9]{64}$/);
 const falseVerdict = openSignedEnvelope(report.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
 falseVerdict.sources.find(row => row.rule.profile === 'token').recent.find(item => item.correlated).correlated.outcome.result = 'failed';

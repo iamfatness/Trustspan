@@ -335,7 +335,8 @@ try {
   await until('coordinator', async () => (await fetch(base + '/health').catch(() => null))?.ok);
   const root = '/api/v1/trust-workflows/' + manifest.targetId;
   function request(token, path, data) {
-    const options = { headers: { authorization: 'Bearer ' + token } };
+    // Synchronous verifier commands can outlast the coordinator's idle keep-alive timeout.
+    const options = { headers: { authorization: 'Bearer ' + token, connection: 'close' } };
     if (data !== undefined) {
       options.method = 'POST';
       options.body = JSON.stringify(data);
@@ -1439,6 +1440,7 @@ try {
   assert.equal(recoveredRuntimeOperation.probeReceiptSha256, pendingRuntimeOperation.probeReceiptSha256);
   assert.equal(recoveredRuntimeOperation.verifierReceiptSha256, pendingRuntimeOperation.verifierReceiptSha256);
   assert.equal(recoveredRuntimeOperation.outcomeResult, 'passed');
+  assert.equal(recoveredRuntimeOperation.outcomeProvenance, 'application');
   assert.match(recoveredRuntimeOperation.outcomeReceiptSha256, /^[a-f0-9]{64}$/);
   const measures = verifyIncidentMetrics(partnerRecovery, verifying);
   assert.equal(measures.openingNotice, 'confirmed');
