@@ -8,6 +8,7 @@ import { TrustOperations } from '../src/trust-operations.mjs';
 import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
 import { TrustRollouts } from '../src/trust-rollouts.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
+import { verifyWorkflowCoverage } from '../src/trust-workflow-coverage.mjs';
 
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const probe = key();
@@ -46,6 +47,13 @@ publish('initial-attempt', 1);
 assert.equal(trust.view(target, now + 1).workflows[0].health.state, 'unverified');
 check('initial-attempt', 2);
 assert.equal(trust.view(target, now + 2).workflows[0].health.state, 'healthy');
+const coverageAt = offset => verifyWorkflowCoverage(trust.healthReport(target, workflow.id, now + offset), scope, now + offset);
+assert.equal(coverageAt(60000).coveredPairs, 1);
+const expiredOutcome = coverageAt(60001).pairs[0];
+assert.equal(expiredOutcome.staleAt, time(60001));
+assert.deepEqual(expiredOutcome.receipts.map(({ kind, freshness, expiresAt }) => [kind, freshness, expiresAt]), [
+  ['probe', 'current', time(60002)], ['application-outcome', 'stale', time(60001)],
+]);
 assert.throws(() => publish('unrelated', 3, 'live', 'initial-attempt-live-1'), /Conflicting reuse/);
 
 const release = { timeline: [{ at: time(0) }], state: { releaseId: 'a'.repeat(32), target, status: 'approved',
@@ -75,6 +83,11 @@ check('still-silent', 60012);
 const view = trust.view(target, now + 60012).workflows[0];
 assert.equal(view.health.paths[0].trust, 'accepted');
 assert.equal(view.health.paths[0].outcome.coverageExpiresAt, time(60009));
+const silentOutcome = coverageAt(60012).pairs[0];
+assert.equal(silentOutcome.missingEvidence, true);
+assert.equal(silentOutcome.staleAt, null);
+assert.deepEqual(silentOutcome.receipts[1], { kind: 'application-outcome', observedAt: null, expiresAt: null,
+  coverageDeadline: time(60009), freshness: 'missing' });
 assert.deepEqual(view.incident.affected, [{ path: path.id, since: time(60009) }]);
 assert.ok(view.incident.open, 'Fresh probes cannot extend missing application coverage');
 check('clock-ahead', 60020, 'live', 60013);
@@ -90,5 +103,6 @@ const recovered = trust.exportIncident(target, workflow.id, view.incident.id, no
 const metrics = verifyIncidentMetrics(recovered, scope, now + 60025);
 assert.equal(metrics.verifiedRecoveryAt, time(60025));
 assert.equal(metrics.recoveryCoverage.coveredPairs, 1);
+assert.equal(metrics.openingCoverage.pairs[0].receipts[1].coverageDeadline, time(60009));
 db.close();
 console.log('Verified correlated outcomes, delivery order, source deduplication, lane isolation, rollout gates, and stale application coverage.');

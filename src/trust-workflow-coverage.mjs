@@ -11,18 +11,29 @@ export function measureWorkflowCoverage(snapshot, at) {
   if (!snapshot || !Number.isSafeInteger(snapshot.maxAgeSeconds) || snapshot.maxAgeSeconds <= 0) return null;
   const sampledAt = Date.parse(at);
   const freshnessSeconds = snapshot.maxAgeSeconds;
+  const freshnessMs = freshnessSeconds * 1000;
+  function receiptStatus(kind, receipt) {
+    const observedAt = receipt.evidence ? Date.parse(receipt.observedAt) : NaN;
+    const age = sampledAt - observedAt;
+    const freshness = !Number.isFinite(age) ? 'missing' : age < 0 ? 'future' : age >= freshnessMs ? 'stale' : 'current';
+    const expiresAt = Number.isFinite(observedAt) ? new Date(observedAt + freshnessMs).toISOString() : null;
+    const coverageDeadline = kind === 'probe' ? expiresAt ?? receipt.expiresAt ?? null : receipt.coverageExpiresAt ?? expiresAt;
+    return { kind, ...(receipt.purpose && { purpose: receipt.purpose }), observedAt: expiresAt ? receipt.observedAt : null,
+      expiresAt, coverageDeadline, freshness };
+  }
   const pairs = snapshot.paths.flatMap(({ path, owner, ownerSource, ...item }) => pathChecks(item).map(check => {
-    const ages = [check, ...(check.outcome ? [check.outcome] : []), ...(check.decisions ?? [])]
-      .map(receipt => receipt.evidence ? sampledAt - Date.parse(receipt.observedAt) : NaN);
+    const receipts = [receiptStatus('probe', check), ...(check.outcome ? [receiptStatus('application-outcome', check.outcome)] : []),
+      ...(check.decisions ?? []).map(decision => receiptStatus('verifier-decision', decision))];
     const ownerRecorded = Boolean(owner?.id);
     const ownerFallback = ownerRecorded && ownerSource === 'workflow-fallback';
-    const missingEvidence = ages.some(age => !Number.isFinite(age) || age < 0);
-    const staleEvidence = ages.some(age => age >= freshnessSeconds * 1000);
+    const missingEvidence = receipts.some(receipt => ['missing', 'future'].includes(receipt.freshness));
+    const staleAt = receipts.filter(receipt => receipt.freshness === 'stale').map(receipt => receipt.expiresAt).sort()[0] ?? null;
+    const staleEvidence = staleAt !== null;
     const inconclusive = !missingEvidence && !staleEvidence && check.status === 'unverified';
     return { path: path.id, observer: check.vantage ?? null, status: check.status, ownerRecorded, ownerFallback,
       supportGroup: ownerRecorded ? { id: owner.id, name: owner.name ?? null } : null,
       ownerSource: ownerRecorded ? ownerSource ?? null : null,
-      missingEvidence, staleEvidence, inconclusive };
+      missingEvidence, staleEvidence, staleAt, inconclusive, receipts };
   }));
   const coveredPairs = pairs.filter(pair => pair.ownerRecorded && !pair.missingEvidence && !pair.staleEvidence && !pair.inconclusive).length;
   return {

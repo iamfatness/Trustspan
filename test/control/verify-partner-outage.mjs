@@ -122,7 +122,9 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   const staleCoverage = verifyWorkflowCoverage(report.missingObserver, scope);
   assert.equal(staleCoverage.requiredPairs, 4);
   assert.equal(staleCoverage.coveredPercent, 75);
-  assert.equal(staleCoverage.pairs.find(pair => pair.observer === manifest.internalVantage).staleEvidence, true);
+  const staleObserver = staleCoverage.pairs.find(pair => pair.observer === manifest.internalVantage);
+  assert.equal(staleObserver.staleEvidence, true);
+  assert.equal(staleObserver.staleAt, observer.expiresAt, 'Coverage and workflow health must report the same internal observer deadline');
   let manualDeclarationReceiptVerified = false;
   if (report.dependencyGraph) {
     verifyTrustExport(report.dependencyGraph, 'trust-graph-impact', scope);

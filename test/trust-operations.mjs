@@ -295,7 +295,16 @@ const staleCoverage = coverageAt(60014);
 assert.equal(staleCoverage.coveredPairs, requiredPairs - 1);
 assert.equal(staleCoverage.unknownPairs, 0);
 assert.equal(staleCoverage.staleEvidencePairs, 1);
-assert.equal(staleCoverage.pairs.find(pair => pair.observer === 'west-client').staleEvidence, true);
+const stalePair = staleCoverage.pairs.find(pair => pair.observer === 'west-client');
+assert.equal(stalePair.staleEvidence, true);
+assert.equal(stalePair.staleAt, stale.expiresAt);
+assert.equal(stalePair.receipts[0].observedAt, stale.observedAt);
+assert.equal(stalePair.receipts[0].expiresAt, stale.expiresAt);
+const expiredHealth = openSignedEnvelope(located.healthReport(target, 'checkout', now + 60014), 'workflow-health', [coordinator.publicKey]).payload;
+const expiredPath = expiredHealth.paths.find(item => item.path.id === payment.id);
+expiredPath.locations.find(item => item.vantage === 'west-client').status = 'healthy';
+expiredPath.status = expiredHealth.state = 'healthy';
+assert.throws(() => verifyWorkflowCoverage(seal(expiredHealth, coordinator.privateKey), locationScope, now + 60014), /Passing evidence had expired/);
 const transitionInput = { workflow: 'checkout', purpose: 'tls-key-establishment', lane: 'live', policy: null, from: time(-100),
   to: null, selections: { legacy: ['X25519'], successor: ['MLKEM768'], hybrid: ['X25519MLKEM768'] } };
 const transition = transitionReport(located, target, transitionInput, now + 60014);

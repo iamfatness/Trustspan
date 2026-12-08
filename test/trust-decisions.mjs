@@ -11,6 +11,7 @@ import { verifyTrustExport } from '../src/trust-verify.mjs';
 import { TrustRollouts } from '../src/trust-rollouts.mjs';
 import { transitionReport } from '../src/trust-transitions.mjs';
 import { verifyTransitionCoverage } from '../src/trust-transition-coverage.mjs';
+import { verifyWorkflowCoverage } from '../src/trust-workflow-coverage.mjs';
 
 const generate = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const probe = generate();
@@ -132,6 +133,12 @@ const expiredInventory = cbomAt(60_021);
 const laterHealth = trust.healthReport(target, workflow.id, now + 60_020);
 const later = verifyCbomCoverage(signCbom(expiredInventory, scope), laterHealth, scope, now + 60_021).pairs[0].verifiers;
 assert.deepEqual(later.map(({ status, runtimeUse }) => [status, runtimeUse]), [['stale', false], ['stale', false]]);
+const lateCoverage = verifyWorkflowCoverage(laterHealth, scope, now + 60_020).pairs[0];
+assert.equal(lateCoverage.staleAt, time(60_019));
+assert.deepEqual(lateCoverage.receipts.map(({ kind, purpose, freshness, expiresAt }) => [kind, purpose ?? null, freshness, expiresAt]), [
+  ['probe', null, 'stale', time(60_019)], ['verifier-decision', 'operation', 'stale', time(60_020)],
+  ['verifier-decision', 'retirement', 'current', time(60_021)],
+]);
 const omitted = openSignedEnvelope(incident, 'trust-incident', [coordinator.publicKey]).payload;
 omitted.checks.at(-1).paths[0].decisions.pop();
 assert.throws(() => verifyTrustExport(seal(omitted, coordinator.privateKey), 'trust-incident', scope, new Map(), now + 21), /omits a required/);
