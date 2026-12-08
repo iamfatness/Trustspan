@@ -187,6 +187,10 @@ if [[ -n "${TRUSTSPAN_ROUTING_EVIDENCE:-}" ]]; then
   routing_drill() {
     NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs open "$state" 28788
     NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-incident-routing.mjs wait "$state" trust-incident-opened "$@"
+    if [[ "${1:-}" == --successor ]]; then
+      NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs reassign "$state" 28788
+      NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-incident-routing.mjs wait "$state" trust-incident-reassigned "$@"
+    fi
     NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs recover "$state" 28788
     NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-incident-routing.mjs wait "$state" trust-incident-recovered "$@"
   }

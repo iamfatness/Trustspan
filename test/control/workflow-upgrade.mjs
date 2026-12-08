@@ -11,8 +11,8 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import routing from '../../fixtures/staging-incident-routing.v1.json' with { type: 'json' };
 
 const [mode, directory, port = '28789', ...extra] = process.argv.slice(2);
-assert.ok(['enroll', 'refresh-owner', 'open', 'recover'].includes(mode) && directory && ['28788', '28789'].includes(port) && !extra.length,
-  'Usage: node test/control/workflow-upgrade.mjs enroll|refresh-owner|open|recover state-directory [port]');
+assert.ok(['enroll', 'refresh-owner', 'open', 'reassign', 'recover'].includes(mode) && directory && ['28788', '28789'].includes(port) && !extra.length,
+  'Usage: node test/control/workflow-upgrade.mjs enroll|refresh-owner|open|reassign|recover state-directory [port]');
 const path = name => join(directory, name);
 const read = name => JSON.parse(readFileSync(path(name), 'utf8'));
 const write = (name, value) => writeFileSync(path(name), JSON.stringify(value) + '\n');
@@ -91,6 +91,10 @@ if (mode === 'enroll') {
   await request('incident', { incident: health.incident.id, request: randomUUID(), type: 'acknowledged', note: '' });
   await request('incident', { incident: health.incident.id, request: randomUUID(), type: 'mitigation', note: 'Verified the checkout gateway repair.' });
   write('workflow-before.json', await exportIncident(health.incident.id));
+} else if (mode === 'reassign') {
+  const { payload } = openSignedEnvelope(read('workflow-before.json'), 'trust-incident', [scope.coordinator]);
+  await request('incident', { incident: payload.id, request: randomUUID(), type: 'reassigned',
+    note: 'Hand off the repair to Checkout support.', group: routing.primaryGroup, previousAssignment: null });
 } else {
   const { payload } = openSignedEnvelope(read('workflow-before.json'), 'trust-incident', [scope.coordinator]);
   write('workflow-after.json', await exportIncident(payload.id));

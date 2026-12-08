@@ -19,6 +19,7 @@ const routing = JSON.parse(readFileSync(new URL('./staging-incident-routing.v1.j
 const accepted = new Set();
 const deferred = new Set();
 const ownershipReports = new Set();
+const reassigned = new Set();
 let primaryIncident;
 let ownershipChanged = false;
 
@@ -83,10 +84,17 @@ createServer({ cert: readFileSync(certificateFile), key: readFileSync(serverKeyF
     const event = await readBody(request);
     assert.equal(event.target, 'fixture');
     assert.equal(event.workflow, 'checkout');
-    assert.ok(['trust-incident-opened', 'trust-incident-recovered'].includes(event.kind));
+    assert.ok(['trust-incident-opened', 'trust-incident-recovered', 'trust-incident-reassigned'].includes(event.kind));
     assert.match(event.id, sha256);
-    assert.deepEqual(event.recipients, [successor ? routing.successorGroup : routing.primaryGroup]);
-    if (successor) assert.ok(ownershipChanged, 'ServiceNow must change ownership before the successor receives the incident');
+    const handoff = event.kind === 'trust-incident-reassigned';
+    const handoffRecovery = event.kind === 'trust-incident-recovered' && reassigned.has(event.id);
+    const groups = handoffRecovery ? [routing.primaryGroup, routing.successorGroup] : [successor ? routing.successorGroup : routing.primaryGroup];
+    assert.deepEqual(event.recipients, groups);
+    if (handoff) {
+      assert.ok(ownershipChanged && !backup && !successor && event.assignment?.group.id === routing.primaryGroup);
+      reassigned.add(event.id);
+    } else if (handoffRecovery) assert.ok(!backup);
+    else if (successor) assert.ok(ownershipChanged, 'ServiceNow must change ownership before the successor receives the incident');
     else if (!backup) primaryIncident ??= event.id;
     else assert.ok(primaryIncident && event.id !== primaryIncident, 'The first staged incident must use the primary route');
     const notificationSha256 = hash(event);
@@ -96,7 +104,8 @@ createServer({ cert: readFileSync(certificateFile), key: readFileSync(serverKeyF
     assert.equal(request.headers['idempotency-key'], deliveryId, 'Notification ID differs from the configured route');
     const receipt = { schemaVersion: 1, sourceRevision, receiverPod, target: event.target, workflow: event.workflow,
       incident: event.id, notice: event.kind, notificationSha256, deliveryId, at: new Date().toISOString() };
-    if ((!backup && !successor && event.id !== primaryIncident) || (backup && event.kind === 'trust-incident-opened' && !deferred.has(deliveryId))) {
+    if ((!backup && !successor && event.id !== primaryIncident && !handoff && !handoffRecovery) ||
+        (backup && event.kind === 'trust-incident-opened' && !deferred.has(deliveryId))) {
       if (backup) deferred.add(deliveryId);
       console.log(JSON.stringify(seal({ ...receipt, kind: 'staging-incident-rejection', route, httpStatus: 503 }, receiptKey)));
       response.writeHead(503).end();
