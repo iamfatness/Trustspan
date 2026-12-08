@@ -17,6 +17,7 @@ import { verificationScope } from '../../src/release-journal.mjs';
 import { signAdcsInventory } from '../../src/trust-adcs.mjs';
 import { signDecision } from '../../src/trust-decisions.mjs';
 import { traverseGraph } from '../../src/trust-graph.mjs';
+import { signTelemetry } from '../../src/trust-telemetry.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
@@ -38,18 +39,21 @@ const observer = key();
 const internalObserver = key();
 const application = key();
 const verifier = key();
+const telemetrySigner = key();
 const grantIssuer = key();
 const approver = key();
 const access = randomBytes(32).toString('hex');
 const adminAccess = randomBytes(32).toString('hex');
 const reviewerAccess = randomBytes(32).toString('hex');
+const collectorAccess = randomBytes(32).toString('hex');
 const otherOperatorAccess = randomBytes(32).toString('hex');
 const manifest = { schemaVersion: 1, targetId: 'checkout-stage', environment: 'staging', topology: 'operator-runner',
   profile: 'gateway-tls', policySha256: hash('live-checkout-policy') };
 const selected = target(manifest);
 const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey,
   trust: { schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256,
-    evidenceKeys: [observer.publicKey, internalObserver.publicKey, application.publicKey, verifier.publicKey], approvalKeys: [approver.publicKey],
+    evidenceKeys: [observer.publicKey, internalObserver.publicKey, application.publicKey, verifier.publicKey, telemetrySigner.publicKey],
+    approvalKeys: [approver.publicKey],
     maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60 } };
 const otherCoordinator = key();
 const otherManifest = { ...manifest, targetId: 'isolated-checkout-stage' };
@@ -295,6 +299,7 @@ try {
     { id: 'operator', role: 'operator', targets: [manifest.targetId], approvalKeyId: null, tokenSha256: digest(access) },
     { id: 'admin', role: 'admin', targets: [manifest.targetId], approvalKeyId: null, tokenSha256: digest(adminAccess) },
     { id: 'reviewer', role: 'reviewer', targets: [manifest.targetId], approvalKeyId: null, tokenSha256: digest(reviewerAccess) },
+    { id: 'collector', role: 'collector', targets: [manifest.targetId], approvalKeyId: null, tokenSha256: digest(collectorAccess) },
     { id: 'isolated-operator', role: 'operator', targets: [otherManifest.targetId], approvalKeyId: null,
       tokenSha256: digest(otherOperatorAccess) },
   ] });
@@ -1193,7 +1198,9 @@ try {
     successCriterion: partnerScenario.outcome.criterion,
     maxAgeSeconds: partnerScenario.maxAgeSeconds, vantages: { [internalPath.id]: [{ id: internalVantage, signer: evidenceKeyId(internalObserver.publicKey) }] },
     decisions: { [partnerPath.id]: partnerDecision, [controlPath.id]: partnerDecision },
-    outcomes: { [partnerPath.id]: partnerOutcome, [controlPath.id]: partnerOutcome } });
+    outcomes: { [partnerPath.id]: partnerOutcome, [controlPath.id]: partnerOutcome },
+    telemetry: [{ source: 'partner-events', profile: 'webhook', path: partnerPath.id, vantage: null, signer: evidenceKeyId(telemetrySigner.publicKey),
+      heartbeatSeconds: 30, windowSeconds: 60, minSamples: 1, maxFailurePercent: 0, allowedAlgorithms: [], maxLifetimeSeconds: null }] });
   const partnerPolicy = hash(partnerScenario.policyId);
   const { endpointSha256 } = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-review.mjs', 'destination-fingerprint',
     files('pilot-destination.json', { url: partnerDestination })], { encoding: 'utf8' }));
@@ -1396,6 +1403,28 @@ try {
     return payload.deliveries.some(delivery => delivery.kind === 'trust-incident-recovered' && delivery.deliveredAt) ? report : null;
   });
   assert.equal(verifyTrustExport(partnerRecovery, 'trust-incident', verifying).recoveryVerified, true);
+  const observedAt = new Date().toISOString();
+  const runtimeTelemetry = signTelemetry({ targetSha256: selected.targetSha256, workflow: partnerWorkflowId, version: partnerWorkflow.version,
+    path: partnerPath.id, vantage: null, policy: partnerPolicy, lane: 'live', source: 'partner-events', profile: 'webhook',
+    observedAt, coverage: 'complete', batchSha256: hash({ workflow: partnerWorkflowId, observedAt }),
+    events: [{ id: hash('partner order verifier telemetry'), at: observedAt, outcome: 'passed', reason: 'accepted',
+      algorithm: null, lifetimeSeconds: null, operationSha256: approvedOrder.operationSha256 }],
+  }, telemetrySigner.privateKey);
+  const runtimePath = root + '/' + partnerWorkflowId;
+  assert.equal((await request(reviewerAccess, runtimePath + '/telemetry', runtimeTelemetry)).status, 403);
+  assert.equal((await read(collectorAccess, runtimePath + '/telemetry', runtimeTelemetry)).accepted, 1);
+  const correlationPath = runtimePath + '/runtime-report?includeWindowReceipts=true';
+  assert.equal((await request(collectorAccess, correlationPath)).status, 403);
+  assert.equal((await request(otherOperatorAccess, correlationPath)).status, 403);
+  const runtimeReport = await read(reviewerAccess, correlationPath);
+  const verifiedRuntime = verifyTrustExport(runtimeReport.evidence, 'trust-runtime-report', verifying);
+  assert.deepEqual(verifiedRuntime.windowCoverage, [{ source: 'partner-events', status: 'receipt-verified', receipts: 1 }]);
+  assert.equal(verifiedRuntime.operationLinks.length, 1);
+  const [operationLink] = verifiedRuntime.operationLinks;
+  assert.equal(operationLink.operationSha256, approvedOrder.operationSha256);
+  assert.equal(operationLink.probeResult, 'passed');
+  assert.equal(operationLink.verifierPolicyStatus, 'accepted');
+  assert.equal(operationLink.outcomeResult, 'passed');
   const measures = verifyIncidentMetrics(partnerRecovery, verifying);
   assert.equal(measures.openingNotice, 'confirmed');
   assert.equal(measures.recoveryNotice, 'confirmed');
