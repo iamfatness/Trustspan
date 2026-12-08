@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { openSignedEnvelope } from './operator-evidence.mjs';
+import { verificationScope } from './release-journal.mjs';
+import { requireShape } from './release-state.mjs';
+import { verifyIncidentMetrics } from './trust-incident-metrics.mjs';
+import { verifyTransitionCoverage } from './trust-transition-coverage.mjs';
+import { verifyWorkflowCoverage } from './trust-workflow-coverage.mjs';
+
+const evidenceClasses = ['fixture', 'owned-staging', 'live-customer'];
+const countFields = ['attempts', 'legacy', 'successor', 'hybrid', 'other', 'unknown', 'succeeded', 'failed', 'inconclusive'];
+const isoTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) &&
+  new Date(Date.parse(value)).toISOString() === value;
+
+function reviewIncidents(documents, coverage, scope, { from, to }, now) {
+  if (documents === undefined) return null;
+  assert.ok(Array.isArray(documents), 'Supply incident evidence as an array');
+  const ids = new Set();
+  return documents.map(document => {
+    const incident = verifyIncidentMetrics(document, scope, now);
+    const { payload } = openSignedEnvelope(document, 'trust-incident', [scope.coordinator]);
+    assert.equal(incident.workflow, coverage.workflow, 'Incident belongs to another workflow');
+    assert.ok(payload.checks.every(check => check?.version === coverage.workflowRevision && check.policy === coverage.policy),
+      'Incident evidence must use the health snapshot’s workflow revision and policy');
+    assert.ok(incident.openedAt >= from && incident.openedAt < to, 'Incident opened outside the portfolio window');
+    assert.ok(!ids.has(incident.incident), 'Duplicate incident evidence');
+    ids.add(incident.incident);
+    const recovered = Boolean(incident.verifiedRecoveryAt && incident.verifiedRecoveryAt <= to);
+    return { id: incident.incident, openedAt: incident.openedAt, recovered,
+      verifiedRecoveryAt: recovered ? incident.verifiedRecoveryAt : null, recoveryMs: recovered ? incident.recoveryMs : null,
+      evidenceSha256: incident.evidenceSha256 };
+  }).sort((a, b) => a.openedAt.localeCompare(b.openedAt) || a.id.localeCompare(b.id));
+}
+
+function reviewWorkflow(entry, window, now) {
+  requireShape(entry, ['verification', 'health', ...['incidents', 'transition'].filter(field => Object.hasOwn(entry, field))]);
+  const scope = verificationScope(entry.verification);
+  const coverage = verifyWorkflowCoverage(entry.health, scope, now);
+  assert.ok(coverage.requiredPairs && coverage.at >= window.to &&
+    Date.parse(coverage.at) < Date.parse(window.to) + coverage.freshnessSeconds * 1000,
+  'Export workflow health at the end of the portfolio window within the enrolled freshness period');
+
+  const incidents = reviewIncidents(entry.incidents, coverage, scope, window, now);
+  let transition = null;
+  if (entry.transition !== undefined) {
+    const measured = verifyTransitionCoverage(entry.transition, entry.health, scope, now);
+    assert.ok(measured.from === window.from && measured.lowerBound === window.from && measured.to === window.to,
+      'Transition evidence must cover the full portfolio window');
+    const { payload } = openSignedEnvelope(entry.transition, 'trust-transition', [scope.coordinator]);
+    transition = { purpose: measured.purpose, selections: payload.selections, totals: measured.totals,
+      observerCoverage: measured.observerCoverage, evidenceSha256: measured.evidenceSha256.transition };
+  }
+
+  const { targetSha256, environment, workflow, workflowRevision, policy, pairs, ...summary } = coverage;
+  return { target: scope.selected.targetId, targetSha256, environment, workflow, workflowRevision, policy,
+    coverage: { ...summary, gaps: pairs.filter(pair => pair.missingEvidence || pair.staleEvidence || pair.inconclusive || !pair.ownerRecorded) },
+    incidents, transition };
+}
+
+export function verifyWorkflowPortfolio(packet, now = Date.now()) {
+  requireShape(packet, ['schemaVersion', 'evidenceClass', 'from', 'to', 'workflows']);
+  assert.equal(packet.schemaVersion, 1, 'Unsupported portfolio input version');
+  const { evidenceClass, from, to } = packet;
+  assert.ok(evidenceClasses.includes(evidenceClass), 'Specify fixture, owned-staging, or live-customer evidence');
+  assert.ok(isoTime(from) && isoTime(to) && from < to && Date.parse(to) <= now, 'Select a valid portfolio observation window');
+  assert.ok(Array.isArray(packet.workflows) && packet.workflows.length >= 2, 'Supply at least two signed workflow baselines');
+
+  const window = { from, to };
+  const workflows = packet.workflows.map(entry => reviewWorkflow(entry, window, now))
+    .sort((a, b) => a.targetSha256.localeCompare(b.targetSha256) || a.workflow.localeCompare(b.workflow));
+  assert.equal(new Set(workflows.map(row => row.targetSha256 + ':' + row.workflow)).size, workflows.length,
+    'Supply each target and workflow only once');
+  const requiredPairs = workflows.reduce((total, row) => total + row.coverage.requiredPairs, 0);
+  const coveredPairs = workflows.reduce((total, row) => total + row.coverage.coveredPairs, 0);
+  const incidents = workflows.flatMap(row => row.incidents ?? []);
+  const verifiedIncidents = incidents.filter(incident => incident.recovered);
+  const measuredTimes = verifiedIncidents.map(incident => incident.recoveryMs).filter(value => value !== null).sort((a, b) => a - b);
+  const midpoint = Math.floor(measuredTimes.length / 2);
+  const medianRecoveryMs = !measuredTimes.length ? null : measuredTimes.length % 2 ? measuredTimes[midpoint] :
+    (measuredTimes[midpoint - 1] + measuredTimes[midpoint]) / 2;
+
+  const transitions = workflows.flatMap(row => row.transition ? [row.transition] : []);
+  let transition = null;
+  if (transitions.length) {
+    const { purpose, selections } = transitions[0];
+    for (const row of transitions) {
+      assert.equal(row.purpose, purpose, 'Transition evidence must use the same cryptographic purpose');
+      assert.deepEqual(row.selections, selections, 'Transition evidence must classify the same cryptographic selections');
+    }
+    transition = { purpose, selections, reportingWorkflows: transitions.length,
+      measuredWorkflows: transitions.filter(row => row.totals.attempts > 0).length,
+      totals: Object.fromEntries(countFields.map(field => [field, transitions.reduce((sum, row) => sum + row.totals[field], 0)])) };
+  }
+  return { schemaVersion: 1, kind: 'workflow-portfolio-review', evidenceClass, evidenceClassSource: 'reviewer-declared', window,
+    coverage: { requiredPairs, coveredPairs, coveredPercent: coveredPairs * 100 / requiredPairs },
+    incidents: { reportingWorkflows: workflows.filter(row => row.incidents?.length).length, records: incidents.length,
+      recoveredWithinWindow: verifiedIncidents.length, unresolvedAtWindowEnd: incidents.length - verifiedIncidents.length,
+      recoveryTimingSamples: measuredTimes.length, medianRecoveryMs },
+    transition, workflows };
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try {
+    const [filename, ...extra] = process.argv.slice(2);
+    assert.ok(filename && !extra.length, 'Usage: node src/trust-portfolio.mjs portfolio-input.json');
+    const manifest = resolve(filename);
+    const directory = dirname(manifest);
+    const read = file => JSON.parse(readFileSync(resolve(directory, file), 'utf8'));
+    const packet = read(manifest);
+    assert.ok(Array.isArray(packet.workflows), 'Supply signed workflow baselines');
+    const workflows = packet.workflows.map(entry => {
+      requireShape(entry, ['verification', 'health', ...['incidents', 'transition'].filter(field => Object.hasOwn(entry, field))]);
+      assert.ok(entry.incidents === undefined || Array.isArray(entry.incidents), 'Supply incident evidence as an array');
+      return { verification: read(entry.verification), health: read(entry.health),
+        ...(entry.incidents !== undefined && { incidents: entry.incidents.map(read) }),
+        ...(entry.transition !== undefined && { transition: read(entry.transition) }) };
+    });
+    console.log(JSON.stringify(verifyWorkflowPortfolio({ ...packet, workflows }), null, 2));
+  } catch (error) {
+    console.error(error.message.split('\n')[0]);
+    process.exitCode = 2;
+  }
+}
