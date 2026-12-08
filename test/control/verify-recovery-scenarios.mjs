@@ -241,7 +241,7 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
     ...(report.plannedRollout?.expiredApproval && { queuedWithdrawalVerified: true }) };
 }
 
-export function verifyArtifactRecovery(report, expectedSource, { requireArtifactImpact = false } = {}) {
+export function verifyArtifactRecovery(report, expectedSource, { requireArtifactImpact = false, requireMonitoringPolicyChange = false } = {}) {
   checkManifest(report, 'artifact-recovery', expectedSource, [1, 2]);
   if (requireArtifactImpact) assert.equal(report.schemaVersion, 2, 'Current package requires signed artifact impact evidence');
   const { manifest } = report;
@@ -277,6 +277,27 @@ export function verifyArtifactRecovery(report, expectedSource, { requireArtifact
   assert.deepEqual(final.waves.map(wave => wave.id), [replacement.releaseId]);
   assert.deepEqual(held.consumerReadiness.map(row => row.status), ['loaded-different-digest', 'loaded-unknown']);
   assert.ok(final.consumerReadiness.every(row => row.status === 'ready'));
+  if (requireMonitoringPolicyChange) assert.ok(report.monitoringPolicyChange, 'Current package requires a monitoring policy change checkpoint');
+  if (report.monitoringPolicyChange) {
+    const { switchedHealth, switchedPolicy, resumedMonitoring } = report.monitoringPolicyChange;
+    verifyTrustExport(switchedHealth, 'workflow-health', scope);
+    const health = signed(switchedHealth, 'workflow-health', scope);
+    const switched = signed(switchedPolicy, 'trust-rollout', scope);
+    const resumed = signed(resumedMonitoring, 'trust-rollout', scope);
+    assert.equal(health.workflow, final.workflowId);
+    assert.equal(health.version, final.version);
+    assert.notEqual(health.policy, final.policy);
+    assert.equal(switched.id, final.id);
+    assert.equal(resumed.id, final.id);
+    assert.ok(held.at <= health.at && health.at <= switched.at && switched.at < resumed.monitoringSince &&
+      resumed.at < final.at, 'The policy switch and resumed monitoring must precede final verification');
+    assert.equal(verifyTrustExport(switchedPolicy, 'trust-rollout', scope, scopes).status, 'held');
+    assert.match(switched.blockedReason, /enable the candidate live policy/);
+    assert.equal(verifyTrustExport(resumedMonitoring, 'trust-rollout', scope, scopes).status, 'awaiting-final-evidence');
+    assert.equal(resumed.monitoringSince, final.monitoringSince);
+    assert.equal(resumed.policy, final.policy);
+    assert.ok(resumed.consumerReadiness.every(row => row.status === 'loaded-stale'));
+  }
   if (report.inventory || report.health) {
     const coverage = verifyCbomCoverage(report.inventory, report.health, scope, Date.now(), report.replacement);
     assert.equal(coverage.artifactDeployment.release, replacement.releaseId);
@@ -318,6 +339,7 @@ export function verifyArtifactRecovery(report, expectedSource, { requireArtifact
     checkImpact(report.expiredImpact, replacement, replacement.artifact.candidate.signer, 'unknown');
   }
   return { scenario: report.scenario, retiredSignerDenied: true, rollbackVerified: true, replacementVerified: true,
+    ...(report.monitoringPolicyChange && { monitoringPolicyChangeVerified: true }),
     ...(report.schemaVersion === 2 && { signingKeyImpactVerified: true }),
     ...(report.inventory && { artifactInventoryVerified: true }),
     ...(report.rollbackInventory && { rollbackInventoryVerified: true }) };
@@ -368,15 +390,15 @@ export function verifyShortCertificateRenewal(report, expectedSource) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [directory, source, ...flags] = process.argv.slice(2);
-  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-artifact-impact', '--require-scoped-waves', '--require-dispatch-evidence', '--require-queued-withdrawal', '--require-emergency-dispatch'].includes(flag)),
-    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-artifact-impact] [--require-scoped-waves] [--require-dispatch-evidence] [--require-queued-withdrawal] [--require-emergency-dispatch]');
+  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-artifact-impact', '--require-scoped-waves', '--require-dispatch-evidence', '--require-queued-withdrawal', '--require-emergency-dispatch', '--require-monitoring-policy-change'].includes(flag)),
+    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-artifact-impact] [--require-scoped-waves] [--require-dispatch-evidence] [--require-queued-withdrawal] [--require-emergency-dispatch] [--require-monitoring-policy-change]');
   const read = name => JSON.parse(readFileSync(join(directory, name), 'utf8'));
   const requireSignedCbom = flags.includes('--require-signed-cbom');
   console.log(JSON.stringify(verifyEmergencyRotation(read('emergency-rotation.json'), source, { requireSignedCbom,
     requireScopedWaves: flags.includes('--require-scoped-waves'), requireDispatchEvidence: flags.includes('--require-dispatch-evidence'), requireQueuedWithdrawal: flags.includes('--require-queued-withdrawal'),
     requireEmergencyDispatch: flags.includes('--require-emergency-dispatch') })));
   console.log(JSON.stringify(verifyArtifactRecovery(read('artifact-recovery.json'), source,
-    { requireArtifactImpact: flags.includes('--require-artifact-impact') })));
+    { requireArtifactImpact: flags.includes('--require-artifact-impact'), requireMonitoringPolicyChange: flags.includes('--require-monitoring-policy-change') })));
   const renewal = 'short-certificate-renewal.json';
   if (flags.includes('--require-short-renewal') || existsSync(join(directory, renewal))) {
     console.log(JSON.stringify(verifyShortCertificateRenewal(read(renewal), source)));

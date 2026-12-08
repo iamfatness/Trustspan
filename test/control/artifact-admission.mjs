@@ -6,6 +6,7 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from '
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { digest, evidenceKeyId, measurement, nonce, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
 import { argoConfig, argoStep } from '../../src/release-argo.mjs';
 import { digestArtifact, observeAdmission, observeDeployedArtifact, signArtifactManifest } from '../../src/release-artifacts.mjs';
@@ -298,6 +299,27 @@ try {
     loaded.set(rule.id, readFileSync(deploymentFile));
     await captureRuntime(rule, 'live');
   }
+  assert.equal(rollouts.view(rollouts.read(plan.id)).status, 'verified');
+  await delay(2);
+  const alternatePolicy = hash('unrelated live artifact policy');
+  trust.monitor(targetId, workflow.id, principal.id, { version: workflow.version, policy: alternatePolicy });
+  const switchedHealth = trust.healthReport(targetId, workflow.id);
+  const switchedPolicy = rollouts.export(plan.id, principal);
+  const switched = openSignedEnvelope(switchedPolicy, 'trust-rollout', [scope.coordinator]).payload;
+  assert.equal(switched.status, 'held');
+  assert.match(switched.blockedReason, /enable the candidate live policy/);
+  assert.throws(() => rollouts.complete(plan.id, principal), /Fresh post-cutover/);
+  await delay(2);
+  const session = trust.monitor(targetId, workflow.id, principal.id, { version: workflow.version, policy });
+  const resumedMonitoring = rollouts.export(plan.id, principal);
+  const resumed = openSignedEnvelope(resumedMonitoring, 'trust-rollout', [scope.coordinator]).payload;
+  assert.equal(resumed.monitoringSince, session.monitoringSince);
+  assert.equal(resumed.status, 'awaiting-final-evidence');
+  assert.ok(resumed.consumerReadiness.every(row => row.status === 'loaded-stale'));
+  assert.throws(() => rollouts.complete(plan.id, principal), /Fresh post-cutover/);
+  await evidence('live', 'checkout');
+  assert.equal(rollouts.view(rollouts.read(plan.id)).retired, false, 'Fresh transport alone must leave the consumer hold in place');
+  for (const rule of consumers) await captureRuntime(rule, 'live');
   assert.equal(rollouts.complete(plan.id, principal).status, 'complete');
   assert.equal(rollouts.view(rollouts.read(plan.id)).retired, true);
   const releaseExport = database.export(replacement);
@@ -310,6 +332,10 @@ try {
   delete altered.consumerReadiness[0].stages.exercised.evidence;
   assert.throws(() => verifyTrustExport(seal(altered, coordinator.privateKey), 'trust-rollout', scope, new Map([[targetId, scope]])),
     /disagrees with signed stage evidence/);
+  const laterSession = openSignedEnvelope(rolloutExport, 'trust-rollout', [scope.coordinator]).payload;
+  laterSession.monitoringSince = laterSession.at;
+  assert.throws(() => verifyTrustExport(seal(laterSession, coordinator.privateKey), 'trust-rollout', scope, new Map([[targetId, scope]])),
+    /Probe was outside the evidence window|disagrees with signed stage evidence/);
   const inventoryAt = Date.now();
   const inventory = database.artifactInventory(targetId, inventoryAt);
   assert.ok(inventory.releases.some(record => record.candidate.reason === 'retired-signer' && record.deployment === null));
@@ -352,6 +378,7 @@ try {
         expected: 'Block the retired signer, roll back mismatched bytes and verify the approved replacement after consumer reload.',
         verifier: 'node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit]' },
       verification: config, blocked: blockedExport, rollback: recoveryExport, replacement: releaseExport, heldRollout, rollout: rolloutExport,
+      monitoringPolicyChange: { switchedHealth, switchedPolicy, resumedMonitoring },
       inventory: inventoryProof, health: inventoryHealth, rollbackInventory, rollbackHealth,
       rollbackImpact, replacementImpact, algorithmImpact, expiredImpact }, null, 2) + '\n');
   }
