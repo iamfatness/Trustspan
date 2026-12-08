@@ -11,11 +11,18 @@ const selections = ['legacy', 'successor', 'hybrid'];
 const valuePattern = /^[a-z0-9.:_+-]{1,201}$/;
 const profiles = { 'delegated-credential': 'delegated-action', 'webhook-credential': 'signed-webhook',
   'federation-credential': 'federated-session', 'artifact-verifier-credential': 'artifact-signature' };
-const purposes = ['tls-key-establishment', 'tls-certificate-signature', 'tls-server-public-key', ...Object.keys(profiles)];
+const tokenSignaturePurpose = 'federation-token-signature';
+const purposes = ['tls-key-establishment', 'tls-certificate-signature', 'tls-server-public-key', tokenSignaturePurpose, ...Object.keys(profiles)];
 const sampleLimit = 1500;
 const receiptLimit = 250;
 
-export const credentialTransitionProfile = purpose => Object.hasOwn(profiles, purpose) ? profiles[purpose] : null;
+export const transitionVerifierProfile = purpose => purpose === tokenSignaturePurpose ? 'federated-session' :
+  Object.hasOwn(profiles, purpose) ? profiles[purpose] : null;
+
+function verifierSelection(purpose, event) {
+  const value = purpose === tokenSignaturePurpose ? event?.tokenSignatureAlgorithm : event?.credentialSha256;
+  return value?.toLowerCase() ?? null;
+}
 
 export function sshTransitionExclusions(paths, locations) {
   return paths.filter(({ id }) => locations?.[id]?.[0]?.endpoint?.operation === sshOperation).map(({ id }) => id).sort();
@@ -95,7 +102,7 @@ export function transitionReport(trust, target, input, now = Date.now()) {
   const lowerBound = input.lane === 'live' && workflow.monitoringSince > from ? workflow.monitoringSince : from;
   const choices = normalizeTransitionSelections(input.selections, input.purpose);
   const scope = trust.scope(target);
-  const profile = credentialTransitionProfile(input.purpose);
+  const profile = transitionVerifierProfile(input.purpose);
   const { includeReceipts = false } = input;
   assert.ok(typeof includeReceipts === 'boolean', 'Choose whether to include signed receipts');
   const excludedSshPaths = profile ? [] : sshTransitionExclusions(workflow.paths, workflow.vantages);
@@ -122,7 +129,7 @@ export function transitionReport(trust, target, input, now = Date.now()) {
       const { payload: check } = openSignedEnvelope(evidence, 'workflow-check', scope.trust.evidenceKeys);
       const rule = workflow.decisions?.[check.path];
       const verifier = profile ? trust.decisions.operationInWindow(check, rule, scope.trust.evidenceKeys, lowerBound, to) : null;
-      const selection = profile ? verifier?.payload.credentialSha256 : tlsSelection(check, input.purpose);
+      const selection = profile ? verifierSelection(input.purpose, verifier?.payload) : tlsSelection(check, input.purpose);
       const result = profile ? credentialResult(rule, verifier?.payload, workflow.maxAgeSeconds) : tlsResult(check, selection);
       const observationSha256 = hash(evidence);
       const verifierSha256 = verifier ? hash(verifier.evidence) : null;
@@ -178,7 +185,7 @@ function verifyProbeReceipt(report, cohort, sample, scope, receipts) {
       decision = event;
       receipts.decisions.add(sample.verifierSha256);
     }
-    assert.equal(sample.selection, decision?.credentialSha256 ?? null, 'Transition selection differs from the signed verifier receipt');
+    assert.equal(sample.selection, verifierSelection(report.purpose, decision), 'Transition selection differs from the signed verifier receipt');
     assert.equal(sample.result, credentialResult(rule, decision, report.maxAgeSeconds), 'Transition result differs from the signed verifier receipt');
     return;
   }
@@ -203,7 +210,7 @@ export function verifyTransition(report, scope) {
   const distinctSamples = new Set();
   const receipts = { decisions: new Set(), operations: new Set(), verifierKeys: new Set() };
   const includesReceipts = Object.hasOwn(report, 'probeReceipts');
-  const profile = credentialTransitionProfile(report.purpose);
+  const profile = transitionVerifierProfile(report.purpose);
   const includesDecisions = includesReceipts && Boolean(profile);
   const observerKeys = includesReceipts ? new Set(scope.trust.evidenceKeys.map(evidenceKeyId)) : null;
   assert.equal(Object.hasOwn(report, 'decisionRules'), includesDecisions, 'Credential receipt exports require enrolled verifier rules');
@@ -247,7 +254,7 @@ export function verifyTransition(report, scope) {
       distinctSamples.add(sample.observationSha256);
       assert.ok(isoTime(sample.at) && sample.at > report.from && sample.at >= report.lowerBound && sample.at <= cohort.latest &&
         ['succeeded', 'failed', 'inconclusive'].includes(sample.result));
-      if (sample.selection !== null) assert.match(sample.selection, profile ? sha256 : valuePattern);
+      if (sample.selection !== null) assert.match(sample.selection, Object.hasOwn(profiles, report.purpose) ? sha256 : valuePattern);
       if (Object.hasOwn(sample, 'verifierSha256')) {
         assert.ok(profile && isoTime(sample.verifierAt) && sample.verifierAt >= report.lowerBound && sample.verifierAt <= report.to);
         assert.match(sample.verifierSha256, sha256);

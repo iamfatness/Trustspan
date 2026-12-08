@@ -262,7 +262,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     const purposes = [['tls-key-establishment', 'TLS key establishment'], ['tls-certificate-signature', 'TLS certificate signature'],
       ['tls-server-public-key', 'TLS server public key'], ['delegated-credential', 'Delegated credential'],
       ['webhook-credential', 'Signed webhook credential'], ['federation-credential', 'Federation credential'],
-      ['artifact-verifier-credential', 'Artifact verifier credential']];
+      ['federation-token-signature', 'Federated token signature'], ['artifact-verifier-credential', 'Artifact verifier credential']];
     const purpose = field(form, 'Cryptographic purpose', { choices: purposes, value: purposes[0][0] });
     const lane = field(form, 'Probe lane', { choices: [['live', 'Live monitoring'], ['rehearsal', 'Rehearsal']], value: 'live' });
     const policy = field(form, 'Rehearsal policy SHA-256', { optional: true });
@@ -282,7 +282,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     const updatePurpose = () => {
       const credentialPurpose = purpose.value.endsWith('-credential');
       hint.textContent = credentialPurpose ? 'Enter comma-separated credential SHA-256 digests.' :
-        purpose.value === 'tls-server-public-key' ? 'Enter comma-separated algorithm and key sizes or curves, such as rsa:2048.' :
+        purpose.value === 'federation-token-signature' ? 'Enter comma-separated token signing algorithms, such as RS256 or ES256.' :
+          purpose.value === 'tls-server-public-key' ? 'Enter comma-separated algorithm and key sizes or curves, such as rsa:2048.' :
           purpose.value === 'tls-certificate-signature' ? 'Enter comma-separated certificate signature OIDs.' :
             'Enter comma-separated TLS group names, such as X25519.';
     };

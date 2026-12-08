@@ -5,11 +5,12 @@ import { verificationScope } from '../../src/release-journal.mjs';
 import { hash, sha256 } from '../../src/release-state.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { verifyFederatedCache } from '../../src/trust-federated-cache.mjs';
+import { verifyApprovedTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
-assert.ok(file && flags.every(flag => ['--require-cache-evidence', '--require-signature-impact', '--require-signature-cbom'].includes(flag)),
-  'Usage: node test/control/verify-federated-refresh.mjs evidence.json source-commit [--require-cache-evidence] [--require-signature-impact] [--require-signature-cbom]');
+assert.ok(file && flags.every(flag => ['--require-cache-evidence', '--require-signature-impact', '--require-signature-cbom', '--require-signature-transition'].includes(flag)),
+  'Usage: node test/control/verify-federated-refresh.mjs evidence.json source-commit [--require-cache-evidence] [--require-signature-impact] [--require-signature-cbom] [--require-signature-transition]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -160,8 +161,26 @@ if (includesSignatureCbom) {
     }
   }
 }
+const includesSignatureTransition = Boolean(fixture.signatureTransition || fixture.signatureTransitionApproval || fixture.signatureTransitionHealth);
+if (flags.includes('--require-signature-transition')) assert.ok(includesSignatureTransition, 'Missing signed token signature transition');
+if (includesSignatureTransition) {
+  const review = verifyApprovedTransitionCoverage(fixture.signatureTransition, fixture.signatureTransitionHealth, fixture.signatureTransitionApproval, scope);
+  assert.equal(review.workflow, fixture.workflow);
+  assert.equal(review.workflowRevision, fixture.version);
+  assert.equal(review.policy, fixture.policy);
+  assert.equal(review.purpose, 'federation-token-signature');
+  assert.equal(review.approval.evidenceClass, fixture.evidenceClass);
+  assert.deepEqual(review.selections, { legacy: ['rs256'], successor: ['es256'], hybrid: [] });
+  assert.deepEqual(review.totals, { attempts: 8, legacy: 2, successor: 5, hybrid: 0, other: 0, unknown: 1,
+    succeeded: 7, failed: 0, inconclusive: 1 });
+  assert.equal(review.verifierReceiptsVerified, 7);
+  assert.equal(review.readiness.aggregate.meetsTarget, true);
+  assert.equal(review.readiness.status, 'hold');
+  assert.deepEqual(review.readiness.cohorts.find(cohort => cohort.path === control).reasons, ['below-adoption-target']);
+}
 console.log(JSON.stringify({ workflow: fixture.workflow, evidenceClass: fixture.evidenceClass, staleVerifierVerified: true,
   healthyControlVerified: true, businessRecoveryVerified: true, predecessorRejectionVerified: true,
   ...(includesCacheEvidence && { verifierCacheReceiptsVerified: 2 }),
   ...(includesSignatureImpact && { tokenSignatureImpactVerified: true }),
-  ...(includesSignatureCbom && { tokenSignatureCbomVerified: true }) }));
+  ...(includesSignatureCbom && { tokenSignatureCbomVerified: true }),
+  ...(includesSignatureTransition && { tokenSignatureTransitionVerified: true }) }));

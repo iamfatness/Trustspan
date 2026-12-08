@@ -204,10 +204,10 @@ The current package also carries `workflow-portfolio/portfolio-input.json` and i
 
 ## Verify recovery from a stale federated verifier
 
-The signed fixture `federated-verifier-refresh.json` records a checkout blocked when the verifier's key set lacks a valid successor key. Signed observations from the verifier record which public key digests it had cached before the failure and after refresh. An independent checkout stays healthy throughout. Offline review compares the signed CycloneDX inventory with verifier receipts and confirms that only the control reports an observed signature algorithm while the affected verifier is unavailable. The affected incident closes once the order acknowledgment is signed and the predecessor token is rejected on the same operation.
+The signed fixture `federated-verifier-refresh.json` records a checkout blocked when the verifier's key set lacks a valid successor key. Signed observations from the verifier record which public key digests it had cached before the failure and after refresh. An independent checkout stays healthy throughout. Offline review compares the signed CycloneDX inventory with verifier receipts and confirms that only the control reports an observed signature algorithm while the affected verifier is unavailable. The signed transition review measures actual RS256 and ES256 attempts and holds when one cohort misses the approved target. The affected incident closes once the order acknowledgment is signed and the predecessor token is rejected on the same operation.
 
 ```sh
-node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-cache-evidence --require-signature-impact --require-signature-cbom
+node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition
 ```
 
 ## Verify emergency rotation and supply-chain recovery

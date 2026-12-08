@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { credentialTransitionProfile, normalizeTransitionSelections, sshTransitionExclusions } from './trust-transitions.mjs';
+import { transitionVerifierProfile, normalizeTransitionSelections, sshTransitionExclusions } from './trust-transitions.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 const approvalKind = 'trust-transition-approval';
@@ -98,7 +98,7 @@ export function verifyTransitionCoverage(transition, workflowHealth, scope, now 
     report.maxAgeSeconds === health.maxAgeSeconds, 'Transition window differs from the signed monitoring session');
 
   const pair = (path, observer) => JSON.stringify([path, observer]);
-  const profile = credentialTransitionProfile(report.purpose);
+  const profile = transitionVerifierProfile(report.purpose);
   const { excludedSshPaths } = report;
   if (excludedSshPaths !== undefined) {
     assert.deepEqual(excludedSshPaths, sshTransitionExclusions(health.paths.map(item => item.path), health.requiredLocations),
