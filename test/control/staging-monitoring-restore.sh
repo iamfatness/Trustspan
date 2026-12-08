@@ -42,6 +42,10 @@ claim() {
 stage() {
   NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-monitoring-restore.mjs "$1" "$state" "$2"
 }
+footprint() {
+  "${kube[@]}" exec "deployment/$1" -- node src/trust-retention.mjs profile --target fixture --workflow "$2" \
+    --config /etc/trustspan/config/config.json --snapshot "$3" --sha256 "$4" --before "$cutoff"
+}
 
 start_forward "$primary" ready
 source_claim="$(claim "$primary")"
@@ -54,6 +58,9 @@ NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs open 
 "${kube[@]}" exec "deployment/$primary" -- node src/backup.mjs snapshot --database /var/lib/trustspan/release.sqlite \
   --output /tmp/source.sqlite > "$state/snapshot.json"
 snapshot_sha="$(jq -er 'select(.releases == 0) | .sha256' "$state/snapshot.json")"
+cutoff="$(node -p 'new Date().toISOString()')"
+footprint "$primary" checkout /tmp/source.sqlite "$snapshot_sha" > "$state/checkout-before.json"
+footprint "$primary" restore-canary /tmp/source.sqlite "$snapshot_sha" > "$state/canary-before.json"
 "${kube[@]}" exec "deployment/$primary" -- cat /tmp/source.sqlite > "$state/source.sqlite"
 mkdir -p "$state/archive"
 node src/backup.mjs archive --snapshot "$state/source.sqlite" --sha256 "$snapshot_sha" --directory "$state/archive" > "$state/archive.json"
@@ -126,11 +133,19 @@ restore status | jq -e '.status == "reconcile-only"'
 jq -s '.' "$state/fixture-confirmation.json" "$state/fixture-peer-confirmation.json" | restore resume --evidence /dev/stdin
 restore monitoring-reports > "$state/restore-reports.json"
 NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs recover "$state"
+"${kube[@]}" exec "deployment/$standby" -- node src/backup.mjs snapshot --database /var/lib/trustspan/release.sqlite \
+  --output /tmp/recovered.sqlite > "$state/recovered-snapshot.json"
+recovered_sha="$(jq -er 'select(.releases == 0) | .sha256' "$state/recovered-snapshot.json")"
+footprint "$standby" checkout /tmp/recovered.sqlite "$recovered_sha" > "$state/checkout-after.json"
+"${kube[@]}" exec "deployment/$standby" -- cat /tmp/recovered.sqlite > "$state/recovered.sqlite"
 jq -n --arg sourceClaim "$source_claim" --arg standbyClaim "$standby_claim" --arg snapshotSha256 "$snapshot_sha" \
+  --arg recoveredSnapshotSha256 "$recovered_sha" \
   --arg sourceStoppedAt "$source_stopped_at" --slurpfile heldWriteStatus "$state/held-write-status.json" \
-  '{$sourceClaim,$standbyClaim,$snapshotSha256,$sourceStoppedAt,heldWriteStatus:$heldWriteStatus[0],incompleteApprovalRejected:true}' \
+  '{$sourceClaim,$standbyClaim,$snapshotSha256,$recoveredSnapshotSha256,$sourceStoppedAt,heldWriteStatus:$heldWriteStatus[0],incompleteApprovalRejected:true}' \
   > "$state/storage.json"
 node test/control/staging-monitoring-restore.mjs record "$state" "$GITHUB_SHA" "$snapshot" > "$TRUSTSPAN_PVC_RESTORE_EVIDENCE/restore.json"
 cp "$snapshot" "$TRUSTSPAN_PVC_RESTORE_EVIDENCE/snapshot.sqlite"
+cp "$state/"{recovered.sqlite,checkout-before.json,checkout-after.json,canary-before.json} "$TRUSTSPAN_PVC_RESTORE_EVIDENCE/"
 chmod 755 "$TRUSTSPAN_PVC_RESTORE_EVIDENCE"
-chmod 644 "$TRUSTSPAN_PVC_RESTORE_EVIDENCE/restore.json" "$TRUSTSPAN_PVC_RESTORE_EVIDENCE/snapshot.sqlite"
+chmod 644 "$TRUSTSPAN_PVC_RESTORE_EVIDENCE/"{restore.json,snapshot.sqlite,recovered.sqlite,checkout-before.json,checkout-after.json,canary-before.json}
+node test/control/staging-monitoring-restore.mjs verify-footprint "$TRUSTSPAN_PVC_RESTORE_EVIDENCE" "$GITHUB_SHA"

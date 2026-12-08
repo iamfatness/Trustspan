@@ -4,13 +4,14 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { digest, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
-import { gitCommit, requireShape } from '../../src/release-state.mjs';
+import { gitCommit, requireShape, sha256 } from '../../src/release-state.mjs';
 import { verifyMonitoringRestoreRecoverySnapshot, verifyMonitoringRestoreSet } from '../../src/release-restore.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
+import { compareEvidenceRetention, verifyEvidenceRetentionSnapshot } from '../../src/trust-retention.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [mode, input, argument, snapshot, ...extra] = process.argv.slice(2);
-assert.ok(['prepare', 'held', 'canary', 'record', 'verify'].includes(mode) && input && argument && !extra.length);
+assert.ok(['prepare', 'held', 'canary', 'record', 'verify', 'verify-footprint'].includes(mode) && input && argument && !extra.length);
 const readFile = file => JSON.parse(readFileSync(file, 'utf8'));
 const read = name => readFile(join(input, name));
 const write = (name, content) => writeFileSync(join(input, name), JSON.stringify(content) + '\n', { mode: 0o600 });
@@ -61,8 +62,11 @@ async function verify(packet, revision, archive) {
   const scope = scopes.get(primaryId);
   const result = verifyMonitoringRestoreSet(packet.reports, scopes);
   const { payload: storage } = openSignedEnvelope(packet.storage, storageKind, scope.trust.evidenceKeys.slice(0, 1));
+  const hasRecoveredSnapshot = Object.hasOwn(storage, 'recoveredSnapshotSha256');
   requireShape(storage, ['schemaVersion', 'kind', 'at', 'evidenceClass', 'sourceRevision', 'targetSha256', 'snapshotSha256',
-    'sourceClaim', 'standbyClaim', 'sourceStoppedAt', 'heldWriteStatus', 'incompleteApprovalRejected']);
+    'sourceClaim', 'standbyClaim', 'sourceStoppedAt', 'heldWriteStatus', 'incompleteApprovalRejected',
+    ...(hasRecoveredSnapshot ? ['recoveredSnapshotSha256'] : [])]);
+  if (hasRecoveredSnapshot) assert.match(storage.recoveredSnapshotSha256, sha256);
   assert.equal(storage.schemaVersion, 1);
   assert.equal(storage.evidenceClass, 'owned-staging');
   assert.equal(storage.sourceRevision, revision);
@@ -92,6 +96,40 @@ async function verify(packet, revision, archive) {
     snapshotSha256: result.snapshotSha256, snapshotBytes: recovery.snapshotBytes, independentStandbyClaim: true,
     heldWriteRejected: true, reconciliationMs: result.reconciliationMs, recoveryMs: recovery.recoveryMs,
     incident: recovered.id, recoveryVerified: true };
+}
+
+async function verifyFootprint() {
+  const packet = read('restore.json');
+  const archive = join(input, 'snapshot.sqlite');
+  const restore = await verify(packet, argument, archive);
+  const scope = verificationScope(packet.verification.find(config => config.manifest.targetId === primaryId));
+  const { payload: storage } = openSignedEnvelope(packet.storage, storageKind, scope.trust.evidenceKeys.slice(0, 1));
+  const before = read('checkout-before.json');
+  const after = read('checkout-after.json');
+  const [opening, recovered, control] = await Promise.all([
+    verifyEvidenceRetentionSnapshot(before, scope, archive),
+    verifyEvidenceRetentionSnapshot(after, scope, join(input, 'recovered.sqlite')),
+    verifyEvidenceRetentionSnapshot(read('canary-before.json'), scope, archive),
+  ]);
+  assert.equal(opening.workflow, 'checkout');
+  assert.equal(control.workflow, 'restore-canary');
+  assert.equal(recovered.snapshotSha256, storage.recoveredSnapshotSha256);
+  assert.equal(opening.before, recovered.before);
+  assert.equal(opening.before, control.before);
+  assert.equal(opening.workflowRevision, recovered.workflowRevision);
+  for (const family of ['incident-events', 'incident-actions', 'incident-checkpoints']) {
+    assert.ok(opening.counts[family].all.records > 0);
+    assert.deepEqual(control.counts[family].all, { records: 0, bytes: 0 });
+  }
+  const { countsDelta, storedPayloadBytesDelta } = compareEvidenceRetention(before, after, scope);
+  assert.equal(countsDelta['application-outcomes'].all.records, 1);
+  assert.ok(countsDelta['incident-events'].all.records > 0);
+  assert.equal(countsDelta['incident-actions'].all.records, 0);
+  assert.ok(storedPayloadBytesDelta > 0);
+  return { ...restore, workflow: opening.workflow, workflowRevision: opening.workflowRevision,
+    recoveredSnapshotSha256: recovered.snapshotSha256, recoveredSnapshotBytes: recovered.snapshotBytes,
+    storedPayloadBytesDelta, signedApplicationOutcomesAdded: countsDelta['application-outcomes'].all.records,
+    footprintSnapshotsVerified: true };
 }
 
 async function captureHeld() {
@@ -125,6 +163,7 @@ if (mode === 'prepare') prepare();
 else if (mode === 'canary') await canary();
 else if (mode === 'held') await captureHeld();
 else if (mode === 'verify') console.log(JSON.stringify(await verify(readFile(input === '-' ? 0 : input), argument, snapshot)));
+else if (mode === 'verify-footprint') console.log(JSON.stringify(await verifyFootprint()));
 else {
   const verification = read('config.json').targets.map(entry => entry.verification);
   const { selected } = verificationScope(verification[0]);

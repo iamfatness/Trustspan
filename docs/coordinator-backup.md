@@ -53,6 +53,12 @@ The separate `trustspan-installed-pvc-restore` artifact covers a Helm primary an
 node test/control/staging-monitoring-restore.mjs verify restore.json "$(cat SOURCE_COMMIT)" snapshot.sqlite
 ```
 
+The installed drill also profiles the original archived checkout and the recovered standby. Replay the restore and both signed SQLite footprints from the extracted artifact. The recount verifies that the checkout gained a signed application outcome, retained its response actions, and did not share its incident records with the standby canary workflow on the same target.
+
+```sh
+node test/control/staging-monitoring-restore.mjs verify-footprint ./installed-pvc-restore "$(cat SOURCE_COMMIT)"
+```
+
 ```sh
 node test/control/verify-monitoring-archive.mjs installed-monitoring-restore.json "$(cat SOURCE_COMMIT)" \
   --require-incident-continuity --snapshot installed-monitoring-backup.sqlite

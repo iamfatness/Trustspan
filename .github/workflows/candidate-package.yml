@@ -354,7 +354,7 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/installed-pvc-restore,dst=/proof,readonly" \
             --workdir /kit --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
-            test/control/staging-monitoring-restore.mjs verify /proof/restore.json "$GITHUB_SHA" /proof/snapshot.sqlite
+            test/control/staging-monitoring-restore.mjs verify-footprint /proof "$GITHUB_SHA"
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-installed-pvc-restore

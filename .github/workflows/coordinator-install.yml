@@ -38,7 +38,7 @@ jobs:
           node test/control/staging-incident-routing.mjs verify "$TRUSTSPAN_ROUTING_EVIDENCE" "$GITHUB_SHA" --require-cbom-evidence
           node test/control/staging-identity-rotation.mjs verify "$TRUSTSPAN_IDENTITY_ROTATION_EVIDENCE" "$GITHUB_SHA"
           node test/control/coordinator-upgrade.mjs verify-rollback "$TRUSTSPAN_FAILED_UPGRADE_EVIDENCE" "$GITHUB_SHA"
-          node test/control/staging-monitoring-restore.mjs verify "$TRUSTSPAN_PVC_RESTORE_EVIDENCE/restore.json" "$GITHUB_SHA" "$TRUSTSPAN_PVC_RESTORE_EVIDENCE/snapshot.sqlite"
+          node test/control/staging-monitoring-restore.mjs verify-footprint "$TRUSTSPAN_PVC_RESTORE_EVIDENCE" "$GITHUB_SHA"
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-installed-pvc-restore
