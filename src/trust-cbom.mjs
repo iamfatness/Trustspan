@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { seal } from './operator-evidence.mjs';
-import { hash } from './release-state.mjs';
+import { hash, sha256 } from './release-state.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { sshOperation } from './trust-ssh.mjs';
 import { consumerBundles } from './trust-consumers.mjs';
@@ -15,6 +15,7 @@ const asset = (name, reference, cryptoProperties, properties = []) =>
   ({ type: 'cryptographic-asset', name, 'bom-ref': reference, cryptoProperties, ...(properties.length && { properties }) });
 export const cbomReference = (scope, kind, value) => 'urn:trustspan:' + kind + ':' + hash({ scope, value });
 export const cbomWorkflowScope = bom => bom.metadata.properties.find(item => item.name === workflowScopeProperty)?.value;
+export const workflowCbomEvidenceKind = 'workflow-cbom-evidence';
 export const cbomWorkflowReference = (scope, id, version, policy, monitoringSince) =>
   cbomReference(scope, 'workflow', { id, version, policy, monitoringSince });
 
@@ -397,10 +398,11 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
     components: [...components.values()], services, dependencies: [...dependencies].map(([ref, values]) => ({ ref, dependsOn: [...values] })) } };
 }
 
-export function signCbom(bom, scope, mtlsReceipts, coordinatorBuild) {
+export function signCbom(bom, scope, mtlsReceipts, coordinatorBuild, { workflowHealthSha256 } = {}) {
   return seal({ schemaVersion: 1, kind: 'trust-cbom', at: bom.metadata.timestamp,
     targetSha256: scope.selected.targetSha256, environment: scope.selected.environment, bom,
-    ...(mtlsReceipts !== undefined && { mtlsReceipts }), ...(coordinatorBuild && { coordinatorBuild }) }, scope.privateKey);
+    ...(mtlsReceipts !== undefined && { mtlsReceipts }), ...(coordinatorBuild && { coordinatorBuild }),
+    ...(workflowHealthSha256 !== undefined && { workflowHealthSha256 }) }, scope.privateKey);
 }
 
 export function verifyCbom(payload, scope) {
@@ -415,6 +417,10 @@ export function verifyCbom(payload, scope) {
   const metadata = new Map(bom.metadata.properties.map(({ name, value }) => [name, value]));
   assert.equal(metadata.get('trustspan:target'), payload.targetSha256);
   const workflowScope = cbomWorkflowScope(bom);
+  if (Object.hasOwn(payload, 'workflowHealthSha256')) {
+    assert.ok(workflowScope, 'Bound workflow health requires a workflow-scoped CBOM');
+    assert.match(payload.workflowHealthSha256, sha256, 'Invalid workflow health digest');
+  }
   if (workflowScope !== undefined) {
     assert.equal(bom.metadata.properties.filter(item => item.name === workflowScopeProperty).length, 1, 'Duplicate CBOM workflow scope');
     assert.match(workflowScope, /^urn:trustspan:workflow:[a-f0-9]{64}$/, 'Invalid CBOM workflow scope');

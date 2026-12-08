@@ -21,7 +21,7 @@ import { inspectTrustBundle } from '../../src/trust-bundles.mjs';
 import { signTelemetry } from '../../src/trust-telemetry.mjs';
 import { signGraphSnapshot } from '../../src/trust-graph.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
-import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
+import { verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { signWindowsFleet } from '../../src/trust-windows-fleet.mjs';
 import { signWindowsDns } from '../../src/trust-windows-dns.mjs';
 import { runWindowsDnsAction } from '../../src/trust-windows-dns-runner.mjs';
@@ -385,7 +385,7 @@ try {
   assert.equal(healthFile.suggestedFilename(), 'checkout-live-health.json');
   const healthEvidence = JSON.parse(readFileSync(await healthFile.path(), 'utf8'));
   assert.equal(verifyTrustExport(healthEvidence, 'workflow-health', verificationScope(verification)).status, 'healthy');
-  const cbomButton = page.getByRole('button', { name: 'Download signed workflow CBOM' });
+  const cbomButton = page.getByRole('button', { name: 'Download workflow CBOM evidence' });
   await healthButton.focus();
   await healthButton.press('Tab');
   assert.ok(await cbomButton.evaluate(button => button === document.activeElement));
@@ -398,9 +398,12 @@ try {
   await cbomButton.focus();
   await cbomButton.press('Enter');
   const cbomFile = await workflowCbomDownload;
-  assert.equal(cbomFile.suggestedFilename(), 'checkout-cbom.json');
+  assert.equal(cbomFile.suggestedFilename(), 'checkout-cbom-evidence.json');
   const cbomEvidence = JSON.parse(readFileSync(await cbomFile.path(), 'utf8'));
-  assert.equal(verifyCbomCoverage(cbomEvidence, healthEvidence, verificationScope(verification)).workflowScoped, true);
+  const cbomReview = verifyWorkflowCbomEvidence(cbomEvidence, verificationScope(verification));
+  assert.equal(cbomReview.workflow, 'checkout');
+  assert.equal(cbomReview.workflowHealthBound, true);
+  assert.equal(cbomReview.at, cbomReview.healthAt);
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

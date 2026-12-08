@@ -104,8 +104,8 @@ export class TrustOperations {
     return scope;
   }
 
-  transaction(fn) {
-    this.db.exec('BEGIN IMMEDIATE');
+  transaction(fn, { deferred = false } = {}) {
+    this.db.exec(deferred ? 'BEGIN DEFERRED' : 'BEGIN IMMEDIATE');
     try {
       const response = fn();
       this.db.exec('COMMIT');

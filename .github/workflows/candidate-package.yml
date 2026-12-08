@@ -94,7 +94,7 @@ jobs:
           )
           node test/control/verify-matrix.mjs rehearsal "$GITHUB_SHA"
           node test/control/verify-rsa-matrix.mjs rsa "$GITHUB_SHA"
-          node test/control/verify-partner-outage.mjs rehearsal/partner-order-outage.json "$GITHUB_SHA" --require-authorized-pilot-order --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-workflow-cbom
+          node test/control/verify-partner-outage.mjs rehearsal/partner-order-outage.json "$GITHUB_SHA" --require-authorized-pilot-order --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-workflow-cbom --require-bound-cbom
           node test/control/verify-delegated-action.mjs rehearsal/delegated-agent-action.json "$GITHUB_SHA" --require-verifier-receipts
           npm ci --ignore-scripts --omit=dev --prefix "$RUNNER_TEMP/cli"
           node "$RUNNER_TEMP/cli/test/control/verify-recovery-scenarios.mjs" rehearsal "$GITHUB_SHA" \
@@ -267,8 +267,8 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/rsa-evidence,dst=/rsa,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/installed-partner-outage.json,dst=/installed-partner-outage.json,readonly" \
             --workdir /kit --entrypoint sh "trustspan-coordinator:$RELEASE_VERSION" -ec '
-              node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-authorized-pilot-order --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-workflow-cbom
-              node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-coordinator-build --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-pilot-export-builds --require-workflow-cbom
+              node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-authorized-pilot-order --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-workflow-cbom --require-bound-cbom
+              node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-coordinator-build --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-pilot-export-builds --require-workflow-cbom --require-bound-cbom
               node test/control/verify-rsa-matrix.mjs /rsa "$1"
               node test/control/verify-runtime-compromise.mjs /proof/installed-runtime-compromise.json "$1" --require-window-replay --require-operation-correlation
               node test/control/verify-monitoring-archive.mjs /proof/installed-monitoring-restore.json "$1" \
