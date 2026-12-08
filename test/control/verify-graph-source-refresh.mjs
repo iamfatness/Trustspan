@@ -38,6 +38,9 @@ if (fixture.beforeExpiry) {
   const review = verifyGraphSourceRecovery('mesh-east', drill, scope);
   assert.ok(review.relationships.some(item => item.from === 'checkout-gateway' &&
     item.to === 'settlement-jobs' && item.relation === 'publishes-to'));
+  const checkout = review.query.matches.find(match => match.ref === 'entry:checkout');
+  assert.deepEqual(checkout.checkpoints.map(item => item.confidence), ['confirmed', 'unknown', 'confirmed']);
+  assert.ok(checkout.sourceEdges.some(id => review.relationships.find(edge => edge.id === id)?.relation === 'publishes-to'));
   assert.throws(() => verifyGraphSourceRecovery('mesh-east', { ...drill, baseline: fixture.study }, scope),
     /expired snapshot differs from the baseline receipt/);
   assert.throws(() => verifyGraphSourceRecovery('mesh-east', { ...drill, baseline: fixture.study, expired: fixture.partial }, scope),

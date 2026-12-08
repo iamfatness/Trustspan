@@ -10,18 +10,18 @@ export function verifyGraphSourceRecovery(sourceId, { baseline, expired, restore
   assert.match(sourceId, identifier);
   function inspect(document) {
     const verified = verifyTrustExport(document, 'trust-graph-impact', scope, new Map(), now);
-    const { payload: { graph, input } } = openSignedEnvelope(document, 'trust-graph-impact', [scope.coordinator]);
+    const { payload: { graph, input, result } } = openSignedEnvelope(document, 'trust-graph-impact', [scope.coordinator]);
     assert.ok(!graph.truncated && !verified.truncated, 'Supply complete graph exports for all three checkpoints');
     const source = graph.evidenceSources.find(item => item.id === sourceId);
     assert.ok(source, 'The graph is missing the enrolled source');
     const edges = graph.edges.filter(edge => edge.sources.some(item =>
       item.name === sourceId && item.kind === source.kind && item.reference === source.completeReceipt));
-    return { graph, input, source, edges, evidenceSha256: hash(document) };
+    return { graph, input, result, source, edges, evidenceSha256: hash(document) };
   }
 
   const [before, during, after] = [baseline, expired, restored].map(inspect);
   for (const checkpoint of [during, after]) {
-    for (const field of ['workflow', 'version', 'policy', 'root']) {
+    for (const field of ['workflow', 'version', 'policy', 'root', 'monitoringSince', 'maxAgeSeconds']) {
       assert.equal(checkpoint.graph[field], before.graph[field], 'Use the same enrolled workflow at every checkpoint');
     }
     for (const field of ['subject', 'direction', 'action']) {
@@ -42,14 +42,28 @@ export function verifyGraphSourceRecovery(sourceId, { baseline, expired, restore
   const restoredIds = new Set(after.edges.map(edge => edge.id));
   const retained = before.edges.filter(edge => expiredIds.has(edge.id) && restoredIds.has(edge.id));
   assert.ok(retained.length, 'The source must retain a relationship through expiry and refresh');
+  const retainedIds = new Set(retained.map(edge => edge.id));
+  const expiredMatches = new Map(during.result.matches.map(match => [match.node.id, match]));
+  const restoredMatches = new Map(after.result.matches.map(match => [match.node.id, match]));
+  const queriedMatches = before.result.matches.flatMap(match => {
+    const expiredMatch = expiredMatches.get(match.node.id);
+    const restoredMatch = restoredMatches.get(match.node.id);
+    if (!expiredMatch || !restoredMatch) return [];
+    const sourceEdges = match.route.filter(id => retainedIds.has(id) && restoredMatch.route.includes(id));
+    if (!sourceEdges.length) return [];
+    return [{ kind: match.node.kind, ref: match.node.ref, sourceEdges,
+      checkpoints: [match, expiredMatch, restoredMatch].map(({ confidence, owner, route }) => ({ confidence, owner, route })) }];
+  });
+  assert.ok(queriedMatches.length, 'The repeated query must traverse a retained relationship from the enrolled source');
   const baselineNodes = new Map(before.graph.nodes.map(node => [node.id, node]));
   return {
     targetSha256: scope.selected.targetSha256, environment: scope.selected.environment,
     workflow: before.graph.workflow, workflowRevision: before.graph.version, source: sourceId,
-    enrollment: before.source.enrollment, freshnessSeconds: before.source.maxAgeSeconds,
-    relationships: retained.map(edge => ({ from: baselineNodes.get(edge.from).ref, to: baselineNodes.get(edge.to).ref, relation: edge.relation })),
+    enrollment: before.source.enrollment, sourceSigner: before.source.signer, freshnessSeconds: before.source.maxAgeSeconds,
+    query: { subject: before.result.subject, direction: before.input.direction, action: before.input.action, matches: queriedMatches },
+    relationships: retained.map(edge => ({ id: edge.id, from: baselineNodes.get(edge.from).ref, to: baselineNodes.get(edge.to).ref, relation: edge.relation })),
     checkpoints: [before, during, after].map(({ graph, source, evidenceSha256 }) =>
-      ({ at: graph.at, status: source.status, completeAt: source.completeAt, evidenceSha256 })),
+      ({ at: graph.at, status: source.status, completeAt: source.completeAt, completeReceiptSha256: source.completeReceipt, evidenceSha256 })),
   };
 }
 

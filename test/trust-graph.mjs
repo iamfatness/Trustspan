@@ -9,7 +9,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { evidenceKeyId, openSignedEnvelope, seal, target as enrollment } from '../src/operator-evidence.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
-import { TrustGraph, signGraphSnapshot, validateGraphSnapshot } from '../src/trust-graph.mjs';
+import { TrustGraph, signGraphSnapshot, traverseGraph, validateGraphSnapshot } from '../src/trust-graph.mjs';
+import { verifyGraphSourceRecovery } from '../src/trust-graph-source-review.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { TrustTopology } from '../src/trust-topology.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
@@ -220,6 +221,20 @@ try {
 }
 const restored = reviewAt(60_021);
 assert.equal(restored.matches.find(match => match.node.id === active.root).confidence, 'confirmed');
+const adapterReview = verifyGraphSourceRecovery('mesh-east', { baseline: limitedReport.evidence, expired: stale.evidence, restored: restored.evidence }, scope);
+assert.equal(adapterReview.sourceSigner, evidenceKeyId(runtime.publicKey));
+const entryRecovery = adapterReview.query.matches.find(match => match.ref === 'entry:checkout');
+assert.deepEqual(entryRecovery.checkpoints.map(check => check.confidence), ['confirmed', 'unknown', 'confirmed']);
+assert.equal(adapterReview.checkpoints[0].completeReceiptSha256, adapterReview.checkpoints[1].completeReceiptSha256);
+assert.notEqual(adapterReview.checkpoints[1].completeReceiptSha256, adapterReview.checkpoints[2].completeReceiptSha256);
+const unrelated = document => {
+  const { payload } = openSignedEnvelope(document, 'trust-graph-impact', [scope.coordinator]);
+  const input = { ...payload.input, direction: 'dependencies' };
+  return seal({ ...payload, input, result: traverseGraph(payload.graph, input) }, coordinator.privateKey);
+};
+assert.throws(() => verifyGraphSourceRecovery('mesh-east', {
+  baseline: unrelated(limitedReport.evidence), expired: unrelated(stale.evidence), restored: unrelated(restored.evidence),
+}, scope), /query must traverse a retained relationship/);
 if (process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE) {
   const sourceRevision = process.env.GITHUB_SHA;
   assert.match(sourceRevision, /^[a-f0-9]{40}$/, 'Set GITHUB_SHA to the source revision of the fixture');
