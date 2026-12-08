@@ -2942,7 +2942,8 @@ try {
       return route.fulfill({ json: { advisory: cirg } });
     }
     if (query.get('operation') === 'notify') {
-      assert.equal(route.request().postDataJSON().advisory, actionable.id);
+      assert.deepEqual(route.request().postDataJSON(), { advisory: actionable.id, revision: 'fixture-review',
+        workflow: 'checkout', notificationId: 'fixture-notification' });
       notified = true;
       return route.fulfill({ json: { id: 'fixture-notification' } });
     }
@@ -2957,7 +2958,8 @@ try {
         checks: [{ from: 'Customer', to: 'Checkout', purpose: 'key-establishment', algorithm: 'ML-KEM', parameter: '768', state: 'observed' },
           { from: 'Customer', to: 'Checkout', purpose: 'certificate-signature', algorithm: 'ML-DSA', state: 'coverage-gap', detail: 'Parameter unverified' }],
         declarations: [], action: advisory.action, verification: advisory.verification,
-        canNotify: selected === actionable.id, ...(notified && selected === actionable.id && { notification: 'Queued' }),
+        canNotify: selected === actionable.id, notificationId: selected === actionable.id ? 'fixture-notification' : null,
+        ...(notified && selected === actionable.id && { notification: 'Queued' }),
       }] } });
   });
   await settingsView.selectOption('risk-advisories');
