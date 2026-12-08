@@ -1512,6 +1512,7 @@ try {
   await inbox.getByText('Response assigned to ' + responseTeam.name + ' by operator-console', { exact: true }).waitFor();
   assert.ok(await reassign.evaluate(input => input === document.activeElement));
   await inbox.locator('.incident-facts').getByText(responseTeam.name, { exact: true }).waitFor();
+  await inbox.locator('.incident-facts').getByText('Assigned team delivery Unknown', { exact: true }).waitFor();
   await inbox.getByRole('button', { name: 'Back to incidents' }).click();
   await inbox.getByRole('button', { name: /Checkout.*Trust failure/ }).focus();
   await inbox.setViewportSize({ width: 1440, height: 980 });
@@ -1544,11 +1545,13 @@ try {
       { ...checkout, id: 'f'.repeat(64), workflow: 'refund', name: 'Refund approval' },
     ] } });
   });
+  let assignmentAcceptedAt = null;
   await inbox.route('**/incident?id=*', async route => {
     const response = await route.fetch();
     const report = await response.json();
     await route.fulfill({ response, json: { ...report, response: { ...report.response,
       requirements: report.response.requirements.map(row => ({ ...row, status: 'verified' })),
+      assignmentDelivery: { acceptedAt: assignmentAcceptedAt, sharedOrBackupAccepted: true },
       notification: { status: 'delivered', deliveredAt: new Date().toISOString(), events: [{
         kind: 'trust-incident-opened', backup: { route: 'incident-backup' },
         routes: [{ kind: 'teams', name: 'payments-operations', status: 'destination-rejected', attempts: 1 },
@@ -1568,6 +1571,8 @@ try {
   assert.equal(await group.getByRole('button', { name: /Invoice approval/ }).count(), 1);
   assert.equal(await group.getByRole('button', { name: /Refund approval/ }).count(), 0);
   await group.getByRole('button', { name: /Checkout.*Trust failure/ }).click();
+  await inbox.locator('.incident-facts').getByText('Assigned team delivery Unknown · Shared or backup destination accepted',
+    { exact: true }).waitFor();
   await inbox.getByText('Delivery by destination', { exact: true }).click();
   await inbox.getByText('Delivered to backup · incident-backup', { exact: true }).waitFor();
   await inbox.getByText(/payments-operations · Rejected by destination/).waitFor();
@@ -1593,6 +1598,19 @@ try {
     assert.ok(await inbox.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await inbox.locator('#incident-detail').screenshot({
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-incident-relationships-' + width + '.png'),
+    });
+  }
+  assignmentAcceptedAt = new Date().toISOString();
+  await inbox.getByRole('button', { name: 'Back to incidents' }).click();
+  await inbox.getByRole('button', { name: /Checkout.*Trust failure/ }).click();
+  const teamDelivery = inbox.locator('.incident-facts').getByText(/^Assigned team delivery confirmed · /u);
+  await teamDelivery.waitFor();
+  for (const width of [390, 1440]) {
+    await inbox.setViewportSize({ width, height: 980 });
+    await teamDelivery.scrollIntoViewIfNeeded();
+    assert.ok(await teamDelivery.evaluate(node => node.scrollWidth <= node.clientWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await inbox.locator('.incident-facts').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-incident-team-delivery-' + width + '.png'),
     });
   }
   await inbox.close();

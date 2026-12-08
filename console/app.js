@@ -641,6 +641,14 @@ function trustAction(form, title, run, refresh = true) {
 
 const incidentRestoreNotice = 'Coordinator restore in progress. Contact the responsible team and refresh after reconciliation to resume incident actions.';
 
+function showAssignedTeamDelivery(parent, response) {
+  const delivery = response.assignmentDelivery;
+  if (!delivery) return;
+  const message = delivery.acceptedAt ? 'Assigned team delivery confirmed · ' + new Date(delivery.acceptedAt).toLocaleString() :
+    delivery.sharedOrBackupAccepted ? 'Assigned team delivery Unknown · Shared or backup destination accepted' : 'Assigned team delivery Unknown';
+  put(parent, 'p', message, 'meta');
+}
+
 function paintIncident(parent, target, workflow, expanded = false, onReport, initialReport) {
   const incident = workflow.incident;
   const details = put(parent, 'details', '', 'trust-draft');
@@ -687,6 +695,7 @@ function paintIncident(parent, target, workflow, expanded = false, onReport, ini
     const delivery = report.deliveries.at(-1);
     if (delivery && !expanded) put(content, 'p', delivery.deliveredAt ? 'Latest notification delivered ' + new Date(delivery.deliveredAt).toLocaleString() :
       'Latest notification pending · ' + delivery.attempts + ' attempts', 'meta');
+    if (!expanded) showAssignedTeamDelivery(content, report.response);
     if (role === 'operator' && !report.response.reconcileOnly) {
       const response = put(content, 'div', '', 'incident-response');
       if (expanded) content.insertBefore(response, timeline);
@@ -913,6 +922,7 @@ function paintInboxDetail(incident, initialReport) {
       retrying: 'Retry pending · ' + delivery.attempts + (delivery.attempts === 1 ? ' attempt' : ' attempts'),
       unrouted: 'No notification route for this team',
     }[delivery.status];
+    showAssignedTeamDelivery(notification, response);
     if (delivery.events?.length) {
       const details = put(notification, 'details', '', 'trust-draft');
       put(details, 'summary', 'Delivery by destination');

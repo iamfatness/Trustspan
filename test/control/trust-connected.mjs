@@ -580,6 +580,9 @@ try {
   assert.equal(handoffReceipt.group, reassignment.group);
   assert.equal(handoffReceipt.endpointSha256, incidentDestinationFingerprint(origin + '/route/checkout-operations'));
   assert.equal(verifiedAssignment.notification.assignedTeamAcceptedAt, handoffReceipt.acceptedAt);
+  assert.deepEqual((await readResponse(backupIncident.id)).response.assignmentDelivery, {
+    acceptedAt: handoffReceipt.acceptedAt, sharedOrBackupAccepted: true,
+  });
   assert.equal(verifiedAssignment.notification.routes.find(item => item.deliveryId === handoffReceipt.deliveryId).status, 'delivered');
   const failedPrimary = backupMetrics.openingNoticeRoutes.find(item => item.name === 'payments-on-call');
   const acceptedBackup = backupMetrics.openingNoticeRoutes.find(item => item.name === 'incident-backup');

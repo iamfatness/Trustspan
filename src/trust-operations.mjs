@@ -12,7 +12,7 @@ import { runtimeAlerts, TrustTelemetry, validateTelemetry, validateTelemetryRule
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { incidentSignals, TrustIncidentRelationships } from './trust-incident-relationships.mjs';
 import { incidentBackupRouteId, isIncidentNotice, isIncidentReceiptNotice, notificationIncidentLink, TrustNotificationStatus } from './trust-notification-status.mjs';
-import { assignmentNotice, incidentResponseRequest, incidentSupportGroup } from './trust-incident-assignment.mjs';
+import { assignedTeamAcceptance, assignmentNotice, incidentResponseRequest, incidentSupportGroup } from './trust-incident-assignment.mjs';
 
 const date = time => new Date(time).toISOString();
 const parsed = row => row ? JSON.parse(row.document) : null;
@@ -721,11 +721,16 @@ export class TrustOperations {
     const waitingForEarlierAlert = sent && !sent.deliveredAt && !sent.attempts &&
       report.deliveries.slice(0, -1).some(item => !item.deliveredAt && !item.supersededBy);
     const failure = sent && !sent.deliveredAt && this.db.prepare('SELECT reason FROM trust_notification_failures WHERE id=?').get(sent.id);
+    const assignment = report.actions.findLast(action => action.type === 'reassigned') ?? null;
+    const assignmentEvent = assignment && report.events.find(event => hash(event) === assignment.incidentStateSha256);
+    const accepted = assignmentEvent ? this.notificationStatus.acceptedForEvent(hash(assignmentNotice(target, assignmentEvent, assignment))) : [];
     return { ...report, response: {
       successCriterion: stored?.successCriterion ?? workflow.successCriterion,
       currentWorkflowState: health?.state ?? 'unverified', requirements, otherRequirements,
       relationships: latest.open ? this.relationships.related(scope, incidentId) : { matches: [], more: false },
-      assignment: report.actions.findLast(action => action.type === 'reassigned') ?? null,
+      assignment,
+      ...(assignment && { assignmentDelivery: { acceptedAt: assignedTeamAcceptance(accepted, assignment.group.id),
+        sharedOrBackupAccepted: accepted.some(receipt => receipt.backup || receipt.group === null) } }),
       ...(latest.open && { assignmentOptions: this.#assignmentOptions(target, workflow) }),
       notification: { status: !sent ? 'not-recorded' : sent.deliveredAt ? 'delivered' :
         failure?.reason ?? (sent.attempts ? 'retrying' : 'queued'),
