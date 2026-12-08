@@ -14,6 +14,7 @@ import { incidentSignals, TrustIncidentRelationships } from './trust-incident-re
 import { incidentBackupRouteId, isIncidentNotice, isIncidentReceiptNotice, notificationIncidentLink, TrustNotificationStatus } from './trust-notification-status.mjs';
 import { assignedTeamAcceptance, assignmentNotice, incidentResponseRequest, incidentSupportGroup } from './trust-incident-assignment.mjs';
 import { incidentWindowKind, incidentWindowLimit, validateIncidentWindow } from './trust-incident-window.mjs';
+import { incidentCoverageDeadline, incidentFindingCutoff, incidentPairKey } from './trust-incident-scope.mjs';
 import { riskDeliveryHold } from './trust-risk.mjs';
 
 const date = time => new Date(time).toISOString();
@@ -607,23 +608,17 @@ export class TrustOperations {
     const health = this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince);
     const prior = parsed(this.db.prepare('SELECT document FROM trust_incidents WHERE scope=? AND workflow=?').get(scope, workflow.id));
     const pairs = health.paths.flatMap(path => pathChecks(path).map(check => ({ ...check, path: path.path, owner: path.owner })));
-    const expiry = check => [check.expiresAt, check.outcome?.expiresAt, check.outcome?.coverageExpiresAt,
-      ...(check.decisions ?? []).flatMap(item => [item.expiresAt, item.coverageExpiresAt])].filter(Boolean).sort()[0];
     const findings = pairs.filter(check => check.confirmedFailure ||
-      (check.status === 'unverified' && Date.parse(expiry(check)) <= now));
+      (check.status === 'unverified' && Date.parse(incidentCoverageDeadline(check)) <= now));
     if (!findings.length && prior?.open) this.relationships.replace(scope, prior, []);
     if (!findings.length && health.state !== 'healthy') return;
     if (!findings.length && !prior?.open) return;
     const previousScope = prior?.open ? incidentScope(prior) : [];
-    const pairKey = item => hash({ path: item.path, vantage: item.vantage ?? null });
-    const affected = new Map(previousScope.map(item => [pairKey(item), item]));
+    const affected = new Map(previousScope.map(item => [incidentPairKey(item), item]));
     for (const item of findings) {
-      const since = (item.status === 'unverified' ? expiry(item) :
-        [item.observedAt, item.outcome?.status === 'failed' && item.outcome.observedAt,
-          ...(item.decisions ?? []).filter(entry => ['denied', 'policy-violation'].includes(entry.status)).map(entry => entry.observedAt)]
-          .filter(Boolean).sort().at(-1)) ?? date(now);
+      const since = incidentFindingCutoff(item) ?? date(now);
       const entry = { path: item.path.id, ...(item.vantage && { vantage: item.vantage }), since };
-      const key = pairKey(entry);
+      const key = incidentPairKey(entry);
       if (!affected.has(key) || affected.get(key).since < since) affected.set(key, entry);
     }
     if (!findings.length && [...affected.values()].some(entry => !pairs.some(check => check.path.id === entry.path &&

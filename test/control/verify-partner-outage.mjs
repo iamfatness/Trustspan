@@ -94,6 +94,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   assert.equal(transportRestored.decisions[0].status, 'accepted');
   assert.equal(transportRestored.outcome.status, 'missing');
   assert.equal(incidentSummary.recoveryVerified, true);
+  assert.equal(incidentSummary.openingCutoffVerified, true);
   assert.equal(incidentSummary.missingEvidenceEvents, 0);
   assert.deepEqual(recovered.events[0].recipients, [manifest.supportGroup]);
   assert.deepEqual(recovered.actions.map(action => action.type), ['acknowledged', 'mitigation']);
