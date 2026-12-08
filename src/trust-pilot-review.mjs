@@ -226,7 +226,7 @@ export function verifyPilotReview(plan, {
       'Query the certificate observed on the affected partner path and observer');
     certificateImpact = { at: impactGraph.at, graphRevision: impactGraph.revision, path: paths.partner.path,
       observer: paths.partner.observer, certificateSha256: result.subject.ref, action: input.action,
-      matches: result.matches, alternatives: result.alternatives, gaps: result.gaps, truncated: result.truncated };
+      matches: result.matches, alternatives: result.alternatives, gaps: result.gaps, truncated: impactGraph.truncated || result.truncated };
   }
 
   return { targetSha256: enrollment.targetSha256, environment: scope.selected.environment, workflow: enrollment.workflow,
@@ -247,7 +247,38 @@ export function verifyPilotReview(plan, {
     ...(pendingTraceCoverage && { pendingTraceCoverage }),
     evidenceSha256: { baseline: hash(baseline), pending: hash(pending), recovery: hash(recovery), graph: hash(dependencyGraph),
       ...(pendingGraph && { pendingGraph: hash(pendingGraph) }), ...(approval && { enrollment: hash(plan) }),
+      ...(cbomCoverage && { cbomInventory: hash(cbomEvidence.inventory), cbomHealth: hash(cbomEvidence.health) }),
       ...(certificateImpact && { consumerImpact: hash(consumerImpact) }) } };
+}
+
+export function verifyPilotReviewBundle(bundle, scope, requireLive = false, now = Date.now()) {
+  requireShape(bundle, ['schemaVersion', 'kind', 'enrollment', 'authorization', 'preflights', 'evidence']);
+  assert.equal(bundle.schemaVersion, 1, 'Unsupported pilot review bundle version');
+  assert.equal(bundle.kind, 'trust-pilot-review-bundle');
+  const { enrollment, authorization, preflights, evidence } = bundle;
+  assert.ok(typeof authorization === 'string' && /^[A-Za-z0-9_-]+$/.test(authorization), 'Supply the reviewed pilot authorization bytes');
+  const authorizationBytes = Buffer.from(authorization, 'base64url');
+  assert.equal(authorizationBytes.toString('base64url'), authorization, 'Invalid pilot authorization encoding');
+  requireShape(preflights, ['dynatrace', 'serviceNow']);
+  const requiredEvidence = ['baseline', 'pending', 'recovery', 'graph', 'pendingGraph', 'cbomEvidence', 'consumerImpact'];
+  assert.ok(preflights.dynatrace && preflights.serviceNow && requiredEvidence.every(field => evidence?.[field]) &&
+    evidence.cbomEvidence.inventory && evidence.cbomEvidence.health,
+  'Pilot bundle requires both preflights, all snapshots, scoped CBOM, and reverse impact evidence');
+  requireShape(evidence, requiredEvidence);
+  requireShape(evidence.cbomEvidence, ['inventory', 'health']);
+  checkPilotEnrollment(enrollment, authorizationBytes, preflights, scope, requireLive);
+  const review = verifyPilotReview(enrollment, { ...evidence, preflights, authorization: authorizationBytes }, scope, now);
+  assertPilotIncidentResponse(review.incidentMetrics);
+  assert.ok(review.certificateImpact && !review.certificateImpact.truncated, 'Supply a complete reverse certificate impact query');
+  return { ...review, completeBundleVerified: true, bundleSha256: hash(bundle) };
+}
+
+export function createPilotReviewBundle(enrollment, { authorization, preflights, ...evidence }, scope, requireLive = false, now = Date.now()) {
+  assert.ok(authorization !== undefined && preflights, 'Supply the authorization and both connector preflights');
+  const bundle = { schemaVersion: 1, kind: 'trust-pilot-review-bundle', enrollment,
+    authorization: Buffer.from(authorization).toString('base64url'), preflights, evidence };
+  verifyPilotReviewBundle(bundle, scope, requireLive, now);
+  return bundle;
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
@@ -274,7 +305,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       'Use --require-live-evidence when verifying enrollment or completed pilot evidence');
     assert.ok(!requireResponse || !['connectors', 'approve', 'enrollment'].includes(args[0]),
       'Use --require-incident-response when verifying a completed pilot');
-    if (requireLive) {
+    if (requireLive && args[0] !== 'verify-bundle') {
       assert.ok(values.authorization !== undefined && preflights,
         'Live pilot verification requires --authorization and both connector reports');
     }
@@ -303,25 +334,38 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       const review = checkPilotEnrollment(read(plan), readFileSync(values.authorization), preflights,
         verificationScope(read(verification)), requireLive);
       console.log(JSON.stringify(review));
+    } else if (args[0] === 'verify-bundle') {
+      const [, bundle, verification, ...extra] = args;
+      assert.ok(bundle && verification && !extra.length && Object.keys(values).every(key => key === 'require-live-evidence'),
+        'Usage: node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.json [--require-live-evidence]');
+      console.log(JSON.stringify(verifyPilotReviewBundle(read(bundle), verificationScope(read(verification)), requireLive)));
     } else {
-      const [plan, verification, baseline, pending, recovery, graph, pendingGraph, ...extra] = args;
+      const createBundle = args[0] === 'create-bundle';
+      const [plan, verification, baseline, pending, recovery, graph, pendingGraph, ...extra] = args.slice(createBundle ? 1 : 0);
       assert.ok(plan && verification && baseline && pending && recovery && graph && !extra.length,
-        'Usage: node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json [pending-graph.json] [--authorization FILE]');
-      const review = verifyPilotReview(read(plan), {
+        'Usage: node src/trust-pilot-review.mjs [create-bundle] approved-pilot.json verification.json baseline.json pending.json incident.json graph.json [pending-graph.json] [--authorization FILE]');
+      const enrollment = read(plan);
+      const scope = verificationScope(read(verification));
+      const evidence = {
         baseline: read(baseline), pending: read(pending), recovery: read(recovery), graph: read(graph),
         ...(pendingGraph && { pendingGraph: read(pendingGraph) }),
         ...(values.authorization !== undefined && { authorization: readFileSync(values.authorization) }),
         preflights,
         ...(values.cbom !== undefined && { cbomEvidence: { inventory: read(values.cbom), health: read(cbomHealth) } }),
         ...(impactFile !== undefined && { consumerImpact: read(impactFile) }),
-      }, verificationScope(read(verification)));
-      if (requireLive) {
-        assert.equal(review.evidenceClass, 'live-customer', 'Live pilot verification requires a signed live-customer enrollment');
-        assert.ok(review.connectorReview.ingressCorrelation === 'matched' && review.connectorReview.ownershipReady,
-          'Live pilot verification requires matched connector ingress and ownership');
+      };
+      if (createBundle) {
+        console.log(JSON.stringify(createPilotReviewBundle(enrollment, evidence, scope, requireLive)));
+      } else {
+        const review = verifyPilotReview(enrollment, evidence, scope);
+        if (requireLive) {
+          assert.equal(review.evidenceClass, 'live-customer', 'Live pilot verification requires a signed live-customer enrollment');
+          assert.ok(review.connectorReview.ingressCorrelation === 'matched' && review.connectorReview.ownershipReady,
+            'Live pilot verification requires matched connector ingress and ownership');
+        }
+        if (requireLive || requireResponse) assertPilotIncidentResponse(review.incidentMetrics);
+        console.log(JSON.stringify(review));
       }
-      if (requireLive || requireResponse) assertPilotIncidentResponse(review.incidentMetrics);
-      console.log(JSON.stringify(review));
     }
   } catch (error) {
     console.error(error.message.split('\n')[0]);
