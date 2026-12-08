@@ -209,6 +209,7 @@ jobs:
             TRUSTSPAN_ESTATE_SOAK_SECONDS=6 node test/control/estate-search.mjs --http --failover
             TRUSTSPAN_MONITORING_RESTORE_SOURCE="$GITHUB_SHA" \
               TRUSTSPAN_MONITORING_RESTORE_EVIDENCE="$RUNNER_TEMP/evidence/installed-monitoring-restore.json" \
+              TRUSTSPAN_FOOTPRINT_EVIDENCE="$RUNNER_TEMP/evidence/workflow-footprint" \
               TRUSTSPAN_MONITORING_RESTORE_SNAPSHOT="$RUNNER_TEMP/evidence/installed-monitoring-backup.sqlite" node test/release-backup.mjs
             node test/trust-decisions.mjs
             node test/trust-operations.mjs
@@ -266,6 +267,7 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm --pull never --network none --read-only \
+            --user "$(id -u):$(id -g)" \
             --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/evidence,dst=/proof,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/rsa-evidence,dst=/rsa,readonly" \
@@ -277,6 +279,9 @@ jobs:
               node test/control/verify-runtime-compromise.mjs /proof/installed-runtime-compromise.json "$1" --require-window-replay --require-operation-correlation
               node test/control/verify-monitoring-archive.mjs /proof/installed-monitoring-restore.json "$1" \
                 --require-incident-continuity --snapshot /proof/installed-monitoring-backup.sqlite
+              node src/trust-retention.mjs compare --verification /proof/workflow-footprint/verification.json \
+                --earlier /proof/workflow-footprint/earlier-footprint.json --later /proof/workflow-footprint/later-footprint.json \
+                --earlier-snapshot /proof/workflow-footprint/earlier.sqlite --later-snapshot /proof/workflow-footprint/later.sqlite
               node test/control/verify-delegated-action.mjs /proof/delegated-agent-action.json "$1" --require-verifier-receipts
               node test/control/verify-reload-drill.mjs /proof/process-reload-drill.json "$1" --require-ca-impact --require-workflow-outcome
               node test/control/verify-reload-drill.mjs /proof/installed-process-reload-drill.json "$1" --require-ca-impact --require-workflow-outcome
@@ -353,6 +358,11 @@ jobs:
           path: |
             ${{ runner.temp }}/evidence/installed-monitoring-restore.json
             ${{ runner.temp }}/evidence/installed-monitoring-backup.sqlite
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-workflow-footprint-fixture
+          path: ${{ runner.temp }}/evidence/workflow-footprint/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:

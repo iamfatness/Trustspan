@@ -14,6 +14,7 @@ import { verificationScope } from '../src/release-journal.mjs';
 import { approvalRequest, hash } from '../src/release-state.mjs';
 import { approveRestoration, restorationRequest, resumeRestoration, verifyMonitoringRestoreSet } from '../src/release-restore.mjs';
 import { ReleaseStore } from '../src/release-store.mjs';
+import { signGraphSnapshot, TrustGraph } from '../src/trust-graph.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
 import { RiskRecommendations } from '../src/trust-risk.mjs';
@@ -25,6 +26,7 @@ import { startEstateNotificationReceiver } from './control/estate-restore.mjs';
 const keys = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const observer = keys();
+const graphSourceSigner = keys();
 const approver = keys();
 const coordinator = keys();
 const manifest = { schemaVersion: 1, environment: 'staging', targetId: 'stage-east', topology: 'kubernetes-envoy',
@@ -34,7 +36,7 @@ const argo = { context: 'kind-test', namespace: 'argocd', application: 'stage-ea
   repoURL: 'http://git.fixture.svc/repo.git', path: 'stage-east', destinationNamespace: 'stage-east' };
 const verification = { manifest, mode: 'deploy', deploymentBinding: hash(argo), coordinatorKey: coordinator.publicKey, trust: {
   schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256, maxObservationAgeSeconds: 60,
-  maxApprovalAgeSeconds: 60, evidenceKeys: [observer.publicKey], approvalKeys: [approver.publicKey],
+  maxApprovalAgeSeconds: 60, evidenceKeys: [observer.publicKey, graphSourceSigner.publicKey], approvalKeys: [approver.publicKey],
 } };
 const scope = verificationScope(verification);
 const root = mkdtempSync(join(tmpdir(), 'trustspan-backup-'));
@@ -445,8 +447,26 @@ try {
   trust.observe(targetId, workflow.id, signedCheck(monitoringAt + 1, true), monitoringAt + 1);
   new TrustRollouts(store, trust);
   new RiskRecommendations(trust);
+  const graph = new TrustGraph(trust);
+  const graphSettings = graph.configure(targetId, workflow.id, 'operator', { version: workflow.version, revision: null, declared: [],
+    sources: ['checkout-runtime', 'checkout-secondary'].map(id => ({
+      id, kind: 'runtime', maxAgeSeconds: 60, signer: evidenceKeyId(graphSourceSigner.publicKey),
+    })) }, monitoringAt);
+  const [runtime, secondary] = graphSettings.sources;
+  const signSnapshot = (source, timestamp, coverage, edges) => signGraphSnapshot({ schemaVersion: 1, kind: 'trust-graph-source',
+    targetSha256: selected.targetSha256, workflow: workflow.id, version: workflow.version, source: source.id, enrollment: source.enrollment,
+    observedAt: new Date(timestamp).toISOString(), coverage, edges }, graphSourceSigner.privateKey);
+  const complete = signSnapshot(runtime, monitoringAt + 1, 'complete', [{
+    from: { kind: 'service', ref: entry.id, name: entry.name },
+    to: { kind: 'queue', ref: 'checkout-orders', name: 'Checkout orders' }, relation: 'publishes-to',
+  }]);
+  graph.observe(targetId, workflow.id, complete, monitoringAt + 1);
   const earlierBackup = join(root, 'earlier-evidence.sqlite');
   const earlierProof = await snapshotDatabase(database, earlierBackup);
+  const partial = signSnapshot(runtime, monitoringAt + 3, 'partial', []);
+  const unavailable = signSnapshot(secondary, monitoringAt + 3, 'unavailable', []);
+  graph.observe(targetId, workflow.id, partial, monitoringAt + 3);
+  graph.observe(targetId, workflow.id, unavailable, monitoringAt + 3);
   trust.observe(targetId, workflow.id, signedCheck(monitoringAt + 2, false), monitoringAt + 2);
   trust.observe(targetId, workflow.id, signedCheck(monitoringAt + 3, false), monitoringAt + 3);
   const opened = trust.incidentInbox([targetId], { target: '', state: 'open', owner: '', search: 'checkout', offset: 0 }).incidents[0];
@@ -551,12 +571,18 @@ try {
     '--snapshot', settled, '--sha256', settledProof.sha256, '--before', before], { encoding: 'utf8' });
   const report = JSON.parse(result);
   const profile = verifyEvidenceRetention(report, scope);
-  assert.equal(profile.profileVersion, 2);
+  assert.equal(profile.profileVersion, 3);
   assert.equal(profile.counts['workflow-checks'].all.records, 3);
   assert.deepEqual(profile.counts['advisory-decisions'].all, { records: 0, bytes: 0 });
   assert.equal(profile.counts['workflow-checks'].older.records, 2);
   assert.equal(profile.counts['incident-actions'].all.records, 2);
   assert.ok(!Object.hasOwn(profile.counts['incident-actions'], 'older'));
+  const bytes = document => Buffer.byteLength(JSON.stringify(document));
+  assert.deepEqual(profile.counts['graph-settings'], { all: { records: 1, bytes: bytes(graphSettings) } });
+  assert.deepEqual(profile.counts['graph-latest-snapshots'], {
+    all: { records: 2, bytes: bytes(partial) + bytes(unavailable) }, older: { records: 0, bytes: 0 },
+  });
+  assert.deepEqual(profile.counts['graph-complete-snapshots'], { all: { records: 1, bytes: bytes(complete) } });
   assert.ok(profile.storedPayloadBytes > profile.counts['workflow-checks'].all.bytes);
   const earlierReport = await profileEvidenceRetention({ snapshot: earlierBackup, sha256: earlierProof.sha256, before }, targets.get(targetId));
   const earlierPath = join(root, 'earlier-footprint.json');
@@ -581,6 +607,8 @@ try {
   assert.equal(comparison.countsDelta['workflow-checks'].all.records, 2);
   assert.equal(comparison.countsDelta['workflow-checks'].older.records, 1);
   assert.equal(comparison.countsDelta['incident-actions'].all.records, 2);
+  assert.deepEqual(comparison.countsDelta['graph-latest-snapshots'].older, { records: -1, bytes: -bytes(complete) });
+  assert.deepEqual(comparison.countsDelta['graph-complete-snapshots'].all, { records: 0, bytes: 0 });
   assert.ok(comparison.storedPayloadBytesDelta > 0);
   const verifiedComparison = JSON.parse(execFileSync(process.execPath, [...cli, 'compare', '--earlier', earlierPath,
     '--later', laterPath, '--verification', verificationPath, '--earlier-snapshot', earlierBackup, '--later-snapshot', settled], { encoding: 'utf8' }));
@@ -610,7 +638,15 @@ try {
   const differentTables = compareEvidenceRetention(seal(olderProfile, coordinator.privateKey), report, scope);
   assert.equal(differentTables.countsDelta['runtime-batches'], null);
   assert.equal(differentTables.storedPayloadBytesDelta, null);
-  const versionOne = openSignedEnvelope(earlierReport, 'trust-evidence-footprint', [scope.coordinator]).payload;
+  const versionTwo = openSignedEnvelope(earlierReport, 'trust-evidence-footprint', [scope.coordinator]).payload;
+  versionTwo.profileVersion = 2;
+  for (const family of ['graph-settings', 'graph-latest-snapshots', 'graph-complete-snapshots']) delete versionTwo.counts[family];
+  const previousProfile = seal(versionTwo, coordinator.privateKey);
+  assert.equal((await verifyEvidenceRetentionSnapshot(previousProfile, scope, earlierBackup)).snapshotVerified, true);
+  const mixedNew = compareEvidenceRetention(previousProfile, report, scope);
+  assert.equal(mixedNew.countsDelta['graph-latest-snapshots'], null);
+  assert.equal(mixedNew.storedPayloadBytesDelta, null);
+  const versionOne = structuredClone(versionTwo);
   delete versionOne.profileVersion;
   for (const family of ['rollout-promotion-decisions', 'rollout-dispatch-decisions', 'rollout-completions', 'advisory-decisions']) {
     delete versionOne.counts[family];
