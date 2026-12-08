@@ -133,12 +133,17 @@ try {
   // Discard the first receipt and recover the configured and served state without another reload.
   const readAfterReload = async (input, leaf) => {
     let result;
-    for (let attempt = 0; attempt < 20; attempt++) {
+    let consecutive = 0;
+    const deadline = Date.now() + 5000;
+    do {
       result = await inspect(input);
       const observed = openDeploymentReceipt(enrollment, result);
-      if (observed.configured?.leafSha256 === leaf && observed.served === leaf) return result;
-      await delay(75);
-    }
+      const matches = observed.execution === 'read-back' && observed.configured?.leafSha256 === leaf && observed.served === leaf;
+      consecutive = matches ? consecutive + 1 : 0;
+      // Wait for repeated fresh connections before using this reload as the next proposal's predecessor.
+      if (consecutive === 3) return result;
+      await delay(100);
+    } while (Date.now() < deadline);
     assert.fail('Configured and served leaves did not converge: ' + JSON.stringify(openDeploymentReceipt(enrollment, result)));
   };
   const recovered = await readAfterReload(first, replacement.leafSha256);
@@ -170,7 +175,7 @@ try {
   rejectedVersion = 'versions/' + failed.bundleSha256;
   const second = makeInput(replacement, failed, verified);
   const secondDispatch = openDeploymentReceipt(enrollment, await apply(second));
-  assert.notEqual(secondDispatch.execution, 'held', secondDispatch.reason);
+  assert.notEqual(secondDispatch.execution, 'held', JSON.stringify({ expectedBefore: replacement.leafSha256, ...secondDispatch }));
   const secondReceipt = await readAfterReload(second, failed.leafSha256);
   const held = prepareDeploymentReport(enrollment, second, secondReceipt,
     [await check(secondReceipt, 0), await check(secondReceipt, 1)]);
@@ -181,7 +186,7 @@ try {
   await assert.rejects(apply(makeInput(failed, original, held)), /Verify or roll back/);
   const rollback = makeInput(failed, replacement, null, held);
   const rollbackDispatch = openDeploymentReceipt(enrollment, await apply(rollback));
-  assert.notEqual(rollbackDispatch.execution, 'held', rollbackDispatch.reason);
+  assert.notEqual(rollbackDispatch.execution, 'held', JSON.stringify({ expectedBefore: failed.leafSha256, ...rollbackDispatch }));
   const restoredReceipt = await readAfterReload(rollback, replacement.leafSha256);
   const restored = prepareDeploymentReport(enrollment, rollback, restoredReceipt,
     [await check(restoredReceipt, 0), await check(restoredReceipt, 1)]);
