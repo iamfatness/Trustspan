@@ -192,6 +192,7 @@ function assertLivePilotInputs(approval, authorization, connectorReview) {
   assert.ok(authorization !== undefined && connectorReview, 'Live pilot verification requires the reviewed authorization and both connector reports');
   assert.ok(approval.destinations, 'Live pilot verification requires approved notification destinations');
   assert.ok(connectorReview.ciOwnership, 'Live pilot enrollment requires per-CI ServiceNow ownership records');
+  assert.ok(connectorReview.connectorOriginSha256, 'Live pilot enrollment requires both connector origins');
   assert.ok(approval.approvedOrder, 'Live pilot enrollment requires an approved test order and window');
   assert.ok(approval.approvedOrder.failureOperationSha256, 'Live pilot enrollment requires an approved failure operation');
 }
@@ -389,6 +390,11 @@ export function verifyPilotReview(plan, {
     'Supply a complete post-recovery dependency graph from the workflow entry');
   const service = (graph, ref) => graph.nodes.find(item => item.kind === 'service' && item.ref === ref);
   function verifyGraphRoute(graph) {
+    const origins = connectorReview?.connectorOriginSha256;
+    if (live) assert.ok(graph.connectorOriginSha256, 'The signed pilot graph is missing connector origin digests');
+    const connectorOriginsMatched = Boolean(origins && graph.connectorOriginSha256);
+    if (connectorOriginsMatched) assert.deepEqual(graph.connectorOriginSha256, origins,
+      'Signed pilot graph connector origins differ from the reviewed preflights');
     assert.equal(graph.root, service(graph, route.ingress.from.id)?.id, 'The signed graph must start at the approved workflow entry');
     const edges = Object.fromEntries(Object.entries(route).map(([role, path]) => {
       const from = service(graph, path.from.id);
@@ -400,13 +406,15 @@ export function verifyPilotReview(plan, {
       return [role, edge];
     }));
     assert.equal(service(graph, route.partner.to.id).owner?.id, enrollment.supportGroup);
-    return { edges, declaration: edges.partner.sources.find(source => source.kind === 'manual' && source.status === 'declared' && source.reference) };
+    return { edges, connectorOriginsMatched,
+      declaration: edges.partner.sources.find(source => source.kind === 'manual' && source.status === 'declared' && source.reference) };
   }
-  const { edges, declaration: manual } = verifyGraphRoute(graph);
+  const { edges, declaration: manual, connectorOriginsMatched: recoveryOriginsMatched } = verifyGraphRoute(graph);
   if (enrollment.manualDependency) assert.ok(manual, 'Missing signed operator declaration for the partner dependency');
   const internalObserverGap = reviewInternalObserverGap(graph, edges.internal, paths.internal, finalCheck, closure.at, scope);
 
   let pendingTraceCoverage;
+  let pendingOriginsMatched = false;
   if (pendingGraph) {
     const { graph: during, input } = signed(pendingGraph, 'trust-graph-impact');
     verifyScope(during);
@@ -418,7 +426,8 @@ export function verifyPilotReview(plan, {
     assert.equal(during.traceCoverage?.status, 'unknown', 'The pending dependency graph is missing incomplete trace coverage');
     assert.ok(Date.parse(during.traceCoverage.at) + during.maxAgeSeconds * 1000 > Date.parse(during.at),
       'The pending trace coverage observation is stale');
-    const { declaration } = verifyGraphRoute(during);
+    const { declaration, connectorOriginsMatched } = verifyGraphRoute(during);
+    pendingOriginsMatched = connectorOriginsMatched;
     if (enrollment.manualDependency) {
       assert.ok(declaration && declaration.reference === manual.reference && declaration.at <= waiting.at,
         'The same signed partner declaration must cover the pending order and recovery');
@@ -450,6 +459,7 @@ export function verifyPilotReview(plan, {
   }
 
   let certificateImpact;
+  let impactOriginsMatched = true;
   if (consumerImpact) {
     assert.ok(cbomCoverage, 'Pilot consumer impact requires verified CBOM coverage');
     const { graph: impactGraph, input, result } = signed(consumerImpact, 'trust-graph-impact');
@@ -457,7 +467,7 @@ export function verifyPilotReview(plan, {
     assert.ok(input.direction === 'consumers' && result.rootAffected, 'Supply a reverse impact query that reaches the pilot workflow');
     assert.equal(impactGraph.monitoringSince, graph.monitoringSince, 'Reverse impact belongs to another monitoring session');
     assert.equal(impactGraph.maxAgeSeconds, graph.maxAgeSeconds, 'Reverse impact uses a different observer freshness window');
-    verifyGraphRoute(impactGraph);
+    impactOriginsMatched = verifyGraphRoute(impactGraph).connectorOriginsMatched;
     const healthAt = Date.parse(cbomCoverage.healthAt);
     const graphAt = Date.parse(impactGraph.at);
     assert.ok(graphAt >= healthAt && graphAt < healthAt + cbomCoverage.freshnessSeconds * 1000,
@@ -496,6 +506,7 @@ export function verifyPilotReview(plan, {
     ...(authorization !== undefined && { authorizationRecordVerified: true }),
     ...(approval?.preflightSha256 && { preflightSha256: approval.preflightSha256, connectorPreflightsVerified: Boolean(connectorReview) }),
     ...(connectorReview && { connectorReview: { ...connectorReview, ...connectorEntry } }),
+    ...(recoveryOriginsMatched && pendingOriginsMatched && impactOriginsMatched && { connectorOriginsVerified: true }),
     ...(pathOwnership && { pathOwnership }),
     version: enrollment.version, policy: enrollment.policy, supportGroup: enrollment.supportGroup, incident: incident.id,
     orderAcknowledgedAt: recovered.outcome.observedAt, recoveryVerifiedAt: closure.at, manualDependencyRecorded: Boolean(manual),

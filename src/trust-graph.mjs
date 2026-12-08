@@ -512,6 +512,7 @@ export class TrustGraph {
     const nodeIds = new Set([rootId, ...selected.flatMap(edge => [edge.from, edge.to])]);
     const published = { targetSha256: context.targetSha256, workflow: id, version: workflow.version, policy: context.policy, root: rootId,
       maxAgeSeconds: workflow.maxAgeSeconds, monitoringSince: workflow.monitoringSince ?? null,
+      ...(topology.connectorOriginSha256 && { connectorOriginSha256: topology.connectorOriginSha256 }),
       ...(traceCoverage && { traceCoverage }),
       owner: draft?.entry.ci?.support ?? workflow.entry.ci.support,
       nodes: [...nodes.values()].filter(node => nodeIds.has(node.id)).sort((a, b) => a.id.localeCompare(b.id)),
@@ -614,6 +615,11 @@ export function verifyGraphImpact(payload, scope) {
   assert.match(graph.version, sha256);
   const now = Date.parse(at);
   assert.ok(validTime(at) && graph.edges.length <= limits.collected);
+  if (Object.hasOwn(graph, 'connectorOriginSha256')) {
+    requireShape(graph.connectorOriginSha256, ['dynatrace', 'serviceNow']);
+    assert.match(graph.connectorOriginSha256.dynatrace, sha256);
+    assert.match(graph.connectorOriginSha256.serviceNow, sha256);
+  }
   if (graph.traceCoverage) {
     requireShape(graph.traceCoverage, ['status', 'reason', 'at']);
     assert.equal(graph.traceCoverage.status, 'unknown');
