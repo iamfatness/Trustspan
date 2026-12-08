@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
@@ -208,11 +208,57 @@ export function verifyArtifactRecovery(report, expectedSource) {
     ...(report.rollbackInventory && { rollbackInventoryVerified: true }) };
 }
 
+export function verifyShortCertificateRenewal(report, expectedSource) {
+  checkManifest(report, 'short-certificate-renewal', expectedSource);
+  assert.equal(report.evidenceClass, 'fixture');
+  const scope = verificationScope(report.verification);
+  const { manifest } = report;
+  assert.equal(manifest.target, scope.selected.targetId);
+  const verified = verifyTrustExport(report.completion, 'certificate-renewal-completion', scope);
+  assert.ok(verified.deadlineMet && verified.replacementValiditySeconds < verified.predecessorValiditySeconds,
+    'The renewal must complete before expiry with a shorter-validity replacement');
+  const { issuerEvidence } = signed(report.completion, 'certificate-renewal-completion', scope);
+  const checkpoints = [report.providerOnly, report.applicationFailed, issuerEvidence].map(document => {
+    const result = verifyTrustExport(document, 'issuer-action-report', scope);
+    assert.equal(result.issuer, 'provider-applied');
+    const { proposal, providerResult, observations, at } = signed(document, 'issuer-action-report', scope);
+    assert.equal(proposal.id, verified.issuerActionId);
+    assert.equal(providerResult.fingerprint, verified.replacementFingerprint);
+    const match = observations.find(item => item.workflow === manifest.workflow && item.version === manifest.version && item.policy === manifest.policy);
+    const path = match?.paths.find(item => item.path.id === manifest.path);
+    assert.ok(path, 'Renewal checkpoint is outside the enrolled workflow and policy');
+    const check = pathChecks(path).find(item => (item.vantage ?? null) === null);
+    assert.ok(check, 'Renewal checkpoint omits the required client check');
+    const observation = check.evidence && openSignedEnvelope(check.evidence, 'workflow-check', scope.trust.evidenceKeys).payload;
+    return { client: result.client, at, observation };
+  });
+  const [issued, failed, recovered] = checkpoints;
+  assert.ok(issued.at < failed.at && failed.at < recovered.at, 'Renewal checkpoints are out of order');
+  assert.equal(issued.client, 'unverified');
+  assert.equal(issued.observation, null, 'Issued-only checkpoint already includes a client observation');
+  assert.equal(failed.client, 'unverified');
+  assert.equal(recovered.client, 'verified');
+  for (const checkpoint of [failed, recovered]) {
+    assert.equal(checkpoint.observation.identitySha256, verified.replacementFingerprint);
+    assert.equal(checkpoint.observation.trust, 'accepted');
+  }
+  assert.equal(failed.observation.operation, 'failed');
+  assert.equal(recovered.observation.operation, 'passed');
+  return { scenario: report.scenario, evidenceClass: report.evidenceClass, workflow: manifest.workflow,
+    predecessorValiditySeconds: verified.predecessorValiditySeconds, replacementValiditySeconds: verified.replacementValiditySeconds,
+    shorterLifetimeVerified: true, heldOnFailedOperation: true, deadlineMet: true, completionVerified: true };
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const [directory, source, flag, ...extra] = process.argv.slice(2);
-  assert.ok(directory && (!flag || flag === '--require-signed-cbom') && !extra.length,
-    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit [--require-signed-cbom]]');
+  const [directory, source, ...flags] = process.argv.slice(2);
+  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal'].includes(flag)),
+    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal]');
   const read = name => JSON.parse(readFileSync(join(directory, name), 'utf8'));
-  console.log(JSON.stringify(verifyEmergencyRotation(read('emergency-rotation.json'), source, { requireSignedCbom: Boolean(flag) })));
+  const requireSignedCbom = flags.includes('--require-signed-cbom');
+  console.log(JSON.stringify(verifyEmergencyRotation(read('emergency-rotation.json'), source, { requireSignedCbom })));
   console.log(JSON.stringify(verifyArtifactRecovery(read('artifact-recovery.json'), source)));
+  const renewal = 'short-certificate-renewal.json';
+  if (flags.includes('--require-short-renewal') || existsSync(join(directory, renewal))) {
+    console.log(JSON.stringify(verifyShortCertificateRenewal(read(renewal), source)));
+  }
 }

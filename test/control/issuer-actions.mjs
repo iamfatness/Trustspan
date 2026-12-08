@@ -243,7 +243,8 @@ extendedKeyUsage = serverAuth
       '-addext', 'subjectAltName=DNS:' + san, '-keyout', name + '.key', '-out', name + '.csr');
     if (name !== 'broader') {
       const now = Date.now();
-      const validity = name === 'prior' ? ['-startdate', caDate(now - 7 * 86400000), '-enddate', caDate(now + 23 * 3600000)] : [];
+      const validity = ['prior', 'digi-prior'].includes(name) ?
+        ['-startdate', caDate(now - 7 * 86400000), '-enddate', caDate(now + 23 * 3600000)] : [];
       openssl('ca', '-batch', '-config', 'ca.cnf', '-in', name + '.csr', '-out', name + '.pem', '-notext', ...validity);
     }
   }
@@ -362,7 +363,21 @@ extendedKeyUsage = serverAuth
   assert.deepEqual(delivered, ['/payments']);
   assert.equal(signCalls, 0);
   await assert.rejects(restarted.propose(target, { ...operator, id: 'another-operator' }, job.id, { csr: renew.csr }), /enrolled owner/);
-  const requested = await restarted.propose(target, operator, job.id, { csr: renew.csr });
+  db.exec("CREATE TEMP TRIGGER fail_renewal_link BEFORE UPDATE ON trust_certificate_renewal_jobs " +
+    "BEGIN SELECT RAISE(ABORT, 'fixture renewal link write failed'); END");
+  try {
+    await assert.rejects(restarted.propose(target, operator, job.id, { csr: renew.csr }), /fixture renewal link write failed/);
+  } finally {
+    db.exec('DROP TRIGGER fail_renewal_link');
+  }
+  assert.equal(restarted.view(target).jobs[0].actionId, null);
+  assert.ok(!actions.list(target).some(row => row.proposal.action === 'renew' && row.proposal.fingerprint === priorFingerprint),
+    'A failed job write must roll back its issuer request');
+  const requestsForJob = await Promise.allSettled([restarted, renewals].map(scheduler =>
+    scheduler.propose(target, operator, job.id, { csr: renew.csr })));
+  assert.equal(requestsForJob.filter(result => result.status === 'fulfilled').length, 1);
+  assert.match(requestsForJob.find(result => result.status === 'rejected').reason.message, /already has an issuer request/);
+  const requested = requestsForJob.find(result => result.status === 'fulfilled').value;
   assert.equal(restarted.view(target).jobs[0].status, 'pending');
   assert.equal(restarted.view(target).jobs[0].actionId, requested.proposal.id);
   await assert.rejects(restarted.propose(target, operator, job.id, { csr: renew.csr }), /already has an issuer request/);
@@ -402,6 +417,7 @@ extendedKeyUsage = serverAuth
   successorResponse = 'checkout rejected';
   const failedCheckout = await probe(servers[1]);
   assert.equal(failedCheckout.identitySha256, successorFingerprint);
+  const blockedByApplication = actions.report(target, requested.proposal.id);
   assert.equal(renewals.view(target).jobs[0].status, 'issued-awaiting-client');
   assert.throws(() => renewals.configure(target, operator, advance), /Verify the renewed leaf/);
   assert.throws(() => renewals.evidence(target, job.id), /no signed renewal completion record/);
@@ -463,6 +479,20 @@ extendedKeyUsage = serverAuth
     nextSchedule: { ...wrongSchedule, revision: hash({ value: wrongSchedule, prior: renewalPolicy.revision }) },
   }, coordinator.privateKey);
   assert.throws(() => verifyTrustExport(wrongReplacement, 'certificate-renewal-completion', scope), /issued a different replacement/);
+  const { revision: discardedRevision, ...wrongDates } = completedPayload.nextSchedule;
+  wrongDates.expiresAt = new Date(Date.parse(wrongDates.expiresAt) + 3_600_000).toISOString();
+  assert.throws(() => verifyTrustExport(seal({ ...completedPayload,
+    nextSchedule: { ...wrongDates, revision: hash({ value: wrongDates, prior: renewalPolicy.revision }) },
+  }, coordinator.privateKey), 'certificate-renewal-completion', scope), /Replacement schedule expiry differs from the signed certificate/);
+  const impossibleWindow = { ...completedPayload.priorSchedule, escalationAt: completedPayload.priorSchedule.dueAt };
+  assert.throws(() => verifyTrustExport(seal({ ...completedPayload, priorSchedule: impossibleWindow }, coordinator.privateKey),
+    'certificate-renewal-completion', scope), /Renewal escalation differs from the scheduled window/);
+  if (process.env.TRUSTSPAN_SHORT_RENEWAL_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_SHORT_RENEWAL_EVIDENCE, JSON.stringify({
+    schemaVersion: 1, scenario: 'short-certificate-renewal', evidenceClass: 'fixture',
+    sourceRevision: process.env.GITHUB_SHA ?? execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+    verification, manifest: { workflow: workflow.id, version: workflow.version, path: edge.id, policy, target },
+    providerOnly: priorDeploy.evidence, applicationFailed: blockedByApplication.evidence, completion,
+  }, null, 2) + '\n');
   assert.doesNotMatch(JSON.stringify([renewed, revoked]), /fixture-actions|fixture-inventory|PRIVATE KEY|BEGIN CERTIFICATE REQUEST/);
   if (process.env.TRUSTSPAN_ISSUER_ACTION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ISSUER_ACTION_EVIDENCE, JSON.stringify({
     scope: 'Local Vault response fixture, disposable CA, real HTTPS and CRL validation',
@@ -518,7 +548,10 @@ extendedKeyUsage = serverAuth
   const digiFingerprint = digest(new X509Certificate(read('digi-prior.pem')).raw);
   const ask = { provider: 'certcentral', action: 'renew', fingerprint: digiFingerprint, csr: read('digi-next.csr'),
     reason: 'Reissue the checkout leaf using the existing certificate order' };
-  const reissue = await actions.propose(target, operator, ask);
+  const digiSchedule = renewals.configure(target, operator, { lineage: 'checkout-certcentral', provider: 'certcentral',
+    fingerprint: digiFingerprint, leadHours: 26, escalationHours: 25, revision: null });
+  const digiJob = renewals.view(target).jobs.find(item => item.lineage === digiSchedule.lineage);
+  const reissue = await renewals.propose(target, operator, digiJob.id, { csr: ask.csr });
   const requestId = reissue.proposal.id;
   actions.approve(target, requestId, approver, signed(reissue));
   division = 42;
@@ -602,6 +635,12 @@ extendedKeyUsage = serverAuth
     assert.equal(report.client, 'verified');
     assert.equal(verifyTrustExport(report.evidence, 'issuer-action-report', scope).client, 'verified');
   }
+  renewals.configure(target, operator, { lineage: digiSchedule.lineage, provider: digiSchedule.provider,
+    fingerprint: service.identitySha256, leadHours: digiSchedule.leadHours, escalationHours: digiSchedule.escalationHours,
+    revision: digiSchedule.revision });
+  const digiCompletion = verifyTrustExport(renewals.evidence(target, digiJob.id), 'certificate-renewal-completion', scope);
+  assert.equal(digiCompletion.issuerActionId, requestId);
+  assert.equal(digiCompletion.deadlineMet, true);
   assert.doesNotMatch(JSON.stringify([digiRenewed, digiRevoked]), /fixture-digi-write|fixture-digi-read|private@fixture.invalid|PRIVATE KEY|BEGIN CERTIFICATE REQUEST/);
   if (process.env.TRUSTSPAN_DIGICERT_ACTION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_DIGICERT_ACTION_EVIDENCE, JSON.stringify({
     scope: 'Local CertCentral response fixture, disposable CA, real HTTPS and signed CRL validation', verification,

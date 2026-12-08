@@ -219,9 +219,22 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     const predecessor = new X509Certificate(providerResult.originalCertificate);
     const replacement = new X509Certificate(providerResult.certificate);
     const predecessorExpiresAt = predecessor.validToDate.toISOString();
+    const replacementExpiresAt = replacement.validToDate.toISOString();
+    assert.equal(prior.expiresAt, predecessorExpiresAt, 'Predecessor schedule expiry differs from the signed certificate');
+    assert.equal(next.expiresAt, replacementExpiresAt, 'Replacement schedule expiry differs from the signed certificate');
+    for (const schedule of [prior, next]) {
+      const expiry = Date.parse(schedule.expiresAt);
+      const { leadHours, escalationHours } = schedule;
+      assert.ok(Number.isSafeInteger(leadHours) && leadHours >= 2 && leadHours <= 2160 &&
+        Number.isSafeInteger(escalationHours) && escalationHours >= 1 && escalationHours < leadHours,
+      'Invalid renewal schedule window');
+      assert.equal(schedule.dueAt, new Date(expiry - leadHours * 3_600_000).toISOString(), 'Renewal due time differs from scheduled lead time');
+      assert.equal(schedule.escalationAt, new Date(expiry - escalationHours * 3_600_000).toISOString(),
+        'Renewal escalation differs from the scheduled window');
+    }
     return { kind, jobId, lineage: prior.lineage, owner: prior.owner, issuerActionId: proposal.id,
       predecessorFingerprint: prior.fingerprint, replacementFingerprint: next.fingerprint, predecessorExpiresAt,
-      replacementExpiresAt: replacement.validToDate.toISOString(),
+      replacementExpiresAt,
       predecessorValiditySeconds: (predecessor.validToDate - predecessor.validFromDate) / 1000,
       replacementValiditySeconds: (replacement.validToDate - replacement.validFromDate) / 1000,
       completedAt: at, deadlineMet: Date.parse(at) < Date.parse(predecessorExpiresAt), nextScheduleRevision: revision };

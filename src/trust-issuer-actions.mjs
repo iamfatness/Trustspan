@@ -892,12 +892,14 @@ export class IssuerActions {
     });
   }
 
-  async propose(target, principal, input, now = Date.now()) {
+  async propose(target, principal, input, now = Date.now(), onPersist) {
     assert.equal(principal.role, 'operator', 'Operator access is required');
     assert.ok(input && typeof input === 'object', 'Enter an issuer action request');
     assert.match(input.provider, identifier);
     assert.ok(typeof input.reason === 'string' && input.reason.trim().length >= 10 && input.reason.length <= 1200, 'Record the certificate change reason');
     const { provider, access } = this.#connection(target, input.provider);
+    if (onPersist) assert.ok(input.action === 'renew' && ['vault-pki', 'digicert'].includes(provider.config.kind),
+      'Scheduled renewal requires an enrolled Vault or CertCentral issuer');
     if (provider.config.kind === 'vault-pki' && input.action === 'issue') return this.#proposeVaultIssuance(target, principal, input, provider, access);
     if (provider.config.kind === 'digicert' && input.action === 'issue') return this.#proposeDigiInitial(target, principal, input, provider, access);
     assert.match(input.fingerprint, sha256);
@@ -968,7 +970,9 @@ export class IssuerActions {
         serial: providerIntent ? old.leaf.serialNumber : record.externalId,
         operator: principal.id, reason: input.reason.trim(), at: date(now), replacement, ttlHours: replacement ? access.ttlHours ?? null : null,
         signingRole: replacement ? access.role ?? null : null, impact, ...providerIntent };
-      return this.#insertAction(target, body, input.csr);
+      const request = this.#insertAction(target, body, input.csr);
+      if (onPersist) onPersist(request);
+      return request;
     });
   }
 

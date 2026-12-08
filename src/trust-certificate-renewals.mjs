@@ -255,16 +255,17 @@ export class CertificateRenewals {
     assert.equal(enrolled.access.revision, policy.accessRevision, 'Re-enroll the renewal schedule after changing issuer permissions');
     this.proposing.add(id);
     try {
-      const result = await this.actions.propose(target, principal, { provider: job.provider, action: 'renew',
-        fingerprint: job.fingerprint, reason: 'Scheduled certificate renewal for ' + job.lineage + ' (' + id + ')', csr: input.csr });
-      return this.trust.transaction(() => {
+      return await this.actions.propose(target, principal, { provider: job.provider, action: 'renew',
+        fingerprint: job.fingerprint, reason: 'Scheduled certificate renewal for ' + job.lineage + ' (' + id + ')', csr: input.csr }, now, request => {
+        const enrolledPolicy = this.#policy(scope, job.lineage);
+        assert.equal(enrolledPolicy?.revision, policy.revision, 'Renewal policy changed while preparing the issuer request');
+        assert.equal(request.proposal.providerRevision, policy.providerRevision, 'Issuer connection changed while preparing the renewal');
+        assert.equal(request.proposal.accessRevision, policy.accessRevision, 'Issuer permissions changed while preparing the renewal');
         const current = this.#job(scope, id);
-        if (!current.attempts.includes(result.proposal.id)) {
-          current.attempts.push(result.proposal.id);
-          this.db.prepare('UPDATE trust_certificate_renewal_jobs SET document=? WHERE scope=? AND id=?')
-            .run(JSON.stringify(current), scope, id);
-        }
-        return result;
+        assert.deepEqual(current.attempts, job.attempts, 'This renewal job already has an issuer request');
+        current.attempts.push(request.proposal.id);
+        this.db.prepare('UPDATE trust_certificate_renewal_jobs SET document=? WHERE scope=? AND id=?')
+          .run(JSON.stringify(current), scope, id);
       });
     } finally { this.proposing.delete(id); }
   }

@@ -91,13 +91,13 @@ jobs:
           node test/control/verify-rsa-matrix.mjs rsa "$GITHUB_SHA"
           node test/control/verify-partner-outage.mjs rehearsal/partner-order-outage.json "$GITHUB_SHA" --require-approved-destinations
           node test/control/verify-delegated-action.mjs rehearsal/delegated-agent-action.json "$GITHUB_SHA" --require-verifier-receipts
-          node test/control/verify-recovery-scenarios.mjs rehearsal "$GITHUB_SHA" --require-signed-cbom
+          node test/control/verify-recovery-scenarios.mjs rehearsal "$GITHUB_SHA" --require-signed-cbom --require-short-renewal
           node test/control/verify-reload-drill.mjs rehearsal/process-reload-drill.json "$GITHUB_SHA"
           node test/control/verify-pinned-consumer.mjs rehearsal/pinned-consumer-reload.json "$GITHUB_SHA"
           node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA" --require-cohort-readiness
           node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA" --require-cache-evidence
           node test/control/verify-graph-source-refresh.mjs rehearsal/graph-source-refresh.json "$GITHUB_SHA"
-          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json process-reload-drill.json pinned-consumer-reload.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json)
+          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json short-certificate-renewal.json process-reload-drill.json pinned-consumer-reload.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json)
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
           printf '%s\n' "$GITHUB_SHA" > dist/SOURCE_COMMIT
           (cd dist && sha256sum SOURCE_COMMIT *.tar.gz *.tgz *.zip *.spdx.json > SHA256SUMS)
@@ -201,7 +201,7 @@ jobs:
             mkdir -p "$RUNNER_TEMP/evidence/installed-recovery-scenarios"
             TRUSTSPAN_ARTIFACT_EVIDENCE="$RUNNER_TEMP/evidence/installed-recovery-scenarios/artifact-recovery.json" node test/control/artifact-admission.mjs
             TRUSTSPAN_ROTATION_EVIDENCE="$RUNNER_TEMP/evidence/installed-recovery-scenarios/emergency-rotation.json" node test/control/emergency-rotation.mjs
-            node test/control/issuer-actions.mjs
+            TRUSTSPAN_SHORT_RENEWAL_EVIDENCE="$RUNNER_TEMP/evidence/installed-recovery-scenarios/short-certificate-renewal.json" node test/control/issuer-actions.mjs
             sudo "$(command -v node)" test/control/nginx-deployment.mjs
             sudo "$(command -v node)" test/control/nginx-deployment.mjs --apache
             node test/control/bigip-deployment.mjs
@@ -264,8 +264,8 @@ jobs:
               node test/control/verify-federated-refresh.mjs /proof/installed-federated-verifier-refresh.json "$1" --require-cache-evidence
               node test/control/verify-graph-source-refresh.mjs /proof/graph-source-refresh.json "$1"
               node test/control/verify-graph-source-refresh.mjs /proof/installed-graph-source-refresh.json "$1"
-              node test/control/verify-recovery-scenarios.mjs /proof "$1" --require-signed-cbom
-              node test/control/verify-recovery-scenarios.mjs /proof/installed-recovery-scenarios "$1" --require-signed-cbom
+              node test/control/verify-recovery-scenarios.mjs /proof "$1" --require-signed-cbom --require-short-renewal
+              node test/control/verify-recovery-scenarios.mjs /proof/installed-recovery-scenarios "$1" --require-signed-cbom --require-short-renewal
             ' offline-verification "$GITHUB_SHA"
       - name: Verify and store the signed coordinator upgrade evidence
         run: |

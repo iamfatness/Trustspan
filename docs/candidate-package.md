@@ -197,6 +197,14 @@ Each target's signed CycloneDX snapshots tie the predecessor and successor certi
 node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(cat /path/to/SOURCE_COMMIT)" --require-signed-cbom
 ```
 
+## Verify a shorter certificate lifetime
+
+Newer packages include `short-certificate-renewal.json`. The release workflow reproduces it from the extracted CLI and verifies both copies with networking disabled. This is **fixture** evidence from a Vault response fixture and a real local HTTPS checkout. It shows that the successor was issued and accepted by TLS, the schedule held while checkout failed, and the shorter-validity leaf completed checkout before the predecessor expired. [Renewal schedule and evidence](trust-operations.md#schedule-a-certificate-renewal) · [Certificate delivery plan](certificate-deployment-plan.md)
+
+```sh
+node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(cat /path/to/SOURCE_COMMIT)" --require-short-renewal
+```
+
 ## Measure emergency retirement offline
 
 Use the signed rollout export and the trusted verification configuration for each target. Pass the coordinator that signed the rollout first.

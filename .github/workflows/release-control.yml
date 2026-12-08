@@ -127,7 +127,10 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/recovery-scenarios"
           node test/control/artifact-admission.mjs
-      - run: node test/control/issuer-actions.mjs
+      - name: Reproduce a shorter certificate lifetime and verified renewal
+        env:
+          TRUSTSPAN_SHORT_RENEWAL_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/short-certificate-renewal.json
+        run: node test/control/issuer-actions.mjs
       - run: node test/control/windows-fleet.mjs
       - run: node test/control/managed-keys.mjs
       - run: node test/control/aws-kms.mjs
@@ -149,7 +152,7 @@ jobs:
           TRUSTSPAN_ROTATION_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/emergency-rotation.json
         run: |
           node test/control/emergency-rotation.mjs
-          node test/control/verify-recovery-scenarios.mjs "$RUNNER_TEMP/recovery-scenarios" "$GITHUB_SHA" --require-signed-cbom
+          node test/control/verify-recovery-scenarios.mjs "$RUNNER_TEMP/recovery-scenarios" "$GITHUB_SHA" --require-signed-cbom --require-short-renewal
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-recovery-scenarios
