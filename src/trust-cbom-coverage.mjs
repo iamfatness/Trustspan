@@ -4,10 +4,52 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash } from './release-state.mjs';
-import { cbomReference, cbomTlsComponents } from './trust-cbom.mjs';
+import { cbomReference, cbomSshComponents, cbomTlsComponents, isSshHostKeyRef } from './trust-cbom.mjs';
 import { sshOperation } from './trust-ssh.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
+
+function verifySshAsset(scope, expected, components) {
+  const actual = components.get(expected['bom-ref']);
+  const attributes = expected.cryptoProperties.relatedCryptoMaterialProperties;
+  const message = 'CBOM SSH component details differ from signed health';
+  if (!isSshHostKeyRef(expected['bom-ref']) || attributes.size != null) {
+    assert.deepEqual(actual, expected, message);
+    return;
+  }
+  // A raw pin and a certificate subject can reference the same key across enrolled paths.
+  assert.equal(actual?.type, expected.type, message);
+  assert.equal(actual.name, expected.name, message);
+  const material = actual.cryptoProperties?.relatedCryptoMaterialProperties;
+  assert.equal(actual.cryptoProperties?.assetType, expected.cryptoProperties.assetType, message);
+  assert.equal(material?.type, attributes.type, message);
+  if (attributes.algorithmRef) {
+    const algorithm = components.get(attributes.algorithmRef);
+    const detail = material.size == null ? {} : { 'public-key-bits': material.size };
+    assert.ok(algorithm && material.algorithmRef === cbomReference(scope, 'algorithm',
+      { purpose: 'ssh-host-public-key', value: algorithm.name, detail }) && components.get(material.algorithmRef)?.name === algorithm.name,
+    message);
+  }
+}
+
+function verifySshCoverage({ scope, endpoint, observation, observedAt, properties, used, components }) {
+  const sshProperties = properties.filter(item => item.name.startsWith('trustspan:ssh-'));
+  const sshUses = used.filter(ref => ref.startsWith('urn:trustspan:ssh-') ||
+    components.get(ref)?.cryptoProperties?.protocolProperties?.type === 'ssh' ||
+    components.get(ref)?.properties?.some(item => item.name === 'trustspan:use' && item.value.startsWith('ssh-')));
+  if (!endpoint) {
+    assert.ok(!sshProperties.length && !sshUses.length, 'CBOM claims SSH on a path without signed SSH enrollment');
+    return null;
+  }
+  const projection = cbomSshComponents(scope, endpoint, observation, observedAt);
+  const entries = items => new Map(items.map(({ name, value }) => [name, value]));
+  assert.equal(entries(sshProperties).size, sshProperties.length, 'Duplicate CBOM SSH property');
+  assert.deepEqual(entries(sshProperties), entries(projection.properties), 'CBOM SSH pins, checks, or provenance differ from signed health');
+  assert.deepEqual([...sshUses].sort(), [...projection.uses].sort(), 'CBOM SSH runtime dependencies differ from signed health');
+  for (const component of projection.assets) verifySshAsset(scope, component, components);
+  return { hostTrust: observation?.hostTrust ?? 'unverified', userTrust: observation?.userTrust ?? 'unverified',
+    ...(observation && { observedAt }) };
+}
 
 export function verifyCbomCoverage(inventory, health, scope, now = Date.now()) {
   function verify(document, kind) {
@@ -40,10 +82,13 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now()) {
 
     const sameObservation = check.evidence && Date.parse(check.expiresAt) > millis;
     const transport = sameObservation ? check.transport : null;
-    const ssh = snapshot.vantages?.[binding.path]?.find(item => item.id === check.vantage)?.endpoint?.operation === sshOperation;
+    const endpoint = snapshot.requiredLocations?.[binding.path]?.find(item => item.id === check.vantage)?.endpoint;
+    const ssh = endpoint?.operation === sshOperation;
     const tlsCoverage = transport ? 'observed' : ssh ? 'not-applicable' : 'unknown';
     assert.equal(property('tls-coverage'), tlsCoverage, 'CBOM TLS coverage differs from signed health');
     const uses = dependencies.get(pathRef) ?? [];
+    const sshCoverage = verifySshCoverage({ scope: targetSha256, endpoint: ssh ? endpoint : null,
+      observation: sameObservation ? check.ssh : null, observedAt: check.observedAt, properties: service.properties, used: uses, components });
     const tlsUses = uses.filter(reference => reference.startsWith('urn:trustspan:tls:') ||
       components.get(reference)?.cryptoProperties?.protocolProperties?.type === 'tls');
     if (transport) {
@@ -71,12 +116,16 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now()) {
     }
     return { path: binding.path, observer: check.vantage ?? null, supportGroup: item.owner?.id ?? null,
       ownerSource: item.ownerSource ?? null, tlsCoverage,
+      ...(sshCoverage && { ssh: sshCoverage }),
       ...(transport && { observedAt: check.observedAt, certificateSha256: check.identitySha256, transport }) };
   }));
+  const sshPairs = pairs.filter(pair => pair.ssh);
   return { targetSha256, environment: scope.selected.environment, workflow: snapshot.workflow, workflowRevision: snapshot.version,
     policy: snapshot.policy, at, healthAt: snapshot.at, freshnessSeconds, requiredPairs: pairs.length,
     observedPairs: pairs.filter(pair => pair.tlsCoverage === 'observed').length,
     unknownPairs: pairs.filter(pair => pair.tlsCoverage === 'unknown').length, pairs,
+    ...(sshPairs.length && { sshRequiredPairs: sshPairs.length, sshHostVerifiedPairs: sshPairs.filter(pair => pair.ssh.hostTrust === 'verified').length,
+      sshUserVerifiedPairs: sshPairs.filter(pair => pair.ssh.userTrust === 'accepted').length }),
     evidenceSha256: { inventory: hash(inventory), health: hash(health) } };
 }
 
