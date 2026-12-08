@@ -560,6 +560,12 @@ try {
   const backupMetrics = verifyIncidentMetrics(backupRouting, verificationScope(verification));
   assert.equal(backupMetrics.openingNoticeBackup.reason, 'primary-unavailable');
   assert.equal(backupMetrics.recoveryNoticeBackup.reason, 'incident-follow-up');
+  const failedPrimary = backupMetrics.openingNoticeRoutes.find(item => item.name === 'payments-on-call');
+  const acceptedBackup = backupMetrics.openingNoticeRoutes.find(item => item.name === 'incident-backup');
+  assert.equal(failedPrimary.status, 'destination-rejected');
+  assert.equal(failedPrimary.deliveredAt, null);
+  assert.equal(acceptedBackup.deliveryId, backupMetrics.openingNoticeBackup.deliveryId);
+  assert.equal(acceptedBackup.status, 'delivered');
   assert.deepEqual(routedReceipts.filter(item => item.event.id === backupIncident.id && item.route === 'incident-backup')
     .map(item => item.event.kind), ['trust-incident-opened', 'trust-incident-reassigned', 'trust-incident-recovered']);
   assert.equal((await request(access, incidentEndpoint, { ...reassignment, request: randomUUID(), group: ciId(paymentsSupport),
@@ -573,6 +579,11 @@ try {
     assert.equal(receipt.endpointSha256, incidentDestinationFingerprint(origin + '/route/incident-backup'));
     assert.equal(receipt.deliveryId, notice.backup.deliveryId);
   }
+  const wrongRoute = structuredClone(badHandoff);
+  wrongRoute.deliveries.find(item => item.kind === 'trust-incident-opened').routeStates.find(item => item.name === 'payments-on-call')
+    .deliveryId = hash('another notification destination');
+  assert.throws(() => verifyTrustExport(seal(wrongRoute, coordinator.privateKey), 'trust-incident', verificationScope(verification)),
+    /route state is bound to another notification or destination/);
   badHandoff.actions.find(action => action.type === 'reassigned').fromGroups = [reassignment.group];
   assert.throws(() => verifyTrustExport(seal(badHandoff, coordinator.privateKey), 'trust-incident', verificationScope(verification)),
     /differs from the previous response groups/);

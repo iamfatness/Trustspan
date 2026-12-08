@@ -18,6 +18,7 @@ function noticeMetrics(delivery, eventAt, exportedAt) {
     ? delivery.confirmedAt : null;
   return { attempts: delivery?.attempts ?? null, confirmedAt,
     ...(confirmedAt && delivery.backup && { backup: delivery.backup }),
+    ...(delivery?.routeStates && { routes: delivery.routeStates }),
     status: confirmedAt ? 'confirmed' : delivery?.deliveredAt ? 'delivery-time-unverified' : delivery ? 'unconfirmed' : 'not-recorded' };
 }
 
@@ -42,10 +43,12 @@ export function verifyIncidentMetrics(document, scope, now = Date.now()) {
     openingNoticeAttempts: opened.attempts,
     openingNotice: opened.status,
     ...(opened.backup && { openingNoticeBackup: opened.backup }),
+    ...(opened.routes && { openingNoticeRoutes: opened.routes }),
     recoveryNoticeAttempts: recovered.attempts,
     recoveryNotice: recovered.status,
     recoveryNoticeConfirmedAt: recovered.confirmedAt,
     ...(recovered.backup && { recoveryNoticeBackup: recovered.backup }),
+    ...(recovered.routes && { recoveryNoticeRoutes: recovered.routes }),
     acknowledgedAt: responseAt('acknowledged'),
     mitigationRecordedAt: responseAt('mitigation'),
     observedAt: cutoff?.since ?? null, observedBasis: cutoff ?

@@ -5,6 +5,7 @@ const routeName = /^[a-z0-9][a-z0-9-]{0,49}$/;
 const configuredRouteName = /^[a-z0-9-]{1,50}$/;
 const incidentKinds = new Set(['trust-incident-opened', 'trust-incident-updated', 'trust-incident-recovered', 'trust-incident-reassigned']);
 const routeKinds = ['slack', 'teams', 'webhook'];
+const routeStates = ['confirmation-missing', 'delivered', 'destination-rejected', 'route-removed', 'route-unavailable', 'sending'];
 const validDestinationTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) &&
   new Date(value).toISOString() === value;
 
@@ -43,6 +44,42 @@ export function verifyIncidentDestinations(delivery, event, exportedAt) {
     seen.add(deliveryId);
     assert.ok(validDestinationTime(attemptedAt) && validDestinationTime(acceptedAt) && event.at <= attemptedAt &&
       attemptedAt <= acceptedAt && acceptedAt <= (delivery.confirmedAt ?? exportedAt), 'Destination acceptance time is outside the incident notice');
+  }
+}
+
+export function verifyIncidentRouteStates(delivery, event, exportedAt) {
+  if (delivery.routeStates === undefined) return;
+  assert.ok(Array.isArray(delivery.routeStates) && delivery.routeStates.length > 0, 'Incident route state must include an attempted destination');
+  assert.ok(Number.isSafeInteger(delivery.attempts) && delivery.attempts > 0);
+  const routes = new Map();
+  const withinNotice = at => validDestinationTime(at) && event.at <= at && at <= exportedAt;
+  for (const route of delivery.routeStates) {
+    requireShape(route, ['deliveryId', 'kind', 'name', 'attempts', 'lastAttemptAt', 'deliveredAt', 'status']);
+    const { deliveryId, kind, name, attempts, lastAttemptAt, deliveredAt, status } = route;
+    assert.match(deliveryId, sha256);
+    assert.ok(!routes.has(deliveryId), 'Incident repeats a route state');
+    assert.ok(routeKinds.includes(kind) && routeStates.includes(status));
+    if (name !== null) {
+      assert.match(name, routeName);
+      const primary = kind + ':' + name;
+      const backup = incidentBackupRouteId(kind, name);
+      assert.ok([primary, backup].some(destination => hash({ event: delivery.id, destination }) === deliveryId),
+        'Incident route state is bound to another notification or destination');
+    }
+    assert.ok(Number.isSafeInteger(attempts) && attempts >= 0 && attempts <= delivery.attempts, 'Invalid incident route attempt count');
+    assert.ok(status === 'delivered' || attempts > 0, 'An undelivered route must record an attempt');
+    assert.ok(attempts > 0 ? withinNotice(lastAttemptAt) : lastAttemptAt === null, 'Invalid last attempt time for the incident route');
+    assert.equal(status === 'delivered', deliveredAt !== null, 'Incident route state conflicts with delivery');
+    if (deliveredAt !== null) {
+      assert.ok(withinNotice(deliveredAt) && (lastAttemptAt === null || lastAttemptAt === deliveredAt), 'Invalid incident route delivery time');
+      if (delivery.confirmedAt !== undefined) assert.ok(deliveredAt <= delivery.confirmedAt);
+    }
+    routes.set(deliveryId, route);
+  }
+  for (const receipt of delivery.acceptedDestinations ?? []) {
+    const route = routes.get(receipt.deliveryId);
+    assert.ok(route?.kind === receipt.type && (route.name === null || route.name === receipt.route) &&
+      route.deliveredAt === receipt.attemptedAt, 'Incident route state differs from its acceptance receipt');
   }
 }
 
@@ -148,13 +185,14 @@ export class TrustNotificationStatus {
     `).all(event).map(({ binding, ...receipt }) => ({ ...JSON.parse(binding), ...receipt }));
   }
 
-  forEvent(event) {
-    return this.db.prepare(`
-      SELECT route.kind,route.name,route.attempts,route.last_attempt AS lastAttemptAt,receipt.sent_at AS deliveredAt,
+  forEvent(event, { includeDeliveryId = false } = {}) {
+    const routes = this.db.prepare(`
+      SELECT route.delivery_id AS deliveryId,route.kind,route.name,route.attempts,route.last_attempt AS lastAttemptAt,receipt.sent_at AS deliveredAt,
         CASE WHEN receipt.sent_at IS NOT NULL THEN 'delivered' ELSE route.state END AS status
       FROM trust_notification_routes route
       LEFT JOIN trust_notification_deliveries receipt ON receipt.id=route.delivery_id
       WHERE route.event_id=? ORDER BY route.rowid
     `).all(event);
+    return includeDeliveryId ? routes : routes.map(({ deliveryId, ...route }) => route);
   }
 }

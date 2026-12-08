@@ -11,7 +11,7 @@ import { prepareConsumerBundles } from './trust-bundles.mjs';
 import { runtimeAlerts, TrustTelemetry, validateTelemetry, validateTelemetryRules } from './trust-telemetry.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { incidentSignals, TrustIncidentRelationships } from './trust-incident-relationships.mjs';
-import { incidentBackupRouteId, isIncidentNotice, notificationIncidentLink, TrustNotificationStatus } from './trust-notification-status.mjs';
+import { incidentBackupRouteId, isIncidentCheckpointNotice, isIncidentNotice, notificationIncidentLink, TrustNotificationStatus } from './trust-notification-status.mjs';
 import { assignmentNotice, incidentResponseRequest, incidentSupportGroup } from './trust-incident-assignment.mjs';
 
 const date = time => new Date(time).toISOString();
@@ -854,7 +854,8 @@ export class TrustOperations {
     const incident = this.incident(target, workflow, id);
     const deliveries = incident.deliveries.map(delivery => {
       const acceptedDestinations = this.notificationStatus.acceptedForEvent(delivery.id);
-      return acceptedDestinations.length ? { ...delivery, acceptedDestinations } : delivery;
+      const routeStates = isIncidentCheckpointNotice(delivery.kind) ? this.notificationStatus.forEvent(delivery.id, { includeDeliveryId: true }) : [];
+      return { ...delivery, ...(acceptedDestinations.length && { acceptedDestinations }), ...(routeStates.length && { routeStates }) };
     });
     const evidence = this.db.prepare('SELECT document FROM trust_incident_checks WHERE scope=? AND event=?');
     return seal({ schemaVersion: 1, kind: 'trust-incident', targetSha256: scope.selected.targetSha256, workflow,

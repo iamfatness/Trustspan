@@ -94,6 +94,12 @@ function verifyCase(drill, scope, receiver, sourceRevision, backup = false) {
         assert.ok(first <= deferred[0].at && deferred[0].at < second && second <= receipt.at,
           'The backup must reject the first attempt and accept a later retry');
       }
+      if (delivery.routeStates) {
+        const failedRoute = delivery.routeStates.find(item => item.deliveryId === primaryId);
+        const acceptedRoute = delivery.routeStates.find(item => item.deliveryId === backupId);
+        assert.deepEqual([failedRoute.status, failedRoute.attempts], ['destination-rejected', primary.length]);
+        assert.deepEqual([acceptedRoute.status, acceptedRoute.attempts], ['delivered', deferred.length + 1]);
+      }
     } else assert.equal(delivery.backup, undefined);
     return { kind, route: expectedRoute, group, deliveryId: receipt.deliveryId, acceptedAt: receipt.at };
   });
@@ -136,6 +142,7 @@ async function captureConfirmedNotice(directory, requested, backup) {
   const options = () => ({ headers: { authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(5000) });
   const inspectFailure = backup && requested === notices[0];
   let sawRetry = false;
+  let verifiedRetry = false;
   const deadline = Date.now() + (inspectFailure ? 75_000 : 25_000);
   do {
     if (inspectFailure && !sawRetry) {
@@ -151,8 +158,15 @@ async function captureConfirmedNotice(directory, requested, backup) {
     const report = await response.json();
     const { payload } = openSignedEnvelope(report, 'trust-incident', [scope.coordinator]);
     const event = payload.deliveries.find(item => item.kind === requested);
+    if (inspectFailure && sawRetry && event?.routeStates && !event.confirmedAt && !verifiedRetry) {
+      const metrics = verifyIncidentMetrics(report, scope);
+      assert.ok([route, backupRoute].every(name => metrics.openingNoticeRoutes.some(item =>
+        item.name === name && item.status === 'destination-rejected')));
+      verifiedRetry = true;
+    }
     if (event?.confirmedAt && event.acceptedDestinations?.some(item => item.route === (backup ? backupRoute : route) && item.backup === backup)) {
       assert.ok(!inspectFailure || sawRetry, 'Incident response must show both rejected routes while the notice is retrying');
+      assert.ok(!inspectFailure || !event.routeStates || verifiedRetry, 'The signed incident must verify the failed routes before the backup accepts');
       verifyIncidentMetrics(report, scope);
       if (requested === 'trust-incident-recovered') writeFileSync(join(directory, 'workflow-recovered.json'), JSON.stringify(report) + '\n');
       return;
