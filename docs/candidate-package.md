@@ -313,6 +313,12 @@ Newer packages include `short-certificate-renewal.json`. The release workflow re
 node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(cat /path/to/SOURCE_COMMIT)" --require-short-renewal
 ```
 
+The `trustspan-staging-vault-renewal` artifact covers the packaged coordinator against an isolated Vault PKI service over HTTPS. A scoped Vault role issues the successor for the enrolled checkout. The fixture checkout accepts HTTPS with that exact successor while the order is pending. The schedule advances only after a separately signed acknowledgment for that order and a valid lifetime check against the issued certificate. The packet records the rejected tighter lifetime and verifies completion before the predecessor expires. The server and checkout are Trustspan-owned staging with synthetic data. [Certificate delivery plan](certificate-deployment-plan.md#delivery-sequence) · [Vault PKI API](https://developer.hashicorp.com/vault/api-docs/secret/pki)
+
+```sh
+node test/control/verify-staging-vault-renewal.mjs staging-vault-renewal.json "$(cat SOURCE_COMMIT)"
+```
+
 ## Measure emergency retirement offline
 
 Use the signed rollout export and the trusted verification configuration for each target. Pass the coordinator that signed the rollout first.

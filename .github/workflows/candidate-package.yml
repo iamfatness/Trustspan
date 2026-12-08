@@ -74,7 +74,7 @@ jobs:
             test/control/enterprise-trial.mjs test/control/estate-search.mjs test/control/estate-http-load.mjs test/control/estate-restore.mjs test/control/verify-estate-failover.mjs \
             test/control/trust-connected.mjs test/control/verify-partner-outage.mjs test/control/verify-rsa-matrix.mjs test/control/verify-delegated-action.mjs test/control/artifact-admission.mjs \
             test/control/emergency-rotation.mjs test/control/verify-recovery-scenarios.mjs test/control/verify-monitoring-archive.mjs \
-            test/control/issuer-actions.mjs test/control/adcs-actions.mjs test/control/windows-fleet.mjs test/control/nginx-deployment.mjs \
+            test/control/issuer-actions.mjs test/control/verify-staging-vault-renewal.mjs test/control/adcs-actions.mjs test/control/windows-fleet.mjs test/control/nginx-deployment.mjs \
             test/control/bigip-deployment.mjs test/control/azure-gateway-deployment.mjs \
             test/control/cloudflare-edge-deployment.mjs \
             test/control/managed-keys.mjs test/control/aws-kms.mjs test/control/aws-acm.mjs test/control/azure-key-vault.mjs test/control/dns-providers.mjs test/control/route53.mjs \
@@ -269,6 +269,9 @@ jobs:
           TRUSTSPAN_FAILED_UPGRADE_EVIDENCE="$RUNNER_TEMP/installed-failed-upgrade.json" \
           TRUSTSPAN_PVC_RESTORE_EVIDENCE="$RUNNER_TEMP/installed-pvc-restore" \
             bash test/coordinator-install.sh "$RUNNER_TEMP/fresh-install"
+      - name: Verify shorter renewal against isolated Vault PKI
+        run: |
+          bash test/control/staging-vault-renewal.sh "trustspan-coordinator:$RELEASE_VERSION" "$RUNNER_TEMP/evidence/staging-vault-renewal.json"
       - name: Verify acceptance evidence offline from the installed kit
         run: |
           set -euo pipefail
@@ -286,6 +289,7 @@ jobs:
               node test/control/verify-monitoring-archive.mjs /proof/installed-monitoring-restore.json "$1" \
                 --require-incident-continuity --snapshot /proof/installed-monitoring-backup.sqlite
               node test/control/verify-estate-failover.mjs /proof/estate-failover.json "$1"
+              node test/control/verify-staging-vault-renewal.mjs /proof/staging-vault-renewal.json "$1"
               node src/trust-retention.mjs compare --verification /proof/workflow-footprint/verification.json \
                 --earlier /proof/workflow-footprint/earlier-footprint.json --later /proof/workflow-footprint/later-footprint.json \
                 --earlier-snapshot /proof/workflow-footprint/earlier.sqlite --later-snapshot /proof/workflow-footprint/later.sqlite
@@ -418,6 +422,11 @@ jobs:
         with:
           name: trustspan-estate-failover-fixture
           path: ${{ runner.temp }}/evidence/estate-failover.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staging-vault-renewal
+          path: ${{ runner.temp }}/evidence/staging-vault-renewal.json
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
