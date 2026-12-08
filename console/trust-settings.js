@@ -146,10 +146,18 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           for (const declaration of row.declarations) node(evidence, 'p', [declaration.from, words(declaration.purpose),
             declaration.algorithm, declaration.parameter, 'Declared dependency'].filter(Boolean).join(' · '), 'meta');
           if (row.notification) node(result, 'p', 'Owner notification · ' + row.notification, 'meta');
+          if (row.notificationEvidence) {
+            const form = node(result, 'form', '', 'trust-form');
+            perform(form, 'Download signed notification evidence', async () => {
+              const evidence = await api('risk-advisories?' + new URLSearchParams({ notification: row.notificationId }));
+              downloadTrustRecord('risk-notification-' + row.notificationId.slice(0, 12), evidence);
+            }, { pending: 'Preparing evidence…', success: 'Evidence downloaded.' });
+          }
           if (data.notify && row.canNotify && !row.notification) {
             const form = node(result, 'form', '', 'trust-form');
             perform(form, 'Notify responsible team', async () => {
-              await api('risk-advisories?operation=notify', { advisory: advisory.id, revision: report.revision, workflow: row.workflow });
+              await api('risk-advisories?operation=notify', { advisory: advisory.id, revision: report.revision, workflow: row.workflow,
+                notificationId: row.notificationId });
               await load(offset);
             });
           }

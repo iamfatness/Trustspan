@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { hash, identifier, requireShape } from './release-state.mjs';
+import { seal } from './operator-evidence.mjs';
+import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 
 const purposes = new Set(['key-establishment', 'certificate-signature', 'server-public-key']);
@@ -36,7 +37,7 @@ function text(value, max) {
   return value.trim();
 }
 
-function validateAdvisory(input, now) {
+export function validateAdvisory(input, now) {
   requireShape(input, ['id', 'title', 'source', 'publishedOn', 'disposition', 'urgency', 'rationale', 'selectors', 'action', 'verification']);
   assert.ok(typeof input.id === 'string' && identifier.test(input.id), 'Choose a valid advisory ID');
   let source;
@@ -107,6 +108,36 @@ function businessImpact(value) {
   return { criticality: criticality || 'Unassigned', weight };
 }
 
+export function advisoryChecks(paths, selectors, now, maxAgeSeconds) {
+  const checks = [];
+  const owners = new Map();
+  for (const path of paths) {
+    for (const observation of pathChecks(path)) {
+      const algorithms = values(observation.evidence ? observation.transport : null);
+      const fresh = Date.parse(observation.observedAt) + maxAgeSeconds * 1000 > now && observation.trust === 'accepted';
+      for (const selector of selectors) {
+        const value = algorithms[selector.purpose] ?? null;
+        const selection = algorithmFor(selector.purpose, value);
+        const matched = outcome(selection, selector);
+        if (fresh && matched === 'other') continue;
+        const state = matched === 'match' ? (fresh ? 'observed' : 'stale') : 'coverage-gap';
+        if (state === 'observed' && path.owner?.id) owners.set(path.owner.id, path.owner);
+        checks.push({ path: path.path.id, from: path.path.from.name, to: path.path.to.name, location: observation.vantage ?? null,
+          purpose: selector.purpose, algorithm: selector.algorithm, parameter: selection?.algorithm === selector.algorithm ? selection.parameter : null,
+          state, detail: matched === 'missing-parameters' ? 'Parameter unverified' :
+            state === 'coverage-gap' ? 'Fresh purpose-specific observation unavailable' : value,
+          observedAt: observation.observedAt ?? null, evidenceSha256: observation.evidence ? hash(observation.evidence) : null,
+          owner: path.owner ?? null });
+      }
+    }
+  }
+  return { checks, recipients: [...owners.values()] };
+}
+
+export function riskNotificationId(scope, revision, workflow, version, policy, since, recipients) {
+  return hash({ scope, revision, workflow, version, policy, monitoringSince: since, recipients: recipients.map(owner => owner.id).sort() });
+}
+
 export class RiskRecommendations {
   constructor(trust, graph, audit = () => {}) {
     this.trust = trust;
@@ -146,29 +177,8 @@ export class RiskRecommendations {
     const { advisory } = record;
     const impact = businessImpact(workflow.entry.ci.criticality);
     const health = this.trust.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince);
-    const checks = [];
+    const { checks, recipients } = advisoryChecks(health.paths, advisory.selectors, now, workflow.maxAgeSeconds);
     const declarations = [];
-    const owners = new Map();
-    for (const path of health.paths) {
-      for (const observation of pathChecks(path)) {
-        const algorithms = values(observation.transport);
-        const fresh = Date.parse(observation.expiresAt) > now && observation.trust === 'accepted';
-        for (const selector of advisory.selectors) {
-          const value = algorithms[selector.purpose] ?? null;
-          const selection = algorithmFor(selector.purpose, value);
-          const matched = outcome(selection, selector);
-          if (fresh && matched === 'other') continue;
-          const state = matched === 'match' ? (fresh ? 'observed' : 'stale') : 'coverage-gap';
-          if (state === 'observed' && path.owner?.id) owners.set(path.owner.id, path.owner);
-          checks.push({ path: path.path.id, from: path.path.from.name, to: path.path.to.name, location: observation.vantage ?? null,
-            purpose: selector.purpose, algorithm: selector.algorithm, parameter: selection?.algorithm === selector.algorithm ? selection.parameter : null,
-            state, detail: matched === 'missing-parameters' ? 'Parameter unverified' :
-              state === 'coverage-gap' ? 'Fresh purpose-specific observation unavailable' : value,
-            observedAt: observation.observedAt ?? null, evidenceSha256: observation.evidence ? hash(observation.evidence) : null,
-            owner: path.owner ?? null });
-        }
-      }
-    }
     for (const edge of this.graph.settings(target, workflow.id).declared) {
       if (edge.relation !== 'uses-algorithm' || edge.to.kind !== 'algorithm') continue;
       const separator = edge.to.ref.indexOf(':');
@@ -183,11 +193,32 @@ export class RiskRecommendations {
       checks.some(row => row.state === 'stale') ? 'stale' : declarations.length ? 'declared' : 'coverage-gap';
     const priority = { urgency: advisory.urgency, ...impact, confidence: certainty,
       score: priorities[advisory.urgency] * 100 + impact.weight * 10 + confidence[certainty] };
+    const canNotify = advisory.disposition === 'actionable' && recipients.length > 0;
+    const notificationId = canNotify ? riskNotificationId(this.trust.scope(target).selected.targetSha256, record.revision,
+      workflow.id, workflow.version, workflow.policy, workflow.monitoringSince, recipients) : null;
     return { workflow: workflow.id, name: workflow.name, version: workflow.version, operation: workflow.successCriterion,
-      owner: workflow.entry.ci.support ?? null, recipients: [...owners.values()], priority, checks, declarations,
+      owner: workflow.entry.ci.support ?? null, recipients, priority, checks, declarations,
       action: certainty === 'coverage-gap' ? 'Collect the missing signed observations before deciding applicability.' : advisory.action,
-      verification: advisory.verification, emergencyActive: false,
-      canNotify: advisory.disposition === 'actionable' && owners.size > 0 };
+      verification: advisory.verification, emergencyActive: false, canNotify, notificationId };
+  }
+
+  notificationEvidence(target, id, now = Date.now()) {
+    assert.match(id, sha256, 'Choose a risk notification ID');
+    const scope = this.trust.scope(target);
+    const delivery = this.db.prepare(`
+      SELECT d.document,n.sent_at AS deliveredAt,n.confirmed_at AS confirmedAt
+      FROM trust_risk_decisions d JOIN trust_notifications n ON n.id=d.id AND n.scope=d.scope
+      WHERE d.scope=? AND d.id=?
+    `).get(scope.selected.targetSha256, id);
+    assert.ok(delivery, 'Choose a risk notification for this target');
+    const { workflowHealth, ...decision } = JSON.parse(delivery.document);
+    assert.ok(workflowHealth, 'This notification predates signed workflow capture');
+    const record = this.list(target).find(row => row.revision === decision.revision);
+    return seal({ schemaVersion: 1, kind: 'trust-risk-notification', targetSha256: scope.selected.targetSha256,
+      at: new Date(now).toISOString(), record, decision, workflowHealth, delivery: {
+        deliveredAt: delivery.deliveredAt, confirmedAt: delivery.confirmedAt,
+        routes: this.trust.notificationStatus.forEvent(id),
+      } }, scope.privateKey);
   }
 
   report(target, id, offset = 0, now = Date.now()) {
@@ -198,35 +229,45 @@ export class RiskRecommendations {
       .sort((a, b) => b.priority.score - a.priority.score || a.workflow.localeCompare(b.workflow));
     const scope = this.trust.scope(target).selected.targetSha256;
     const notification = this.db.prepare(`
-      SELECT n.sent_at FROM trust_risk_decisions d JOIN trust_notifications n ON n.id=d.id
-      WHERE d.scope=? AND json_extract(d.document,'$.advisory')=? AND
-        json_extract(d.document,'$.recommendation.workflow')=? ORDER BY d.rowid DESC LIMIT 1
+      SELECT n.sent_at,json_type(d.document,'$.workflowHealth')='object' AS hasEvidence
+      FROM trust_risk_decisions d JOIN trust_notifications n ON n.id=d.id AND n.scope=d.scope
+      WHERE d.scope=? AND d.id=?
     `);
     return { ...record, offset, next: ranked.length > offset + 25 ? offset + 25 : null, total: ranked.length,
       results: ranked.slice(offset, offset + 25).map(row => {
-        const notice = notification.get(scope, id, row.workflow);
-        return notice ? { ...row, notification: notice.sent_at ? 'Delivered' : 'Queued' } : row;
+        const notice = row.notificationId && notification.get(scope, row.notificationId);
+        return notice ? { ...row, notification: notice.sent_at ? 'Delivered' : 'Queued',
+          notificationEvidence: Boolean(notice.hasEvidence) } : row;
       }) };
   }
 
   notify(target, actor, input, now = Date.now()) {
-    requireShape(input, ['advisory', 'workflow', 'revision']);
+    const hasNotificationId = Object.hasOwn(input ?? {}, 'notificationId');
+    requireShape(input, ['advisory', 'workflow', 'revision', ...(hasNotificationId ? ['notificationId'] : [])]);
     return this.trust.transaction(() => {
       const record = this.list(target).find(row => row.advisory.id === input.advisory);
       assert.ok(record?.advisory.disposition === 'actionable' && record.revision === input.revision, 'Choose a reviewed actionable advisory');
       const workflow = this.trust.workflow(target, input.workflow);
       const recommendation = this.#recommendation(target, workflow, record, now);
       assert.ok(recommendation?.canNotify, 'A fresh signed match and a responsible team are required');
+      const id = recommendation.notificationId;
+      if (hasNotificationId) assert.equal(input.notificationId, id, 'Recommendation changed; reload before notifying the team');
       const scope = this.trust.scope(target).selected.targetSha256;
       const recipients = recommendation.recipients.map(owner => owner.id).sort();
-      const id = hash({ scope, revision: record.revision, workflow: workflow.id, recipients });
       const saved = this.db.prepare('SELECT document FROM trust_risk_decisions WHERE scope=? AND id=?').get(scope, id);
-      if (saved) return JSON.parse(saved.document);
-      const decision = { id, actor, at: new Date(now).toISOString(), advisory: record.advisory.id, revision: record.revision, recommendation };
+      if (saved) {
+        const { workflowHealth, ...decision } = JSON.parse(saved.document);
+        return decision;
+      }
+      const binding = { workflowRevision: workflow.version, policy: workflow.policy, monitoringSince: workflow.monitoringSince };
+      const decision = { id, actor, at: new Date(now).toISOString(), advisory: record.advisory.id, revision: record.revision,
+        ...binding, recommendation };
       const event = { id, kind: 'trust-risk-recommendation', target, workflow: workflow.id, name: workflow.name, recipients, advisory: record.advisory,
+        ...binding,
         findings: recommendation.checks.filter(row => row.state === 'observed').map(row => ({ from: row.from, to: row.to,
           ...(row.location && { vantage: row.location }), status: row.algorithm + (row.parameter ? '-' + row.parameter : ''), detail: recommendation.action })) };
-      this.db.prepare('INSERT INTO trust_risk_decisions VALUES (?,?,?)').run(scope, id, JSON.stringify(decision));
+      const workflowHealth = this.trust.healthReport(target, workflow.id, now);
+      this.db.prepare('INSERT INTO trust_risk_decisions VALUES (?,?,?)').run(scope, id, JSON.stringify({ ...decision, workflowHealth }));
       this.db.prepare('INSERT INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)')
         .run(id, scope, now, JSON.stringify(event));
       this.audit(target, actor, 'notify-risk-owner', id);
