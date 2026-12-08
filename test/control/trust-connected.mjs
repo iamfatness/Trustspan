@@ -1398,15 +1398,6 @@ try {
   assert.equal(pendingGraphResponse.status, 200);
   const { evidence: pendingGraph } = await pendingGraphResponse.json();
   verifyTrustExport(pendingGraph, 'trust-graph-impact', verifying);
-  acknowledgeOrders = true;
-  await acknowledge();
-  await partnerCard('trust-incident-recovered');
-  const partnerRecovery = await until('partner incident delivery receipt', async () => {
-    const report = await partnerApi('incident-export?id=' + incidentIdForPartner);
-    const { payload } = openSignedEnvelope(report, 'trust-incident', [verifying.coordinator]);
-    return payload.deliveries.some(delivery => delivery.kind === 'trust-incident-recovered' && delivery.deliveredAt) ? report : null;
-  });
-  assert.equal(verifyTrustExport(partnerRecovery, 'trust-incident', verifying).recoveryVerified, true);
   const observedAt = new Date().toISOString();
   const runtimeTelemetry = signTelemetry({ targetSha256: selected.targetSha256, workflow: partnerWorkflowId, version: partnerWorkflow.version,
     path: partnerPath.id, vantage: null, policy: partnerPolicy, lane: 'live', source: 'partner-events', profile: 'webhook',
@@ -1420,15 +1411,35 @@ try {
   const correlationPath = runtimePath + '/runtime-report?includeWindowReceipts=true';
   assert.equal((await request(collectorAccess, correlationPath)).status, 403);
   assert.equal((await request(otherOperatorAccess, correlationPath)).status, 403);
-  const runtimeReport = await read(reviewerAccess, correlationPath);
-  const verifiedRuntime = verifyTrustExport(runtimeReport.evidence, 'trust-runtime-report', verifying);
-  assert.deepEqual(verifiedRuntime.windowCoverage, [{ source: 'partner-events', status: 'receipt-verified', receipts: 1 }]);
-  assert.equal(verifiedRuntime.operationLinks.length, 1);
-  const [operationLink] = verifiedRuntime.operationLinks;
-  assert.equal(operationLink.operationSha256, approvedOrder.operationSha256);
-  assert.equal(operationLink.probeResult, 'passed');
-  assert.equal(operationLink.verifierPolicyStatus, 'accepted');
-  assert.equal(operationLink.outcomeResult, 'passed');
+  const reviewRuntimeOperation = async () => {
+    const runtimeReport = await read(reviewerAccess, correlationPath);
+    const verified = verifyTrustExport(runtimeReport.evidence, 'trust-runtime-report', verifying);
+    assert.deepEqual(verified.windowCoverage, [{ source: 'partner-events', status: 'receipt-verified', receipts: 1 }]);
+    assert.equal(verified.operationLinks.length, 1);
+    const [link] = verified.operationLinks;
+    assert.equal(link.operationSha256, approvedOrder.operationSha256);
+    assert.equal(link.probeResult, 'passed');
+    assert.equal(link.verifierPolicyStatus, 'accepted');
+    return link;
+  };
+  const pendingRuntimeOperation = await reviewRuntimeOperation();
+  assert.equal(pendingRuntimeOperation.outcomeResult, 'missing');
+  assert.equal(pendingRuntimeOperation.outcomeReceiptSha256, null);
+  acknowledgeOrders = true;
+  await acknowledge();
+  await partnerCard('trust-incident-recovered');
+  const partnerRecovery = await until('partner incident delivery receipt', async () => {
+    const report = await partnerApi('incident-export?id=' + incidentIdForPartner);
+    const { payload } = openSignedEnvelope(report, 'trust-incident', [verifying.coordinator]);
+    return payload.deliveries.some(delivery => delivery.kind === 'trust-incident-recovered' && delivery.deliveredAt) ? report : null;
+  });
+  assert.equal(verifyTrustExport(partnerRecovery, 'trust-incident', verifying).recoveryVerified, true);
+  const recoveredRuntimeOperation = await reviewRuntimeOperation();
+  assert.equal(recoveredRuntimeOperation.eventSha256, pendingRuntimeOperation.eventSha256);
+  assert.equal(recoveredRuntimeOperation.probeReceiptSha256, pendingRuntimeOperation.probeReceiptSha256);
+  assert.equal(recoveredRuntimeOperation.verifierReceiptSha256, pendingRuntimeOperation.verifierReceiptSha256);
+  assert.equal(recoveredRuntimeOperation.outcomeResult, 'passed');
+  assert.match(recoveredRuntimeOperation.outcomeReceiptSha256, /^[a-f0-9]{64}$/);
   const measures = verifyIncidentMetrics(partnerRecovery, verifying);
   assert.equal(measures.openingNotice, 'confirmed');
   assert.equal(measures.recoveryNotice, 'confirmed');
