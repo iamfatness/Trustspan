@@ -129,15 +129,15 @@ node test/control/coordinator-upgrade.mjs verify /path/to/coordinator-upgrade.js
 
 ## Verify incident routing on the installed coordinator
 
-The candidate install workflow runs two incidents on a disposable Kubernetes cluster. The primary webhook accepts the first incident's opening and recovery notices. For the second incident the primary returns HTTP 503. The backup also rejects the first opening attempt, then accepts the retry with the same delivery ID and receives the recovery notice. The receiver signs each acceptance and rejection with its own key. Each checkout stays open after transport recovers until that incident's order has a signed application acknowledgment. [TO-06 incident routing](trust-observability-spec.md#functional-requirements)
+The candidate install workflow enrolls checkout on a disposable Kubernetes cluster using an emulated Dynatrace and ServiceNow API. The primary webhook accepts the first incident's opening and recovery notices. For the second incident the primary returns HTTP 503. The backup rejects the first opening attempt, then accepts the retry with the same delivery ID and receives recovery. The fixture then changes the support group on the same CI. Trustspan refreshes discovery and routes the third incident to the new team's webhook with the same workflow revision and policy. Each checkout stays open after transport recovers until that incident's order has a signed application acknowledgment. [TO-06 incident routing](trust-observability-spec.md#functional-requirements)
 
 After the install check passes, download the `trustspan-staging-incident-routing` workflow artifact. The offline verifier matches the receiver signatures to the destination receipts in the signed incident. It checks the source commit, the support group, the incident and delivery IDs, and the pending and recovered states. This exercises owned staging with a test receiver. Customer delivery requires its own evidence. [Partner pilot handoff](partner-order-pilot.md#hand-off-the-offline-review)
 
 ```sh
-node test/control/staging-incident-routing.mjs verify /path/to/staging-incident-routing.json "$(cat /path/to/SOURCE_COMMIT)" --require-fallback
+node test/control/staging-incident-routing.mjs verify /path/to/staging-incident-routing.json "$(cat /path/to/SOURCE_COMMIT)" --require-ownership-change
 ```
 
-Omit `--require-fallback` when checking archived evidence for the primary-only drill.
+Use `--require-fallback` for archived packets with the retry drill and omit the flag for primary-only archives.
 
 ## Verify a graph source refresh
 

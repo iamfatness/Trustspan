@@ -15,43 +15,88 @@ if (sourceRevision) {
 }
 const receiptKey = readFileSync(receiptKeyFile);
 const jwks = readFileSync(jwksFile);
+const routing = JSON.parse(readFileSync(new URL('./staging-incident-routing.v1.json', import.meta.url), 'utf8'));
 const accepted = new Set();
 const deferred = new Set();
+const ownershipReports = new Set();
 let primaryIncident;
+let ownershipChanged = false;
+
+async function readBody(request) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    assert.ok(size <= 64 * 1024, 'Fixture request exceeds its size limit');
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+function json(response, data) {
+  response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(data));
+}
 
 createServer({ cert: readFileSync(certificateFile), key: readFileSync(serverKeyFile) }, async (request, response) => {
   if (request.method === 'GET' && request.url === '/jwks.json') {
     response.writeHead(200, { 'content-type': 'application/json' }).end(jwks);
     return;
   }
-  const backup = request.url === '/incident-backup';
-  if (!sourceRevision || request.method !== 'POST' || (!backup && request.url !== '/incident-notifications')) {
+  const url = new URL(request.url, 'https://fixture.invalid');
+  const backup = url.pathname === '/incident-backup';
+  const successor = url.pathname === '/incident-on-call';
+  const connector = url.pathname === '/platform/storage/query/v1/query:execute' || url.pathname.startsWith('/api/now/table/');
+  if (!sourceRevision || (!connector && (request.method !== 'POST' || (!backup && !successor && url.pathname !== '/incident-notifications')))) {
     response.writeHead(404).end();
     return;
   }
   try {
-    const chunks = [];
-    let size = 0;
-    for await (const chunk of request) {
-      size += chunk.length;
-      assert.ok(size <= 64 * 1024, 'Fixture notification exceeds its size limit');
-      chunks.push(chunk);
+    if (connector) {
+      assert.equal(request.headers.authorization, 'Bearer fixture-only');
+      if (url.pathname === '/platform/storage/query/v1/query:execute') {
+        assert.equal(request.method, 'POST');
+        const { query } = await readBody(request);
+        assert.ok(['fixture-topology', 'fixture-traces'].includes(query));
+        const records = query === 'fixture-traces' ? [{ trace: 'checkout', span: 'entry', entity: routing.entity,
+          name: 'Checkout gateway', at: new Date().toISOString() }] : [];
+        return json(response, { state: 'SUCCEEDED', result: { records } });
+      }
+      assert.equal(request.method, 'GET');
+      const query = url.searchParams.get('sysparm_query');
+      if (url.pathname === '/api/now/table/cmdb_rel_ci') {
+        assert.equal(query, `parentIN${routing.ci}^childIN${routing.ci}^ORDERBYsys_id`);
+        return json(response, { result: [] });
+      }
+      assert.equal(url.pathname, '/api/now/table/cmdb_ci_service');
+      assert.equal(query, `sys_idIN${routing.ci}^ORDERBYsys_id`);
+      const supportGroup = ownershipChanged ? routing.successorGroup : routing.primaryGroup;
+      if (!ownershipReports.has(supportGroup)) {
+        ownershipReports.add(supportGroup);
+        console.log(JSON.stringify(seal({ schemaVersion: 1, kind: 'staging-servicenow-ownership', sourceRevision, receiverPod,
+          provider: 'servicenow-fixture', target: 'fixture', ci: routing.ci, entity: routing.entity, supportGroup,
+          at: new Date().toISOString() }, receiptKey)));
+      }
+      return json(response, { result: [{ sys_id: routing.ci, name: 'Checkout gateway', correlation_id: routing.entity,
+        owned_by: { value: routing.owner, display_value: 'Checkout owner' },
+        support_group: { value: supportGroup, display_value: ownershipChanged ? 'Checkout on-call' : 'Checkout support' } }] });
     }
-    const event = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const event = await readBody(request);
     assert.equal(event.target, 'fixture');
     assert.equal(event.workflow, 'checkout');
     assert.ok(['trust-incident-opened', 'trust-incident-recovered'].includes(event.kind));
     assert.match(event.id, sha256);
-    if (!backup) primaryIncident ??= event.id;
+    assert.deepEqual(event.recipients, [successor ? routing.successorGroup : routing.primaryGroup]);
+    if (successor) assert.ok(ownershipChanged, 'ServiceNow must change ownership before the successor receives the incident');
+    else if (!backup) primaryIncident ??= event.id;
     else assert.ok(primaryIncident && event.id !== primaryIncident, 'The first staged incident must use the primary route');
     const notificationSha256 = hash(event);
-    const route = backup ? 'stage-backup' : 'stage-support';
+    const route = successor ? 'stage-on-call' : backup ? 'stage-backup' : 'stage-support';
     const destination = backup ? incidentBackupRouteId('webhook', route) : 'webhook:' + route;
     const deliveryId = hash({ event: notificationSha256, destination });
     assert.equal(request.headers['idempotency-key'], deliveryId, 'Notification ID differs from the configured route');
     const receipt = { schemaVersion: 1, sourceRevision, receiverPod, target: event.target, workflow: event.workflow,
       incident: event.id, notice: event.kind, notificationSha256, deliveryId, at: new Date().toISOString() };
-    if ((!backup && event.id !== primaryIncident) || (backup && event.kind === 'trust-incident-opened' && !deferred.has(deliveryId))) {
+    if ((!backup && !successor && event.id !== primaryIncident) || (backup && event.kind === 'trust-incident-opened' && !deferred.has(deliveryId))) {
       if (backup) deferred.add(deliveryId);
       console.log(JSON.stringify(seal({ ...receipt, kind: 'staging-incident-rejection', route, httpStatus: 503 }, receiptKey)));
       response.writeHead(503).end();
@@ -61,6 +106,7 @@ createServer({ cert: readFileSync(certificateFile), key: readFileSync(serverKeyF
       accepted.add(deliveryId);
       console.log(JSON.stringify(seal({ ...receipt, kind: 'staging-incident-acceptance' }, receiptKey)));
     }
+    if (backup && event.kind === 'trust-incident-recovered') ownershipChanged = true;
     response.writeHead(204).end();
   } catch {
     response.writeHead(400).end();

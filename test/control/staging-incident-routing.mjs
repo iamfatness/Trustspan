@@ -9,16 +9,18 @@ import { hash, requireShape, sha256 } from '../../src/release-state.mjs';
 import { assertPilotIncidentResponse, verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
 import { incidentBackupRouteId } from '../../src/trust-notification-status.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import routing from '../../fixtures/staging-incident-routing.v1.json' with { type: 'json' };
 
 const route = 'stage-support';
 const backupRoute = 'stage-backup';
-const group = 'checkout-support';
+const successorRoute = 'stage-on-call';
 const notices = ['trust-incident-opened', 'trust-incident-recovered'];
 const acceptance = 'staging-incident-acceptance';
 const rejection = 'staging-incident-rejection';
+const ownership = 'staging-servicenow-ownership';
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
 
-function verifyCase(drill, scope, receiver, sourceRevision, backup = false) {
+function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = false, successor = false }) {
   const metrics = verifyIncidentMetrics(drill.incident, scope);
   assertPilotIncidentResponse(metrics);
   const { payload: incident } = openSignedEnvelope(drill.incident, 'trust-incident', [scope.coordinator]);
@@ -30,6 +32,12 @@ function verifyCase(drill, scope, receiver, sourceRevision, backup = false) {
   assert.equal(pending.policy, incident.checks[0].policy);
   const affected = pending.paths.find(row => row.path.id === incident.events[0].affected[0].path);
   assert.equal(affected.owner.id, group);
+  assert.deepEqual(incident.events[0].recipients, [group]);
+  if (group !== 'checkout-support') {
+    assert.equal(affected.ownerSource, 'path');
+    assert.equal(affected.path.to.ci.id, routing.ci);
+    assert.equal(affected.path.to.id, routing.entity);
+  }
   assert.equal(affected.trust, 'accepted');
   assert.equal(affected.outcome.status, 'missing');
   assert.match(affected.operationSha256, sha256);
@@ -64,7 +72,7 @@ function verifyCase(drill, scope, receiver, sourceRevision, backup = false) {
     const deliveries = incident.deliveries.filter(item => item.kind === kind);
     assert.equal(deliveries.length, 1, 'Expected one coordinator notification per incident transition');
     const [delivery] = deliveries;
-    const expectedRoute = backup ? backupRoute : route;
+    const expectedRoute = backup ? backupRoute : successor ? successorRoute : route;
     const destination = delivery.acceptedDestinations?.find(item => item.route === expectedRoute && item.type === 'webhook' &&
       item.group === (backup ? null : group) && item.backup === backup);
     assert.ok(destination && delivery.acceptedDestinations.length === 1, 'Coordinator evidence is missing the expected staging destination');
@@ -104,22 +112,64 @@ function verifyCase(drill, scope, receiver, sourceRevision, backup = false) {
     return { kind, route: expectedRoute, group, deliveryId: receipt.deliveryId, acceptedAt: receipt.at };
   });
   return { workflow: incident.workflow, recoveryVerified: true, incident: incident.id, receiverPod, receipts: confirmed,
+    ...(group !== 'checkout-support' && { openedAt: incident.events[0].at, path: affected.path.id, version: pending.version, policy: pending.policy }),
     operation: affected.operationSha256, build: pending.coordinatorBuild, ...(backup && { retryIdVerified: true, rejections: rejections.length }) };
 }
 
-function verify(packet, sourceRevision, requireFallback) {
+function verifyOwnershipChange(change, primary, fallback, scope, receiver, sourceRevision) {
+  const successor = verifyCase(change, scope, receiver, sourceRevision, { group: routing.successorGroup, successor: true });
+  assert.deepEqual(successor.build, primary.build);
+  for (const field of ['workflow', 'version', 'policy', 'path', 'receiverPod']) {
+    assert.equal(successor[field], primary[field]);
+    assert.equal(successor[field], fallback[field]);
+  }
+  assert.equal(new Set([primary.incident, fallback.incident, successor.incident]).size, 3);
+  assert.equal(new Set([primary.operation, fallback.operation, successor.operation]).size, 3);
+  assert.equal(change.observations.length, 2, 'Expected the original and changed ServiceNow observations');
+  const reads = change.observations.map(document => openSignedEnvelope(document, ownership, [receiver]).payload);
+  for (const record of reads) {
+    requireShape(record, ['schemaVersion', 'kind', 'sourceRevision', 'receiverPod', 'provider', 'target', 'ci', 'entity', 'supportGroup', 'at']);
+    assert.equal(record.schemaVersion, 1);
+    assert.equal(record.sourceRevision, sourceRevision);
+    assert.equal(record.receiverPod, successor.receiverPod);
+    assert.equal(record.provider, 'servicenow-fixture');
+    assert.equal(record.target, scope.selected.targetId);
+    assert.equal(record.ci, routing.ci);
+    assert.equal(record.entity, routing.entity);
+    assert.ok(Number.isFinite(Date.parse(record.at)) && new Date(record.at).toISOString() === record.at);
+  }
+  const [before, after] = reads;
+  assert.equal(before.supportGroup, routing.primaryGroup);
+  assert.equal(after.supportGroup, routing.successorGroup);
+  assert.ok(before.at <= primary.openedAt && fallback.receipts.at(-1).acceptedAt <= after.at);
+  const refreshed = verifyTrustExport(change.refreshed, 'workflow-health', scope);
+  const { payload: health } = openSignedEnvelope(change.refreshed, 'workflow-health', [scope.coordinator]);
+  assert.ok(!refreshed.incident?.open && after.at <= health.at && health.at <= successor.openedAt,
+    'Refresh the ServiceNow ownership before opening the next incident');
+  for (const field of ['workflow', 'version', 'policy']) assert.equal(health[field], successor[field]);
+  assert.deepEqual(health.coordinatorBuild, successor.build);
+  const path = health.paths.find(item => item.path.id === successor.path);
+  assert.ok(path?.path.to.ci.id === routing.ci && path.path.to.id === routing.entity &&
+    path.ownerSource === 'path' && path.owner.id === after.supportGroup, 'Refreshed health differs from the changed ServiceNow owner');
+  return { ...successor, source: after.provider, ci: routing.ci, previousGroup: before.supportGroup,
+    supportGroup: after.supportGroup, refreshedAt: health.at };
+}
+
+function verify(packet, sourceRevision, flag) {
   assert.match(sourceRevision, /^[a-f0-9]{40}$/);
   assert.equal(packet.sourceRevision, sourceRevision);
   assert.equal(packet.schemaVersion, 1);
   assert.ok(['owned-staging', 'fixture'].includes(packet.evidenceClass));
-  if (requireFallback) assert.ok(packet.fallback, 'Installed routing evidence must include the fallback drill');
+  if (flag) assert.ok(packet.fallback, 'Installed routing evidence must include the fallback drill');
+  if (flag === '--require-ownership-change') assert.ok(packet.ownershipChange, 'Installed routing evidence must include the ServiceNow ownership change');
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
   const receiver = createPublicKey(packet.receiverPublicKey);
   assert.ok(![scope.coordinator, ...scope.trust.evidenceKeys, ...scope.trust.approvalKeys]
     .map(evidenceKeyId).includes(evidenceKeyId(receiver)), 'The destination must use a separate signing key');
-  const primary = verifyCase(packet, scope, receiver, sourceRevision);
-  const fallback = packet.fallback && verifyCase(packet.fallback, scope, receiver, sourceRevision, true);
+  const group = packet.ownershipChange ? routing.primaryGroup : 'checkout-support';
+  const primary = verifyCase(packet, scope, receiver, sourceRevision, { group });
+  const fallback = packet.fallback && verifyCase(packet.fallback, scope, receiver, sourceRevision, { group, backup: true });
   if (fallback) {
     assert.equal(primary.build?.sourceRevision, sourceRevision, 'Expected the installed coordinator build in signed health');
     assert.deepEqual(fallback.build, primary.build);
@@ -128,11 +178,12 @@ function verify(packet, sourceRevision, requireFallback) {
     assert.notEqual(fallback.incident, primary.incident);
     assert.notEqual(fallback.operation, primary.operation);
   }
+  const ownershipChange = packet.ownershipChange && verifyOwnershipChange(packet.ownershipChange, primary, fallback, scope, receiver, sourceRevision);
   return { evidenceClass: packet.evidenceClass, sourceRevision, ...primary, ...(fallback && { fallback }),
-    verificationSha256: hash(packet.verification) };
+    ...(ownershipChange && { ownershipChange }), verificationSha256: hash(packet.verification) };
 }
 
-async function captureConfirmedNotice(directory, requested, backup) {
+async function captureConfirmedNotice(directory, requested, flag) {
   assert.ok(notices.includes(requested));
   const { verification } = read(join(directory, 'config.json')).targets[0];
   const scope = verificationScope(verification);
@@ -140,6 +191,8 @@ async function captureConfirmedNotice(directory, requested, backup) {
   const token = readFileSync(join(directory, 'fixture-reviewer.token'), 'utf8');
   const base = 'https://localhost:28788/api/v1/trust-workflows/' + scope.selected.targetId + '/' + initial.workflow + '/';
   const options = () => ({ headers: { authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(5000) });
+  const backup = flag === '--backup';
+  const expectedRoute = backup ? backupRoute : flag === '--successor' ? successorRoute : route;
   const inspectFailure = backup && requested === notices[0];
   let sawRetry = false;
   let verifiedRetry = false;
@@ -164,7 +217,7 @@ async function captureConfirmedNotice(directory, requested, backup) {
         item.name === name && item.status === 'destination-rejected')));
       verifiedRetry = true;
     }
-    if (event?.confirmedAt && event.acceptedDestinations?.some(item => item.route === (backup ? backupRoute : route) && item.backup === backup)) {
+    if (event?.confirmedAt && event.acceptedDestinations?.some(item => item.route === expectedRoute && item.backup === backup)) {
       assert.ok(!inspectFailure || sawRetry, 'Incident response must show both rejected routes while the notice is retrying');
       assert.ok(!inspectFailure || !event.routeStates || verifiedRetry, 'The signed incident must verify the failed routes before the backup accepts');
       verifyIncidentMetrics(report, scope);
@@ -177,11 +230,11 @@ async function captureConfirmedNotice(directory, requested, backup) {
 }
 
 const [mode, file, source, flag, ...extra] = process.argv.slice(2);
-const flags = { wait: '--backup', assemble: '--fixture', verify: '--require-fallback' };
-assert.ok(Object.hasOwn(flags, mode) && file && source && !extra.length && (!flag || flag === flags[mode]),
+const flags = { wait: ['--backup', '--successor'], assemble: ['--fixture'], verify: ['--require-fallback', '--require-ownership-change'] };
+assert.ok(Object.hasOwn(flags, mode) && file && source && !extra.length && (!flag || flags[mode].includes(flag)),
   'Usage: node test/control/staging-incident-routing.mjs wait|assemble|verify input notice-kind-or-source-commit [mode flag]');
 if (mode === 'wait') {
-  await captureConfirmedNotice(file, source, Boolean(flag));
+  await captureConfirmedNotice(file, source, flag);
 } else if (mode === 'assemble') {
   const { verification } = read(join(file, 'config.json')).targets[0];
   const receiverPublicKey = readFileSync(join(file, 'receiver-verification.pem'), 'utf8');
@@ -190,7 +243,7 @@ if (mode === 'wait') {
   const records = readFileSync(join(file, 'receiver-receipts.jsonl'), 'utf8').trim().split(/\r?\n/).map(line => {
     const document = JSON.parse(line);
     const { kind } = JSON.parse(Buffer.from(document.payload, 'base64url'));
-    assert.ok([acceptance, rejection].includes(kind));
+    assert.ok([acceptance, rejection, ownership].includes(kind));
     const { payload } = openSignedEnvelope(document, kind, [receiver]);
     return { document, kind, incident: payload.incident };
   });
@@ -201,9 +254,11 @@ if (mode === 'wait') {
     return { incident, pending: read(join(directory, 'workflow-pending.json')), receipts: collect(acceptance), rejections: collect(rejection) };
   }
   const packet = { schemaVersion: 1, evidenceClass: flag ? 'fixture' : 'owned-staging', sourceRevision: source, verification,
-    receiverPublicKey, ...readCase(join(file, 'routing-primary')), fallback: readCase(file) };
-  verify(packet, source, true);
+    receiverPublicKey, ...readCase(join(file, 'routing-primary')), fallback: readCase(join(file, 'routing-fallback')),
+    ownershipChange: { ...readCase(file), refreshed: read(join(file, 'workflow-new-owner.json')),
+      observations: records.filter(record => record.kind === ownership).map(record => record.document) } };
+  verify(packet, source, '--require-ownership-change');
   console.log(JSON.stringify(packet));
 } else {
-  console.log(JSON.stringify(verify(read(file === '-' ? 0 : file), source, Boolean(flag))));
+  console.log(JSON.stringify(verify(read(file === '-' ? 0 : file), source, flag)));
 }
