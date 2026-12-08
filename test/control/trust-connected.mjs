@@ -514,6 +514,27 @@ try {
   assert.deepEqual(backupOpening.routes.map(route => [route.name, route.status]), [
     [null, 'delivered'], ['payments-on-call', 'destination-rejected'], ['incident-backup', 'delivered'],
   ]);
+  const reassignment = { incident: backupIncident.id, request: randomUUID(), type: 'reassigned',
+    note: 'Checkout operations owns the response while payments verifies the path.',
+    group: ciId('checkout operations'), previousAssignment: null };
+  const incidentEndpoint = root + '/checkout/incident';
+  assert.equal((await request(reviewerAccess, incidentEndpoint, reassignment)).status, 403);
+  assert.equal((await request(access, incidentEndpoint, { ...reassignment, group: 'out-of-scope' })).status, 409);
+  const changed = await api('/checkout/incident', reassignment);
+  assert.equal(changed.group.name, 'checkout operations');
+  assert.deepEqual(await api('/checkout/incident', reassignment), changed);
+  assert.equal((await request(access, incidentEndpoint, { ...reassignment, request: randomUUID(), group: ciId(paymentsSupport) })).status, 409);
+  const assignedReport = await readResponse(backupIncident.id);
+  assert.equal(assignedReport.response.assignment.group.id, reassignment.group);
+  assert.equal(assignedReport.response.requirements[0].supportGroup, paymentsSupport);
+  assert.ok(assignedReport.events.at(-1).open);
+  const assignedInbox = await read(access, '/api/v1/trust-incidents?owner=checkout%20operations');
+  assert.equal(assignedInbox.incidents[0].assignee.id, reassignment.group);
+  const newReceiver = await until('new response group notification', () => routedReceipts.find(item =>
+    item.route === 'checkout-operations' && item.event.id === backupIncident.id && item.event.kind === 'trust-incident-reassigned'));
+  assert.deepEqual(newReceiver.event.recipients, [reassignment.group]);
+  assert.ok(!routedReceipts.some(item => item.route === 'payments-on-call' && item.event.id === backupIncident.id &&
+    item.event.kind === 'trust-incident-reassigned'));
   rejectPaymentsNotice = false;
   await postProbe(payments.id);
   const backupRouting = await until('backup recovery confirmed and exportable', async () => {
@@ -524,7 +545,13 @@ try {
   assert.equal(backupMetrics.openingNoticeBackup.reason, 'primary-unavailable');
   assert.equal(backupMetrics.recoveryNoticeBackup.reason, 'incident-follow-up');
   assert.deepEqual(routedReceipts.filter(item => item.event.id === backupIncident.id && item.route === 'incident-backup')
-    .map(item => item.event.kind), ['trust-incident-opened', 'trust-incident-recovered']);
+    .map(item => item.event.kind), ['trust-incident-opened', 'trust-incident-reassigned', 'trust-incident-recovered']);
+  assert.equal((await request(access, incidentEndpoint, { ...reassignment, request: randomUUID(), group: ciId(paymentsSupport),
+    previousAssignment: reassignment.request })).status, 409);
+  const { payload: badHandoff } = openSignedEnvelope(backupRouting, 'trust-incident', [verificationScope(verification).coordinator]);
+  badHandoff.actions.find(action => action.type === 'reassigned').fromGroups = [reassignment.group];
+  assert.throws(() => verifyTrustExport(seal(badHandoff, coordinator.privateKey), 'trust-incident', verificationScope(verification)),
+    /differs from the previous response groups/);
   assert.ok(routedReceipts.some(item => item.event.id === backupIncident.id && item.route === 'payments-on-call' &&
     item.event.kind === 'trust-incident-recovered'));
 

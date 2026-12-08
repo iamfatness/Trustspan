@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { hash, identifier, sha256 } from './release-state.mjs';
 
 const routeName = /^[a-z0-9][a-z0-9-]{0,49}$/;
-const incidentKinds = new Set(['trust-incident-opened', 'trust-incident-updated', 'trust-incident-recovered']);
+const incidentKinds = new Set(['trust-incident-opened', 'trust-incident-updated', 'trust-incident-recovered', 'trust-incident-reassigned']);
 const routeKinds = ['slack', 'teams', 'webhook'];
 
 export const isIncidentNotice = kind => incidentKinds.has(kind);

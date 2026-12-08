@@ -674,7 +674,8 @@ function paintIncident(parent, target, workflow, expanded = false, onReport, ini
     const timeline = put(content, 'ol', '', 'trust-paths');
     const changes = report.events.map((event, index) => ({ ...event, label: !event.open ? 'Workflow recovered' : index ? 'Incident updated' : 'Monitoring incident opened' }));
     const actions = report.actions.map(action => ({ ...action,
-      label: action.type === 'acknowledged' ? 'Acknowledged by ' + action.actor : 'Mitigation by ' + action.actor }));
+      label: action.type === 'reassigned' ? 'Response assigned to ' + action.group.name + ' by ' + action.actor :
+        action.type === 'acknowledged' ? 'Acknowledged by ' + action.actor : 'Mitigation by ' + action.actor }));
     for (const item of [...changes, ...actions].sort((a, b) => a.at.localeCompare(b.at))) {
       const line = put(timeline, 'li', '', 'trust-path');
       put(line, 'strong', item.label);
@@ -689,11 +690,33 @@ function paintIncident(parent, target, workflow, expanded = false, onReport, ini
     if (role === 'operator' && !report.response.reconcileOnly) {
       const response = put(content, 'div', '', 'incident-response');
       if (expanded) content.insertBefore(response, timeline);
-      const respond = (type, note) => request(base, credential, { incident: incident.id, request: crypto.randomUUID(), type, note }, workflowRoute);
-      if (report.events.at(-1).open && !report.actions.some(item => item.type === 'acknowledged')) {
+      const respond = (type, note, extra) => request(base, credential,
+        { incident: incident.id, request: crypto.randomUUID(), type, note, ...extra }, workflowRoute);
+      const latest = report.events.at(-1);
+      if (latest.open && !report.actions.some(item => item.type === 'acknowledged')) {
         trustAction(put(response, 'form', '', 'trust-form'), 'Acknowledge incident', async () => {
           await respond('acknowledged', '');
           await load();
+        }, false);
+      }
+      const current = report.response.assignment;
+      const currentGroup = current?.group.id ?? (latest.recipients.length === 1 ? latest.recipients[0] : null);
+      const options = (report.response.assignmentOptions ?? []).filter(group => group.id !== currentGroup);
+      if (latest.open && options.length) {
+        const handoff = put(response, 'details', '', 'trust-draft');
+        handoff.dataset.incidentAssignment = '';
+        put(handoff, 'summary', 'Reassign response');
+        const form = put(handoff, 'form', '', 'trust-form');
+        const team = trustSelect(form, 'New response group', [['', 'Choose a support group'],
+          ...options.map(group => [group.id, group.name])], '');
+        team.required = true;
+        const reason = put(put(form, 'label', 'Reason for reassignment', 'trust-field'), 'textarea', '');
+        reason.required = true;
+        reason.maxLength = 1600;
+        trustAction(form, 'Notify new response group', async () => {
+          await respond('reassigned', reason.value, { group: team.value, previousAssignment: current?.request ?? null });
+          await load();
+          content.querySelector('[data-incident-assignment] > summary')?.focus();
         }, false);
       }
       const mitigation = put(response, 'form', '', 'trust-form');
@@ -826,7 +849,7 @@ function paintInboxDetail(incident, initialReport) {
   put(facts, 'dt', 'Business impact');
   const impact = put(facts, 'dd', 'Loading business impact…');
   put(facts, 'dt', 'Who to call');
-  const owner = put(facts, 'dd', (groups.length ? groups : incident.recipients).join(', ') || 'Ownership needs review');
+  const owner = put(facts, 'dd', incident.assignee?.name || (groups.length ? groups : incident.recipients).join(', ') || 'Ownership needs review');
   put(facts, 'dt', 'Notification');
   const notification = put(facts, 'dd', 'Loading notification status…');
   put(facts, 'dt', 'Next safe action');
@@ -880,7 +903,8 @@ function paintInboxDetail(incident, initialReport) {
     outcome.textContent = response.successCriterion || incident.successCriterion || 'No business outcome recorded';
     const ownerEvidence = event.open ? event : report.events.findLast(item => item.open) ?? event;
     const ownerGroups = [...new Set(ownerEvidence.findings.map(item => item.supportGroup?.name).filter(Boolean))];
-    owner.textContent = (ownerGroups.length ? ownerGroups : ownerEvidence.recipients ?? []).join(', ') || 'Ownership needs review';
+    owner.textContent = response.assignment?.group.name ||
+      (ownerGroups.length ? ownerGroups : ownerEvidence.recipients ?? []).join(', ') || 'Ownership needs review';
     const delivery = response.notification;
     notification.textContent = {
       'not-recorded': 'No delivery recorded',
@@ -893,8 +917,9 @@ function paintInboxDetail(incident, initialReport) {
       const details = put(notification, 'details', '', 'trust-draft');
       put(details, 'summary', 'Delivery by destination');
       for (const event of delivery.events) {
-        put(details, 'p', { 'trust-incident-opened': 'Opening alert', 'trust-incident-updated': 'Incident update',
+        put(details, 'p', { 'trust-incident-opened': 'Opening alert', 'trust-incident-updated': 'Incident update', 'trust-incident-reassigned': 'Response reassignment',
           'trust-incident-recovered': 'Recovery alert' }[event.kind] ?? 'Alert', 'meta');
+        if (event.supersededBy) put(details, 'p', 'Superseded by a response reassignment', 'meta');
         if (event.backup) put(details, 'p', 'Delivered to backup · ' + event.backup.route, 'meta');
         const routes = put(details, 'ul', '', 'trust-paths');
         for (const route of event.routes) {
@@ -1255,7 +1280,7 @@ async function refreshIncidents(offset = 0) {
       choose.setAttribute('aria-pressed', 'false');
       put(choose, 'strong', incident.name);
       put(choose, 'span', incident.target + ' · ' + incidentKind(incident), 'incident-kind');
-      const group = incident.findings[0]?.supportGroup?.name ?? incident.recipients[0];
+      const group = incident.assignee?.name ?? incident.findings[0]?.supportGroup?.name ?? incident.recipients[0];
       if (group) put(choose, 'span', group + (incident.acknowledged ? ' · Acknowledged' : ''));
       put(choose, 'time', 'Updated ' + new Date(incident.at).toLocaleString()).dateTime = incident.at;
       choose.addEventListener('click', () => {

@@ -12,6 +12,7 @@ import { runtimeAlerts, TrustTelemetry, validateTelemetry, validateTelemetryRule
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { incidentSignals, TrustIncidentRelationships } from './trust-incident-relationships.mjs';
 import { incidentBackupRouteId, isIncidentNotice, notificationIncidentLink, TrustNotificationStatus } from './trust-notification-status.mjs';
+import { assignmentNotice, incidentResponseRequest, incidentSupportGroup } from './trust-incident-assignment.mjs';
 
 const date = time => new Date(time).toISOString();
 const parsed = row => row ? JSON.parse(row.document) : null;
@@ -59,7 +60,9 @@ export class TrustOperations {
     }
     this.#dueNotifications = db.prepare('SELECT event.id,event.scope,event.attempts,event.document FROM trust_notifications event' +
       ' WHERE event.scope=? AND event.sent_at IS NULL AND event.next_attempt<=?' +
+      " AND json_extract(event.document,'$.supersededBy') IS NULL" +
       " AND NOT EXISTS (SELECT 1 FROM trust_notifications prior WHERE prior.scope=event.scope AND prior.sent_at IS NULL" +
+      " AND json_extract(prior.document,'$.supersededBy') IS NULL" +
       " AND prior.rowid<event.rowid AND json_extract(prior.document,'$.workflow')=json_extract(event.document,'$.workflow'))" +
       ' ORDER BY event.rowid LIMIT ?');
   }
@@ -611,19 +614,20 @@ export class TrustOperations {
     }
     if (!findings.length && [...affected.values()].some(entry => !pairs.some(check => check.path.id === entry.path &&
       check.vantage === entry.vantage && passesAfter(check, entry.since)))) return;
+    const assignee = prior?.open ? prior.assignee : null;
     const incident = { id: prior?.open ? prior.id : hash({ scope, workflow: workflow.id, openedAt: date(now) }),
       workflow: workflow.id, name: workflow.name, open: Boolean(findings.length), at: date(now),
       findings: findings.map(item => ({ path: item.path.id, from: item.path.from.name, to: item.path.to.name,
         supportGroup: item.owner, status: item.status, detail: item.detail, ...(item.vantage && { vantage: item.vantage }) })),
       affected: [...affected.values()],
-      recipients: findings.length ? [...new Set(findings.map(item => item.owner.id))].sort() : prior.recipients };
+      recipients: findings.length ? assignee ? [assignee.id] : [...new Set(findings.map(item => item.owner.id))].sort() : prior.recipients };
     const findingSummary = item => [item.path, item.vantage ?? null, item.status, item.supportGroup.id];
     const sameFindings = prior?.open === incident.open && hash(prior.findings.map(findingSummary)) === hash(incident.findings.map(findingSummary));
     if (incident.open) this.relationships.replace(scope, incident, incidentSignals(findings));
     if (sameFindings && hash(previousScope) === hash(incident.affected)) return;
     if (prior?.open && incident.open) incident.recipients = [...new Set([...prior.recipients, ...incident.recipients])].sort();
     this.db.prepare('INSERT INTO trust_incidents VALUES (?,?,?) ON CONFLICT(scope,workflow) DO UPDATE SET document=excluded.document')
-      .run(scope, workflow.id, JSON.stringify(incident));
+      .run(scope, workflow.id, JSON.stringify(assignee ? { ...incident, assignee } : incident));
     this.db.prepare('INSERT INTO trust_incident_events VALUES (?,?,?)').run(scope, workflow.id, JSON.stringify(incident));
     this.db.prepare('INSERT OR IGNORE INTO trust_incident_checks VALUES (?,?,?)').run(scope, hash(incident), JSON.stringify({
       version: workflow.version, policy: workflow.policy, since: workflow.monitoringSince, maxAgeSeconds: workflow.maxAgeSeconds,
@@ -631,7 +635,7 @@ export class TrustOperations {
     }));
     if (sameFindings) return;
     const message = { kind: incident.open ? prior?.open ? 'trust-incident-updated' : 'trust-incident-opened' : 'trust-incident-recovered',
-      target, ...incident };
+      target, ...incident, ...(incident.open && assignee && { recipients: [assignee.id] }) };
     this.db.prepare('INSERT OR IGNORE INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)')
       .run(hash(message), scope, now, JSON.stringify(message));
   }
@@ -645,11 +649,12 @@ export class TrustOperations {
     const actions = this.db.prepare('SELECT document FROM trust_incident_actions WHERE scope=? AND incident=? ORDER BY rowid')
       .all(scope, id).map(parsed);
     const deliveries = this.db.prepare("SELECT id,attempts,sent_at,confirmed_at,json_extract(document,'$.kind') AS kind," +
-      " json_extract(document,'$.deliveryBackup') AS backup FROM trust_notifications" +
+      " json_extract(document,'$.deliveryBackup') AS backup,json_extract(document,'$.supersededBy') AS supersededBy FROM trust_notifications" +
       " WHERE scope=? AND json_extract(document,'$.id')=? ORDER BY rowid").all(scope, id)
-      .map(({ id, attempts, sent_at, confirmed_at, kind, backup }) => ({
+      .map(({ id, attempts, sent_at, confirmed_at, kind, backup, supersededBy }) => ({
         id, attempts, deliveredAt: sent_at, kind, ...(confirmed_at && { confirmedAt: confirmed_at }),
         ...(backup && { backup: JSON.parse(backup) }),
+        ...(supersededBy && { supersededBy }),
       }));
     return { id, events, actions, deliveries };
   }
@@ -702,17 +707,20 @@ export class TrustOperations {
       .map(check => requirement(group.path.id, group, check, check.vantage, null)));
     const sent = report.deliveries.at(-1);
     const opening = report.deliveries.find(item => item.kind === 'trust-incident-opened');
-    const routeEvents = [...new Set([opening, sent].filter(Boolean))].map(item => ({
+    const routeEvents = report.deliveries.filter(item => item === opening || item === sent || item.kind === 'trust-incident-reassigned').map(item => ({
       kind: item.kind, routes: this.notificationStatus.forEvent(item.id),
       ...(item.backup && { backup: item.backup }),
-    })).filter(item => item.routes.length);
+      ...(item.supersededBy && { supersededBy: item.supersededBy }),
+    })).filter(item => item.routes.length || item.supersededBy);
     const waitingForEarlierAlert = sent && !sent.deliveredAt && !sent.attempts &&
-      report.deliveries.slice(0, -1).some(item => !item.deliveredAt);
+      report.deliveries.slice(0, -1).some(item => !item.deliveredAt && !item.supersededBy);
     const failure = sent && !sent.deliveredAt && this.db.prepare('SELECT reason FROM trust_notification_failures WHERE id=?').get(sent.id);
     return { ...report, response: {
       successCriterion: stored?.successCriterion ?? workflow.successCriterion,
       currentWorkflowState: health?.state ?? 'unverified', requirements, otherRequirements,
       relationships: latest.open ? this.relationships.related(scope, incidentId) : { matches: [], more: false },
+      assignment: report.actions.findLast(action => action.type === 'reassigned') ?? null,
+      ...(latest.open && { assignmentOptions: this.#assignmentOptions(target, workflow) }),
       notification: { status: !sent ? 'not-recorded' : sent.deliveredAt ? 'delivered' :
         failure?.reason ?? (sent.attempts ? 'retrying' : 'queued'),
       attempts: sent?.attempts ?? 0, deliveredAt: sent?.deliveredAt ?? null,
@@ -739,7 +747,8 @@ export class TrustOperations {
         WHERE (?='' OR EXISTS(SELECT 1 FROM json_each(i.document,'$.findings') AS f
           WHERE instr(lower(json_extract(f.value,'$.supportGroup.name')),lower(?))>0
              OR lower(json_extract(f.value,'$.supportGroup.id'))=lower(?))
-          OR EXISTS(SELECT 1 FROM json_each(i.document,'$.recipients') AS r WHERE lower(r.value)=lower(?)))
+          OR EXISTS(SELECT 1 FROM json_each(i.document,'$.recipients') AS r WHERE lower(r.value)=lower(?))
+          OR instr(lower(json_extract(i.document,'$.assignee.name')),lower(?))>0)
           AND (?='' OR instr(lower(i.workflow),lower(?))>0 OR instr(lower(json_extract(i.document,'$.name')),lower(?))>0)
         ORDER BY failed DESC, updatedAt DESC, target, i.workflow
         LIMIT ? OFFSET ?
@@ -749,10 +758,10 @@ export class TrustOperations {
           WHERE a.scope=queued.scope
           AND a.incident=json_extract(queued.document,'$.id') AND json_extract(a.document,'$.type')='acknowledged') AS acknowledged
       FROM queued ORDER BY failed DESC, updatedAt DESC, target, workflow
-    `).all(scopes, state === 'open' ? 1 : 0, owner, owner, owner, owner, search, search, search, pageSize + 1, offset);
+    `).all(scopes, state === 'open' ? 1 : 0, owner, owner, owner, owner, owner, search, search, search, pageSize + 1, offset);
     return { offset, next: rows.length > pageSize ? offset + pageSize : null,
       incidents: rows.slice(0, pageSize).map(row => {
-        const { id, workflow: workflowId, name, open, at, findings, recipients } = parsed(row);
+        const { id, workflow: workflowId, name, open, at, findings, recipients, assignee } = parsed(row);
         const workflow = JSON.parse(row.definition);
         const relationships = open ? this.relationships.related(row.scope, id) : { matches: [], more: false };
         const causes = [...new Map(relationships.matches.filter(match => match.confidence === 'confirmed')
@@ -760,25 +769,29 @@ export class TrustOperations {
         return { id, workflow: workflowId, name, open, at, target: row.target, successCriterion: workflow.successCriterion,
           ...(causes.length === 1 && { sharedCause: causes[0] }),
           findingCount: findings.length, findings: findings.slice(0, 3), recipients: recipients.slice(0, 3),
+          ...(assignee && { assignee }),
           priority: row.failed ? 'failure' : open ? 'coverage' : 'recovered',
           acknowledged: Boolean(row.acknowledged) };
       }) };
   }
 
   respond(target, workflow, actor, input, now = Date.now()) {
-    requireShape(input, ['incident', 'request', 'type', 'note']);
+    const reassign = input?.type === 'reassigned';
+    requireShape(input, ['incident', 'request', 'type', 'note', ...(reassign ? ['group', 'previousAssignment'] : [])]);
     assert.match(input.incident, sha256);
-    assert.match(input.request, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/, 'Invalid response request identifier');
-    assert.ok(['acknowledged', 'mitigation'].includes(input.type) && typeof input.note === 'string' && input.note.length <= 1600,
+    assert.match(input.request, incidentResponseRequest, 'Invalid response request identifier');
+    assert.ok(['acknowledged', 'mitigation', 'reassigned'].includes(input.type) && typeof input.note === 'string' && input.note.length <= 1600,
       'Enter a response of at most 1600 characters');
     const note = input.note.trim();
-    assert.ok(input.type === 'mitigation' ? note : !note, 'Enter a mitigation note or acknowledge the incident');
+    assert.ok(input.type === 'acknowledged' ? !note : note, 'Enter a reason for the incident response');
     const scope = this.scope(target).selected.targetSha256;
     return this.transaction(() => {
       const incident = this.incident(target, workflow, input.incident);
       const prior = incident.actions.find(item => item.request === input.request);
       if (prior) {
-        assert.ok(prior.actor === actor && prior.type === input.type && prior.note === note, 'Conflicting incident response request');
+        assert.ok(prior.actor === actor && prior.type === input.type && prior.note === note &&
+          (!reassign || prior.group.id === input.group && prior.previousAssignment === input.previousAssignment),
+        'Conflicting incident response request');
         return prior;
       }
       if (input.type === 'acknowledged') {
@@ -787,9 +800,47 @@ export class TrustOperations {
         assert.ok(incident.events.at(-1).open, 'This incident already recovered');
       }
       const record = { request: input.request, actor, type: input.type, note, at: date(now) };
+      if (reassign) this.#assignIncident(target, scope, incident, input, record, now);
       this.db.prepare('INSERT INTO trust_incident_actions VALUES (?,?,?,?)').run(scope, incident.id, input.request, JSON.stringify(record));
       return record;
     });
+  }
+
+  #assignmentOptions(target, workflow) {
+    const services = this.snapshot(target)?.services ?? [];
+    const nodes = [workflow.entry, ...workflow.paths.map(path => path.to), ...services];
+    const groups = new Map();
+    for (const { ci } of nodes) {
+      const group = ci?.support;
+      if (typeof group?.id === 'string' && incidentSupportGroup.test(group.id)) {
+        groups.set(group.id, { id: group.id, name: String(group.name ?? '').trim().slice(0, 160) || group.id });
+      }
+    }
+    return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  }
+
+  #assignIncident(target, scope, incident, input, record, now) {
+    const event = incident.events.at(-1);
+    assert.ok(event.open, 'This incident already recovered');
+    const prior = incident.actions.findLast(action => action.type === 'reassigned');
+    assert.equal(input.previousAssignment, prior?.request ?? null, 'Incident assignment changed. Reload the incident before reassigning.');
+    const group = this.#assignmentOptions(target, this.workflow(target, event.workflow)).find(option => option.id === input.group);
+    assert.ok(group, 'Choose a support group from the enrolled target');
+    const fromGroups = prior ? [prior.group.id] : event.recipients;
+    assert.ok(fromGroups.length !== 1 || fromGroups[0] !== group.id, 'This incident is already assigned to that team');
+    const current = parsed(this.db.prepare('SELECT document FROM trust_incidents WHERE scope=? AND workflow=?').get(scope, event.workflow));
+    assert.ok(current?.id === event.id && current.open, 'This incident already recovered');
+    Object.assign(record, { group, previousAssignment: input.previousAssignment, fromGroups, incidentStateSha256: hash(event) });
+    const message = assignmentNotice(target, event, record);
+    const notification = hash(message);
+    this.db.prepare(`UPDATE trust_notifications SET document=json_set(document,'$.supersededBy',?)
+      WHERE scope=? AND sent_at IS NULL AND json_extract(document,'$.id')=?
+        AND json_extract(document,'$.supersededBy') IS NULL`).run(notification, scope, event.id);
+    this.db.prepare('INSERT INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)')
+      .run(notification, scope, now, JSON.stringify(message));
+    const recipients = [...new Set([...current.recipients, group.id])].sort();
+    this.db.prepare('UPDATE trust_incidents SET document=? WHERE scope=? AND workflow=?')
+      .run(JSON.stringify({ ...current, recipients, assignee: group }), scope, event.workflow);
   }
 
   exportIncident(target, workflow, id, now = Date.now()) {
@@ -900,7 +951,7 @@ export class TrustOperations {
     const link = item.attempts === 0 ? notificationIncidentLink(config.incidentOrigin, target, event) : '';
     if (link) event.incidentUrl = link;
     const leased = db.prepare('UPDATE trust_notifications SET next_attempt=?,attempts=attempts+1,document=coalesce(?,document)' +
-      ' WHERE id=? AND next_attempt<=? AND sent_at IS NULL')
+      " WHERE id=? AND next_attempt<=? AND sent_at IS NULL AND json_extract(document,'$.supersededBy') IS NULL")
       .run(now + 120000, link ? JSON.stringify(event) : null, item.id, now);
     if (!leased.changes) return;
     const destinations = [];
@@ -982,8 +1033,10 @@ export class TrustOperations {
         assert.ok(!primaryUnavailable, 'A notification route was unavailable');
       }
       this.transaction(() => {
-        db.prepare('UPDATE trust_notifications SET sent_at=?,confirmed_at=?,document=coalesce(?,document) WHERE id=?')
-          .run(date(now), date(clock()), deliveryBackup ? JSON.stringify({ ...event, deliveryBackup }) : null, item.id);
+        const backupRecord = deliveryBackup ? JSON.stringify(deliveryBackup) : null;
+        db.prepare("UPDATE trust_notifications SET sent_at=?,confirmed_at=?,document=CASE WHEN ? IS NULL THEN document" +
+          " ELSE json_set(document,'$.deliveryBackup',json(?)) END WHERE id=?")
+          .run(date(now), date(clock()), backupRecord, backupRecord, item.id);
         db.prepare('DELETE FROM trust_notification_failures WHERE id=?').run(item.id);
       });
     } catch {
