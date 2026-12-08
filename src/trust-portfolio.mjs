@@ -83,7 +83,7 @@ function reviewWorkflow(entry, window, now) {
     incidents, ...(incidentWindow && { incidentWindow: { at: incidentWindow.at, evidenceSha256: hash(entry.incidentWindow) } }), transition };
 }
 
-export function verifyWorkflowPortfolio(packet, now = Date.now()) {
+export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncidentWindows = false } = {}) {
   requireShape(packet, ['schemaVersion', 'evidenceClass', 'from', 'to', 'workflows']);
   assert.equal(packet.schemaVersion, 1, 'Unsupported portfolio input version');
   const { evidenceClass, from, to } = packet;
@@ -98,6 +98,8 @@ export function verifyWorkflowPortfolio(packet, now = Date.now()) {
     'Supply each target and workflow only once');
   const requiredPairs = workflows.reduce((total, row) => total + row.coverage.requiredPairs, 0);
   const coveredPairs = workflows.reduce((total, row) => total + row.coverage.coveredPairs, 0);
+  const verifiedWindows = workflows.filter(row => row.incidentWindow).length;
+  if (requireIncidentWindows) assert.equal(verifiedWindows, workflows.length, 'Every workflow requires a verified incident window');
   const incidents = workflows.flatMap(row => row.incidents ?? []);
   const verifiedIncidents = incidents.filter(incident => incident.recovered);
   const measuredTimes = verifiedIncidents.map(incident => incident.recoveryMs).filter(value => value !== null).sort((a, b) => a - b);
@@ -128,8 +130,7 @@ export function verifyWorkflowPortfolio(packet, now = Date.now()) {
   }
   return { schemaVersion: 1, kind: 'workflow-portfolio-review', evidenceClass, evidenceClassSource: 'reviewer-declared', window,
     coverage: { requiredPairs, coveredPairs, coveredPercent: coveredPairs * 100 / requiredPairs },
-    incidents: { reportingWorkflows: workflows.filter(row => row.incidents !== null).length,
-      verifiedWindows: workflows.filter(row => row.incidentWindow).length, records: incidents.length,
+    incidents: { reportingWorkflows: workflows.filter(row => row.incidents !== null).length, verifiedWindows, records: incidents.length,
       recoveredWithinWindow: verifiedIncidents.length, unresolvedAtWindowEnd: incidents.length - verifiedIncidents.length,
       recoveryTimingSamples: measuredTimes.length, medianRecoveryMs },
     transition, workflows };
@@ -137,8 +138,9 @@ export function verifyWorkflowPortfolio(packet, now = Date.now()) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    const [filename, ...extra] = process.argv.slice(2);
-    assert.ok(filename && !extra.length, 'Usage: node src/trust-portfolio.mjs portfolio-input.json');
+    const [filename, flag, ...extra] = process.argv.slice(2);
+    assert.ok(filename && (flag === undefined || flag === '--require-incident-windows') && !extra.length,
+      'Usage: node src/trust-portfolio.mjs portfolio-input.json [--require-incident-windows]');
     const manifest = resolve(filename);
     const directory = dirname(manifest);
     const read = file => JSON.parse(readFileSync(resolve(directory, file), 'utf8'));
@@ -153,7 +155,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
         ...(entry.transition !== undefined && { transition: read(entry.transition) }),
         ...(entry.transitionApproval !== undefined && { transitionApproval: read(entry.transitionApproval) }) };
     });
-    console.log(JSON.stringify(verifyWorkflowPortfolio({ ...packet, workflows }), null, 2));
+    const requireIncidentWindows = flag === '--require-incident-windows';
+    console.log(JSON.stringify(verifyWorkflowPortfolio({ ...packet, workflows }, Date.now(), { requireIncidentWindows }), null, 2));
   } catch (error) {
     console.error(error.message.split('\n')[0]);
     process.exitCode = 2;

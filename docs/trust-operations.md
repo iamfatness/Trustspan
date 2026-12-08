@@ -1221,6 +1221,8 @@ node src/trust-portfolio.mjs portfolio-input.json > portfolio-review.json
 
 The output includes covered and required path/observer counts, unresolved coverage gaps, supplied incident outcomes, and sampled transition counts. Each approved transition retains its per-cohort decision and hold reasons. The portfolio counts workflows that meet criteria, are held, are outside the chosen purpose, or have Unknown readiness. A transition with counts and no signed approval has Unknown readiness. Recovery after the window remains unresolved at its cutoff. The median uses verified recovery durations within the window and includes the number of measured incidents. `verifiedWindows` counts workflows whose incident exports match the signed opening and closure records. Keep the manifest and original signed exports so a second reviewer can reproduce the measurements offline. [Portfolio acceptance](must-have-features.md#p2--enterprise-qualification-and-scale)
 
+Add `--require-incident-windows` to require a signed, complete incident window for every workflow in the portfolio.
+
 ### Run an emergency rotation
 
 Confirm the workflow and its required consumers separately in each environment. Approve a release for every environment. Under **Trust health**, open **Emergency rotation** on the first target and add the other waves in order. Set each target's candidate policy, retired identity and consumer replacement digests. Start the shadow window before collecting candidate rehearsal evidence on the actual wave targets. Rehearsals require successful operations and rejection of the specific retired identity.
