@@ -5,8 +5,9 @@ import { verificationScope } from '../../src/release-journal.mjs';
 import { sha256 } from '../../src/release-state.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
-const [file, sourceRevision, ...extra] = process.argv.slice(2);
-assert.ok(file && !extra.length, 'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit');
+const [file, sourceRevision, flag, ...extra] = process.argv.slice(2);
+assert.ok(file && (!flag || flag === '--require-window-replay') && !extra.length,
+  'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit [--require-window-replay]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -25,6 +26,12 @@ const { result: observed, report: after } = runtime(payload.compromise);
 assert.ok(anomaly.degraded > 0);
 assert.deepEqual(anomaly.sourceCompromises, []);
 assert.equal(observed.sourceCompromises.length, 1);
+const requireWindowReplay = flag === '--require-window-replay';
+if (requireWindowReplay) {
+  assert.equal(anomaly.windowCoverage?.length, 5);
+  assert.ok(anomaly.windowCoverage.every(row => row.status === 'receipt-verified'));
+  assert.equal(observed.windowCoverage?.find(row => row.source === 'token-east')?.status, 'receipt-verified');
+}
 const [compromise] = observed.sourceCompromises;
 assert.equal(compromise.subjectKind, 'key');
 assert.equal(compromise.assessment, 'confirmed');
@@ -45,4 +52,5 @@ for (const field of ['workflow', 'version', 'policy', 'since', 'at']) assert.equ
 assert.deepEqual(snapshot.requiredTelemetry.find(rule => rule.source === compromise.source), tokenAfter.rule);
 assert.ok(snapshot.paths.some(item => item.path.id === compromise.path && item.locations?.some(row => row.vantage === compromise.observer)));
 console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevision, workflow: after.workflow,
-  sourceCompromiseVerified: true, independentAnomalyVerified: true, workflowHealth: health.status }));
+  sourceCompromiseVerified: true, independentAnomalyVerified: true, workflowHealth: health.status,
+  ...(requireWindowReplay && { replayedAnomalySources: anomaly.windowCoverage.length }) }));

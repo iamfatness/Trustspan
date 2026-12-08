@@ -506,16 +506,16 @@ export class TrustOperations {
     return { ...report, evidence: seal(report, scope.privateKey) };
   }
 
-  runtimeReport(target, id, now = Date.now()) {
+  runtimeReport(target, id, now = Date.now(), { includeWindowReceipts = false } = {}) {
     const scope = this.scope(target);
     const workflow = this.workflow(target, id);
     const { policy, monitoringSince: since } = workflow;
-    const sources = this.telemetry.summary(workflow, scope, policy, 'live', now, since, { detail: true }).map(row => ({ ...row,
+    const sources = this.telemetry.summary(workflow, scope, policy, 'live', now, since, { detail: true, includeWindowReceipts }).map(row => ({ ...row,
       recent: row.recent.map(item => ({ ...item, correlated: this.telemetry.correlate(row.rule, item.event, workflow, scope,
         policy, 'live', this.decisions, this.outcomes, now, since) })),
     }));
     const report = { schemaVersion: 1, kind: 'trust-runtime-report', targetSha256: scope.selected.targetSha256, workflow: id, version: workflow.version,
-      policy: policy ?? null, since: since ?? null, at: date(now), sourceEvidenceVersion: 1, signalEvidenceVersion: 1, sources };
+      policy: policy ?? null, since: since ?? null, at: date(now), sourceEvidenceVersion: 1, signalEvidenceVersion: 1, ...(includeWindowReceipts && { windowEvidenceVersion: 1 }), sources };
     return { ...report, evidence: seal(report, scope.privateKey) };
   }
 
