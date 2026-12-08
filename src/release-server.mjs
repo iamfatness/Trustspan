@@ -109,6 +109,7 @@ const graph = new TrustGraph(trust, topology, store);
 trust.graph = graph;
 const rollouts = new TrustRollouts(store, trust);
 store.checkWorkflowPromotion = (state, now, record) => rollouts.assertPromotion(state, now, record);
+store.checkWorkflowWithdrawal = state => rollouts.assertWithdrawal(state);
 store.checkArtifactWorkflow = (target, binding) => trust.assertArtifactWorkflow(target, binding);
 const integrations = loadTrustIntegrations(process.env.TRUSTSPAN_INTEGRATIONS_CONFIG, targets);
 const setup = new TrustSetup(store.db, targets, integrations, { storageKey: process.env.TRUSTSPAN_INTEGRATIONS_STORAGE_KEY,
@@ -655,6 +656,12 @@ async function handle(req, res) {
     if (principal.role !== 'operator') problem(403, 'Operator access is required');
     if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
     return json(res, 200, rollouts.replaceWave(rolloutReplacement, principal, await body(req)));
+  }
+  const rolloutWithdrawal = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/withdraw-wave$/.exec(path)?.[1];
+  if (rolloutWithdrawal && req.method === 'POST') {
+    if (principal.role !== 'operator') problem(403, 'Operator access is required');
+    if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+    return json(res, 200, rollouts.withdraw(rolloutWithdrawal, principal, await body(req), req.headers['idempotency-key']));
   }
   const rolloutCompletion = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/complete$/.exec(path)?.[1];
   if (rolloutCompletion && req.method === 'POST') {

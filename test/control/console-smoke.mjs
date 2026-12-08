@@ -3001,6 +3001,14 @@ try {
       waves: approvedWaves.map(({ releaseId, ...item }) => ({ ...item, id: releaseId })) };
     await route.fulfill({ json: emergencyPlan });
   });
+  await page.route('**/withdraw-wave', async route => {
+    assert.deepEqual(route.request().postDataJSON(), { release: westRelease, operationId: westRelease + '-3' });
+    plannedRollout.waves[1].status = 'expired';
+    plannedRollout.status = 'expired';
+    delete plannedRollout.queuedWithdrawal;
+    delete plannedRollout.blockedReason;
+    await route.fulfill({ json: plannedRollout });
+  });
   await page.route('**/rotation-authorization*', async route => {
     if (route.request().method() === 'GET') await route.fulfill({ json: { rollout: rotationId, type: 'order' } });
     else {
@@ -3039,6 +3047,15 @@ try {
   await planned.getByRole('button', { name: 'Create gated rollout' }).click();
   await page.getByText('Rollout held: ' + westTarget + ' needs passing shadow checks', { exact: true }).waitFor();
   assert.ok(plannedRollout);
+  plannedRollout.waves[0].status = 'verified';
+  plannedRollout.waves[1].status = 'deploying';
+  plannedRollout.blockedReason = 'The candidate observation is stale';
+  plannedRollout.queuedWithdrawal = { release: westRelease, operationId: westRelease + '-3' };
+  await page.locator('#refresh-trust-health').click();
+  await page.getByText('The candidate observation is stale', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Withdraw queued wave' }).click();
+  await page.getByRole('button', { name: 'Replace recovered wave' }).waitFor();
+
   const planner = page.locator('details').filter({ has: page.locator('summary').getByText('Emergency rotation', { exact: true }) }).first();
   await planner.locator('summary').click();
   await planner.getByLabel('Shadow checks started').fill('2026-11-29T18:00');

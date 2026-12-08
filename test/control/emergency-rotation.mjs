@@ -49,9 +49,10 @@ const topology = new TrustTopology(trust, () => null);
 const graph = new TrustGraph(trust, topology, store);
 const cbomFor = (ctx, now) => signCbom(inventoryCbom(trust, topology, ctx.id, now).bom, ctx.scope);
 store.checkWorkflowPromotion = (...args) => rollouts.assertPromotion(...args);
+store.checkWorkflowWithdrawal = state => rollouts.assertWithdrawal(state);
 const operator = { id: 'rotation-operator', role: 'operator', targets: [...targets.keys()] };
 const approver = { id: 'rotation-reviewer', role: 'approver', targets: operator.targets, approvalKeyId: evidenceKeyId(east.reviewer.publicKey) };
-let now = Date.now() - 12_000;
+let now = Date.now() - 100_000;
 const at = (offset = 0) => new Date(now + offset).toISOString();
 const source = process.env.GITHUB_SHA ?? 'c'.repeat(40);
 const previousGit = 'a'.repeat(40);
@@ -82,6 +83,9 @@ function prepare(ctx, names) {
   ctx.workflow = trust.confirm(ctx.id, 'checkout', operator.id, { snapshot: hash(snapshot), requiredPaths: [ctx.path],
     successCriterion: 'Authorize and settle a payment', maxAgeSeconds: 60, consumers }, now);
   trust.monitor(ctx.id, 'checkout', operator.id, { version: ctx.workflow.version, policy: ctx.policy }, now);
+  prepareRelease(ctx);
+}
+function prepareRelease(ctx) {
   const baseline = measurementFor(ctx, 'baseline', previousRevision);
   ctx.release = submit(ctx, 'propose', { baseline, candidate: measurementFor(ctx, 'promotion', nextRevision), sourceCommit: source,
     baselineGit: previousGit, candidateGit: nextGit, expectedRevision: nextRevision }, null).releaseId;
@@ -213,7 +217,7 @@ try {
       consumers: { pinned: east.names[0], reload: east.names[1], external: east.names[2] },
       faults: ['Pinned predecessor', 'Missed process reload', 'Unavailable partner runtime evidence', 'Retired identity still accepted'],
       expected: 'Hold the next wave until required paths verify replacement use and reject the retired identity.',
-      verifier: 'node test/control/verify-recovery-scenarios.mjs evidence-directory source-commit --require-signed-cbom --require-scoped-waves --require-dispatch-evidence' },
+      verifier: 'node test/control/verify-recovery-scenarios.mjs evidence-directory source-commit --require-signed-cbom --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal' },
     verification: fixture.map(ctx => ctx.config), before, graphProof, held, interveningHold, response, completed, after,
   };
   const { payload: mismatchedCbom } = openSignedEnvelope(after[0].cbom, 'trust-cbom', [east.scope.coordinator]);
@@ -257,7 +261,29 @@ try {
   assert.equal(queued.waveDispatches[1], null);
   assert.ok(queued.promotionDecisions[1]);
   assert.equal(verifyTrustExport(dispatchHold, 'trust-rollout', east.scope, scopes, now).status, 'held');
+  const withdrawn = store.pending().find(state => state.releaseId === west.release);
+  const withdrawalRequest = { release: withdrawn.releaseId, operationId: withdrawn.intent.operationId };
+  assert.throws(() => rollouts.withdraw(planned.id, { ...operator, targets: [west.id] }, withdrawalRequest, hash(nonce()), now), /scope|available|access/i);
+  assert.throws(() => rollouts.withdraw(planned.id, operator, { ...withdrawalRequest, operationId: 'another operation' }, hash(nonce()), now),
+    /Withdrawal belongs to a different operation/);
+  now += 60_001;
+  assert.throws(() => store.assertDispatch(withdrawn, now), /stale|expired|window/i);
+  const expiredApproval = rollouts.export(planned.id, operator, now);
+  const withdrawalKey = hash(nonce());
+  assert.equal(rollouts.withdraw(planned.id, operator, withdrawalRequest, withdrawalKey, ++now).waves[1].status, 'expired');
+  assert.throws(() => store.assertDispatch(withdrawn, now), /queued promotion changed/);
+  prepareRelease(west);
+  rollouts.replaceWave(planned.id, operator, { previous: withdrawn.releaseId, replacement: west.release }, ++now);
+  assert.equal(rollouts.withdraw(planned.id, operator, withdrawalRequest, withdrawalKey, now).waves[1].id, west.release);
+  probe(east, 'live');
+  for (const consumer of east.names) stages(east, 'live', consumer);
   probe(west, 'rehearsal');
+  stages(west, 'rehearsal', west.names[0]);
+  submit(west, 'promote', {});
+  const admitted = store.pending().find(state => state.releaseId === west.release);
+  store.assertDispatch(admitted, now);
+  assert.throws(() => rollouts.withdraw(planned.id, operator,
+    { release: admitted.releaseId, operationId: admitted.intent.operationId }, hash(nonce()), now), /already been admitted/);
   apply(west);
   assert.throws(() => rollouts.complete(planned.id, operator, now), /Fresh post-cutover/);
   const completionHold = rollouts.export(planned.id, operator, now);
@@ -285,8 +311,9 @@ try {
   swapped.waveDispatches[1] = seal(westDispatch, east.scope.privateKey);
   assert.throws(() => verifyTrustExport(seal(swapped, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
     /different deployment operation/);
-  rotation.plannedRollout = { evidenceClass: 'fixture', destinationHold, dispatchHold, completionHold, completed: plannedCompletion };
-  verifyEmergencyRotation(rotation, source, { requireSignedCbom: true, requireScopedWaves: true, requireDispatchEvidence: true });
+  rotation.plannedRollout = { evidenceClass: 'fixture', destinationHold, dispatchHold, expiredApproval, completionHold, completed: plannedCompletion };
+  verifyEmergencyRotation(rotation, source, { requireSignedCbom: true, requireScopedWaves: true,
+    requireDispatchEvidence: true, requireQueuedWithdrawal: true });
   const footprintDir = mkdtempSync(join(tmpdir(), 'trustspan-rollout-footprint-'));
   try {
     const snapshot = join(footprintDir, 'rollout.sqlite');
@@ -294,7 +321,7 @@ try {
     const input = { snapshot, sha256: digest(readFileSync(snapshot)), before: at() };
     const profiles = await Promise.all(fixture.map(async ({ scope }) =>
       verifyEvidenceRetention(await profileEvidenceRetention(input, scope, now), scope, now)));
-    for (const [family, expected] of [['rollout-promotion-decisions', 4], ['rollout-dispatch-decisions', 2], ['rollout-completions', 2]]) {
+    for (const [family, expected] of [['rollout-promotion-decisions', 5], ['rollout-dispatch-decisions', 2], ['rollout-completions', 2]]) {
       assert.equal(profiles[0].counts[family].all.records, expected);
       assert.ok(profiles[0].counts[family].all.bytes > 0);
       assert.deepEqual(profiles[1].counts[family].all, { records: 0, bytes: 0 });

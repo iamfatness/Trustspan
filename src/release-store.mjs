@@ -60,6 +60,17 @@ export class ReleaseStore {
   }
 
   assertDispatch(state, now = Date.now()) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.#assertDispatch(state, now);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  #assertDispatch(state, now) {
     const guard = this.restoration();
     assert.ok(!guard || guard.reconciled_at, 'Restored coordinator is in reconcile-only mode');
     const scope = this.targets.get(state.target);
@@ -195,6 +206,10 @@ export class ReleaseStore {
       const event = { schemaVersion: 1, kind: 'release-event', releaseId: releaseIdentifier, targetSha256: eventScope.selected.targetSha256,
         sequence: (before?.documents.length ?? 0) + 1, previous: before?.head ?? null, action, actor, at, data };
       if (action === 'promote') this.checkWorkflowPromotion?.(before.state, now, true);
+      if (action === 'withdraw') {
+        assert.ok(this.checkWorkflowWithdrawal, 'Queued withdrawal requires a planned rollout');
+        this.checkWorkflowWithdrawal(before.state, data);
+      }
       const after = reduceRelease(before?.state ?? null, event, eventScope);
       if (after.artifact && (creating || action === 'promote')) this.#assertArtifactWorkflow(after);
       const strict = eventScope.selected.profile === rsaRetirementProfile;

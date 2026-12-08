@@ -181,7 +181,11 @@ const plan = rollouts.create(target, 'checkout', principal,
 assert.throws(() => rollouts.assertPromotion(releases.get(east).state, now + 16), /retired identity in rehearsal/);
 for (const path of requiredPaths) observe(path, 17, { lane: 'rehearsal', retirement: { identitySha256: retiredIdentity, outcome: 'rejected' } });
 rollouts.assertPromotion(releases.get(east).state, now + 18);
-rollouts.assertPromotion({ ...releases.get(east).state, intent: { operationId: east + '-3' } }, now + 19, 'dispatch');
+// The mock has no signed releases. The release-store fixture covers dispatch evidence for new plans.
+const scopedPlan = rollouts.read(plan.id, principal);
+delete scopedPlan.dispatchEvidence;
+delete scopedPlan.dispatchApprovalRequired;
+db.prepare('UPDATE trust_rollouts SET document=? WHERE id=?').run(JSON.stringify(scopedPlan), plan.id);
 assert.throws(() => rollouts.assertPromotion(releases.get(west).state, now + 18), /preceding wave/);
 releases.get(east).state.status = 'verified';
 releases.get(east).timeline.push({ at: time(20) });
@@ -202,7 +206,6 @@ rollouts.replaceWave(plan.id, principal, { previous: west, replacement }, now + 
 assert.throws(() => rollouts.assertPromotion(revised.state, now + 25), /stage-west needs passing shadow/);
 observeWest(26, 'rehearsal');
 rollouts.assertPromotion(revised.state, now + 27);
-rollouts.assertPromotion({ ...revised.state, intent: { operationId: replacement + '-3' } }, now + 27, 'dispatch');
 revised.state.status = 'verified';
 revised.timeline.push({ at: time(28) });
 assert.equal(rollouts.view(rollouts.read(plan.id), false, now + 28).status, 'awaiting-final-evidence');

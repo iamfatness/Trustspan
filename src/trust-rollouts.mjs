@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { openSignedEnvelope, seal } from './operator-evidence.mjs';
-import { hash, releaseId, requireShape, sha256 } from './release-state.mjs';
+import { hash, releaseId, requireShape, sha256, validateApproval } from './release-state.mjs';
 import { verifiedRetirement } from './trust-vantages.mjs';
 import { consumerTargets } from './trust-consumers.mjs';
 import { compliantRotationLive, exceptionRequest, orderRequest, RotationApprovals, rotationExposures, verifyRotationAuthorization } from './trust-emergency.mjs';
@@ -107,7 +107,7 @@ export class TrustRollouts {
         policy: input.policy, since: input.since, retiredIdentity: input.retiredIdentity, waves,
         ...(targets && { consumerTargets: targets }),
         ...(input.emergency && { emergency: true }),
-        ...(scopedWaves && { dispatchEvidence: true }),
+        ...(scopedWaves && { dispatchEvidence: true, dispatchApprovalRequired: true }),
         createdAt: new Date(now).toISOString(), actor: principal.id };
       this.db.prepare('INSERT INTO trust_rollouts VALUES (?,?,?)').run(id, hashOfScope, JSON.stringify(plan));
       const bind = this.db.prepare('INSERT OR IGNORE INTO trust_rollout_members VALUES (?,?,?)');
@@ -263,6 +263,27 @@ export class TrustRollouts {
     });
   }
 
+  withdraw(id, principal, input, idempotency, now = Date.now()) {
+    requireShape(input, ['release', 'operationId']);
+    const plan = this.read(id, principal);
+    const wave = plan.waves.find(wave => wave.id === input.release) ??
+      plan.recoveries?.find(wave => wave.id === input.release);
+    assert.ok(wave, 'Choose a wave in this rollout');
+    this.store.append({ id: wave.id, target: wave.target, actor: principal.id, action: 'withdraw',
+      data: { operationId: input.operationId }, idempotency, now });
+    return this.view(this.read(id, principal), false, now);
+  }
+
+  assertWithdrawal(release) {
+    const membership = this.db.prepare('SELECT rollout_id,position FROM trust_rollout_members WHERE release_id=?').get(release.releaseId);
+    assert.ok(membership, 'Queued withdrawal requires a planned rollout');
+    const plan = this.read(membership.rollout_id);
+    assert.ok(plan.dispatchEvidence && plan.waves[membership.position]?.id === release.releaseId,
+      'Queued withdrawal requires a current planned wave with dispatch tracking');
+    assert.ok(!this.db.prepare('SELECT 1 FROM trust_wave_dispatches WHERE release_id=?').get(release.releaseId),
+      'Dispatch has already been admitted. Reconcile the recorded deployment instead.');
+  }
+
   assertPromotion(release, now, record = false) {
     const membership = this.db.prepare('SELECT rollout_id,position FROM trust_rollout_members WHERE release_id=?').get(release.releaseId);
     if (!membership) return;
@@ -275,6 +296,12 @@ export class TrustRollouts {
     if (wave.workflowBinding) {
       const capture = promotion || dispatch;
       assert.equal(release.targetSha256, wave.workflowBinding.targetSha256, 'Wave release belongs to another target scope');
+      if (dispatch) {
+        const current = this.store.read(wave.id);
+        assert.ok(current.state.status === 'deploying' && current.state.intent?.operationId === release.intent?.operationId,
+          'The queued promotion changed before dispatch');
+        validateApproval(current.state, current.state.approval, current.scope, now);
+      }
       const gate = this.#destinationGate(plan, membership.position, now, capture);
       const blocked = gate.shadow.consumerProof?.find(row => row.status !== 'ready');
       assert.ok(!blocked, blocked && 'Rollout held: ' + wave.target + ' · ' + blocked.rule.id + ' · ' + blocked.status.replaceAll('-', ' '));
@@ -356,7 +383,9 @@ export class TrustRollouts {
       waves[next].status === 'deploying' && histories[next].state.intent?.direction === 'promotion';
     if (next !== -1 && (waves[next].status === 'approved' || pendingDispatch)) {
       try {
-        this.assertPromotion(histories[next].state, now);
+        const { state, scope } = histories[next];
+        if (pendingDispatch) validateApproval(state, state.approval, scope, now);
+        this.assertPromotion(state, now);
       } catch (error) {
         if (error.code !== 'ERR_ASSERTION') throw error;
         blockedReason = error.message.split('\n')[0];
@@ -404,7 +433,8 @@ export class TrustRollouts {
         status = 'held';
       }
     }
-    const result = { ...plan, waves, status, blockedReason, retired, ...(consumerReadiness && { consumerReadiness }),
+    const result = { ...plan, waves, status, blockedReason, retired,
+      ...(pendingDispatch && { queuedWithdrawal: { release: waves[next].id, operationId: histories[next].state.intent.operationId } }), ...(consumerReadiness && { consumerReadiness }),
       ...(rotationLive && { rotationLive }), ...(waveLive && includeEvidence && { waveLive }) };
     if (plan.emergency) {
       const at = new Date(now).toISOString();
