@@ -10,6 +10,7 @@ import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { verifyWorkflowPortfolio } from '../src/trust-portfolio.mjs';
+import { approveTransitionCriteria } from '../src/trust-transition-coverage.mjs';
 import { transitionReport } from '../src/trust-transitions.mjs';
 
 const keyPair = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
@@ -26,6 +27,8 @@ const west = keyPair();
 const approval = keyPair();
 const selections = { legacy: ['x25519'], successor: ['mlkem768'], hybrid: ['x25519mlkem768'] };
 const transitionInput = { workflow, purpose: 'tls-key-establishment', lane: 'live', policy, from, to, selections, includeReceipts: true };
+const criteria = { schemaVersion: 1, purpose: transitionInput.purpose,
+  acceptedSelections: [...selections.successor, ...selections.hybrid], minimumAdoptionPercent: 20, minimumAttemptsPerCohort: 1 };
 
 function verification(targetId) {
   const manifest = { schemaVersion: 1, targetId, environment: targetId, topology: 'operator-runner', profile: 'gateway-tls',
@@ -57,6 +60,8 @@ function enroll(config, locations) {
     vantages: { [path.id]: locations.map(([id, key]) => ({ id, signer: evidenceKeyId(key.publicKey) })) },
   }, start);
   trust.monitor(targetId, workflow, 'fixture-operator', { version, policy }, start);
+  const transitionApproval = approveTransitionCriteria({ schemaVersion: 1, evidenceClass: 'fixture', workflow, version, policy,
+    monitoringSince: new Date(start).toISOString(), from, to, selections, criteria }, verificationScope(config), approval.privateKey, start);
   return {
     check(offset, [vantage, observer], group, passing = true) {
       const document = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: config.trust.targetSha256,
@@ -72,7 +77,7 @@ function enroll(config, locations) {
     incident(id, offset) { return trust.exportIncident(targetId, workflow, id, end + offset); },
     evidence(input = transitionInput) {
       return { verification: config, health: trust.healthReport(targetId, workflow, end),
-        transition: transitionReport(trust, targetId, input, end).evidence };
+        transition: transitionReport(trust, targetId, input, end).evidence, ...(input === transitionInput && { transitionApproval }) };
     },
   };
 }
@@ -111,10 +116,14 @@ try {
   assert.equal(result.transition.totals.successor, 1);
   assert.equal(result.transition.totals.hybrid, 1);
   assert.equal(result.transition.measuredWorkflows, 2);
+  assert.deepEqual(result.transition.readiness, { meetsCriteria: 1, held: 1, notApplicable: 0, unknown: 0 });
   const delayedRow = result.workflows.find(row => row.target === 'checkout-west');
   assert.equal(delayedRow.coverage.gaps[0].observer, pinned[0]);
   assert.equal(delayedRow.coverage.gaps[0].staleEvidence, true);
   assert.equal(delayedRow.transition.observerCoverage.find(row => row.observer === pinned[0]).freshness, 'stale');
+  assert.equal(delayedRow.transition.readiness.aggregate.meetsTarget, true);
+  assert.ok(delayedRow.transition.readiness.cohorts.find(cohort => cohort.observer === pinned[0]).reasons.includes('stale'));
+  assert.equal(delayedRow.transition.approval.sha256, hash(second.transitionApproval));
   assert.equal(delayedRow.incidents[0].verifiedRecoveryAt, null);
 
   const review = workflows => verifyWorkflowPortfolio({ ...input, workflows });
@@ -124,9 +133,17 @@ try {
   assert.throws(() => review([first, { ...second, incidents: [...second.incidents, ...second.incidents] }]), /Duplicate incident/);
   assert.throws(() => review([first, mismatchedTransition]), /classify the same cryptographic selections/);
   assert.throws(() => review([first, clippedTransition]), /cover the full portfolio window/);
+  assert.throws(() => review([first, { ...second, transitionApproval: first.transitionApproval }]), /approval targets another environment/);
+  assert.throws(() => verifyWorkflowPortfolio({ ...input, evidenceClass: 'owned-staging' }), /different portfolio evidence class/);
+  assert.throws(() => review([first, { ...second, transition: undefined }]), /requires its signed report/);
   assert.throws(() => verifyWorkflowPortfolio({ ...input, to: time(1) }), /at the end of the portfolio window/);
   const oneMeasured = review([first, { verification: delayed, health: second.health }]);
   assert.equal(oneMeasured.transition.measuredWorkflows, 1);
+  assert.deepEqual(oneMeasured.transition.readiness, { meetsCriteria: 1, held: 0, notApplicable: 0, unknown: 1 });
+  const { transitionApproval: unusedApproval, ...countsOnly } = second;
+  const withoutCriteria = review([first, countsOnly]);
+  assert.deepEqual(withoutCriteria.transition.totals, result.transition.totals);
+  assert.deepEqual(withoutCriteria.transition.readiness, oneMeasured.transition.readiness);
   assert.equal(oneMeasured.incidents.reportingWorkflows, 1);
   assert.equal(oneMeasured.workflows.find(row => row.target === 'checkout-west').incidents, null);
 
@@ -134,17 +151,18 @@ try {
     const subdirectory = join(directory, String(index));
     mkdirSync(subdirectory);
     for (const [name, document] of Object.entries({ verification: row.verification, health: row.health,
-      transition: row.transition, incident: row.incidents[0] })) {
+      transition: row.transition, transitionApproval: row.transitionApproval, incident: row.incidents[0] })) {
       writeFileSync(join(subdirectory, name + '.json'), JSON.stringify(document));
     }
     const file = name => String(index) + '/' + name + '.json';
-    return { verification: file('verification'), health: file('health'), transition: file('transition'), incidents: [file('incident')] };
+    return { verification: file('verification'), health: file('health'), transition: file('transition'),
+      transitionApproval: file('transitionApproval'), incidents: [file('incident')] };
   });
   const manifest = join(directory, 'portfolio-input.json');
   writeFileSync(manifest, JSON.stringify({ ...input, workflows: files }));
   const offline = JSON.parse(execFileSync(process.execPath, ['src/trust-portfolio.mjs', manifest], { encoding: 'utf8' }));
   assert.deepEqual(offline, result);
-  console.log('Verified signed portfolio coverage, recovery timing, and transition counts across two targets with a stale cohort.');
+  console.log('Verified signed portfolio coverage, recovery timing, and approved transition readiness across two targets with a stale cohort.');
 } finally {
   store.close();
   rmSync(directory, { recursive: true, force: true });
