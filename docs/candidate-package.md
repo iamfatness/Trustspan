@@ -95,6 +95,14 @@ RC 23 includes notification isolation and CertCentral-specific setup. Slow deliv
 
 RC 25 adds existing-issuer certificate deployment and rollback on dedicated NGINX and Apache listeners, first-time Vault and CertCentral issuance, custom Cloudflare edge inventory, and scheduled renewal approvals for Vault and CertCentral. The included BIG-IP, Cloudflare Legacy edge, Application Gateway v2, and API Management deployment profiles exercise approval, read-back, signed client observations and rollback using provider-response fixtures. Appliance and tenant qualification remains open. [Certificate deployment plan](certificate-deployment-plan.md)
 
+## Verify coordinator OIDC key rotation
+
+The clean Helm installation exercises an owned issuer with a predecessor and successor signing key. The successor is initially rejected, both keys work during overlap, and the predecessor is rejected after issuer removal while the same token is still unexpired. The successor retains the same reviewer scope. Signed acceptance checkpoints and an enrolled observer's recorded denials replay without the bearer tokens. [Coordinator OIDC configuration](coordinator-install.md) · [Scoped access requirement](trust-observability-spec.md#functional-requirements)
+
+```sh
+node test/control/staging-identity-rotation.mjs verify installed-identity-rotation.json "$(cat SOURCE_COMMIT)"
+```
+
 ## Verify discovery freshness
 
 The `discovery-health` fixture in the release evidence shows successful Dynatrace and ServiceNow discovery, a trace outage with partial coverage, a ServiceNow outage with stale retained topology, the same stale topology after restarting the coordinator, and a successful refresh. The impact reports follow a trace-only dependency through loss and restoration of discovery coverage. A separate signed report verifies the declared ingress from an enrolled synthetic monitor. [Discovery health in the console](trust-operations.md#verify-discovery-freshness-offline)

@@ -72,7 +72,7 @@ write('trust-integrations.json', JSON.stringify({ schemaVersion: 1, targets: {
     ] },
   },
 } }));
-write('config.json', JSON.stringify({ schemaVersion: 1, principals: ['reviewer', 'operator', 'collector'].map(role => ({
+const config = { schemaVersion: 1, principals: ['reviewer', 'operator', 'collector'].map(role => ({
   id: role, subject: 'fixture-' + role, role, targets: ['fixture'], approvalKeyId: null,
 })),
   oidc: { issuer, audience: 'trustspan-fixture', jwksURL: issuer + '/jwks.json', algorithm: 'ES256' },
@@ -80,16 +80,26 @@ write('config.json', JSON.stringify({ schemaVersion: 1, principals: ['reviewer',
     verification: { manifest, trust: { schemaVersion: 1, environment: manifest.environment,
       targetSha256: target(manifest).targetSha256, maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60,
       evidenceKeys: [observer.publicKey, application.publicKey, adapter.publicKey], approvalKeys: [signer.publicKey] }, mode: 'report', coordinatorKey: coordinator.publicKey,
-    deploymentBinding: null } }] }));
+    deploymentBinding: null } }] };
+write('baseline-config.json', JSON.stringify(config));
+write('config.json', JSON.stringify({ ...config, oidc: { ...config.oidc, jwksCacheSeconds: 5 } }));
 const jwt = await generateKeyPair('ES256', { extractable: true });
-write('jwks.json', JSON.stringify({ keys: [{ ...await exportJWK(jwt.publicKey), kid: 'fixture' }] }));
+const successor = await generateKeyPair('ES256', { extractable: true });
+const initialJwk = { ...await exportJWK(jwt.publicKey), kid: 'fixture' };
+const successorJwk = { ...await exportJWK(successor.publicKey), kid: 'fixture-successor' };
+write('jwks.json', JSON.stringify({ keys: [initialJwk] }));
+write('jwks-overlap.json', JSON.stringify({ keys: [initialJwk, successorJwk] }));
+write('jwks-retired.json', JSON.stringify({ keys: [successorJwk] }));
+const issue = (subject, kid, key) => new SignJWT({}).setProtectedHeader({ alg: 'ES256', kid, typ: 'at+jwt' })
+  .setIssuer(issuer).setAudience('trustspan-fixture').setSubject(subject).setIssuedAt().setExpirationTime('10m').sign(key);
 for (const subject of ['fixture-reviewer', 'fixture-operator', 'fixture-collector', 'unassigned']) {
-  write(subject + '.token', await new SignJWT({}).setProtectedHeader({ alg: 'ES256', kid: 'fixture', typ: 'at+jwt' })
-    .setIssuer(issuer).setAudience('trustspan-fixture').setSubject(subject).setIssuedAt().setExpirationTime('10m').sign(jwt.privateKey));
+  write(subject + '.token', await issue(subject, 'fixture', jwt.privateKey));
 }
+write('fixture-reviewer-successor.token', await issue('fixture-reviewer', 'fixture-successor', successor.privateKey));
 JS
 "${kube[@]}" create configmap issuer-ca --from-file="ca.pem=$state/ca.pem"
 "${kube[@]}" create configmap issuer-jwks --from-file="jwks.json=$state/jwks.json" \
+  --from-file="jwks-overlap.json=$state/jwks-overlap.json" --from-file="jwks-retired.json=$state/jwks-retired.json" \
   --from-file="test/control/staging-incident-receiver.mjs" --from-file="fixtures/staging-incident-routing.v1.json"
 "${kube[@]}" create secret generic staging-receiver-key --from-file="$state/receiver-signing.key"
 "${kube[@]}" create secret generic coordinator-config --from-file="$state/config.json" --from-file="$state/coordinator-signing.key" \
@@ -213,6 +223,22 @@ if [[ -n "${TRUSTSPAN_ROUTING_EVIDENCE:-}" ]]; then
   fi
 fi
 
+if [[ -n "${TRUSTSPAN_IDENTITY_ROTATION_EVIDENCE:-}" ]]; then
+  identity_drill() {
+    NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-identity-rotation.mjs "$1" "$state" "$GITHUB_SHA"
+  }
+  identity_jwks() {
+    "${kube[@]}" set env deployment/issuer "TRUSTSPAN_IDENTITY_STAGE=$1"
+    wait_for_deployment issuer
+  }
+  identity_drill baseline
+  identity_jwks overlap
+  identity_drill overlap
+  identity_jwks retired
+  identity_drill retired > "$TRUSTSPAN_IDENTITY_ROTATION_EVIDENCE"
+  identity_jwks initial
+fi
+
 if [[ -n "${TRUSTSPAN_BASELINE_ARCHIVE:-}" ]]; then
   kill "$forward"
   wait "$forward" 2>/dev/null || true
@@ -223,7 +249,9 @@ if [[ -n "${TRUSTSPAN_BASELINE_ARCHIVE:-}" ]]; then
   docker tag "$baseline_id" "$baseline_image"
   docker tag "$candidate_id" "$image"
   kind load docker-image "$baseline_image" --name "$name"
-  upgrade_chart=(--set configSecret=coordinator-config --set tlsSecret=coordinator-tls --set issuerCAConfigMap=issuer-ca)
+  "${kube[@]}" create secret generic coordinator-upgrade-config --from-file="config.json=$state/baseline-config.json" \
+    --from-file="$state/coordinator-signing.key"
+  upgrade_chart=(--set configSecret=coordinator-upgrade-config --set tlsSecret=coordinator-tls --set issuerCAConfigMap=issuer-ca)
   helm install coordinator-upgrade "$TRUSTSPAN_BASELINE_CHART" --kube-context "$context" --namespace "$ns" \
     "${upgrade_chart[@]}" --set "image=$baseline_image"
 

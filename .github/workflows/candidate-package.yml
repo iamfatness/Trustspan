@@ -84,6 +84,7 @@ jobs:
             test/control/google-ca.mjs \
             test/trust-telemetry.mjs test/control/verify-runtime-compromise.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs test/control/verify-reload-drill.mjs test/control/negotiated-transition.mjs \
             test/control/pinned-consumer.mjs test/control/verify-pinned-consumer.mjs test/control/staging-incident-routing.mjs \
+            test/control/staging-identity-rotation.mjs \
             | tar -xf - -C "$RUNNER_TEMP/cli"
           (
             cd "$RUNNER_TEMP/cli"
@@ -263,6 +264,7 @@ jobs:
           TRUSTSPAN_UPGRADE_EVIDENCE="$RUNNER_TEMP/coordinator-upgrade.json" \
           TRUSTSPAN_ROUTING_EVIDENCE="$RUNNER_TEMP/staging-incident-routing.json" \
           TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE="$RUNNER_TEMP/evidence/installed-adapter-lifecycle" \
+          TRUSTSPAN_IDENTITY_ROTATION_EVIDENCE="$RUNNER_TEMP/installed-identity-rotation.json" \
             bash test/coordinator-install.sh "$RUNNER_TEMP/fresh-install"
       - name: Verify acceptance evidence offline from the installed kit
         run: |
@@ -338,6 +340,17 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
             --workdir /kit --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
             test/control/staging-incident-routing.mjs verify - "$GITHUB_SHA" --require-cbom-evidence < "$RUNNER_TEMP/staging-incident-routing.json"
+      - name: Verify installed OIDC key rotation offline
+        run: |
+          docker run --rm -i --pull never --network none --read-only \
+            --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
+            --workdir /kit --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
+            test/control/staging-identity-rotation.mjs verify - "$GITHUB_SHA" < "$RUNNER_TEMP/installed-identity-rotation.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-installed-identity-rotation
+          path: ${{ runner.temp }}/installed-identity-rotation.json
+          if-no-files-found: error
       - name: Verify installed graph adapter lifecycle offline
         run: |
           set -euo pipefail
