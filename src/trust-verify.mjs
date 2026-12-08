@@ -625,6 +625,33 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         'Preceding recovery or retirement is unverified');
     }
   }
+  function verifyPlannedGate(decision, wave) {
+    verifyDestinationGate(decision, wave);
+    assert.ok(!decision.shadow.consumerProof || decision.shadow.consumerProof.every(row => row.status === 'ready'),
+      'A destination consumer did not verify the replacement in rehearsal');
+  }
+
+  function verifyDispatch(document, wave, release) {
+    const promoted = release.timeline.find(event => event.action === 'promote');
+    const receipt = promoted && release.timeline.find(event => event.sequence > promoted.sequence && event.action === 'receipt');
+    if (!document) {
+      assert.ok(!receipt, 'Signed dispatch evidence is missing for a deployed wave');
+      return;
+    }
+    assert.ok(promoted, 'Dispatch evidence requires a signed promotion');
+    const { payload: dispatch } = openSignedEnvelope(document, 'trust-wave-dispatch', [scope.coordinator]);
+    assert.equal(dispatch.schemaVersion, 1);
+    assert.equal(dispatch.rollout, payload.id);
+    assert.equal(dispatch.release, wave.id);
+    assert.equal(dispatch.proposalSha256, wave.proposalSha256);
+    assert.equal(dispatch.position, wave.position);
+    assert.equal(dispatch.operationId, wave.id + '-' + promoted.sequence, 'Dispatch belongs to a different deployment operation');
+    assert.ok(Number.isFinite(Date.parse(dispatch.at)) && new Date(Date.parse(dispatch.at)).toISOString() === dispatch.at &&
+      dispatch.at >= promoted.at && dispatch.at <= payload.at && (!receipt || dispatch.at <= receipt.at),
+      'Dispatch evidence is outside the promotion and receipt window');
+    verifyPlannedGate(dispatch, wave);
+  }
+
   function verifyWave(wave, document, release) {
     if (release.artifact) {
       assert.equal(release.artifact.workflow.id, payload.workflowId, 'Artifact is bound to another rollout workflow');
@@ -644,9 +671,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.equal(decision.position, wave.position);
     assert.equal(decision.at, promoted?.at);
     if (scopedWaves) {
-      verifyDestinationGate(decision, wave);
-      assert.ok(!decision.shadow.consumerProof || decision.shadow.consumerProof.every(row => row.status === 'ready'),
-        'A destination consumer did not verify the replacement in rehearsal');
+      verifyPlannedGate(decision, wave);
       return;
     }
     if (payload.emergency) {
@@ -675,6 +700,11 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       assert.ok(decision.consumerProof.every(row => row.status === 'ready'), 'A required consumer did not verify the replacement');
     }
   }
+  if (Object.hasOwn(payload, 'dispatchEvidence')) {
+    assert.ok(scopedWaves && payload.dispatchEvidence === true, 'Dispatch evidence requires a scoped planned rollout');
+    assert.equal(payload.waveDispatches.length, payload.waves.length);
+    assert.equal(payload.recoveryDispatches.length, (payload.recoveries ?? []).length);
+  }
   const released = payload.waves.map((wave, index) => {
     const enrolled = waveScopes.get(wave.target);
     assert.ok(enrolled, 'Supply trusted verification for ' + wave.target);
@@ -683,7 +713,9 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.equal(release.releaseId, wave.id);
     assert.equal(release.proposalSha256, wave.proposalSha256);
     assert.equal(release.status, wave.status);
-    verifyWave({ ...wave, position: index }, payload.promotionDecisions[index], release);
+    const positioned = { ...wave, position: index };
+    verifyWave(positioned, payload.promotionDecisions[index], release);
+    if (payload.dispatchEvidence) verifyDispatch(payload.waveDispatches[index], positioned, release);
     confirmed.push(release);
     return release;
   });
@@ -701,6 +733,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.ok(['rolled-back', 'expired'].includes(recovered.status));
     assert.equal(recovered.timeline.at(-1).at, wave.recoveredAt);
     verifyWave(wave, payload.recoveryDecisions[index], recovered);
+    if (payload.dispatchEvidence) verifyDispatch(payload.recoveryDispatches[index], wave, recovered);
   }
   if (payload.emergency) {
     const byRelease = rows => [...rows].sort((a, b) => a.release.localeCompare(b.release));
@@ -748,7 +781,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     }
     assert.equal(payload.retired, payload.status === 'verified' && payload.retiredIdentity !== null);
     return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at,
-      ...(payload.status === 'verified' && { waveTargetsVerified: payload.waves.length }) };
+      ...(payload.status === 'verified' && { waveTargetsVerified: payload.waves.length,
+        ...(payload.dispatchEvidence && { waveDispatchesVerified: payload.waves.length }) }) };
   }
   if (payload.evidence) {
     const context = { ...payload, requiredLocations: payload.evidence.requiredLocations,

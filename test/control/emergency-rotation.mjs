@@ -209,7 +209,7 @@ try {
       consumers: { pinned: east.names[0], reload: east.names[1], external: east.names[2] },
       faults: ['Pinned predecessor', 'Missed process reload', 'Unavailable partner runtime evidence', 'Retired identity still accepted'],
       expected: 'Hold the next wave until required paths verify replacement use and reject the retired identity.',
-      verifier: 'node test/control/verify-recovery-scenarios.mjs evidence-directory source-commit --require-signed-cbom' },
+      verifier: 'node test/control/verify-recovery-scenarios.mjs evidence-directory source-commit --require-signed-cbom --require-scoped-waves --require-dispatch-evidence' },
     verification: fixture.map(ctx => ctx.config), before, graphProof, held, interveningHold, response, completed, after,
   };
   const { payload: mismatchedCbom } = openSignedEnvelope(after[0].cbom, 'trust-cbom', [east.scope.coordinator]);
@@ -245,6 +245,15 @@ try {
   probe(west, 'rehearsal');
   stages(west, 'rehearsal', west.names[0]);
   submit(west, 'promote', {});
+  probe(west, 'rehearsal', 'accepted');
+  assert.throws(() => store.assertDispatch(store.pending().find(state => state.releaseId === west.release), now),
+    /rotation-west needs passing shadow/);
+  const dispatchHold = rollouts.export(planned.id, operator, now);
+  const queued = openSignedEnvelope(dispatchHold, 'trust-rollout', [east.scope.coordinator]).payload;
+  assert.equal(queued.waveDispatches[1], null);
+  assert.ok(queued.promotionDecisions[1]);
+  assert.equal(verifyTrustExport(dispatchHold, 'trust-rollout', east.scope, scopes, now).status, 'held');
+  probe(west, 'rehearsal');
   apply(west);
   assert.throws(() => rollouts.complete(planned.id, operator, now), /Fresh post-cutover/);
   const completionHold = rollouts.export(planned.id, operator, now);
@@ -255,16 +264,27 @@ try {
   const plannedCompletion = rollouts.export(planned.id, operator, now);
   const verified = verifyTrustExport(plannedCompletion, 'trust-rollout', east.scope, scopes, now);
   assert.equal(verified.waveTargetsVerified, 2);
+  assert.equal(verified.waveDispatchesVerified, 2);
   assert.equal(verified.retired, true);
   const misrouted = openSignedEnvelope(plannedCompletion, 'trust-rollout', [east.scope.coordinator]).payload;
   const westDecision = openSignedEnvelope(misrouted.promotionDecisions[1], 'trust-wave-decision', [east.scope.coordinator]).payload;
   westDecision.shadow = westDecision.preceding[0];
   misrouted.promotionDecisions[1] = seal(westDecision, east.scope.privateKey);
   assert.throws(() => verifyTrustExport(seal(misrouted, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now), /rotation-west/);
-  rotation.plannedRollout = { evidenceClass: 'fixture', destinationHold, completionHold, completed: plannedCompletion };
-  verifyEmergencyRotation(rotation, source, { requireSignedCbom: true, requireScopedWaves: true });
+  const missing = openSignedEnvelope(plannedCompletion, 'trust-rollout', [east.scope.coordinator]).payload;
+  missing.waveDispatches[1] = null;
+  assert.throws(() => verifyTrustExport(seal(missing, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
+    /Signed dispatch evidence is missing/);
+  const swapped = openSignedEnvelope(plannedCompletion, 'trust-rollout', [east.scope.coordinator]).payload;
+  const westDispatch = openSignedEnvelope(swapped.waveDispatches[1], 'trust-wave-dispatch', [east.scope.coordinator]).payload;
+  westDispatch.operationId = east.release + '-3';
+  swapped.waveDispatches[1] = seal(westDispatch, east.scope.privateKey);
+  assert.throws(() => verifyTrustExport(seal(swapped, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
+    /different deployment operation/);
+  rotation.plannedRollout = { evidenceClass: 'fixture', destinationHold, dispatchHold, completionHold, completed: plannedCompletion };
+  verifyEmergencyRotation(rotation, source, { requireSignedCbom: true, requireScopedWaves: true, requireDispatchEvidence: true });
   if (process.env.TRUSTSPAN_ROTATION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ROTATION_EVIDENCE, JSON.stringify(rotation, null, 2) + '\n');
-  console.log('Emergency and planned rotation verified independent target gates, hard holds, post-cutover checks, and offline retirement.');
+  console.log('Emergency and planned rotation verified destination gates, signed dispatch rechecks, post-cutover checks, and offline retirement.');
 } finally {
   store.close();
 }
