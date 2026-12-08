@@ -359,6 +359,9 @@ try {
       ...(value !== undefined && { method: 'POST', body: JSON.stringify(value) }) });
   }
   assert.equal((await setup('integrations', 'operator')).status, 403);
+  const unknownRenewal = await setup('issuer-renewal?operation=evidence&id=' + hash('missing renewal'), 'operator');
+  assert.equal(unknownRenewal.status, 409);
+  assert.match(await unknownRenewal.text(), /Unknown renewal job for this target/);
   assert.equal((await setup('access', 'admin', { principal: 'operator', integrations: true, topology: true })).status, 200);
   const directConfig = {
     entry: { id: 'checkout', name: 'Directly configured checkout', entity: '', route: '/checkout' },

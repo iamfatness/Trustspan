@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { X509Certificate } from 'node:crypto';
 import { verifyGoogleCaReport } from './trust-google-ca.mjs';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
-import { hash } from './release-state.mjs';
+import { hash, requireShape } from './release-state.mjs';
 import { pathChecks, summaryState, validateVantages, verifiedRetirement } from './trust-vantages.mjs';
 import { matchOutcomeRule, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { evaluateDecision, matchDecisionRule, summarizeDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
@@ -175,7 +176,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   assert.ok(['workflow-rehearsal', 'workflow-health', 'trust-rollout', 'trust-impact', 'trust-incident', 'trust-transition', 'trust-runtime-report',
     'trust-consumer-report', 'trust-graph-impact', 'trust-target-graph-impact', 'issuer-action-report', 'managed-key-action-report', 'dns-change-report',
     'adcs-action-report', 'windows-fleet-report', 'windows-dns-report', 'iis-deployment-report', 'certificate-transparency-report', 'google-ca-report',
-    'trust-cbom'].includes(kind),
+    'trust-cbom', 'certificate-renewal-completion'].includes(kind),
     'Unknown trust export kind');
   const { payload } = openSignedEnvelope(document, kind, [scope.coordinator]);
   assert.ok(Number.isFinite(Date.parse(payload.at)) && Date.parse(payload.at) <= now + 5000, 'Export time is invalid');
@@ -186,6 +187,38 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   if (kind === 'trust-runtime-report') return verifyRuntimeReport(payload, scope);
   if (kind === 'trust-consumer-report') return verifyConsumerReport(payload, scope);
   if (kind === 'trust-graph-impact') return verifyGraphImpact(payload, scope);
+  if (kind === 'certificate-renewal-completion') {
+    requireShape(payload, ['schemaVersion', 'kind', 'at', 'targetSha256', 'jobId', 'priorSchedule', 'nextSchedule', 'issuerEvidence']);
+    const { at, jobId, priorSchedule: prior, nextSchedule: next, issuerEvidence, targetSha256 } = payload;
+    assert.equal(payload.schemaVersion, 1);
+    assert.equal(targetSha256, scope.selected.targetSha256);
+    assert.equal(jobId, hash({ scope: targetSha256, lineage: prior.lineage, expiresAt: prior.expiresAt }));
+    const { revision, ...value } = next;
+    assert.equal(revision, hash({ value, prior: prior.revision }), 'Renewal schedule revision does not follow its predecessor');
+    for (const field of ['lineage', 'provider', 'owner']) {
+      assert.equal(next[field], prior[field], 'Renewal completion changed the enrolled lineage, issuer, or owner');
+    }
+    assert.ok(next.fingerprint !== prior.fingerprint &&
+      Date.parse(next.expiresAt) > Math.max(Date.parse(prior.expiresAt), Date.parse(at)),
+      'Renewal completion requires a replacement that extends the expiry');
+    const verified = verifyTrustExport(issuerEvidence, 'issuer-action-report', scope, waveScopes, now);
+    const { payload: { proposal, providerResult } } = openSignedEnvelope(issuerEvidence, 'issuer-action-report', [scope.coordinator]);
+    assert.ok(verified.action === 'renew' && verified.client === 'verified' && verified.at === at,
+      'Renewal completion requires verified replacement use at schedule advancement');
+    assert.equal(proposal.provider, prior.provider, 'The verified action belongs to another issuer');
+    assert.equal(proposal.operator, prior.owner, 'The verified action belongs to another operator');
+    assert.equal(proposal.fingerprint, prior.fingerprint, 'The verified action belongs to another predecessor');
+    assert.equal(providerResult.fingerprint, next.fingerprint, 'The verified action issued a different replacement');
+    const predecessor = new X509Certificate(providerResult.originalCertificate);
+    const replacement = new X509Certificate(providerResult.certificate);
+    const predecessorExpiresAt = predecessor.validToDate.toISOString();
+    return { kind, jobId, lineage: prior.lineage, owner: prior.owner, issuerActionId: proposal.id,
+      predecessorFingerprint: prior.fingerprint, replacementFingerprint: next.fingerprint, predecessorExpiresAt,
+      replacementExpiresAt: replacement.validToDate.toISOString(),
+      predecessorValiditySeconds: (predecessor.validToDate - predecessor.validFromDate) / 1000,
+      replacementValiditySeconds: (replacement.validToDate - replacement.validFromDate) / 1000,
+      completedAt: at, deadlineMet: Date.parse(at) < Date.parse(predecessorExpiresAt), nextScheduleRevision: revision };
+  }
   if (kind === 'trust-target-graph-impact') return verifyTargetGraphImpact(payload, scope);
   if (kind === 'windows-fleet-report') return verifyWindowsFleetReport(payload, scope);
   if (kind === 'windows-dns-report') return verifyWindowsDnsReport(payload, scope);

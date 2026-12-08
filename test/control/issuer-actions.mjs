@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
-import { digest, evidenceKeyId, seal, target as targetEnrollment } from '../../src/operator-evidence.mjs';
+import { digest, evidenceKeyId, openSignedEnvelope, seal, target as targetEnrollment } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { IssuerActions, issuerApproval } from '../../src/trust-issuer-actions.mjs';
@@ -26,6 +26,7 @@ const path = file => join(directory, file);
 const write = (file, body) => { writeFileSync(path(file), body); return path(file); };
 const read = file => readFileSync(path(file), 'utf8');
 const openssl = (...args) => execFileSync('openssl', args, { cwd: directory, stdio: 'ignore' });
+const caDate = time => new Date(time).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z').replace('T', '');
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const [coordinator, probeKey, reviewer, otherReviewer] = Array.from({ length: 4 }, key);
@@ -240,7 +241,11 @@ extendedKeyUsage = serverAuth
     ['digi-prior', 'localhost'], ['digi-next', 'localhost']]) {
     openssl('req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc', '-subj', '/CN=localhost',
       '-addext', 'subjectAltName=DNS:' + san, '-keyout', name + '.key', '-out', name + '.csr');
-    if (name !== 'broader') openssl('ca', '-batch', '-config', 'ca.cnf', '-in', name + '.csr', '-out', name + '.pem', '-notext');
+    if (name !== 'broader') {
+      const now = Date.now();
+      const validity = name === 'prior' ? ['-startdate', caDate(now - 7 * 86400000), '-enddate', caDate(now + 23 * 3600000)] : [];
+      openssl('ca', '-batch', '-config', 'ca.cnf', '-in', name + '.csr', '-out', name + '.pem', '-notext', ...validity);
+    }
   }
   const priorFingerprint = digest(new X509Certificate(read('prior.pem')).raw);
   for (const name of ['initial', 'competing']) {
@@ -301,8 +306,10 @@ extendedKeyUsage = serverAuth
     successCriterion: 'Authorize checkout', maxAgeSeconds: 120 });
   const policy = hash('issuer replacement policy');
   trust.monitor(target, workflow.id, operator.id, { version: workflow.version, policy });
+  let successorResponse = 'checkout passed';
   for (const name of ['prior', 'successor', 'digi-prior', 'digi-next']) {
-    const server = createServer({ cert: read(name + '.pem'), key: read(name + '.key') }, (_, res) => res.end('checkout passed'));
+    const server = createServer({ cert: read(name + '.pem'), key: read(name + '.key') },
+      (_, res) => res.end(name === 'successor' ? successorResponse : 'checkout passed'));
     servers.push(server);
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -355,6 +362,10 @@ extendedKeyUsage = serverAuth
   assert.equal(renewals.view(target).jobs[0].replacementFingerprint, successorFingerprint);
   assert.equal(renewals.view(target).jobs[0].status, 'issued-awaiting-client');
   assert.equal(renewals.view(target).jobs[0].escalation, 'urgent');
+  await lifecycle.refresh(target, 'vault', fetcher);
+  const advance = { ...scheduled, fingerprint: successorFingerprint, revision: renewalPolicy.revision };
+  assert.throws(() => renewals.configure(target, operator, advance), /Verify the renewed leaf/);
+  assert.throws(() => renewals.evidence(target, job.id), /no signed renewal completion record/);
   const revocation = await actions.propose(target, operator, { ...renew, action: 'revoke', reason: 'Revoke the known checkout leaf following the approved replacement', csr: null });
   assert.throws(() => actions.approve(target, revocation.proposal.id, approver, signed(requested)), /another issuer action/);
   actions.approve(target, revocation.proposal.id, approver, signed(revocation));
@@ -364,6 +375,13 @@ extendedKeyUsage = serverAuth
   const applied = await actions.reconcile(target, revocation.proposal.id, operator, null);
   assert.equal(applied.status, 'provider-applied');
   assert.equal(actions.report(target, revocation.proposal.id).client, 'unverified');
+  successorResponse = 'checkout rejected';
+  const failedCheckout = await probe(servers[1]);
+  assert.equal(failedCheckout.identitySha256, successorFingerprint);
+  assert.equal(renewals.view(target).jobs[0].status, 'issued-awaiting-client');
+  assert.throws(() => renewals.configure(target, operator, advance), /Verify the renewed leaf/);
+  assert.throws(() => renewals.evidence(target, job.id), /no signed renewal completion record/);
+  successorResponse = 'checkout passed';
   const serving = await probe(servers[1], { crlFile: path('issuer.crl.pem'),
     retiredChallenge: { url: 'https://localhost:' + servers[0].address().port + '/', identitySha256: priorFingerprint } });
   assert.equal(serving.identitySha256, successorFingerprint);
@@ -380,6 +398,38 @@ extendedKeyUsage = serverAuth
     JSON.stringify({ evidenceClass: 'provider-response-fixture', verification,
       schedule: seal({ schemaVersion: 1, kind: 'certificate-renewal-fixture', policy: renewalPolicy, queued: job,
         completed: renewals.view(target).jobs[0] }, coordinator.privateKey), evidence: renewed.evidence }, null, 2) + '\n');
+  const nextSchedule = renewals.configure(target, operator, advance);
+  const completion = renewals.evidence(target, job.id);
+  const verifiedCompletion = JSON.parse(execFileSync(process.execPath, ['src/trust-verify.mjs', 'certificate-renewal-completion',
+    write('renewal-completion.json', JSON.stringify(completion)), write('verification.json', JSON.stringify(verification)),
+  ], { encoding: 'utf8' }));
+  assert.equal(verifiedCompletion.lineage, scheduled.lineage);
+  assert.equal(verifiedCompletion.predecessorFingerprint, priorFingerprint);
+  assert.equal(verifiedCompletion.replacementFingerprint, successorFingerprint);
+  assert.equal(verifiedCompletion.issuerActionId, requested.proposal.id);
+  assert.equal(verifiedCompletion.nextScheduleRevision, nextSchedule.revision);
+  assert.equal(verifiedCompletion.predecessorExpiresAt, new X509Certificate(read('prior.pem')).validToDate.toISOString());
+  assert.equal(verifiedCompletion.deadlineMet, true);
+  assert.ok(verifiedCompletion.replacementValiditySeconds < verifiedCompletion.predecessorValiditySeconds);
+  assert.ok(verifiedCompletion.replacementExpiresAt > verifiedCompletion.predecessorExpiresAt);
+  const restartedAfterCompletion = new CertificateRenewals(trust, lifecycle, actions, setup, () => true);
+  const afterProbeExpiry = Date.parse(verifiedCompletion.completedAt) + 5 * 60_000;
+  assert.equal(actions.report(target, requested.proposal.id, afterProbeExpiry).client, 'unverified');
+  assert.deepEqual(restartedAfterCompletion.evidence(target, job.id), completion);
+  assert.deepEqual(verifyTrustExport(completion, 'certificate-renewal-completion', scope, new Map(), afterProbeExpiry), verifiedCompletion);
+  const completedJob = restartedAfterCompletion.view(target, afterProbeExpiry).jobs.find(row => row.id === job.id);
+  assert.equal(completedJob.current, false);
+  assert.equal(completedJob.completedAt, verifiedCompletion.completedAt);
+  assert.equal(completedJob.status, 'client-verified');
+  assert.equal(Object.hasOwn(completedJob, 'completion'), false);
+  assert.throws(() => renewals.configure(target, operator, advance), /Renewal policy changed/);
+  const { payload: completedPayload } = openSignedEnvelope(completion, 'certificate-renewal-completion', [scope.coordinator]);
+  const { revision: ignoredRevision, ...wrongSchedule } = completedPayload.nextSchedule;
+  wrongSchedule.fingerprint = hash('unverified replacement');
+  const wrongReplacement = seal({ ...completedPayload,
+    nextSchedule: { ...wrongSchedule, revision: hash({ value: wrongSchedule, prior: renewalPolicy.revision }) },
+  }, coordinator.privateKey);
+  assert.throws(() => verifyTrustExport(wrongReplacement, 'certificate-renewal-completion', scope), /issued a different replacement/);
   assert.doesNotMatch(JSON.stringify([renewed, revoked]), /fixture-actions|fixture-inventory|PRIVATE KEY|BEGIN CERTIFICATE REQUEST/);
   if (process.env.TRUSTSPAN_ISSUER_ACTION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ISSUER_ACTION_EVIDENCE, JSON.stringify({
     scope: 'Local Vault response fixture, disposable CA, real HTTPS and CRL validation',
