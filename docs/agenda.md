@@ -24,6 +24,7 @@ Complete the roadmap capabilities and expose their working behavior in the [publ
    - Document workflow revision, observer locations, and freshness with results.
 
 4. **Pilot readiness**  
+   - Use the [partner-order pilot runbook](partner-order-pilot.md) for the staging inputs, capture sequence, and independent reviewer handoff.
    - Partner order acknowledgment is the selected controlled workflow. Confirm the customer-owned staging target, accountable workflow owner, and partner approval for the pilot.
    - Run the [Dynatrace preflight](trust-operations.md#check-dynatrace-access-before-enrollment) when the read connection and ingress service ID are available. Record confirmed Smartscape visibility and the span coverage result separately. Run the [ServiceNow preflight](trust-operations.md#check-servicenow-ownership-before-enrollment) when the read connection and in-scope CIs are available. Either preflight can run as soon as its inputs arrive.
    - Compare the two preflights on the approved ingress and bind the reviewed reports to the signed enrollment. Have an enrolled approver confirm the evidence class, workflow owner, and authorization reference before collecting [signed baseline coverage](trust-operations.md#measure-workflow-coverage-offline). Use the [pilot capture checkpoints](trust-operations.md#capture-the-partner-order-pilot) for the baseline, pending order, and recovered order. Hand the packet to a reviewer for [offline verification](trust-operations.md#verify-the-partner-order-pilot-offline).

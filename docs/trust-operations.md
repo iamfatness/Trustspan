@@ -211,7 +211,20 @@ The console tracks the CertCentral request separately from issuer evidence and l
 
 Under **Issuer lifecycle**, open a current Vault PKI or CertCentral leaf with renewal actions enabled. Use **Schedule certificate renewal** to enroll its lineage ID, lead time and urgent window. The coordinator queues one job per lineage and certificate expiry. The owner and expiry remain visible if issuer access or inventory needs attention.
 
-In **Scheduled certificate renewals**, the owner attaches the destination's CSR to a due job. This creates the same independently approved issuer action used for a manual replacement. A confirmed issuance keeps the job in **Issued awaiting client** until fresh signed checks verify the exact replacement and the enrolled workflow. The queue flags urgent or expired certificates while those checks are pending. To schedule the next cycle, enroll the verified replacement under the same lineage ID.
+In **Scheduled certificate renewals**, the owner attaches the destination's CSR to a due job. This creates the same independently approved issuer action used for a manual replacement. A confirmed issuance keeps the job in **Issued awaiting client** until fresh signed checks verify the exact replacement and the enrolled workflow. To schedule the next cycle, enroll the verified replacement under the same lineage ID.
+
+The queue flags urgent or expired jobs while renewal is blocked and sends one alert per mapped workflow at each escalation stage through the configured support-group notification routes. Alerts include the lineage, expiry, blocking stage and next step. A job with no mapped support group remains visible in the queue. Review [workflow ownership and exit criteria](trust-observability-plan.md) when onboarding a critical workflow.
+
+When the owner advances a schedule, the coordinator retains the completed job's signed issuer and client evidence with both schedule revisions. Open the lineage and select **Download signed completion** for the completed job. API clients can find the job ID and its `completedAt` field in `renewals.jobs` from `GET /api/v1/trust-settings/{target}/issuers`. Verify the record offline with the trusted target configuration.
+
+```sh
+curl --fail --silent --show-error -H "Authorization: Bearer $TRUSTSPAN_TOKEN" \
+  "$TRUSTSPAN_ORIGIN/api/v1/trust-settings/$TRUSTSPAN_TARGET/issuer-renewal?operation=evidence&id=$TRUSTSPAN_RENEWAL_JOB_ID" \
+  -o renewal-completion.json
+node src/trust-verify.mjs certificate-renewal-completion renewal-completion.json verification.json
+```
+
+The result includes both certificate fingerprints and their signed validity periods. `deadlineMet` says whether the schedule advanced before the predecessor certificate's actual expiry. The nested issuer report proves that the replacement was in use and that the required workflow checks passed at advancement. Jobs completed before signed records were introduced have no completion artifact.
 
 This release queues approval requests with human dispatch. Automatic signing or deployment under preapproval requires staged qualification of the exact issuer and destination pair.
 
@@ -653,7 +666,7 @@ curl -fsS -H "Authorization: Bearer $TRUSTSPAN_TOKEN" \
 node src/trust-verify.mjs trust-cbom cbom-evidence.json verification.json
 ```
 
-For a workflow coverage review, download **Workflow health** as signed evidence immediately before exporting the signed CBOM. Verify that every enrolled path and observer is present in the inventory and that its TLS classification and cryptographic asset references agree with the signed health checks. The review lists each path's recorded support group, including Unknown coverage. If an observation changed between downloads, capture both exports again.
+For a workflow coverage review, download **Workflow health** as signed evidence immediately before exporting the signed CBOM. The reviewer checks each enrolled path and observer against signed health, including its TLS classification, cipher suite, server public key, certificate signature, and key establishment when observed. An expired observer cannot claim a TLS protocol. The report lists each path's recorded support group and any Unknown coverage. If an observation changed between downloads, capture both exports again. [TO-12 acceptance](trust-observability-spec.md#functional-requirements)
 
 ```sh
 node src/trust-cbom-coverage.mjs cbom-evidence.json workflow-health.json verification.json
@@ -1006,6 +1019,18 @@ Use `fixture` for a synthetic run, `owned-staging` for an owned staging run, or 
 node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approver.pem --authorization pilot-authorization.pdf > approved-pilot.json
 ```
 
+### Verify enrollment before collecting the baseline
+
+After the approver binds both connector reports, check the signed enrollment offline with the trusted target verification file and the reviewer's copy of the exact authorization record.
+
+```sh
+node src/trust-pilot-review.mjs enrollment approved-pilot.json verification.json \
+  --require-live-evidence --authorization pilot-authorization.pdf \
+  --dynatrace dynatrace-result.json --servicenow servicenow-result.json > enrollment-review.json
+```
+
+The command verifies the approver signature, target scope, authorization digest, and both preflight digests. It also checks that the preflights correlate to the same ingress and that ownership is available for the scoped CIs. The output identifies the approved workflow revision and policy and preserves Unknown trace coverage for review. For a fixture or owned-staging rehearsal, omit `--require-live-evidence`. The completed pilot review checks the enrolled route against the signed baseline and verifies the recovery separately.
+
 ### Capture the partner-order pilot
 
 Use the approved customer-owned staging target and dedicated test order. The workflow owner confirms the partner link and support group. Set `manualDependency` in the approved plan when the link requires a signed operator declaration. Confirm the declaration before the pending capture and keep the same declaration through recovery.
@@ -1032,7 +1057,7 @@ When the approval includes preflight digests, supplying both result files verifi
 
 With `--authorization`, a changed file stops approval or verification. A matching file adds `authorizationRecordVerified: true` to the verified review. The review output includes the digest and verification result. Leave the flag out when the review only has the signed authorization digest.
 
-For the customer pilot, use the current verifier with `--require-live-evidence`. This requires the signed customer enrollment, exact authorization, both preflight reports with matching ingress and ownership ready, and a confirmed opening notice in the signed incident.
+For the customer pilot, use the current verifier with `--require-live-evidence`. This requires the signed customer enrollment, exact authorization, both preflight reports with matching ingress and ownership ready, confirmed opening and recovery notices, and an acknowledgment and mitigation recorded before recovery. Use `--require-incident-response` on a completed fixture or owned-staging packet to verify the same response requirements under its enrolled evidence class.
 
 ```sh
 node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json \
@@ -1040,7 +1065,9 @@ node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.j
   --dynatrace dynatrace-result.json --servicenow servicenow-result.json
 ```
 
-Keep the recovery notification and operator actions with the incident record. To include the Phase 2 inventory baseline in the same offline review, append `--cbom cbom.json --cbom-health cbom-health.json`. After verified recovery, download the signed workflow health as `cbom-health.json`, then export the signed CBOM within that health snapshot’s freshness window. The review checks that the target, workflow revision, and policy match the incident and reports observed and unknown TLS coverage by path and observer. It includes both input digests. Review the signed reverse impact query alongside the incident packet.
+The incident metrics show when the operator acknowledged the incident and recorded mitigation, when the business outcome recovered, and whether the recovery notice was confirmed. Keep the signed incident with the review. To include the Phase 2 inventory baseline, append `--cbom cbom.json --cbom-health cbom-health.json`. After verified recovery, download the signed workflow health as `cbom-health.json`, then export the signed CBOM within that health snapshot’s freshness window. The review checks that the target, workflow revision, and policy match the incident and reports observed and unknown TLS coverage by path and observer. It includes both input digests.
+
+To include reverse impact, open the same workflow’s [Directed trust graph](#trace-directed-trust-across-service-boundaries). Within the same freshness window, trace **Consumers** for the TLS certificate observed on the affected partner path and export the signed query. Add `--consumer-impact consumer-impact.json` alongside the two CBOM files. The reviewer checks the certificate, path and observer, then reports the matched consumers, owners, provenance confidence and coverage gaps. The query describes dependencies relevant to a proposed change. Running it leaves the enrolled systems untouched.
 
 ### Measure workflow coverage offline
 

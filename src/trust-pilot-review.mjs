@@ -7,7 +7,7 @@ import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { verifyCbomCoverage } from './trust-cbom-coverage.mjs';
 import { reviewPilotConnectors, verifyPilotConnectorEntry } from './trust-discovery.mjs';
-import { verifyIncidentMetrics } from './trust-incident-metrics.mjs';
+import { assertPilotIncidentResponse, verifyIncidentMetrics } from './trust-incident-metrics.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 import { measureWorkflowCoverage } from './trust-workflow-coverage.mjs';
@@ -72,19 +72,34 @@ function verifyAuthorizationDigest(authorizationSha256, authorization) {
   assert.equal(digest(authorization), authorizationSha256, 'The authorization record does not match the reviewed digest');
 }
 
+function verifyEnrollmentInputs(approval, authorization, preflights) {
+  if (authorization !== undefined) verifyAuthorizationDigest(approval?.authorizationSha256, authorization);
+  if (preflights === undefined) return;
+  assert.ok(approval?.preflightSha256, 'The signed pilot enrollment does not bind connector preflights');
+  const review = reviewPilotConnectors(preflights.dynatrace, preflights.serviceNow);
+  assert.deepEqual(review.preflightSha256, approval.preflightSha256, 'Connector reports differ from the signed pilot enrollment');
+  return review;
+}
+
+function checkPilotEnrollment(document, authorization, preflights, scope, requireLive) {
+  const approval = openPilotEnrollment(document, scope);
+  const connectorReview = verifyEnrollmentInputs(approval, authorization, preflights);
+  if (requireLive) assert.equal(approval.evidenceClass, 'live-customer', 'Live pilot verification requires a signed live-customer enrollment');
+  assert.equal(connectorReview.ingressCorrelation, 'matched',
+    `Pilot ingress correlation is ${connectorReview.ingressCorrelation}. Compare the Smartscape service with the entry CI.`);
+  assert.ok(connectorReview.ownershipReady, 'Confirm the owner and support group on each scoped ServiceNow CI');
+  const { approver, approvedAt, authorizationSha256, evidenceClass, enrollment, workflowOwner } = approval;
+  return { enrollmentVerified: true, evidenceClass, environment: scope.selected.environment, enrollment, workflowOwner,
+    approver, approvedAt, authorizationSha256, enrollmentSha256: hash(document), connectorReview };
+}
+
 export function verifyPilotReview(plan, {
-  baseline, pending, recovery, graph: dependencyGraph, pendingGraph, authorization, preflights, cbomEvidence,
+  baseline, pending, recovery, graph: dependencyGraph, pendingGraph, authorization, preflights, cbomEvidence, consumerImpact,
 }, scope, now = Date.now()) {
   const approval = plan && Object.hasOwn(plan, 'protected') ? openPilotEnrollment(plan, scope) : null;
   const enrollment = approval ? approval.enrollment : plan;
   if (!approval) validateEnrollment(enrollment, scope);
-  if (authorization !== undefined) verifyAuthorizationDigest(approval?.authorizationSha256, authorization);
-  let connectorReview;
-  if (preflights !== undefined) {
-    assert.ok(approval?.preflightSha256, 'The signed pilot enrollment does not bind connector preflights');
-    connectorReview = reviewPilotConnectors(preflights.dynatrace, preflights.serviceNow);
-    assert.deepEqual(connectorReview.preflightSha256, approval.preflightSha256, 'Connector reports differ from the signed pilot enrollment');
-  }
+  const connectorReview = verifyEnrollmentInputs(approval, authorization, preflights);
   assert.equal(Boolean(pendingGraph), enrollment.schemaVersion === 2, 'Pilot enrollment v2 requires a pending dependency graph');
   const { paths } = enrollment;
   const signed = (document, kind) => {
@@ -193,6 +208,27 @@ export function verifyPilotReview(plan, {
     assert.ok(cbomCoverage.healthAt >= closure.at, 'Pilot CBOM requires signed workflow health captured at or after recovery');
   }
 
+  let certificateImpact;
+  if (consumerImpact) {
+    assert.ok(cbomCoverage, 'Pilot consumer impact requires verified CBOM coverage');
+    const { graph: impactGraph, input, result } = signed(consumerImpact, 'trust-graph-impact');
+    verifyScope(impactGraph);
+    assert.ok(input.direction === 'consumers' && result.rootAffected, 'Supply a reverse impact query that reaches the pilot workflow');
+    const healthAt = Date.parse(cbomCoverage.healthAt);
+    const graphAt = Date.parse(impactGraph.at);
+    assert.ok(graphAt >= healthAt && graphAt < healthAt + cbomCoverage.freshnessSeconds * 1000,
+      'Capture consumer impact within the post-recovery health freshness window');
+    const partnerPair = cbomCoverage.pairs.find(pair => pair.path === paths.partner.path && pair.observer === paths.partner.observer);
+    assert.ok(result.subject.kind === 'certificate' && result.subject.ref === partnerPair?.certificateSha256 &&
+      impactGraph.edges.some(edge => edge.to === result.subject.id && edge.relation === 'authenticates-with' &&
+        edge.sources.some(source => source.kind === 'probe' && source.status === 'observed' &&
+          source.path === paths.partner.path && source.vantage === paths.partner.observer)),
+      'Query the certificate observed on the affected partner path and observer');
+    certificateImpact = { at: impactGraph.at, graphRevision: impactGraph.revision, path: paths.partner.path,
+      observer: paths.partner.observer, certificateSha256: result.subject.ref, action: input.action,
+      matches: result.matches, alternatives: result.alternatives, gaps: result.gaps, truncated: result.truncated };
+  }
+
   return { targetSha256: enrollment.targetSha256, environment: scope.selected.environment, workflow: enrollment.workflow,
     evidenceClass: approval?.evidenceClass ?? null,
     ...(approval && { workflowOwner: approval.workflowOwner, authorizationSha256: approval.authorizationSha256,
@@ -207,9 +243,11 @@ export function verifyPilotReview(plan, {
     pendingCoverage: measureWorkflowCoverage(waiting, waiting.at),
     incidentMetrics,
     ...(cbomCoverage && { cbomCoverage }),
+    ...(certificateImpact && { certificateImpact }),
     ...(pendingTraceCoverage && { pendingTraceCoverage }),
     evidenceSha256: { baseline: hash(baseline), pending: hash(pending), recovery: hash(recovery), graph: hash(dependencyGraph),
-      ...(pendingGraph && { pendingGraph: hash(pendingGraph) }), ...(approval && { enrollment: hash(plan) }) } };
+      ...(pendingGraph && { pendingGraph: hash(pendingGraph) }), ...(approval && { enrollment: hash(plan) }),
+      ...(certificateImpact && { consumerImpact: hash(consumerImpact) }) } };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
@@ -218,18 +256,24 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const { positionals: args, values } = parseArgs({ allowPositionals: true, options: {
       authorization: { type: 'string' }, dynatrace: { type: 'string' }, servicenow: { type: 'string' },
       'require-live-evidence': { type: 'boolean' }, cbom: { type: 'string' }, 'cbom-health': { type: 'string' },
+      'consumer-impact': { type: 'string' }, 'require-incident-response': { type: 'boolean' },
     } });
     const { dynatrace: dynatraceFile, servicenow: serviceNowFile } = values;
     assert.equal(dynatraceFile !== undefined, serviceNowFile !== undefined, 'Supply both --dynatrace and --servicenow reports');
     const preflights = dynatraceFile === undefined ? undefined :
       { dynatrace: read(dynatraceFile), serviceNow: read(serviceNowFile) };
     const requireLive = values['require-live-evidence'];
+    const requireResponse = values['require-incident-response'];
     const cbomHealth = values['cbom-health'];
+    const impactFile = values['consumer-impact'];
     assert.equal(values.cbom !== undefined, cbomHealth !== undefined, 'Supply both --cbom and --cbom-health');
+    assert.ok(impactFile === undefined || values.cbom !== undefined, 'Supply --cbom and --cbom-health with --consumer-impact');
     assert.ok(values.cbom === undefined || !['connectors', 'approve'].includes(args[0]),
       'Supply CBOM coverage when verifying a completed pilot');
     assert.ok(!requireLive || !['connectors', 'approve'].includes(args[0]),
-      'Use --require-live-evidence when verifying a completed pilot');
+      'Use --require-live-evidence when verifying enrollment or completed pilot evidence');
+    assert.ok(!requireResponse || !['connectors', 'approve', 'enrollment'].includes(args[0]),
+      'Use --require-incident-response when verifying a completed pilot');
     if (requireLive) {
       assert.ok(values.authorization !== undefined && preflights,
         'Live pilot verification requires --authorization and both connector reports');
@@ -250,6 +294,15 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       console.log(JSON.stringify(approvePilotEnrollment({
         ...draft, ...(connectorReview && { preflightSha256: connectorReview.preflightSha256 }),
       }, readFileSync(key, 'utf8'), verificationScope(read(verification)))));
+    } else if (args[0] === 'enrollment') {
+      const [, plan, verification, ...extra] = args;
+      assert.ok(plan && verification && !extra.length && values.cbom === undefined,
+        'Usage: node src/trust-pilot-review.mjs enrollment approved-pilot.json verification.json --authorization FILE --dynatrace FILE --servicenow FILE [--require-live-evidence]');
+      assert.ok(values.authorization !== undefined && preflights,
+        'Pilot enrollment verification requires --authorization and both connector reports');
+      const review = checkPilotEnrollment(read(plan), readFileSync(values.authorization), preflights,
+        verificationScope(read(verification)), requireLive);
+      console.log(JSON.stringify(review));
     } else {
       const [plan, verification, baseline, pending, recovery, graph, pendingGraph, ...extra] = args;
       assert.ok(plan && verification && baseline && pending && recovery && graph && !extra.length,
@@ -260,13 +313,14 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
         ...(values.authorization !== undefined && { authorization: readFileSync(values.authorization) }),
         preflights,
         ...(values.cbom !== undefined && { cbomEvidence: { inventory: read(values.cbom), health: read(cbomHealth) } }),
+        ...(impactFile !== undefined && { consumerImpact: read(impactFile) }),
       }, verificationScope(read(verification)));
       if (requireLive) {
         assert.equal(review.evidenceClass, 'live-customer', 'Live pilot verification requires a signed live-customer enrollment');
         assert.ok(review.connectorReview.ingressCorrelation === 'matched' && review.connectorReview.ownershipReady,
           'Live pilot verification requires matched connector ingress and ownership');
-        assert.equal(review.incidentMetrics.openingNotice, 'confirmed', 'Live pilot verification requires a confirmed opening notice');
       }
+      if (requireLive || requireResponse) assertPilotIncidentResponse(review.incidentMetrics);
       console.log(JSON.stringify(review));
     }
   } catch (error) {

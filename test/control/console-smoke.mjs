@@ -1874,6 +1874,22 @@ try {
   assert.equal(verifyTrustExport(JSON.parse(readFileSync(await targetRecord.path(), 'utf8')), 'trust-target-graph-impact',
     verificationScope(verification)).affectedWorkflows, 1);
   const issuerFingerprint = hash('browser issuer leaf');
+  const renewalLineage = 'checkout-gateway-production-certificate';
+  const completedJobId = hash('browser completed renewal job');
+  const completedAt = '2026-01-09T19:00:00.000Z';
+  const renewalExpiry = '2030-01-10T19:00:00.000Z';
+  const completion = seal({ kind: 'certificate-renewal-completion', jobId: completedJobId, at: completedAt }, coordinator.privateKey);
+  let renewalEvidenceAttempts = 0;
+  await page.route('**/api/v1/trust-settings/*/issuer-renewal?*', async route => {
+    const url = new URL(route.request().url());
+    assert.equal(route.request().method(), 'GET');
+    assert.equal(url.searchParams.get('operation'), 'evidence');
+    assert.equal(url.searchParams.get('id'), completedJobId);
+    if (++renewalEvidenceAttempts === 1) {
+      return route.fulfill({ status: 503, json: { error: 'Completion evidence is temporarily unavailable.' } });
+    }
+    await route.fulfill({ json: completion });
+  });
   const issuerProposal = { id: hash('browser issuer approval'), operator: 'operator-console', action: 'revoke', provider: 'checkout-ca',
     fingerprint: issuerFingerprint, reason: 'Withdraw the retired checkout leaf following deployment',
     impact: [{ workflow: 'checkout', vantage: 'east-client', owner: 'Payments support', monitored: true }] };
@@ -1886,7 +1902,17 @@ try {
     reason: 'Enroll the new checkout hostname', initialIssue: initialVaultPolicy, signingRole: 'first-tls', ttlHours: 2,
     replacement: { dns: initialVaultPolicy.names, csrSha256: hash(initialVaultCsr) }, impact: [] };
   await page.route('**/api/v1/trust-settings/*/issuers', route => route.fulfill({ json: {
-    storageReady: true, targetSha256: selected.targetSha256, actions: [initialVaultRecord, issuerRecord].filter(Boolean), issuers: [{
+    storageReady: true, targetSha256: selected.targetSha256, actions: [initialVaultRecord, issuerRecord].filter(Boolean),
+    renewals: {
+      policies: [{ lineage: renewalLineage, owner: 'operator-console', dueAt: '2029-12-11T19:00:00.000Z',
+        expiresAt: renewalExpiry, fingerprint: issuerFingerprint }],
+      jobs: [
+        { id: hash('browser current renewal job'), lineage: renewalLineage, current: true, status: 'issued-awaiting-client',
+          escalation: 'urgent', replacementFingerprint: hash('browser replacement identity') },
+        { id: completedJobId, lineage: renewalLineage, current: false, status: 'client-verified', completedAt },
+        { id: hash('older renewal without signed completion'), lineage: renewalLineage, current: false, status: 'client-verified' },
+      ],
+    }, issuers: [{
       id: issuerProposal.provider, label: 'Checkout issuer', kind: 'vault-pki', origin: 'https://vault.fixture.invalid', scope: 'checkout-pki',
       coverage: 'current', checkedAt: new Date().toISOString(),
       actionAccess: { active: true, role: null, allowRevoke: true, initialIssue: initialVaultPolicy },
@@ -1918,6 +1944,26 @@ try {
     await route.fulfill({ json: { ...issuerRecord, client: 'unverified' } });
   });
   await settingsView.selectOption('issuers');
+  const renewalSummary = page.getByText(renewalLineage + ' · urgent · issued awaiting client', { exact: true });
+  await renewalSummary.click();
+  const renewalRow = renewalSummary.locator('..');
+  const downloadRenewal = renewalRow.getByRole('button', { name: /^Download signed completion/ });
+  assert.equal(await downloadRenewal.count(), 1);
+  await downloadRenewal.click();
+  await renewalRow.getByRole('status').filter({ hasText: 'Completion evidence is temporarily unavailable.' }).waitFor();
+  const renewalDownload = page.waitForEvent('download');
+  await downloadRenewal.focus();
+  await page.keyboard.press('Enter');
+  const renewalFile = await renewalDownload;
+  assert.equal(renewalFile.suggestedFilename(), 'renewal-completion-' + completedJobId.slice(0, 12) + '.json');
+  assert.deepEqual(JSON.parse(readFileSync(await renewalFile.path(), 'utf8')), completion);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await renewalRow.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-renewal-completion-' + width + '.png'),
+    });
+  }
   await page.getByText('CN=checkout.fixture · issued', { exact: true }).click();
   await page.getByText('Request an issuer action', { exact: true }).click();
   await page.getByLabel('Issuer change reason').fill(issuerProposal.reason);

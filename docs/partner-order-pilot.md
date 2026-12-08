@@ -1,0 +1,59 @@
+# Run the partner-order pilot
+
+Use one customer-owned staging workflow and one dedicated test order. The reviewer should be able to trace the failed operation to its owner, see which evidence is Unknown, and independently verify that the same order was acknowledged after recovery. The unaffected control partner must stay healthy. The [must-have features](must-have-features.md#p0--first-partner-order-pilot) define the Phase 1 exit and the Phase 2 baseline.
+
+## Prepare the staging run
+
+| Owner | What to have ready |
+| --- | --- |
+| Workflow owner and partner contact | The staging target, accountable workflow owner, assigned support group, exact read-only order-acknowledgment check, approved test order and failure window, and the authorization record for the exercise. |
+| Connector owners | A scoped Dynatrace read identity and the exact Smartscape ingress service ID. A scoped ServiceNow read identity, the ingress CI first, the in-scope downstream CIs, and the expected relationship directions. |
+| Coordinator operator | The enrolled workflow revision and policy, the ingress, affected partner, control and internal paths and their observer IDs, and an approved staging destination for opening and recovery notices. |
+| Approver and independent reviewer | The approver signs enrollment before the baseline. The reviewer obtains the trusted target verification file independently of the incident exports and has access to the exact, reviewed authorization record. |
+
+Keep connector credentials in the deployment secret store and signing keys with their assigned holders. Transfer connector results, identifiers, and signed evidence through the approved partner channel. A rehearsal with the packaged local scenario remains [fixture evidence](candidate-package.md#verify-the-partner-outage-in-a-candidate-package). Use source or an approved package that includes the current offline review command for customer qualification.
+
+## Check discovery and enroll
+
+Create the two input files from the [Dynatrace preflight](trust-operations.md#check-dynatrace-access-before-enrollment) and [ServiceNow preflight](trust-operations.md#check-servicenow-ownership-before-enrollment) examples. An operator can run either read-only check as soon as its inputs arrive.
+
+```sh
+node src/trust-dynatrace-preflight.mjs dynatrace-preflight.json > dynatrace-result.json
+node src/trust-servicenow-preflight.mjs servicenow-preflight.json > servicenow-result.json
+node src/trust-pilot-review.mjs connectors dynatrace-result.json servicenow-result.json > connector-review.json
+```
+
+Check that `ingressCorrelation` is `matched` and `ownershipReady` is true. Review the relationship gaps and the latest trace coverage separately. If the partner relationship needs a manual declaration, confirm it with the workflow owner and retain the same declaration from the pending checkpoint through recovery.
+
+Complete `pilot-plan.json` using the [enrollment example](trust-operations.md#approve-the-partner-order-pilot) and the confirmed target, workflow revision, observer IDs, and authorization digest. The approver runs the following command before the first capture. Include the same preflight results in the reviewer handoff.
+
+```sh
+node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approver.pem \
+  --authorization pilot-authorization.pdf --dynatrace dynatrace-result.json \
+  --servicenow servicenow-result.json > approved-pilot.json
+```
+
+## Capture the incident in order
+
+| When | What the operator checks and exports |
+| --- | --- |
+| Before the controlled failure | Confirm fresh signed coverage on the enrolled paths and a healthy control. Export `baseline.json`. |
+| When the failure opens an incident | Confirm the opening notice reached the assigned support group. Record acknowledgment and mitigation in the incident. |
+| When the verifier accepts the order and the acknowledgment is still missing | Confirm the incident is still open and the control still passes. Capture `pending.json` and the signed dependency trace `pending-graph.json` while trace coverage is Unknown. |
+| After the same order is acknowledged | Verify recovery with fresh passing evidence from every required path. Confirm the recovery notice and export `incident.json`. Capture `graph.json` from the same workflow entry with the agreed internal observer gap shown in the post-recovery dependency trace. |
+
+Use the [capture steps](trust-operations.md#capture-the-partner-order-pilot) for console locations. The internal observer gap belongs in the post-recovery graph. Keep the required internal observation fresh until the incident actually closes.
+
+## Hand off the offline review
+
+Share the five captures, signed enrollment, both preflight results, and reviewed authorization record. The reviewer uses the independently obtained `verification.json` and saves the command output with its inputs.
+
+```sh
+node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json \
+  --require-live-evidence --authorization pilot-authorization.pdf \
+  --dynatrace dynatrace-result.json --servicenow servicenow-result.json > pilot-review.json
+```
+
+The review checks the exact target, workflow revision and policy, confirmed opening and recovery deliveries, the operator acknowledgment and mitigation, and the same-order business acknowledgment. Record detection, routing and verified recovery times alongside Unknown coverage. Retain the signed artifacts for any reported finding. [Review field reference](trust-operations.md#verify-the-partner-order-pilot-offline)
+
+For the Phase 2 baseline, take an additional post-recovery signed health snapshot and export the signed CBOM within its freshness window. Append `--cbom cbom.json --cbom-health cbom-health.json` to join those files to the incident review. Keep the signed consumer query for the affected certificate alongside that packet. [Cryptographic inventory](trust-operations.md#export-the-cryptographic-inventory) · [Consumer queries](trust-operations.md#trace-directed-trust-across-service-boundaries)

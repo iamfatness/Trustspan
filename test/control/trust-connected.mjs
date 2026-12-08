@@ -20,6 +20,7 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
 import { approvePilotEnrollment, verifyPilotReview } from '../../src/trust-pilot-review.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
+import { cbomReference } from '../../src/trust-cbom.mjs';
 import { signWindowsStores } from '../../src/trust-windows-store.mjs';
 import partnerScenario from '../../fixtures/partner-outage.v1.json' with { type: 'json' };
 
@@ -35,6 +36,8 @@ const grantIssuer = key();
 const approver = key();
 const access = randomBytes(32).toString('hex');
 const adminAccess = randomBytes(32).toString('hex');
+const reviewerAccess = randomBytes(32).toString('hex');
+const otherOperatorAccess = randomBytes(32).toString('hex');
 const manifest = { schemaVersion: 1, targetId: 'checkout-stage', environment: 'staging', topology: 'operator-runner',
   profile: 'gateway-tls', policySha256: hash('live-checkout-policy') };
 const selected = target(manifest);
@@ -42,6 +45,10 @@ const verification = { manifest, mode: 'report', deploymentBinding: null, coordi
   trust: { schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256,
     evidenceKeys: [observer.publicKey, internalObserver.publicKey, application.publicKey, verifier.publicKey], approvalKeys: [approver.publicKey],
     maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60 } };
+const otherCoordinator = key();
+const otherManifest = { ...manifest, targetId: 'isolated-checkout-stage' };
+const otherVerification = { ...verification, manifest: otherManifest, coordinatorKey: otherCoordinator.publicKey,
+  trust: { ...verification.trust, targetSha256: target(otherManifest).targetSha256 } };
 const files = (name, value) => {
   const path = join(dir, name);
   if (value !== undefined) writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value));
@@ -58,7 +65,7 @@ const fixtureCert = name => {
 const ciId = name => hash(name).slice(0, 32);
 const reference = name => ({ value: ciId(name), display_value: name });
 const ci = (name, external, group) => ({ sys_id: ciId(name), name, correlation_id: external,
-  owned_by: reference(name + ' owner'), support_group: reference(group) });
+  owned_by: reference(name + ' owner'), support_group: group ? reference(group) : null });
 const body = async request => {
   const parts = [];
   for await (const chunk of request) parts.push(chunk);
@@ -87,6 +94,7 @@ const retiredGrantDigest = hash('fixture-original-grant');
 const revokedGrants = new Set();
 let paymentsSupport = 'payments operations';
 const receipts = [];
+const routedReceipts = [];
 const teamsReceipts = [];
 let revokedIssuerCertificate = false;
 const fixtureErrors = [];
@@ -229,6 +237,12 @@ try {
         receipts.push(JSON.parse(await body(req)));
         return res.writeHead(204).end();
       }
+      if (url.pathname.startsWith('/route/')) {
+        assert.equal(req.method, 'POST');
+        assert.match(req.headers['idempotency-key'], /^[a-f0-9]{64}$/);
+        routedReceipts.push({ route: url.pathname.slice('/route/'.length), event: JSON.parse(await body(req)) });
+        return res.writeHead(204).end();
+      }
       if (url.pathname === '/teams') {
         teamsReceipts.push(JSON.parse(await body(req)));
         return res.writeHead(202).end();
@@ -257,18 +271,35 @@ try {
   const port = await listen(reservation, '127.0.0.1');
   await new Promise(resolve => reservation.close(resolve));
   const base = 'http://127.0.0.1:' + port;
-  const config = files('coordinator.json', { schemaVersion: 1, targets: [{ verification, argo: null,
-    coordinatorKeyPath: files('coordinator.pem', coordinator.privateKey) }],
-  principals: [{ id: 'operator', role: 'operator', targets: [manifest.targetId], approvalKeyId: null, tokenSha256: digest(access) },
-    { id: 'admin', role: 'admin', targets: [manifest.targetId], approvalKeyId: null, tokenSha256: digest(adminAccess) }] });
-  const integrations = files('integrations.json', { schemaVersion: 1, targets: { [manifest.targetId]: {
-    entries: [{ id: 'checkout', name: 'Checkout', entity: 'SERVICE-checkout', route: '/checkout' }],
+  const config = files('coordinator.json', { schemaVersion: 1, targets: [
+    { verification, argo: null, coordinatorKeyPath: files('coordinator.pem', coordinator.privateKey) },
+    { verification: otherVerification, argo: null, coordinatorKeyPath: files('isolated-coordinator.pem', otherCoordinator.privateKey) },
+  ], principals: [
+    { id: 'operator', role: 'operator', targets: [manifest.targetId], approvalKeyId: null, tokenSha256: digest(access) },
+    { id: 'admin', role: 'admin', targets: [manifest.targetId], approvalKeyId: null, tokenSha256: digest(adminAccess) },
+    { id: 'reviewer', role: 'reviewer', targets: [manifest.targetId], approvalKeyId: null, tokenSha256: digest(reviewerAccess) },
+    { id: 'isolated-operator', role: 'operator', targets: [otherManifest.targetId], approvalKeyId: null,
+      tokenSha256: digest(otherOperatorAccess) },
+  ] });
+  const checkoutEntry = { id: 'checkout', name: 'Checkout', entity: 'SERVICE-checkout', route: '/checkout' };
+  const discoveryConfig = {
     dynatrace: { origin, topologyQuery: 'topology', traceQuery: 'traces',
       oauth: { origin, clientIdEnv: 'FIXTURE_DT_ID', clientSecretEnv: 'FIXTURE_SECRET' } },
     serviceNow: { origin, ciIds: ['checkout', 'payments', 'settlement'].map(ciId),
       oauth: { clientIdEnv: 'FIXTURE_SN_ID', clientSecretEnv: 'FIXTURE_SECRET' } },
-    notifications: { webhook: { url: origin + '/incident', tokenEnv: 'FIXTURE_WEBHOOK_TOKEN' } },
-  } } });
+  };
+  const integrations = files('integrations.json', { schemaVersion: 1, targets: {
+    [manifest.targetId]: { ...discoveryConfig, entries: [checkoutEntry], notifications: {
+      webhook: { url: origin + '/incident', tokenEnv: 'FIXTURE_WEBHOOK_TOKEN' },
+      routes: [['payments-operations', 'payments operations'], ['payments-on-call', 'payments on-call'],
+        ['checkout-operations', 'checkout operations']]
+        .map(([id, group]) => ({ id, group: ciId(group), type: 'webhook', url: origin + '/route/' + id })),
+    } },
+    [otherManifest.targetId]: {
+      ...discoveryConfig, entries: [{ ...checkoutEntry, name: 'Isolated checkout' }],
+      notifications: { webhook: { url: origin + '/route/isolated-checkout' } },
+    },
+  } });
   child = spawn(process.execPath, ['src/release-server.mjs', config, files('state.sqlite')], {
     windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
     env: { ...process.env, TRUSTSPAN_INTEGRATIONS_CONFIG: integrations, TRUSTSPAN_PORT: String(port),
@@ -280,18 +311,22 @@ try {
   child.stderr.on('data', value => { stderr += value; });
   await until('coordinator', async () => (await fetch(base + '/health').catch(() => null))?.ok);
   const root = '/api/v1/trust-workflows/' + manifest.targetId;
-  async function api(path, data) {
-    const options = { headers: { authorization: 'Bearer ' + access } };
+  function request(token, path, data) {
+    const options = { headers: { authorization: 'Bearer ' + token } };
     if (data !== undefined) {
       options.method = 'POST';
       options.body = JSON.stringify(data);
       options.headers['content-type'] = 'application/json';
     }
-    const response = await fetch(base + root + path, options);
+    return fetch(base + path, options);
+  }
+  async function read(token, path, data) {
+    const response = await request(token, path, data);
     const result = await response.json();
     assert.ok(response.ok, result.error ?? String(response.status));
     return result;
   }
+  const api = (path, data) => read(access, root + path, data);
   const initial = await until('discovery snapshot', async () => {
     const view = await api('');
     return view.snapshot ? view : null;
@@ -300,6 +335,7 @@ try {
   const payments = discovered.edges.find(path => path.to.id === 'SERVICE-payments');
   const settlement = discovered.edges.find(path => path.to.ci?.name === 'settlement');
   assert.ok(payments.sources.includes('trace'));
+  assert.equal(payments.to.ci.support.id, ciId('payments operations'));
   assert.deepEqual(settlement.sources, ['cmdb']);
   assert.equal(settlement.lastSeen, null);
   const workflow = await api('/checkout/confirm', { snapshot: initial.snapshotHash,
@@ -344,6 +380,118 @@ try {
   const recovered = await until('recovery on the webhook', () => receipts.find(item => item.kind === 'trust-incident-recovered'));
   assert.equal(recovered.id, opened.id);
   assert.equal((await api('')).workflows[0].health.state, 'healthy');
+  const verifyRoutedRecovery = async (incident, route, group) => {
+    await until('group route confirmed recovery for ' + route, async () => {
+      const { response } = await readResponse(incident.id);
+      return response.notification.status === 'delivered' &&
+        response.notification.events.some(event => event.kind === 'trust-incident-recovered' &&
+          event.routes.some(destination => destination.name === route && destination.status === 'delivered'));
+    });
+    assert.deepEqual(routedReceipts.filter(item => item.event.id === incident.id).map(item => [item.route, item.event.kind]),
+      [[route, 'trust-incident-opened'], [route, 'trust-incident-recovered']]);
+    const evidence = await api('/checkout/incident-export?id=' + incident.id);
+    const scope = verificationScope(verification);
+    assert.equal(verifyTrustExport(evidence, 'trust-incident', scope).recoveryVerified, true);
+    const { payload } = openSignedEnvelope(evidence, 'trust-incident', [scope.coordinator]);
+    assert.deepEqual(payload.events[0].recipients, [ciId(group)]);
+    assert.equal(payload.deliveries.filter(item => item.kind === 'trust-incident-recovered' && item.deliveredAt).length, 1);
+    return evidence;
+  };
+  const reassignedRouting = await verifyRoutedRecovery(opened, 'payments-on-call', 'payments on-call');
+
+  paymentsSupport = null;
+  await api('/discover', {});
+  await until('unresolved CMDB support group and workflow fallback', async () => {
+    const view = await api('');
+    const path = view.workflows[0].health.paths.find(item => item.path.id === payments.id);
+    return view.snapshot.unmatched.some(item => item.id === 'SERVICE-payments' && item.reason === 'missing-owner-or-support') &&
+      path?.ownerSource === 'workflow-fallback' && path.owner.id === ciId('checkout operations');
+  });
+  for (let i = 0; i < 2; i++) {
+    await delay(5);
+    await postProbe(payments.id, { url: badOrigin });
+  }
+  const fallbackIncident = await until('incident routed to the workflow support group', () => routedReceipts.find(item =>
+    item.route === 'checkout-operations' && item.event.kind === 'trust-incident-opened')?.event);
+  assert.notEqual(fallbackIncident.id, opened.id);
+  assert.deepEqual(fallbackIncident.recipients, [ciId('checkout operations')]);
+
+  const otherRoot = '/api/v1/trust-workflows/' + otherManifest.targetId;
+  const otherApi = (path, data) => read(otherOperatorAccess, otherRoot + path, data);
+  const otherDiscovery = await until('independent checkout discovery', async () => {
+    const view = await otherApi('');
+    return view.snapshot ? view : null;
+  });
+  const otherDraft = otherDiscovery.snapshot.workflows.find(item => item.id === workflow.id);
+  const otherEntry = otherDraft.edges.find(edge => edge.from.id === 'entry:checkout');
+  const otherWorkflow = await otherApi('/checkout/confirm', { snapshot: otherDiscovery.snapshotHash,
+    requiredPaths: [otherEntry.id], successCriterion: workflowResponse, maxAgeSeconds: 90 });
+  await otherApi('/checkout/monitor', { version: otherWorkflow.version, policy: oldPolicy });
+  const otherProbe = async url => otherApi('/checkout/check', await runTrustProbe({
+    workflow: otherWorkflow.id, version: otherWorkflow.version, targetSha256: otherVerification.trust.targetSha256,
+    path: otherEntry.id, policy: oldPolicy, lane: 'live', url: url + '/checkout', expectedStatus: 200,
+    expectedBodySha256, disallowedIdentities: [], caFile: trusted.cert, signingKeyFile,
+  }));
+  assert.equal((await otherProbe(origin)).trust, 'accepted');
+  for (let i = 0; i < 2; i++) {
+    await delay(5);
+    assert.equal((await otherProbe(badOrigin)).trust, 'rejected');
+  }
+  const otherIncident = await until('isolated checkout notification', () => routedReceipts.find(item =>
+    item.route === 'isolated-checkout' && item.event.kind === 'trust-incident-opened')?.event);
+  assert.equal(otherIncident.target, otherManifest.targetId);
+  assert.notEqual(otherIncident.id, fallbackIncident.id);
+  const healthExport = '/checkout/health-export';
+  const incidentExport = id => '/checkout/incident-export?id=' + id;
+  const mainScope = verificationScope(verification);
+  const otherScope = verificationScope(otherVerification);
+  const reviewerHealth = await read(reviewerAccess, root + healthExport);
+  const reviewerIncident = await read(reviewerAccess, root + incidentExport(fallbackIncident.id));
+  assert.equal(verifyTrustExport(reviewerHealth, 'workflow-health', mainScope).workflow, 'checkout');
+  assert.equal(verifyTrustExport(reviewerIncident, 'trust-incident', mainScope).incident, fallbackIncident.id);
+  const otherHealth = await otherApi(healthExport);
+  const otherExport = await otherApi(incidentExport(otherIncident.id));
+  assert.equal(verifyTrustExport(otherHealth, 'workflow-health', otherScope).workflow, 'checkout');
+  assert.equal(verifyTrustExport(otherExport, 'trust-incident', otherScope).incident, otherIncident.id);
+
+  const checkoutScope = { target: manifest.targetId, root, incident: fallbackIncident.id };
+  const isolatedScope = { target: otherManifest.targetId, root: otherRoot, incident: otherIncident.id };
+  for (const [token, enrolled, outside] of [
+    [reviewerAccess, checkoutScope, isolatedScope],
+    [access, checkoutScope, isolatedScope],
+    [otherOperatorAccess, isolatedScope, checkoutScope],
+  ]) {
+    const session = await read(token, '/api/v1/session');
+    assert.deepEqual(session.targets.map(item => item.id), [enrolled.target]);
+    const inbox = await read(token, '/api/v1/trust-incidents');
+    assert.deepEqual(inbox.incidents.map(item => [item.target, item.id]), [[enrolled.target, enrolled.incident]]);
+    for (const path of [outside.root, outside.root + healthExport, outside.root + incidentExport(outside.incident),
+      '/api/v1/trust-incidents?target=' + outside.target, '/api/v1/trust-settings/' + outside.target + '/graph?workflow=checkout']) {
+      assert.equal((await request(token, path)).status, 403, path);
+    }
+    const outsideId = await request(token, enrolled.root + incidentExport(outside.incident));
+    const missingId = await request(token, enrolled.root + incidentExport(hash('unknown fixture incident')));
+    assert.equal(outsideId.status, 409);
+    assert.equal(missingId.status, outsideId.status);
+    assert.deepEqual(await outsideId.json(), await missingId.json());
+  }
+  const settingsRoot = '/api/v1/trust-settings/' + manifest.targetId;
+  assert.equal((await request(reviewerAccess, settingsRoot + '/topology')).status, 200);
+  assert.equal((await request(reviewerAccess, settingsRoot + '/integrations')).status, 403);
+  for (const [path, input] of [
+    [settingsRoot + '/topology', {}],
+    [settingsRoot + '/integrations', {}],
+    [root + '/checkout/incident', { incident: fallbackIncident.id, request: randomUUID(), type: 'acknowledged', note: '' }],
+  ]) assert.equal((await request(reviewerAccess, path, input)).status, 403, path);
+
+  await otherProbe(origin);
+  await until('isolated checkout recovery', () => routedReceipts.some(item => item.route === 'isolated-checkout' &&
+    item.event.id === otherIncident.id && item.event.kind === 'trust-incident-recovered'));
+  assert.ok(routedReceipts.filter(item => item.event.id === otherIncident.id).every(item => item.route === 'isolated-checkout'));
+  console.log('Two populated targets verified scoped inboxes, notification routing, signed exports, and read-only reviewer access.');
+  await postProbe(payments.id);
+  const fallbackRouting = await verifyRoutedRecovery(fallbackIncident, 'checkout-operations', 'checkout operations');
+  paymentsSupport = 'payments on-call';
 
   const policy = hash('candidate-checkout-policy');
   const since = new Date().toISOString();
@@ -359,6 +507,9 @@ try {
       ...(value !== undefined && { method: 'POST', body: JSON.stringify(value) }) });
   }
   assert.equal((await setup('integrations', 'operator')).status, 403);
+  const unknownRenewal = await setup('issuer-renewal?operation=evidence&id=' + hash('missing renewal'), 'operator');
+  assert.equal(unknownRenewal.status, 409);
+  assert.match(await unknownRenewal.text(), /Unknown renewal job for this target/);
   assert.equal((await setup('access', 'admin', { principal: 'operator', integrations: true, topology: true })).status, 200);
   const directConfig = {
     entry: { id: 'checkout', name: 'Directly configured checkout', entity: '', route: '/checkout' },
@@ -851,11 +1002,53 @@ try {
     serviceNow: { schemaVersion: 1, origin: 'https://pilot.servicenow.example', entryEntity: preflightIngress,
       entryCiId: ciId('order-gateway'), entryCorrelation: 'matched', ownershipReady: true, links: [] },
   };
-  const preflightArgs = ['--dynatrace', files('pilot-dynatrace.json', pilotPreflights.dynatrace),
-    '--servicenow', files('pilot-servicenow.json', pilotPreflights.serviceNow)];
+  const dynatraceArgs = ['--dynatrace', files('pilot-dynatrace.json', pilotPreflights.dynatrace)];
+  const preflightArgs = [...dynatraceArgs, '--servicenow', files('pilot-servicenow.json', pilotPreflights.serviceNow)];
   const pilotEnrollment = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-review.mjs', 'approve',
     files('pilot-plan.json', pilotPlan), pilotVerification, files('pilot-approver.pem', approver.privateKey),
     '--authorization', authorizationFile, ...preflightArgs], { encoding: 'utf8' }));
+  const enrollmentFile = files('approved-pilot.json', pilotEnrollment);
+  const enrollmentCommand = ['src/trust-pilot-review.mjs', 'enrollment'];
+  const enrollmentArgs = [...enrollmentCommand, enrollmentFile, pilotVerification];
+  const authorizationArgs = ['--authorization', authorizationFile];
+  const fullEnrollmentArgs = [...enrollmentArgs, ...authorizationArgs, ...preflightArgs];
+  const enrollmentReview = JSON.parse(execFileSync(process.execPath, fullEnrollmentArgs, { encoding: 'utf8' }));
+  assert.equal(enrollmentReview.enrollmentVerified, true);
+  assert.equal(enrollmentReview.evidenceClass, 'fixture');
+  assert.equal(enrollmentReview.enrollment.targetSha256, selected.targetSha256);
+  assert.equal(enrollmentReview.enrollment.version, partnerWorkflow.version);
+  assert.equal(enrollmentReview.enrollmentSha256, hash(pilotEnrollment));
+  assert.equal(enrollmentReview.connectorReview.ingressCorrelation, 'matched');
+  assert.equal(enrollmentReview.connectorReview.traceCoverage, 'unknown');
+  const otherServiceNow = { ...pilotPreflights.serviceNow, entryEntity: 'SERVICE-AAAAAAAAAAAAAAAA' };
+  const wrongIngressArgs = ['--servicenow', files('pilot-servicenow-wrong-ingress.json', otherServiceNow)];
+  for (const [args, expected] of [
+    [enrollmentArgs, /requires --authorization and both connector reports/],
+    [[...fullEnrollmentArgs, '--require-live-evidence'], /requires a signed live-customer enrollment/],
+    [[...enrollmentArgs, '--authorization', files('changed-pilot-authorization.json', authorization + '\n'), ...preflightArgs],
+      /authorization record does not match/],
+    [[...enrollmentArgs, ...authorizationArgs, ...dynatraceArgs, ...wrongIngressArgs],
+      /Connector reports differ from the signed pilot enrollment/],
+  ]) {
+    const rejected = spawnSync(process.execPath, args, { encoding: 'utf8' });
+    assert.equal(rejected.status, 2);
+    assert.match(rejected.stderr, expected);
+    assert.equal(rejected.stdout, '');
+  }
+  for (const [name, serviceNow, expected] of [
+    ['wrong-ingress', otherServiceNow, /Pilot ingress correlation is mismatch/],
+    ['missing-ownership', { ...pilotPreflights.serviceNow, ownershipReady: false }, /Confirm the owner and support group/],
+  ]) {
+    const receipt = approvePilotEnrollment({
+      ...pilotPlan, preflightSha256: { dynatrace: hash(pilotPreflights.dynatrace), serviceNow: hash(serviceNow) },
+    }, approver.privateKey, verifying);
+    const args = [...enrollmentCommand, files('pilot-enrollment-' + name + '.json', receipt), pilotVerification,
+      ...authorizationArgs, ...dynatraceArgs, '--servicenow', files('pilot-servicenow-' + name + '.json', serviceNow)];
+    const rejected = spawnSync(process.execPath, args, { encoding: 'utf8' });
+    assert.equal(rejected.status, 2);
+    assert.match(rejected.stderr, expected);
+    assert.equal(rejected.stdout, '');
+  }
   const partnerApi = (action, input) => api('/' + partnerWorkflowId + '/' + action, input);
   await partnerApi('monitor', { version: partnerWorkflow.version, policy: partnerPolicy });
   const internalKey = files('internal-observer.pem', internalObserver.privateKey);
@@ -958,12 +1151,16 @@ try {
   assert.equal(verifyTrustExport(partnerRecovery, 'trust-incident', verifying).recoveryVerified, true);
   const measures = verifyIncidentMetrics(partnerRecovery, verifying);
   assert.equal(measures.openingNotice, 'confirmed');
+  assert.equal(measures.recoveryNotice, 'confirmed');
   assert.ok(measures.routingMs !== null && measures.recoveryMs !== null);
   assert.equal(measures.openingCoverage.missingEvidencePairs, 1);
   assert.equal(measures.recoveryCoverage.coveredPairs, 4);
   const recoveredPartner = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]).payload;
   assert.deepEqual(recoveredPartner.events[0].recipients, [partnerOwner]);
   assert.deepEqual(recoveredPartner.actions.map(action => action.type), ['acknowledged', 'mitigation']);
+  assert.equal(measures.acknowledgedAt, recoveredPartner.actions[0].at);
+  assert.equal(measures.mitigationRecordedAt, recoveredPartner.actions[1].at);
+  assert.ok(measures.recoveryNoticeConfirmedAt >= measures.verifiedRecoveryAt);
   assert.ok(recoveredPartner.deliveries.some(delivery => delivery.kind === 'trust-incident-opened' && delivery.deliveredAt));
   assert.ok(recoveredPartner.deliveries.some(delivery => delivery.kind === 'trust-incident-recovered' && delivery.deliveredAt));
   const internalExpiry = Date.parse(lastInternalCheck.observedAt) + partnerScenario.maxAgeSeconds * 1000 + 10;
@@ -998,10 +1195,11 @@ try {
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, authorization: authorization + '\n' }, verifying),
     /authorization record does not match/);
   assert.throws(() => verifyPilotReview(approvedPlan, { ...pilotSnapshots, authorization }, verifying), /requires a signed pilot enrollment/);
+  const pilotIncidentFile = files('pilot-incident.json', partnerRecovery);
   const pilotReviewArgs = ['src/trust-pilot-review.mjs',
-    files('approved-pilot.json', pilotEnrollment), pilotVerification,
+    enrollmentFile, pilotVerification,
     files('pilot-baseline.json', baselineHealth), files('pilot-pending.json', waitingForOrder),
-    files('pilot-incident.json', partnerRecovery), files('pilot-graph.json', dependencyGraph),
+    pilotIncidentFile, files('pilot-graph.json', dependencyGraph),
     files('pilot-pending-graph.json', pendingGraph)];
   const fullReviewArgs = [...pilotReviewArgs, '--authorization', authorizationFile, ...preflightArgs];
   const pilotReview = JSON.parse(execFileSync(process.execPath, fullReviewArgs, { encoding: 'utf8' }));
@@ -1038,7 +1236,26 @@ try {
   const reviewWithoutOpeningNotice = verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, recovery: incidentWithoutOpeningNotice }, verifying);
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.openingNotice, 'not-recorded');
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.routingMs, null);
+  assert.equal(reviewWithoutOpeningNotice.incidentMetrics.recoveryNotice, 'confirmed');
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.recoveryMs, pilotReview.incidentMetrics.recoveryMs);
+  const responseArgs = [...fullReviewArgs, '--require-incident-response'];
+  const responseReview = JSON.parse(execFileSync(process.execPath, responseArgs, { encoding: 'utf8' }));
+  assert.deepEqual(responseReview, pilotReview);
+  for (const [name, incident, diagnostic] of [
+    ['opening', incidentWithoutOpeningNotice, /requires a confirmed opening notice/],
+    ['recovery', seal({ ...recoveredPartner, deliveries: recoveredPartner.deliveries
+      .filter(delivery => delivery.kind !== 'trust-incident-recovered') }, coordinator.privateKey), /requires a confirmed recovery notice/],
+    ...['acknowledged', 'mitigation'].map(type => [type, seal({ ...recoveredPartner,
+      actions: recoveredPartner.actions.filter(action => action.type !== type),
+    }, coordinator.privateKey), type === 'acknowledged' ? /requires a recorded acknowledgment/ : /requires a recorded mitigation/]),
+  ]) {
+    const missing = files('pilot-missing-' + name + '.json', incident);
+    const args = responseArgs.map(file => file === pilotIncidentFile ? missing : file);
+    const result = spawnSync(process.execPath, args, { encoding: 'utf8' });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, diagnostic);
+    assert.equal(result.stdout, '');
+  }
   const cbomResponse = await setup('cbom?format=signed', 'operator');
   assert.equal(cbomResponse.status, 200);
   const signedCbom = await cbomResponse.json();
@@ -1051,8 +1268,8 @@ try {
   assert.equal(pilotReview.cbomCoverage, undefined);
   const cbomFile = files('pilot-cbom.json', signedCbom);
   const cbomHealthFile = files('pilot-cbom-health.json', missingObserver);
-  const reviewWithCbom = JSON.parse(execFileSync(process.execPath,
-    [...fullReviewArgs, '--cbom', cbomFile, '--cbom-health', cbomHealthFile], { encoding: 'utf8' }));
+  const cbomReviewArgs = [...fullReviewArgs, '--cbom', cbomFile, '--cbom-health', cbomHealthFile];
+  const reviewWithCbom = JSON.parse(execFileSync(process.execPath, cbomReviewArgs, { encoding: 'utf8' }));
   assert.deepEqual(reviewWithCbom.cbomCoverage, coverage);
   assert.ok(reviewWithCbom.cbomCoverage.healthAt >= reviewWithCbom.recoveryVerifiedAt);
   const incompleteCbomReview = spawnSync(process.execPath, [...fullReviewArgs, '--cbom', cbomFile], { encoding: 'utf8' });
@@ -1061,6 +1278,26 @@ try {
   assert.throws(() => verifyPilotReview(pilotEnrollment, {
     ...pilotSnapshots, cbomEvidence: { inventory: baselineCbom, health: baselineHealth },
   }, verifying), /requires signed workflow health captured at or after recovery/);
+  const affectedCertificate = coverage.pairs.find(pair => pair.path === partnerPath.id).certificateSha256;
+  const graphForConsumers = await (await setup('graph?workflow=' + partnerWorkflowId, 'operator')).json();
+  const certificateNode = graphForConsumers.nodes.find(node => node.kind === 'certificate' && node.ref === affectedCertificate);
+  assert.ok(certificateNode);
+  const consumerResponse = await setup('graph-impact?workflow=' + partnerWorkflowId, 'operator', {
+    revision: graphForConsumers.revision, subject: certificateNode.id, direction: 'consumers', action: 'rotate',
+  });
+  assert.equal(consumerResponse.status, 200);
+  const { evidence: partnerConsumerImpact } = await consumerResponse.json();
+  const impactFile = files('pilot-consumer-impact.json', partnerConsumerImpact);
+  const reviewWithImpact = JSON.parse(execFileSync(process.execPath,
+    [...cbomReviewArgs, '--consumer-impact', impactFile], { encoding: 'utf8' }));
+  assert.equal(reviewWithImpact.certificateImpact.certificateSha256, affectedCertificate);
+  assert.equal(reviewWithImpact.certificateImpact.path, partnerPath.id);
+  assert.ok(reviewWithImpact.certificateImpact.matches.some(match => match.owner?.id === partnerOwner));
+  assert.ok(reviewWithImpact.certificateImpact.gaps.some(gap => gap.vantage === internalVantage));
+  assert.equal(reviewWithImpact.evidenceSha256.consumerImpact, hash(partnerConsumerImpact));
+  assert.throws(() => verifyPilotReview(pilotEnrollment, {
+    ...pilotSnapshots, cbomEvidence: { inventory: signedCbom, health: missingObserver }, consumerImpact: dependencyGraph,
+  }, verifying), /reverse impact query/);
   const mismatched = structuredClone(portableInventory);
   const observationTimestamp = mismatched.bom.services
     .filter(service => service.properties.some(property =>
@@ -1070,6 +1307,39 @@ try {
   observationTimestamp.value = mismatched.at;
   const mismatchedCbom = seal(mismatched, coordinator.privateKey);
   assert.throws(() => verifyCbomCoverage(mismatchedCbom, missingObserver, verifying), /CBOM TLS timestamp differs/);
+
+  const observedTls = coverage.pairs.find(pair => pair.transport?.publicKeyAlgorithm);
+  assert.ok(observedTls);
+  const { protocol, cipher, signatureOid, publicKeyAlgorithm, rsaBits, curve } = observedTls.transport;
+  const tlsRef = cbomReference(coverage.targetSha256, 'tls', { protocol, cipher });
+  const keyRef = cbomReference(coverage.targetSha256, 'algorithm', {
+    purpose: 'server-public-key', value: publicKeyAlgorithm, detail: { 'rsa-modulus-bits': rsaBits, curve },
+  });
+  for (const [ref, label] of [[tlsRef, 'Wrong cipher suite'], [keyRef, 'Wrong certificate public key']]) {
+    const disagreeingInventory = structuredClone(portableInventory);
+    disagreeingInventory.bom.components.find(component => component['bom-ref'] === ref).name = label;
+    assert.throws(() => verifyCbomCoverage(seal(disagreeingInventory, coordinator.privateKey), missingObserver, verifying),
+      /CBOM TLS component details differ/);
+  }
+  assert.ok(signatureOid);
+  const certificateRef = cbomReference(coverage.targetSha256, 'certificate', observedTls.certificateSha256);
+  const wrongSignatureLink = structuredClone(portableInventory);
+  const certificate = wrongSignatureLink.bom.components.find(component => component['bom-ref'] === certificateRef);
+  certificate.cryptoProperties.certificateProperties.signatureAlgorithmRef = keyRef;
+  assert.throws(() => verifyCbomCoverage(seal(wrongSignatureLink, coordinator.privateKey), missingObserver, verifying),
+    /CBOM certificate signature link differs/);
+
+  const staleObserver = coverage.pairs.find(pair => pair.tlsCoverage === 'unknown');
+  assert.equal(staleObserver.observer, internalVantage);
+  const staleRef = cbomReference(coverage.targetSha256, 'path', {
+    workflow: coverage.workflow, path: staleObserver.path, vantage: staleObserver.observer,
+  });
+  const wrongStaleCoverage = structuredClone(portableInventory);
+  const staleDependencies = wrongStaleCoverage.bom.dependencies.find(dependency => dependency.ref === staleRef);
+  if (staleDependencies) staleDependencies.dependsOn.push(tlsRef);
+  else wrongStaleCoverage.bom.dependencies.push({ ref: staleRef, dependsOn: [tlsRef] });
+  assert.throws(() => verifyCbomCoverage(seal(wrongStaleCoverage, coordinator.privateKey), missingObserver, verifying),
+    /CBOM claims a TLS protocol without a current observation/);
   await partnerApi('check', await probeInternal());
   assert.equal(verifyHealth(await partnerApi('health-export')).status, 'healthy');
   sampledPartnerTraces = false;
@@ -1111,13 +1381,13 @@ try {
         evidenceClass: partnerScenario.evidenceClass, manifestSha256: hash(partnerScenario),
         sourceRevision: process.env.GITHUB_SHA ?? null, workflowRevision: partnerWorkflow.version,
         evidenceSha256: hash({ baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
-          pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights }) }, coordinator.privateKey),
+          pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights, partnerConsumerImpact }) }, coordinator.privateKey),
       verification, manifest: { workflow: partnerWorkflowId, version: partnerWorkflow.version, policy: partnerPolicy,
         paths: { gateway: gatewayPath.id, partner: partnerPath.id, control: controlPath.id, internal: internalPath.id },
         internalVantage, supportGroup: partnerOwner,
         outcome: partnerOutcome.assertion, verify: 'node src/trust-verify.mjs <kind> <report.json> <verification.json>' },
       baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
-      pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights,
+      pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights, partnerConsumerImpact,
     }, null, 2) + '\n');
   }
 
@@ -1125,12 +1395,14 @@ try {
   if (process.env.TRUSTSPAN_CONNECTED_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_CONNECTED_EVIDENCE, JSON.stringify({
       schemaVersion: 1, scenario: 'connected-checkout-fixture', scope: 'Local HTTPS connector fixtures and webhook receiver',
-      outcomes: { tracedPaymentPath: true, declaredSettlementPath: true, updatedSupportGroup: true,
+      outcomes: { tracedPaymentPath: true, declaredSettlementPath: true, updatedSupportGroup: true, workflowSupportFallback: true,
         liveTlsFailure: true, incidentDelivered: true, recoveryDelivered: true, candidateRehearsalVerifiedOffline: true,
         signedDirectoryCaCompromiseDelivered: true, dnsFailureClassifiedAndRecoveryDelivered: true,
         transitiveImpactWithCoverageGaps: true, windowsStoreInventoryJoinedAsPotentialImpact: true, independentApplicationRecovery: true,
         delegatedAuthorizationAndRetirement: true, delegatedCredentialTransition: true },
-      verification, rehearsal: evidence, impact: observed.evidence, incident: incidentBundle, applicationIncident: recoveredOutcomeIncident,
+      verification, reassignedRouting, fallbackRouting, rehearsal: evidence, impact: observed.evidence,
+      targetIsolation: { reviewerHealth, reviewerIncident, otherVerification, otherHealth, otherIncident: otherExport },
+      incident: incidentBundle, applicationIncident: recoveredOutcomeIncident,
       delegationIncident, credentialImpact: grantImpact.evidence, graphImpact: graphReport.evidence, transition: transition.evidence,
     }, null, 2) + '\n');
   }

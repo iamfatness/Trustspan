@@ -105,6 +105,10 @@ node test/control/verify-partner-outage.mjs /path/to/partner-order-outage.json "
 
 The independent approval binds the fixture label and workflow owner to the enrollment before the baseline. The pending dependency graph verifies that trace coverage was Unknown while the order still awaited acknowledgment and that the declared partner dependency retained its owner. The post-recovery graph records the missing internal observer separately. The CBOM review checks every required path and observer against signed workflow health, including the missing internal TLS evidence and the observed partner certificate. For an earlier packet with a pending graph, use `--require-pending-graph`. Use `--require-pilot-evidence` for an earlier packet with just a signed CBOM and post-recovery graph.
 
+Current candidate builds use `--require-incident-response` in the installed kit's offline check. This includes signed enrollment and verifies confirmed opening and recovery deliveries plus acknowledgment and mitigation before recovery. Use the [partner pilot runbook](partner-order-pilot.md#hand-off-the-offline-review) to capture the same response evidence during qualification.
+
+When the packet includes `partnerConsumerImpact`, the same command verifies the signed reverse query against the observed partner certificate and the post-recovery CBOM coverage. The result includes `certificateImpactVerified: true` alongside the fixture classification. The [pilot operating guide](trust-operations.md#verify-the-partner-order-pilot-offline) shows how to capture and review the corresponding evidence on an enrolled partner workflow.
+
 The same connected fixture generation also records `delegated-agent-action.json`. An independent runner reproduces the authorized action, revocation, unaffected authorized control, and recovery from the extracted CLI. This fixture uses a local HTTPS verifier and application outcome signer.
 
 ```sh

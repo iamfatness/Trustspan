@@ -12,6 +12,14 @@ function elapsed(from, to) {
   return Number.isFinite(duration) && duration >= 0 ? duration : null;
 }
 
+function noticeMetrics(delivery, eventAt, exportedAt) {
+  const confirmedAt = delivery?.attempts > 0 && elapsed(eventAt, delivery.deliveredAt) !== null &&
+    elapsed(delivery.deliveredAt, delivery.confirmedAt) !== null && elapsed(delivery.confirmedAt, exportedAt) !== null
+    ? delivery.confirmedAt : null;
+  return { attempts: delivery?.attempts ?? null, confirmedAt,
+    status: confirmedAt ? 'confirmed' : delivery?.deliveredAt ? 'delivery-time-unverified' : delivery ? 'unconfirmed' : 'not-recorded' };
+}
+
 export function verifyIncidentMetrics(document, scope, now = Date.now()) {
   const verified = verifyTrustExport(document, 'trust-incident', scope, new Map(), now);
   const { payload } = openSignedEnvelope(document, 'trust-incident', [scope.coordinator]);
@@ -22,24 +30,36 @@ export function verifyIncidentMetrics(document, scope, now = Date.now()) {
     (finding.vantage ?? null) === (affected.vantage ?? null));
   const cutoff = openingSnapshot ? (opening.affected ?? []).filter(affected => matchingFinding(affected) &&
     elapsed(affected.since, opening.at) !== null).sort((a, b) => a.since.localeCompare(b.since))[0] : null;
-  const delivery = payload.deliveries?.find(item => item.kind === 'trust-incident-opened');
-  const confirmedAt = delivery?.attempts > 0 && elapsed(opening.at, delivery.deliveredAt) !== null &&
-    elapsed(delivery.deliveredAt, delivery.confirmedAt) !== null && elapsed(delivery.confirmedAt, payload.at) !== null
-    ? delivery.confirmedAt : null;
   const recoveredAt = verified.recoveryVerified ? ending.at : null;
+  const opened = noticeMetrics(payload.deliveries?.find(item => item.kind === 'trust-incident-opened'), opening.at, payload.at);
+  const recovered = noticeMetrics(payload.deliveries?.find(item => item.kind === 'trust-incident-recovered'), recoveredAt, payload.at);
+  const responseAt = type => payload.actions.find(action => action.type === type && elapsed(opening.at, action.at) !== null &&
+    elapsed(action.at, recoveredAt ?? payload.at) !== null)?.at ?? null;
   return {
     targetSha256: payload.targetSha256, environment: scope.selected.environment,
     workflow: payload.workflow, incident: payload.id, evidenceSha256: hash(document),
-    openingNoticeAttempts: delivery?.attempts ?? null,
-    openingNotice: confirmedAt ? 'confirmed' : delivery?.deliveredAt ? 'delivery-time-unverified' : delivery ? 'unconfirmed' : 'not-recorded',
+    openingNoticeAttempts: opened.attempts,
+    openingNotice: opened.status,
+    recoveryNoticeAttempts: recovered.attempts,
+    recoveryNotice: recovered.status,
+    recoveryNoticeConfirmedAt: recovered.confirmedAt,
+    acknowledgedAt: responseAt('acknowledged'),
+    mitigationRecordedAt: responseAt('mitigation'),
     observedAt: cutoff?.since ?? null, observedBasis: cutoff ?
       (matchingFinding(cutoff).status === 'unverified' ? 'coverage-gap-deadline' : 'opening-failure-cutoff') : null,
-    openedAt: opening.at, routingConfirmedAt: confirmedAt, verifiedRecoveryAt: recoveredAt,
-    detectionMs: elapsed(cutoff?.since, opening.at), routingMs: elapsed(opening.at, confirmedAt),
+    openedAt: opening.at, routingConfirmedAt: opened.confirmedAt, verifiedRecoveryAt: recoveredAt,
+    detectionMs: elapsed(cutoff?.since, opening.at), routingMs: elapsed(opening.at, opened.confirmedAt),
     recoveryMs: elapsed(cutoff?.since, recoveredAt),
     openingCoverage: measureWorkflowCoverage(openingSnapshot, opening.at),
     recoveryCoverage: recoveredAt ? measureWorkflowCoverage(payload.checks.at(-1), recoveredAt) : null,
   };
+}
+
+export function assertPilotIncidentResponse({ openingNotice, recoveryNotice, acknowledgedAt, mitigationRecordedAt }) {
+  assert.equal(openingNotice, 'confirmed', 'Pilot response verification requires a confirmed opening notice');
+  assert.equal(recoveryNotice, 'confirmed', 'Pilot response verification requires a confirmed recovery notice');
+  assert.ok(acknowledgedAt, 'Pilot response verification requires a recorded acknowledgment before recovery');
+  assert.ok(mitigationRecordedAt, 'Pilot response verification requires a recorded mitigation before recovery');
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
