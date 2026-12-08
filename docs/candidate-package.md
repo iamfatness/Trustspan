@@ -207,7 +207,7 @@ The current package also carries `workflow-portfolio/portfolio-input.json` and i
 The signed fixture `federated-verifier-refresh.json` records a checkout blocked when the verifier's key set lacks a valid successor key. Signed observations from the verifier record which public key digests it had cached before the failure and after refresh. An independent checkout stays healthy throughout. The affected incident closes once the order acknowledgment is signed and the predecessor token is rejected on the same operation.
 
 ```sh
-node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-cache-evidence
+node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-cache-evidence --require-signature-impact
 ```
 
 ## Verify emergency rotation and supply-chain recovery

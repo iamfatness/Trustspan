@@ -353,6 +353,11 @@ export class TrustGraph {
         const verifier = added('verifier', rule.source, rule.source);
         attach({ from: destination, to: verifier, relation: 'verifies-with' },
           { name: 'configured-verifier', kind: 'rule', status: 'declared', at: workflow.confirmedAt }, [owner]);
+        const federatedSignature = check.decisions?.find(record => record.purpose === 'operation')?.decision?.tokenSignatureAlgorithm;
+        if (rule.profile === 'federated-session' && !federatedSignature) {
+          gaps.push({ node: node(verifier), source: rule.source, vantage: check.vantage ?? null,
+            reason: 'Token signing algorithm is unverified' });
+        }
         for (const record of check.decisions ?? []) {
           const event = record.decision;
           if (!event || record.purpose !== 'operation') continue;
@@ -363,6 +368,11 @@ export class TrustGraph {
             provenance, [], record.evidence);
           if (event.issuerSha256) attach({ from: verifier, to: added('issuer', event.issuerSha256, 'Verifier issuer'), relation: 'federates-with' },
             provenance, [], record.evidence);
+          if (event.tokenSignatureAlgorithm) {
+            const name = event.tokenSignatureAlgorithm;
+            attach({ from: verifier, to: added('algorithm', 'token-signature:' + name, name + ' · token signature'), relation: 'uses-algorithm' },
+              provenance, [], record.evidence);
+          }
           if (event.actorSha256 && event.principalSha256) {
             const actor = added('workload', event.actorSha256, 'Delegated actor');
             attach({ from: verifier, to: actor, relation: 'authenticates-with' }, provenance, [], record.evidence);
@@ -788,7 +798,8 @@ export function verifyGraphImpact(payload, scope) {
         } else {
           assert.ok(from.kind === 'verifier' && from.ref === event.source);
           const expected = { trusts: ['credential', event.credentialSha256], 'federates-with': ['issuer', event.issuerSha256],
-            'authenticates-with': ['workload', event.actorSha256] };
+            'authenticates-with': ['workload', event.actorSha256],
+            ...(event.tokenSignatureAlgorithm && { 'uses-algorithm': ['algorithm', 'token-signature:' + event.tokenSignatureAlgorithm] }) };
           assert.deepEqual([to.kind, to.ref], expected[edge.relation]);
         }
       } else if (source.kind === 'consumer') {

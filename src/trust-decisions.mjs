@@ -38,7 +38,8 @@ export function validateDecision(event) {
     'profile', 'action', 'operationSha256', 'eventSha256', 'observedAt', 'purpose', 'result', 'reason', 'credentialSha256',
     'issuerSha256', 'audienceSha256', ...(Object.hasOwn(event, 'vantage') ? ['vantage'] : []),
     ...(event.profile === 'delegated-action' ? ['actorSha256', 'principalSha256'] : []),
-    ...(event.profile === 'artifact-signature' ? ['artifactSha256'] : [])]);
+    ...(event.profile === 'artifact-signature' ? ['artifactSha256'] : []),
+    ...(event.profile === 'federated-session' && Object.hasOwn(event, 'tokenSignatureAlgorithm') ? ['tokenSignatureAlgorithm'] : [])]);
   for (const field of ['targetSha256', 'version', 'path', 'policy', 'operationSha256', 'eventSha256', 'credentialSha256']) {
     assert.match(event[field], sha256);
   }
@@ -54,6 +55,10 @@ export function validateDecision(event) {
     ['operation', 'retirement'].includes(event.purpose), 'Invalid verifier decision profile or lane');
   const reasons = { accepted: ['authorized'], denied: denyReasons, unverified: ['no-decision', 'source-unavailable', 'challenge-inconclusive'] };
   assert.ok(Object.hasOwn(reasons, event.result) && reasons[event.result].includes(event.reason), 'Invalid verifier result or reason');
+  if (Object.hasOwn(event, 'tokenSignatureAlgorithm') && event.tokenSignatureAlgorithm !== null) {
+    assert.ok(['ES256', 'RS256'].includes(event.tokenSignatureAlgorithm) && event.result !== 'unverified' && event.reason !== 'invalid-signature',
+      'A token signing algorithm requires a verified signature');
+  }
   assert.ok(Number.isFinite(Date.parse(event.observedAt)) && event.observedAt === date(Date.parse(event.observedAt)), 'Invalid verifier decision time');
   return event;
 }

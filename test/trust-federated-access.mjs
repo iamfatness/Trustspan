@@ -9,7 +9,9 @@ import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
 import { createFederatedAccessVerifier } from '../src/trust-federated-access.mjs';
 import { verifyFederatedCache } from '../src/trust-federated-cache.mjs';
+import { TrustGraph } from '../src/trust-graph.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
+import { TrustTopology } from '../src/trust-topology.mjs';
 import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
 
@@ -51,18 +53,21 @@ const db = new DatabaseSync(':memory:');
 let service;
 try {
   const trust = new TrustOperations(db, new Map([[target, scope]]));
+  const topology = new TrustTopology(trust, () => null);
+  trust.topology = topology;
+  trust.graph = new TrustGraph(trust, topology);
   const owner = { id: 'payments', name: 'Payments' };
   const from = { id: 'entry:checkout', name: 'Checkout' };
   const to = { id: 'payment-service', name: 'Payment service', ci: { id: 'payment-ci', owner, support: owner } };
   const path = { id: hash({ from: from.id, to: to.id }), from, to, sources: ['configured-entry'] };
   const controlService = { id: 'control-service', name: 'Control order service', ci: { id: 'control-ci', owner, support: owner } };
   const controlPath = { id: hash({ from: to.id, to: controlService.id }), from: to, to: controlService, sources: ['manual'] };
-  const graph = trust.discover(target, { workflows: [{ id: 'checkout', name: 'Checkout', entry: to, edges: [path, controlPath] }] }, now);
+  trust.discover(target, { workflows: [{ id: 'checkout', name: 'Checkout', entry: to, edges: [path, controlPath] }], unmatched: [] }, now);
   const rule = { profile: 'federated-session', action: 'submit-order', source: 'payments-gateway', signer: evidenceKeyId(gateway.publicKey),
     issuerSha256: hash(issuer), audienceSha256: hash(audience), retiredCredentialSha256 };
   const controlRule = { ...rule, source: 'control-gateway', retiredCredentialSha256: null };
   const outcome = { assertion: 'order-recorded', source: 'order-ledger', signer: evidenceKeyId(application.publicKey), provenance: 'application' };
-  const { version } = trust.confirm(target, 'checkout', 'operator', { snapshot: hash(graph), requiredPaths: [path.id, controlPath.id],
+  const { version } = trust.confirm(target, 'checkout', 'operator', { snapshot: hash(trust.snapshot(target)), requiredPaths: [path.id, controlPath.id],
     maxAgeSeconds: 60, successCriterion: 'Order accepted', decisions: { [path.id]: rule, [controlPath.id]: controlRule },
     outcomes: { [path.id]: outcome, [controlPath.id]: outcome } }, now);
   const policy = hash('checkout policy');
@@ -100,6 +105,8 @@ try {
   assert.equal(tokenConfusion.authorized, false);
   const wrongKey = await verdict(await issue(retired, {}, 'at+jwt', next.jwk.kid), 'wrong-signing-key');
   assert.equal(wrongKey.payload.reason, 'invalid-signature');
+  assert.equal(wrongKey.payload.tokenSignatureAlgorithm, null);
+  assert.equal(unsupported.payload.tokenSignatureAlgorithm, null);
   assert.notEqual(wrongKey.payload.credentialSha256, retiredCredentialSha256);
   for (const [label, claims, reason] of [
     ['cross-audience', { aud: [audience, 'urn:other'] }, 'audience-mismatch'],
@@ -110,6 +117,7 @@ try {
     const denied = await verdict(await issue(next, claims), label);
     assert.equal(denied.authorized, false);
     assert.equal(denied.payload.reason, reason);
+    assert.equal(denied.payload.tokenSignatureAlgorithm, 'ES256');
   }
   const acceptedOrders = new Set();
   service = createServer(async (request, response) => {
@@ -160,6 +168,15 @@ try {
   assert.ok(health().incident.open);
   await submit(controlKey, 'control-during-refresh', 200, { control: true });
   const stale = snapshot();
+  const staleGraph = trust.graph.view(target, target, clock);
+  assert.ok(staleGraph.gaps.some(gap => gap.source === rule.source && gap.reason === 'Token signing algorithm is unverified'));
+  const tokenSignature = staleGraph.nodes.find(node => node.kind === 'algorithm' && node.ref === 'token-signature:ES256');
+  assert.ok(tokenSignature, 'The working control continues to expose the verified signature algorithm');
+  const affectedVerifier = staleGraph.nodes.find(node => node.kind === 'verifier' && node.ref === rule.source);
+  assert.ok(!staleGraph.edges.some(edge => edge.from === affectedVerifier.id && edge.to === tokenSignature.id));
+  const query = { subject: tokenSignature.id, action: 'rotate', direction: 'consumers', revision: staleGraph.revision };
+  const staleSignatureImpact = trust.graph.report(target, target, query, clock).evidence;
+  assert.ok(verifyTrustExport(staleSignatureImpact, 'trust-graph-impact', scope, new Map(), clock).rootAffected);
   const staleCache = verifyFederatedCache(staleCacheEvidence, stale, scope, clock);
   assert.deepEqual(staleCache.credentials, [retiredCredentialSha256]);
   const badSigner = seal(openSignedEnvelope(staleCacheEvidence, 'workflow-federated-cache', [gateway.publicKey]).payload, probe.privateKey);
@@ -182,6 +199,11 @@ try {
   assert.equal(recovered.open, false);
   const report = trust.exportIncident(target, target, recovered.id, clock);
   assert.equal(verifyTrustExport(report, 'trust-incident', scope, new Map(), clock).recoveryVerified, true);
+  const recoveredGraph = trust.graph.view(target, target, clock);
+  const signatureEdge = recoveredGraph.edges.find(edge => edge.from === affectedVerifier.id && edge.to === tokenSignature.id);
+  assert.ok(signatureEdge?.sources.some(source => source.kind === 'verifier' && source.status === 'observed'));
+  const recoveredSignatureImpact = trust.graph.report(target, target, { ...query, revision: recoveredGraph.revision }, clock).evidence;
+  assert.ok(verifyTrustExport(recoveredSignatureImpact, 'trust-graph-impact', scope, new Map(), clock).rootAffected);
   if (process.env.TRUSTSPAN_FEDERATED_ACCESS_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_FEDERATED_ACCESS_EVIDENCE,
     JSON.stringify({ source: 'Local access token issuer and loopback checkout gateway', verification, verifiedAt: date(), report }, null, 2) + '\n');
   if (process.env.TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE) {
@@ -193,7 +215,7 @@ try {
       staleCache: { at: staleCache.observedAt, credentials: [retiredCredentialSha256] },
       refreshedCache: { at: refreshedCache.observedAt, credentials: [retiredCredentialSha256, successorCredentialSha256] },
       staleCacheEvidence, refreshedCacheEvidence,
-      baseline, stale, awaitingOutcome, awaitingRetirement, recovered: report,
+      baseline, stale, awaitingOutcome, awaitingRetirement, recovered: report, staleSignatureImpact, recoveredSignatureImpact,
     }, coordinator.privateKey);
     writeFileSync(process.env.TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');
   }
