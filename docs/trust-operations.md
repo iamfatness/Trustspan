@@ -1035,13 +1035,18 @@ node src/trust-verify.mjs trust-rollout rollout.json east-verification.json west
 
 ### Approve the partner-order pilot
 
-Prepare the plan before collecting the baseline. Use the confirmed workflow, policy, required path and observer IDs, partner support group, and order acknowledgment assertion. Record the accountable workflow owner and the SHA-256 digest of the exact reviewed authorization file. Keep the authorization record with its owner for audit. The approval signer attests to the evidence class, owner, and authorization reference. The verifier uses the approver public key pinned in the trusted target verification file.
+Prepare the plan before collecting the baseline. Use the confirmed workflow, policy, required path and observer IDs, partner support group, and order acknowledgment assertion. Record the accountable workflow owner, the SHA-256 digest of the exact reviewed authorization file, and the approved test order's opaque operation reference and UTC window. Keep the authorization record with its owner for audit. The verifier uses the approver public key pinned in the trusted target verification file.
 
 ```json
 {
   "evidenceClass": "live-customer",
   "workflowOwner": "<workflow owner reference>",
   "authorizationSha256": "<reviewed pilot authorization digest>",
+  "approvedOrder": {
+    "operationSha256": "<64 lowercase hexadecimal digits>",
+    "from": "<earliest approved UTC time in ISO 8601>",
+    "to": "<latest approved UTC time in ISO 8601>"
+  },
   "destinations": {
     "primary": {
       "route": "partner-on-call",
@@ -1070,6 +1075,8 @@ Prepare the plan before collecting the baseline. Use the confirmed workflow, pol
 
 Use `fixture` for a synthetic run, `owned-staging` for an owned staging run, or `live-customer` for an approved customer or partner environment. An approver signs the reviewed plan using their enrolled key.
 
+Generate one opaque reference for the authorized test order before approval, for example with `openssl rand -hex 32`. Enter it as `operationSha256` in the probe that submits that order. The probe sends it in `X-Trustspan-Operation`, and the verifier and application signer use that same reference for the same attempt. Use distinct operation references for baseline and control checks. A new test-order attempt needs its own approved reference.
+
 Set `destinations.primary` to the named route configured for the enrolled support group. If the pilot has an authorized backup, add `destinations.backup` with its own route name, type, and endpoint fingerprint. Obtain each fingerprint locally by passing a protected JSON file with a single `url` field containing the approved HTTPS endpoint.
 
 ```sh
@@ -1079,7 +1086,9 @@ node src/trust-pilot-review.mjs destination-fingerprint destination.json
 Copy only the resulting `endpointSha256` into the plan. The fingerprint covers the exact endpoint, including its path and query. Keep endpoint credentials in the integration configuration and obtain a new approval and baseline if the approved endpoint changes. Signed incident exports record the named routes that accepted opening and recovery notices, their response group, and their endpoint fingerprints.
 
 ```sh
-node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approver.pem --authorization pilot-authorization.pdf > approved-pilot.json
+node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approver.pem \
+  --authorization pilot-authorization.pdf --dynatrace dynatrace-result.json \
+  --servicenow servicenow-result.json > approved-pilot.json
 ```
 
 ### Verify enrollment before collecting the baseline
@@ -1112,7 +1121,7 @@ Give the reviewer the five captured exports, the signed `approved-pilot.json`, a
 node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json --authorization pilot-authorization.pdf
 ```
 
-The verifier checks that approval preceded the signed baseline and that the target, workflow revision and policy match across exports. The enrolled paths must lead from the workflow entry to the gateway, from the gateway to both the partner and the healthy control, and from the partner to order intake. Each dependency graph must start at that workflow entry and include all four paths. The verifier also checks the affected partner observer, responsible support group, and application acknowledgment for the same pending order. The output records the signed evidence class and approval reference, baseline coverage, recovery time, observer gaps and export digests. Historical unsigned v1 and v2 enrollment files still verify their corresponding exports and return a null evidence class.
+The verifier checks that approval preceded the signed baseline and that the target, workflow revision and policy match across exports. The enrolled paths must lead from the workflow entry to the gateway, from the gateway to both the partner and the healthy control, and from the partner to order intake. Each dependency graph must start at that workflow entry and include all four paths. The verifier checks the affected partner observer, responsible support group, and application acknowledgment for the approved pending order. The failure, order observation, and acknowledgment must fall within the approved window for a live review. The output records the signed evidence class and approval, baseline coverage, recovery time, observer gaps and export digests. Historical unsigned v1 and v2 enrollments still verify their corresponding exports and return a null evidence class.
 
 Use `baselineCoverage` and `pendingCoverage` to compare required path and observer pairs at the two captures. The `incidentMetrics` section includes detection, confirmed routing and verified recovery times, along with coverage at incident opening and closure. A missing timing appears as `null`. Check `openingNotice` for the delivery status and `observedBasis` to distinguish a failed check from an expired observation.
 
