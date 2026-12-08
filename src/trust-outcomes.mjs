@@ -95,19 +95,21 @@ export class TrustOutcomes {
   }
 
   assess(check, rule, keys, now, since, maxAgeSeconds) {
+    const at = date(now);
     const expires = timestamp => Number.isFinite(Date.parse(timestamp)) ? date(Date.parse(timestamp) + maxAgeSeconds * 1000) : null;
     const empty = { source: rule.source, assertion: rule.assertion, provenance: rule.provenance, status: 'missing',
       observedAt: null, receivedAt: null, expiresAt: null, coverageExpiresAt: expires(since), evidence: null };
     if (!check?.operationSha256) return empty;
     const binding = operationBinding(check);
     const saved = this.db.prepare('SELECT document,received_at FROM trust_outcomes WHERE scope=? AND workflow=? AND version=? AND path=?' +
-      " AND stream=? AND operation=? AND observed_at>=? AND received_at<=? ORDER BY result='unverified',observed_at DESC,event LIMIT 1")
-      .get(...binding, since, date(now));
+      " AND stream=? AND operation=? AND observed_at BETWEEN ? AND ? AND received_at<=? ORDER BY result='unverified',observed_at DESC,event LIMIT 1")
+      .get(...binding, since, at, at);
     const coverageExpiry = () => {
       const last = this.db.prepare('SELECT o.observed_at FROM trust_outcomes o JOIN trust_operation_checks c' +
         ' USING(scope,workflow,version,path,stream,operation) WHERE o.scope=? AND o.workflow=? AND o.version=? AND o.path=? AND o.stream=?' +
-        " AND o.result<>'unverified' AND o.observed_at>=? AND o.received_at<=? AND c.observed_at>=? ORDER BY o.observed_at DESC LIMIT 1")
-        .get(...binding.slice(0, -1), since, date(now), since);
+        " AND o.result<>'unverified' AND o.observed_at BETWEEN ? AND ? AND o.received_at<=?" +
+        ' AND c.observed_at BETWEEN ? AND ? ORDER BY o.observed_at DESC LIMIT 1')
+      .get(...binding.slice(0, -1), since, at, at, since, at);
       return expires(last?.observed_at ?? since);
     };
     if (!saved) return { ...empty, coverageExpiresAt: coverageExpiry() };

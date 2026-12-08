@@ -3,6 +3,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { evidenceKeyId, seal } from '../src/operator-evidence.mjs';
 import { hash } from '../src/release-state.mjs';
+import { verifyIncidentMetrics } from '../src/trust-incident-metrics.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
 import { TrustRollouts } from '../src/trust-rollouts.mjs';
@@ -30,15 +31,15 @@ const workflow = trust.confirm(target, 'store', 'tester', { snapshot: hash(snaps
 const policy = hash('policy');
 trust.monitor(target, workflow.id, 'tester', { version: workflow.version, policy }, now);
 const binding = { targetSha256: scope.selected.targetSha256, workflow: workflow.id, version: workflow.version, path: path.id, policy };
-function check(operation, offset, lane = 'live') {
+function check(operation, offset, lane = 'live', received = offset) {
   return trust.observe(target, workflow.id, seal({ schemaVersion: 1, kind: 'workflow-check', ...binding, lane,
     identitySha256: hash('server-certificate'), trust: 'accepted', operation: 'passed', detail: 'HTTPS passed',
-    operationSha256: hash(operation), observedAt: time(offset) }, probe.privateKey), now + offset);
+    operationSha256: hash(operation), observedAt: time(offset) }, probe.privateKey), now + received);
 }
-function publish(operation, offset, lane = 'live', event = `${operation}-${lane}-${offset}`) {
+function publish(operation, offset, lane = 'live', event = `${operation}-${lane}-${offset}`, received = offset) {
   return trust.observeOutcome(target, workflow.id, signWorkflowOutcome({ ...binding, lane, source: outcome.source, assertion: outcome.assertion,
     provenance: outcome.provenance, result: 'passed', observedAt: time(offset), operationSha256: hash(operation),
-    eventSha256: hash(event) }, outcomes.privateKey), now + offset);
+    eventSha256: hash(event) }, outcomes.privateKey), now + received);
 }
 
 publish('initial-attempt', 1);
@@ -76,5 +77,18 @@ assert.equal(view.health.paths[0].trust, 'accepted');
 assert.equal(view.health.paths[0].outcome.coverageExpiresAt, time(60009));
 assert.deepEqual(view.incident.affected, [{ path: path.id, since: time(60009) }]);
 assert.ok(view.incident.open, 'Fresh probes cannot extend missing application coverage');
+check('clock-ahead', 60020, 'live', 60013);
+assert.equal(trust.view(target, now + 60013).workflows[0].health.paths[0].observedAt, time(60012),
+  'A future-dated probe must stay out of the current snapshot');
+publish('clock-ahead', 60025, 'live', 'clock-ahead-ack', 60020);
+assert.equal(trust.view(target, now + 60020).workflows[0].health.paths[0].outcome.status, 'missing',
+  'A future-dated acknowledgment must stay out of the current snapshot');
+trust.tick(target, now + 60024);
+assert.equal(trust.view(target, now + 60024).workflows[0].incident.open, true);
+trust.tick(target, now + 60025);
+const recovered = trust.exportIncident(target, workflow.id, view.incident.id, now + 60025);
+const metrics = verifyIncidentMetrics(recovered, scope, now + 60025);
+assert.equal(metrics.verifiedRecoveryAt, time(60025));
+assert.equal(metrics.recoveryCoverage.coveredPairs, 1);
 db.close();
 console.log('Verified correlated outcomes, delivery order, source deduplication, lane isolation, rollout gates, and stale application coverage.');
