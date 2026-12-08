@@ -20,6 +20,7 @@ import { currentImpactSubjects, impactReport } from '../../src/trust-impact.mjs'
 import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
 import { inspectTrustBundle } from '../../src/trust-bundles.mjs';
 import { inventoryCbom } from '../../src/trust-cbom.mjs';
+import { TrustGraph, traverseGraph } from '../../src/trust-graph.mjs';
 
 const pemDirectory = mkdtempSync(join(tmpdir(), 'trustspan-process-'));
 const socketPath = join(pemDirectory, 'state.sock');
@@ -72,6 +73,12 @@ const graph = trust.discover(target, { workflows: [{ id: binding.workflow, name:
   edges: [{ id: binding.path, from, to: entry, sources: ['configured-entry'] },
     { id: partnerPath, from: entry, to: partner, sources: ['manual'] }] }] }, Date.parse(start));
 const topology = { map: () => ({ revision: hash(graph), certificates: [], corrections: [], services: [], workflows: graph.workflows }) };
+const dependencies = new TrustGraph(trust, topology);
+const traceCa = (fingerprint, now = Date.now()) => {
+  const view = dependencies.view(target, binding.workflow, now);
+  return dependencies.report(target, binding.workflow, { revision: view.revision, direction: 'consumers', action: 'revoke',
+    subject: view.nodes.find(node => node.kind === 'certificate' && node.ref === fingerprint).id }, now);
+};
 let workflow;
 let loaded;
 let exercised = null;
@@ -190,6 +197,25 @@ try {
   const caMatches = beforeCa.workflows[0].matches;
   assert.ok(caMatches.every(match => match.consumerAssociations[0].bundles.includes(oldDigest)));
   assert.ok(caMatches.find(match => match.path.id === partnerPath).consumerAssociations[0].declared);
+  const beforeCaGraph = traceCa(oldCa);
+  const consumerMatch = (report, node) => report.matches.find(match => match.node.kind === 'service' && match.node.ref === node.id);
+  assert.deepEqual([consumerMatch(beforeCaGraph, entry).confidence, consumerMatch(beforeCaGraph, entry).owner.id], ['confirmed', group.id]);
+  assert.deepEqual([consumerMatch(beforeCaGraph, partner).confidence, consumerMatch(beforeCaGraph, partner).owner.id], ['unknown', externalGroup.id]);
+  assert.equal(verifyTrustExport(beforeCaGraph.evidence, 'trust-graph-impact', scope).rootAffected, true);
+  const forgedGraph = openSignedEnvelope(beforeCaGraph.evidence, 'trust-graph-impact', [coordinator.publicKey]).payload;
+  const memberEdge = forgedGraph.graph.edges.find(edge => edge.to === beforeCaGraph.subject.id &&
+    edge.sources.some(source => source.kind === 'consumer'));
+  const member = forgedGraph.graph.nodes.find(node => node.id === memberEdge.to);
+  member.ref = newCa;
+  member.id = hash({ kind: member.kind, ref: member.ref });
+  memberEdge.to = member.id;
+  memberEdge.id = hash({ from: memberEdge.from, to: memberEdge.to, relation: memberEdge.relation });
+  memberEdge.sources = memberEdge.sources.filter(source => source.kind === 'consumer');
+  const { revision, at, name, configuration, evidenceSources, documents, ...projection } = forgedGraph.graph;
+  forgedGraph.input.subject = member.id;
+  forgedGraph.input.revision = forgedGraph.graph.revision = hash(projection);
+  forgedGraph.result = traverseGraph(forgedGraph.graph, forgedGraph.input);
+  assert.throws(() => verifyTrustExport(seal(forgedGraph, coordinator.privateKey), 'trust-graph-impact', scope), /CA membership differs/);
   const inventory = inventoryCbom(trust, topology, target);
   const caComponent = inventory.bom.components.find(item => item.hashes?.[0]?.content === oldCa);
   const bundleComponent = inventory.bom.components.find(item => item.hashes?.[0]?.content === oldDigest);
@@ -229,6 +255,20 @@ try {
   assert.equal(verifyTrustExport(afterCa.evidence, 'trust-impact', scope).consumerObserved, undefined);
   const replacementCa = impactReport(trust, topology, target, { kind: 'certificate', id: newCa });
   assert.equal(verifyTrustExport(replacementCa.evidence, 'trust-impact', scope).consumerObserved, 1);
+  const afterCaGraph = traceCa(oldCa);
+  assert.ok(!afterCaGraph.matches.some(match => match.node.ref === binding.workflow + ':' + rule.id));
+  assert.equal(consumerMatch(afterCaGraph, entry).confidence, 'unknown', 'The only remaining checkout route runs through the partner');
+  assert.equal(consumerMatch(afterCaGraph, partner).confidence, 'unknown');
+  const replacementCaGraph = traceCa(newCa);
+  assert.equal(consumerMatch(replacementCaGraph, entry).confidence, 'confirmed');
+  assert.equal(consumerMatch(replacementCaGraph, partner), undefined);
+  const expiresAt = Date.parse(assess(newDigest).stages.loaded.event.observedAt) + workflow.maxAgeSeconds * 1000;
+  const staleCaGraph = traceCa(newCa, expiresAt);
+  assert.equal(consumerMatch(staleCaGraph, entry).confidence, 'unknown');
+  assert.ok(staleCaGraph.gaps.some(gap => gap.source === rule.id && gap.reason === 'Effective loaded digest is unverified'));
+  for (const report of [afterCaGraph, replacementCaGraph, staleCaGraph]) {
+    assert.ok(verifyTrustExport(report.evidence, 'trust-graph-impact', scope, new Map(), expiresAt).affected > 0);
+  }
   const missing = await collectRuntimeConsumer(binding, join(pemDirectory, 'missing.sock'));
   assert.ok(missing.every(event => event.digest === null && event.stateAt === null));
   assert.throws(() => trust.observeConsumerRuntime(target, binding.workflow, missing.map(event => signed(event, issuer))), /enrolled/);
@@ -251,6 +291,8 @@ try {
       policy: binding.policy, consumer: rule.id, partner: partnerRule.id, oldDigest, newDigest,
       states: { awaitingLoad, awaitingUse, ready, lostCollector },
       impact: { before: beforeImpact.evidence, after: afterImpact.evidence },
+      caGraph: { before: beforeCaGraph.evidence, after: afterCaGraph.evidence, replacement: replacementCaGraph.evidence,
+        stale: staleCaGraph.evidence },
     }, coordinator.privateKey);
     writeFileSync(process.env.TRUSTSPAN_RELOAD_DRILL_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');
   }
