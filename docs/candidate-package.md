@@ -169,9 +169,13 @@ The packaged and installed replays use fixture evidence. Use the [consumer revie
 
 The package carries `negotiated-transition.json` with 16 loopback TLS probes over two enrolled observer locations. Both observers exercise X25519, ML-KEM-768, and X25519+ML-KEM-768 against an HTTPS checkout. Each observer also records one rejected trust check and one inconclusive probe without a negotiated group. The report includes its signed probe receipts so the [normal transition verifier](trust-operations.md#measure-cryptographic-transitions) can independently recompute every selection and result. The fixture verifier also checks the sample size, revision, observer locations, and freshness window.
 
+New candidates include a second signed workflow checkpoint at which the settlement observer ages out. With both ML-KEM groups accepted, the aggregate remains at 50% and exceeds the fixture target of 49%. The offline readiness review holds because settlement is stale. These are fixture results.
+
 ```sh
 node test/control/negotiated-transition.mjs --verify /path/to/negotiated-transition.json "$(cat /path/to/SOURCE_COMMIT)"
 ```
+
+Add `--require-cohort-readiness` when reviewing a candidate that includes the stale cohort checkpoint.
 
 ## Verify recovery from a stale federated verifier
 

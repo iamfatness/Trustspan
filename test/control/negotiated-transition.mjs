@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import tls from 'node:tls';
@@ -27,6 +28,8 @@ const recipes = [
   { group: groups.legacy, category: 'unknown', count: 1, trust: 'unknown' },
 ];
 const purpose = 'tls-key-establishment';
+const criteria = { schemaVersion: 1, purpose, acceptedSelections: [...selections.successor, ...selections.hybrid],
+  minimumAdoptionPercent: 49, minimumAttemptsPerCohort: 8 };
 const workflowId = 'checkout';
 const targetId = 'transition-fixture';
 const body = 'Checkout acknowledged';
@@ -77,7 +80,8 @@ async function generate(file, sourceRevision) {
     const policy = hash('TLS transition rehearsal');
     trust.monitor(targetId, workflowId, 'fixture-operator', { version: workflow.version, policy }, start);
     const probes = [];
-    for (const [location, observer] of observers) {
+    // Record settlement first so a later checkpoint can age it out independently.
+    for (const [location, observer] of [...observers].reverse()) {
       const signingKeyFile = join(directory, location + '.key');
       writeFileSync(signingKeyFile, observer.privateKey, { mode: 0o600 });
       for (const recipe of recipes) {
@@ -95,12 +99,59 @@ async function generate(file, sourceRevision) {
         }
       }
     }
-    const report = transitionReport(trust, targetId, { workflow: workflowId, purpose, lane: 'live', policy,
-      from: new Date(start).toISOString(), to: null, selections, includeReceipts: true }).evidence;
+    const input = { workflow: workflowId, purpose, lane: 'live', policy,
+      from: new Date(start).toISOString(), to: null, selections, includeReceipts: true };
+    const { evidence: report, cohorts, maxAgeSeconds } = transitionReport(trust, targetId, input);
     const scope = verificationScope(verification);
     assert.equal(verifyTrustExport(report, 'trust-transition', scope).probeReceiptsVerified, probes.length);
     const workflowHealth = trust.healthReport(targetId, workflowId);
     assert.equal(verifyTransitionCoverage(report, workflowHealth, scope).observerCoverage.length, locations.length);
+    const settlement = cohorts.find(cohort => cohort.vantage === 'settlement');
+    const delayedWorkflowHealth = trust.healthReport(targetId, workflowId, Date.parse(settlement.latest) + maxAgeSeconds * 1000);
+    const readReadiness = (changes, rules) => verifyTransitionCoverage(
+      transitionReport(trust, targetId, { ...input, ...changes }).evidence,
+      trust.healthReport(targetId, workflowId), scope, undefined, rules).readiness;
+    const missing = readReadiness({ from: settlement.latest }, criteria);
+    assert.equal(missing.status, 'hold');
+    assert.deepEqual(missing.cohorts.find(cohort => cohort.observer === 'settlement').reasons,
+      ['no-observations', 'insufficient-attempts']);
+    const clipped = readReadiness({ from: new Date(start - 1000).toISOString() }, criteria);
+    assert.equal(clipped.status, 'hold');
+    assert.deepEqual(clipped.reasons, ['window-predates-monitoring']);
+    const narrow = readReadiness({}, { ...criteria, acceptedSelections: selections.successor });
+    assert.equal(narrow.status, 'hold');
+    assert.equal(narrow.aggregate.adoptionPercent, 25);
+    const capped = openSignedEnvelope(report, 'trust-transition', [scope.coordinator]).payload;
+    const cappedCohort = capped.cohorts.find(cohort => cohort.vantage === 'storefront');
+    cappedCohort.available++;
+    cappedCohort.coverage = 'truncated';
+    const truncated = verifyTransitionCoverage(seal(capped, coordinator.privateKey), workflowHealth, scope, undefined, criteria).readiness;
+    assert.equal(truncated.status, 'hold');
+    assert.deepEqual(truncated.cohorts.find(cohort => cohort.observer === 'storefront').reasons, ['truncated']);
+    const signaturePurpose = 'tls-certificate-signature';
+    const signatureSelections = { legacy: [], successor: ['1.2.840.10045.4.3.2'], hybrid: [] };
+    assert.throws(() => readReadiness({ purpose: signaturePurpose, selections: signatureSelections }, criteria), /another cryptographic purpose/);
+    const signature = readReadiness({ purpose: signaturePurpose, selections: signatureSelections },
+      { ...criteria, purpose: signaturePurpose, acceptedSelections: signatureSelections.successor });
+    assert.equal(signature.aggregate.successfulAcceptedAttempts, 12);
+
+    const files = [report, workflowHealth, verification, criteria].map((value, index) => {
+      const file = join(directory, index + '.json');
+      writeFileSync(file, JSON.stringify(value));
+      return file;
+    });
+    const cli = fileURLToPath(new URL('../../src/trust-transition-coverage.mjs', import.meta.url));
+    const passing = spawnSync(process.execPath, [cli, ...files], { encoding: 'utf8' });
+    assert.equal(passing.status, 0, passing.stderr);
+    assert.equal(JSON.parse(passing.stdout).readiness.status, 'meets-criteria');
+    writeFileSync(files[3], JSON.stringify({ ...criteria, minimumAdoptionPercent: 51 }));
+    const held = spawnSync(process.execPath, [cli, ...files], { encoding: 'utf8' });
+    assert.equal(held.status, 1, held.stderr);
+    assert.ok(JSON.parse(held.stdout).readiness.cohorts.every(cohort => cohort.reasons.includes('below-adoption-target')));
+    writeFileSync(files[3], JSON.stringify({ ...criteria, minimumAttemptsPerCohort: 0 }));
+    const invalid = spawnSync(process.execPath, [cli, ...files], { encoding: 'utf8' });
+    assert.equal(invalid.status, 2, invalid.stderr);
+    assert.match(invalid.stderr, /positive minimum attempt count/);
     const reduced = openSignedEnvelope(report, 'trust-transition', [scope.coordinator]).payload;
     const removed = reduced.cohorts.pop();
     for (const item of removed.samples) delete reduced.probeReceipts[item.observationSha256];
@@ -122,7 +173,7 @@ async function generate(file, sourceRevision) {
       /Missing or mismatched transition probe receipt/);
     const observerIds = Object.fromEntries([...observers].map(([location, pair]) => [location, evidenceKeyId(pair.publicKey)]));
     const evidence = seal({ schemaVersion: 1, kind: 'negotiated-tls-transition', evidenceClass: 'fixture',
-      sourceRevision, path, observerIds, report, probes, workflowHealth }, coordinator.privateKey);
+      sourceRevision, path, observerIds, report, probes, workflowHealth, delayedWorkflowHealth }, coordinator.privateKey);
     writeFileSync(file, JSON.stringify({ verification, evidence }, null, 2) + '\n');
   } finally {
     tls.DEFAULT_ECDH_CURVE = defaultGroups;
@@ -132,13 +183,14 @@ async function generate(file, sourceRevision) {
   }
 }
 
-function verify(file, sourceRevision) {
+function verify(file, sourceRevision, requireReadiness) {
   const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
   const scope = verificationScope(verification);
   const { payload } = openSignedEnvelope(evidence, 'negotiated-tls-transition', [scope.coordinator]);
   assert.equal(payload.schemaVersion, 1);
   assert.equal(payload.evidenceClass, 'fixture');
   assert.equal(payload.sourceRevision, sourceRevision);
+  if (requireReadiness) assert.ok(payload.delayedWorkflowHealth, 'Missing signed stale cohort checkpoint');
   const summary = verifyTrustExport(payload.report, 'trust-transition', scope);
   const { payload: report } = openSignedEnvelope(payload.report, 'trust-transition', [scope.coordinator]);
   assert.equal(report.purpose, purpose);
@@ -153,6 +205,19 @@ function verify(file, sourceRevision) {
     const coverage = verifyTransitionCoverage(payload.report, payload.workflowHealth, scope);
     assert.equal(coverage.probeReceiptsVerified, documents.size);
     assert.deepEqual(coverage.observerCoverage.map(cohort => cohort.observer).sort(), [...locations].sort());
+  }
+  if (payload.delayedWorkflowHealth) {
+    const healthy = verifyTransitionCoverage(payload.report, payload.workflowHealth, scope, undefined, criteria).readiness;
+    assert.equal(healthy.status, 'meets-criteria');
+    const { payload: health } = openSignedEnvelope(payload.delayedWorkflowHealth, 'workflow-health', [scope.coordinator]);
+    const delayed = verifyTransitionCoverage(payload.report, payload.delayedWorkflowHealth, scope, Date.parse(health.at), criteria);
+    assert.ok(delayed.observerCoverage.every(cohort => cohort.freshness === 'current'), 'Both cohorts were current at window close');
+    const { readiness } = delayed;
+    assert.equal(readiness.status, 'hold');
+    assert.equal(readiness.workflowHealthStatus, health.state);
+    assert.deepEqual(readiness.aggregate, { attempts: 16, successfulAcceptedAttempts: 8, adoptionPercent: 50, meetsTarget: true });
+    assert.deepEqual(readiness.cohorts.find(cohort => cohort.observer === 'settlement').reasons, ['stale']);
+    assert.deepEqual(readiness.cohorts.find(cohort => cohort.observer === 'storefront').reasons, []);
   }
   for (const cohort of report.cohorts) {
     assert.equal(cohort.path, payload.path);
@@ -186,12 +251,13 @@ function verify(file, sourceRevision) {
   assert.equal(documents.size, 0, 'Unused signed handshake receipt');
   console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevision, version: report.workflow.version,
     observers: locations, freshnessSeconds: report.maxAgeSeconds, totals: summary.totals,
+    ...(payload.delayedWorkflowHealth && { verifiedAggregateWithStaleCohort: true }),
     ...(report.probeReceipts && { probeReceiptsVerified: summary.probeReceiptsVerified }) }));
 }
 
-const [mode, file, sourceRevision, ...extra] = process.argv.slice(2);
-assert.ok(['--generate', '--verify'].includes(mode) && file && !extra.length,
-  'Usage: node test/control/negotiated-transition.mjs --generate|--verify evidence.json source-commit');
+const [mode, file, sourceRevision, flag, ...extra] = process.argv.slice(2);
+assert.ok(['--generate', '--verify'].includes(mode) && file && (flag === undefined || flag === '--require-cohort-readiness') && !extra.length,
+  'Usage: node test/control/negotiated-transition.mjs --generate|--verify evidence.json source-commit [--require-cohort-readiness]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 if (mode === '--generate') await generate(file, sourceRevision);
-verify(file, sourceRevision);
+verify(file, sourceRevision, mode === '--generate' || flag === '--require-cohort-readiness');

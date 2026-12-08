@@ -702,6 +702,26 @@ For a live cohort coverage review, capture [signed workflow health](#rehearse-pr
 node src/trust-transition-coverage.mjs transition.json workflow-health.json verification.json
 ```
 
+To assess [TO-15 cohort readiness](trust-observability-spec.md) offline, optionally pass a local criteria file. Use a separate file for each cryptographic purpose. Enter exact values from the report's signed successor or hybrid selections, in lowercase.
+
+```json
+{
+  "schemaVersion": 1,
+  "purpose": "tls-key-establishment",
+  "acceptedSelections": ["mlkem768", "x25519mlkem768"],
+  "minimumAdoptionPercent": 95,
+  "minimumAttemptsPerCohort": 20
+}
+```
+
+```sh
+node src/trust-transition-coverage.mjs transition.json workflow-health.json verification.json criteria.json
+```
+
+Adoption divides successful attempts using the configured selections by all included attempts. Rejected, inconclusive, unknown and other attempts remain in the denominator. Each required cohort needs enough samples, the configured adoption rate, and a successful accepted selection fresh at the signed health checkpoint. Review `readiness.cohorts` for holds even when the aggregate meets its target. Empty or truncated cohorts and windows that start before monitoring was enabled also hold.
+
+The CLI returns 0 when the criteria pass, 1 for a hold, and 2 for invalid input or evidence. Keep the criteria and both signed exports with the result. The criteria are operator input and the assessment describes the signed checkpoint. The result shows workflow health separately. [Business recovery and retirement](#rehearse-promote-recover-and-verify) use their own signed verification.
+
 ### Track what each consumer loaded
 
 In **Trust health**, open a discovered workflow and expand **Trust consumers** on a required path. Add a consumer for each store or instance that should participate in retirement. Choose its observer location when the path has enrolled locations, store type, and refresh method. Pin the key digests for the issuer, distribution source, and runtime collector. Add their public keys to the target evidence enrollment. A consumer may be enrolled before its sources are available. Trustspan shows the missing source and holds replacement verification until it has evidence.
