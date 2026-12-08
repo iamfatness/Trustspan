@@ -681,15 +681,15 @@ Choose one workflow and one read-only source in the approved exercise environmen
 
 1. In **Directed trust graph**, trace the selected dependency or consumer and use **Download signed graph report** to save `baseline.json`.
 2. Pause the exercise collector until the source exceeds its enrolled freshness window. Repeat the same query and save `expired.json`. The responder identifies the stale source, the affected relationship, and the dependencies still supported by other evidence.
-3. Resume collection and submit a new complete snapshot. Repeat the query and save `restored.json`. Keep the same workflow revision, source enrollment, and query across the drill.
+3. Resume collection and submit a new complete snapshot. Retain the adapter's signed submission as `submitted.json` and the coordinator's applied receipt as `receipt.json`. Repeat the query and save `restored.json`. Keep the same workflow revision, source enrollment, and query across the drill.
 
-Give the three exports to the reviewer, who uses the trusted verification file for the target and the release kit. Use the enrolled source ID in the following command.
+Give the three graph exports, signed submission, and applied receipt to the reviewer. Use the trusted verification file for the target, the enrolled source ID, and the release kit.
 
 ```sh
-node src/trust-graph-source-review.mjs mesh-east verification.json baseline.json expired.json restored.json
+node src/trust-graph-source-review.mjs mesh-east verification.json baseline.json expired.json restored.json --ingestion receipt.json submitted.json
 ```
 
-The review verifies the source signer, the original receipt at expiry, and a new complete receipt after expiry. Use a query that traverses a relationship supplied by the adapter before expiry and after refresh. For each matching consumer or dependency, the output preserves the route, support owner, and confidence at all three checkpoints. Independent evidence can keep a match confirmed when the adapter goes stale. Record the adapter revision, environment class, and responder findings with the review. [Adapter acceptance](trust-observability-spec.md#functional-requirements)
+The review verifies the source signer and binds the adapter's signed submission to the applied coordinator receipt and the restored graph. The applied receipt must fall between the expiry and restoration captures. Use a query that traverses a relationship supplied by the adapter before expiry and after refresh. For each matching consumer or dependency, the output preserves the route, support owner, and confidence at all three checkpoints. Independent evidence can keep a match confirmed when the adapter goes stale. Record the adapter revision, environment class, and responder findings with the review. [Adapter acceptance](trust-observability-spec.md#functional-requirements)
 
 ### Export the cryptographic inventory
 

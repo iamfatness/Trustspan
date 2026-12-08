@@ -220,6 +220,7 @@ assert.equal(stale.matches.find(match => match.node.id === active.root).confiden
 const staleSummary = verifyTrustExport(stale.evidence, 'trust-graph-impact', scope, new Map(), start + 60_018);
 assert.equal(staleSummary.workflowDependency.confidence, 'unknown');
 let ingestionReceipts;
+let submittedRecovery;
 const adapterDirectory = mkdtempSync(join(tmpdir(), 'trustspan-graph-adapter-'));
 try {
   const signingKeyFile = join(adapterDirectory, 'adapter-key.pem');
@@ -233,6 +234,7 @@ try {
   assert.throws(() => graph.observe(target, workflow.id, signSnapshot({ ...snapshot, enrollment: hash('old enrollment') }),
     start + 60_020), /enrollment|enrolled/);
   const current = signSnapshot(snapshot);
+  submittedRecovery = current;
   const older = signSnapshot({ ...snapshot, observedAt: at(60_019), coverage: 'unavailable', edges: [] });
   const submitted = [current, current, older];
   const results = submitted.map((document, index) => graph.observe(target, workflow.id, document, start + 60_020 + index));
@@ -265,8 +267,21 @@ const afterAlternativeExpiry = reviewAt(alternativeDeadline);
 const expiredAlternative = verifyTrustExport(afterAlternativeExpiry.evidence, 'trust-graph-impact', scope, new Map(), start + alternativeDeadline);
 assert.deepEqual(expiredAlternative.observedAlternatives, []);
 assert.ok(afterAlternativeExpiry.gaps.some(item => item.source === 'verifier-east' && item.reason === 'Graph source stale'));
-const adapterReview = verifyGraphSourceRecovery('mesh-east', { baseline: limitedReport.evidence, expired: stale.evidence, restored: restored.evidence }, scope);
+const adapterCheckpoints = { baseline: limitedReport.evidence, expired: stale.evidence, restored: restored.evidence };
+const ingestion = { receipt: ingestionReceipts[0], submission: submittedRecovery };
+const adapterReview = verifyGraphSourceRecovery('mesh-east', { ...adapterCheckpoints, ingestion }, scope);
 assert.equal(adapterReview.sourceSigner, evidenceKeyId(runtime.publicKey));
+assert.deepEqual(adapterReview.ingestion, { appliedAt: at(60_020), snapshotSha256: hash(submittedRecovery), receiptSha256: hash(ingestion.receipt) });
+assert.throws(() => verifyGraphSourceRecovery('mesh-east', { ...adapterCheckpoints,
+  ingestion: { ...ingestion, receipt: ingestionReceipts[1] } }, scope), /receipt that applied/);
+const prematureReceipt = openSignedEnvelope(ingestion.receipt, graphSourceReceiptKind, [scope.coordinator]).payload;
+const outsideRecovery = seal({ ...prematureReceipt, at: at(60_017) }, coordinator.privateKey);
+assert.throws(() => verifyGraphSourceRecovery('mesh-east', { ...adapterCheckpoints,
+  ingestion: { ...ingestion, receipt: outsideRecovery } }, scope), /outside the recovery checkpoints/);
+const staleSource = openSignedEnvelope(stale.evidence, 'trust-graph-impact', [scope.coordinator]).payload.graph;
+const priorSubmission = staleSource.documents[staleSource.evidenceSources.find(source => source.id === 'mesh-east').completeReceipt];
+assert.throws(() => verifyGraphSourceRecovery('mesh-east', { ...adapterCheckpoints,
+  ingestion: { ...ingestion, submission: priorSubmission } }, scope), /differs from its signed ingestion receipt/);
 const entryRecovery = adapterReview.query.matches.find(match => match.ref === 'entry:checkout');
 assert.deepEqual(entryRecovery.checkpoints.map(check => check.confidence), ['confirmed', 'unknown', 'confirmed']);
 assert.equal(adapterReview.checkpoints[0].completeReceiptSha256, adapterReview.checkpoints[1].completeReceiptSha256);
@@ -286,7 +301,7 @@ if (process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE) {
     study: study.evidence, forward: forward.evidence, acrossWorkflows: targetStudy.evidence,
     afterRefresh: afterRefresh.evidence, partial: after.evidence, beforeExpiry: limitedReport.evidence,
     afterAlternativeExpiry: afterAlternativeExpiry.evidence,
-    stale: stale.evidence, restored: restored.evidence, ingestionReceipts,
+    stale: stale.evidence, restored: restored.evidence, ingestionReceipts, submittedRecovery,
   }, coordinator.privateKey);
   writeFileSync(process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');
 }

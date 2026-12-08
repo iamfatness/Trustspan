@@ -147,8 +147,10 @@ The signed fixture `graph-source-refresh.json` traces checkout through a queue, 
 
 The verifier checks the checkout alternative signing key, its support group, and the source snapshot digest in both workflow and target scope. The final checkpoint retains the same source receipt at its expiry. The stale source remains visible and its key no longer qualifies as an observed alternative. [Impact review procedure](trust-operations.md#trace-directed-trust-across-service-boundaries)
 
+The recovery checkpoint also matches the adapter's signed submission, the coordinator's applied ingestion receipt, and the restored graph. The same check is available to an external adapter reviewer. [Adapter verification procedure](trust-operations.md#exercise-an-independently-implemented-graph-source)
+
 ```sh
-node test/control/verify-graph-source-refresh.mjs /path/to/graph-source-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-ingestion-receipts --require-alternative-expiry
+node test/control/verify-graph-source-refresh.mjs /path/to/graph-source-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission
 ```
 
 ## Verify the shared CA cutover on a current candidate

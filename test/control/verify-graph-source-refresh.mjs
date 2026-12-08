@@ -7,8 +7,8 @@ import { verifyGraphSourceRecovery } from '../../src/trust-graph-source-review.m
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
-assert.ok(file && flags.every(flag => ['--require-ingestion-receipts', '--require-alternative-expiry'].includes(flag)),
-  'Usage: node test/control/verify-graph-source-refresh.mjs evidence.json source-commit [--require-ingestion-receipts] [--require-alternative-expiry]');
+assert.ok(file && flags.every(flag => ['--require-ingestion-receipts', '--require-alternative-expiry', '--require-recovery-submission'].includes(flag)),
+  'Usage: node test/control/verify-graph-source-refresh.mjs evidence.json source-commit [--require-ingestion-receipts] [--require-alternative-expiry] [--require-recovery-submission]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -34,9 +34,12 @@ const checkpoints = ['study', 'afterRefresh', 'partial', 'stale', 'restored'].ma
   return record;
 });
 const [baseline, refreshed, partial, stale, restored] = checkpoints;
+if (flags.includes('--require-recovery-submission')) assert.ok(fixture.submittedRecovery, 'Current package requires a signed adapter recovery submission');
 if (fixture.beforeExpiry) {
-  const drill = { baseline: fixture.beforeExpiry, expired: fixture.stale, restored: fixture.restored };
+  const drill = { baseline: fixture.beforeExpiry, expired: fixture.stale, restored: fixture.restored,
+    ...(fixture.submittedRecovery && { ingestion: { receipt: fixture.ingestionReceipts?.[0], submission: fixture.submittedRecovery } }) };
   const review = verifyGraphSourceRecovery('mesh-east', drill, scope);
+  if (fixture.submittedRecovery) assert.equal(review.ingestion.snapshotSha256, hash(fixture.submittedRecovery));
   assert.ok(review.relationships.some(item => item.from === 'checkout-gateway' &&
     item.to === 'settlement-jobs' && item.relation === 'publishes-to'));
   const checkout = review.query.matches.find(match => match.ref === 'entry:checkout');
@@ -49,6 +52,7 @@ if (fixture.beforeExpiry) {
   assert.throws(() => verifyGraphSourceRecovery('mesh-east', { ...drill, restored: fixture.afterRefresh }, scope),
     /Capture baseline, expiry, and refresh in order/);
 }
+if (fixture.submittedRecovery) assert.ok(fixture.beforeExpiry, 'The recovery submission requires a signed baseline before expiry');
 const meshSource = record => record.graph.evidenceSources.find(source => source.id === 'mesh-east');
 if (flags.includes('--require-ingestion-receipts')) assert.ok(fixture.ingestionReceipts, 'Current package requires signed graph ingestion receipts');
 if (fixture.ingestionReceipts) {
@@ -159,6 +163,7 @@ assert.deepEqual(across.records.map(record => [record.graph.workflow,
 console.log(JSON.stringify({ evidenceClass: fixture.evidenceClass, sourceRevision, workflow: baseline.graph.workflow,
   workflowRevision: baseline.graph.version, affectedWorkflows: 2, sourceFreshnessSeconds: meshSource(baseline).maxAgeSeconds,
   independentSourceRefreshVerified: true, confidenceRestored: true, partnerUnknown: true,
+  ...(fixture.submittedRecovery && { recoverySubmissionVerified: true }),
   observedAlternativeVerified: true, ...(fixture.afterAlternativeExpiry && { expiredAlternativeExcluded: true }),
   ...(fixture.ingestionReceipts && { ingestionReceiptsVerified: fixture.ingestionReceipts.length }),
   forwardQuery: forwardSummary.queryMeasurement, targetQuery: acrossSummary.queryMeasurement }));

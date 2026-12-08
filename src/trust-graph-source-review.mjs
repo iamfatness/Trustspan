@@ -3,10 +3,30 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
-import { hash, identifier } from './release-state.mjs';
+import { hash, identifier, requireShape } from './release-state.mjs';
+import { graphSourceReceiptKind, validateGraphSnapshot } from './trust-graph.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
-export function verifyGraphSourceRecovery(sourceId, { baseline, expired, restored }, scope, now = Date.now()) {
+function verifyRecoverySubmission(ingestion, expired, restored, scope, now) {
+  requireShape(ingestion, ['receipt', 'submission']);
+  const receipt = verifyTrustExport(ingestion.receipt, graphSourceReceiptKind, scope, new Map(), now);
+  assert.equal(receipt.disposition, 'applied', 'Use the receipt that applied the recovery snapshot');
+  assert.ok(receipt.at >= expired.graph.at && receipt.at <= restored.graph.at, 'Ingestion receipt is outside the recovery checkpoints');
+  const { payload: submission, signer } = openSignedEnvelope(ingestion.submission, 'trust-graph-source', scope.trust.evidenceKeys);
+  validateGraphSnapshot(submission);
+  const snapshotSha256 = hash(ingestion.submission);
+  assert.equal(receipt.snapshotSha256, snapshotSha256, 'Submitted snapshot differs from its signed ingestion receipt');
+  for (const field of ['targetSha256', 'workflow', 'version', 'source', 'enrollment', 'observedAt', 'coverage']) {
+    assert.equal(receipt[field], submission[field], 'Ingestion receipt differs from the signed snapshot ' + field);
+  }
+  assert.equal(receipt.signer, signer, 'Ingestion receipt differs from the submitting signer');
+  assert.equal(restored.source.signer, signer, 'Restored graph uses a different enrolled signer');
+  assert.equal(restored.source.receipt, snapshotSha256, 'Restored graph did not retain the submitted snapshot');
+  assert.equal(restored.source.completeReceipt, snapshotSha256, 'Restored graph uses a different complete snapshot');
+  return { appliedAt: receipt.at, snapshotSha256, receiptSha256: hash(ingestion.receipt) };
+}
+
+export function verifyGraphSourceRecovery(sourceId, { baseline, expired, restored, ingestion }, scope, now = Date.now()) {
   assert.match(sourceId, identifier);
   function inspect(document) {
     const verified = verifyTrustExport(document, 'trust-graph-impact', scope, new Map(), now);
@@ -37,6 +57,7 @@ export function verifyGraphSourceRecovery(sourceId, { baseline, expired, restore
   assert.equal(during.source.completeReceipt, before.source.completeReceipt, 'The expired snapshot differs from the baseline receipt');
   assert.ok(after.source.completeAt >= during.graph.at && after.source.completeReceipt !== before.source.completeReceipt,
     'A new complete snapshot must follow the expiry checkpoint');
+  const verifiedIngestion = ingestion === undefined ? null : verifyRecoverySubmission(ingestion, during, after, scope, now);
 
   const expiredIds = new Set(during.edges.map(edge => edge.id));
   const restoredIds = new Set(after.edges.map(edge => edge.id));
@@ -64,17 +85,20 @@ export function verifyGraphSourceRecovery(sourceId, { baseline, expired, restore
     relationships: retained.map(edge => ({ id: edge.id, from: baselineNodes.get(edge.from).ref, to: baselineNodes.get(edge.to).ref, relation: edge.relation })),
     checkpoints: [before, during, after].map(({ graph, source, evidenceSha256 }) =>
       ({ at: graph.at, status: source.status, completeAt: source.completeAt, completeReceiptSha256: source.completeReceipt, evidenceSha256 })),
+    ...(verifiedIngestion && { ingestion: verifiedIngestion }),
   };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    const [source, verification, baseline, expired, restored, ...extra] = process.argv.slice(2);
-    assert.ok(source && verification && baseline && expired && restored && !extra.length,
-      'Usage: node src/trust-graph-source-review.mjs SOURCE verification.json baseline.json expired.json restored.json');
+    const [source, verification, baseline, expired, restored, option, receipt, submission, ...extra] = process.argv.slice(2);
+    assert.ok(source && verification && baseline && expired && restored && !extra.length &&
+      (option === undefined || (option === '--ingestion' && receipt && submission)),
+      'Usage: node src/trust-graph-source-review.mjs SOURCE verification.json baseline.json expired.json restored.json [--ingestion receipt.json submitted.json]');
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
     const review = verifyGraphSourceRecovery(source, {
       baseline: read(baseline), expired: read(expired), restored: read(restored),
+      ...(option && { ingestion: { receipt: read(receipt), submission: read(submission) } }),
     }, verificationScope(read(verification)));
     console.log(JSON.stringify(review));
   } catch (error) {
