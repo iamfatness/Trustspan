@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
-import { approvalFor, evidenceKeyId, measurement, nonce, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
+import { mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { backup } from 'node:sqlite';
+import { approvalFor, digest, evidenceKeyId, measurement, nonce, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { approvalRequest, hash } from '../../src/release-state.mjs';
 import { ReleaseStore } from '../../src/release-store.mjs';
@@ -14,6 +17,7 @@ import { TrustOperations } from '../../src/trust-operations.mjs';
 import { TrustRollouts } from '../../src/trust-rollouts.mjs';
 import { TrustTopology } from '../../src/trust-topology.mjs';
 import { transitionReport } from '../../src/trust-transitions.mjs';
+import { profileEvidenceRetention, verifyEvidenceRetention } from '../../src/trust-retention.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyEmergencyRotation } from './verify-recovery-scenarios.mjs';
 
@@ -283,6 +287,23 @@ try {
     /different deployment operation/);
   rotation.plannedRollout = { evidenceClass: 'fixture', destinationHold, dispatchHold, completionHold, completed: plannedCompletion };
   verifyEmergencyRotation(rotation, source, { requireSignedCbom: true, requireScopedWaves: true, requireDispatchEvidence: true });
+  const footprintDir = mkdtempSync(join(tmpdir(), 'trustspan-rollout-footprint-'));
+  try {
+    const snapshot = join(footprintDir, 'rollout.sqlite');
+    await backup(store.db, snapshot);
+    const input = { snapshot, sha256: digest(readFileSync(snapshot)), before: at() };
+    const profiles = await Promise.all(fixture.map(async ({ scope }) =>
+      verifyEvidenceRetention(await profileEvidenceRetention(input, scope, now), scope, now)));
+    for (const [family, expected] of [['rollout-promotion-decisions', 4], ['rollout-dispatch-decisions', 2], ['rollout-completions', 2]]) {
+      assert.equal(profiles[0].counts[family].all.records, expected);
+      assert.ok(profiles[0].counts[family].all.bytes > 0);
+      assert.deepEqual(profiles[1].counts[family].all, { records: 0, bytes: 0 });
+    }
+    assert.equal(profiles[0].counts['rollout-completions'].older.records, 1);
+  } finally {
+    rmSync(join(footprintDir, 'rollout.sqlite'), { force: true });
+    rmdirSync(footprintDir);
+  }
   if (process.env.TRUSTSPAN_ROTATION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ROTATION_EVIDENCE, JSON.stringify(rotation, null, 2) + '\n');
   console.log('Emergency and planned rotation verified destination gates, signed dispatch rechecks, post-cutover checks, and offline retirement.');
 } finally {

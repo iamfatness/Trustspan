@@ -9,11 +9,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { readCoordinatorBuild } from '../src/coordinator-build.mjs';
 import { approvalFor, digest, measurement, nonce, openSignedEnvelope, seal, target } from '../src/operator-evidence.mjs';
+import { snapshotDatabase } from '../src/release-backup.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { approvalRequest, hash } from '../src/release-state.mjs';
 import { ReleaseStore } from '../src/release-store.mjs';
 import { TrustGraph } from '../src/trust-graph.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
+import { profileEvidenceRetention, verifyEvidenceRetention } from '../src/trust-retention.mjs';
 import { cirgAdvisory, RiskRecommendations } from '../src/trust-risk.mjs';
 import { verifyRiskNotification } from '../src/trust-risk-evidence.mjs';
 import { TrustRollouts } from '../src/trust-rollouts.mjs';
@@ -345,6 +347,14 @@ try {
   const historical = verifyRiskNotification(risk.notificationEvidence(targetId, notification.id, now + 23), scope, now + 23);
   assert.equal(historical.workflowRevision, legacy.version);
   assert.deepEqual(historical.recipients, [owner]);
+  const snapshotFile = join(location, 'advisory-footprint.sqlite');
+  const backup = await snapshotDatabase(database, snapshotFile);
+  const footprintAt = date(retry);
+  const footprint = await profileEvidenceRetention({ snapshot: snapshotFile, sha256: backup.sha256, before: footprintAt },
+    targets.get(targetId), retry);
+  const storedAdvisories = verifyEvidenceRetention(footprint, scope, retry).counts['advisory-decisions'].all;
+  assert.equal(storedAdvisories.records, 6);
+  assert.ok(storedAdvisories.bytes > 0);
   if (process.env.TRUSTSPAN_CIRG_DEMO_REPORT) {
     const { advisory, total, results } = cirgReport;
     writeFileSync(process.env.TRUSTSPAN_CIRG_DEMO_REPORT, JSON.stringify({

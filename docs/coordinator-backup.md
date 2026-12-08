@@ -47,7 +47,7 @@ Deployment reconciliation requires at least one enrolled deployment target and a
 
 ## Measure stored workflow evidence
 
-Run the storage profile on a standalone backup, using its independently recorded SHA-256 and the coordinator configuration on the host. Supply the UTC boundary you want to evaluate for the selected target. The coordinator signs aggregate record and serialized payload byte counts. The report shows which observation records predate that boundary and separately measures the retained incident events, checks, and responses.
+Run the storage profile on a standalone backup, using its independently recorded SHA-256 and the coordinator configuration on the host. Supply the UTC boundary you want to evaluate for the selected target. The coordinator signs aggregate record and serialized payload byte counts. The report shows which observation records predate that boundary and separately measures retained incident events, checks, and responses. The expanded profile also counts advisory notification decisions and signed rollout promotion, dispatch, and completion records. Rollout records are assigned to the target that coordinated and signed the rollout.
 
 ```sh
 node src/trust-retention.mjs profile --config config.json --target checkout \
@@ -65,7 +65,7 @@ node src/trust-retention.mjs compare --earlier earlier-footprint.json \
   --later later-footprint.json --verification verification.json
 ```
 
-A missing table yields a null comparison for that table. The combined byte change is null when table availability differs. Different cutoffs still allow total counts to be compared, with the older-record comparison left null. Use the backup capture times and restore timings from the pilot when sizing capacity. Profile timestamps record when reports were generated.
+A missing table or a category absent from an archived profile yields a null comparison for that category. The combined byte change is null when the profile versions or table availability differ. Different cutoffs still allow total counts to be compared, with the older-record comparison left null. Use the backup capture times and restore timings from the pilot when sizing capacity. Profile timestamps record when reports were generated.
 
 ## Resume a monitoring-only coordinator
 
