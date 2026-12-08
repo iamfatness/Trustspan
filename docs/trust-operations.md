@@ -700,19 +700,19 @@ The report counts signed probe attempts by required path and observer location. 
 
 The signed export preserves the workflow revision, observation window, and the digest of each included observation. The verifier checks the coordinator signature and recomputes the counts from the manifest.
 
-For an independent TLS review, select **Include signed TLS probe receipts** before measuring the transition, then choose **Download signed transition report**. For an API client, send the transition query to `POST /api/v1/trust-settings/{target}/transitions` with `includeReceipts: true` and save the returned `evidence` envelope. This export includes up to 250 recent signed probes and reports any truncation by cohort. The offline verifier checks the probe signatures and scope, then derives the TLS selection and attempt result from those receipts. Treat the included probe details as workflow evidence when sharing the export.
+For an independent review, select **Include signed receipts** before measuring the transition, then choose **Download signed transition report**. From the API, send the transition query to `POST /api/v1/trust-settings/{target}/transitions` with `includeReceipts: true` and save the returned `evidence` envelope. The export includes up to 250 recent signed probes and reports truncation by cohort. TLS counts are recomputed from those receipts. Credential counts also use the matching signed operation decisions and the enrolled verifier rules. The verifier checks the decision signer, operation, action, issuer and audience scope, and observation window. Attempts without a terminal verifier decision remain Unknown. Use signed workflow health to review the separate business result.
 
 ~~~powershell
 node src/trust-verify.mjs trust-transition transition.json verification.json
 ~~~
 
-For a live cohort coverage review, capture [signed workflow health](#rehearse-promote-recover-and-verify) at or after the transition window ends while the same workflow revision and policy are active. Compare the signed health export with the transition report that includes probe receipts. The review checks the monitoring window and every enrolled path, observer, and location key. It retains empty, stale, and truncated cohort results alongside the verified counts.
+For a live cohort coverage review, capture [signed workflow health](#rehearse-promote-recover-and-verify) at or after the transition window ends while the same workflow revision and policy are active. Compare it with the transition report that includes receipts. The review checks the monitoring window and every path, observer, and location key enrolled for the chosen purpose. Credential reviews also check the verifier rules against signed workflow health. Empty, stale, and truncated cohort results are retained alongside the verified counts.
 
 ```sh
 node src/trust-transition-coverage.mjs transition.json workflow-health.json verification.json
 ```
 
-To assess [TO-15 cohort readiness](trust-observability-spec.md) offline, optionally pass a local criteria file. Use a separate file for each cryptographic purpose. Enter exact values from the report's signed successor or hybrid selections, in lowercase.
+To assess [TO-15 cohort readiness](trust-observability-spec.md) offline, optionally pass a local criteria file. Use a separate file for each cryptographic purpose. Enter exact values from the report's signed successor or hybrid selections, in lowercase. For credential purposes, use the exact credential digests.
 
 ```json
 {
@@ -728,7 +728,7 @@ To assess [TO-15 cohort readiness](trust-observability-spec.md) offline, optiona
 node src/trust-transition-coverage.mjs transition.json workflow-health.json verification.json criteria.json
 ```
 
-Adoption divides successful attempts using the configured selections by all included attempts. Rejected, inconclusive, unknown and other attempts remain in the denominator. Each required cohort needs enough samples, the configured adoption rate, and a successful accepted selection fresh at the signed health checkpoint. Review `readiness.cohorts` for holds even when the aggregate meets its target. Empty or truncated cohorts and windows that start before monitoring was enabled also hold.
+Adoption divides successful attempts using the configured selections by all included attempts. Rejected, inconclusive, unknown and other attempts remain in the denominator. Each required cohort needs enough samples, the configured adoption rate, and a successful accepted selection fresh at the signed health checkpoint. Credential assessments require freshness for both the probe and its operation decision. Review `readiness.cohorts` for holds even when the aggregate meets its target. Empty or truncated cohorts and windows that start before monitoring was enabled also hold.
 
 The CLI returns 0 when the criteria pass, 1 for a hold, and 2 for invalid input or evidence. Keep the criteria and both signed exports with the result. The criteria are operator input and the assessment describes the signed checkpoint. The result shows workflow health separately. [Business recovery and retirement](#rehearse-promote-recover-and-verify) use their own signed verification.
 

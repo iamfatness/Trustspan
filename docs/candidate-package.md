@@ -109,11 +109,13 @@ Current candidate builds use `--require-pilot-bundle` in the installed kit's off
 
 When the packet includes `partnerConsumerImpact`, the same command verifies the signed reverse query against the observed partner certificate and the post-recovery CBOM coverage. The result includes `certificateImpactVerified: true` alongside the fixture classification. The [pilot operating guide](trust-operations.md#verify-the-partner-order-pilot-offline) shows how to capture and review the corresponding evidence on an enrolled partner workflow.
 
-The same connected fixture generation also records `delegated-agent-action.json`. An independent runner reproduces the authorized action, revocation, unaffected authorized control, and recovery from the extracted CLI. This fixture uses a local HTTPS verifier and application outcome signer.
+The same connected fixture generation also records `delegated-agent-action.json`. An independent runner reproduces the authorized action, revocation, unaffected authorized control, and recovery from the extracted CLI. The fixture uses a local HTTPS verifier and application outcome signer. Current candidates verify the legacy denial, successor acceptance, and unaffected control using their signed probe and verifier receipts, scoped to the enrolled workflow. [TO-15 cohort review](trust-operations.md#measure-cryptographic-transitions)
 
 ```sh
 node test/control/verify-delegated-action.mjs /path/to/delegated-agent-action.json "$(cat /path/to/SOURCE_COMMIT)"
 ```
+
+Add `--require-verifier-receipts` to require the independent credential transition proof in current candidates.
 
 ## Verify coordinator upgrade persistence
 

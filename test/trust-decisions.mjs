@@ -7,6 +7,8 @@ import { signDecision } from '../src/trust-decisions.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
 import { TrustRollouts } from '../src/trust-rollouts.mjs';
+import { transitionReport } from '../src/trust-transitions.mjs';
+import { verifyTransitionCoverage } from '../src/trust-transition-coverage.mjs';
 
 const generate = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const probe = generate();
@@ -14,7 +16,8 @@ const verifier = generate();
 const coordinator = generate();
 const now = Date.now();
 const time = offset => new Date(now + offset).toISOString();
-const scope = { selected: { targetSha256: hash('checkout-stage') }, coordinator: coordinator.publicKey, privateKey: coordinator.privateKey,
+const scope = { selected: { targetSha256: hash('checkout-stage'), environment: 'delegated-transition-fixture' },
+  coordinator: coordinator.publicKey, privateKey: coordinator.privateKey,
   trust: { evidenceKeys: [probe.publicKey, verifier.publicKey] } };
 const db = new DatabaseSync(':memory:');
 const trust = new TrustOperations(db, new Map([['checkout-stage', scope]]));
@@ -110,6 +113,40 @@ check('silent-source', 60025);
 assert.equal(health(60025).health.state, 'unverified');
 assert.ok(health(60025).incident.open);
 
+const cutoff = now + 60025;
+const purpose = 'delegated-credential';
+const transition = transitionReport(trust, target, { workflow: workflow.id, purpose, lane: 'live', policy,
+  from: time(0), to: time(60025), selections: { legacy: [retiredCredentialSha256], successor: [successor], hybrid: [] },
+  includeReceipts: true }, cutoff);
+const checked = verifyTrustExport(transition.evidence, 'trust-transition', scope, new Map(), cutoff);
+assert.equal(checked.probeReceiptsVerified, 7);
+assert.equal(checked.verifierReceiptsVerified, 6);
+assert.equal(checked.totals.unknown, 1, 'A missing verifier receipt remains Unknown despite transport success');
+assert.equal(checked.totals.failed, 1, 'An accepted decision for the wrong audience fails policy');
+const delegateHealth = trust.healthReport(target, workflow.id, cutoff);
+const readiness = verifyTransitionCoverage(transition.evidence, delegateHealth, scope, cutoff, {
+  schemaVersion: 1, purpose, acceptedSelections: [successor], minimumAdoptionPercent: 70, minimumAttemptsPerCohort: 7,
+}).readiness;
+assert.equal(readiness.aggregate.meetsTarget, true);
+assert.equal(readiness.status, 'hold');
+assert.deepEqual(readiness.cohorts[0].reasons, ['no-current-accepted-selection']);
+
+const altered = openSignedEnvelope(transition.evidence, 'trust-transition', [coordinator.publicKey]).payload;
+const replaced = altered.cohorts[0].samples.find(sample => sample.at === time(19));
+const earlier = altered.cohorts[0].samples.find(sample => sample.at === time(1));
+replaced.verifierSha256 = earlier.verifierSha256;
+replaced.verifierAt = earlier.verifierAt;
+assert.throws(() => verifyTrustExport(seal(altered, coordinator.privateKey), 'trust-transition', scope, new Map(), cutoff),
+  /another transition probe operation/);
+delete altered.verifierReceipts[earlier.verifierSha256];
+assert.throws(() => verifyTrustExport(seal(altered, coordinator.privateKey), 'trust-transition', scope, new Map(), cutoff),
+  /Missing or mismatched transition verifier receipt/);
+
+const differentEnrollment = openSignedEnvelope(delegateHealth, 'workflow-health', [coordinator.publicKey]).payload;
+differentEnrollment.requiredDecisions[path.id].action = 'read-order';
+assert.throws(() => verifyTransitionCoverage(transition.evidence,
+  seal(differentEnrollment, coordinator.privateKey), scope, cutoff), /Verifier decision is outside|Transition verifier rules differ/);
+
 const partner = generate();
 const webhook = { ...rule, profile: 'signed-webhook', source: 'partner-webhook-verifier', action: 'receive-order',
   issuerSha256: evidenceKeyId(partner.publicKey), retiredCredentialSha256: null };
@@ -126,6 +163,13 @@ trust.observeDecision(target, webhookWorkflow.id, signDecision({ ...webhookBindi
 assert.equal(health(60028).health.state, 'healthy');
 const webhookIncident = trust.exportIncident(target, webhookWorkflow.id, health(60028).incident.id, now + 60028);
 assert.equal(verifyTrustExport(webhookIncident, 'trust-incident', scope, new Map(), now + 60028).recoveryVerified, true);
+const webhookTransition = transitionReport(trust, target, { workflow: webhookWorkflow.id, purpose: 'webhook-credential', lane: 'live',
+  policy, from: time(60026), to: time(60028), selections: { legacy: [], successor: [webhook.issuerSha256], hybrid: [] },
+  includeReceipts: true }, now + 60028);
+const webhookCoverage = verifyTransitionCoverage(webhookTransition.evidence,
+  trust.healthReport(target, webhookWorkflow.id, now + 60028), scope, now + 60028);
+assert.equal(webhookCoverage.verifierReceiptsVerified, 1);
+assert.equal(webhookCoverage.totals.successor, 1);
 
 const [east, west] = relatedWorkflows.map(({ id, edges: [edge] }) => {
   const current = trust.confirm(target, id, 'operator', { ...initial, requiredPaths: [edge.id],

@@ -18,6 +18,7 @@ import { traverseGraph } from '../../src/trust-graph.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
 import { approvePilotEnrollment, verifyPilotReview, verifyPilotReviewBundle } from '../../src/trust-pilot-review.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
@@ -964,12 +965,17 @@ try {
   if (process.env.TRUSTSPAN_VERIFIER_CBOM) writeFileSync(process.env.TRUSTSPAN_VERIFIER_CBOM, JSON.stringify(expandedCbom.bom, null, 2) + '\n');
   const transitionResponse = await setup('transitions', 'operator', { workflow: workflow.id, purpose: 'delegated-credential',
     lane: 'live', policy: null, from: new Date(Date.now() - 60_000).toISOString(), to: null,
-    selections: { legacy: [retiredGrantDigest], successor: [restoredAction.events[0].credentialSha256], hybrid: [] } });
+    selections: { legacy: [retiredGrantDigest], successor: [restoredAction.events[0].credentialSha256], hybrid: [] }, includeReceipts: true });
   assert.equal(transitionResponse.status, 200);
   const transition = await transitionResponse.json();
   assert.deepEqual(transition.totals, { attempts: 3, legacy: 1, successor: 1, hybrid: 0, other: 1, unknown: 0,
     succeeded: 2, failed: 1, inconclusive: 0 });
   assert.deepEqual(verifyTrustExport(transition.evidence, 'trust-transition', verifying).totals, transition.totals);
+  const transitionWorkflowHealth = await api('/checkout/health-export');
+  const credentialCoverage = verifyTransitionCoverage(transition.evidence, transitionWorkflowHealth, verifying);
+  assert.equal(credentialCoverage.probeReceiptsVerified, 3);
+  assert.equal(credentialCoverage.verifierReceiptsVerified, 3);
+  assert.deepEqual(new Set(credentialCoverage.observerCoverage.map(row => row.path)), new Set([payments.id, settlement.id]));
   const modifiedTransition = openSignedEnvelope(transition.evidence, 'trust-transition', [verifying.coordinator]).payload;
   modifiedTransition.totals.successor++;
   assert.throws(() => verifyTrustExport(seal(modifiedTransition, coordinator.privateKey), 'trust-transition', verifying), /totals differ/);
@@ -993,6 +999,7 @@ try {
         verifier: 'node test/control/verify-delegated-action.mjs report.json [source-commit]' },
       baseline: delegationBaseline, denied: delegationDenied, awaitingRetiredCheck: delegationAwaitingRetiredCheck,
       recovered: delegationIncident, credentialImpact: grantImpact.evidence, retiredImpact: retiredImpact.evidence, transition: transition.evidence,
+      transitionWorkflowHealth,
     }, null, 2) + '\n');
   }
 
@@ -1217,7 +1224,7 @@ try {
   assert.equal(measures.recoveryNotice, 'confirmed');
   assert.ok(measures.routingMs !== null && measures.recoveryMs !== null);
   assert.equal(measures.openingCoverage.missingEvidencePairs, 1);
-  assert.equal(measures.recoveryCoverage.coveredPairs, 4);
+  assert.equal(measures.recoveryCoverage.coveredPairs, 4, JSON.stringify(measures.recoveryCoverage));
   const recoveredPartner = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]).payload;
   assert.deepEqual(recoveredPartner.events[0].recipients, [partnerOwner]);
   assert.deepEqual(recoveredPartner.actions.map(action => action.type), ['acknowledged', 'mitigation']);

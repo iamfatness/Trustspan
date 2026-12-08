@@ -1402,7 +1402,7 @@ try {
   assert.equal(transitionFile.suggestedFilename(), 'trust-transition-checkout.json');
   const report = JSON.parse(readFileSync(await transitionFile.path(), 'utf8'));
   assert.equal(verifyTrustExport(report, 'trust-transition', scope).probeReceiptsVerified, undefined);
-  const includeReceipts = page.getByRole('checkbox', { name: 'Include signed TLS probe receipts' });
+  const includeReceipts = page.getByRole('checkbox', { name: 'Include signed receipts' });
   await includeReceipts.check();
   await page.getByRole('button', { name: 'Measure transition' }).click();
   await page.getByRole('heading', { name: 'Signed probe attempts · live' }).waitFor();
@@ -1412,7 +1412,9 @@ try {
   const reportWithReceipts = JSON.parse(readFileSync(await receiptFile.path(), 'utf8'));
   assert.equal(verifyTrustExport(reportWithReceipts, 'trust-transition', scope).probeReceiptsVerified, 1);
   await page.getByLabel('Cryptographic purpose').selectOption('delegated-credential');
-  await includeReceipts.waitFor({ state: 'hidden' });
+  await includeReceipts.waitFor({ state: 'visible' });
+  assert.equal(await includeReceipts.isChecked(), true);
+  await includeReceipts.uncheck();
   await page.getByLabel('Cryptographic purpose').selectOption('tls-server-public-key');
   assert.equal(await includeReceipts.isChecked(), false);
   await page.getByRole('button', { name: 'Measure transition' }).click();
