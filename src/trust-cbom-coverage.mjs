@@ -4,7 +4,8 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { hash } from './release-state.mjs';
-import { cbomReference, cbomSshComponents, cbomTlsComponents, cbomVerifierComponents, isSshHostKeyRef } from './trust-cbom.mjs';
+import { cbomReference, cbomSshComponents, cbomTlsComponents, cbomVerifierComponents, cbomWorkflowReference, cbomWorkflowScope,
+  isSshHostKeyRef } from './trust-cbom.mjs';
 import { evaluateDecision } from './trust-decisions.mjs';
 import { sshOperation } from './trust-ssh.mjs';
 import { verifyCbomPeerBatches } from './trust-telemetry.mjs';
@@ -167,6 +168,11 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
   assert.ok(millis >= Date.parse(snapshot.at) && millis < Date.parse(snapshot.at) + freshnessSeconds * 1000,
     'Export the CBOM after signed workflow health within the workflow freshness window');
   const ref = (kind, value) => cbomReference(targetSha256, kind, value);
+  const workflowScope = cbomWorkflowScope(bom);
+  if (workflowScope !== undefined) {
+    assert.equal(workflowScope, cbomWorkflowReference(targetSha256, snapshot.workflow, snapshot.version, snapshot.policy, snapshot.since),
+      'CBOM workflow scope differs from signed workflow health');
+  }
   const services = new Map(bom.services.map(service => [service['bom-ref'], service]));
   assert.equal(services.size, bom.services.length, 'Duplicate CBOM path reference');
   const components = new Map(bom.components.map(component => [component['bom-ref'], component]));
@@ -245,10 +251,12 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
       ...(verifiers.length && { verifiers }),
       ...(transport && { observedAt: check.observedAt, certificateSha256: check.identitySha256, transport }) };
   }));
+  if (workflowScope !== undefined) assert.equal(services.size, pairs.length, 'Workflow CBOM includes services outside signed health');
   const sshPairs = pairs.filter(pair => pair.ssh);
   const artifactDeployment = artifactRelease && verifyArtifactDeployment(artifactRelease, snapshot, scope, at, pairs, components, dependencies, now);
   return { targetSha256, environment: scope.selected.environment, workflow: snapshot.workflow, workflowRevision: snapshot.version,
     policy: snapshot.policy, at, healthAt: snapshot.at, freshnessSeconds, requiredPairs: pairs.length,
+    ...(workflowScope !== undefined && { workflowScoped: true }),
     observedPairs: pairs.filter(pair => pair.tlsCoverage === 'observed').length,
     unknownPairs: pairs.filter(pair => pair.tlsCoverage === 'unknown').length, pairs,
     ...(sshPairs.length && { sshRequiredPairs: sshPairs.length, sshHostVerifiedPairs: sshPairs.filter(pair => pair.ssh.hostTrust === 'verified').length,

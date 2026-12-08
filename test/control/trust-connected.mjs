@@ -1415,7 +1415,8 @@ try {
   await (await submitOrder(partnerPath, 'original-partner'))();
   const baselineHealth = await partnerApi('health-export');
   assert.equal(verifyHealth(baselineHealth).status, 'healthy');
-  const baselineCbomResponse = await setup('cbom?format=signed', 'operator');
+  const scopedCbomAction = 'cbom?' + new URLSearchParams({ format: 'signed', workflow: partnerWorkflowId });
+  const baselineCbomResponse = await setup(scopedCbomAction, 'operator');
   assert.equal(baselineCbomResponse.status, 200);
   const baselineCbom = await baselineCbomResponse.json();
   const beforePartnerOutage = teamsReceipts.length;
@@ -1868,15 +1869,43 @@ try {
     assert.match(result.stderr, diagnostic);
     assert.equal(result.stdout, '');
   }
-  const cbomResponse = await setup('cbom?format=signed', 'operator');
-  assert.equal(cbomResponse.status, 200);
-  const signedCbom = await cbomResponse.json();
+  const cbomRoute = '/api/v1/trust-settings/' + manifest.targetId + '/';
+  const signedCbom = await read(reviewerAccess, cbomRoute + scopedCbomAction);
+  assert.equal((await request(otherOperatorAccess, cbomRoute + scopedCbomAction)).status, 403);
+  assert.equal((await request(reviewerAccess, cbomRoute + scopedCbomAction + '&workflow=checkout')).status, 400);
+  assert.equal((await request(reviewerAccess, cbomRoute + 'cbom?workflow=missing-workflow')).status, 409);
   const verifiedCbom = verifyTrustExport(signedCbom, 'trust-cbom', verifying);
   assert.ok(verifiedCbom.tlsUnknown > 0);
   const { payload: portableInventory } = openSignedEnvelope(signedCbom, 'trust-cbom', [verifying.coordinator]);
   assert.doesNotMatch(JSON.stringify(portableInventory.bom), /internal-order-observer|partner on-call|localhost/);
   const coverage = verifyCbomCoverage(signedCbom, missingObserver, verifying);
+  assert.equal(coverage.workflowScoped, true);
+  assert.equal(verifyPilotReview(liveEnrollment, { ...liveReviewInputs,
+    cbomEvidence: { inventory: signedCbom, health: missingObserver },
+  }, verifying).cbomCoverage.workflowScoped, true);
+  assert.equal(verifiedCbom.required, coverage.requiredPairs);
   assert.equal(coverage.unknownPairs, 1);
+  const targetCbom = await read(reviewerAccess, cbomRoute + 'cbom?format=signed');
+  const { payload: targetInventory } = openSignedEnvelope(targetCbom, 'trust-cbom', [verifying.coordinator]);
+  assert.ok(targetInventory.bom.services.length > verifiedCbom.required);
+  assert.deepEqual(verifyCbomCoverage(targetCbom, missingObserver, verifying).pairs, coverage.pairs);
+  assert.throws(() => verifyPilotReview(liveEnrollment, { ...liveReviewInputs,
+    cbomEvidence: { inventory: targetCbom, health: missingObserver },
+  }, verifying), /Live pilot review requires a workflow-scoped CBOM/);
+  const scopeProperty = portableInventory.bom.metadata.properties.find(item => item.name === 'trustspan:workflow-scope');
+  const wrongScopeCbom = structuredClone(portableInventory);
+  wrongScopeCbom.bom.metadata.properties.find(item => item.name === scopeProperty.name).value =
+    cbomReference(coverage.targetSha256, 'workflow', { id: 'checkout' });
+  assert.throws(() => verifyCbomCoverage(seal(wrongScopeCbom, coordinator.privateKey), missingObserver, verifying),
+    /CBOM workflow scope differs from signed workflow health/);
+  targetInventory.bom.metadata.properties.push(scopeProperty);
+  assert.throws(() => verifyCbomCoverage(seal(targetInventory, coordinator.privateKey), missingObserver, verifying),
+    /Workflow CBOM contains assets outside its declared services|Workflow CBOM includes services outside signed health/);
+  const unrelatedComponent = structuredClone(portableInventory);
+  unrelatedComponent.bom.components.push({ type: 'file', name: 'Unrelated target asset',
+    'bom-ref': cbomReference(coverage.targetSha256, 'artifact', hash('unrelated target artifact')) });
+  assert.throws(() => verifyCbomCoverage(seal(unrelatedComponent, coordinator.privateKey), missingObserver, verifying),
+    /Workflow CBOM contains assets outside its declared services/);
   assert.equal(pilotReview.cbomCoverage, undefined);
   const cbomFile = files('pilot-cbom.json', signedCbom);
   const cbomHealthFile = files('pilot-cbom-health.json', missingObserver);
@@ -2162,7 +2191,7 @@ try {
   await partnerApi('check', await probeInternal());
   const freshPostRecoveryHealth = await partnerApi('health-export');
   assert.equal(verifyHealth(freshPostRecoveryHealth).status, 'healthy');
-  const freshPostRecoveryInventory = await setup('cbom?format=signed', 'operator');
+  const freshPostRecoveryInventory = await setup(scopedCbomAction, 'operator');
   assert.equal(freshPostRecoveryInventory.status, 200);
   const freshPostRecoveryCbom = await freshPostRecoveryInventory.json();
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, preflights: pilotPreflights,

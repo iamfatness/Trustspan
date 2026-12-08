@@ -9,9 +9,35 @@ import { consumerBundles } from './trust-consumers.mjs';
 
 const property = (name, value) => ({ name: 'trustspan:' + name, value: String(value) });
 const conclusiveVerifier = new Set(['accepted', 'denied', 'rejected', 'policy-violation']);
+const workflowScopeProperty = 'trustspan:workflow-scope';
+const declaredAssetsProperty = 'trustspan:workflow-declared-assets';
 const asset = (name, reference, cryptoProperties, properties = []) =>
   ({ type: 'cryptographic-asset', name, 'bom-ref': reference, cryptoProperties, ...(properties.length && { properties }) });
 export const cbomReference = (scope, kind, value) => 'urn:trustspan:' + kind + ':' + hash({ scope, value });
+export const cbomWorkflowScope = bom => bom.metadata.properties.find(item => item.name === workflowScopeProperty)?.value;
+export const cbomWorkflowReference = (scope, id, version, policy, monitoringSince) =>
+  cbomReference(scope, 'workflow', { id, version, policy, monitoringSince });
+
+function scopedAssetRefs(services, components, dependencies) {
+  const refs = new Set();
+  const queue = services.flatMap(service => {
+    const declared = service.properties.find(item => item.name === declaredAssetsProperty);
+    const values = declared ? JSON.parse(declared.value) : [];
+    assert.ok(Array.isArray(values) && values.every(value => typeof value === 'string'), 'Invalid workflow asset declarations');
+    return [...(dependencies.get(service['bom-ref']) ?? []), ...values];
+  });
+  while (queue.length) {
+    const reference = queue.pop();
+    if (refs.has(reference)) continue;
+    const component = components.get(reference);
+    assert.ok(component, 'Workflow CBOM refers to an asset outside its inventory');
+    refs.add(reference);
+    queue.push(...(dependencies.get(reference) ?? []));
+    const material = component.cryptoProperties?.relatedCryptoMaterialProperties;
+    if (material?.algorithmRef) queue.push(material.algorithmRef);
+  }
+  return refs;
+}
 
 function algorithmAsset(scope, purpose, value, detail) {
   if (!value) return null;
@@ -113,10 +139,14 @@ export function cbomVerifierComponents(scope, verifiers, currentProbe, tokenSign
 }
 
 export function inventoryCbom(trust, topology, target, now = Date.now(), artifactInventory = { releases: [], truncated: false },
-  managedKeys = [], includePeerReceipts = false) {
+  managedKeys = [], includePeerReceipts = false, { workflowId = null } = {}) {
   const scope = trust.scope(target).selected.targetSha256;
-  const inventory = topology.map(target);
-  const workflows = trust.view(target, now).workflows;
+  const certificates = workflowId === null ? topology.map(target).certificates : [];
+  const workflows = trust.view(target, now, workflowId).workflows;
+  const scoped = workflowId !== null;
+  const selectedWorkflow = scoped ? workflows[0] : null;
+  const workflowScope = selectedWorkflow && cbomWorkflowReference(scope, selectedWorkflow.id, selectedWorkflow.version,
+    selectedWorkflow.policy, selectedWorkflow.monitoringSince);
   const ref = (kind, value) => cbomReference(scope, kind, value);
   const components = new Map();
   const dependencies = new Map();
@@ -124,6 +154,8 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
   const rows = [];
   const consumers = new Map();
   const managedVersions = new Map();
+  const managedSources = new Map();
+  const declarations = new Map();
   const mtlsReceipts = [];
   const tokenSignatures = workflows.some(workflow => Object.values(workflow.decisions ?? {}).some(rule => rule.profile === 'federated-session'));
 
@@ -152,7 +184,14 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
     dependencies.set(reference, uses);
   }
 
-  for (const item of inventory.certificates) addCertificate(item);
+  function recordDeclarations(pathRef, references) {
+    if (!scoped || !references.length) return;
+    const declared = declarations.get(pathRef) ?? new Set();
+    for (const reference of references) declared.add(reference);
+    declarations.set(pathRef, declared);
+  }
+
+  for (const item of certificates) addCertificate(item);
   for (const source of managedKeys) {
     const observation = source.observation;
     if (!observation) continue;
@@ -160,6 +199,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
     for (const version of observation.versions) {
       if (!version.fingerprint) continue;
       const reference = ref('managed-key', { source: source.id, version: version.version, fingerprint: version.fingerprint });
+      managedSources.set(reference, source);
       const algorithmRef = addAlgorithm('managed-signing-key', version.algorithm ?? observation.algorithm, {});
       components.set(reference, asset('Managed public key ' + reference.slice(-12), reference,
         { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key', algorithmRef } }, [
@@ -221,6 +261,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       services.push(app);
       if (ssh) {
         const projection = cbomSshComponents(scope, enrollment, fresh ? check.ssh : null, check.observedAt);
+        recordDeclarations(pathRef, projection.assets.map(component => component['bom-ref']));
         app.properties.push(...projection.properties);
         if (projection.uses.length) addUses(pathRef, projection.uses);
         for (const component of projection.assets) {
@@ -232,6 +273,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       }
       for (const bundle of bundles) {
         const reference = ref('trust-bundle', { digest: bundle.digest, members: bundle.members });
+        recordDeclarations(pathRef, [reference]);
         if (!components.has(reference)) {
           const component = asset('CA trust bundle ' + bundle.digest.slice(0, 12), reference,
             { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'credential' } });
@@ -266,6 +308,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
         }
       }
       const verifierProjection = cbomVerifierComponents(scope, verifiers, fresh && check.evidence, federated);
+      recordDeclarations(pathRef, verifierProjection.assets.map(component => component['bom-ref']));
       app.properties.push(...verifierProjection.properties);
       for (const component of verifierProjection.assets) components.set(component['bom-ref'], component);
       for (const { credential, reference } of verifierProjection.uses) {
@@ -282,7 +325,8 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       addUses(pathRef, [certificateRef, ...assets.map(component => component['bom-ref'])]);
     }
   }
-  const artifactReleases = artifactInventory.releases;
+  const artifactPath = ({ id, version, path }) => ref('workflow-path', { id, version, path });
+  const artifactReleases = scoped ? artifactInventory.releases.filter(({ workflow }) => consumers.has(artifactPath(workflow))) : artifactInventory.releases;
   function addFile(sha256) {
     const reference = ref('artifact', sha256);
     if (!components.has(reference)) components.set(reference, { type: 'file', name: 'Build artifact ' + reference.slice(-12),
@@ -290,8 +334,10 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
     return components.get(reference);
   }
   for (const { workflow, candidate, recovery, deployment } of artifactReleases) {
+    const paths = consumers.get(artifactPath(workflow)) ?? [];
     for (const [role, admission] of [['candidate', candidate], ['recovery', recovery]]) {
       const file = addFile(admission.sha256);
+      for (const pathRef of paths) recordDeclarations(pathRef, [file['bom-ref']]);
       file.properties.push(property('artifact-admission', [role, admission.reason, admission.observedAt].join(':')));
       if (!admission.signer) continue;
       const signer = ref('artifact-signer', admission.signer);
@@ -305,25 +351,40 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
     }
     if (!deployment?.sha256) continue;
     const file = addFile(deployment.sha256);
+    for (const pathRef of paths) recordDeclarations(pathRef, [file['bom-ref']]);
     file.properties.push(property('deployment-evidence', deployment.status + ':' + deployment.observedAt));
-    const workflowPath = ref('workflow-path', { id: workflow.id, version: workflow.version, path: workflow.path });
-    if (deployment.status === 'observed') for (const consumer of consumers.get(workflowPath) ?? []) addUses(consumer, [file['bom-ref']]);
+    if (deployment.status === 'observed') for (const consumer of paths) addUses(consumer, [file['bom-ref']]);
+  }
+  let reportedManagedKeys = managedKeys;
+  if (scoped) {
+    for (const service of services) {
+      const declared = declarations.get(service['bom-ref']);
+      if (declared) service.properties.push({ name: declaredAssetsProperty, value: JSON.stringify([...declared].sort()) });
+    }
+    const used = scopedAssetRefs(services, components, dependencies);
+    reportedManagedKeys = [...new Set([...used].map(reference => managedSources.get(reference)).filter(Boolean))];
+    for (const reference of components.keys()) {
+      if (used.has(reference)) continue;
+      components.delete(reference);
+      dependencies.delete(reference);
+    }
   }
   const covered = rows.filter(item => item.transport).length;
   const verifierChecks = rows.flatMap(row => row.verifiers);
   const sshRows = rows.filter(row => row.ssh);
   const coverage = { covered, required: rows.length, tlsRequired: rows.length - sshRows.length,
     sshRequired: sshRows.length, sshHostVerified: sshRows.filter(row => row.ssh.hostTrust === 'verified').length,
-    sshUserVerified: sshRows.filter(row => row.ssh.userTrust === 'accepted').length, inventoryCertificates: inventory.certificates.length,
+    sshUserVerified: sshRows.filter(row => row.ssh.userTrust === 'accepted').length, inventoryCertificates: certificates.length,
     verifierRequired: verifierChecks.length,
     verifierObserved: verifierChecks.filter(item => conclusiveVerifier.has(item.status)).length,
     releaseRecords: artifactReleases.length, releaseHistoryTruncated: artifactInventory.truncated,
-    managedKeySources: managedKeys.length, managedKeySourcesCurrent: managedKeys.filter(source => source.coverage === 'current').length };
+    managedKeySources: reportedManagedKeys.length, managedKeySourcesCurrent: reportedManagedKeys.filter(source => source.coverage === 'current').length };
   return { coverage, rows, artifactReleases, ...(includePeerReceipts && { mtlsReceipts }),
     bom: { $schema: 'https://cyclonedx.org/schema/bom-1.6.schema.json', bomFormat: 'CycloneDX',
     specVersion: '1.6', serialNumber: 'urn:uuid:' + randomUUID(), version: 1,
     metadata: { timestamp: new Date(now).toISOString(), properties: [property('profile', 'tls-x509'), property('profile', 'signed-verifier'),
       property('profile', 'signed-artifact-release'), property('target', scope),
+      ...(scoped ? [{ name: workflowScopeProperty, value: workflowScope }] : []),
       ...(tokenSignatures ? [property('profile', 'token-signature')] : []),
       ...(coverage.sshRequired ? [property('profile', 'ssh-access'), property('ssh-required-paths', coverage.sshRequired),
         property('ssh-host-verified', coverage.sshHostVerified), property('ssh-user-verified', coverage.sshUserVerified)] : []),
@@ -353,6 +414,17 @@ export function verifyCbom(payload, scope) {
   assert.equal(bom.metadata.timestamp, payload.at);
   const metadata = new Map(bom.metadata.properties.map(({ name, value }) => [name, value]));
   assert.equal(metadata.get('trustspan:target'), payload.targetSha256);
+  const workflowScope = cbomWorkflowScope(bom);
+  if (workflowScope !== undefined) {
+    assert.equal(bom.metadata.properties.filter(item => item.name === workflowScopeProperty).length, 1, 'Duplicate CBOM workflow scope');
+    assert.match(workflowScope, /^urn:trustspan:workflow:[a-f0-9]{64}$/, 'Invalid CBOM workflow scope');
+    const components = new Map(bom.components.map(item => [item['bom-ref'], item]));
+    const dependencies = new Map(bom.dependencies.map(item => [item.ref, item.dependsOn]));
+    const used = scopedAssetRefs(bom.services, components, dependencies);
+    const serviceRefs = new Set(bom.services.map(service => service['bom-ref']));
+    assert.ok(used.size === bom.components.length && [...dependencies.keys()].every(ref => used.has(ref) || serviceRefs.has(ref)),
+      'Workflow CBOM contains assets outside its declared services');
+  }
   assert.equal(metadata.get('trustspan:required-paths'), String(bom.services.length));
   const states = bom.services.map(service => service.properties.find(item => item.name === 'trustspan:tls-coverage')?.value);
   assert.ok(states.every(state => ['observed', 'unknown', 'not-applicable'].includes(state)), 'Missing TLS coverage classification');
@@ -377,6 +449,7 @@ export function verifyCbom(payload, scope) {
   }
   return { kind: payload.kind, targetSha256: payload.targetSha256, environment: payload.environment,
     at: payload.at, required: bom.services.length, covered, tlsUnknown: states.filter(state => state === 'unknown').length,
+    ...(workflowScope !== undefined && { workflowScope }),
     ...(ssh.length && { sshRequired: ssh.length, sshHostVerified, sshUserVerified }),
     bomSha256: hash(bom) };
 }

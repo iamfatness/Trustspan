@@ -703,11 +703,15 @@ curl -fsS -H "Authorization: Bearer $TRUSTSPAN_TOKEN" \
 node src/trust-verify.mjs trust-cbom cbom-evidence.json verification.json
 ```
 
-For a workflow coverage review, download **Workflow health** as signed evidence immediately before exporting the signed CBOM. The reviewer checks each enrolled path and observer against signed health, including its TLS classification, cipher suite, server public key, certificate signature, and key establishment when observed. SSH verification checks the configured host and user CA pins, host verification, and user certificate acceptance separately. Only fresh verified use creates runtime dependency links. A rejected user certificate remains visible as tested. The review reports the support group and Unknown coverage for each path. If an observation changed between downloads, capture both exports again. [TO-12 acceptance](trust-observability-spec.md#functional-requirements)
+For a workflow coverage review, download **Workflow health** as signed evidence immediately before exporting the signed CBOM. Set `TRUSTSPAN_WORKFLOW` to the confirmed workflow ID to export its required paths and observers. The scoped export includes material observed or declared on those paths and artifact records bound to the same workflow revision. The reviewer checks the signed scope, including the active policy and monitoring session, and verifies that the inventory contains exactly the services in the signed workflow health. A live pilot handoff requires this workflow-scoped export. [TO-12 acceptance](trust-observability-spec.md#functional-requirements)
 
 ```sh
+curl -fsS -H "Authorization: Bearer $TRUSTSPAN_TOKEN" \
+  "$TRUSTSPAN_ORIGIN/api/v1/trust-settings/$TRUSTSPAN_TARGET/cbom?format=signed&workflow=$TRUSTSPAN_WORKFLOW" > cbom-evidence.json
 node src/trust-cbom-coverage.mjs cbom-evidence.json workflow-health.json verification.json
 ```
+
+The review checks the TLS classification, cipher suite, server public key, certificate signature, and key establishment when observed. SSH verification checks the configured host and user CA pins, host verification, and user certificate acceptance separately. Only fresh verified use creates runtime dependency links. A rejected user certificate remains visible as tested. The review reports the support group and Unknown coverage for each path. If an observation changed between downloads, capture both exports again.
 
 To replay the SSH review with fixture evidence, download `ssh-workflow.json` or `ssh-host-ca.json` from the `trustspan-ssh-workflow` CI artifact. Export `.recovered.inventory`, `.recovered.report`, and `.verification` into the three input files. Use the `hostRejected`, `userRejected`, or `declared` snapshot where present to compare coverage before recovery.
 
