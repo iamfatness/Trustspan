@@ -62,7 +62,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist "$RUNNER_TEMP/cli"
           image="trustspan-coordinator:$RELEASE_VERSION"
-          docker build --platform linux/amd64 -f deploy/coordinator.Dockerfile -t "$image" .
+          docker build --platform linux/amd64 --build-arg "SOURCE_REVISION=$GITHUB_SHA" -f deploy/coordinator.Dockerfile -t "$image" .
           docker save "$image" | gzip -n > "dist/trustspan-coordinator-$RELEASE_VERSION-linux-amd64.tar.gz"
           helm package deploy/chart --version "$RELEASE_VERSION" --app-version "$RELEASE_VERSION" --destination dist
           git archive "$GITHUB_SHA" LICENSE THIRD_PARTY_NOTICES.md README.md console docs fixtures policies schemas src package.json package-lock.json \
@@ -84,6 +84,7 @@ jobs:
           (
             cd "$RUNNER_TEMP/cli"
             npm version "$RELEASE_VERSION" --no-git-tag-version --ignore-scripts --allow-same-version
+            printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
             npm sbom --package-lock-only --sbom-format=spdx > "$GITHUB_WORKSPACE/dist/trustspan-cli.spdx.json"
             zip -Xqr "$GITHUB_WORKSPACE/dist/trustspan-cli-$RELEASE_VERSION.zip" .
           )
@@ -254,7 +255,7 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/installed-partner-outage.json,dst=/installed-partner-outage.json,readonly" \
             --workdir /kit --entrypoint sh "trustspan-coordinator:$RELEASE_VERSION" -ec '
               node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-authorized-pilot-order
-              node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-authorized-pilot-order
+              node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-coordinator-build
               node test/control/verify-rsa-matrix.mjs /rsa "$1"
               node test/control/verify-delegated-action.mjs /proof/delegated-agent-action.json "$1" --require-verifier-receipts
               node test/control/verify-reload-drill.mjs /proof/process-reload-drill.json "$1"

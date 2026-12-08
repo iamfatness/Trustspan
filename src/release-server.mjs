@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { caRetirementPreview } from './ca-retirement.mjs';
+import { readCoordinatorBuild } from './coordinator-build.mjs';
 import { evidenceKeyId, openSignedEnvelope, rsaRetirementProfile } from './operator-evidence.mjs';
 import { reconcileArgo } from './release-argo.mjs';
 import { loadConfig } from './release-config.mjs';
@@ -101,7 +102,7 @@ assert.equal(Boolean(certFile), Boolean(keyFile), 'Supply both TLS credential fi
 assert.ok(host === '127.0.0.1' || (oidc && certFile), 'Container ingress requires an OIDC configuration and TLS');
 const store = new ReleaseStore(dbPath, targets);
 store.db.exec(inventorySchema);
-const trust = new TrustOperations(store.db, targets);
+const trust = new TrustOperations(store.db, targets, readCoordinatorBuild());
 const topology = new TrustTopology(trust, target => getInventory(store.db, targets.get(target)));
 trust.topology = topology;
 const graph = new TrustGraph(trust, topology, store);

@@ -128,6 +128,9 @@ helm lint "$chart_path" "${chart[@]}"
 "${kube[@]}" rollout status deployment/issuer --timeout=120s
 helm upgrade --install coordinator "$chart_path" --kube-context "$context" --namespace "$ns" "${chart[@]}"
 "${kube[@]}" rollout status deployment/coordinator --timeout=120s
+if [[ -n "${TRUSTSPAN_IMAGE_ARCHIVE:-}" && -n "${GITHUB_SHA:-}" ]]; then
+  test "$("${kube[@]}" exec deployment/coordinator -- cat /app/SOURCE_COMMIT)" = "$GITHUB_SHA"
+fi
 "${kube[@]}" get pvc coordinator -o json | jq -e '.status.phase == "Bound"'
 if "${kube[@]}" auth can-i --quiet --as="system:serviceaccount:$ns:coordinator" get secrets; then
   echo 'Report-only coordinator service account can read Secrets' >&2

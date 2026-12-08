@@ -25,9 +25,10 @@ const incidentScope = event => event.affected ?? event.findings.map(item =>
 export class TrustOperations {
   #dueNotifications;
 
-  constructor(db, targets) {
+  constructor(db, targets, coordinatorBuild) {
     this.db = db;
     this.targets = targets;
+    this.coordinatorBuild = coordinatorBuild;
     this.outcomes = new TrustOutcomes(db);
     this.decisions = new TrustDecisions(db);
     this.consumers = new TrustConsumers(db);
@@ -635,6 +636,7 @@ export class TrustOperations {
     this.db.prepare('INSERT INTO trust_incident_events VALUES (?,?,?)').run(scope, workflow.id, JSON.stringify(incident));
     this.db.prepare('INSERT OR IGNORE INTO trust_incident_checks VALUES (?,?,?)').run(scope, hash(incident), JSON.stringify({
       version: workflow.version, policy: workflow.policy, since: workflow.monitoringSince, maxAgeSeconds: workflow.maxAgeSeconds,
+      ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }),
       successCriterion: workflow.successCriterion, ...health,
     }));
     if (sameFindings) return;
@@ -919,6 +921,7 @@ export class TrustOperations {
     return seal({ schemaVersion: 1, kind: 'workflow-health', targetSha256: scope.selected.targetSha256,
       workflow: id, version: workflow.version, policy: workflow.policy, since: workflow.monitoringSince, at: date(now),
       maxAgeSeconds: workflow.maxAgeSeconds, successCriterion: workflow.successCriterion,
+      ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }),
       ...(workflow.telemetry?.length && { requiredTelemetry: workflow.telemetry }),
       incident: incident ? { id: incident.id, open: incident.open } : null,
       ...this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince) }, scope.privateKey);
