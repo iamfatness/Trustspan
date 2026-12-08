@@ -134,10 +134,10 @@ The candidate install workflow enrolls checkout on a disposable Kubernetes clust
 After the install check passes, download the `trustspan-staging-incident-routing` workflow artifact. The offline verifier matches the receiver signatures to the destination receipts in the signed incident. It checks the source commit, the support group, the incident and delivery IDs, and the pending and recovered states. This exercises owned staging with a test receiver. Customer delivery requires its own evidence. [Partner pilot handoff](partner-order-pilot.md#hand-off-the-offline-review)
 
 ```sh
-node test/control/staging-incident-routing.mjs verify /path/to/staging-incident-routing.json "$(cat /path/to/SOURCE_COMMIT)" --require-handoff
+node test/control/staging-incident-routing.mjs verify /path/to/staging-incident-routing.json "$(cat /path/to/SOURCE_COMMIT)" --require-incident-window
 ```
 
-For archived packets, use `--require-ownership-change` for the ServiceNow ownership drill or `--require-fallback` for the retry drill. Omit the flag for primary-only archives.
+The current verifier also matches the installed coordinator's signed incident window to all three opening and recovery records. For archived packets, use `--require-handoff`, `--require-ownership-change`, or `--require-fallback` according to the drills present. Omit the flag for primary-only archives.
 
 ## Verify a graph source refresh
 

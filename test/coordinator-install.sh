@@ -202,6 +202,7 @@ if [[ -n "${TRUSTSPAN_ROUTING_EVIDENCE:-}" ]]; then
   cp "$state/workflow-pending.json" "$state/workflow-recovered.json" "$state/routing-fallback/"
   NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs refresh-owner "$state" 28788
   routing_drill --successor
+  NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs incident-window "$state" 28788
   "${kube[@]}" logs deployment/issuer > "$state/receiver-receipts.jsonl"
   node test/control/staging-incident-routing.mjs assemble "$state" "$GITHUB_SHA" > "$TRUSTSPAN_ROUTING_EVIDENCE"
 fi
