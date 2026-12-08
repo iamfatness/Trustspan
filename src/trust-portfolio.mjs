@@ -43,7 +43,9 @@ function reviewIncidents(documents, coverage, scope, { from, to }, incidentWindo
     const recovered = Boolean(incident.verifiedRecoveryAt && incident.verifiedRecoveryAt <= to);
     return { id: incident.incident, openedAt: incident.openedAt, recovered,
       ...(incidentWindow?.includesCarryIn && { carriedIn }),
-      verifiedRecoveryAt: recovered ? incident.verifiedRecoveryAt : null, recoveryMs: recovered ? incident.recoveryMs : null,
+      verifiedRecoveryAt: recovered ? incident.verifiedRecoveryAt : null,
+      openingCutoffVerified: incident.openingCutoffVerified,
+      recoveryMs: recovered && incident.openingCutoffVerified ? incident.recoveryMs : null,
       evidenceSha256: incident.evidenceSha256 };
   }).sort((a, b) => a.openedAt.localeCompare(b.openedAt) || a.id.localeCompare(b.id));
 }
@@ -113,6 +115,7 @@ export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncid
   if (requireCarryIn) assert.equal(carryInWindows, workflows.length, 'Every workflow requires signed carry-in coverage');
   const incidents = workflows.flatMap(row => row.incidents ?? []);
   const verifiedIncidents = incidents.filter(incident => incident.recovered);
+  const unresolvedInSubmittedEvidence = incidents.length - verifiedIncidents.length;
   const measuredTimes = verifiedIncidents.map(incident => incident.recoveryMs).filter(value => value !== null).sort((a, b) => a - b);
   const midpoint = Math.floor(measuredTimes.length / 2);
   const medianRecoveryMs = !measuredTimes.length ? null : measuredTimes.length % 2 ? measuredTimes[midpoint] :
@@ -141,10 +144,11 @@ export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncid
   }
   return { schemaVersion: 1, kind: 'workflow-portfolio-review', evidenceClass, evidenceClassSource: 'reviewer-declared', window,
     coverage: { requiredPairs, coveredPairs, coveredPercent: coveredPairs * 100 / requiredPairs },
-    incidents: { reportingWorkflows: workflows.filter(row => row.incidents !== null).length, verifiedWindows, records: incidents.length,
-      ...(carryInWindows > 0 && { carryInWindows, carriedIn: incidents.filter(row => row.carriedIn).length,
+    incidents: { reportingWorkflows: workflows.filter(row => row.incidents !== null).length, verifiedWindows, carryInWindows, records: incidents.length,
+      ...(carryInWindows > 0 && { carriedIn: incidents.filter(row => row.carriedIn).length,
         openedWithinWindow: incidents.filter(row => !row.carriedIn).length }),
-      recoveredWithinWindow: verifiedIncidents.length, unresolvedAtWindowEnd: incidents.length - verifiedIncidents.length,
+      recoveredWithinWindow: verifiedIncidents.length, unresolvedInSubmittedEvidence,
+      unresolvedAtWindowEnd: carryInWindows === workflows.length ? unresolvedInSubmittedEvidence : null,
       recoveryTimingSamples: measuredTimes.length, medianRecoveryMs },
     transition, workflows };
 }
