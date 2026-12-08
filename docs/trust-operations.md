@@ -676,7 +676,7 @@ Give the three exports to the reviewer, who uses the trusted verification file f
 node src/trust-graph-source-review.mjs mesh-east verification.json baseline.json expired.json restored.json
 ```
 
-The review verifies the signatures, the original receipt at expiry, and a new complete receipt after expiry. It identifies relationships retained by that source through the three captures. Record the adapter revision, environment class, and responder findings with the review.
+The review verifies the source signer, the original receipt at expiry, and a new complete receipt after expiry. Use a query that traverses a relationship supplied by the adapter before expiry and after refresh. For each matching consumer or dependency, the output preserves the route, support owner, and confidence at all three checkpoints. Independent evidence can keep a match confirmed when the adapter goes stale. Record the adapter revision, environment class, and responder findings with the review. [Adapter acceptance](trust-observability-spec.md#functional-requirements)
 
 ### Export the cryptographic inventory
 
