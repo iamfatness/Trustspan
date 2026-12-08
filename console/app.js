@@ -1,4 +1,4 @@
-import { mountTrustSettings } from './trust-settings.js';
+import { discoveryStatusSummary, mountTrustSettings } from './trust-settings.js';
 
 const byId = id => document.getElementById(id);
 let token = '';
@@ -1982,10 +1982,14 @@ function paintTrustHealth(targets, rollouts, availableReleases) {
       const discover = put(heading, 'form', '');
       trustAction(discover, 'Refresh discovery', credential => request('/' + row.target + '/discover', credential, {}, workflowRoute));
     }
-    const status = row.discovery.refreshing ? 'Refreshing Dynatrace and ServiceNow…' : row.discovery.error ??
-      (row.snapshot ? 'Last discovery ' + new Date(row.snapshot.refreshedAt).toLocaleString() :
-        row.discovery.configured ? 'Waiting for the first discovery run.' : 'Dynatrace and ServiceNow are not configured for this target.');
-    put(section, 'p', status, 'meta');
+    put(section, 'p', discoveryStatusSummary(row.discovery), 'meta');
+    if (row.discovery.configured || row.discovery.snapshotAt) {
+      const report = put(section, 'form', '', 'trust-form');
+      trustAction(report, 'Download signed discovery health', async credential => {
+        const evidence = await request('/' + row.target + '/discovery-health', credential, undefined, workflowRoute);
+        if (credential === token && view === 'trust-health') downloadTrustRecord(row.target + '-discovery-health', evidence);
+      }, false);
+    }
     for (const workflow of row.workflows) {
       const rotationTargets = targets.flatMap(item => {
         const reviewed = item.workflows.find(candidate => candidate.id === workflow.id);

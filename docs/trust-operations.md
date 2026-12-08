@@ -1236,6 +1236,20 @@ The incident metrics show when the operator acknowledged the incident and record
 
 To include reverse impact, open the same workflow’s [Directed trust graph](#trace-directed-trust-across-service-boundaries). Within the same freshness window, trace **Consumers** for the TLS certificate observed on the affected partner path and export the signed query. Add `--consumer-impact consumer-impact.json` alongside the two CBOM files. The reviewer checks the approved route and ownership, the monitoring session, and the post-recovery partner probe or a newer check from the same observer. The report includes the probe digest, matched consumers, owners, evidence confidence and coverage gaps. [P0 pilot qualification](must-have-features.md#run-the-qualification-in-order)
 
+### Verify discovery freshness offline
+
+In **Trust health**, check the discovery status above the target's workflows. The console shows the latest successful topology snapshot and the most recent failed refresh. It retains both across coordinator restarts. When Dynatrace and ServiceNow reads succeed but trace coverage is unavailable, the topology reports partial coverage.
+
+A failed refresh leaves the last accepted topology visible with stale coverage. A snapshot from a prior connection configuration is also stale. The coordinator expires a snapshot after twice the configured refresh interval. A snapshot saved before discovery status was recorded shows Unknown freshness until a successful refresh supplies the evidence.
+
+Select **Download signed discovery health** as an enrolled target reviewer or operator. Use the target's independently supplied verification configuration.
+
+```sh
+node src/trust-verify.mjs trust-discovery-health discovery-health.json verification.json
+```
+
+The report includes the target digest, capture time, refresh interval, accepted snapshot digest, last failed attempt, and coverage reason. It records what the coordinator accepted and gives the reviewer the retained snapshot's identity. The report contains no provider credentials or raw responses. [Deployment health requirement](next-major-release-plan.md#enterprise-maturity-work) · [TO-01 and TO-05 acceptance](trust-observability-spec.md#functional-requirements)
+
 ### Measure workflow coverage offline
 
 Download the signed workflow-health export and the trusted verification configuration for its target. Use the same command before a pilot fault and after its recovery.

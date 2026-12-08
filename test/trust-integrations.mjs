@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { discoveryWorker } from '../src/trust-integrations.mjs';
@@ -14,10 +17,16 @@ const discoveries = [];
 const attempts = [];
 const inFlight = new Map();
 let writable = true;
+const workerDatabase = new DatabaseSync(':memory:');
+const workerTrust = new TrustOperations(workerDatabase, new Map(targets.map(id => [id, { selected: { targetSha256: id } }])));
 const worker = discoveryWorker({
   tick: target => scans.push(target),
   bindings: () => ({}),
-  discover: target => discoveries.push(target),
+  recordDiscoveryAttempt(target, ...attempt) {
+    discoveries.push(target);
+    return workerTrust.recordDiscoveryAttempt(target, ...attempt);
+  },
+  discoveryRecord: target => workerTrust.discoveryRecord(target),
   hasDueNotifications: target => due.has(target),
   async deliver(target) {
     assert.ok(!inFlight.has(target), 'One target cannot run overlapping delivery batches');
@@ -65,6 +74,55 @@ due.add('north');
 await worker.tick();
 assert.equal(scans.length, beforeHold);
 assert.equal(attempts.length, 6, 'A held coordinator cannot start another batch');
+workerDatabase.close();
+
+const directory = mkdtempSync(join(tmpdir(), 'trustspan-discovery-health-'));
+const databasePath = join(directory, 'discovery.sqlite');
+const workflowTargets = new Map([['north', { selected: { targetSha256: 'north' } }], ['south', { selected: { targetSha256: 'south' } }]]);
+let settings = { ...config };
+let failRefresh = false;
+let partial = false;
+let healthDb = new DatabaseSync(databasePath);
+const workerFor = database => discoveryWorker(new TrustOperations(database, workflowTargets), () => workflowTargets.keys(),
+  () => settings, () => true, async () => {
+    if (failRefresh) throw new Error('Provider returned sensitive response text');
+    return { topology: [], spans: [], cmdb: [], relationships: [],
+      ...(partial && { traceCoverage: { status: 'unknown', reason: 'unavailable' } }) };
+  });
+try {
+  let current = workerFor(healthDb);
+  assert.deepEqual(current.status('north').coverage, { status: 'unknown', reason: 'no-snapshot' });
+  const baseline = await current.refresh('north');
+  assert.equal(current.status('north').success.at, baseline.refreshedAt);
+  assert.equal(current.status('north').coverage.status, 'current');
+  assert.deepEqual(current.status('north', Date.parse(baseline.refreshedAt) + 120_000).coverage,
+    { status: 'stale', reason: 'snapshot-expired' });
+  failRefresh = true;
+  await assert.rejects(current.refresh('north'), /^Error: Discovery failed/);
+  const failed = current.status('north');
+  assert.equal(failed.snapshotAt, baseline.refreshedAt);
+  assert.deepEqual(failed.coverage, { status: 'stale', reason: 'refresh-failed' });
+  healthDb.close();
+  healthDb = new DatabaseSync(databasePath);
+  current = workerFor(healthDb);
+  assert.deepEqual(current.status('north'), failed, 'A fresh coordinator reads the same durable failed refresh');
+  assert.equal(current.status('south').failure, null, 'Failure is scoped to the affected target');
+  settings = { ...config, revision: 'another enrollment' };
+  const changed = current.status('north');
+  assert.equal(changed.lastAttempt, null);
+  assert.deepEqual(changed.coverage, { status: 'stale', reason: 'configuration-changed' });
+  failRefresh = false;
+  partial = true;
+  await current.refresh('north');
+  assert.deepEqual(current.status('north').coverage, { status: 'partial', reason: 'unavailable' });
+  partial = false;
+  await current.refresh('north');
+  assert.equal(current.status('north').coverage.status, 'current');
+  assert.equal(current.status('north').failure.at, failed.failure.at, 'Recovery preserves the most recent failure time');
+} finally {
+  healthDb.close();
+  rmSync(directory, { recursive: true, force: true });
+}
 
 const db = new DatabaseSync(':memory:');
 try {

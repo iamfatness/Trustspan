@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { discoverWorkflows, fetchDiscovery } from './trust-discovery.mjs';
-import { identifier } from './release-state.mjs';
+import { hash, identifier } from './release-state.mjs';
+import { seal } from './operator-evidence.mjs';
+import { discoveryCoverage, discoveryFailure, discoveryHealthKind } from './trust-discovery-health.mjs';
 import { normalizeIncidentOrigin, validateIncidentBackup } from './trust-notification-status.mjs';
 
 const parallelDeliveryTargets = 4;
+const discoveryRevision = config => config ? hash({ revision: config.revision ?? null, refreshSeconds: config.refreshSeconds,
+  entries: config.entries, bindings: config.bindings ?? null, dynatrace: config.dynatrace ?? null, serviceNow: config.serviceNow ?? null }) : null;
 
 export function loadTrustIntegrations(filename, targets) {
   const integrations = new Map();
@@ -38,7 +42,6 @@ export function loadTrustIntegrations(filename, targets) {
 
 export function discoveryWorker(trust, targetIds, integration, writable, collect = fetchDiscovery) {
   const active = new Map();
-  const states = new Map();
   const delivering = new Set();
   let deliveryCursor = 0;
   let deliveryDeferred = false;
@@ -47,26 +50,43 @@ export function discoveryWorker(trust, targetIds, integration, writable, collect
     assert.ok(writable(), 'Restored coordinator is in reconcile-only mode');
     const config = integration(target);
     assert.ok(config, 'Configure Dynatrace and ServiceNow for this target');
-    const operation = (async () => {
+    const revision = discoveryRevision(config);
+    const isCurrent = () => writable() && discoveryRevision(integration(target)) === revision;
+    const operation = Promise.resolve().then(async () => {
       try {
         const data = await collect(config, { env: config.env ?? process.env });
-        assert.ok(writable(), 'Restored coordinator is in reconcile-only mode');
-        if (integration(target)?.revision !== config.revision) return null;
+        if (!isCurrent()) return null;
         const bindings = { ...config.bindings, ...trust.bindings(target) };
         const resolved = data.resolvedEntry ? { ...config, entries: [data.resolvedEntry], bindings } : { ...config, bindings };
         const previous = data.traceCoverage ? trust.rawDiscovery(target) : null;
-        const graph = trust.discover(target, discoverWorkflows(resolved, data, previous));
-        states.set(target, { lastAttempt: Date.now(), error: null });
-        return graph;
+        return trust.recordDiscoveryAttempt(target, revision, discoverWorkflows(resolved, data, previous));
       } catch {
-        states.set(target, { lastAttempt: Date.now(), error: 'Discovery failed. Check connector access, query results, and configured scope.' });
-        throw new Error(states.get(target).error);
+        if (isCurrent()) trust.recordDiscoveryAttempt(target, revision, null);
+        throw new Error(discoveryFailure);
       } finally {
         active.delete(target);
       }
-    })();
+    });
     active.set(target, operation);
     return operation;
+  }
+  function health(target, config, now) {
+    const revision = discoveryRevision(config);
+    const { snapshotAt, attempts } = trust.discoveryRecord(target);
+    const project = attempt => {
+      if (!attempt) return null;
+      const { configuration, ...value } = attempt;
+      return { ...value, currentConfiguration: configuration === revision };
+    };
+    const success = project(attempts?.success);
+    const failure = project(attempts?.failure);
+    const successfulAt = success?.currentConfiguration ? success.at : null;
+    const failedAt = failure?.currentConfiguration ? failure.at : null;
+    const lastAttempt = [successfulAt, failedAt].filter(Boolean).sort().at(-1) ?? null;
+    const lastResult = lastAttempt === null ? null : failedAt === successfulAt ? attempts.latest :
+      lastAttempt === successfulAt ? 'succeeded' : 'failed';
+    const result = { refreshSeconds: config?.refreshSeconds ?? null, snapshotAt, success, failure, lastAttempt, lastResult };
+    return { ...result, coverage: discoveryCoverage(result, new Date(now).toISOString()) };
   }
   function dispatch(targets) {
     // Advance past each examined target so a busy target cannot monopolize the next free slot.
@@ -85,13 +105,19 @@ export function discoveryWorker(trust, targetIds, integration, writable, collect
   return {
     refresh,
     reconfigure(target) {
-      states.delete(target);
       if (!active.has(target)) void refresh(target).catch(() => {});
     },
-    status(target) {
-      const value = states.get(target);
-      return { configured: Boolean(integration(target)), refreshing: active.has(target),
-        lastAttempt: value ? new Date(value.lastAttempt).toISOString() : null, error: value?.error ?? null };
+    status(target, now = Date.now()) {
+      const config = integration(target);
+      const record = health(target, config, now);
+      return { ...record, configured: Boolean(config), refreshing: active.has(target),
+        error: record.lastResult === 'failed' ? discoveryFailure : null };
+    },
+    report(target, now = Date.now()) {
+      const scope = trust.scope(target);
+      return seal({ schemaVersion: 1, kind: discoveryHealthKind, at: new Date(now).toISOString(),
+        targetSha256: scope.selected.targetSha256, ...health(target, integration(target), now),
+        ...(trust.coordinatorBuild && { coordinatorBuild: trust.coordinatorBuild }) }, scope.privateKey);
     },
     async tick() {
       if (!writable()) return;
@@ -104,7 +130,7 @@ export function discoveryWorker(trust, targetIds, integration, writable, collect
           const config = integration(target);
           trust.tick(target);
           if (!config) continue;
-          const due = (states.get(target)?.lastAttempt ?? 0) + config.refreshSeconds * 1000;
+          const due = (Date.parse(health(target, config, Date.now()).lastAttempt) || 0) + config.refreshSeconds * 1000;
           if (Date.now() >= due) void refresh(target).catch(() => {});
           if (config.notifications && !delivering.has(target) && trust.hasDueNotifications(target)) row.notifications = config.notifications;
         } catch {

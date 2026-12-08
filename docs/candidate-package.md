@@ -95,6 +95,16 @@ RC 23 includes notification isolation and CertCentral-specific setup. Slow deliv
 
 RC 25 adds existing-issuer certificate deployment and rollback on dedicated NGINX and Apache listeners, first-time Vault and CertCentral issuance, custom Cloudflare edge inventory, and scheduled renewal approvals for Vault and CertCentral. The included BIG-IP, Cloudflare Legacy edge, Application Gateway v2, and API Management deployment profiles exercise approval, read-back, signed client observations and rollback using provider-response fixtures. Appliance and tenant qualification remains open. [Certificate deployment plan](certificate-deployment-plan.md)
 
+## Verify discovery freshness
+
+The `discovery-health` fixture in the release evidence shows successful Dynatrace and ServiceNow discovery, a trace outage with partial coverage, a ServiceNow outage with stale retained topology, the same stale topology after restarting the coordinator, and a successful refresh. Verify the five coordinator-signed captures with their public verification configuration. [Discovery health in the console](trust-operations.md#verify-discovery-freshness-offline)
+
+```sh
+for checkpoint in baseline partial failed restarted restored; do
+  node src/trust-verify.mjs trust-discovery-health "discovery-health/$checkpoint.json" discovery-health/verification.json
+done
+```
+
 ## Verify the partner outage in a candidate package
 
 Current fixtures include the coordinator's signed incident window from baseline through recovery. The verifier checks the approved incident and its closure, plus a passing signed control application outcome at each checkpoint.

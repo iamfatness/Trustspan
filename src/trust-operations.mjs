@@ -61,6 +61,7 @@ export class TrustOperations {
     this.notificationStatus = new TrustNotificationStatus(db);
     this.db.exec(
       'CREATE TABLE IF NOT EXISTS trust_discovery (scope TEXT PRIMARY KEY, document TEXT NOT NULL);' +
+      'CREATE TABLE IF NOT EXISTS trust_discovery_attempts (scope TEXT PRIMARY KEY, document TEXT NOT NULL);' +
       'CREATE TABLE IF NOT EXISTS trust_ci_bindings (scope TEXT NOT NULL, entity TEXT NOT NULL, ci TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL,' +
       ' PRIMARY KEY (scope,entity));' +
       'CREATE TABLE IF NOT EXISTS trust_workflows (scope TEXT NOT NULL, id TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(scope,id));' +
@@ -127,6 +128,27 @@ export class TrustOperations {
   rawDiscovery(target) {
     return parsed(this.db.prepare('SELECT document FROM trust_discovery WHERE scope=?')
       .get(this.scope(target).selected.targetSha256));
+  }
+
+  discoveryRecord(target) {
+    const scope = this.scope(target).selected.targetSha256;
+    const snapshotAt = this.db.prepare("SELECT json_extract(document,'$.refreshedAt') AS at FROM trust_discovery WHERE scope=?").get(scope)?.at ?? null;
+    const attempts = parsed(this.db.prepare('SELECT document FROM trust_discovery_attempts WHERE scope=?').get(scope));
+    return { snapshotAt, attempts };
+  }
+
+  recordDiscoveryAttempt(target, configuration, graph, now = Date.now()) {
+    return this.transaction(() => {
+      const { attempts } = this.discoveryRecord(target);
+      const snapshot = graph ? this.discover(target, graph, now) : null;
+      const attempt = { configuration, at: date(now) };
+      const current = snapshot ? { ...attempts, success: { ...attempt, snapshotSha256: hash(snapshot),
+        traceGap: snapshot.traceCoverage?.reason ?? null }, latest: 'succeeded' } :
+        { ...attempts, failure: attempt, latest: 'failed' };
+      this.db.prepare('INSERT INTO trust_discovery_attempts VALUES (?,?) ON CONFLICT(scope) DO UPDATE SET document=excluded.document')
+        .run(this.scope(target).selected.targetSha256, JSON.stringify(current));
+      return snapshot;
+    });
   }
 
   snapshot(target) {
