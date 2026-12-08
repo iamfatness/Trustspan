@@ -4,8 +4,26 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { consumerAssociation } from './trust-consumers.mjs';
+import { consumerAssociation, currentConsumerStage } from './trust-consumers.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
+
+function runtimeCheckpoint(row, context, kind, previousDigest, replacementDigest) {
+  const current = stage => currentConsumerStage(row, stage, context) ? row.stages[stage].event : null;
+  const loaded = current('loaded');
+  const exercised = current('exercised');
+  const previous = consumerAssociation(row, previousDigest, context, kind);
+  const previousStages = (previous?.matching ?? []).filter(({ stage }) => current(stage)).map(({ stage }) => stage);
+  const exactReplacement = row.status === 'ready' && loaded?.digest === replacementDigest && exercised?.digest === replacementDigest;
+  let status = 'runtime-unknown';
+  if (previousStages.length) status = 'previous-material-observed';
+  else if (exactReplacement) status = 'replacement-verified';
+  else if (loaded?.digest === replacementDigest) status = 'replacement-use-unverified';
+  else if (loaded?.digest || exercised?.digest) status = 'replacement-unverified';
+  return { status, previousStages,
+    loaded: loaded?.digest ? { digest: loaded.digest, at: loaded.stateAt } : null,
+    exercised: exercised?.digest ? { digest: exercised.digest, at: exercised.stateAt } : null,
+    ...(previous && { declaredPrevious: previous.declared }) };
+}
 
 export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
   requireShape(plan, ['schemaVersion', 'workflow', 'version', 'policy', 'consumer', 'previousDigest', 'replacementDigest']);
@@ -28,11 +46,12 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
   }
   assert.equal(before.since, after.since, 'Consumer reports span different monitoring sessions');
   assert.equal(before.maxAgeSeconds, after.maxAgeSeconds, 'Consumer freshness changed during the review');
+  assert.deepEqual(before.consumers.map(row => row.rule), after.consumers.map(row => row.rule),
+    'The enrolled consumer cohort changed between checkpoints');
   assert.ok(before.at < after.at, 'Supply the before and after checkpoints in order');
   const previous = consumer(before, plan.consumer);
   const current = consumer(after, plan.consumer);
   assert.ok(previous && current, 'The selected consumer is missing from a signed checkpoint');
-  assert.deepEqual(previous.rule, current.rule, 'The selected consumer enrollment changed');
   assert.equal(previous.status, 'loaded-different-digest', 'The earlier checkpoint must show a distributed replacement awaiting load');
   assert.equal(current.status, 'ready', 'The replacement must be issued, distributed, loaded and exercised');
   for (const stage of ['issued', 'distributed']) {
@@ -81,6 +100,21 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
   assert.ok(!consumerAssociation(current, plan.previousDigest, { ...after, at: newImpact.at }, kind)?.observed,
     'The previous digest is still observed after reload');
 
+  const beforeContext = { ...before, at: oldImpact.at };
+  const afterContext = { ...after, at: newImpact.at };
+  const afterById = new Map(after.consumers.map(row => [row.rule.id, row]));
+  const location = (path, observer) => JSON.stringify([path, observer ?? null]);
+  const supportGroups = new Map([...oldImpact.matches, ...newImpact.matches].map(match =>
+    [location(match.path.id, match.vantage), match.owner?.id ?? null]));
+  const consumerProgress = before.consumers.filter(row =>
+    consumerAssociation(row, plan.previousDigest, beforeContext, kind) ||
+    consumerAssociation(afterById.get(row.rule.id), plan.previousDigest, afterContext, kind))
+    .map(row => {
+      const { id, path, vantage, store, refresh } = row.rule;
+      return { id, path, observer: vantage, store, refresh, supportGroup: supportGroups.get(location(path, vantage)) ?? null,
+        before: runtimeCheckpoint(row, beforeContext, kind, plan.previousDigest, plan.replacementDigest),
+        after: runtimeCheckpoint(afterById.get(id), afterContext, kind, plan.previousDigest, plan.replacementDigest) };
+    });
   const lag = (start, end) => Date.parse(end.event.stateAt) - Date.parse(start.event.stateAt);
   return { targetSha256: scope.selected.targetSha256, environment: scope.selected.environment,
     workflow: plan.workflow, version: plan.version, policy: plan.policy, consumer: plan.consumer,
@@ -88,6 +122,8 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
     previousDigest: plan.previousDigest, replacementDigest: plan.replacementDigest,
     distributionMs: lag(issued, distributed), reloadMs: lag(distributed, loaded), firstUseMs: lag(loaded, exercised),
     impactRevision: { before: oldImpact.revision, after: newImpact.revision },
+    consumerProgress,
+    consumerReadiness: consumerProgress.every(row => row.after.status === 'replacement-verified') ? 'verified' : 'held',
     remainingImpact: newImpact.matches.map(({ path, vantage, owner, confidence, consumerAssociations = [] }) => ({
       path: path.id, observer: vantage ?? null, supportGroup: owner?.id ?? null, confidence,
       consumers: consumerAssociations.map(({ id, load, use }) => ({ id, load, use })),

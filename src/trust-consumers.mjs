@@ -53,7 +53,7 @@ export function validateConsumerRules(value, paths, keys, vantages = {}, otherSi
   return [...value].sort((a, b) => a.id.localeCompare(b.id));
 }
 
-function currentConsumerStage(row, stage, context) {
+export function currentConsumerStage(row, stage, context) {
   const event = row.stages[stage].event;
   if (!event || !['loaded', 'exercised'].includes(stage)) return false;
   const at = Date.parse(context.at);
