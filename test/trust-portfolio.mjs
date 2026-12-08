@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { evidenceKeyId, seal, target } from '../src/operator-evidence.mjs';
+import { verificationScope } from '../src/release-journal.mjs';
+import { hash } from '../src/release-state.mjs';
+import { TrustOperations } from '../src/trust-operations.mjs';
+import { verifyWorkflowPortfolio } from '../src/trust-portfolio.mjs';
+import { transitionReport } from '../src/trust-transitions.mjs';
+
+const keyPair = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  publicKeyEncoding: { type: 'spki', format: 'pem' } });
+const end = Date.now() - 5_000;
+const time = offset => new Date(end + offset).toISOString();
+const from = time(-120_000);
+const to = time(0);
+const workflow = 'checkout';
+const policy = hash('portfolio fixture policy');
+const coordinator = keyPair();
+const east = keyPair();
+const west = keyPair();
+const approval = keyPair();
+const selections = { legacy: ['x25519'], successor: ['mlkem768'], hybrid: ['x25519mlkem768'] };
+const transitionInput = { workflow, purpose: 'tls-key-establishment', lane: 'live', policy, from, to, selections, includeReceipts: true };
+
+function verification(targetId) {
+  const manifest = { schemaVersion: 1, targetId, environment: targetId, topology: 'operator-runner', profile: 'gateway-tls',
+    policySha256: policy };
+  return { manifest, mode: 'report', coordinatorKey: coordinator.publicKey, deploymentBinding: null,
+    trust: { schemaVersion: 1, environment: manifest.environment, targetSha256: target(manifest).targetSha256,
+      evidenceKeys: [east.publicKey, west.publicKey], approvalKeys: [approval.publicKey],
+      maxObservationAgeSeconds: 120, maxApprovalAgeSeconds: 120 } };
+}
+
+const store = new DatabaseSync(':memory:');
+const complete = verification('checkout-east');
+const delayed = verification('checkout-west');
+const scopes = [complete, delayed].map(entry => [entry.manifest.targetId, { ...verificationScope(entry), privateKey: coordinator.privateKey }]);
+const trust = new TrustOperations(store, new Map(scopes));
+const ingress = { id: 'entry:checkout', name: 'Customer ingress' };
+const support = { id: 'checkout-operations', name: 'Checkout operations' };
+const checkout = { id: 'checkout-api', name: 'Checkout API', ci: { id: 'checkout-api', support, owner: support } };
+const path = { id: hash({ from: ingress.id, to: checkout.id }), from: ingress, to: checkout, sources: ['configured-entry'] };
+const directory = mkdtempSync(join(tmpdir(), 'trustspan-portfolio-'));
+
+function enroll(config, locations) {
+  const targetId = config.manifest.targetId;
+  const start = end - 130_000;
+  const snapshot = trust.discover(targetId, { workflows: [{ id: workflow, name: 'Checkout', entry: checkout, edges: [path] }],
+    unmatched: [] }, start);
+  const { version } = trust.confirm(targetId, workflow, 'fixture-operator', { snapshot: hash(snapshot),
+    requiredPaths: [path.id], successCriterion: 'Checkout acknowledged', maxAgeSeconds: 60,
+    vantages: { [path.id]: locations.map(([id, key]) => ({ id, signer: evidenceKeyId(key.publicKey) })) },
+  }, start);
+  trust.monitor(targetId, workflow, 'fixture-operator', { version, policy }, start);
+  return {
+    check(offset, [vantage, observer], group, passing = true) {
+      const document = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: config.trust.targetSha256,
+        workflow, version, path: path.id, policy, lane: 'live', vantage, observedAt: time(offset),
+        identitySha256: hash('fixture-checkout-leaf'), trust: 'accepted', operation: passing ? 'passed' : 'failed',
+        detail: passing ? 'Fixture checkout acknowledged' : 'Fixture checkout acknowledgment failed',
+        transport: { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', keyExchange: group,
+          publicKeyAlgorithm: 'rsa', rsaBits: 2048, curve: null, signatureOid: '1.2.840.113549.1.1.11' },
+      }, observer.privateKey);
+      return trust.observe(targetId, workflow, document, end + offset);
+    },
+    incidentId(offset) { return trust.view(targetId, end + offset).workflows[0].incident.id; },
+    incident(id, offset) { return trust.exportIncident(targetId, workflow, id, end + offset); },
+    evidence(input = transitionInput) {
+      return { verification: config, health: trust.healthReport(targetId, workflow, end),
+        transition: transitionReport(trust, targetId, input, end).evidence };
+    },
+  };
+}
+
+try {
+  const edge = ['edge-observer', east];
+  const pinned = ['pinned-observer', west];
+  const active = enroll(complete, [edge]);
+  const waiting = enroll(delayed, [edge, pinned]);
+  active.check(-80_000, edge, 'X25519');
+  active.check(-40_000, edge, 'X25519', false);
+  active.check(-39_000, edge, 'X25519', false);
+  const recovered = active.incidentId(-39_000);
+  active.check(-20_000, edge, 'MLKEM768');
+  waiting.check(-100_000, pinned, 'X25519');
+  waiting.check(-10_000, edge, 'X25519MLKEM768');
+  const unresolved = waiting.incidentId(-10_000);
+  const first = { ...active.evidence(), incidents: [active.incident(recovered, 0)] };
+  const second = waiting.evidence();
+  const mismatchedTransition = waiting.evidence({ ...transitionInput, selections: { ...selections, legacy: ['secp256r1'] } });
+  const clippedTransition = waiting.evidence({ ...transitionInput, from: time(-119_000) });
+  waiting.check(500, pinned, 'MLKEM768');
+  assert.equal(trust.view(delayed.manifest.targetId, end + 500).workflows[0].incident.open, false);
+  second.incidents = [waiting.incident(unresolved, 1_000)];
+
+  const input = { schemaVersion: 1, evidenceClass: 'fixture', from, to, workflows: [first, second] };
+  const result = verifyWorkflowPortfolio(input);
+  assert.equal(result.evidenceClassSource, 'reviewer-declared');
+  assert.deepEqual(result.coverage, { requiredPairs: 3, coveredPairs: 2, coveredPercent: 200 / 3 });
+  assert.equal(result.incidents.records, 2);
+  assert.equal(result.incidents.unresolvedAtWindowEnd, 1);
+  assert.equal(result.incidents.recoveredWithinWindow, 1);
+  assert.equal(result.incidents.recoveryTimingSamples, 1);
+  assert.ok(result.incidents.medianRecoveryMs > 0);
+  assert.equal(result.transition.totals.legacy, 4);
+  assert.equal(result.transition.totals.successor, 1);
+  assert.equal(result.transition.totals.hybrid, 1);
+  assert.equal(result.transition.measuredWorkflows, 2);
+  const delayedRow = result.workflows.find(row => row.target === 'checkout-west');
+  assert.equal(delayedRow.coverage.gaps[0].observer, pinned[0]);
+  assert.equal(delayedRow.coverage.gaps[0].staleEvidence, true);
+  assert.equal(delayedRow.transition.observerCoverage.find(row => row.observer === pinned[0]).freshness, 'stale');
+  assert.equal(delayedRow.incidents[0].verifiedRecoveryAt, null);
+
+  const review = workflows => verifyWorkflowPortfolio({ ...input, workflows });
+  assert.throws(() => review([first, first]), /each target and workflow only once/);
+  assert.throws(() => review([first, { ...second, health: first.health }]));
+  assert.throws(() => review([first, { ...second, incidents: first.incidents }]));
+  assert.throws(() => review([first, { ...second, incidents: [...second.incidents, ...second.incidents] }]), /Duplicate incident/);
+  assert.throws(() => review([first, mismatchedTransition]), /classify the same cryptographic selections/);
+  assert.throws(() => review([first, clippedTransition]), /cover the full portfolio window/);
+  assert.throws(() => verifyWorkflowPortfolio({ ...input, to: time(1) }), /at the end of the portfolio window/);
+  const oneMeasured = review([first, { verification: delayed, health: second.health }]);
+  assert.equal(oneMeasured.transition.measuredWorkflows, 1);
+  assert.equal(oneMeasured.incidents.reportingWorkflows, 1);
+  assert.equal(oneMeasured.workflows.find(row => row.target === 'checkout-west').incidents, null);
+
+  const files = input.workflows.map((row, index) => {
+    const subdirectory = join(directory, String(index));
+    mkdirSync(subdirectory);
+    for (const [name, document] of Object.entries({ verification: row.verification, health: row.health,
+      transition: row.transition, incident: row.incidents[0] })) {
+      writeFileSync(join(subdirectory, name + '.json'), JSON.stringify(document));
+    }
+    const file = name => String(index) + '/' + name + '.json';
+    return { verification: file('verification'), health: file('health'), transition: file('transition'), incidents: [file('incident')] };
+  });
+  const manifest = join(directory, 'portfolio-input.json');
+  writeFileSync(manifest, JSON.stringify({ ...input, workflows: files }));
+  const offline = JSON.parse(execFileSync(process.execPath, ['src/trust-portfolio.mjs', manifest], { encoding: 'utf8' }));
+  assert.deepEqual(offline, result);
+  console.log('Verified signed portfolio coverage, recovery timing, and transition counts across two targets with a stale cohort.');
+} finally {
+  store.close();
+  rmSync(directory, { recursive: true, force: true });
+}

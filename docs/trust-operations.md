@@ -1064,6 +1064,40 @@ Detection and recovery durations start at the earliest affected cutoff recorded 
 
 The result includes the incident digest, workflow revision, freshness window and counts of required path and observer pairs at opening and verified recovery. Current failure receipts can contribute to coverage. Missing owners, missing evidence, stale evidence, and inconclusive checks appear separately. Keep the original signed incident with the measurements and record whether it came from a fixture, owned staging, or a customer environment.
 
+### Review workflow evidence across targets
+
+Choose a reporting window and at least two critical workflows with comparable signed health captures. Export each health snapshot at or shortly after the window ends, within that workflow's configured freshness period. Assemble the verification files from trusted target enrollment. Use one declared evidence class per review and keep fixture, owned staging, and live customer reviews distinct. The verifier checks the signed target and environment of each export. The reviewer's evidence class is recorded as a declaration.
+
+Save a manifest with paths relative to that file. Include signed incidents that opened within the window and signed TLS transition reports with probe receipts when available. Use the same window, cryptographic purpose, and legacy, successor, and hybrid selections for every transition report.
+
+```json
+{
+  "schemaVersion": 1,
+  "evidenceClass": "owned-staging",
+  "from": "2026-12-08T13:00:00.000Z",
+  "to": "2026-12-08T14:00:00.000Z",
+  "workflows": [
+    {
+      "verification": "east/verification.json",
+      "health": "east/health.json",
+      "incidents": ["east/incident.json"],
+      "transition": "east/transition.json"
+    },
+    {
+      "verification": "west/verification.json",
+      "health": "west/health.json",
+      "transition": "west/transition.json"
+    }
+  ]
+}
+```
+
+```sh
+node src/trust-portfolio.mjs portfolio-input.json > portfolio-review.json
+```
+
+The output includes covered and required path/observer counts, unresolved coverage gaps, supplied incident outcomes, and sampled transition counts. Recovery after the window remains unresolved at its cutoff. The median uses verified recovery durations within the window and includes the number of measured incidents. Missing incident or transition exports remain unknown for that workflow. Keep the manifest and original signed exports so a second reviewer can reproduce the measurements offline. [Portfolio acceptance](must-have-features.md#p2--enterprise-qualification-and-scale)
+
 ### Run an emergency rotation
 
 Confirm the workflow and its required consumers separately in each environment. Approve a release for every environment. Under **Trust health**, open **Emergency rotation** on the first target and add the other waves in order. Set each target's candidate policy, retired identity and consumer replacement digests. Start the shadow window before collecting candidate rehearsal evidence on the actual wave targets. Rehearsals require successful operations and rejection of the specific retired identity.
