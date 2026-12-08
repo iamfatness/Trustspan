@@ -99,7 +99,8 @@ export function cbomVerifierComponents(scope, verifiers, currentProbe) {
   return { properties, assets, uses, decisions };
 }
 
-export function inventoryCbom(trust, topology, target, now = Date.now(), artifactInventory = { releases: [], truncated: false }, managedKeys = []) {
+export function inventoryCbom(trust, topology, target, now = Date.now(), artifactInventory = { releases: [], truncated: false },
+  managedKeys = [], includePeerReceipts = false) {
   const scope = trust.scope(target).selected.targetSha256;
   const inventory = topology.map(target);
   const workflows = trust.view(target, now).workflows;
@@ -110,6 +111,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
   const rows = [];
   const consumers = new Map();
   const managedVersions = new Map();
+  const mtlsReceipts = [];
 
   function addCertificate(item) {
     const reference = ref('certificate', item.sha256);
@@ -164,7 +166,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
     }
   }
   for (const workflow of workflows) {
-    const peerSources = workflow.runtimeStatus?.length ? trust.telemetry.verifiedPeers(workflow, scope, now) : [];
+    const peerSources = workflow.runtimeStatus?.length ? trust.telemetry.verifiedPeers(workflow, scope, now, includePeerReceipts) : [];
     const bundleContext = { at: new Date(now).toISOString(), since: workflow.monitoringSince, maxAgeSeconds: workflow.maxAgeSeconds };
     const checks = workflow.health.paths.flatMap(item => pathChecks(item).map(check => ({ ...check, path: item.path })));
     for (const check of checks) {
@@ -184,7 +186,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
         rule.path === check.path.id && rule.vantage === (check.vantage ?? null)).flatMap(row => consumerBundles(row, bundleContext));
       const row = { workflow: workflow.name, from: check.path.from.name, to: check.path.to.name,
         status: check.status, observedAt: check.observedAt, transport, verifiers, ...(ssh && { ssh }),
-        ...(peerEvidence.length && { peerEvidence }),
+        ...(peerEvidence.length && { peerEvidence: peerEvidence.map(({ batches, ...source }) => source) }),
         ...(bundles.length && { bundles }),
         ...(check.vantage && { vantage: check.vantage }) };
       rows.push(row);
@@ -231,6 +233,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
         if (bundle.current) addUses(pathRef, [reference]);
       }
       for (const source of peerEvidence) {
+        if (includePeerReceipts) mtlsReceipts.push({ pathRef, source: source.source, batches: source.batches });
         app.properties.push(property('mtls-source', source.source), property('mtls-source-coverage', JSON.stringify({
           source: source.source, status: source.status, truncated: source.truncated,
         })));
@@ -298,7 +301,8 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
     verifierObserved: verifierChecks.filter(item => conclusiveVerifier.has(item.status)).length,
     releaseRecords: artifactReleases.length, releaseHistoryTruncated: artifactInventory.truncated,
     managedKeySources: managedKeys.length, managedKeySourcesCurrent: managedKeys.filter(source => source.coverage === 'current').length };
-  return { coverage, rows, artifactReleases, bom: { $schema: 'https://cyclonedx.org/schema/bom-1.6.schema.json', bomFormat: 'CycloneDX',
+  return { coverage, rows, artifactReleases, ...(includePeerReceipts && { mtlsReceipts }),
+    bom: { $schema: 'https://cyclonedx.org/schema/bom-1.6.schema.json', bomFormat: 'CycloneDX',
     specVersion: '1.6', serialNumber: 'urn:uuid:' + randomUUID(), version: 1,
     metadata: { timestamp: new Date(now).toISOString(), properties: [property('profile', 'tls-x509'), property('profile', 'signed-verifier'),
       property('profile', 'signed-artifact-release'), property('target', scope),
@@ -313,9 +317,10 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
     components: [...components.values()], services, dependencies: [...dependencies].map(([ref, values]) => ({ ref, dependsOn: [...values] })) } };
 }
 
-export function signCbom(bom, scope) {
+export function signCbom(bom, scope, mtlsReceipts) {
   return seal({ schemaVersion: 1, kind: 'trust-cbom', at: bom.metadata.timestamp,
-    targetSha256: scope.selected.targetSha256, environment: scope.selected.environment, bom }, scope.privateKey);
+    targetSha256: scope.selected.targetSha256, environment: scope.selected.environment, bom,
+    ...(mtlsReceipts !== undefined && { mtlsReceipts }) }, scope.privateKey);
 }
 
 export function verifyCbom(payload, scope) {

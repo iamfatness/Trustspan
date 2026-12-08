@@ -65,7 +65,21 @@ jobs:
           mkdir -p "$RUNNER_TEMP/recovery-scenarios"
           node test/trust-federated-access.mjs
           node test/control/verify-federated-refresh.mjs "$TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE" "$GITHUB_SHA" --require-cache-evidence
-      - run: node test/trust-telemetry.mjs --envoy
+      - name: Verify the scoped mTLS inventory from a disposable Envoy listener
+        env:
+          TRUSTSPAN_MTLS_EVIDENCE: ${{ runner.temp }}/envoy-mtls.json
+        run: |
+          node test/trust-telemetry.mjs --envoy
+          jq -c '.inventory' "$TRUSTSPAN_MTLS_EVIDENCE" > "$RUNNER_TEMP/mtls-cbom.json"
+          jq -c '.health' "$TRUSTSPAN_MTLS_EVIDENCE" > "$RUNNER_TEMP/mtls-health.json"
+          jq -c '.verification' "$TRUSTSPAN_MTLS_EVIDENCE" > "$RUNNER_TEMP/mtls-verification.json"
+          node src/trust-cbom-coverage.mjs "$RUNNER_TEMP/mtls-cbom.json" "$RUNNER_TEMP/mtls-health.json" "$RUNNER_TEMP/mtls-verification.json" | tee "$RUNNER_TEMP/mtls-result.json"
+          jq -e 'any(.pairs[]; .mtls.peersVerified == 1)' "$RUNNER_TEMP/mtls-result.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-envoy-mtls
+          path: ${{ runner.temp }}/envoy-mtls.json
+          if-no-files-found: error
       - name: Reproduce the Linux reload and negotiated TLS transition drills
         env:
           TRUSTSPAN_RELOAD_DRILL_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/process-reload-drill.json

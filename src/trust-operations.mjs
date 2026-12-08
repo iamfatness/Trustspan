@@ -856,6 +856,7 @@ export class TrustOperations {
     return seal({ schemaVersion: 1, kind: 'workflow-health', targetSha256: scope.selected.targetSha256,
       workflow: id, version: workflow.version, policy: workflow.policy, since: workflow.monitoringSince, at: date(now),
       maxAgeSeconds: workflow.maxAgeSeconds, successCriterion: workflow.successCriterion,
+      ...(workflow.telemetry?.length && { requiredTelemetry: workflow.telemetry }),
       incident: incident ? { id: incident.id, open: incident.open } : null,
       ...this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince) }, scope.privateKey);
   }
