@@ -60,7 +60,7 @@ export function verifyRotationAuthorization(record, expected, scope, at) {
 }
 
 export function compliantRotationLive(proof, retiredIdentity) {
-  return proof.evidence.state === 'healthy' && verifiedRetirement(proof.evidence.paths, retiredIdentity) &&
+  return proof.evidence.state === 'healthy' && (retiredIdentity === null || verifiedRetirement(proof.evidence.paths, retiredIdentity)) &&
     (!proof.consumerProof || proof.consumerProof.every(row => row.status === 'ready'));
 }
 

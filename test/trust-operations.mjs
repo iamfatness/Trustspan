@@ -153,22 +153,42 @@ assert.notEqual(events[0].delivery, events[1].delivery);
 
 const east = '1'.repeat(32);
 const west = '2'.repeat(32);
-const releases = new Map([[east, target], [west, 'stage-west']].map(([id, name]) => [
+const otherTarget = 'stage-west';
+const otherObserver = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+const otherScope = { ...scope, selected: { ...scope.selected, targetSha256: hash(otherTarget) }, trust: { evidenceKeys: [otherObserver.publicKey] } };
+trust.targets.set(otherTarget, otherScope);
+const otherSnapshot = trust.discover(otherTarget, graph, now + 14);
+const otherWorkflow = trust.confirm(otherTarget, 'checkout', 'operator',
+  { ...input, snapshot: hash(otherSnapshot), successCriterion: 'West checkout settles the order' }, now + 14);
+trust.monitor(otherTarget, 'checkout', 'operator', { version: otherWorkflow.version, policy }, now + 14);
+const observeWest = (offset, lane) => {
+  for (const path of requiredPaths) {
+    trust.observe(otherTarget, 'checkout', seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: otherScope.selected.targetSha256,
+      workflow: 'checkout', version: otherWorkflow.version, path, policy, lane, observedAt: time(offset),
+      identitySha256: hash('west replacement'), trust: 'accepted', operation: 'passed', detail: 'West checkout completed',
+      retirement: { identitySha256: retiredIdentity, outcome: 'rejected' } }, otherObserver.privateKey), now + offset);
+  }
+};
+const releases = new Map([[east, target], [west, otherTarget]].map(([id, name]) => [
   id, { timeline: [{ at: time(0) }], state: { releaseId: id, target: name, status: 'approved',
-    proposalSha256: hash(id), proposal: { candidateGit: 'a'.repeat(40) } } },
+    targetSha256: hash(name), proposalSha256: hash(id), proposal: { candidateGit: 'a'.repeat(40) } } },
 ]));
 const releaseStore = { db, read: id => releases.get(id), export: id => ({ fixture: id }) };
 let rollouts = new TrustRollouts(releaseStore, trust);
 const principal = { id: 'operator', targets: [target, 'stage-west'] };
 const plan = rollouts.create(target, 'checkout', principal,
   { version: workflow.version, policy, since: time(0), waves: [east, west], retiredIdentity }, now + 15);
-rollouts.assertPromotion(releases.get(east).state, now + 16);
-assert.throws(() => rollouts.assertPromotion(releases.get(west).state, now + 16), /previous rollout wave/);
+assert.throws(() => rollouts.assertPromotion(releases.get(east).state, now + 16), /retired identity in rehearsal/);
+for (const path of requiredPaths) observe(path, 17, { lane: 'rehearsal', retirement: { identitySha256: retiredIdentity, outcome: 'rejected' } });
+rollouts.assertPromotion(releases.get(east).state, now + 18);
+assert.throws(() => rollouts.assertPromotion(releases.get(west).state, now + 18), /preceding wave/);
 releases.get(east).state.status = 'verified';
 releases.get(east).timeline.push({ at: time(20) });
 rollouts = new TrustRollouts(releaseStore, trust);
-assert.throws(() => rollouts.assertPromotion(releases.get(west).state, now + 21), /fresh passing/);
-for (const path of requiredPaths) observe(path, 22);
+assert.throws(() => rollouts.assertPromotion(releases.get(west).state, now + 21), /needs current live replacement/);
+for (const path of requiredPaths) observe(path, 22, { retirement: { identitySha256: retiredIdentity, outcome: 'rejected' } });
+assert.throws(() => rollouts.assertPromotion(releases.get(west).state, now + 23), /stage-west needs passing shadow/);
+observeWest(22, 'rehearsal');
 rollouts.assertPromotion(releases.get(west).state, now + 23);
 assert.deepEqual(rollouts.list({ targets: [target] }), []);
 releases.get(west).state.status = 'rolled-back';
@@ -178,13 +198,13 @@ const revised = structuredClone(releases.get(west));
 revised.state = { ...revised.state, releaseId: replacement, status: 'approved', proposalSha256: hash(replacement) };
 releases.set(replacement, revised);
 rollouts.replaceWave(plan.id, principal, { previous: west, replacement }, now + 25);
-assert.throws(() => rollouts.assertPromotion(revised.state, now + 25), /fresh passing/);
-for (const path of requiredPaths) observe(path, 26);
+assert.throws(() => rollouts.assertPromotion(revised.state, now + 25), /stage-west needs passing shadow/);
+observeWest(26, 'rehearsal');
 rollouts.assertPromotion(revised.state, now + 27);
 revised.state.status = 'verified';
 revised.timeline.push({ at: time(28) });
 assert.equal(rollouts.view(rollouts.read(plan.id), false, now + 28).status, 'awaiting-final-evidence');
-for (const path of requiredPaths) observe(path, 29, { retirement: { identitySha256: retiredIdentity, outcome: 'rejected' } });
+observeWest(29, 'live');
 assert.equal(rollouts.complete(plan.id, principal, now + 30).status, 'complete');
 const exported = rollouts.export(plan.id, principal, now + 31);
 assert.equal(openSignedEnvelope(exported, 'trust-rollout', [coordinator.publicKey]).payload.status, 'verified');
