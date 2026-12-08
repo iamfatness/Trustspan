@@ -218,6 +218,16 @@ The current artifact drill also checks reverse impact from the rollback and repl
 node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(cat /path/to/SOURCE_COMMIT)" --require-signed-cbom --require-artifact-impact --require-scoped-waves
 ```
 
+## Verify advisory routing offline
+
+The `advisory-routing` directory contains **fixture** evidence for an actionable algorithm recommendation. It records a hold when the responsible group changes, a new notice delivered to the current group, a hold when signed evidence expires, and delivery after fresh matching evidence arrives. The candidate install runner repeats the fixture and verifies both sets of signed records without networking.
+
+```sh
+node fixtures/verify-risk-routing.mjs /path/to/extracted-evidence/advisory-routing "$(cat /path/to/SOURCE_COMMIT)"
+```
+
+[Risk recommendations](trust-operations.md#review-cryptographic-risk) · [Release acceptance criteria](next-major-release-plan.md#risk-and-recommendation-engine)
+
 ## Verify a shorter certificate lifetime
 
 Newer packages include `short-certificate-renewal.json`. The release workflow reproduces it from the extracted CLI and verifies both copies with networking disabled. This is **fixture** evidence from a Vault response fixture and a real local HTTPS checkout. It shows that the successor was issued and accepted by TLS, the schedule held while checkout failed, and the shorter-validity leaf completed checkout before the predecessor expired. [Renewal schedule and evidence](trust-operations.md#schedule-a-certificate-renewal) · [Certificate delivery plan](certificate-deployment-plan.md)

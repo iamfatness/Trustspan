@@ -8,6 +8,7 @@ import { advisoryChecks, riskNotificationId, validateAdvisory } from './trust-ri
 import { verifyTrustExport } from './trust-verify.mjs';
 
 const iso = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+const holdReasons = new Set(['workflow-changed', 'fresh-match-required', 'routing-changed']);
 const routeStates = new Set(['delivered', 'route-removed', 'sending', 'route-unavailable', 'destination-rejected', 'confirmation-missing']);
 
 export function verifyRiskNotification(document, scope, now = Date.now()) {
@@ -45,9 +46,33 @@ export function verifyRiskNotification(document, scope, now = Date.now()) {
   assert.equal(decision.id, riskNotificationId(payload.targetSha256, record.revision, health.workflow, health.version,
     health.policy, health.since, recipients));
 
-  requireShape(delivery, ['deliveredAt', 'confirmedAt', 'routes']);
+  requireShape(delivery, ['deliveredAt', 'confirmedAt', 'routes', ...(Object.hasOwn(delivery, 'hold') ? ['hold'] : [])]);
   assert.ok(Array.isArray(delivery.routes));
   const inDecisionWindow = value => iso(value) && value >= decision.at && value <= payload.at;
+  if (Object.hasOwn(delivery, 'hold')) {
+    const { at, reason, workflowHealth: currentProof } = delivery.hold;
+    requireShape(delivery.hold, ['at', 'reason', 'workflowHealth']);
+    assert.ok(delivery.deliveredAt === null && inDecisionWindow(at) && holdReasons.has(reason),
+      'Notification hold is invalid');
+    if (currentProof) {
+      verifyTrustExport(currentProof, 'workflow-health', scope, new Map(), now);
+      const { payload: current } = openSignedEnvelope(currentProof, 'workflow-health', [scope.coordinator]);
+      assert.equal(current.workflow, health.workflow);
+      assert.equal(current.at, at);
+      const sameSession = current.version === health.version && current.policy === health.policy && current.since === health.since;
+      if (sameSession) {
+        const { recipients: currentRecipients } = advisoryChecks(current.paths, advisory.selectors, Date.parse(at), current.maxAgeSeconds);
+        const currentId = riskNotificationId(payload.targetSha256, record.revision, current.workflow, current.version,
+          current.policy, current.since, currentRecipients);
+        assert.ok(currentRecipients.length === 0 ? reason === 'fresh-match-required' :
+          reason === 'routing-changed' && currentId !== decision.id, 'Notification hold does not match the current evidence');
+      } else {
+        assert.equal(reason, 'workflow-changed');
+      }
+    } else {
+      assert.equal(reason, 'workflow-changed', 'Notification hold requires current signed workflow evidence');
+    }
+  }
   if (delivery.deliveredAt !== null) {
     assert.ok(inDecisionWindow(delivery.deliveredAt) && inDecisionWindow(delivery.confirmedAt) &&
       delivery.confirmedAt >= delivery.deliveredAt, 'Delivery confirmation time is invalid');
@@ -74,7 +99,9 @@ export function verifyRiskNotification(document, scope, now = Date.now()) {
     workflow: health.workflow, workflowRevision: health.version, policy: health.policy, monitoringSince: health.since,
     operation: health.successCriterion, workflowHealth: workflow.status, action: recommendation.action,
     verification: recommendation.verification, recipients, matches: checks.filter(check => check.state === 'observed'),
-    delivery, status: delivery.deliveredAt ? 'delivered' : 'pending',
+    delivery: { deliveredAt: delivery.deliveredAt, confirmedAt: delivery.confirmedAt, routes: delivery.routes,
+      ...(delivery.hold && { hold: { at: delivery.hold.at, reason: delivery.hold.reason } }) },
+    status: delivery.deliveredAt ? 'delivered' : delivery.hold ? 'held' : 'pending',
   };
 }
 

@@ -171,6 +171,8 @@ Choose **Download signed notification evidence** on a recorded recommendation or
 node src/trust-risk-evidence.mjs risk-notification.json verification.json
 ```
 
+The coordinator checks the active workflow revision, policy, current signed algorithm match, and responsible groups again before each delivery attempt. Changed ownership holds the old notice. Review the current recommendation to queue a notice for the new group. A notice held for missing fresh evidence retries after fresh matching evidence is available. Incident opening and recovery notices continue in order while an advisory is held. The signed notification export records the hold time and current workflow evidence when available. [Candidate routing fixture](candidate-package.md#verify-advisory-routing-offline)
+
 The verifier checks the saved advisory revision, the matched observations at the notification time, workflow and policy scope, and the corresponding support groups. The coordinator signs the delivery record and reports pending attempts or recorded destination acceptance. The signed workflow health is reported separately. Older notification records created before signed workflow capture remain available in the audit history.
 
 The release-control workflow publishes the pending and delivered loopback results in the `trustspan-risk-notification-fixture` artifact. Verify `pending.json` or `delivered.json` with the included fixture `verification.json`. These files record simulated delivery responses.

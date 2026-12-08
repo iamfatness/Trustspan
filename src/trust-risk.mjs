@@ -138,6 +138,27 @@ export function riskNotificationId(scope, revision, workflow, version, policy, s
   return hash({ scope, revision, workflow, version, policy, monitoringSince: since, recipients: recipients.map(owner => owner.id).sort() });
 }
 
+export function riskDeliveryHold(trust, target, event, now) {
+  let workflow;
+  try {
+    workflow = trust.workflow(target, event.workflow);
+  } catch (error) {
+    if (error.code !== 'ERR_ASSERTION') throw error;
+    return { reason: 'workflow-changed', workflowHealth: null };
+  }
+  const hold = reason => ({ reason, workflowHealth: workflow.policy && workflow.monitoringSince ?
+    trust.healthReport(target, workflow.id, now) : null });
+  if (workflow.version !== event.workflowRevision || workflow.policy !== event.policy || workflow.monitoringSince !== event.monitoringSince) {
+    return hold('workflow-changed');
+  }
+  const health = trust.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince);
+  const { recipients } = advisoryChecks(health.paths, event.advisory.selectors, now, workflow.maxAgeSeconds);
+  if (!recipients.length) return hold('fresh-match-required');
+  const expected = riskNotificationId(trust.scope(target).selected.targetSha256, hash(event.advisory),
+    workflow.id, workflow.version, workflow.policy, workflow.monitoringSince, recipients);
+  return expected === event.id ? null : hold('routing-changed');
+}
+
 export class RiskRecommendations {
   constructor(trust, graph, audit = () => {}) {
     this.trust = trust;
@@ -206,7 +227,7 @@ export class RiskRecommendations {
     assert.match(id, sha256, 'Choose a risk notification ID');
     const scope = this.trust.scope(target);
     const delivery = this.db.prepare(`
-      SELECT d.document,n.sent_at AS deliveredAt,n.confirmed_at AS confirmedAt
+      SELECT d.document,n.sent_at AS deliveredAt,n.confirmed_at AS confirmedAt, json_extract(n.document,'$.deliveryHold') AS hold
       FROM trust_risk_decisions d JOIN trust_notifications n ON n.id=d.id AND n.scope=d.scope
       WHERE d.scope=? AND d.id=?
     `).get(scope.selected.targetSha256, id);
@@ -217,7 +238,7 @@ export class RiskRecommendations {
     return seal({ schemaVersion: 1, kind: 'trust-risk-notification', targetSha256: scope.selected.targetSha256,
       at: new Date(now).toISOString(), record, decision, workflowHealth, delivery: {
         deliveredAt: delivery.deliveredAt, confirmedAt: delivery.confirmedAt,
-        routes: this.trust.notificationStatus.forEvent(id),
+        routes: this.trust.notificationStatus.forEvent(id), ...(delivery.hold && { hold: JSON.parse(delivery.hold) }),
       } }, scope.privateKey);
   }
 
@@ -229,14 +250,14 @@ export class RiskRecommendations {
       .sort((a, b) => b.priority.score - a.priority.score || a.workflow.localeCompare(b.workflow));
     const scope = this.trust.scope(target).selected.targetSha256;
     const notification = this.db.prepare(`
-      SELECT n.sent_at,json_type(d.document,'$.workflowHealth')='object' AS hasEvidence
+      SELECT n.sent_at,json_type(n.document,'$.deliveryHold')='object' AS held,json_type(d.document,'$.workflowHealth')='object' AS hasEvidence
       FROM trust_risk_decisions d JOIN trust_notifications n ON n.id=d.id AND n.scope=d.scope
       WHERE d.scope=? AND d.id=?
     `);
     return { ...record, offset, next: ranked.length > offset + 25 ? offset + 25 : null, total: ranked.length,
       results: ranked.slice(offset, offset + 25).map(row => {
         const notice = row.notificationId && notification.get(scope, row.notificationId);
-        return notice ? { ...row, notification: notice.sent_at ? 'Delivered' : 'Queued',
+        return notice ? { ...row, notification: notice.sent_at ? 'Delivered' : notice.held ? 'Held' : 'Queued',
           notificationEvidence: Boolean(notice.hasEvidence) } : row;
       }) };
   }

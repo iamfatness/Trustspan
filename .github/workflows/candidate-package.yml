@@ -57,6 +57,10 @@ jobs:
         with:
           name: trustspan-recovery-scenarios
           path: rehearsal
+      - uses: actions/download-artifact@v4
+        with:
+          name: trustspan-risk-notification-fixture
+          path: rehearsal/advisory-routing
       - name: Build distributable assets and bind verified evidence
         run: |
           set -euo pipefail
@@ -101,7 +105,8 @@ jobs:
           node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA" --require-cache-evidence
           node test/control/verify-graph-source-refresh.mjs rehearsal/graph-source-refresh.json "$GITHUB_SHA"
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/portfolio-input.json --require-incident-windows
-          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json short-certificate-renewal.json process-reload-drill.json pinned-consumer-reload.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json workflow-portfolio)
+          node "$RUNNER_TEMP/cli/fixtures/verify-risk-routing.mjs" rehearsal/advisory-routing "$GITHUB_SHA"
+          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json short-certificate-renewal.json process-reload-drill.json pinned-consumer-reload.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json workflow-portfolio advisory-routing)
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
           printf '%s\n' "$GITHUB_SHA" > dist/SOURCE_COMMIT
           (cd dist && sha256sum SOURCE_COMMIT *.tar.gz *.tgz *.zip *.spdx.json > SHA256SUMS)
@@ -192,7 +197,7 @@ jobs:
               TRUSTSPAN_DELEGATED_ACTION_EVIDENCE="$RUNNER_TEMP/installed-delegated-agent-action.json" node test/control/trust-connected.mjs
             node fixtures/enterprise-operator-demo.mjs --verify
             node test/control/enterprise-trial.mjs
-            node fixtures/enterprise-risk-recommendation.mjs
+            TRUSTSPAN_RISK_FIXTURE_DIR="$RUNNER_TEMP/evidence/installed-advisory-routing" node fixtures/enterprise-risk-recommendation.mjs
             node test/control/estate-search.mjs
             TRUSTSPAN_ESTATE_SOAK_SECONDS=6 node test/control/estate-search.mjs --http --failover
             node test/release-backup.mjs
@@ -273,6 +278,8 @@ jobs:
               node test/control/verify-recovery-scenarios.mjs /proof/installed-recovery-scenarios "$1" --require-signed-cbom --require-short-renewal --require-artifact-impact --require-scoped-waves
               node src/trust-portfolio.mjs /proof/workflow-portfolio/portfolio-input.json --require-incident-windows
               node src/trust-portfolio.mjs /proof/installed-workflow-portfolio/portfolio-input.json --require-incident-windows
+              node fixtures/verify-risk-routing.mjs /proof/advisory-routing "$1"
+              node fixtures/verify-risk-routing.mjs /proof/installed-advisory-routing "$1"
             ' offline-verification "$GITHUB_SHA"
       - name: Verify and store the signed coordinator upgrade evidence
         run: |
