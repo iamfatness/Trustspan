@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
-import { verificationScope } from './release-journal.mjs';
+import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { hash } from './release-state.mjs';
 import { cbomReference, cbomSshComponents, cbomTlsComponents, cbomVerifierComponents, isSshHostKeyRef } from './trust-cbom.mjs';
 import { evaluateDecision } from './trust-decisions.mjs';
@@ -108,7 +108,48 @@ function verifyMtlsCoverage({ rules, receipts, properties, uses, components, ser
   return sourceResults.length ? { peersVerified: observations.length, sources: sourceResults } : null;
 }
 
-export function verifyCbomCoverage(inventory, health, scope, now = Date.now()) {
+function verifyArtifactDeployment(document, snapshot, scope, at, pairs, components, dependencies, now) {
+  const release = verifyReleaseExport(document, scope, now);
+  const { artifact, deployedArtifact } = release;
+  assert.ok(artifact && deployedArtifact?.status === 'verified' && ['verified', 'rolled-back'].includes(release.status),
+    'CBOM artifact coverage requires a verified deployment or rollback');
+  assert.equal(artifact.workflow.id, snapshot.workflow, 'Artifact release is outside the CBOM workflow');
+  assert.equal(artifact.workflow.version, snapshot.version, 'Artifact release is outside the CBOM workflow revision');
+  const observers = pairs.filter(pair => pair.path === artifact.workflow.path);
+  assert.ok(observers.length, 'Artifact release is outside the required CBOM paths');
+  const role = release.status === 'rolled-back' ? 'recovery' : 'candidate';
+  const admitted = artifact[role];
+  assert.ok(admitted.status === 'accepted' && deployedArtifact.sha256 === admitted.sha256, 'Deployed artifact differs from the signed admission');
+  assert.ok(release.exportedAt <= at && deployedArtifact.observedAt <= at &&
+    Date.parse(at) - Date.parse(deployedArtifact.observedAt) < scope.trust.maxObservationAgeSeconds * 1000,
+    'Artifact deployment receipt is outside the CBOM freshness window');
+
+  const ref = (kind, value) => cbomReference(snapshot.targetSha256, kind, value);
+  for (const [kind, admission] of [['candidate', artifact.candidate], ['recovery', artifact.recovery]]) {
+    const file = components.get(ref('artifact', admission.sha256));
+    assert.ok(file?.type === 'file' && file.properties?.some(item => item.name === 'trustspan:artifact-admission' &&
+      item.value === [kind, admission.reason, admission.observedAt].join(':')), 'CBOM artifact admission differs from the signed release');
+  }
+  const deploymentRef = ref('artifact', deployedArtifact.sha256);
+  const signer = ref('artifact-signer', admitted.signer);
+  const algorithm = ref('algorithm', { purpose: 'artifact-signature', value: 'Ed25519', detail: {} });
+  const file = components.get(deploymentRef);
+  assert.ok(file.properties.some(item =>
+    item.name === 'trustspan:deployment-evidence' && item.value === 'observed:' + deployedArtifact.observedAt),
+    'CBOM deployment evidence differs from the signed observation');
+  const signingAssets = dependencies.get(deploymentRef) ?? [];
+  assert.ok(signingAssets.includes(signer) && signingAssets.includes(algorithm) &&
+    components.get(signer)?.cryptoProperties?.relatedCryptoMaterialProperties?.type === 'public-key' &&
+    components.get(algorithm)?.name === 'Ed25519', 'CBOM artifact signer differs from the signed release');
+  for (const { path, observer } of observers) {
+    const pathRef = ref('path', { workflow: snapshot.workflow, path, ...(observer && { vantage: observer }) });
+    const artifacts = (dependencies.get(pathRef) ?? []).filter(link => link.startsWith('urn:trustspan:artifact:'));
+    assert.deepEqual(artifacts, [deploymentRef], 'CBOM path artifact dependencies differ from the signed deployment');
+  }
+  return { release: release.releaseId, path: artifact.workflow.path, role, artifactRef: deploymentRef, observedAt: deployedArtifact.observedAt };
+}
+
+export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), artifactRelease) {
   function verify(document, kind) {
     verifyTrustExport(document, kind, scope, new Map(), now);
     return openSignedEnvelope(document, kind, [scope.coordinator]).payload;
@@ -197,22 +238,25 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now()) {
       ...(transport && { observedAt: check.observedAt, certificateSha256: check.identitySha256, transport }) };
   }));
   const sshPairs = pairs.filter(pair => pair.ssh);
+  const artifactDeployment = artifactRelease && verifyArtifactDeployment(artifactRelease, snapshot, scope, at, pairs, components, dependencies, now);
   return { targetSha256, environment: scope.selected.environment, workflow: snapshot.workflow, workflowRevision: snapshot.version,
     policy: snapshot.policy, at, healthAt: snapshot.at, freshnessSeconds, requiredPairs: pairs.length,
     observedPairs: pairs.filter(pair => pair.tlsCoverage === 'observed').length,
     unknownPairs: pairs.filter(pair => pair.tlsCoverage === 'unknown').length, pairs,
     ...(sshPairs.length && { sshRequiredPairs: sshPairs.length, sshHostVerifiedPairs: sshPairs.filter(pair => pair.ssh.hostTrust === 'verified').length,
       sshUserVerifiedPairs: sshPairs.filter(pair => pair.ssh.userTrust === 'accepted').length }),
-    evidenceSha256: { inventory: hash(inventory), health: hash(health) } };
+    ...(artifactDeployment && { artifactDeployment }),
+    evidenceSha256: { inventory: hash(inventory), health: hash(health), ...(artifactDeployment && { artifactRelease: hash(artifactRelease) }) } };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    const [inventory, health, verification, ...extra] = process.argv.slice(2);
+    const [inventory, health, verification, artifactRelease, ...extra] = process.argv.slice(2);
     assert.ok(inventory && health && verification && !extra.length,
-      'Usage: node src/trust-cbom-coverage.mjs cbom.json workflow-health.json verification.json');
+      'Usage: node src/trust-cbom-coverage.mjs cbom.json workflow-health.json verification.json [artifact-release.json]');
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
-    console.log(JSON.stringify(verifyCbomCoverage(read(inventory), read(health), verificationScope(read(verification)))));
+    console.log(JSON.stringify(verifyCbomCoverage(read(inventory), read(health), verificationScope(read(verification)), Date.now(),
+      artifactRelease ? read(artifactRelease) : undefined)));
   } catch (error) {
     console.error(error.message.split('\n')[0]);
     process.exitCode = 2;

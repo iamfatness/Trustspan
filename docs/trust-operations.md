@@ -698,6 +698,8 @@ Replay the Envoy fixture with the `.inventory`, `.health`, and `.verification` f
 
 The inventory also shows separately signed verifier decisions, including denials, stale evidence, and retired-credential checks. The workflow coverage command verifies each credential reference, its role, and its decision against the signed probe and verifier receipts. Runtime dependencies require a fresh probe and a fresh accepted operation decision. Denied and retired-credential checks remain visible as evidence. Artifact releases show candidate and recovery admission decisions alongside independently observed installed bytes. A current matching installed digest is linked to its enrolled workflow revision and path. The portable BOM uses opaque references for credential and artifact identifiers.
 
+To verify a deployed artifact link offline, supply its signed release export as the fourth argument to the coverage command. Use the release for the currently deployed candidate or recovery artifact. The command verifies the admission and deployment receipts, signer and signature algorithm, and the current artifact dependency for each enrolled observer of that path. The release journal also retains historical deployment evidence.
+
 ### Measure cryptographic transitions
 
 Open **Cryptographic transitions** and choose a workflow, cryptographic purpose, and lookback of up to seven days. Live monitoring uses the current workflow revision and monitored policy. A rehearsal uses the supplied policy SHA-256. Enter TLS group names, certificate signature OIDs, server public-key algorithms with their parameters (such as `rsa:2048`), or verifier credential SHA-256 digests. Assign each value to legacy, successor, or hybrid.

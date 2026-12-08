@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { replay, verificationScope, verifyReleaseExport } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
+import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { pathChecks } from '../../src/trust-vantages.mjs';
 import { verifyRetirementMetrics } from '../../src/trust-retirement-metrics.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
@@ -192,7 +193,19 @@ export function verifyArtifactRecovery(report, expectedSource) {
   assert.deepEqual(final.waves.map(wave => wave.id), [replacement.releaseId]);
   assert.deepEqual(held.consumerReadiness.map(row => row.status), ['loaded-different-digest', 'loaded-unknown']);
   assert.ok(final.consumerReadiness.every(row => row.status === 'ready'));
-  return { scenario: report.scenario, retiredSignerDenied: true, rollbackVerified: true, replacementVerified: true };
+  if (report.inventory || report.health) {
+    const coverage = verifyCbomCoverage(report.inventory, report.health, scope, Date.now(), report.replacement);
+    assert.equal(coverage.artifactDeployment.release, replacement.releaseId);
+    assert.equal(coverage.artifactDeployment.path, manifest.path);
+  }
+  if (report.rollbackInventory || report.rollbackHealth) {
+    const coverage = verifyCbomCoverage(report.rollbackInventory, report.rollbackHealth, scope, Date.now(), report.rollback);
+    assert.equal(coverage.artifactDeployment.release, rollback.releaseId);
+    assert.equal(coverage.artifactDeployment.role, 'recovery');
+  }
+  return { scenario: report.scenario, retiredSignerDenied: true, rollbackVerified: true, replacementVerified: true,
+    ...(report.inventory && { artifactInventoryVerified: true }),
+    ...(report.rollbackInventory && { rollbackInventoryVerified: true }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
