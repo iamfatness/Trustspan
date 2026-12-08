@@ -1347,6 +1347,11 @@ try {
     assert.equal(strictReview.stdout, '');
   }
   assert.equal(pilotReview.manualDependencyRecorded, true);
+  assert.equal(pilotReview.internalObserverGap.status, 'stale');
+  assert.equal(pilotReview.internalObserverGap.observer, internalVantage);
+  assert.equal(pilotReview.internalObserverGap.graphProbeSha256, hash(currentCheck(missingObserver, internalPath).locations[0].evidence));
+  assert.ok(pilotReview.recoveryVerifiedAt < pilotReview.internalObserverGap.expiresAt);
+  assert.ok(pilotReview.internalObserverGap.expiresAt <= pilotReview.internalObserverGap.graphAt);
   assert.equal(pilotReview.authorizationRecordVerified, true);
   assert.equal(pilotReview.connectorPreflightsVerified, true);
   assert.equal(pilotReview.connectorReview.ingressCorrelation, 'matched');
@@ -1588,7 +1593,14 @@ try {
   assert.throws(() => verifyCbomCoverage(seal(wrongStaleCoverage, coordinator.privateKey), missingObserver, verifying),
     /CBOM claims a TLS protocol without a current observation/);
   await partnerApi('check', await probeInternal());
-  assert.equal(verifyHealth(await partnerApi('health-export')).status, 'healthy');
+  const freshPostRecoveryHealth = await partnerApi('health-export');
+  assert.equal(verifyHealth(freshPostRecoveryHealth).status, 'healthy');
+  const freshPostRecoveryInventory = await setup('cbom?format=signed', 'operator');
+  assert.equal(freshPostRecoveryInventory.status, 200);
+  const freshPostRecoveryCbom = await freshPostRecoveryInventory.json();
+  assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, preflights: pilotPreflights,
+    cbomEvidence: { health: freshPostRecoveryHealth, inventory: freshPostRecoveryCbom } }, verifying),
+  /Post-recovery health and the graph use different internal observer evidence/);
   sampledPartnerTraces = false;
   assert.equal((await setup('discover', 'operator', {})).status, 202);
   await until('complete partner trace refresh after sampling', async () => {

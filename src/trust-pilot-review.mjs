@@ -22,6 +22,39 @@ function checkAt(snapshot, pair) {
   return { ...check, supportGroup: path.owner?.id ?? null, ownerSource: path.ownerSource, path: path.path };
 }
 
+function reviewInternalObserverGap(graph, edge, pair, recovery, closedAt, scope) {
+  const closing = checkAt(recovery, pair);
+  const lastCurrentUntil = Date.parse(closing.observedAt) + recovery.maxAgeSeconds * 1000;
+  assert.ok(closing.status === 'healthy' && closing.trust === 'accepted' && closing.evidence &&
+    closing.observedAt <= closedAt && lastCurrentUntil > Date.parse(closedAt),
+  'Pilot recovery requires a fresh accepted check from the internal observer');
+  assert.equal(graph.maxAgeSeconds, recovery.maxAgeSeconds, 'Graph freshness differs from the signed recovery checkpoint');
+  assert.equal(graph.monitoringSince, recovery.since, 'Graph monitoring session differs from the signed recovery checkpoint');
+  assert.ok(graph.gaps.some(gap => gap.node === edge.to && gap.source === 'workflow-probe' && (gap.vantage ?? null) === pair.observer),
+    'The signed graph is missing the internal observer coverage gap');
+
+  const probes = edge.sources.filter(source => source.kind === 'probe' && source.path === pair.path && source.vantage === pair.observer);
+  assert.ok(probes.length <= 1, 'Pilot graph repeats the internal observer check');
+  const source = probes[0];
+  const evidence = { recoveryProbeSha256: hash(closing.evidence) };
+  if (!source) {
+    assert.ok(lastCurrentUntil <= Date.parse(graph.at), 'Pilot graph omitted a still-current internal observer check');
+    return { ...pair, graphAt: graph.at, status: 'missing', ...evidence };
+  }
+  const { payload: last, signer } = openSignedEnvelope(graph.documents[source.reference], 'workflow-check', scope.trust.evidenceKeys);
+  const location = recovery.requiredLocations?.[pair.path]?.find(item => item.id === pair.observer);
+  if (location) assert.equal(signer, location.signer, 'Pilot graph uses a different internal observer key');
+  assert.ok(last.observedAt >= closing.observedAt && last.observedAt <= graph.at, 'Pilot graph uses an out-of-order internal observation');
+  if (last.observedAt === closing.observedAt) {
+    assert.equal(source.reference, evidence.recoveryProbeSha256, 'Pilot graph replaced the internal recovery receipt');
+  }
+  assert.equal(source.status, 'unknown', 'Pilot graph claims a gap for a current accepted internal observer');
+  const expiresAt = new Date(Date.parse(last.observedAt) + graph.maxAgeSeconds * 1000).toISOString();
+  assert.ok(expiresAt <= graph.at || last.trust === 'unknown', 'Pilot graph shows a new internal trust failure');
+  return { ...pair, graphAt: graph.at, status: expiresAt <= graph.at ? 'stale' : 'inconclusive',
+    observedAt: last.observedAt, expiresAt, graphProbeSha256: source.reference, ...evidence };
+}
+
 function validateEnrollment(enrollment, scope) {
   requireShape(enrollment, ['schemaVersion', 'targetSha256', 'workflow', 'version', 'policy', 'supportGroup', 'outcome', 'paths',
     'manualDependency']);
@@ -271,13 +304,11 @@ export function verifyPilotReview(plan, {
       return [role, edge];
     }));
     assert.equal(service(graph, route.partner.to.id).owner?.id, enrollment.supportGroup);
-    return edges.partner.sources.find(source => source.kind === 'manual' && source.status === 'declared' && source.reference);
+    return { edges, declaration: edges.partner.sources.find(source => source.kind === 'manual' && source.status === 'declared' && source.reference) };
   }
-  const manual = verifyGraphRoute(graph);
+  const { edges, declaration: manual } = verifyGraphRoute(graph);
   if (enrollment.manualDependency) assert.ok(manual, 'Missing signed operator declaration for the partner dependency');
-  const internal = service(graph, checkAt(finalCheck, paths.internal).path.to.id);
-  assert.ok(internal && graph.gaps.some(gap => gap.node === internal.id && gap.source === 'workflow-probe' &&
-    (gap.vantage ?? null) === paths.internal.observer), 'The signed graph is missing the internal observer coverage gap');
+  const internalObserverGap = reviewInternalObserverGap(graph, edges.internal, paths.internal, finalCheck, closure.at, scope);
 
   let pendingTraceCoverage;
   if (pendingGraph) {
@@ -289,7 +320,7 @@ export function verifyPilotReview(plan, {
     assert.equal(during.traceCoverage?.status, 'unknown', 'The pending dependency graph is missing incomplete trace coverage');
     assert.ok(Date.parse(during.traceCoverage.at) + during.maxAgeSeconds * 1000 > Date.parse(during.at),
       'The pending trace coverage observation is stale');
-    const declaration = verifyGraphRoute(during);
+    const { declaration } = verifyGraphRoute(during);
     if (enrollment.manualDependency) {
       assert.ok(declaration && declaration.reference === manual.reference && declaration.at <= waiting.at,
         'The same signed partner declaration must cover the pending order and recovery');
@@ -302,11 +333,20 @@ export function verifyPilotReview(plan, {
     cbomCoverage = verifyCbomCoverage(cbomEvidence.inventory, cbomEvidence.health, scope, now);
     verifyScope({ workflow: cbomCoverage.workflow, version: cbomCoverage.workflowRevision, policy: cbomCoverage.policy });
     assert.ok(cbomCoverage.healthAt >= closure.at, 'Pilot CBOM requires signed workflow health captured at or after recovery');
-    if (pathOwnership || approval?.coordinatorBuild) {
-      const health = openSignedEnvelope(cbomEvidence.health, 'workflow-health', [scope.coordinator]).payload;
-      verifyBuild(health);
-      if (pathOwnership) verifySnapshotPaths(health);
+    const health = openSignedEnvelope(cbomEvidence.health, 'workflow-health', [scope.coordinator]).payload;
+    verifyBuild(health);
+    if (pathOwnership) verifySnapshotPaths(health);
+    assert.equal(health.since, graph.monitoringSince, 'Post-recovery health belongs to another monitoring session');
+    assert.equal(health.maxAgeSeconds, graph.maxAgeSeconds, 'Post-recovery health uses a different observer freshness window');
+    const internal = checkAt(health, paths.internal);
+    assert.equal(checkAt(health, paths.control).status, 'healthy', 'Post-recovery health is missing the healthy control');
+    assert.equal(internal.evidence ? hash(internal.evidence) : undefined, internalObserverGap.graphProbeSha256,
+      'Post-recovery health and the graph use different internal observer evidence');
+    assert.equal(internal.status, 'unverified', 'Post-recovery health does not confirm the internal observer gap');
+    if (internalObserverGap.status === 'stale') {
+      assert.ok(internalObserverGap.expiresAt <= health.at, 'The internal observer was still current at the health checkpoint');
     }
+    internalObserverGap.healthAt = health.at;
   }
 
   let certificateImpact;
@@ -344,7 +384,7 @@ export function verifyPilotReview(plan, {
     ...(pathOwnership && { pathOwnership }),
     version: enrollment.version, policy: enrollment.policy, supportGroup: enrollment.supportGroup, incident: incident.id,
     orderAcknowledgedAt: recovered.outcome.observedAt, recoveryVerifiedAt: closure.at, manualDependencyRecorded: Boolean(manual),
-    internalObserverGap: { ...paths.internal, graphAt: graph.at },
+    internalObserverGap,
     baselineCoverage: measureWorkflowCoverage(initial, initial.at),
     pendingCoverage: measureWorkflowCoverage(waiting, waiting.at),
     incidentMetrics,

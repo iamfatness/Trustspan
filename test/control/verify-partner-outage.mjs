@@ -223,6 +223,10 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
       ciOwnershipVerified = true;
     }
     assert.equal(pilot.orderAcknowledgedAt, restored.outcome.observedAt);
+    assert.equal(pilot.internalObserverGap.status, 'stale');
+    assert.ok(pilot.recoveryVerifiedAt < pilot.internalObserverGap.expiresAt);
+    assert.ok(pilot.internalObserverGap.expiresAt <= pilot.internalObserverGap.graphAt);
+    if (report.partnerConsumerImpact) assert.equal(pilot.internalObserverGap.healthAt, gap.at);
     assert.equal(pilot.baselineCoverage.coveredPercent, 100);
     assert.throws(() => verifyPilotReview(enrollment, { ...snapshots, pending: report.deniedPartner }, scope), /accepted verifier observation/);
     if (report.pendingGraph) {
