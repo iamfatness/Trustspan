@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { canonicalJSON, digest, evidenceKeyId, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
@@ -25,8 +26,9 @@ import { incidentDestinationFingerprint } from '../../src/trust-notification-sta
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { cbomReference } from '../../src/trust-cbom.mjs';
 import { signWindowsStores } from '../../src/trust-windows-store.mjs';
-import partnerScenario from '../../fixtures/partner-outage.v1.json' with { type: 'json' };
+import partnerScenario from '../../fixtures/partner-outage.v2.json' with { type: 'json' };
 
+const partnerIngress = partnerScenario.paths.gateway[1];
 const dir = mkdtempSync(join(tmpdir(), 'trustspan-connected-'));
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   publicKeyEncoding: { type: 'spki', format: 'pem' } });
@@ -194,10 +196,19 @@ try {
       if (url.pathname.endsWith('/query:poll')) {
         assert.equal(req.headers.authorization, 'Bearer dt-access');
         const supplied = url.searchParams.get('request-token');
+        const selectIngress = 'toSmartscapeId(' + JSON.stringify(partnerIngress) + ')';
+        if (supplied.startsWith('smartscapeNodes SERVICE')) {
+          assert.equal(supplied, 'smartscapeNodes SERVICE | filter id == ' + selectIngress + ' | fields service = toString(id) | limit 2');
+          return send({ state: 'SUCCEEDED', result: { records: [{ service: partnerIngress }] } });
+        }
+        if (supplied.startsWith('fetch spans, timeframe:')) {
+          assert.ok(supplied.endsWith(' | filter dt.smartscape.service == ' + selectIngress + ' | summarize count = count()'));
+          return send({ state: 'SUCCEEDED', result: { records: [{ count: 1 }], metadata: { grail: { sampled: true } } } });
+        }
         const query = supplied.startsWith('smartscapeEdges monitors') ? 'synthetics' :
           supplied.startsWith('smartscapeEdges') ? 'topology' : supplied.startsWith('fetch spans') ? 'traces' : supplied;
         if (query === 'synthetics') {
-          assert.match(supplied, /toString\(target_id\) == "SERVICE-(?:checkout|partner-gateway)"/);
+          assert.ok(['SERVICE-checkout', partnerIngress].some(entity => supplied.includes('toString(target_id) == ' + JSON.stringify(entity))));
           assert.match(supplied, /getNodeField\(source_id, "deleted"\) == false/);
         }
         const at = new Date().toISOString();
@@ -211,14 +222,14 @@ try {
           traces: [{ trace: 'request-1', span: 'checkout-span', entity: 'SERVICE-checkout', route: '/checkout', at },
             { trace: 'request-1', span: 'payments-span', parent: 'checkout-span', entity: 'SERVICE-payments', at }],
         };
-        tables.topology.push({ from: 'SERVICE-partner-gateway', to: 'SERVICE-partner', fromName: 'Order intake', toName: 'Trading partner' },
-          { from: 'SERVICE-partner-gateway', to: 'SERVICE-control-partner', fromName: 'Order intake', toName: 'Control partner' },
+        tables.topology.push({ from: partnerIngress, to: 'SERVICE-partner', fromName: 'Order intake', toName: 'Trading partner' },
+          { from: partnerIngress, to: 'SERVICE-control-partner', fromName: 'Order intake', toName: 'Control partner' },
           { from: 'SERVICE-partner', to: 'SERVICE-order-intake', fromName: 'Trading partner', toName: 'Internal order acknowledgment' });
-        tables.traces.push({ trace: 'partner-order', span: 'order-gateway', entity: 'SERVICE-partner-gateway', route: '/partner-orders', at },
+        tables.traces.push({ trace: 'partner-order', span: 'order-gateway', entity: partnerIngress, route: '/partner-orders', at },
           { trace: 'partner-order', span: 'control-partner', parent: 'order-gateway', entity: 'SERVICE-control-partner', at },
           { trace: 'partner-order', span: 'receipt-archive', parent: 'control-partner', entity: 'SERVICE-receipt-archive', at });
         assert.ok(Object.hasOwn(tables, query));
-        const partnerTrace = query === 'traces' && supplied.includes('SERVICE-partner-gateway');
+        const partnerTrace = query === 'traces' && supplied.includes(partnerIngress);
         if (unavailablePartnerTraces && partnerTrace) return res.writeHead(503).end('Fixture trace endpoint unavailable');
         const sampled = sampledPartnerTraces && partnerTrace;
         return send({ state: 'SUCCEEDED', result: { records: tables[query],
@@ -227,10 +238,11 @@ try {
       if (url.pathname.startsWith('/api/now/table/')) {
         assert.equal(req.headers.authorization, 'Bearer sn-access');
         const records = url.pathname.endsWith('/cmdb_rel_ci') ?
-          [{ parent: reference('payments'), child: reference('settlement'), type: reference('depends') }] :
+          [{ parent: reference('payments'), child: reference('settlement'), type: reference('depends') },
+            { parent: reference('order-gateway'), child: reference('control-partner'), type: reference('depends') }] :
           [ci('checkout', 'SERVICE-checkout', 'checkout operations'),
             ci('payments', 'SERVICE-payments', paymentsSupport), ci('settlement', '', 'settlement operations'),
-            ci('order-gateway', 'SERVICE-partner-gateway', 'order operations'), ci('trading-partner', 'SERVICE-partner', 'partner on-call'),
+            ci('order-gateway', partnerIngress, 'order operations'), ci('trading-partner', 'SERVICE-partner', 'partner on-call'),
             ci('control-partner', 'SERVICE-control-partner', 'control on-call'), ci('order-intake', 'SERVICE-order-intake', 'order operations')];
         return send({ result: records });
       }
@@ -1091,15 +1103,24 @@ try {
   const authorization = canonicalJSON(partnerScenario);
   const authorizationFile = files('pilot-authorization.json', authorization);
   const pilotVerification = files('pilot-verification.json', verification);
-  const preflightIngress = 'SERVICE-0123456789ABCDEF';
   const scopedPilotCis = [gatewayPath, partnerPath, controlPath, internalPath].map(({ to }) => ({
     id: to.ci.id, visible: true, ownerId: to.ci.owner.id, supportGroupId: to.ci.support.id,
   }));
+  const preflightEnv = { ...process.env, NODE_EXTRA_CA_CERTS: trusted.cert, FIXTURE_PILOT_DT: 'dt-access', FIXTURE_PILOT_SN: 'sn-access' };
+  const runPreflight = async (provider, config) => JSON.parse((await promisify(execFile)(process.execPath,
+    ['src/trust-' + provider + '-preflight.mjs', files(provider + '-preflight.json', config)], { env: preflightEnv, encoding: 'utf8' })).stdout);
+  const [dynatrace, serviceNow] = await Promise.all([
+    runPreflight('dynatrace', { schemaVersion: 1, origin, entity: partnerIngress, tokenEnv: 'FIXTURE_PILOT_DT' }),
+    runPreflight('servicenow', { schemaVersion: 1, origin, entryEntity: partnerIngress, tokenEnv: 'FIXTURE_PILOT_SN',
+      ciIds: scopedPilotCis.map(ci => ci.id), expectedLinks: ['control-partner', 'trading-partner'].map(to => ({
+        from: ciId('order-gateway'), to: ciId(to), typeId: ciId('depends'),
+      })) }),
+  ]);
+  assert.deepEqual(serviceNow.cis, scopedPilotCis);
+  assert.deepEqual(serviceNow.links.map(link => link.status), ['observed', 'missing']);
+  assert.equal(dynatrace.traceCoverageReason, 'sampled');
   const pilotPreflights = {
-    dynatrace: { schemaVersion: 1, origin: 'https://pilot.dynatrace.example', entity: preflightIngress, serviceVisible: true,
-      traceCoverage: 'unknown', traceCoverageReason: 'sampled', spanCount: null },
-    serviceNow: { schemaVersion: 1, origin: 'https://pilot.servicenow.example', entryEntity: preflightIngress,
-      entryCiId: ciId('order-gateway'), entryCorrelation: 'matched', ownershipReady: true, cis: scopedPilotCis, links: [] },
+    dynatrace, serviceNow,
   };
   const dynatraceArgs = ['--dynatrace', files('pilot-dynatrace.json', pilotPreflights.dynatrace)];
   const preflightArgs = [...dynatraceArgs, '--servicenow', files('pilot-servicenow.json', pilotPreflights.serviceNow)];
@@ -1327,7 +1348,7 @@ try {
   assert.equal(pilotReview.connectorPreflightsVerified, true);
   assert.equal(pilotReview.connectorReview.ingressCorrelation, 'matched');
   assert.equal(pilotReview.connectorReview.entryCiVerified, true);
-  assert.equal(pilotReview.connectorReview.smartscapeIngressVerified, false);
+  assert.equal(pilotReview.connectorReview.smartscapeIngressVerified, true);
   assert.equal(Object.keys(pilotReview.pathOwnership).length, 4);
   assert.equal(pilotReview.pathOwnership.partner.supportGroupId, partnerOwner);
   assert.equal(pilotReview.pathOwnership.partner.ownerId, ciId('trading-partner owner'));

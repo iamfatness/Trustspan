@@ -9,7 +9,18 @@ import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { verifyWorkflowCoverage } from '../../src/trust-workflow-coverage.mjs';
 import { assertPilotApprovedDestinations, createPilotReviewBundle, verifyPilotReview, verifyPilotReviewBundle } from '../../src/trust-pilot-review.mjs';
 import { assertPilotIncidentResponse, verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
-import scenario from '../../fixtures/partner-outage.v1.json' with { type: 'json' };
+import originalScenario from '../../fixtures/partner-outage.v1.json' with { type: 'json' };
+import connectorScenario from '../../fixtures/partner-outage.v2.json' with { type: 'json' };
+
+const scenarios = new Map([originalScenario, connectorScenario].map(scenario => [hash(scenario), scenario]));
+
+function enrolledScenario(report, scope) {
+  if (!report.scenarioBinding) return { scenario: originalScenario, binding: null };
+  const { payload: binding } = openSignedEnvelope(report.scenarioBinding, 'acceptance-scenario', [scope.coordinator]);
+  const scenario = scenarios.get(binding.manifestSha256);
+  assert.ok(scenario, 'Unknown signed partner-outage fixture manifest');
+  return { scenario, binding };
+}
 
 export function verifyPartnerOutage(report, source, requireBinding = false) {
   assert.equal(report.schemaVersion, 1);
@@ -20,8 +31,9 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   }
   const scope = verificationScope(report.verification);
   const { manifest } = report;
-  if (requireBinding || report.scenarioBinding) {
-    const binding = openSignedEnvelope(report.scenarioBinding, 'acceptance-scenario', [scope.coordinator]).payload;
+  const { scenario, binding } = enrolledScenario(report, scope);
+  if (requireBinding) assert.ok(binding, 'Missing signed partner-outage fixture manifest');
+  if (binding) {
     assert.deepEqual(binding, {
       kind: 'acceptance-scenario', schemaVersion: 1, scenario: scenario.scenario, evidenceClass: scenario.evidenceClass,
       manifestSha256: hash(scenario), sourceRevision: report.sourceRevision ?? null, workflowRevision: manifest.version,
@@ -178,6 +190,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   let pendingTraceCoverageVerified = false;
   let signedEnrollmentVerified = false;
   let connectorPreflightsVerified = false;
+  let connectorIngressVerified = false;
   let ciOwnershipVerified = false;
   let approvedOrderVerified = false;
   if (report.baselineHealth) {
@@ -194,6 +207,14 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     if (report.pilotPreflights) {
       assert.equal(pilot.connectorPreflightsVerified, true);
       connectorPreflightsVerified = true;
+      if (scenario.schemaVersion === 2) {
+        assert.equal(pilot.connectorReview.smartscapeIngressVerified, true);
+        assert.equal(pilot.connectorReview.ingressEntity, scenario.paths.gateway[1]);
+        assert.equal(pilot.connectorReview.traceCoverage, 'unknown');
+        assert.ok(pilot.connectorReview.linksNeedingReview.some(link => link.status === 'missing'),
+          'Missing ServiceNow relationship must stay visible for review');
+        connectorIngressVerified = true;
+      }
     }
     if (report.pilotPreflights?.serviceNow.cis) {
       assert.deepEqual(Object.keys(pilot.pathOwnership).sort(), ['control', 'ingress', 'internal', 'partner']);
@@ -239,6 +260,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     ...(pilotReviewVerified && { pilotReviewVerified }),
     ...(pendingTraceCoverageVerified && { pendingTraceCoverageVerified }),
     ...(connectorPreflightsVerified && { connectorPreflightsVerified }),
+    ...(connectorIngressVerified && { connectorIngressVerified }),
     ...(ciOwnershipVerified && { ciOwnershipVerified }),
     ...(approvedOrderVerified && { approvedOrderVerified }),
     ...(signedEnrollmentVerified && { signedEnrollmentVerified, evidenceClass: scenario.evidenceClass }) };
@@ -286,6 +308,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   if (requireBundle) {
     assert.ok(result.certificateImpactVerified && result.connectorPreflightsVerified, 'Missing verified reverse impact or connector preflights');
     const scope = verificationScope(evidence.verification);
+    const { scenario } = enrolledScenario(evidence, scope);
     const bundle = createPilotReviewBundle(evidence.pilotEnrollment, {
       authorization: canonicalJSON(scenario), preflights: evidence.pilotPreflights, baseline: evidence.baselineHealth,
       pending: evidence.waitingForOrder, recovery: evidence.partnerRecovery, graph: evidence.dependencyGraph,
@@ -300,6 +323,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     }
     if (requireApprovedOrder) {
       assert.ok(result.approvedOrderVerified && bundleReview.approvedOrderVerified, 'Missing verified approval for the pilot order and window');
+      if (scenario.schemaVersion === 2) assert.equal(bundleReview.connectorReview.smartscapeIngressVerified, true);
     }
     if (requireDestinations) {
       assertPilotApprovedDestinations(bundleReview);
