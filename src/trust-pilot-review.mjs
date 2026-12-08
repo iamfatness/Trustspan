@@ -390,20 +390,31 @@ export function verifyPilotReview(plan, {
   assert.equal(recovered.supportGroup, enrollment.supportGroup);
   assert.equal(partial.trust, 'accepted');
   assert.equal(partial.outcome?.status, 'missing', 'Expected restored transport while the order acknowledgment was missing');
-  assert.ok(partial.evidence && partial.decisions?.some(decision => decision.purpose === 'operation' && decision.status === 'accepted'),
+  const accepted = partial.decisions?.find(decision => decision.purpose === 'operation' && decision.status === 'accepted');
+  assert.ok(partial.evidence && accepted?.evidence,
     'Partial recovery is missing an accepted verifier observation');
+  assert.ok(partial.observedAt >= opening.at && partial.observedAt <= waiting.at &&
+    Date.parse(partial.observedAt) + waiting.maxAgeSeconds * 1000 > Date.parse(waiting.at),
+  'The pending transport observation must be current and fall between incident opening and the pending checkpoint');
+  assert.ok(accepted.observedAt >= opening.at && accepted.observedAt <= waiting.at,
+    'The accepted verifier observation must fall between incident opening and the pending checkpoint');
   assert.match(partial.operationSha256, sha256);
   assert.equal(recovered.operationSha256, partial.operationSha256, 'Recovered order differs from the pending order');
+  assert.deepEqual(waiting.requiredDecisions?.[paths.partner.path], finalCheck.requiredDecisions?.[paths.partner.path],
+    'The pending and recovered order use different verifier requirements');
+  assert.deepEqual(waiting.requiredOutcomes?.[paths.partner.path], finalCheck.requiredOutcomes?.[paths.partner.path],
+    'The pending and recovered order use different application acknowledgment requirements');
   assert.equal(finalCheck.requiredOutcomes?.[paths.partner.path]?.provenance, 'application');
   assert.equal(recovered.outcome?.assertion, enrollment.outcome);
   assert.equal(recovered.outcome?.status, 'passed');
+  assert.ok(recovered.outcome.evidence, 'The recovered order is missing its signed application acknowledgment');
   assert.ok(recovered.outcome.observedAt >= waiting.at && recovered.outcome.observedAt <= closure.at,
     'The order acknowledgment is outside the recovery interval');
   const approvedOrder = approval?.approvedOrder;
   let openingFailure;
   if (approvedOrder) {
     assert.equal(partial.operationSha256, approvedOrder.operationSha256, 'Pilot evidence belongs to another approved order');
-    assert.ok([affectedPartner.since, opening.at, partial.observedAt, recovered.outcome.observedAt]
+    assert.ok([affectedPartner.since, opening.at, partial.observedAt, accepted.observedAt, recovered.outcome.observedAt]
       .every(time => time >= approvedOrder.from && time <= approvedOrder.to),
     'Partner order evidence is outside the approved order window');
     if (approvedOrder.failureOperationSha256) {
@@ -561,7 +572,11 @@ export function verifyPilotReview(plan, {
     ...(recoveryOriginsMatched && pendingOriginsMatched && impactOriginsMatched && { connectorOriginsVerified: true }),
     ...(pathOwnership && { pathOwnership }),
     version: enrollment.version, policy: enrollment.policy, supportGroup: enrollment.supportGroup, incident: incident.id,
-    orderAcknowledgedAt: recovered.outcome.observedAt, recoveryVerifiedAt: closure.at, manualDependencyRecorded: Boolean(manual),
+    pendingOrder: { operationSha256: partial.operationSha256, checkpointAt: waiting.at,
+      transport: { observedAt: partial.observedAt, probeSha256: hash(partial.evidence) },
+      verifier: { observedAt: accepted.observedAt, decisionSha256: hash(accepted.evidence) }, acknowledgment: 'missing' },
+    orderAcknowledgedAt: recovered.outcome.observedAt, orderAcknowledgmentSha256: hash(recovered.outcome.evidence),
+    recoveryVerifiedAt: closure.at, manualDependencyRecorded: Boolean(manual),
     internalObserverGap,
     controlCoverage: { ...paths.control, checkpoints: controlCheckpoints,
       ...(postRecoveryControl && { postRecovery: postRecoveryControl }),

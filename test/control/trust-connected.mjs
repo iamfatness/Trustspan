@@ -1739,6 +1739,40 @@ try {
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, recovery: failedControlPacket }, verifying),
     /Healthy control evidence is missing at incident-updated/);
   const pendingPayload = openHealth(waitingForOrder);
+  const pendingPartner = pendingPayload.paths.find(item => item.path.id === partnerPath.id);
+  const pendingDecision = pendingPartner.decisions.find(item => item.purpose === 'operation');
+  assert.deepEqual(pilotReview.pendingOrder, { operationSha256: approvedOrder.operationSha256, checkpointAt: pendingPayload.at,
+    transport: { observedAt: pendingPartner.observedAt, probeSha256: hash(pendingPartner.evidence) },
+    verifier: { observedAt: pendingDecision.observedAt, decisionSha256: hash(pendingDecision.evidence) }, acknowledgment: 'missing' });
+  assert.equal(pilotReview.orderAcknowledgmentSha256, hash(pilotIncident.checks.at(-1).paths
+    .find(item => item.path.id === partnerPath.id).outcome.evidence));
+  const pendingAfter = new Date(Date.parse(pendingPayload.at) + 1).toISOString();
+  const futureVerifier = structuredClone(pendingPayload);
+  const decisionAfter = futureVerifier.paths.find(item => item.path.id === partnerPath.id).decisions[0];
+  decisionAfter.decision.observedAt = pendingAfter;
+  decisionAfter.observedAt = pendingAfter;
+  decisionAfter.expiresAt = new Date(Date.parse(pendingAfter) + pendingPayload.maxAgeSeconds * 1000).toISOString();
+  decisionAfter.evidence = seal(decisionAfter.decision, verifier.privateKey);
+  const futureVerifierHealth = seal(futureVerifier, coordinator.privateKey);
+  assert.equal(verifyHealth(futureVerifierHealth).status, 'unverified');
+  assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, pending: futureVerifierHealth }, verifying),
+    /accepted verifier observation must fall between incident opening and the pending checkpoint/);
+  const futureTransport = structuredClone(pendingPayload);
+  const probeAfter = futureTransport.paths.find(item => item.path.id === partnerPath.id);
+  const { payload: signedProbe } = openSignedEnvelope(probeAfter.evidence, 'workflow-check', verifying.trust.evidenceKeys);
+  probeAfter.observedAt = pendingAfter;
+  probeAfter.evidence = seal({ ...signedProbe, observedAt: pendingAfter }, observer.privateKey);
+  const futureTransportHealth = seal(futureTransport, coordinator.privateKey);
+  assert.equal(verifyHealth(futureTransportHealth).status, 'unverified');
+  assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, pending: futureTransportHealth }, verifying),
+    /pending transport observation must be current and fall between incident opening and the pending checkpoint/);
+  const differentAcknowledgment = structuredClone(pendingPayload);
+  differentAcknowledgment.requiredOutcomes[partnerPath.id].assertion = 'different-order-assertion';
+  differentAcknowledgment.paths.find(item => item.path.id === partnerPath.id).outcome.assertion = 'different-order-assertion';
+  const differentAcknowledgmentHealth = seal(differentAcknowledgment, coordinator.privateKey);
+  assert.equal(verifyHealth(differentAcknowledgmentHealth).status, 'unverified');
+  assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, pending: differentAcknowledgmentHealth }, verifying),
+    /pending and recovered order use different application acknowledgment requirements/);
   const otherSession = seal({ ...pendingPayload, since: new Date(Date.parse(pendingPayload.since) - 1000).toISOString() }, coordinator.privateKey);
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, pending: otherSession }, verifying),
     /Pilot checkpoints belong to different monitoring sessions/);
