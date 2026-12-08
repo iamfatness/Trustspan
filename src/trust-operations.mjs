@@ -685,7 +685,7 @@ export class TrustOperations {
     const at = date(now);
     validateIncidentWindow({ monitoringSince, from, to, at });
     const targetSha256 = scope.selected.targetSha256;
-    const earliest = includeCarryIn ? monitoringSince : from;
+    const earliest = includeCarryIn ? '' : from;
     const incidents = this.db.prepare(`
       SELECT id, openedAt, closedAt FROM (
         SELECT json_extract(opening.document,'$.id') AS id, json_extract(opening.document,'$.at') AS openedAt,
@@ -705,7 +705,7 @@ export class TrustOperations {
     `).all(to, targetSha256, id, earliest, to, from, from, incidentWindowLimit + 1);
     assert.ok(incidents.length <= incidentWindowLimit, 'Choose a shorter reporting window to include every recorded incident');
     return seal({ schemaVersion: 1, kind: incidentWindowKind, targetSha256, workflow: id, version, policy,
-      monitoringSince, from, to, at, incidents, ...(includeCarryIn && { includesCarryIn: true }) }, scope.privateKey);
+      monitoringSince, from, to, at, incidents, ...(includeCarryIn && { includesCarryIn: true, includesEarlierSessions: true }) }, scope.privateKey);
   }
 
   incidentResponse(target, id, incidentId, now = Date.now()) {

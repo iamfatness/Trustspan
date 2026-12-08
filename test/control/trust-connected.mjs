@@ -529,6 +529,7 @@ try {
   const carryInProof = await read(reviewerAccess, root + carryInPath);
   const carryIn = verifyTrustExport(carryInProof, 'workflow-incident-window', mainScope);
   assert.equal(carryIn.includesCarryIn, true);
+  assert.equal(carryIn.includesEarlierSessions, true);
   assert.deepEqual(carryIn.incidents, [{ id: fallbackIncident.id, openedAt: fallbackIncident.at, closedAt: null }]);
   assert.equal((await request(reviewerAccess, otherRoot + carryInPath)).status, 403);
   assert.equal((await request(reviewerAccess, root + windowPath + '&includeCarryIn=invalid')).status, 400);
