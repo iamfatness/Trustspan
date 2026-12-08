@@ -81,7 +81,7 @@ assert.deepEqual(expanded.cmdb.map(record => record.name), ['payments', 'settlem
 const observer = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const coordinator = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const target = 'stage-east';
-const scope = { selected: { targetSha256: hash(target), environment: 'stage' }, coordinator: coordinator.publicKey,
+const scope = { selected: { targetId: target, targetSha256: hash(target), environment: 'stage' }, coordinator: coordinator.publicKey,
   privateKey: coordinator.privateKey, trust: { evidenceKeys: [observer.publicKey] } };
 const db = new DatabaseSync(':memory:');
 db.exec('PRAGMA foreign_keys=ON');
@@ -225,6 +225,18 @@ observe(payment.id, 34, { check: 'broken' });
 const fallbackIncident = trust.view(target, now + 34).workflows[0].incident;
 assert.equal(fallbackIncident.open, true);
 assert.deepEqual(fallbackIncident.recipients, [draft.entry.ci.support.id]);
+const fallbackDeliveries = [];
+const fixtureRoutes = [
+  { id: 'workflow', type: 'webhook', group: draft.entry.ci.support.id, url: 'https://notify.example/workflow' },
+  { id: 'payments', type: 'webhook', group: payment.to.ci.support.id, url: 'https://notify.example/payments' },
+];
+const deliverFallback = offset => trust.deliver(target, { routes: fixtureRoutes }, async (url, options) => {
+  const { id, kind } = JSON.parse(options.body);
+  assert.equal(id, fallbackIncident.id);
+  fallbackDeliveries.push([url.pathname, kind]);
+  return new Response(null, { status: 204 });
+}, now + offset);
+await deliverFallback(34);
 const reviewIncident = () => verifyIncidentMetrics(trust.exportIncident(target, 'checkout', fallbackIncident.id, now + 38), scope, now + 38);
 const fallback = reviewIncident().openingCoverage.pairs.find(pair => pair.path === payment.id);
 assert.equal(fallback.ownershipIssue, 'ambiguous-ci');
@@ -237,8 +249,12 @@ assert.throws(() => verifyWorkflowCoverage(seal(ambiguousHealth, coordinator.pri
 trust.bind(target, 'operator', { snapshot: hash(ambiguous), entity: payment.to.id, ci: payment.to.ci.id }, now + 35);
 trust.discover(target, discoverWorkflows({ ...config, bindings: trust.bindings(target) }, ambiguousData), now + 36);
 observe(payment.id, 37);
+await deliverFallback(38);
 const updatedIncident = reviewIncident();
 assert.equal(updatedIncident.verifiedRecoveryAt, time(37));
+assert.equal(updatedIncident.openingNotice, 'confirmed');
+assert.equal(updatedIncident.recoveryNotice, 'confirmed');
+assert.deepEqual(fallbackDeliveries, [['/workflow', 'trust-incident-opened'], ['/workflow', 'trust-incident-recovered']]);
 assert.equal(updatedIncident.openingCoverage.pairs.find(pair => pair.path === payment.id).ownershipIssue, 'ambiguous-ci');
 const corrected = updatedIncident.recoveryCoverage.pairs.find(pair => pair.path === payment.id);
 assert.equal(corrected.ownershipIssue, undefined);
