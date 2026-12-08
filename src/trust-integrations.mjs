@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { discoverWorkflows, fetchDiscovery } from './trust-discovery.mjs';
-import { hash, identifier } from './release-state.mjs';
+import { hash, identifier, sha256 } from './release-state.mjs';
 import { seal } from './operator-evidence.mjs';
 import { discoveryCoverage, discoveryCredentialError, discoveryFailure, discoveryHealthKind } from './trust-discovery-health.mjs';
 import { normalizeIncidentOrigin, validateIncidentBackup } from './trust-notification-status.mjs';
@@ -91,6 +91,7 @@ export function discoveryWorker(trust, targetIds, integration, writable, collect
     const lastResult = lastAttempt === null ? null : failedAt === successfulAt ? attempts.latest :
       lastAttempt === successfulAt ? 'succeeded' : 'failed';
     const result = { refreshSeconds: config?.refreshSeconds ?? null, snapshotAt, success, failure, lastAttempt, lastResult,
+      ...(sha256.test(config?.revision ?? '') && { configurationRevision: config.revision }),
       ...(config?.credentialsUnavailable && { credentialsUnavailable: true }) };
     return { ...result, coverage: discoveryCoverage(result, new Date(now).toISOString()) };
   }

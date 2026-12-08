@@ -1254,6 +1254,16 @@ node src/trust-verify.mjs trust-discovery-health discovery-health.json verificat
 
 The report includes the target digest, capture time, refresh interval, accepted snapshot digest, last failed attempt, and coverage reason. It records what the coordinator accepted and gives the reviewer the retained snapshot's identity. The report contains no provider credentials or raw responses. [Deployment health requirement](next-major-release-plan.md#enterprise-maturity-work) · [TO-01 and TO-05 acceptance](trust-observability-spec.md#functional-requirements)
 
+### Verify integration changes offline
+
+In **Trust setup**, administrators and operators with integration access can download the target's signed integration history. It records the operator, time, previous and new configuration revisions, and the configuration fields and credential slots that changed. The export contains slot names only and includes no credential values, endpoints, or provider responses.
+
+```sh
+node src/trust-verify.mjs trust-integration-history integration-history.json verification.json
+```
+
+The report contains up to 50 linked changes through the active revision. It identifies unavailable earlier history, including records that predate signed change tracking. For a credential rotation, keep the signed history with the subsequent [discovery health report](#verify-discovery-freshness-offline). Confirm that `configurationRevision` matches the history's `currentRevision` and that the successful discovery occurred on or after the recorded change. [Enterprise administration acceptance](next-major-release-plan.md#enterprise-maturity-work)
+
 ### Measure workflow coverage offline
 
 Download the signed workflow-health export and the trusted verification configuration for its target. Use the same command before a pilot fault and after its recovery.

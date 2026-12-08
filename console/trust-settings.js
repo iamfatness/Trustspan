@@ -660,6 +660,13 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       await api('discover', {});
       void refreshDiscovery();
     });
+    if (view.source === 'console') {
+      perform(node(info, 'form', '', 'trust-form'), 'Download signed integration history', async () => {
+        const target = select.value;
+        const evidence = await api('integration-history');
+        if (select.value === target) downloadTrustRecord(target + '-integration-history', evidence);
+      }, { pending: 'Preparing history…', success: 'History downloaded.' });
+    }
     if (view.credentialsUnavailable) return;
     if (!view.storageReady) {
       node(parent, 'p', 'Set the integration storage key on this coordinator to save connection credentials here.');

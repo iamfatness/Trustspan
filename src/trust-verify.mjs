@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { X509Certificate } from 'node:crypto';
 import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { discoveryHealthKind, verifyDiscoveryHealth } from './trust-discovery-health.mjs';
+import { integrationHistoryKind, verifyIntegrationHistory } from './trust-integration-history.mjs';
 import { verifyGoogleCaReport } from './trust-google-ca.mjs';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -193,12 +194,13 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   assert.ok(['workflow-rehearsal', 'workflow-health', 'trust-rollout', 'trust-impact', 'trust-incident', 'trust-transition', 'trust-runtime-report',
     'trust-consumer-report', 'trust-graph-impact', 'trust-target-graph-impact', 'issuer-action-report', 'managed-key-action-report', 'dns-change-report',
     'adcs-action-report', 'windows-fleet-report', 'windows-dns-report', 'iis-deployment-report', 'certificate-transparency-report', 'google-ca-report',
-    'trust-cbom', 'certificate-renewal-completion', incidentWindowKind, graphSourceReceiptKind, discoveryHealthKind].includes(kind),
+    'trust-cbom', 'certificate-renewal-completion', incidentWindowKind, graphSourceReceiptKind, discoveryHealthKind, integrationHistoryKind].includes(kind),
     'Unknown trust export kind');
   const { payload } = openSignedEnvelope(document, kind, [scope.coordinator]);
   assert.ok(Number.isFinite(Date.parse(payload.at)) && Date.parse(payload.at) <= now + 5000, 'Export time is invalid');
   if (kind === 'trust-cbom') return verifyCbom(payload, scope);
   if (kind === discoveryHealthKind) return verifyDiscoveryHealth(payload, scope);
+  if (kind === integrationHistoryKind) return verifyIntegrationHistory(payload, scope);
   if (kind === incidentWindowKind) return verifyIncidentWindow(payload, scope);
   if (kind === 'certificate-transparency-report') return verifyCertificateTransparencyReport(payload, scope);
   if (kind === 'google-ca-report') return verifyGoogleCaReport(payload, scope);
