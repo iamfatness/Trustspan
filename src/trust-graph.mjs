@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
+import { verifyReleaseExport } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { pathChecks, validateVantages } from './trust-vantages.mjs';
 import { evaluateDecision, matchDecisionRule, validateDecision } from './trust-decisions.mjs';
@@ -35,6 +36,7 @@ const traceGapReasons = {
 };
 const traceGap = (root, coverage) => ({ node: root, source: 'dynatrace-traces', reason: traceGapReasons[coverage.reason] });
 const targetLimits = { scanned: 25, included: 10, edges: 2500 };
+const artifactSignatureAlgorithm = 'artifact-signature:Ed25519';
 
 function loadedBundleMembers(rule, event) {
   return event.bundleMembers ?? (event.digest === rule.declaredBundle?.digest ? rule.declaredBundle.members : []);
@@ -229,7 +231,7 @@ export class TrustGraph {
 
   #targetState(target, now) {
     return { topology: this.topology.map(target), workflows: this.trust.view(target, now).workflows,
-      artifacts: this.store?.artifactInventory(target, now).releases ?? [] };
+      artifacts: this.store?.artifactInventory(target, now, { includeEvidence: true }).releases ?? [] };
   }
 
   view(target, id, now = Date.now(), includeEvidence = false, state = this.#targetState(target, now)) {
@@ -401,12 +403,28 @@ export class TrustGraph {
       }
     }
     for (const item of state.artifacts) {
-      if (item.workflow.id !== id || item.workflow.version !== workflow.version || !item.deployment?.sha256) continue;
-      const path = paths.get(item.workflow.path);
+      if (item.workflow.id !== id || item.workflow.version !== workflow.version || !item.deployment) continue;
+      const path = workflow.paths.find(required => required.id === item.workflow.path);
       if (!path) continue;
-      attach({ from: service(path.to), to: added('artifact', item.deployment.sha256, 'Installed artifact'), relation: 'runs' },
-        { name: item.id, kind: 'artifact-release', status: item.deployment.status === 'observed' ? 'observed' : 'unknown', at: item.deployment.observedAt },
-        [path.to.ci?.support]);
+      const destination = service(path.to);
+      const { deployment, receipt } = item;
+      if (deployment.status !== 'historical' && (!receipt || deployment.status !== 'observed')) {
+        gaps.push({ node: nodeId(destination), source: item.id, reason: 'Current installed artifact signing evidence is unavailable or stale' });
+      }
+      if (!deployment.sha256) continue;
+      const artifact = added('artifact', deployment.sha256, 'Installed artifact');
+      if (!receipt) {
+        attach({ from: destination, to: artifact, relation: 'runs' },
+          { name: item.id, kind: 'artifact-release', status: 'unknown', at: deployment.observedAt }, [path.to.ci?.support]);
+        continue;
+      }
+      const origin = { name: item.id, kind: 'artifact-deployment', status: deployment.status === 'observed' ? 'observed' : 'unknown',
+        at: deployment.observedAt, path: path.id, fromRef: path.from.id, toRef: path.to.id };
+      attach({ from: destination, to: artifact, relation: 'runs' }, origin, [path.to.ci?.support], receipt);
+      attach({ from: artifact, to: added('credential', deployment.signer, 'Artifact signing key'), relation: 'authenticates-with' },
+        origin, [], receipt);
+      attach({ from: artifact, to: added('algorithm', artifactSignatureAlgorithm, 'Ed25519 · artifact signature'), relation: 'uses-algorithm' },
+        origin, [], receipt);
     }
     for (const edge of config.declared) attach(edge, { name: 'operator', kind: 'manual', status: 'declared', at: config.at });
     const sources = config.sources.map(rule => {
@@ -564,6 +582,28 @@ export function verifyGraphImpact(payload, scope) {
   assert.ok(nodes.size === graph.nodes.length && nodes.has(graph.root));
   assert.equal(new Set(graph.edges.map(edge => edge.id)).size, graph.edges.length);
   const opened = new Map();
+  function readDeployment(id) {
+    const cache = 'artifact-deployment:' + id;
+    if (opened.has(cache)) return opened.get(cache);
+    assert.ok(typeof id === 'string' && Object.hasOwn(documents, id), 'Artifact release proof is missing');
+    const document = documents[id];
+    assert.equal(hash(document), id);
+    const release = verifyReleaseExport(document, scope, now);
+    const { artifact, deployedArtifact } = release;
+    assert.ok(artifact && deployedArtifact?.status === 'verified' && release.exportedAt <= at && deployedArtifact.observedAt <= at,
+      'Artifact release does not prove the installed bytes at the graph timestamp');
+    assert.equal(artifact.workflow.id, graph.workflow);
+    assert.equal(artifact.workflow.version, graph.version);
+    const intent = release.timeline.findLast(event => ['promote', 'rollback'].includes(event.action));
+    assert.ok(intent, 'Artifact deployment intent is missing');
+    const admitted = intent.action === 'rollback' ? artifact.recovery : artifact.candidate;
+    assert.ok(admitted.status === 'accepted' && admitted.sha256 === deployedArtifact.sha256, 'Installed artifact differs from the signed admission');
+    const proof = { releaseId: release.releaseId, path: artifact.workflow.path, digest: deployedArtifact.sha256, signer: admitted.signer,
+      observedAt: deployedArtifact.observedAt,
+      status: Date.parse(deployedArtifact.observedAt) + scope.trust.maxObservationAgeSeconds * 1000 > now ? 'observed' : 'unknown' };
+    opened.set(cache, proof);
+    return proof;
+  }
   const readProof = (id, kind) => {
     const cache = kind + ':' + id;
     if (opened.has(cache)) return opened.get(cache);
@@ -731,6 +771,20 @@ export function verifyGraphImpact(payload, scope) {
         assert.equal(source.at, event.observedAt);
         assert.equal(source.status, event.observedAt >= graph.monitoringSince && Date.parse(event.observedAt) + graph.maxAgeSeconds * 1000 > now
           ? 'observed' : 'unknown');
+      } else if (source.kind === 'artifact-deployment') {
+        const deployment = readDeployment(source.reference);
+        assert.equal(source.name, deployment.releaseId);
+        assert.equal(source.path, deployment.path);
+        assert.equal(source.path, hash({ from: source.fromRef, to: source.toRef }), 'Artifact source is on a different workflow path');
+        assert.equal(source.at, deployment.observedAt);
+        assert.equal(source.status, deployment.status);
+        if (edge.relation === 'runs') {
+          assert.ok(from.kind === 'service' && from.ref === source.toRef && to.kind === 'artifact' && to.ref === deployment.digest);
+        } else {
+          assert.ok(from.kind === 'artifact' && from.ref === deployment.digest);
+          const expected = { 'authenticates-with': ['credential', deployment.signer], 'uses-algorithm': ['algorithm', artifactSignatureAlgorithm] };
+          assert.deepEqual([to.kind, to.ref], expected[edge.relation], 'Artifact signer or algorithm differs from the signed release');
+        }
       } else if (source.kind === 'consumer-declaration') {
         const { rule } = source;
         assert.match(rule.id, identifier);
