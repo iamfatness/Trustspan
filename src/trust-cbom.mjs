@@ -11,6 +11,23 @@ const asset = (name, reference, cryptoProperties, properties = []) =>
   ({ type: 'cryptographic-asset', name, 'bom-ref': reference, cryptoProperties, ...(properties.length && { properties }) });
 export const cbomReference = (scope, kind, value) => 'urn:trustspan:' + kind + ':' + hash({ scope, value });
 
+function algorithmAsset(scope, purpose, value, detail) {
+  if (!value) return null;
+  return asset(value, cbomReference(scope, 'algorithm', { purpose, value, detail }),
+    { assetType: 'algorithm', ...(purpose === 'certificate-signature' && { oid: value }) },
+    [property('use', purpose), ...Object.entries(detail).filter(([, content]) => content != null).map(([name, content]) => property(name, content))]);
+}
+
+export function cbomTlsComponents(scope, transport) {
+  const { protocol, cipher, signatureOid, publicKeyAlgorithm, rsaBits, curve, keyExchange } = transport;
+  const signature = algorithmAsset(scope, 'certificate-signature', signatureOid, {});
+  const publicKey = algorithmAsset(scope, 'server-public-key', publicKeyAlgorithm, { 'rsa-modulus-bits': rsaBits, curve });
+  const exchange = algorithmAsset(scope, 'key-establishment', keyExchange, {});
+  const tls = asset(cipher ?? protocol, cbomReference(scope, 'tls', { protocol, cipher }),
+    { assetType: 'protocol', protocolProperties: { type: 'tls', version: protocol.slice(4) } });
+  return { signature, tls, assets: [signature, publicKey, exchange, tls].filter(Boolean) };
+}
+
 export function inventoryCbom(trust, topology, target, now = Date.now(), artifactInventory = { releases: [], truncated: false }, managedKeys = []) {
   const scope = trust.scope(target).selected.targetSha256;
   const inventory = topology.map(target);
@@ -36,11 +53,10 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
   }
 
   function addAlgorithm(purpose, value, detail) {
-    if (!value) return null;
-    const reference = ref('algorithm', { purpose, value, detail });
-    components.set(reference, asset(value, reference, { assetType: 'algorithm', ...(purpose === 'certificate-signature' && { oid: value }) },
-      [property('use', purpose), ...Object.entries(detail).filter(([, content]) => content != null).map(([name, content]) => property(name, content))]));
-    return reference;
+    const algorithm = algorithmAsset(scope, purpose, value, detail);
+    if (!algorithm) return null;
+    components.set(algorithm['bom-ref'], algorithm);
+    return algorithm['bom-ref'];
   }
 
   function addUses(reference, values) {
@@ -204,15 +220,11 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       if (!transport || !check.identitySha256) continue;
       const certificateRef = ref('certificate', check.identitySha256);
       const certificate = components.get(certificateRef) ?? addCertificate({ sha256: check.identitySha256 });
-      const signature = addAlgorithm('certificate-signature', transport.signatureOid, {});
-      const auth = addAlgorithm('server-public-key', transport.publicKeyAlgorithm, { 'rsa-modulus-bits': transport.rsaBits, curve: transport.curve });
-      const exchange = addAlgorithm('key-establishment', transport.keyExchange, {});
-      const cipher = ref('tls', { protocol: transport.protocol, cipher: transport.cipher });
-      components.set(cipher, asset(transport.cipher ?? transport.protocol, cipher, { assetType: 'protocol',
-        protocolProperties: { type: 'tls', version: transport.protocol.slice(4) } }));
-      if (signature) certificate.cryptoProperties.certificateProperties.signatureAlgorithmRef = signature;
+      const { signature, assets } = cbomTlsComponents(scope, transport);
+      for (const component of assets) components.set(component['bom-ref'], component);
+      if (signature) certificate.cryptoProperties.certificateProperties.signatureAlgorithmRef = signature['bom-ref'];
       app.properties.push(property('source', 'signed-live-client-check'), property('observed-at', check.observedAt));
-      addUses(pathRef, [certificateRef, cipher, signature, auth, exchange]);
+      addUses(pathRef, [certificateRef, ...assets.map(component => component['bom-ref'])]);
     }
   }
   const artifactReleases = artifactInventory.releases;

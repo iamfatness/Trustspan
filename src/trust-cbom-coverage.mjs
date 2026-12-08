@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash } from './release-state.mjs';
-import { cbomReference } from './trust-cbom.mjs';
+import { cbomReference, cbomTlsComponents } from './trust-cbom.mjs';
 import { sshOperation } from './trust-ssh.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
@@ -24,7 +24,9 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now()) {
   const services = new Map(bom.services.map(service => [service['bom-ref'], service]));
   assert.equal(services.size, bom.services.length, 'Duplicate CBOM path reference');
   const components = new Map(bom.components.map(component => [component['bom-ref'], component]));
+  assert.equal(components.size, bom.components.length, 'Duplicate CBOM component reference');
   const dependencies = new Map(bom.dependencies.map(dependency => [dependency.ref, dependency.dependsOn]));
+  assert.equal(dependencies.size, bom.dependencies.length, 'Duplicate CBOM dependency reference');
   const pairs = snapshot.paths.flatMap(item => pathChecks(item).map(check => {
     const binding = { workflow: snapshot.workflow, path: item.path.id, ...(check.vantage && { vantage: check.vantage }) };
     const pathRef = ref('path', binding);
@@ -41,25 +43,31 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now()) {
     const ssh = snapshot.vantages?.[binding.path]?.find(item => item.id === check.vantage)?.endpoint?.operation === sshOperation;
     const tlsCoverage = transport ? 'observed' : ssh ? 'not-applicable' : 'unknown';
     assert.equal(property('tls-coverage'), tlsCoverage, 'CBOM TLS coverage differs from signed health');
+    const uses = dependencies.get(pathRef) ?? [];
+    const tlsUses = uses.filter(reference => reference.startsWith('urn:trustspan:tls:') ||
+      components.get(reference)?.cryptoProperties?.protocolProperties?.type === 'tls');
     if (transport) {
       assert.equal(property('source'), 'signed-live-client-check', 'CBOM TLS source does not identify the signed probe');
       assert.equal(property('observed-at'), check.observedAt, 'CBOM TLS timestamp differs from signed health');
-      const certificate = ref('certificate', check.identitySha256);
-      const protocol = ref('tls', { protocol: transport.protocol, cipher: transport.cipher });
-      const algorithms = [
-        ['certificate-signature', transport.signatureOid, {}],
-        ['server-public-key', transport.publicKeyAlgorithm, { 'rsa-modulus-bits': transport.rsaBits, curve: transport.curve }],
-        ['key-establishment', transport.keyExchange, {}],
-      ].filter(([, value]) => value).map(([purpose, value, detail]) => ref('algorithm', { purpose, value, detail }));
-      const uses = dependencies.get(pathRef) ?? [];
-      assert.ok([certificate, protocol, ...algorithms].every(reference => uses.includes(reference) && components.has(reference)),
+      const certificateRef = ref('certificate', check.identitySha256);
+      const { signature, tls, assets } = cbomTlsComponents(targetSha256, transport);
+      const expectedRefs = [certificateRef, ...assets.map(asset => asset['bom-ref'])];
+      assert.ok(expectedRefs.every(reference => uses.includes(reference) && components.has(reference)),
         'CBOM path is missing cryptographic assets from the signed TLS probe');
-      assert.ok(components.get(certificate).hashes?.some(item => item.alg === 'SHA-256' && item.content === check.identitySha256),
+      assert.deepEqual(tlsUses, [tls['bom-ref']], 'CBOM path has unexpected TLS protocol dependencies');
+      for (const asset of assets) {
+        assert.deepEqual(components.get(asset['bom-ref']), asset, 'CBOM TLS component details differ from the signed probe');
+      }
+      const certificate = components.get(certificateRef);
+      assert.ok(certificate.hashes?.some(item => item.alg === 'SHA-256' && item.content === check.identitySha256),
         'CBOM certificate fingerprint differs from the signed TLS probe');
-      assert.equal(components.get(protocol).cryptoProperties?.protocolProperties?.version, transport.protocol.slice(4),
-        'CBOM protocol version differs from the signed TLS probe');
+      if (signature) {
+        assert.equal(certificate.cryptoProperties?.certificateProperties?.signatureAlgorithmRef, signature['bom-ref'],
+          'CBOM certificate signature link differs from the signed TLS probe');
+      }
     } else {
       assert.ok(!property('source') && !property('observed-at'), 'CBOM claims TLS provenance without a current observation');
+      assert.equal(tlsUses.length, 0, 'CBOM claims a TLS protocol without a current observation');
     }
     return { path: binding.path, observer: check.vantage ?? null, supportGroup: item.owner?.id ?? null,
       ownerSource: item.ownerSource ?? null, tlsCoverage,
