@@ -703,7 +703,7 @@ curl -fsS -H "Authorization: Bearer $TRUSTSPAN_TOKEN" \
 node src/trust-verify.mjs trust-cbom cbom-evidence.json verification.json
 ```
 
-For a workflow coverage review, download **Workflow health** as signed evidence immediately before exporting the signed CBOM. Set `TRUSTSPAN_WORKFLOW` to the confirmed workflow ID to export its required paths and observers. The scoped export includes material observed or declared on those paths and artifact records bound to the same workflow revision. The reviewer checks the signed scope, including the active policy and monitoring session, and verifies that the inventory contains exactly the services in the signed workflow health. A live pilot handoff requires this workflow-scoped export. [TO-12 acceptance](trust-observability-spec.md#functional-requirements)
+For a workflow coverage review, open **Trust health** and select **Download live workflow evidence**, then **Download signed workflow CBOM** on the same workflow. For a CLI review, set `TRUSTSPAN_WORKFLOW` to the confirmed workflow ID. The scoped export includes material observed or declared on those paths and artifact records bound to the same workflow revision. The reviewer checks the signed scope, including the active policy and monitoring session, and verifies that the inventory contains exactly the services in the signed workflow health. A live pilot handoff requires this workflow-scoped export. [TO-12 acceptance](trust-observability-spec.md#functional-requirements)
 
 ```sh
 curl -fsS -H "Authorization: Bearer $TRUSTSPAN_TOKEN" \

@@ -1943,6 +1943,12 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
       const evidence = await request('/' + row.target + '/' + workflow.id + '/health-export', credential, undefined, workflowRoute);
       if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-live-health', evidence);
     }, false);
+    const cbomForm = put(article, 'form', '', 'trust-form');
+    trustAction(cbomForm, 'Download signed workflow CBOM', async credential => {
+      const query = new URLSearchParams({ format: 'signed', workflow: workflow.id });
+      const inventory = await request('/' + row.target + '/cbom?' + query, credential, undefined, '/trust-settings');
+      if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-cbom', inventory);
+    }, false);
   }
   if (role !== 'operator') return;
   const settings = put(article, 'details', '', 'trust-draft');
