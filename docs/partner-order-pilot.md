@@ -25,7 +25,7 @@ node src/trust-pilot-review.mjs connectors dynatrace-result.json servicenow-resu
 
 Check that `ingressCorrelation` is `matched` and `ownershipReady` is true. Include the destination CI for each enrolled ingress, partner, control, and internal path in the ServiceNow preflight. The offline handoff compares their CI IDs, owners, and support groups with signed workflow health and compares the graph's routing with the same records. Use the signed authorization to identify the accountable owner of the whole workflow. Review relationship gaps and trace coverage separately. If the partner relationship needs a manual declaration, confirm it with the workflow owner and retain the same declaration from the pending checkpoint through recovery.
 
-Complete `pilot-plan.json` using the [enrollment example](trust-operations.md#approve-the-partner-order-pilot). Include the confirmed target, workflow revision, observer IDs, authorization digest, and approved route fingerprints. Record the test order's opaque operation reference and UTC window in `approvedOrder`. Use that reference when submitting the test order. The approver runs the following command before the first capture. Include the same preflight results in the reviewer handoff.
+Complete `pilot-plan.json` using the [enrollment example](trust-operations.md#approve-the-partner-order-pilot). Include the confirmed target, workflow revision, observer IDs, authorization digest, and approved route fingerprints. Record separate opaque references for the incident-opening probe and the subsequent test order, plus the approved UTC window, in `approvedOrder`. The approver runs the following command before the first capture. Include the same preflight results in the reviewer handoff.
 
 ```sh
 node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approver.pem \
@@ -38,11 +38,13 @@ node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approv
 | When | What the operator checks and exports |
 | --- | --- |
 | Before the controlled failure | Confirm fresh signed coverage on the enrolled paths and a healthy control. Export `baseline.json`. |
-| When the failure opens an incident | Confirm the opening notice reached the assigned support group. Record acknowledgment and mitigation in the incident. |
+| When the failure opens an incident | Use the approved failure reference in the signed partner-path probe. Confirm the opening notice reached the assigned support group. Record acknowledgment and mitigation in the incident. |
 | When the verifier accepts the order and the acknowledgment is still missing | Confirm the incident is still open and the control still passes. Capture `pending.json` and the signed dependency trace `pending-graph.json` while trace coverage is Unknown. |
 | After the same order is acknowledged | Verify recovery with fresh passing evidence from every required path. Confirm the recovery notice and export `incident.json`. Capture `graph.json` from the same workflow entry with the agreed internal observer gap shown in the post-recovery dependency trace. |
 
 Use the [capture steps](trust-operations.md#capture-the-partner-order-pilot) for console locations. The internal observer gap belongs in the post-recovery graph. Keep the required internal observation fresh until the incident actually closes.
+
+For a transport rejection, the coordinator waits for a second consecutive failed check before it opens the incident. Use a fresh reference for the first check and the approved failure reference for the confirming check.
 
 ## Hand off the offline review
 
@@ -54,7 +56,7 @@ node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.j
   --dynatrace dynatrace-result.json --servicenow servicenow-result.json > pilot-review.json
 ```
 
-The review checks the exact target, workflow revision and policy, confirmed opening and recovery deliveries, the operator acknowledgment and mitigation, and the signed acknowledgment for the authorized order. Check `approvedOrderVerified` for confirmation that the failure, order observation, and acknowledgment fell within the approved window. Record detection, routing and verified recovery times alongside Unknown coverage. Retain the signed artifacts for any reported finding. [Review field reference](trust-operations.md#verify-the-partner-order-pilot-offline)
+The review checks the exact target, workflow revision, policy, monitoring session, confirmed opening and recovery deliveries, the operator acknowledgment and mitigation, and the signed acknowledgment for the authorized order. Check `openingFailure` for the signed probe and observer that opened the incident. Check `approvedOrderVerified` for the authorized order and acknowledgment within the approved window. Record detection, routing and verified recovery times alongside Unknown coverage. Retain the signed artifacts for any reported finding. [Review field reference](trust-operations.md#verify-the-partner-order-pilot-offline)
 
 Check `destinationDeliveries.opening` and `destinationDeliveries.recovery` for the route, endpoint fingerprint, and acceptance time. A primary match requires the enrolled support group. A backup match requires a separately approved backup. The incident acknowledgment records the responder action separately. [Backup incident destinations](trust-operations.md#configure-a-backup-incident-destination)
 

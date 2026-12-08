@@ -1053,6 +1053,7 @@ Prepare the plan before collecting the baseline. Use the confirmed workflow, pol
   "workflowOwner": "<workflow owner reference>",
   "authorizationSha256": "<reviewed pilot authorization digest>",
   "approvedOrder": {
+    "failureOperationSha256": "<64 lowercase hexadecimal digits for the controlled failure>",
     "operationSha256": "<64 lowercase hexadecimal digits>",
     "from": "<earliest approved UTC time in ISO 8601>",
     "to": "<latest approved UTC time in ISO 8601>"
@@ -1087,7 +1088,7 @@ Use `fixture` for a synthetic run, `owned-staging` for an owned staging run, or 
 
 For a packaged coordinator, add `coordinatorBuild` with `version` from the approved package and `sourceRevision` from its verified `SOURCE_COMMIT` manifest. The signed health and incident checkpoints record the build read at coordinator startup. The offline review compares the approved build with each recorded checkpoint and returns `coordinatorBuildVerified` after the match. Verify the package signature and digests before trusting the build identity. [Package verification](candidate-package.md)
 
-Generate one opaque reference for the authorized test order before approval, for example with `openssl rand -hex 32`. Enter it as `operationSha256` in the probe that submits that order. The probe sends it in `X-Trustspan-Operation`, and the verifier and application signer use that same reference for the same attempt. Use distinct operation references for baseline and control checks. A new test-order attempt needs its own approved reference.
+Generate two opaque references before approval, for example with `openssl rand -hex 32`. Put `approvedOrder.failureOperationSha256` in the opening failure probe's `operationSha256` field. Put `approvedOrder.operationSha256` in the probe that submits the authorized test order. The probe sends the reference in `X-Trustspan-Operation`, and the verifier and application signer use that reference for the same attempt. Use distinct operation references for baseline and control checks. A new test-order attempt needs its own approved reference.
 
 Set `destinations.primary` to the named route configured for the enrolled support group. If the pilot has an authorized backup, add `destinations.backup` with its own route name, type, and endpoint fingerprint. Obtain each fingerprint locally by passing a protected JSON file with a single `url` field containing the approved HTTPS endpoint.
 
