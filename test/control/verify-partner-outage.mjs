@@ -254,7 +254,13 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     if (report.pilotEnrollment) {
       const receipt = report.pilotEnrollment;
       const { payload, signer } = openSignedEnvelope(receipt, 'trust-pilot-enrollment', scope.trust.approvalKeys);
-      assert.deepEqual(payload.enrollment, enrollment);
+      const { controlOutcome, ...enrolledPaths } = payload.enrollment;
+      assert.deepEqual(enrolledPaths, enrollment);
+      if (controlOutcome) {
+        assert.equal(controlOutcome.assertion, scenario.outcome.assertion);
+        assert.equal(controlOutcome.source, scenario.outcome.source);
+        assert.deepEqual(pilot.controlCoverage.approvedOutcome, controlOutcome);
+      }
       assert.equal(pilot.evidenceClass, scenario.evidenceClass);
       assert.equal(pilot.workflowOwner, hash('order operations').slice(0, 32));
       assert.equal(pilot.authorizationSha256, hash(scenario));
