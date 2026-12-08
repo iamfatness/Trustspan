@@ -2954,20 +2954,34 @@ try {
   const eastReplacement = hash('east replacement');
   const westReplacement = hash('west replacement');
   const rows = [enrolled, { ...enrolled, target: westTarget, snapshot: null,
-    workflows: [{ ...enrolled.workflows[0], version: westVersion }] }];
+    workflows: [{ ...enrolled.workflows[0], version: westVersion,
+      consumers: enrolled.workflows[0].consumers.map(rule => ({ ...rule, id: 'west-bundle' })) }] }];
   const approvedWaves = [{ target: selected.targetId, releaseId: eastRelease, status: 'approved' },
     { target: westTarget, releaseId: westRelease, status: 'approved' }];
+  let plannedRollout = null;
   let emergencyPlan = null;
   let authorized = false;
   await page.route('**/api/v1/trust-workflows', route => route.fulfill({ json: { targets: rows } }));
   await page.route('**/api/v1/releases', route => route.fulfill({ json: { releases: approvedWaves } }));
-  await page.route('**/api/v1/trust-rollouts', route => route.fulfill({ json: { rollouts: emergencyPlan ? [emergencyPlan] : [] } }));
+  await page.route('**/api/v1/trust-rollouts', route => route.fulfill({ json: { rollouts: [plannedRollout, emergencyPlan].filter(Boolean) } }));
   await page.route('**/checkout/rollout', async route => {
     const input = route.request().postDataJSON();
     assert.deepEqual(input.waves, [eastRelease, westRelease]);
+    if (!input.emergency) {
+      assert.equal(input.version, enrolled.workflows[0].version);
+      assert.equal(input.policy, eastPolicy);
+      assert.equal(input.retiredIdentity, eastRetired);
+      assert.deepEqual(input.waveConsumerTargets, { [selected.targetId]: { 'checkout-bundle': eastReplacement },
+        [westTarget]: { 'west-bundle': westReplacement } });
+      plannedRollout = { id: hash('browser planned rollout'), workflowId: 'checkout', status: 'held',
+        blockedReason: 'Rollout held: ' + westTarget + ' needs passing shadow checks',
+        waves: approvedWaves.map(({ releaseId, ...item }) => ({ ...item, id: releaseId })) };
+      await route.fulfill({ json: plannedRollout });
+      return;
+    }
     assert.deepEqual(input.emergency, [
       { version: enrolled.workflows[0].version, policy: eastPolicy, retiredIdentity: eastRetired, consumerTargets: { 'checkout-bundle': eastReplacement } },
-      { version: westVersion, policy: westPolicy, retiredIdentity: westRetired, consumerTargets: { 'checkout-bundle': westReplacement } },
+      { version: westVersion, policy: westPolicy, retiredIdentity: westRetired, consumerTargets: { 'west-bundle': westReplacement } },
     ]);
     emergencyPlan = { id: rotationId, workflowId: 'checkout', emergency: true, status: 'held', orderApproved: false,
       blockedReason: 'Rollout held: an independent, current emergency order approval is required',
@@ -2986,6 +3000,32 @@ try {
     }
   });
   await openView(page, 'Trust health');
+  const planned = page.locator('details').filter({ has: page.locator('summary').getByText('Planned rollout', { exact: true }) }).first();
+  await planned.locator('summary').press('Enter');
+  await planned.getByLabel('Rollout rehearsal started').fill('2026-11-29T18:00');
+  await planned.getByLabel('Rollout policy SHA-256').fill(eastPolicy);
+  await planned.getByLabel('Retired identity SHA-256 (optional)').fill(eastRetired);
+  await planned.getByLabel('Replacement digest for checkout-bundle in ' + selected.targetId).fill(eastReplacement);
+  const addWave = planned.getByRole('button', { name: 'Add wave' });
+  await addWave.press('Enter');
+  assert.equal(await planned.getByLabel('Wave release target').nth(1).evaluate(node => node === document.activeElement), true);
+  await planned.getByRole('button', { name: 'Remove wave' }).press('Enter');
+  assert.equal(await addWave.evaluate(node => node === document.activeElement), true);
+  await addWave.press('Enter');
+  await planned.getByLabel('Wave release target').nth(1).selectOption(westTarget);
+  const westDigest = planned.getByLabel('Replacement digest for west-bundle in ' + westTarget);
+  assert.equal(await westDigest.evaluate(node => node.required && !node.validity.valid), true);
+  await westDigest.fill(westReplacement);
+  for (const width of [390, 768, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await planned.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-planned-rollout-' + width + '.png'),
+    });
+  }
+  await planned.getByRole('button', { name: 'Create gated rollout' }).click();
+  await page.getByText('Rollout held: ' + westTarget + ' needs passing shadow checks', { exact: true }).waitFor();
+  assert.ok(plannedRollout);
   const planner = page.locator('details').filter({ has: page.locator('summary').getByText('Emergency rotation', { exact: true }) }).first();
   await planner.locator('summary').click();
   await planner.getByLabel('Shadow checks started').fill('2026-11-29T18:00');
@@ -2996,7 +3036,7 @@ try {
   await planner.getByLabel('Wave release target').nth(1).selectOption(westTarget);
   await planner.getByLabel('Candidate policy for ' + westTarget).fill(westPolicy);
   await planner.getByLabel('Retired identity for ' + westTarget).fill(westRetired);
-  await planner.getByLabel('Replacement digest for checkout-bundle in ' + westTarget).fill(westReplacement);
+  await planner.getByLabel('Replacement digest for west-bundle in ' + westTarget).fill(westReplacement);
   await planner.getByRole('button', { name: 'Create emergency rotation' }).click();
   const rotation = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'checkout · Emergency rotation · held' }) });
   const orderDownload = page.waitForEvent('download');
@@ -3111,7 +3151,7 @@ try {
   await riskSection.getByRole('button', { name: 'Download signed notification evidence' }).click();
   assert.match((await riskDownload).suggestedFilename(), /^risk-notification-.*\.json$/);
   assert.ok(reviewed && notified);
-  console.log('Chrome verified trust and source enrollment, advisory review, owner notification, graph queries, issuer actions, signed reports, and emergency approval.');
+  console.log('Chrome verified trust and source enrollment, advisory review, owner notification, graph queries, issuer actions, signed reports, planned rollout destination bindings, and emergency approval.');
 } finally {
   await browser?.close();
   server.kill();

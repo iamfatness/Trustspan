@@ -1610,51 +1610,75 @@ function sshFingerprint(input) {
   return base64 ? [...atob(base64)].map(byte => byte.charCodeAt(0).toString(16).padStart(2, '0')).join('') : value.toLowerCase();
 }
 
-function paintEmergencyPlanner(parent, candidates, initial, workflowId) {
+function paintWavePlanner(parent, candidates, initial, workflowId, emergency = false) {
   const details = put(parent, 'details', '', 'trust-draft');
-  put(details, 'summary', 'Emergency rotation');
+  put(details, 'summary', emergency ? 'Emergency rotation' : 'Planned rollout');
   const context = candidates.find(item => item.target === initial);
-  if (!context || candidates.length < 2) {
-    put(details, 'p', 'Approve a release and confirm this workflow in at least two targets to plan an emergency rotation.', 'meta');
+  if (!context || (emergency && candidates.length < 2)) {
+    put(details, 'p', emergency ? 'Approve a release and confirm this workflow in at least two targets to plan an emergency rotation.' :
+      'Approve a release in this target to plan a rollout.', 'meta');
     return;
   }
   const form = put(details, 'form', '', 'trust-form');
-  const since = field(form, 'Shadow checks started', 'datetime-local');
-  const waves = put(form, 'ol', '', 'trust-paths');
+  const since = field(form, emergency ? 'Shadow checks started' : 'Rollout rehearsal started', 'datetime-local');
+  let plannedPolicy;
+  let plannedRetirement;
+  if (!emergency) {
+    plannedPolicy = field(form, 'Rollout policy SHA-256', 'text');
+    plannedPolicy.pattern = '[a-f0-9]{64}';
+    plannedRetirement = field(form, 'Retired identity SHA-256 (optional)', 'text');
+    plannedRetirement.required = false;
+    plannedRetirement.pattern = '[a-f0-9]{64}';
+  }
+  const waves = put(form, 'ol', '', 'trust-paths rollout-waves');
   const add = put(form, 'button', 'Add wave', 'plain');
   add.type = 'button';
   const configured = new Map();
+  function replacementInputs() {
+    return [...configured.values()].flatMap(item => item.replacements.map(([, input]) => input));
+  }
+  function updateRequiredDigests() {
+    if (emergency) return;
+    const inputs = replacementInputs();
+    const required = Boolean(plannedRetirement.value || inputs.some(input => input.value));
+    for (const input of inputs) input.required = required;
+  }
   function updateOptions() {
     const used = [...configured.values()].map(item => item.select.value).filter(Boolean);
     for (const { select } of configured.values()) {
       for (const option of select.options) option.disabled = option.value !== select.value && used.includes(option.value);
     }
-    add.disabled = configured.size >= candidates.length;
+    add.disabled = configured.size >= Math.min(candidates.length, 20);
+    updateRequiredDigests();
   }
   function append(first) {
     const item = put(waves, 'li', '', 'trust-path');
     const select = put(put(item, 'label', 'Wave release target', 'trust-field'), 'select', '');
-    select.setAttribute('aria-label', 'Wave release target');
     select.required = true;
     if (!first) put(select, 'option', 'Choose a target').value = '';
     for (const wave of first ? [context] : candidates.filter(wave => wave.target !== initial)) {
       put(select, 'option', wave.target + ' · ' + wave.release.releaseId.slice(0, 8)).value = wave.target;
     }
     const content = put(item, 'div', '');
-    const configuration = { select };
+    const configuration = { select, replacements: [] };
     configured.set(item, configuration);
     const configure = () => {
       content.replaceChildren();
       const wave = candidates.find(candidate => candidate.target === select.value);
+      configuration.wave = wave;
+      configuration.replacements = [];
       if (wave) {
-        configuration.wave = wave;
-        configuration.policy = field(content, 'Candidate policy for ' + wave.target, 'text');
-        configuration.retired = field(content, 'Retired identity for ' + wave.target, 'text');
-        configuration.replacements = (wave.workflow.consumers ?? []).map(rule =>
-          [rule.id, field(content, 'Replacement digest for ' + rule.id + ' in ' + wave.target, 'text')]);
-        for (const input of [configuration.policy, configuration.retired, ...configuration.replacements.map(([, input]) => input)]) {
-          input.pattern = '[a-f0-9]{64}';
+        if (emergency) {
+          configuration.policy = field(content, 'Candidate policy for ' + wave.target, 'text');
+          configuration.retired = field(content, 'Retired identity for ' + wave.target, 'text');
+          configuration.policy.pattern = configuration.retired.pattern = '[a-f0-9]{64}';
         }
+        configuration.replacements = (wave.workflow.consumers ?? []).map(rule => {
+          const input = field(content, 'Replacement digest for ' + rule.id + ' in ' + wave.target, 'text');
+          input.pattern = '[a-f0-9]{64}';
+          input.addEventListener('input', updateRequiredDigests);
+          return [rule.id, input];
+        });
       }
       updateOptions();
     };
@@ -1669,18 +1693,30 @@ function paintEmergencyPlanner(parent, candidates, initial, workflowId) {
   }
   append(true);
   add.addEventListener('click', () => append(false));
-  trustAction(form, 'Create emergency rotation', credential => {
-    if (configured.size < 2) { add.focus(); throw new Error('Add at least one more release wave.'); }
+  plannedRetirement?.addEventListener('input', updateRequiredDigests);
+  trustAction(form, emergency ? 'Create emergency rotation' : 'Create gated rollout', credential => {
+    if (emergency && configured.size < 2) { add.focus(); throw new Error('Add at least one more release wave.'); }
     const order = [...configured.values()];
-    const emergency = order.map(({ wave, policy, retired, replacements }) => ({
-      version: wave.workflow.version, policy: policy.value.trim(), retiredIdentity: retired.value.trim(),
-      consumerTargets: Object.fromEntries(replacements.map(([id, input]) => [id, input.value.trim()])),
-    }));
-    const first = emergency[0];
-    return request('/' + initial + '/' + workflowId + '/rollout', credential, {
-      version: first.version, policy: first.policy, retiredIdentity: first.retiredIdentity, since: new Date(since.value).toISOString(),
-      waves: order.map(({ wave }) => wave.release.releaseId), emergency,
-    }, workflowRoute);
+    const replacements = row => Object.fromEntries(row.replacements.map(([id, input]) => [id, input.value.trim()]));
+    const input = { version: context.workflow.version, since: new Date(since.value).toISOString(),
+      waves: order.map(({ wave }) => wave.release.releaseId) };
+    if (emergency) {
+      input.emergency = order.map(row => ({
+        version: row.wave.workflow.version, policy: row.policy.value.trim(), retiredIdentity: row.retired.value.trim(),
+        consumerTargets: replacements(row),
+      }));
+      const [first] = input.emergency;
+      input.policy = first.policy;
+      input.retiredIdentity = first.retiredIdentity;
+    } else {
+      input.policy = plannedPolicy.value.trim();
+      input.retiredIdentity = plannedRetirement.value.trim() || null;
+      if (replacementInputs().some(input => input.value)) {
+        if (order.length === 1) input.consumerTargets = replacements(order[0]);
+        else input.waveConsumerTargets = Object.fromEntries(order.map(row => [row.wave.target, replacements(row)]));
+      }
+    }
+    return request('/' + initial + '/' + workflowId + '/rollout', credential, input, workflowRoute);
   });
 }
 
@@ -1909,28 +1945,8 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
       { policy: candidate.value, since: new Date(since.value).toISOString() }, workflowRoute);
     if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-rehearsal', evidence);
   }, false);
-  const rollout = put(settings, 'form', '', 'trust-form');
-  const waves = field(rollout, 'Approved release IDs in wave order, separated by commas', 'text');
-  const rolloutPolicy = field(rollout, 'Rollout policy SHA-256', 'text');
-  rolloutPolicy.pattern = '[a-f0-9]{64}';
-  const rolloutSince = field(rollout, 'Rollout rehearsal started', 'datetime-local');
-  const retired = field(rollout, 'Retired identity SHA-256 (optional)', 'text');
-  retired.required = false;
-  retired.pattern = '[a-f0-9]{64}';
-  const replacements = (workflow.consumers ?? []).map(rule => {
-    const input = field(rollout, 'Replacement digest for ' + rule.id, 'text');
-    input.pattern = '[a-f0-9]{64}';
-    input.required = false;
-    return [rule.id, input];
-  });
-  retired.addEventListener('input', () => {
-    for (const [, input] of replacements) input.required = Boolean(retired.value);
-  });
-  trustAction(rollout, 'Create gated rollout', credential => request('/' + row.target + '/' + workflow.id + '/rollout', credential,
-    { version: workflow.version, waves: waves.value.split(',').map(item => item.trim()), policy: rolloutPolicy.value,
-      since: new Date(rolloutSince.value).toISOString(), retiredIdentity: retired.value || null,
-      ...(replacements.some(([, item]) => item.value) && { consumerTargets: Object.fromEntries(replacements.map(([id, item]) => [id, item.value])) }) }, workflowRoute));
-  paintEmergencyPlanner(article, rotationTargets, row.target, workflow.id);
+  paintWavePlanner(article, rotationTargets, row.target, workflow.id);
+  paintWavePlanner(article, rotationTargets, row.target, workflow.id, true);
 }
 
 function paintTrustHealth(targets, rollouts, availableReleases) {
