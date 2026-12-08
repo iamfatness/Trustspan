@@ -48,15 +48,25 @@ For a transport rejection, the coordinator waits for a second consecutive failed
 
 ## Hand off the offline review
 
-Verify the Phase 1 incident from the five captures, signed enrollment, both preflight results, and reviewed authorization record. The reviewer uses the independently obtained `verification.json` and saves the command output with its inputs.
+From the same enrolled workflow, export the signed incident window from the baseline capture through the verified recovery timestamp. Use the target-scoped read token and trusted verification file.
+
+```sh
+from=$(node src/trust-verify.mjs workflow-health baseline.json verification.json | jq -r .at)
+to=$(node src/trust-incident-metrics.mjs incident.json verification.json | jq -r .verifiedRecoveryAt)
+curl -fsS --get -H "Authorization: Bearer $TRUSTSPAN_TOKEN" \
+  --data-urlencode "from=$from" --data-urlencode "to=$to" \
+  "$TRUSTSPAN_ORIGIN/api/v1/trust-workflows/$TRUSTSPAN_TARGET/$TRUSTSPAN_WORKFLOW/incident-window" > pilot-incident-window.json
+```
+
+Verify the Phase 1 incident from the five captures, signed incident window, signed enrollment, both preflight results, and reviewed authorization record. The reviewer uses the independently obtained `verification.json` and saves the command output with its inputs.
 
 ```sh
 node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json \
-  --require-live-evidence --authorization pilot-authorization.pdf \
+  --require-live-evidence --incident-window pilot-incident-window.json --authorization pilot-authorization.pdf \
   --dynatrace dynatrace-result.json --servicenow servicenow-result.json > pilot-review.json
 ```
 
-The review checks the exact target, workflow revision, policy, monitoring session, confirmed opening and recovery deliveries, the operator acknowledgment and mitigation, and the signed acknowledgment for the authorized order. Check `openingFailure` for the signed probe and observer that opened the incident. Check `approvedOrderVerified` for the authorized order and acknowledgment within the approved window. The `controlCoverage` checkpoints identify the passing control evidence at baseline, while the order was pending, and at every recorded incident event. Record detection, routing and verified recovery times alongside Unknown coverage. Retain the signed artifacts for any reported finding. [Review field reference](trust-operations.md#verify-the-partner-order-pilot-offline)
+The review checks the exact target, workflow revision, policy, monitoring session, confirmed opening and recovery deliveries, the operator acknowledgment and mitigation, and the signed acknowledgment for the authorized order. Check `openingFailure` for the signed probe and observer that opened the incident. Check `approvedOrderVerified` for the authorized order and acknowledgment within the approved window. The `controlCoverage` checkpoints identify the passing control evidence at baseline, while the order was pending, and at every recorded incident event. Record detection, routing and verified recovery times alongside Unknown coverage. The `incidentWindow` result verifies that the coordinator recorded exactly the approved incident between baseline and recovery. Retain the signed artifacts for any reported finding. [Review field reference](trust-operations.md#verify-the-partner-order-pilot-offline)
 
 Check `destinationDeliveries.opening` and `destinationDeliveries.recovery` for the route, endpoint fingerprint, and acceptance time. A primary match requires the enrolled support group. A backup match requires a separately approved backup. The incident acknowledgment records the responder action separately. [Backup incident destinations](trust-operations.md#configure-a-backup-incident-destination)
 
@@ -64,7 +74,7 @@ For the full handoff, take a post-recovery signed workflow-health snapshot and e
 
 ```sh
 node src/trust-pilot-review.mjs create-bundle approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json \
-  --require-live-evidence --authorization pilot-authorization.pdf \
+  --require-live-evidence --incident-window pilot-incident-window.json --authorization pilot-authorization.pdf \
   --dynatrace dynatrace-result.json --servicenow servicenow-result.json \
   --cbom cbom.json --cbom-health cbom-health.json --consumer-impact consumer-impact.json > pilot-bundle.json
 

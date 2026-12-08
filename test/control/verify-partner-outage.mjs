@@ -46,7 +46,8 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
         ...(report.traceOutageGraph && { traceOutageGraph: report.traceOutageGraph }),
         ...(report.partnerConsumerImpact && { partnerConsumerImpact: report.partnerConsumerImpact }),
         ...(report.pilotEnrollment && { pilotEnrollment: report.pilotEnrollment }),
-        ...(report.pilotPreflights && { pilotPreflights: report.pilotPreflights }) }),
+        ...(report.pilotPreflights && { pilotPreflights: report.pilotPreflights }),
+        ...(report.pilotIncidentWindow && { pilotIncidentWindow: report.pilotIncidentWindow }) }),
     });
   }
   assert.equal(manifest.workflow, scenario.workflow);
@@ -195,13 +196,14 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   let approvedOrderVerified = false;
   let approvedOpeningVerified = false;
   let coordinatorBuildVerified = false;
+  let pilotIncidentWindowVerified = false;
   if (report.baselineHealth) {
     const enrollment = { schemaVersion: report.pendingGraph ? 2 : 1, targetSha256: scope.selected.targetSha256, workflow: manifest.workflow,
       version: manifest.version, policy: manifest.policy, supportGroup: manifest.supportGroup, outcome: manifest.outcome,
       manualDependency: true, paths: Object.fromEntries(Object.entries(manifest.paths).map(([role, path]) =>
         [role === 'gateway' ? 'ingress' : role, { path, observer: scenario.observerLocations[role][0] }])) };
     const snapshots = { baseline: report.baselineHealth, pending: report.waitingForOrder, recovery: report.partnerRecovery,
-      graph: report.dependencyGraph, pendingGraph: report.pendingGraph };
+      graph: report.dependencyGraph, pendingGraph: report.pendingGraph, incidentWindow: report.pilotIncidentWindow };
     const pilot = verifyPilotReview(report.pilotEnrollment ?? enrollment, { ...snapshots, preflights: report.pilotPreflights,
       ...(report.partnerConsumerImpact && { cbomEvidence: { inventory: report.signedCbom, health: report.missingObserver },
         consumerImpact: report.partnerConsumerImpact }),
@@ -222,6 +224,11 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
       assert.deepEqual(Object.keys(pilot.pathOwnership).sort(), ['control', 'ingress', 'internal', 'partner']);
       assert.equal(pilot.pathOwnership.partner.supportGroupId, manifest.supportGroup);
       ciOwnershipVerified = true;
+    }
+    if (report.pilotIncidentWindow) {
+      assert.equal(pilot.incidentWindow.recordedIncidents, 1);
+      assert.equal(pilot.incidentWindow.evidenceSha256, hash(report.pilotIncidentWindow));
+      pilotIncidentWindowVerified = true;
     }
     assert.equal(pilot.orderAcknowledgedAt, restored.outcome.observedAt);
     assert.equal(pilot.internalObserverGap.status, 'stale');
@@ -275,6 +282,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     ...(report.traceOutageGraph && { traceOutageVerified: true }),
     ...(report.partnerConsumerImpact && pilotReviewVerified && { certificateImpactVerified: true }),
     ...(pilotReviewVerified && { pilotReviewVerified }),
+    ...(pilotIncidentWindowVerified && { pilotIncidentWindowVerified }),
     ...(pendingTraceCoverageVerified && { pendingTraceCoverageVerified }),
     ...(connectorPreflightsVerified && { connectorPreflightsVerified }),
     ...(connectorIngressVerified && { connectorIngressVerified }),
@@ -286,28 +294,29 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const [report, source, flag, ...extra] = process.argv.slice(2);
+  const [report, source, ...flags] = process.argv.slice(2);
   const pilotFlags = ['--require-pilot-evidence', '--require-pending-graph', '--require-signed-enrollment', '--require-incident-response',
     '--require-pilot-bundle', '--require-approved-destinations', '--require-pilot-ci-ownership', '--require-authorized-pilot-order',
-    '--require-coordinator-build'];
-  assert.ok(report && !extra.length &&
-    (flag === undefined || ['--require-binding', '--require-graph', ...pilotFlags].includes(flag)),
-  'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build]');
+    '--require-coordinator-build', '--require-pilot-incident-window'];
+  assert.ok(report && flags.every(flag => ['--require-binding', '--require-graph', ...pilotFlags].includes(flag)),
+    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window]');
   const evidence = JSON.parse(readFileSync(report, 'utf8'));
-  const requirePilotEvidence = pilotFlags.includes(flag);
-  if (flag === '--require-graph' || requirePilotEvidence) {
+  const requirePilotEvidence = flags.some(flag => pilotFlags.includes(flag));
+  if (flags.includes('--require-graph') || requirePilotEvidence) {
     assert.ok(evidence.dependencyGraph, 'Missing signed dependency graph');
   }
   if (requirePilotEvidence) assert.ok(evidence.signedCbom, 'Missing signed CBOM');
-  const result = verifyPartnerOutage(evidence, source, flag !== undefined);
-  const requireBuild = flag === '--require-coordinator-build';
-  const requireApprovedOrder = requireBuild || flag === '--require-authorized-pilot-order';
-  const requireCiOwnership = requireApprovedOrder || flag === '--require-pilot-ci-ownership';
-  const requireDestinations = requireCiOwnership || flag === '--require-approved-destinations';
-  const requireBundle = requireDestinations || flag === '--require-pilot-bundle';
-  const requireResponse = requireBundle || flag === '--require-incident-response';
-  const requireEnrollment = requireResponse || flag === '--require-signed-enrollment';
-  if (flag === '--require-pending-graph' || requireEnrollment) {
+  const result = verifyPartnerOutage(evidence, source, flags.length > 0);
+  const requireBuild = flags.includes('--require-coordinator-build');
+  const requireIncidentWindow = flags.includes('--require-pilot-incident-window');
+  const requireApprovedOrder = requireBuild || requireIncidentWindow || flags.includes('--require-authorized-pilot-order');
+  if (requireIncidentWindow) assert.ok(result.pilotIncidentWindowVerified, 'Missing signed pilot incident window');
+  const requireCiOwnership = requireApprovedOrder || flags.includes('--require-pilot-ci-ownership');
+  const requireDestinations = requireCiOwnership || flags.includes('--require-approved-destinations');
+  const requireBundle = requireDestinations || flags.includes('--require-pilot-bundle');
+  const requireResponse = requireBundle || flags.includes('--require-incident-response');
+  const requireEnrollment = requireResponse || flags.includes('--require-signed-enrollment');
+  if (flags.includes('--require-pending-graph') || requireEnrollment) {
     assert.ok(result.pendingTraceCoverageVerified, 'Missing signed pending trace coverage');
   }
   if (requireEnrollment) assert.ok(result.signedEnrollmentVerified, 'Missing independently signed pilot enrollment');
@@ -335,9 +344,11 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       pending: evidence.waitingForOrder, recovery: evidence.partnerRecovery, graph: evidence.dependencyGraph,
       pendingGraph: evidence.pendingGraph, cbomEvidence: { inventory: evidence.signedCbom, health: evidence.missingObserver },
       consumerImpact: evidence.partnerConsumerImpact,
+      ...(evidence.pilotIncidentWindow && { incidentWindow: evidence.pilotIncidentWindow }),
     }, scope);
     const bundleReview = verifyPilotReviewBundle(bundle, scope);
     result.pilotBundleVerified = bundleReview.completeBundleVerified;
+    if (requireIncidentWindow) assert.equal(bundleReview.incidentWindow.evidenceSha256, hash(evidence.pilotIncidentWindow));
     if (requireCiOwnership) {
       assert.ok(result.ciOwnershipVerified, 'Missing verified ServiceNow CI ownership for the approved pilot paths');
       assert.deepEqual(Object.keys(bundleReview.pathOwnership).sort(), ['control', 'ingress', 'internal', 'partner']);

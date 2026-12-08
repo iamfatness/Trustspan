@@ -1152,6 +1152,8 @@ Use the approved customer-owned staging target and dedicated test order. The wor
 
 ### Verify the partner-order pilot offline
 
+For live qualification, include the signed incident window from baseline to verified recovery. The window binds the same target, workflow revision, policy and monitoring session to the recorded incident. [Capture the incident window](partner-order-pilot.md#hand-off-the-offline-review)
+
 Give the reviewer the five captured exports, the signed `approved-pilot.json`, and the release kit. The reviewer uses their trusted `verification.json` for the target. Share the reviewed authorization file through the agreed channel so the reviewer can verify its exact bytes against the signed digest.
 
 ```sh
@@ -1166,11 +1168,11 @@ When the approval includes preflight digests, supplying both result files verifi
 
 With `--authorization`, a changed file stops approval or verification. A matching file adds `authorizationRecordVerified: true` to the verified review. The review output includes the digest and verification result. Leave the flag out when the review only has the signed authorization digest.
 
-For the customer pilot, use the current verifier with `--require-live-evidence`. This requires the signed customer enrollment, exact authorization, both preflight reports with matching ingress and ownership ready, confirmed opening and recovery notices, and an acknowledgment and mitigation recorded before recovery. Use `--require-incident-response` on a completed fixture or owned-staging packet to verify the same response requirements under its enrolled evidence class.
+For the customer pilot, use the current verifier with `--require-live-evidence`. This requires the signed customer enrollment, exact authorization, both preflight reports with matching ingress and ownership ready, the signed incident window from baseline through recovery, confirmed opening and recovery notices, and an acknowledgment and mitigation recorded before recovery. [Capture the incident window](partner-order-pilot.md#hand-off-the-offline-review) Use `--require-incident-response` on a completed fixture or owned-staging packet to verify the same response requirements under its enrolled evidence class.
 
 ```sh
 node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json \
-  --require-live-evidence --authorization pilot-authorization.pdf \
+  --require-live-evidence --incident-window pilot-incident-window.json --authorization pilot-authorization.pdf \
   --dynatrace dynatrace-result.json --servicenow servicenow-result.json
 ```
 

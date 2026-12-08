@@ -1381,8 +1381,11 @@ try {
   assert.equal(pathImpactResponse.status, 200);
   const { evidence: dependencyGraph } = await pathImpactResponse.json();
   verifyTrustExport(dependencyGraph, 'trust-graph-impact', verifying);
+  const pilotWindow = await partnerApi('incident-window?' + new URLSearchParams({
+    from: openHealth(baselineHealth).at, to: measures.verifiedRecoveryAt,
+  }));
   const pilotSnapshots = { baseline: baselineHealth, pending: waitingForOrder, recovery: partnerRecovery,
-    graph: dependencyGraph, pendingGraph };
+    graph: dependencyGraph, pendingGraph, incidentWindow: pilotWindow };
   const { payload: { enrollment: approvedPlan, evidenceClass, workflowOwner, authorizationSha256, approvedAt } } =
     openSignedEnvelope(pilotEnrollment, 'trust-pilot-enrollment', verifying.trust.approvalKeys);
   const misplacedIngress = approvePilotEnrollment({ evidenceClass, workflowOwner, authorizationSha256,
@@ -1398,7 +1401,8 @@ try {
     files('pilot-baseline.json', baselineHealth), files('pilot-pending.json', waitingForOrder),
     pilotIncidentFile, files('pilot-graph.json', dependencyGraph),
     files('pilot-pending-graph.json', pendingGraph)];
-  const fullReviewArgs = [...pilotReviewArgs, '--authorization', authorizationFile, ...preflightArgs];
+  const fullReviewArgs = [...pilotReviewArgs, '--authorization', authorizationFile, ...preflightArgs,
+    '--incident-window', files('pilot-incident-window.json', pilotWindow)];
   const pilotReview = JSON.parse(execFileSync(process.execPath, fullReviewArgs, { encoding: 'utf8' }));
   for (const [args, expected] of [
     [pilotReviewArgs, /requires --authorization and both connector reports/],
@@ -1409,6 +1413,22 @@ try {
     assert.match(strictReview.stderr, expected);
     assert.equal(strictReview.stdout, '');
   }
+  assert.equal(pilotReview.incidentWindow.from, openHealth(baselineHealth).at);
+  assert.equal(pilotReview.incidentWindow.to, measures.verifiedRecoveryAt);
+  assert.equal(pilotReview.incidentWindow.recordedIncidents, 1);
+  assert.equal(pilotReview.incidentWindow.evidenceSha256, hash(pilotWindow));
+  const { payload: wrongInterval } = openSignedEnvelope(pilotWindow, 'workflow-incident-window', [verifying.coordinator]);
+  assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots,
+    incidentWindow: seal({ ...wrongInterval, from: wrongInterval.monitoringSince }, coordinator.privateKey) }, verifying),
+    /must start at the baseline capture/);
+  assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots,
+    incidentWindow: seal({ ...wrongInterval, incidents: [] }, coordinator.privateKey) }, verifying),
+    /must contain exactly the approved incident/);
+  const anAdditionalIncident = { id: hash('another incident in the approved test window'),
+    openedAt: new Date(Date.parse(wrongInterval.incidents[0].openedAt) + 1).toISOString(), closedAt: null };
+  assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, incidentWindow: seal({
+    ...wrongInterval, incidents: [...wrongInterval.incidents, anAdditionalIncident],
+  }, coordinator.privateKey) }, verifying), /must contain exactly the approved incident/);
   assert.equal(pilotReview.manualDependencyRecorded, true);
   assert.equal(pilotReview.internalObserverGap.status, 'stale');
   assert.equal(pilotReview.internalObserverGap.observer, internalVantage);
@@ -1590,6 +1610,7 @@ try {
   const bundleReviewArgs = [pilotReviewArgs[0], 'verify-bundle', bundleFile, pilotVerification];
   const bundleReview = JSON.parse(execFileSync(process.execPath, bundleReviewArgs, { encoding: 'utf8' }));
   assert.equal(bundleReview.completeBundleVerified, true);
+  assert.equal(bundleReview.incidentWindow.evidenceSha256, hash(pilotWindow));
   assertPilotApprovedDestinations(bundleReview);
   for (const kind of ['opening', 'recovery']) {
     assert.equal(bundleReview.destinationDeliveries[kind].length, 1);
@@ -1765,13 +1786,13 @@ try {
         evidenceClass: partnerScenario.evidenceClass, manifestSha256: hash(partnerScenario),
         sourceRevision: process.env.GITHUB_SHA ?? null, workflowRevision: partnerWorkflow.version,
         evidenceSha256: hash({ baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
-          pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights, partnerConsumerImpact }) }, coordinator.privateKey),
+          pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights, partnerConsumerImpact, pilotIncidentWindow: pilotWindow }) }, coordinator.privateKey),
       verification, manifest: { workflow: partnerWorkflowId, version: partnerWorkflow.version, policy: partnerPolicy,
         paths: { gateway: gatewayPath.id, partner: partnerPath.id, control: controlPath.id, internal: internalPath.id },
         internalVantage, supportGroup: partnerOwner,
         outcome: partnerOutcome.assertion, verify: 'node src/trust-verify.mjs <kind> <report.json> <verification.json>' },
       baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
-      pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights, partnerConsumerImpact,
+      pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights, partnerConsumerImpact, pilotIncidentWindow: pilotWindow,
     }, null, 2) + '\n');
   }
 
