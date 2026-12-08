@@ -72,7 +72,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/recovery-scenarios"
           node test/trust-federated-access.mjs
           node test/control/verify-federated-refresh.mjs "$TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE" "$GITHUB_SHA" --require-cache-evidence
-      - name: Verify the scoped mTLS inventory from a disposable Envoy listener
+      - name: Verify scoped mTLS inventory and impact from a disposable Envoy listener
         env:
           TRUSTSPAN_MTLS_EVIDENCE: ${{ runner.temp }}/envoy-mtls.json
         run: |
@@ -82,6 +82,10 @@ jobs:
           jq -c '.verification' "$TRUSTSPAN_MTLS_EVIDENCE" > "$RUNNER_TEMP/mtls-verification.json"
           node src/trust-cbom-coverage.mjs "$RUNNER_TEMP/mtls-cbom.json" "$RUNNER_TEMP/mtls-health.json" "$RUNNER_TEMP/mtls-verification.json" | tee "$RUNNER_TEMP/mtls-result.json"
           jq -e 'any(.pairs[]; .mtls.peersVerified == 1)' "$RUNNER_TEMP/mtls-result.json"
+          for field in leafGraphImpact issuerGraphImpact; do
+            jq -ec --arg field "$field" '.[$field]' "$TRUSTSPAN_MTLS_EVIDENCE" > "$RUNNER_TEMP/mtls-impact.json"
+            node src/trust-verify.mjs trust-graph-impact "$RUNNER_TEMP/mtls-impact.json" "$RUNNER_TEMP/mtls-verification.json"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-envoy-mtls

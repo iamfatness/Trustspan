@@ -330,6 +330,7 @@ export function verifyPeerAssociation(proof, binding, subject, scope, at) {
   assert.ok(event?.tlsPeer && event.at === observedAt && classification(rule, event).result === 'passed');
   assert.ok(['client', 'verified-issuer'].includes(role));
   assert.equal(role === 'client' ? event.tlsPeer.certificateSha256 : event.tlsPeer.verifiedIssuerSha256, subject);
+  return event.tlsPeer;
 }
 
 function verifyCoverageReceipt(document, report, rule, scope) {
