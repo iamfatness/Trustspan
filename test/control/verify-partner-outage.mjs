@@ -179,6 +179,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   let signedEnrollmentVerified = false;
   let connectorPreflightsVerified = false;
   let ciOwnershipVerified = false;
+  let approvedOrderVerified = false;
   if (report.baselineHealth) {
     const enrollment = { schemaVersion: report.pendingGraph ? 2 : 1, targetSha256: scope.selected.targetSha256, workflow: manifest.workflow,
       version: manifest.version, policy: manifest.policy, supportGroup: manifest.supportGroup, outcome: manifest.outcome,
@@ -221,6 +222,11 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
       const relabeled = { ...receipt, payload: Buffer.from(JSON.stringify({ ...payload, evidenceClass: 'live-customer' })).toString('base64url') };
       assert.throws(() => verifyPilotReview(relabeled, snapshots, scope), /Invalid signature/);
       signedEnrollmentVerified = true;
+      if (payload.approvedOrder) {
+        assert.equal(pilot.approvedOrderVerified, true);
+        assert.equal(pilot.approvedOrder.operationSha256, restored.operationSha256);
+        approvedOrderVerified = true;
+      }
     } else assert.equal(pilot.evidenceClass, null);
     pilotReviewVerified = true;
   }
@@ -234,16 +240,17 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     ...(pendingTraceCoverageVerified && { pendingTraceCoverageVerified }),
     ...(connectorPreflightsVerified && { connectorPreflightsVerified }),
     ...(ciOwnershipVerified && { ciOwnershipVerified }),
+    ...(approvedOrderVerified && { approvedOrderVerified }),
     ...(signedEnrollmentVerified && { signedEnrollmentVerified, evidenceClass: scenario.evidenceClass }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [report, source, flag, ...extra] = process.argv.slice(2);
   const pilotFlags = ['--require-pilot-evidence', '--require-pending-graph', '--require-signed-enrollment', '--require-incident-response',
-    '--require-pilot-bundle', '--require-approved-destinations', '--require-pilot-ci-ownership'];
+    '--require-pilot-bundle', '--require-approved-destinations', '--require-pilot-ci-ownership', '--require-authorized-pilot-order'];
   assert.ok(report && !extra.length &&
     (flag === undefined || ['--require-binding', '--require-graph', ...pilotFlags].includes(flag)),
-  'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-pilot-ci-ownership]');
+  'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-authorized-pilot-order]');
   const evidence = JSON.parse(readFileSync(report, 'utf8'));
   const requirePilotEvidence = pilotFlags.includes(flag);
   if (flag === '--require-graph' || requirePilotEvidence) {
@@ -251,7 +258,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   }
   if (requirePilotEvidence) assert.ok(evidence.signedCbom, 'Missing signed CBOM');
   const result = verifyPartnerOutage(evidence, source, flag !== undefined);
-  const requireCiOwnership = flag === '--require-pilot-ci-ownership';
+  const requireApprovedOrder = flag === '--require-authorized-pilot-order';
+  const requireCiOwnership = requireApprovedOrder || flag === '--require-pilot-ci-ownership';
   const requireDestinations = requireCiOwnership || flag === '--require-approved-destinations';
   const requireBundle = requireDestinations || flag === '--require-pilot-bundle';
   const requireResponse = requireBundle || flag === '--require-incident-response';
@@ -289,6 +297,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     if (requireCiOwnership) {
       assert.ok(result.ciOwnershipVerified, 'Missing verified ServiceNow CI ownership for the approved pilot paths');
       assert.deepEqual(Object.keys(bundleReview.pathOwnership).sort(), ['control', 'ingress', 'internal', 'partner']);
+    }
+    if (requireApprovedOrder) {
+      assert.ok(result.approvedOrderVerified && bundleReview.approvedOrderVerified, 'Missing verified approval for the pilot order and window');
     }
     if (requireDestinations) {
       assertPilotApprovedDestinations(bundleReview);

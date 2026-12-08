@@ -1075,11 +1075,14 @@ try {
   const { endpointSha256 } = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-review.mjs', 'destination-fingerprint',
     files('pilot-destination.json', { url: partnerDestination })], { encoding: 'utf8' }));
   const destinations = { primary: { route: 'partner-on-call', type: 'teams', endpointSha256 } };
+  const approvedOrder = { operationSha256: randomBytes(32).toString('hex'), from: new Date().toISOString(),
+    to: new Date(Date.now() + 5 * 60_000).toISOString() };
   const pilotPlan = {
     evidenceClass: partnerScenario.evidenceClass,
     workflowOwner: ciId('order operations'),
     authorizationSha256: hash(partnerScenario),
     destinations,
+    approvedOrder,
     enrollment: { schemaVersion: 2, targetSha256: selected.targetSha256, workflow: partnerWorkflowId,
       version: partnerWorkflow.version, policy: partnerPolicy, supportGroup: partnerOwner, outcome: partnerOutcome.assertion,
       manualDependency: true, paths: { ingress: { path: gatewayPath.id, observer: null }, partner: { path: partnerPath.id, observer: null },
@@ -1115,6 +1118,7 @@ try {
   assert.equal(enrollmentReview.enrollment.version, partnerWorkflow.version);
   assert.equal(enrollmentReview.enrollmentSha256, hash(pilotEnrollment));
   assert.deepEqual(enrollmentReview.approvedDestinations, destinations);
+  assert.deepEqual(enrollmentReview.approvedOrder, approvedOrder);
   assert.equal(enrollmentReview.connectorReview.ingressCorrelation, 'matched');
   assert.equal(enrollmentReview.connectorReview.traceCoverage, 'unknown');
   const { cis: omittedCiOwnership, ...legacyServiceNow } = pilotPreflights.serviceNow;
@@ -1167,9 +1171,8 @@ try {
   const verifyHealth = report => verifyTrustExport(report, 'workflow-health', verifying);
   const openHealth = report => openSignedEnvelope(report, 'workflow-health', [verifying.coordinator]).payload;
   const currentCheck = (report, path) => openHealth(report).paths.find(item => item.path.id === path.id);
-  async function submitOrder(path, credentialId) {
+  async function submitOrder(path, credentialId, operationSha256 = randomBytes(32).toString('hex')) {
     const control = path === controlPath;
-    const operationSha256 = randomBytes(32).toString('hex');
     const attempt = { credential: partnerCredential(credentialId) };
     partnerAttempts.set(operationSha256, attempt);
     const observed = await partnerApi('check', await partnerProbe(path, origin + '/partner-orders' + (control ? '/control' : ''), { operationSha256 }));
@@ -1225,7 +1228,7 @@ try {
     note: 'Restored TLS and replaced the revoked partner credential. Confirm the order acknowledgment.' });
   await delay(5);
   acknowledgeOrders = false;
-  const acknowledge = await submitOrder(partnerPath, 'replacement-partner');
+  const acknowledge = await submitOrder(partnerPath, 'replacement-partner', approvedOrder.operationSha256);
   sampledPartnerTraces = true;
   assert.equal((await setup('discover', 'operator', {})).status, 202);
   const partial = await until('partner topology refreshed with sampled traces', async () => {
@@ -1328,6 +1331,21 @@ try {
   assert.equal(Object.keys(pilotReview.pathOwnership).length, 4);
   assert.equal(pilotReview.pathOwnership.partner.supportGroupId, partnerOwner);
   assert.equal(pilotReview.pathOwnership.partner.ownerId, ciId('trading-partner owner'));
+  assert.equal(pilotReview.approvedOrderVerified, true);
+  assert.deepEqual(pilotReview.approvedOrder, approvedOrder);
+  const preflightSha256 = enrollmentReview.connectorReview.preflightSha256;
+  for (const [order, expected] of [
+    [{ ...approvedOrder, operationSha256: hash('another approved order') }, /belongs to another approved order/],
+    [{ ...approvedOrder, from: openHealth(waitingForOrder).at }, /outside the approved order window/],
+    [{ ...approvedOrder, to: openHealth(waitingForOrder).at }, /outside the approved order window/],
+  ]) {
+    const approval = approvePilotEnrollment({ ...pilotPlan, preflightSha256, approvedOrder: order },
+      approver.privateKey, verifying, Date.parse(approvedAt));
+    assert.throws(() => verifyPilotReview(approval, { ...pilotSnapshots, preflights: pilotPreflights }, verifying), expected);
+  }
+  const { approvedOrder: unusedApprovedOrder, ...earlierPlan } = pilotPlan;
+  assert.throws(() => approvePilotEnrollment({ ...earlierPlan, evidenceClass: 'live-customer' }, approver.privateKey, verifying),
+    /requires an approved test order and window/);
   assert.equal(verifyPilotReview(pilotEnrollment, pilotSnapshots, verifying).connectorPreflightsVerified, false);
   const changedPreflights = { ...pilotPreflights, serviceNow: { ...pilotPreflights.serviceNow, ownershipReady: false } };
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, preflights: changedPreflights }, verifying),
