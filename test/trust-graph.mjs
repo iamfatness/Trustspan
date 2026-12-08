@@ -45,7 +45,7 @@ const topology = new TrustTopology(trust, () => null);
 trust.topology = topology;
 const graph = new TrustGraph(trust, topology);
 trust.graph = graph;
-const start = Date.now() - 70_000;
+const start = Date.now() - 190_000;
 const at = offset => new Date(start + offset).toISOString();
 const owner = { id: 'ops', name: 'Checkout support' };
 const entry = { id: 'checkout-gateway', name: 'Checkout gateway', ci: { id: 'checkout', owner, support: owner } };
@@ -72,10 +72,11 @@ const client = endpoint('partner', 'partner-settlement', 'Settlement partner');
 const issuer = endpoint('issuer', 'partner-federation', 'Partner federation issuer');
 const signingKey = endpoint('credential', hash('federation signing key'), 'Federation signing key');
 const replacement = endpoint('credential', hash('replacement signing key'), 'Replacement signing key');
+const declaredReplacement = endpoint('credential', hash('declared signing key'), 'Declared signing key');
 const artifact = endpoint('artifact', hash('settlement verifier artifact'), 'Settlement verifier artifact');
 const rules = [['mesh-east', 'runtime', runtime, 60], ['verifier-east', 'runtime', federation, 180], ['deploy-manifest', 'configuration', inventory, 180]]
   .map(([id, kind, signer, maxAgeSeconds]) => ({ id, kind, signer: evidenceKeyId(signer.publicKey), maxAgeSeconds }));
-const declarations = [edge(queue, client, 'publishes-to'), edge(client, issuer, 'federates-with')];
+const declarations = [edge(queue, client, 'publishes-to'), edge(client, issuer, 'federates-with'), edge(issuer, declaredReplacement, 'alternative')];
 const second = trust.confirm(target, 'returns', 'operator', { snapshot: hash(trust.snapshot(target)), requiredPaths: [returnsPath.id],
   successCriterion: 'Accept the return request', maxAgeSeconds: 180 }, start);
 graph.configure(target, second.id, 'operator', { version: second.version, revision: null, sources: [],
@@ -137,6 +138,18 @@ assert.deepEqual(verifiedStudy.matchesByConfidence, { confirmed: study.matches.f
 assert.ok(verifiedStudy.matchesByConfidence.unknown > 0);
 assert.deepEqual(verifiedStudy.workflowDependency, { workflow: 'checkout', confidence: 'confirmed', owner,
   route: study.matches.find(match => match.node.id === active.root).route });
+const [alternative] = verifiedStudy.observedAlternatives;
+assert.equal(verifiedStudy.observedAlternatives.length, 1, 'An operator declaration is not runtime alternative evidence');
+assert.equal(alternative.alternative.ref, replacement.ref);
+assert.equal(alternative.consumer.ref, issuer.ref);
+assert.deepEqual(alternative.owner, owner);
+assert.equal(alternative.ownerSource, 'workflow');
+assert.equal(alternative.consumerConfidence, 'confirmed');
+assert.deepEqual(alternative.consumerRoute, study.matches.find(match => match.node.ref === issuer.ref).route);
+const alternativeEdge = active.edges.find(edge => edge.id === alternative.edge);
+assert.equal(alternativeEdge.relation, 'alternative');
+assert.deepEqual(alternative.observations, [{ source: 'verifier-east', sourceKind: 'runtime', observedAt: at(5),
+  evidenceSha256: alternativeEdge.sources[0].reference }]);
 assert.deepEqual(verifiedStudy.queryMeasurement, study.queryMeasurement);
 assert.equal(verifiedStudy.queryMeasurement.includedNodes, active.nodes.length);
 assert.equal(verifiedStudy.queryMeasurement.includedEdges, active.edges.length);
@@ -149,6 +162,7 @@ const verifiedTarget = verifyTrustExport(targetStudy.evidence, 'trust-target-gra
 assert.equal(verifiedTarget.affectedWorkflows, 2);
 assert.deepEqual(verifiedTarget.workflowDependencies.map(({ workflow, confidence, owner }) => [workflow, confidence, owner.id]),
   [['checkout', 'confirmed', 'ops'], ['returns', 'potential', 'ops']]);
+assert.deepEqual(verifiedTarget.observedAlternatives, [{ workflow: 'checkout', revision: verifiedStudy.revision, ...alternative }]);
 assert.deepEqual(verifiedTarget.queryMeasurement, targetStudy.queryMeasurement);
 assert.equal(verifiedTarget.queryMeasurement.scannedWorkflows, 2);
 assert.equal(verifiedTarget.queryMeasurement.includedEdges, targetStudy.workflows.reduce((count, workflow) => count + workflow.edges.length, 0));
@@ -162,6 +176,10 @@ const altered = openSignedEnvelope(study.evidence, 'trust-graph-impact', [scope.
 delete altered.graph.documents[altered.graph.edges.find(item => item.sources.some(source => source.name === 'mesh-east')).sources[0].reference];
 assert.throws(() => verifyTrustExport(seal(altered, coordinator.privateKey), 'trust-graph-impact', scope, new Map(), start + 10),
   /evidence document is missing/);
+const omittedAlternative = openSignedEnvelope(study.evidence, 'trust-graph-impact', [scope.coordinator]).payload;
+omittedAlternative.result.alternatives.length = 0;
+assert.throws(() => verifyTrustExport(seal(omittedAlternative, coordinator.privateKey), 'trust-graph-impact', scope, new Map(), start + 10),
+  /Graph traversal differs/);
 assert.throws(() => graph.configure(target, workflow.id, 'operator', { version: workflow.version, revision: null, sources: [], declared: [] }, start + 11),
   /changed; reload/);
 configuration = graph.configure(target, workflow.id, 'operator', { version: workflow.version, revision: configuration.revision,
@@ -239,6 +257,14 @@ try {
 }
 const restored = reviewAt(60_023);
 assert.equal(restored.matches.find(match => match.node.id === active.root).confidence, 'confirmed');
+const alternativeDeadline = 5 + 180_000;
+const atLastCurrent = verifyTrustExport(reviewAt(alternativeDeadline - 1).evidence, 'trust-graph-impact', scope, new Map(),
+  start + alternativeDeadline - 1);
+assert.equal(atLastCurrent.observedAlternatives[0].alternative.ref, replacement.ref);
+const afterAlternativeExpiry = reviewAt(alternativeDeadline);
+const expiredAlternative = verifyTrustExport(afterAlternativeExpiry.evidence, 'trust-graph-impact', scope, new Map(), start + alternativeDeadline);
+assert.deepEqual(expiredAlternative.observedAlternatives, []);
+assert.ok(afterAlternativeExpiry.gaps.some(item => item.source === 'verifier-east' && item.reason === 'Graph source stale'));
 const adapterReview = verifyGraphSourceRecovery('mesh-east', { baseline: limitedReport.evidence, expired: stale.evidence, restored: restored.evidence }, scope);
 assert.equal(adapterReview.sourceSigner, evidenceKeyId(runtime.publicKey));
 const entryRecovery = adapterReview.query.matches.find(match => match.ref === 'entry:checkout');
@@ -259,6 +285,7 @@ if (process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE) {
   const evidence = seal({ schemaVersion: 1, kind: 'graph-source-refresh', evidenceClass: 'fixture', sourceRevision,
     study: study.evidence, forward: forward.evidence, acrossWorkflows: targetStudy.evidence,
     afterRefresh: afterRefresh.evidence, partial: after.evidence, beforeExpiry: limitedReport.evidence,
+    afterAlternativeExpiry: afterAlternativeExpiry.evidence,
     stale: stale.evidence, restored: restored.evidence, ingestionReceipts,
   }, coordinator.privateKey);
   writeFileSync(process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');
