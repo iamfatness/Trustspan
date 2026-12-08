@@ -1838,6 +1838,21 @@ try {
   const reviewWithCbom = JSON.parse(execFileSync(process.execPath, cbomReviewArgs, { encoding: 'utf8' }));
   assert.deepEqual(reviewWithCbom.cbomCoverage, coverage);
   assert.ok(reviewWithCbom.cbomCoverage.healthAt >= reviewWithCbom.recoveryVerifiedAt);
+  const postRecoveryHealth = openHealth(missingObserver);
+  const postRecoveryControl = postRecoveryHealth.paths.find(path => path.path.id === controlPath.id);
+  assert.deepEqual(reviewWithCbom.controlCoverage.postRecovery, {
+    checkpoint: 'post-recovery-cbom', at: postRecoveryHealth.at, observedAt: postRecoveryControl.observedAt,
+    probeSha256: hash(postRecoveryControl.evidence), outcomeSha256: hash(postRecoveryControl.outcome.evidence),
+  });
+  const transportOnlyHandoff = structuredClone(postRecoveryHealth);
+  delete transportOnlyHandoff.requiredOutcomes[controlPath.id];
+  delete transportOnlyHandoff.paths.find(path => path.path.id === controlPath.id).outcome;
+  const transportHandoff = seal(transportOnlyHandoff, coordinator.privateKey);
+  assert.equal(verifyHealth(transportHandoff).status, 'unverified');
+  assert.deepEqual(verifyCbomCoverage(signedCbom, transportHandoff, verifying).pairs, coverage.pairs);
+  assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, preflights: pilotPreflights,
+    cbomEvidence: { inventory: signedCbom, health: transportHandoff },
+  }, verifying), /Signed control outcome requirement differs from the approved application outcome at post-recovery-cbom/);
   const incompleteCbomReview = spawnSync(process.execPath, [...fullReviewArgs, '--cbom', cbomFile], { encoding: 'utf8' });
   assert.equal(incompleteCbomReview.status, 2);
   assert.match(incompleteCbomReview.stderr, /Supply both --cbom and --cbom-health/);
@@ -1872,6 +1887,10 @@ try {
   const bundleReviewArgs = [pilotReviewArgs[0], 'verify-bundle', bundleFile, pilotVerification];
   const bundleReview = JSON.parse(execFileSync(process.execPath, bundleReviewArgs, { encoding: 'utf8' }));
   assert.equal(bundleReview.completeBundleVerified, true);
+  assert.deepEqual(bundleReview.controlCoverage.postRecovery, reviewWithCbom.controlCoverage.postRecovery);
+  assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence,
+    cbomEvidence: { inventory: signedCbom, health: transportHandoff },
+  } }, verifying), /Signed control outcome requirement differs from the approved application outcome at post-recovery-cbom/);
   assert.equal(bundleReview.connectorOriginsVerified, true);
   assert.deepEqual(bundleReview.partnerRelationship, pilotReview.partnerRelationship);
   if (coordinatorBuild) {

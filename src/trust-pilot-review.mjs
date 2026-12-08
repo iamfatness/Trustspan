@@ -337,7 +337,7 @@ export function verifyPilotReview(plan, {
       checkpoint: !event.open ? 'incident-recovered' : index === 0 ? 'incident-opened' : 'incident-updated' })),
   ].sort((left, right) => left.at.localeCompare(right.at));
   const partial = checkAt(waiting, paths.partner);
-  const controlCheckpoints = checkpoints.map(({ snapshot, at, checkpoint }) => {
+  function verifyControlCheckpoint({ snapshot, at, checkpoint }) {
     verifyBuild(snapshot);
     assert.equal(snapshot.since, initial.since, 'Pilot checkpoints belong to different monitoring sessions');
     assert.equal(snapshot.maxAgeSeconds, initial.maxAgeSeconds, 'Pilot checkpoints use different observation freshness windows');
@@ -357,7 +357,8 @@ export function verifyPilotReview(plan, {
     }
     return { checkpoint, at, observedAt: control.observedAt, probeSha256: hash(control.evidence),
       ...(control.outcome?.evidence && { outcomeSha256: hash(control.outcome.evidence) }) };
-  });
+  }
+  const controlCheckpoints = checkpoints.map(verifyControlCheckpoint);
   assert.ok(incident.events.every(event => !event.affected?.some(item => item.path === paths.control.path &&
     (item.vantage ?? null) === paths.control.observer)), 'The control observer entered the incident recovery scope');
   verifyExportBuild('incident', incident);
@@ -481,19 +482,16 @@ export function verifyPilotReview(plan, {
 
   let cbomCoverage;
   let partnerHealthCheck;
+  let postRecoveryControl;
   if (cbomEvidence) {
     cbomCoverage = verifyCbomCoverage(cbomEvidence.inventory, cbomEvidence.health, scope, now);
     verifyExportBuild('cbom', openSignedEnvelope(cbomEvidence.inventory, 'trust-cbom', [scope.coordinator]).payload);
     verifyScope({ workflow: cbomCoverage.workflow, version: cbomCoverage.workflowRevision, policy: cbomCoverage.policy });
     assert.ok(cbomCoverage.healthAt >= closure.at, 'Pilot CBOM requires signed workflow health captured at or after recovery');
     const health = openSignedEnvelope(cbomEvidence.health, 'workflow-health', [scope.coordinator]).payload;
-    verifyBuild(health);
-    if (pathOwnership) verifySnapshotPaths(health);
-    assert.equal(health.since, graph.monitoringSince, 'Post-recovery health belongs to another monitoring session');
-    assert.equal(health.maxAgeSeconds, graph.maxAgeSeconds, 'Post-recovery health uses a different observer freshness window');
+    postRecoveryControl = verifyControlCheckpoint({ snapshot: health, at: health.at, checkpoint: 'post-recovery-cbom' });
     partnerHealthCheck = checkAt(health, paths.partner);
     const internal = checkAt(health, paths.internal);
-    assert.equal(checkAt(health, paths.control).status, 'healthy', 'Post-recovery health is missing the healthy control');
     assert.equal(internal.evidence ? hash(internal.evidence) : undefined, internalObserverGap.graphProbeSha256,
       'Post-recovery health and the graph use different internal observer evidence');
     assert.equal(internal.status, 'unverified', 'Post-recovery health does not confirm the internal observer gap');
@@ -566,6 +564,7 @@ export function verifyPilotReview(plan, {
     orderAcknowledgedAt: recovered.outcome.observedAt, recoveryVerifiedAt: closure.at, manualDependencyRecorded: Boolean(manual),
     internalObserverGap,
     controlCoverage: { ...paths.control, checkpoints: controlCheckpoints,
+      ...(postRecoveryControl && { postRecovery: postRecoveryControl }),
       ...(approval && enrollment.controlOutcome && { approvedOutcome: enrollment.controlOutcome, applicationOutcomeVerified: true }) },
     baselineCoverage: measureWorkflowCoverage(initial, initial.at),
     pendingCoverage: measureWorkflowCoverage(waiting, waiting.at),
