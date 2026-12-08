@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { readCoordinatorBuild } from '../src/coordinator-build.mjs';
 import { approvalFor, digest, measurement, nonce, openSignedEnvelope, seal, target } from '../src/operator-evidence.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { approvalRequest, hash } from '../src/release-state.mjs';
@@ -37,7 +38,11 @@ const location = mkdtempSync(join(tmpdir(), 'trustspan-risk-'));
 const targets = new Map([[targetId, { ...scope, privateKey: coordinator.privateKey }]]);
 const database = join(location, 'risk.sqlite');
 const store = new ReleaseStore(database, targets);
-const trust = new TrustOperations(store.db, targets);
+const build = readCoordinatorBuild() ?? {
+  version: JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version,
+  sourceRevision: process.env.GITHUB_SHA ?? 'c'.repeat(40),
+};
+const trust = new TrustOperations(store.db, targets, build);
 const graph = new TrustGraph(trust, null, store);
 const audit = [];
 const risk = new RiskRecommendations(trust, graph, (...record) => audit.push(record));
@@ -126,11 +131,11 @@ try {
     from: { kind: 'service', ref: declared.entry.id, name: 'Declared signing service' },
     to: { kind: 'algorithm', ref: 'certificate-signature:2.16.840.1.101.3.4.3.19', name: 'ML-DSA-87' }, relation: 'uses-algorithm',
   }] }, now);
-  function observe(workflow, transport, activePolicy = policy, at = now + 1) {
+  function observe(workflow, transport, activePolicy = policy, at = now + 1, operation = 'passed') {
     trust.observe(targetId, workflow.id, seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: scope.selected.targetSha256,
       workflow: workflow.id, version: workflow.version, path: workflow.paths[0].id, policy: activePolicy, lane: 'live',
-      observedAt: date(at), identitySha256: hash(workflow.id + ' TLS leaf'), trust: 'accepted', operation: 'passed',
-      detail: 'Fixture workflow completed', transport }, observer.privateKey), at);
+      observedAt: date(at), identitySha256: hash(workflow.id + ' TLS leaf'), trust: 'accepted', operation,
+      detail: 'Fixture workflow outcome', transport }, observer.privateKey), at);
   }
   observe(checkout, { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', keyExchange: 'X25519MLKEM768',
     publicKeyAlgorithm: 'ml-dsa', rsaBits: null, curve: null, signatureOid: '2.16.840.1.101.3.4.3.18' });
@@ -291,6 +296,52 @@ try {
   assert.equal(reassigned.notification, undefined);
   assert.throws(() => risk.notify(targetId, operator.id, { ...request, notificationId: revisionNotice.id }, now + 22),
     /Recommendation changed/);
+  const nextRoutes = { routes: [...routes.routes,
+    { id: 'gateway', group: gatewaySupport.id, type: 'webhook', url: 'https://gateway.example.invalid/risk' }] };
+  const attempts = [];
+  const send = async (url, options) => {
+    attempts.push({ host: url.hostname, event: JSON.parse(options.body) });
+    return new Response(null, { status: 204 });
+  };
+  observe(revised, legacyTransport, policy, now + 23, 'failed');
+  observe(revised, legacyTransport, policy, now + 24, 'failed');
+  await trust.deliver(targetId, nextRoutes, send, now + 24);
+  assert.deepEqual(attempts.map(({ host, event }) => [host, event.kind]),
+    [['gateway.example.invalid', 'trust-incident-opened']], 'An advisory hold must leave incident routing available');
+  const formerRouteProof = risk.notificationEvidence(targetId, revisionNotice.id, now + 24);
+  const held = verifyRiskNotification(formerRouteProof, scope, now + 24);
+  assert.equal(held.status, 'held');
+  assert.equal(held.delivery.hold.reason, 'routing-changed');
+  assert.equal(held.delivery.routes.length, 0);
+  const heldDocument = openSignedEnvelope(formerRouteProof, 'trust-risk-notification', [scope.coordinator]).payload;
+  heldDocument.delivery.hold.reason = 'fresh-match-required';
+  assert.throws(() => verifyRiskNotification(seal(heldDocument, coordinator.privateKey), scope, now + 24), /does not match/);
+
+  const rerouted = risk.notify(targetId, operator.id, { ...request, notificationId: reassigned.notificationId }, now + 25);
+  await trust.deliver(targetId, nextRoutes, send, now + 26);
+  assert.deepEqual(attempts.slice(1).map(({ host, event }) => [host, event.id]), [['gateway.example.invalid', rerouted.id]]);
+  const reroutedProof = risk.notificationEvidence(targetId, rerouted.id, now + 26);
+  assert.equal(verifyRiskNotification(reroutedProof, scope, now + 26).status, 'delivered');
+
+  trust.monitor(targetId, revised.id, operator.id, { version: revised.version, policy: otherPolicy }, now + 27);
+  observe(revised, legacyTransport, otherPolicy, now + 28);
+  const delayed = risk.notify(targetId, operator.id, request, now + 29);
+  const expired = now + 28 + revised.maxAgeSeconds * 1000;
+  await trust.deliver(targetId, nextRoutes, send, expired);
+  assert.deepEqual(attempts.filter(({ event }) => event.kind === 'trust-risk-recommendation')
+    .map(({ event }) => event.id), [rerouted.id]);
+  const expiredProof = risk.notificationEvidence(targetId, delayed.id, expired);
+  assert.equal(verifyRiskNotification(expiredProof, scope, expired).delivery.hold.reason, 'fresh-match-required');
+  const changedPolicyProof = risk.notificationEvidence(targetId, revisionNotice.id, expired);
+  assert.equal(verifyRiskNotification(changedPolicyProof, scope, expired).delivery.hold.reason, 'workflow-changed');
+  const retry = expired + 60_000;
+  observe(revised, legacyTransport, otherPolicy, retry - 1);
+  await trust.deliver(targetId, nextRoutes, send, retry);
+  assert.deepEqual(attempts.slice(2).filter(({ event }) => event.kind === 'trust-risk-recommendation').map(({ host, event }) => [host, event.id]),
+    [['gateway.example.invalid', delayed.id]]);
+  const retryProof = risk.notificationEvidence(targetId, delayed.id, retry);
+  assert.equal(verifyRiskNotification(retryProof, scope, retry).status, 'delivered');
+
   const historical = verifyRiskNotification(risk.notificationEvidence(targetId, notification.id, now + 23), scope, now + 23);
   assert.equal(historical.workflowRevision, legacy.version);
   assert.deepEqual(historical.recipients, [owner]);
@@ -303,11 +354,13 @@ try {
   if (process.env.TRUSTSPAN_RISK_FIXTURE_DIR) {
     const output = process.env.TRUSTSPAN_RISK_FIXTURE_DIR;
     mkdirSync(output, { recursive: true });
-    for (const [name, document] of Object.entries({ 'pending.json': queuedProof, 'delivered.json': deliveredProof, 'verification.json': verification })) {
+    for (const [name, document] of Object.entries({ 'pending.json': queuedProof, 'delivered.json': deliveredProof,
+      'former-route-held.json': formerRouteProof, 'rerouted.json': reroutedProof, 'expired-match-held.json': expiredProof,
+      'retry-delivered.json': retryProof, 'verification.json': verification })) {
       writeFileSync(join(output, name), JSON.stringify(document, null, 2) + '\n');
     }
   }
-  console.log('Verified CIRG exposure, independently approved rollout, and signed advisory routing with pending and delivered results.');
+  console.log('Verified CIRG exposure, independently approved rollout, and signed advisory routing with reassignment and freshness holds.');
 } finally {
   store.close();
   rmSync(location, { recursive: true, force: true });

@@ -14,6 +14,7 @@ import { incidentSignals, TrustIncidentRelationships } from './trust-incident-re
 import { incidentBackupRouteId, isIncidentNotice, isIncidentReceiptNotice, notificationIncidentLink, TrustNotificationStatus } from './trust-notification-status.mjs';
 import { assignedTeamAcceptance, assignmentNotice, incidentResponseRequest, incidentSupportGroup } from './trust-incident-assignment.mjs';
 import { incidentWindowKind, incidentWindowLimit, validateIncidentWindow } from './trust-incident-window.mjs';
+import { riskDeliveryHold } from './trust-risk.mjs';
 
 const date = time => new Date(time).toISOString();
 const parsed = row => row ? JSON.parse(row.document) : null;
@@ -67,9 +68,11 @@ export class TrustOperations {
     this.#dueNotifications = db.prepare('SELECT event.id,event.scope,event.attempts,event.document FROM trust_notifications event' +
       ' WHERE event.scope=? AND event.sent_at IS NULL AND event.next_attempt<=?' +
       " AND json_extract(event.document,'$.supersededBy') IS NULL" +
-      " AND NOT EXISTS (SELECT 1 FROM trust_notifications prior WHERE prior.scope=event.scope AND prior.sent_at IS NULL" +
+      " AND (json_extract(event.document,'$.kind')='trust-risk-recommendation' OR NOT EXISTS (" +
+      'SELECT 1 FROM trust_notifications prior WHERE prior.scope=event.scope AND prior.sent_at IS NULL' +
       " AND json_extract(prior.document,'$.supersededBy') IS NULL" +
-      " AND prior.rowid<event.rowid AND json_extract(prior.document,'$.workflow')=json_extract(event.document,'$.workflow'))" +
+      " AND json_extract(prior.document,'$.kind') IS NOT 'trust-risk-recommendation'" +
+      " AND prior.rowid<event.rowid AND json_extract(prior.document,'$.workflow')=json_extract(event.document,'$.workflow')))" +
       ' ORDER BY event.rowid LIMIT ?');
   }
 
@@ -986,7 +989,7 @@ export class TrustOperations {
     const drain = async () => {
       while (next < ready.length) await this.#deliverNotification(target, config, fetcher, attemptedAt, ready[next++], clock);
     };
-    // The query selects one outstanding event per workflow. A slow workflow uses only one lane.
+    // Preserve incident order per workflow. Advisory holds and retries have their own delivery order.
     const results = await Promise.allSettled([drain(), drain()]);
     const failed = results.find(result => result.status === 'rejected');
     if (failed) throw failed.reason;
@@ -994,12 +997,23 @@ export class TrustOperations {
 
   async #deliverNotification(target, config, fetcher, now, item, clock) {
     const db = this.db;
-    const event = parsed(item);
+    const { deliveryHold, ...event } = parsed(item);
+    if (event.kind === 'trust-risk-recommendation') {
+      const checkedAt = clock();
+      const hold = riskDeliveryHold(this, target, event, checkedAt);
+      if (hold) {
+        db.prepare(`UPDATE trust_notifications SET next_attempt=?,document=json_set(document,'$.deliveryHold',json(?))
+          WHERE id=? AND next_attempt<=? AND sent_at IS NULL AND json_extract(document,'$.supersededBy') IS NULL`)
+          .run(hold.reason === 'workflow-changed' ? Number.MAX_SAFE_INTEGER : checkedAt + 60_000,
+            JSON.stringify({ at: date(checkedAt), ...hold }), item.id, now);
+        return;
+      }
+    }
     const link = item.attempts === 0 ? notificationIncidentLink(config.incidentOrigin, target, event) : '';
     if (link) event.incidentUrl = link;
     const leased = db.prepare('UPDATE trust_notifications SET next_attempt=?,attempts=attempts+1,document=coalesce(?,document)' +
       " WHERE id=? AND next_attempt<=? AND sent_at IS NULL AND json_extract(document,'$.supersededBy') IS NULL")
-      .run(now + 120000, link ? JSON.stringify(event) : null, item.id, now);
+      .run(now + 120000, link || deliveryHold ? JSON.stringify(event) : null, item.id, now);
     if (!leased.changes) return;
     const destinations = [];
     const webhook = config.webhook ?? (config.url ? config : null);
