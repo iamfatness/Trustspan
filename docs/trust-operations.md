@@ -1257,6 +1257,15 @@ To prove that the incident exports cover the recorded window, use the scoped rev
 node src/trust-portfolio.mjs portfolio-input.json > portfolio-review.json
 ```
 
+For a portfolio with a fixed scope, keep a reviewer roster with the same `schemaVersion`, `evidenceClass`, `from`, and `to`. List the expected workflows using `targetSha256`, `workflow`, and `verificationSha256` in each `workflows` entry. Take the target digest and verification file from trusted enrollment. The first command computes the canonical JSON hash of the verification file from the repository root. The second runs the scoped review.
+
+```sh
+node --input-type=module -e 'import { readFileSync } from "node:fs"; import { hash } from "./src/release-state.mjs"; console.log(hash(JSON.parse(readFileSync(process.argv[1], "utf8"))));' east/verification.json
+node src/trust-portfolio.mjs portfolio-input.json --roster reviewer-roster.json --require-earlier-sessions > portfolio-review.json
+```
+
+Provide the roster independently of the evidence manifest. The verifier rejects missing or unexpected workflows and changed verification files. The report records the roster digest under `scope`. Without a roster, `scope.source` is `submitted-workflows` and the totals describe the entries supplied in the packet. Retain the roster with the signed exports for offline replay.
+
 The output includes covered and required path/observer counts, unresolved coverage gaps, supplied incident outcomes, and sampled transition counts. The gaps show the recorded support group or missing ownership. Paths with workflow fallback remain visible for ownership review even when their checks count as covered. Each approved transition retains its per-cohort decision and hold reasons. The portfolio counts workflows that meet criteria, are held, are outside the chosen purpose, or have Unknown readiness. A transition with counts and no signed approval has Unknown readiness. Recovery after the window remains unresolved at its cutoff. The median includes only recoveries with a verified opening cutoff and reports the number of measured incidents. `verifiedWindows` counts workflows whose incident exports match the signed opening and closure records. `unresolvedAtWindowEnd` is unknown (`null`) until every workflow's signed window covers incidents from earlier monitoring sessions. `unresolvedInSubmittedEvidence` counts unresolved records in the packet. Keep the manifest and original signed exports so a second reviewer can reproduce the measurements offline. [Portfolio acceptance](must-have-features.md#p2--enterprise-qualification-and-scale)
 
 Add `--require-earlier-sessions` to require carry-in coverage across monitoring sessions for every workflow. Archived windows still verify with `--require-incident-windows` or `--require-carry-in` according to the scope they signed. Recovery durations use the original verified failure time.
