@@ -17,7 +17,7 @@ import { TrustOperations } from '../../src/trust-operations.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { sshEndpoint } from '../../src/trust-ssh.mjs';
 import { transitionReport } from '../../src/trust-transitions.mjs';
-import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
+import { approveTransitionCriteria, verifyApprovedTransitionCoverage, verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const locations = ['storefront', 'settlement'];
@@ -59,13 +59,15 @@ async function generate(file, sourceRevision) {
       endpoints.set(group, 'https://127.0.0.1:' + server.address().port + '/checkout');
     }
     const coordinator = key();
+    const approver = key();
     const observers = new Map(locations.map(location => [location, key()]));
     const manifest = { schemaVersion: 1, targetId, environment: 'loopback-tls-transition', topology: 'operator-runner',
       profile: 'gateway-tls', policySha256: hash('TLS key-establishment transition fixture') };
     const targetSha256 = selectTarget(manifest).targetSha256;
     const verification = { manifest, mode: 'report', coordinatorKey: pub(coordinator), deploymentBinding: null,
       trust: { schemaVersion: 1, environment: manifest.environment, targetSha256, maxObservationAgeSeconds: 120,
-        maxApprovalAgeSeconds: 120, evidenceKeys: [...observers.values()].map(pub), approvalKeys: [pub(key())] } };
+        maxApprovalAgeSeconds: 120, evidenceKeys: [...observers.values()].map(pub), approvalKeys: [pub(approver)] } };
+    const scope = verificationScope(verification);
     const trust = new TrustOperations(database, new Map([[targetId, { ...verificationScope(verification), privateKey: coordinator.privateKey }]]));
     const entry = { id: 'entry:checkout', name: 'Checkout ingress' };
     const owner = { id: 'checkout-support', name: 'Checkout support' };
@@ -87,6 +89,13 @@ async function generate(file, sourceRevision) {
     }, start);
     const policy = hash('TLS transition rehearsal');
     trust.monitor(targetId, workflowId, 'fixture-operator', { version: workflow.version, policy }, start);
+    const from = new Date(start).toISOString();
+    const cutoff = start + 30_000;
+    const plan = { schemaVersion: 1, evidenceClass: 'fixture', workflow: workflowId, version: workflow.version,
+      policy, monitoringSince: from, from, to: new Date(cutoff).toISOString(), selections, criteria };
+    const approval = approveTransitionCriteria(plan, scope, approver.privateKey, start);
+    assert.throws(() => approveTransitionCriteria(plan, scope, approver.privateKey, start + 1), /before the observation window starts/);
+    assert.throws(() => approveTransitionCriteria(plan, scope, coordinator.privateKey, start), /Untrusted signer/);
     const probes = [];
     // Record settlement first so a later checkpoint can age it out independently.
     for (const [location, observer] of [...observers].reverse()) {
@@ -108,11 +117,23 @@ async function generate(file, sourceRevision) {
       }
     }
     const input = { workflow: workflowId, purpose, lane: 'live', policy,
-      from: new Date(start).toISOString(), to: null, selections, includeReceipts: true };
+      from, to: null, selections, includeReceipts: true };
     const { evidence: report, cohorts, maxAgeSeconds } = transitionReport(trust, targetId, input);
-    const scope = verificationScope(verification);
     assert.equal(verifyTrustExport(report, 'trust-transition', scope).probeReceiptsVerified, probes.length);
     const workflowHealth = trust.healthReport(targetId, workflowId);
+    // Advance the fixture's assessment clock to the approved window close after recording the TLS receipts.
+    const approvedReport = transitionReport(trust, targetId, { ...input, to: plan.to }, cutoff).evidence;
+    const approvedHealth = trust.healthReport(targetId, workflowId, cutoff);
+    const approved = verifyApprovedTransitionCoverage(approvedReport, approvedHealth, approval, scope, cutoff);
+    assert.equal(approved.readiness.status, 'meets-criteria');
+    assert.equal(approved.approval.signer, evidenceKeyId(approver.publicKey));
+    const anotherWindow = approveTransitionCriteria({ ...plan, to: new Date(cutoff + 1).toISOString() }, scope, approver.privateKey, start);
+    assert.throws(() => verifyApprovedTransitionCoverage(approvedReport, approvedHealth, anotherWindow, scope, cutoff),
+      /different approved observation window/);
+    const changedCriteria = openSignedEnvelope(approval, 'trust-transition-approval', scope.trust.approvalKeys).payload;
+    changedCriteria.criteria.minimumAdoptionPercent = 1;
+    const relabeled = { ...approval, payload: Buffer.from(JSON.stringify(changedCriteria)).toString('base64url') };
+    assert.throws(() => verifyApprovedTransitionCoverage(approvedReport, approvedHealth, relabeled, scope, cutoff), /Invalid signature/);
     const checked = verifyTransitionCoverage(report, workflowHealth, scope);
     assert.equal(checked.observerCoverage.length, locations.length);
     assert.deepEqual(checked.excludedSshPaths, [sshPath]);
@@ -161,6 +182,16 @@ async function generate(file, sourceRevision) {
       return file;
     });
     const cli = fileURLToPath(new URL('../../src/trust-transition-coverage.mjs', import.meta.url));
+    const future = Date.now() + 60_000;
+    const planFile = join(directory, 'plan.json');
+    const approverFile = join(directory, 'approver.pem');
+    writeFileSync(planFile, JSON.stringify({ ...plan, from: new Date(future).toISOString(), to: new Date(future + 30_000).toISOString() }));
+    writeFileSync(approverFile, approver.privateKey, { mode: 0o600 });
+    const approvedPlan = spawnSync(process.execPath, [cli, 'approve', planFile, files[2], approverFile], { encoding: 'utf8' });
+    assert.equal(approvedPlan.status, 0, approvedPlan.stderr);
+    const { payload: signedPlan } = openSignedEnvelope(JSON.parse(approvedPlan.stdout), 'trust-transition-approval', scope.trust.approvalKeys);
+    assert.deepEqual(signedPlan.criteria, criteria);
+    assert.ok(signedPlan.approvedAt < signedPlan.from);
     const passing = spawnSync(process.execPath, [cli, ...files], { encoding: 'utf8' });
     assert.equal(passing.status, 0, passing.stderr);
     assert.equal(JSON.parse(passing.stdout).readiness.status, 'meets-criteria');
@@ -193,7 +224,8 @@ async function generate(file, sourceRevision) {
       /Missing or mismatched transition probe receipt/);
     const observerIds = Object.fromEntries([...observers].map(([location, pair]) => [location, evidenceKeyId(pair.publicKey)]));
     const evidence = seal({ schemaVersion: 1, kind: 'negotiated-tls-transition', evidenceClass: 'fixture',
-      sourceRevision, path, sshPath, observerIds, report, probes, workflowHealth, delayedWorkflowHealth }, coordinator.privateKey);
+      sourceRevision, path, sshPath, observerIds, report, probes, workflowHealth, delayedWorkflowHealth, approval, approvedReport,
+      approvedHealth }, coordinator.privateKey);
     writeFileSync(file, JSON.stringify({ verification, evidence }, null, 2) + '\n');
   } finally {
     tls.DEFAULT_ECDH_CURVE = defaultGroups;
@@ -203,7 +235,7 @@ async function generate(file, sourceRevision) {
   }
 }
 
-function verify(file, sourceRevision, requireReadiness) {
+function verify(file, sourceRevision, { requireReadiness, requireApprovedCriteria }) {
   const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
   const scope = verificationScope(verification);
   const { payload } = openSignedEnvelope(evidence, 'negotiated-tls-transition', [scope.coordinator]);
@@ -211,6 +243,7 @@ function verify(file, sourceRevision, requireReadiness) {
   assert.equal(payload.evidenceClass, 'fixture');
   assert.equal(payload.sourceRevision, sourceRevision);
   if (requireReadiness) assert.ok(payload.delayedWorkflowHealth, 'Missing signed stale cohort checkpoint');
+  if (requireApprovedCriteria) assert.ok(payload.approval && payload.approvedReport && payload.approvedHealth, 'Missing signed transition criteria');
   const summary = verifyTrustExport(payload.report, 'trust-transition', scope);
   const { payload: report } = openSignedEnvelope(payload.report, 'trust-transition', [scope.coordinator]);
   assert.equal(report.purpose, purpose);
@@ -239,6 +272,18 @@ function verify(file, sourceRevision, requireReadiness) {
     assert.deepEqual(readiness.aggregate, { attempts: 16, successfulAcceptedAttempts: 8, adoptionPercent: 50, meetsTarget: true });
     assert.deepEqual(readiness.cohorts.find(cohort => cohort.observer === 'settlement').reasons, ['stale']);
     assert.deepEqual(readiness.cohorts.find(cohort => cohort.observer === 'storefront').reasons, []);
+  }
+  if (payload.approval) {
+    const { payload: checkpoint } = openSignedEnvelope(payload.approvedHealth, 'workflow-health', [scope.coordinator]);
+    const approved = verifyApprovedTransitionCoverage(payload.approvedReport, payload.approvedHealth, payload.approval, scope, Date.parse(checkpoint.at));
+    assert.equal(approved.approval.evidenceClass, payload.evidenceClass);
+    assert.deepEqual(approved.readiness.criteria, criteria);
+    assert.equal(approved.readiness.status, 'meets-criteria');
+    const { payload: later } = openSignedEnvelope(payload.delayedWorkflowHealth, 'workflow-health', [scope.coordinator]);
+    const delayed = verifyApprovedTransitionCoverage(payload.approvedReport, payload.delayedWorkflowHealth, payload.approval, scope, Date.parse(later.at));
+    assert.deepEqual(delayed.approval, approved.approval);
+    assert.equal(delayed.readiness.status, 'hold');
+    assert.ok(delayed.readiness.aggregate.meetsTarget && delayed.readiness.cohorts.some(cohort => cohort.reasons.includes('stale')));
   }
   for (const cohort of report.cohorts) {
     assert.equal(cohort.path, payload.path);
@@ -272,14 +317,17 @@ function verify(file, sourceRevision, requireReadiness) {
   assert.equal(documents.size, 0, 'Unused signed handshake receipt');
   console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevision, version: report.workflow.version,
     observers: locations, freshnessSeconds: report.maxAgeSeconds, totals: summary.totals,
+    ...(payload.approval && { approvedCriteriaVerified: true }),
     ...(payload.delayedWorkflowHealth && { verifiedAggregateWithStaleCohort: true }),
     ...(payload.sshPath && { excludedSshPaths: summary.excludedSshPaths }),
     ...(report.probeReceipts && { probeReceiptsVerified: summary.probeReceiptsVerified }) }));
 }
 
-const [mode, file, sourceRevision, flag, ...extra] = process.argv.slice(2);
-assert.ok(['--generate', '--verify'].includes(mode) && file && (flag === undefined || flag === '--require-cohort-readiness') && !extra.length,
-  'Usage: node test/control/negotiated-transition.mjs --generate|--verify evidence.json source-commit [--require-cohort-readiness]');
+const [mode, file, sourceRevision, ...flags] = process.argv.slice(2);
+assert.ok(['--generate', '--verify'].includes(mode) && file &&
+  flags.every(flag => ['--require-cohort-readiness', '--require-approved-criteria'].includes(flag)),
+  'Usage: node test/control/negotiated-transition.mjs --generate|--verify evidence.json source-commit [--require-cohort-readiness] [--require-approved-criteria]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 if (mode === '--generate') await generate(file, sourceRevision);
-verify(file, sourceRevision, mode === '--generate' || flag === '--require-cohort-readiness');
+verify(file, sourceRevision, { requireReadiness: mode === '--generate' || flags.includes('--require-cohort-readiness'),
+  requireApprovedCriteria: mode === '--generate' || flags.includes('--require-approved-criteria') });
