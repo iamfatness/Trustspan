@@ -36,7 +36,7 @@ done
 
 TRUSTSPAN_FIXTURE="$state" TRUSTSPAN_ISSUER="https://$issuer" node --input-type=module <<'JS'
 import { generateKeyPairSync } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { digest, target } from './src/operator-evidence.mjs';
@@ -51,6 +51,7 @@ const observer = key();
 const application = key();
 const signer = key();
 const receiver = key();
+const routing = JSON.parse(readFileSync('fixtures/staging-incident-routing.v1.json', 'utf8'));
 const manifest = { schemaVersion: 1, environment: 'staging', targetId: 'fixture', topology: 'operator-runner',
   profile: 'upload-rotation', policySha256: digest('package-fixture-policy') };
 write('coordinator-signing.key', coordinator.privateKey);
@@ -59,12 +60,13 @@ write('application-signing.key', application.privateKey);
 write('receiver-signing.key', receiver.privateKey);
 write('receiver-verification.pem', receiver.publicKey);
 write('trust-integrations.json', JSON.stringify({ schemaVersion: 1, targets: {
-  fixture: { entries: [{ id: 'checkout', name: 'Checkout' }],
-    dynatrace: { origin: issuer, tokenEnv: 'FIXTURE_DISCOVERY_TOKEN' },
-    serviceNow: { origin: issuer, tokenEnv: 'FIXTURE_DISCOVERY_TOKEN', ciIds: ['checkout'] },
+  fixture: { entries: [{ id: 'checkout', name: 'Checkout', entity: routing.entity }],
+    dynatrace: { origin: issuer, tokenEnv: 'FIXTURE_DISCOVERY_TOKEN', topologyQuery: 'fixture-topology', traceQuery: 'fixture-traces' },
+    serviceNow: { origin: issuer, tokenEnv: 'FIXTURE_DISCOVERY_TOKEN', ciIds: [routing.ci] },
     notifications: { routes: [
-      { id: 'stage-support', type: 'webhook', group: 'checkout-support', url: issuer + '/incident-notifications' },
+      { id: 'stage-support', type: 'webhook', group: routing.primaryGroup, url: issuer + '/incident-notifications' },
       { id: 'stage-backup', type: 'webhook', backup: true, url: issuer + '/incident-backup' },
+      { id: 'stage-on-call', type: 'webhook', group: routing.successorGroup, url: issuer + '/incident-on-call' },
     ] },
   },
 } }));
@@ -85,7 +87,8 @@ for (const subject of ['fixture-reviewer', 'fixture-operator', 'unassigned']) {
 }
 JS
 "${kube[@]}" create configmap issuer-ca --from-file="ca.pem=$state/ca.pem"
-"${kube[@]}" create configmap issuer-jwks --from-file="jwks.json=$state/jwks.json" --from-file="test/control/staging-incident-receiver.mjs"
+"${kube[@]}" create configmap issuer-jwks --from-file="jwks.json=$state/jwks.json" \
+  --from-file="test/control/staging-incident-receiver.mjs" --from-file="fixtures/staging-incident-routing.v1.json"
 "${kube[@]}" create secret generic staging-receiver-key --from-file="$state/receiver-signing.key"
 "${kube[@]}" create secret generic coordinator-config --from-file="$state/config.json" --from-file="$state/coordinator-signing.key" \
   --from-file="$state/trust-integrations.json"
@@ -180,7 +183,7 @@ done
 echo 'The packaged coordinator started on Kubernetes with a persistent database and enforced the enrolled HTTPS identity.'
 
 if [[ -n "${TRUSTSPAN_ROUTING_EVIDENCE:-}" ]]; then
-  "${kube[@]}" exec -i deployment/coordinator -- node --input-type=module < test/control/seed-upgrade-workflow.mjs > "$state/workflow-binding.json"
+  NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs enroll "$state" 28788
   routing_drill() {
     NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs open "$state" 28788
     NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-incident-routing.mjs wait "$state" trust-incident-opened "$@"
@@ -191,6 +194,10 @@ if [[ -n "${TRUSTSPAN_ROUTING_EVIDENCE:-}" ]]; then
   mkdir -p "$state/routing-primary"
   cp "$state/workflow-pending.json" "$state/workflow-recovered.json" "$state/routing-primary/"
   routing_drill --backup
+  mkdir -p "$state/routing-fallback"
+  cp "$state/workflow-pending.json" "$state/workflow-recovered.json" "$state/routing-fallback/"
+  NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs refresh-owner "$state" 28788
+  routing_drill --successor
   "${kube[@]}" logs deployment/issuer > "$state/receiver-receipts.jsonl"
   node test/control/staging-incident-routing.mjs assemble "$state" "$GITHUB_SHA" > "$TRUSTSPAN_ROUTING_EVIDENCE"
 fi
