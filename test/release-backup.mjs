@@ -432,7 +432,12 @@ try {
   const entry = { id: 'SERVICE-checkout', name: 'Checkout gateway', ci: { id: 'checkout', owner: paymentTeam, support: paymentTeam } };
   const from = { id: 'entry:checkout', name: 'Customer', ci: entry.ci };
   const path = { id: hash({ from: from.id, to: entry.id }), from, to: entry, sources: ['configured-entry'] };
-  trust.discover(targetId, { workflows: [{ id: 'checkout', name: 'Checkout', entry, edges: [path] }], services: [entry], unmatched: [] });
+  const returnsEntry = { id: 'SERVICE-returns', name: 'Returns gateway', ci: { id: 'returns', owner: paymentTeam, support: paymentTeam } };
+  const returnsFrom = { id: 'entry:returns', name: 'Customer', ci: returnsEntry.ci };
+  const returnsPath = { id: hash({ from: returnsFrom.id, to: returnsEntry.id }), from: returnsFrom, to: returnsEntry,
+    sources: ['configured-entry'] };
+  trust.discover(targetId, { workflows: [{ id: 'checkout', name: 'Checkout', entry, edges: [path] },
+    { id: 'returns', name: 'Returns', entry: returnsEntry, edges: [returnsPath] }], services: [entry, returnsEntry], unmatched: [] });
   const monitoringAt = Date.now();
   const workflow = trust.confirm(targetId, 'checkout', 'operator', { snapshot: hash(trust.snapshot(targetId)),
     requiredPaths: [path.id], successCriterion: 'Authorize payment', maxAgeSeconds: 300 }, monitoringAt);
@@ -445,6 +450,16 @@ try {
     operation: passing ? 'passed' : 'unverified', detail: passing ? 'Payment authorized' : 'TLS certificate rejected',
   }, observer.privateKey);
   trust.observe(targetId, workflow.id, signedCheck(monitoringAt + 1, true), monitoringAt + 1);
+  const returnsWorkflow = trust.confirm(targetId, 'returns', 'operator', { snapshot: hash(trust.snapshot(targetId)),
+    requiredPaths: [returnsPath.id], successCriterion: 'Accept return', maxAgeSeconds: 300 }, monitoringAt);
+  const returnsPolicy = hash('returns monitor policy');
+  trust.monitor(targetId, returnsWorkflow.id, 'operator', { version: returnsWorkflow.version, policy: returnsPolicy }, monitoringAt);
+  trust.observe(targetId, returnsWorkflow.id, seal({
+    schemaVersion: 1, kind: 'workflow-check', targetSha256: selected.targetSha256, workflow: returnsWorkflow.id,
+    version: returnsWorkflow.version, path: returnsPath.id, policy: returnsPolicy, lane: 'live',
+    observedAt: new Date(monitoringAt + 1).toISOString(), identitySha256: hash('returns certificate'),
+    trust: 'accepted', operation: 'passed', detail: 'Return accepted',
+  }, observer.privateKey), monitoringAt + 1);
   new TrustRollouts(store, trust);
   new RiskRecommendations(trust);
   const graph = new TrustGraph(trust);
@@ -572,9 +587,9 @@ try {
   const report = JSON.parse(result);
   const profile = verifyEvidenceRetention(report, scope);
   assert.equal(profile.profileVersion, 3);
-  assert.equal(profile.counts['workflow-checks'].all.records, 3);
+  assert.equal(profile.counts['workflow-checks'].all.records, 4);
   assert.deepEqual(profile.counts['advisory-decisions'].all, { records: 0, bytes: 0 });
-  assert.equal(profile.counts['workflow-checks'].older.records, 2);
+  assert.equal(profile.counts['workflow-checks'].older.records, 3);
   assert.equal(profile.counts['incident-actions'].all.records, 2);
   assert.ok(!Object.hasOwn(profile.counts['incident-actions'], 'older'));
   const bytes = document => Buffer.byteLength(JSON.stringify(document));
@@ -613,11 +628,49 @@ try {
   const verifiedComparison = JSON.parse(execFileSync(process.execPath, [...cli, 'compare', '--earlier', earlierPath,
     '--later', laterPath, '--verification', verificationPath, '--earlier-snapshot', earlierBackup, '--later-snapshot', settled], { encoding: 'utf8' }));
   assert.deepEqual(verifiedComparison, { ...comparison, snapshotsVerified: true, snapshotBytesDelta: settledProof.bytes - earlierProof.bytes });
+  const earlierWorkflowPath = join(root, 'earlier-checkout.json');
+  const laterWorkflowPath = join(root, 'later-checkout.json');
+  const checkoutEarlier = await profileEvidenceRetention({ snapshot: earlierBackup, sha256: earlierProof.sha256, before, workflow: 'checkout' },
+    targets.get(targetId));
+  const checkoutLater = JSON.parse(execFileSync(process.execPath, [...cli, 'profile', '--config', configPath, '--target', targetId,
+    '--snapshot', settled, '--sha256', settledProof.sha256, '--before', before, '--workflow', 'checkout'], { encoding: 'utf8' }));
+  const returnsLater = await profileEvidenceRetention({ snapshot: settled, sha256: settledProof.sha256, before, workflow: 'returns' },
+    targets.get(targetId));
+  const checkoutProfile = await verifyEvidenceRetentionSnapshot(checkoutLater, scope, settled);
+  const returnsProfile = await verifyEvidenceRetentionSnapshot(returnsLater, scope, settled);
+  assert.equal(checkoutProfile.profileVersion, 4);
+  assert.equal(checkoutProfile.workflowRevision, workflow.version);
+  assert.equal(returnsProfile.workflowRevision, returnsWorkflow.version);
+  assert.equal(checkoutProfile.counts['workflow-checks'].all.records, 3);
+  assert.equal(returnsProfile.counts['workflow-checks'].all.records, 1);
+  for (const family of ['incident-events', 'incident-actions', 'incident-checkpoints', 'graph-settings']) {
+    assert.ok(checkoutProfile.counts[family].all.records > 0);
+    assert.deepEqual(checkoutProfile.counts[family], profile.counts[family]);
+    assert.deepEqual(returnsProfile.counts[family].all, { records: 0, bytes: 0 });
+  }
+  assert.throws(() => compareEvidenceRetention(checkoutLater, returnsLater, scope), /same workflow/);
+  assert.throws(() => compareEvidenceRetention(report, checkoutLater, scope), /same workflow/);
+  const wrongRevision = { ...openSignedEnvelope(checkoutLater, 'trust-evidence-footprint', [scope.coordinator]).payload,
+    workflowRevision: returnsWorkflow.version };
+  await assert.rejects(verifyEvidenceRetentionSnapshot(seal(wrongRevision, coordinator.privateKey), scope, settled),
+    /Signed workflow revision differs/);
+  await assert.rejects(profileEvidenceRetention({ snapshot: settled, sha256: settledProof.sha256, before, workflow: 'unenrolled' },
+    targets.get(targetId)), /Workflow is not confirmed/);
+  writeFileSync(earlierWorkflowPath, JSON.stringify(checkoutEarlier));
+  writeFileSync(laterWorkflowPath, JSON.stringify(checkoutLater));
+  const checkoutComparison = JSON.parse(execFileSync(process.execPath, [...cli, 'compare', '--earlier', earlierWorkflowPath,
+    '--later', laterWorkflowPath, '--verification', verificationPath, '--earlier-snapshot', earlierBackup, '--later-snapshot', settled],
+  { encoding: 'utf8' }));
+  assert.equal(checkoutComparison.workflow, 'checkout');
+  assert.equal(checkoutComparison.later.workflowRevision, workflow.version);
+  assert.equal(checkoutComparison.snapshotsVerified, true);
+  assert.equal(checkoutComparison.countsDelta['workflow-checks'].all.records, 2);
   const footprintEvidence = process.env.TRUSTSPAN_FOOTPRINT_EVIDENCE;
   if (footprintEvidence) {
     mkdirSync(footprintEvidence, { recursive: true });
     for (const [name, file] of Object.entries({ 'earlier.sqlite': earlierBackup, 'later.sqlite': settled,
-      'earlier-footprint.json': earlierPath, 'later-footprint.json': laterPath, 'verification.json': verificationPath })) {
+      'earlier-footprint.json': earlierPath, 'later-footprint.json': laterPath, 'verification.json': verificationPath,
+      'earlier-checkout.json': earlierWorkflowPath, 'later-checkout.json': laterWorkflowPath })) {
       copyFileSync(file, join(footprintEvidence, name));
     }
   }
@@ -659,7 +712,7 @@ try {
   assert.equal(mixed.countsDelta['rollout-dispatch-decisions'], null);
   assert.equal(mixed.storedPayloadBytesDelta, null);
   const altered = openSignedEnvelope(report, 'trust-evidence-footprint', [scope.coordinator]).payload;
-  altered.counts['workflow-checks'].older.records = 4;
+  altered.counts['workflow-checks'].older.records = 5;
   assert.throws(() => verifyEvidenceRetention(seal(altered, coordinator.privateKey), scope), /Older records cannot exceed/);
   await primary.stop('SIGKILL');
   primary = null;

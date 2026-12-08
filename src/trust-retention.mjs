@@ -8,7 +8,7 @@ import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { fileDigest, verifySnapshot } from './release-backup.mjs';
 import { loadConfig } from './release-config.mjs';
 import { verificationScope } from './release-journal.mjs';
-import { hash, requireShape, sha256 } from './release-state.mjs';
+import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 
 const observationSources = {
   'workflow-checks': ['trust_checks', 'observed_at'],
@@ -36,7 +36,12 @@ const sources = {
   'graph-latest-snapshots': ['trust_graph_source', 'observed_at', null, 'latest'],
   'graph-complete-snapshots': ['trust_graph_source', null, null, 'complete'],
 };
-const profileSources = new Map([[undefined, observationSources], [2, decisionSources], [3, sources]]);
+const profileSources = new Map([[undefined, observationSources], [2, decisionSources], [3, sources], [4, sources]]);
+const workflowFilters = {
+  'incident-checkpoints': "evidence.event IN (SELECT incident_hash(document) FROM trust_incident_events WHERE scope=:scope AND workflow=:workflow)",
+  'incident-actions': "evidence.incident IN (SELECT json_extract(document,'$.id') FROM trust_incident_events WHERE scope=:scope AND workflow=:workflow)",
+  'advisory-decisions': "json_extract(evidence.document,'$.recommendation.workflow')=:workflow",
+};
 const date = value => new Date(value).toISOString();
 const validTime = value => Number.isFinite(Date.parse(value)) && value === date(Date.parse(value));
 const safeCount = value => Number.isSafeInteger(value) && value >= 0;
@@ -47,7 +52,7 @@ function noSidecars(snapshot) {
   }
 }
 
-async function countSnapshotEvidence({ snapshot, sha256: expected, before }, targetSha256, families) {
+async function countSnapshotEvidence({ snapshot, sha256: expected, before, workflow }, targetSha256, families) {
   const filename = resolve(snapshot);
   noSidecars(filename);
   const snapshotProof = await verifySnapshot(filename, expected, { immutable: true });
@@ -56,17 +61,33 @@ async function countSnapshotEvidence({ snapshot, sha256: expected, before }, tar
   uri.searchParams.set('immutable', '1');
   const db = new DatabaseSync(uri, { readOnly: true });
   let counts;
+  let workflowRevision;
   try {
     const exists = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
+    const bindings = { scope: targetSha256 };
+    if (workflow !== undefined) {
+      assert.ok(exists.get('trust_workflows'), 'Snapshot does not contain confirmed workflows');
+      const row = db.prepare("SELECT json_extract(document,'$.version') AS version FROM trust_workflows WHERE scope=? AND id=?")
+        .get(targetSha256, workflow);
+      assert.ok(row, 'Workflow is not confirmed on this target in the snapshot');
+      assert.match(row.version, sha256, 'Invalid workflow revision in the snapshot');
+      workflowRevision = row.version;
+      bindings.workflow = workflow;
+      db.function('incident_hash', { deterministic: true }, document => hash(JSON.parse(document)));
+    }
     counts = Object.fromEntries(Object.entries(families).map(([name, [table, timestamp, join, column = 'document']]) => {
       if (!exists.get(table)) return [name, null];
+      if (workflow !== undefined && ['incident-checkpoints', 'incident-actions'].includes(name) &&
+          !exists.get('trust_incident_events')) return [name, null];
       const payload = 'evidence.' + column;
       const total = 'count(' + payload + ') AS records, coalesce(sum(length(CAST(' + payload + ' AS BLOB))),0) AS bytes';
+      const workflowClause = workflow === undefined ? '' : ' AND ' + (workflowFilters[name] ??
+        (join ? "json_extract(rollout.document,'$.workflowId')=:workflow" : 'evidence.workflow=:workflow'));
       const query = 'SELECT ' + total + ' FROM ' + table + ' evidence' + (join ? ' ' + join : '') +
-        ' WHERE ' + (join ? 'rollout' : 'evidence') + '.scope=?';
-      const all = { ...db.prepare(query).get(targetSha256) };
+        ' WHERE ' + (join ? 'rollout' : 'evidence') + '.scope=:scope' + workflowClause;
+      const all = { ...db.prepare(query).get(bindings) };
       if (!timestamp) return [name, { all }];
-      const older = { ...db.prepare(query + ' AND evidence.' + timestamp + '<?').get(targetSha256, before) };
+      const older = { ...db.prepare(query + ' AND evidence.' + timestamp + '<:before').get({ ...bindings, before }) };
       return [name, { all, older }];
     }));
   } finally {
@@ -74,22 +95,30 @@ async function countSnapshotEvidence({ snapshot, sha256: expected, before }, tar
   }
   assert.equal(await fileDigest(filename), expected, 'Snapshot changed while measuring retained evidence');
   noSidecars(filename);
-  return { counts, snapshotBytes: snapshotProof.bytes };
+  return { counts, snapshotBytes: snapshotProof.bytes, workflowRevision };
 }
 
 export async function profileEvidenceRetention(input, scope, now = Date.now()) {
-  requireShape(input, ['snapshot', 'sha256', 'before']);
+  const scoped = Object.hasOwn(input, 'workflow');
+  requireShape(input, ['snapshot', 'sha256', 'before', ...(scoped ? ['workflow'] : [])]);
+  if (scoped) assert.match(input.workflow, identifier);
   assert.ok(validTime(input.before) && Date.parse(input.before) <= now, 'Set a UTC cutoff at or before the report time');
   const { targetSha256, environment } = scope.selected;
-  const { counts } = await countSnapshotEvidence(input, targetSha256, sources);
-  return seal({ schemaVersion: 1, profileVersion: 3, kind: 'trust-evidence-footprint', at: date(now), targetSha256,
-    environment, snapshotSha256: input.sha256, before: input.before, counts }, scope.privateKey);
+  const { counts, workflowRevision } = await countSnapshotEvidence(input, targetSha256, sources);
+  return seal({ schemaVersion: 1, profileVersion: scoped ? 4 : 3, kind: 'trust-evidence-footprint', at: date(now), targetSha256,
+    environment, ...(scoped && { workflow: input.workflow, workflowRevision }),
+    snapshotSha256: input.sha256, before: input.before, counts }, scope.privateKey);
 }
 
 export function verifyEvidenceRetention(document, scope, now = Date.now()) {
   const { payload } = openSignedEnvelope(document, 'trust-evidence-footprint', [scope.coordinator]);
+  const scoped = payload.profileVersion === 4;
   requireShape(payload, ['schemaVersion', 'kind', 'at', 'targetSha256', 'environment', 'snapshotSha256', 'before', 'counts',
-    ...(Object.hasOwn(payload, 'profileVersion') ? ['profileVersion'] : [])]);
+    ...(Object.hasOwn(payload, 'profileVersion') ? ['profileVersion'] : []), ...(scoped ? ['workflow', 'workflowRevision'] : [])]);
+  if (scoped) {
+    assert.match(payload.workflow, identifier);
+    assert.match(payload.workflowRevision, sha256);
+  }
   const families = profileSources.get(payload.profileVersion);
   assert.ok(families, 'Unsupported evidence footprint profile');
   assert.equal(payload.targetSha256, scope.selected.targetSha256);
@@ -117,9 +146,10 @@ export function verifyEvidenceRetention(document, scope, now = Date.now()) {
 
 export async function verifyEvidenceRetentionSnapshot(document, scope, snapshot, now = Date.now()) {
   const report = verifyEvidenceRetention(document, scope, now);
-  const { snapshotSha256, targetSha256, before, profileVersion } = report;
-  const { counts, snapshotBytes } = await countSnapshotEvidence({ snapshot, sha256: snapshotSha256, before }, targetSha256,
+  const { snapshotSha256, targetSha256, before, profileVersion, workflow } = report;
+  const { counts, snapshotBytes, workflowRevision } = await countSnapshotEvidence({ snapshot, sha256: snapshotSha256, before, workflow }, targetSha256,
     profileSources.get(profileVersion));
+  assert.equal(report.workflowRevision, workflowRevision, 'Signed workflow revision differs from the verified snapshot');
   assert.deepEqual(report.counts, counts, 'Signed evidence counts differ from the verified snapshot');
   return { ...report, snapshotVerified: true, snapshotBytes };
 }
@@ -127,6 +157,7 @@ export async function verifyEvidenceRetentionSnapshot(document, scope, snapshot,
 export function compareEvidenceRetention(earlier, later, scope, now = Date.now()) {
   const start = verifyEvidenceRetention(earlier, scope, now);
   const end = verifyEvidenceRetention(later, scope, now);
+  assert.equal(start.workflow, end.workflow, 'Compare footprints for the same workflow or two target-wide footprints');
   const sameCutoff = start.before === end.before;
   const difference = (from, to) => ({ records: to.records - from.records, bytes: to.bytes - from.bytes });
   const included = new Set([...Object.keys(start.counts), ...Object.keys(end.counts)]);
@@ -139,8 +170,9 @@ export function compareEvidenceRetention(earlier, later, scope, now = Date.now()
   }));
   const sameTables = start.profileVersion === end.profileVersion &&
     [...included].every(name => Boolean(start.counts[name]) === Boolean(end.counts[name]));
-  const reference = ({ snapshotSha256, at, before }, signed) => ({ snapshotSha256, at, before, reportSha256: hash(signed) });
-  return { targetSha256: start.targetSha256, environment: start.environment,
+  const reference = ({ snapshotSha256, at, before, workflowRevision }, signed) =>
+    ({ snapshotSha256, at, before, reportSha256: hash(signed), ...(workflowRevision && { workflowRevision }) });
+  return { targetSha256: start.targetSha256, environment: start.environment, ...(start.workflow && { workflow: start.workflow }),
     earlier: reference(start, earlier), later: reference(end, later), countsDelta,
     storedPayloadBytesDelta: sameTables ? end.storedPayloadBytes - start.storedPayloadBytes : null };
 }
@@ -150,14 +182,14 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const [mode, ...args] = process.argv.slice(2);
     const { values } = parseArgs({ args, options: {
       snapshot: { type: 'string' }, sha256: { type: 'string' }, before: { type: 'string' },
-      config: { type: 'string' }, target: { type: 'string' }, report: { type: 'string' }, verification: { type: 'string' },
+      config: { type: 'string' }, target: { type: 'string' }, workflow: { type: 'string' }, report: { type: 'string' }, verification: { type: 'string' },
       earlier: { type: 'string' }, later: { type: 'string' },
       'earlier-snapshot': { type: 'string' }, 'later-snapshot': { type: 'string' },
     } });
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
     let result;
     if (mode === 'profile') {
-      requireShape(values, ['snapshot', 'sha256', 'before', 'config', 'target']);
+      requireShape(values, ['snapshot', 'sha256', 'before', 'config', 'target', ...(values.workflow !== undefined ? ['workflow'] : [])]);
       const { config, target, ...input } = values;
       const scope = loadConfig(config).targets.get(target);
       assert.ok(scope, 'Unknown coordinator target');
