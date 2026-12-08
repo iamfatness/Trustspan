@@ -1499,6 +1499,11 @@ try {
     [{ ...liveReviewInputs, preflights: undefined }, /requires the reviewed authorization and both connector reports/],
     [{ ...liveReviewInputs, incidentWindow: undefined }, /requires the signed incident window/],
   ]) assert.throws(() => verifyPilotReview(liveEnrollment, inputs, verifying), expected);
+  const emptyAuthorization = Buffer.alloc(0);
+  const withoutAuthorizationRecord = approvePilotEnrollment({ ...livePlan, authorizationSha256: digest(emptyAuthorization) },
+    approver.privateKey, verifying, Date.parse(approvedAt));
+  assert.throws(() => verifyPilotReview(withoutAuthorizationRecord, { ...liveReviewInputs, authorization: emptyAuthorization }, verifying),
+    /Supply a nonempty reviewed pilot authorization record/);
   const liveApprovalWithoutFiles = spawnSync(process.execPath, ['src/trust-pilot-review.mjs', 'approve',
     files('live-approval-draft.json', { ...pilotPlan, evidenceClass: 'live-customer' }), pilotVerification, files('pilot-approver.pem'),
   ], { encoding: 'utf8' });

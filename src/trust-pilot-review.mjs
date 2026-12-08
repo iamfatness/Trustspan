@@ -150,6 +150,7 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
 
 function verifyAuthorizationDigest(authorizationSha256, authorization) {
   assert.ok(authorizationSha256, 'Authorization record verification requires a signed pilot enrollment');
+  assert.ok(authorization.length, 'Supply a nonempty reviewed pilot authorization record');
   assert.equal(digest(authorization), authorizationSha256, 'The authorization record does not match the reviewed digest');
 }
 
