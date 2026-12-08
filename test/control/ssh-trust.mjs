@@ -17,6 +17,7 @@ import { TrustOperations } from '../../src/trust-operations.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { readSshCaOutcome, readSshOutcome, sshEndpoint, sshOperation } from '../../src/trust-ssh.mjs';
 import { TrustTopology } from '../../src/trust-topology.mjs';
+import { TrustGraph, traverseGraph } from '../../src/trust-graph.mjs';
 import { transitionReport } from '../../src/trust-transitions.mjs';
 import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
@@ -103,6 +104,7 @@ try {
   const trust = new TrustOperations(db, new Map([[target, scope]]));
   const topology = new TrustTopology(trust, () => null);
   trust.topology = topology;
+  const graph = new TrustGraph(trust, topology);
   const workflow = 'access';
   const owner = { id: 'platform', name: 'Private fixture owner' };
   const from = { id: 'entry:access', name: 'Automation observer' };
@@ -135,10 +137,23 @@ try {
     assert.deepEqual([result.pairs[0].ssh.hostTrust, result.pairs[0].ssh.userTrust], [hostTrust, userTrust]);
   };
   const report = record => verifyTrustExport(record.report, 'workflow-health', scope);
+  function trace(id, ref, confidence, { at = Date.now(), kind = 'credential' } = {}) {
+    const projection = graph.view(target, id, at);
+    const subject = projection.nodes.find(node => node.kind === kind && node.ref === ref);
+    assert.ok(subject, 'Expected the SSH fingerprint or algorithm in the enrolment graph');
+    const result = graph.report(target, id, { revision: projection.revision, subject: subject.id,
+      direction: 'consumers', action: 'revoke' }, at);
+    assert.ok(verifyTrustExport(result.evidence, 'trust-graph-impact', scope, new Map(), at).rootAffected);
+    const service = result.matches.find(match => match.node.ref === to.id);
+    assert.deepEqual([service.owner.id, service.confidence], [owner.id, confidence]);
+    return result;
+  }
   const declared = inspection();
   assert.equal(report(declared).status, 'unverified');
   assert.ok(!declared.cbom.dependencies.length);
   sshCoverage(declared, 'unverified', 'unverified');
+  const declaredUserCa = trace(workflow, endpoint.userCaSha256, 'unknown');
+  trace(workflow, endpoint.hostKeySha256, 'unknown');
   const hostLog = 'debug1: Server host key: ssh-ed25519 SHA256:' + Buffer.from(endpoint.hostKeySha256, 'hex').toString('base64').replace(/=+$/, '') +
     '\ndebug1: Host \'trustspan-probe\' is known and matches the ED25519 host key.\n';
   const observation = async (state, options = {}) => {
@@ -164,6 +179,7 @@ try {
   assert.equal(report(hostRejected).status, 'broken');
   assert.ok(!hostRejected.cbom.dependencies.length);
   sshCoverage(hostRejected, 'rejected', 'unverified');
+  const rejectedHostKey = trace(workflow, endpoint.hostKeySha256, 'unknown');
 
   if (real) writeFileSync(file('principals'), 'other-principal\n');
   const denied = await observation('rejectedUser');
@@ -172,6 +188,16 @@ try {
   assert.equal(report(userRejected).status, 'broken');
   assert.equal(userRejected.cbom.dependencies[0].dependsOn.some(ref => ref.includes('ssh-user-certificate')), false);
   sshCoverage(userRejected, 'verified', 'rejected');
+  const rejectedUserCa = trace(workflow, endpoint.userCaSha256, 'unknown');
+  assert.ok(rejectedUserCa.gaps.some(gap => gap.vantage === vantage && gap.source === 'ssh'));
+  const verifiedHostWithDeniedUser = trace(workflow, endpoint.hostKeySha256, 'confirmed');
+  const falseAcceptance = openSignedEnvelope(rejectedUserCa.evidence, 'trust-graph-impact', [scope.coordinator]).payload;
+  falseAcceptance.graph.edges.find(edge => edge.to === rejectedUserCa.subject.id).sources.find(source => source.kind === 'ssh').status = 'observed';
+  const { revision, at, name, configuration, evidenceSources, documents, ...projection } = falseAcceptance.graph;
+  falseAcceptance.graph.revision = falseAcceptance.input.revision = hash(projection);
+  falseAcceptance.result = traverseGraph(falseAcceptance.graph, falseAcceptance.input);
+  assert.throws(() => verifyTrustExport(seal(falseAcceptance, coordinator.privateKey), 'trust-graph-impact', scope),
+    /SSH dependency differs from the enrolled observation/);
   const claimedUserUse = structuredClone(userRejected.cbom);
   const tested = claimedUserUse.services[0].properties.find(item => item.name === 'trustspan:ssh-user-certificate-tested').value;
   claimedUserUse.dependencies[0].dependsOn.push(tested);
@@ -183,6 +209,11 @@ try {
   assert.equal(report(recovered).status, 'healthy');
   assert.ok(recovered.cbom.dependencies[0].dependsOn.some(ref => ref.includes('ssh-user-certificate')));
   sshCoverage(recovered, 'verified', 'accepted');
+  const recoveredUserCa = trace(workflow, endpoint.userCaSha256, 'confirmed');
+  const recoveredUserAlgorithm = trace(workflow, 'ssh-user-public-key:ssh-ed25519', 'confirmed', { kind: 'algorithm' });
+  trace(workflow, 'ssh-host-public-key:ssh-ed25519', 'confirmed', { kind: 'algorithm' });
+  const recoveredCheck = openSignedEnvelope(accepted, 'workflow-check', scope.trust.evidenceKeys).payload;
+  trace(workflow, recoveredCheck.ssh.userCertificate.fingerprint, 'confirmed');
   const tlsPurpose = 'tls-key-establishment';
   const sshOnlyTransition = transitionReport(trust, target, { workflow, purpose: tlsPurpose, lane: 'live', policy,
     from: trust.workflow(target, workflow).monitoringSince, to: null, includeReceipts: true,
@@ -207,13 +238,19 @@ try {
   assert.deepEqual([stale.coverage.sshRequired, stale.coverage.sshHostVerified, stale.coverage.sshUserVerified], [1, 0, 0]);
   assert.equal(stale.bom.dependencies.length, 0);
   sshCoverage(inspect(workflow, staleAt), 'unverified', 'unverified', staleAt);
+  trace(workflow, endpoint.userCaSha256, 'unknown', { at: staleAt });
+  trace(workflow, endpoint.hostKeySha256, 'unknown', { at: staleAt });
   const changed = openSignedEnvelope(recovered.report, 'workflow-health', [scope.coordinator]).payload;
   changed.paths[0].locations[0].ssh.userTrust = 'rejected';
   assert.throws(() => report({ report: seal(changed, coordinator.privateKey) }), /SSH evidence differs/);
   if (process.env.TRUSTSPAN_SSH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_SSH_EVIDENCE, JSON.stringify({
+    evidenceClass: 'fixture',
     source: real ? 'Disposable OpenSSH user certificate authentication' : 'OpenSSH keys with simulated client diagnostics',
     verification, declared, hostRejected, userRejected, recovered,
     tlsTransition: { report: sshOnlyTransition.evidence, health: transitionHealth, criteria: tlsCriteria },
+    graphImpact: { declaredUserCa: declaredUserCa.evidence, rejectedHostKey: rejectedHostKey.evidence, rejectedUserCa: rejectedUserCa.evidence,
+      verifiedHostWithDeniedUser: verifiedHostWithDeniedUser.evidence, recoveredUserCa: recoveredUserCa.evidence,
+      recoveredUserAlgorithm: recoveredUserAlgorithm.evidence },
   }, null, 2) + '\n');
 
   const caWorkflow = 'host-ca-access';
@@ -229,6 +266,7 @@ try {
   trust.monitor(target, caWorkflow, 'operator', { version: caVersion, policy: caPolicy });
   const snapshot = () => inspect(caWorkflow);
   const caDeclared = snapshot();
+  trace(caWorkflow, caEndpoint.hostCaSha256, 'unknown');
   const fp = value => Buffer.from(value, 'hex').toString('base64').replace(/=+$/, '');
   const clientLog = (serial, authority = caEndpoint.hostCaSha256) => 'debug1: Server host certificate: ssh-ed25519-cert-v01@openssh.com SHA256:' +
     fp(endpoint.hostKeySha256) + ', serial ' + serial + ' ID "private-host-certificate-id" CA ssh-ed25519 SHA256:' +
@@ -250,9 +288,12 @@ try {
   assert.equal(initial.operation, 'passed', daemonOutput);
   assert.equal(initial.ssh.hostCertificate.serial, '1');
   const caBaseline = snapshot();
+  const baselineHostCa = trace(caWorkflow, caEndpoint.hostCaSha256, 'confirmed');
   const wrongCa = await caProbe('wrong-ca', clientLog(2, publicPin('wrong-host-ca.pub')) + 'Host key verification failed.\n');
   assert.equal(wrongCa.trust, 'rejected', daemonOutput);
   const caRejected = snapshot();
+  const rejectedHostCa = trace(caWorkflow, caEndpoint.hostCaSha256, 'unknown');
+  assert.ok(!graph.view(target, caWorkflow).nodes.some(node => node.ref === publicPin('wrong-host-ca.pub')));
   const wrongName = await caProbe('wrong-name', clientLog(3) + 'Certificate invalid: name is not a listed principal\nHost key verification failed.\n');
   assert.equal(wrongName.trust, 'rejected', daemonOutput);
   const principalRejected = snapshot();
@@ -267,6 +308,15 @@ try {
   assert.equal(renewal.ssh.hostCertificate.serial, '5');
   assert.equal(renewal.identitySha256, initial.identitySha256, 'Host certificate renewal retains the subject key');
   const caRecovered = snapshot();
+  const recoveredHostCa = trace(caWorkflow, caEndpoint.hostCaSha256, 'confirmed');
+  trace(caWorkflow, renewal.identitySha256, 'confirmed');
+  const across = graph.view(target, caWorkflow);
+  const userCa = across.nodes.find(node => node.kind === 'credential' && node.ref === caEndpoint.userCaSha256);
+  const reverse = graph.report(target, caWorkflow, { revision: across.revision, subject: userCa.id, scope: 'target',
+    direction: 'consumers', action: 'rotate' });
+  assert.deepEqual(reverse.workflows.map(item => item.workflow), [caWorkflow, workflow]);
+  for (const item of reverse.workflows) assert.equal(item.matches.find(match => match.node.ref === 'entry:' + item.workflow)?.confidence, 'confirmed');
+  assert.equal(verifyTrustExport(reverse.evidence, 'trust-target-graph-impact', scope).affectedWorkflows, 2);
   for (const [record, status] of [[caDeclared, 'unverified'], [caBaseline, 'healthy'], [caRejected, 'broken'],
     [principalRejected, 'broken'], [expiryRejected, 'broken'], [rawRejected, 'broken'], [caRecovered, 'healthy']]) {
     assert.equal(report(record).status, status);
@@ -284,8 +334,11 @@ try {
   assert.throws(() => coverage({ ...caRecovered, inventory: signCbom(wrongCertificate, scope) }), /SSH component details differ/);
   assert.doesNotMatch(JSON.stringify(caRecovered.cbom), /private-host-certificate-id|fixture-observer|127\.0\.0\.1|other\.example/);
   if (process.env.TRUSTSPAN_SSH_HOST_CA_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_SSH_HOST_CA_EVIDENCE, JSON.stringify({
+    evidenceClass: 'fixture',
     source: real ? 'Disposable OpenSSH host and user certificate authentication' : 'OpenSSH certificates with simulated client diagnostics',
     verification, declared: caDeclared, baseline: caBaseline, caRejected, principalRejected, expiryRejected, rawRejected, recovered: caRecovered,
+    graphImpact: { baselineHostCa: baselineHostCa.evidence, rejectedHostCa: rejectedHostCa.evidence, recoveredHostCa: recoveredHostCa.evidence },
+    targetUserCaImpact: reverse.evidence,
   }, null, 2) + '\n');
   console.log(real ? 'Verified isolated OpenSSH host and certificate authentication without a shell.' :
     'Verified signed SSH evidence, distinct configured and observed CBOM relationships, and offline replay.');

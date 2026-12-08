@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { pathChecks } from './trust-vantages.mjs';
+import { pathChecks, validateVantages } from './trust-vantages.mjs';
 import { evaluateDecision, matchDecisionRule, validateDecision } from './trust-decisions.mjs';
 import { matchConsumer, validateConsumerEvidence } from './trust-consumers.mjs';
 import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
+import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import graphSourceSchema from './trust-graph-source.v1.schema.json' with { type: 'json' };
 
 const { endpoint: endpointSchema, edge: edgeSchema } = graphSourceSchema.$defs;
@@ -124,6 +125,31 @@ function probeAlgorithms(transport) {
   const key = [publicKeyAlgorithm, rsaBits ?? curve].filter(Boolean).join(':');
   return [['key-establishment', keyExchange], ['certificate-signature', signatureOid], ['server-public-key', key], ['cipher-suite', cipher]]
     .filter(([, name]) => name).map(([purpose, name]) => added('algorithm', purpose + ':' + name, name + ' · ' + purpose));
+}
+
+function sshDependencies(endpoint, ssh, current, at) {
+  const hostKey = ssh?.hostCertificate ?? ssh?.hostKey;
+  const userCertificate = ssh?.userCertificate;
+  const hostVerified = current && ssh?.hostTrust === 'verified';
+  const userAccepted = current && ssh?.userTrust === 'accepted' &&
+    (!userCertificate.expiresAt || Date.parse(userCertificate.expiresAt) > at);
+  const credentials = [
+    ['SSH host key', endpoint.hostKeySha256 ?? hostKey?.publicKeyFingerprint, hostVerified],
+    ['SSH host CA', endpoint.hostCaSha256, hostVerified],
+    ['SSH user CA', endpoint.userCaSha256, userAccepted],
+    ['SSH user certificate', userCertificate?.fingerprint, userAccepted],
+  ].filter(([, ref]) => ref).map(([name, ref, accepted]) => ({
+    name, subject: added('credential', ref, name), relation: 'authenticates-with', status: accepted ? 'observed' : 'unknown',
+  }));
+  const algorithms = [
+    ['ssh-host-public-key', hostKey?.algorithm, hostVerified],
+    ['ssh-user-public-key', userCertificate?.algorithm, userAccepted],
+  ].filter(([, algorithm]) => algorithm).map(([purpose, algorithm, accepted]) => ({
+    name: purpose === 'ssh-host-public-key' ? 'SSH host public key algorithm' : 'SSH user public key algorithm',
+    subject: added('algorithm', purpose + ':' + algorithm, algorithm + ' · ' + purpose),
+    relation: 'uses-algorithm', status: accepted ? 'observed' : 'unknown',
+  }));
+  return [...credentials, ...algorithms];
 }
 
 export class TrustGraph {
@@ -271,6 +297,16 @@ export class TrustGraph {
           origin, [owner], check.evidence);
         for (const algorithm of probeAlgorithms(check.transport)) {
           attach({ from: destination, to: algorithm, relation: 'uses-algorithm' }, origin, [owner], check.evidence);
+        }
+        const location = workflow.vantages?.[path.id]?.find(location => location.id === check.vantage);
+        if (location?.endpoint?.operation === sshOperation) {
+          const ssh = check.ssh ? check : null;
+          for (const { name, subject, relation, status } of sshDependencies(location.endpoint, ssh?.ssh, current, now)) {
+            attach({ from: destination, to: subject, relation },
+              { ...origin, name, kind: 'ssh', status, at: ssh?.observedAt ?? workflow.confirmedAt, location }, [owner], ssh?.evidence);
+            if (name === 'SSH user CA' && status === 'unknown') gaps.push({ node: node(destination, owner), source: 'ssh',
+              vantage: location.id, reason: 'Current SSH user certificate acceptance is unverified' });
+          }
         }
         const rule = workflow.decisions?.[path.id];
         if (!rule) continue;
@@ -530,6 +566,7 @@ export function verifyGraphImpact(payload, scope) {
   assert.equal(evidenceSources.length, configuration.sources.length);
   const snapshots = new Map();
   const sourceStates = new Map();
+  const sshLocations = new Set();
   function snapshot(receipt, source) {
     const { payload: event, signer } = readProof(receipt, 'trust-graph-source');
     validateGraphSnapshot(event);
@@ -585,6 +622,31 @@ export function verifyGraphImpact(payload, scope) {
             assert.ok(to.kind === 'algorithm' && probeAlgorithms(event.transport).some(item => item.ref === to.ref));
           }
         }
+      } else if (source.kind === 'ssh') {
+        const { location } = source;
+        assert.equal(location?.endpoint?.operation, sshOperation);
+        assert.equal(source.vantage, location.id);
+        assert.ok(from.kind === 'service' && from.ref === source.toRef);
+        assert.equal(source.path, hash({ from: source.fromRef, to: from.ref }));
+        const ruleId = hash({ path: source.path, location });
+        if (!sshLocations.has(ruleId)) {
+          validateVantages({ [source.path]: [location] }, [{ id: source.path }], scope.trust.evidenceKeys);
+          sshLocations.add(ruleId);
+        }
+        assert.ok(validTime(source.at) && source.at <= graph.at);
+        let event;
+        if (source.reference !== null) {
+          event = readProbe(source.reference);
+          assert.equal(readProof(source.reference, 'workflow-check').signer, location.signer);
+          assert.equal(event.path, source.path);
+          assert.equal(event.vantage, location.id);
+          assert.equal(event.observedAt, source.at);
+          assert.deepEqual(event.endpoint, location.endpoint);
+          validateSshObservation(event);
+        }
+        assert.ok(sshDependencies(location.endpoint, event?.ssh, event && probeCurrent(event), now).some(link =>
+          link.subject.kind === to.kind && link.subject.ref === to.ref && link.relation === edge.relation &&
+          link.name === source.name && link.status === source.status), 'SSH dependency differs from the enrolled observation');
       } else if (source.kind === 'verifier') {
         const { payload: event, signer } = readProof(source.reference, 'workflow-verifier');
         validateDecision(event);
