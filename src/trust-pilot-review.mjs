@@ -507,6 +507,7 @@ export function verifyPilotReview(plan, {
   let postRecoveryControl;
   if (cbomEvidence) {
     cbomCoverage = verifyCbomCoverage(cbomEvidence.inventory, cbomEvidence.health, scope, now);
+    if (live) assert.ok(cbomCoverage.workflowScoped, 'Live pilot review requires a workflow-scoped CBOM');
     verifyExportBuild('cbom', openSignedEnvelope(cbomEvidence.inventory, 'trust-cbom', [scope.coordinator]).payload);
     verifyScope({ workflow: cbomCoverage.workflow, version: cbomCoverage.workflowRevision, policy: cbomCoverage.policy });
     assert.ok(cbomCoverage.healthAt >= closure.at, 'Pilot CBOM requires signed workflow health captured at or after recovery');

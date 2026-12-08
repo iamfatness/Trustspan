@@ -970,10 +970,11 @@ export class TrustOperations {
     return (draft?.edges ?? []).filter(edge => !reviewed.has(edge.id));
   }
 
-  view(target, now = Date.now()) {
+  view(target, now = Date.now(), workflowId = null) {
     const scope = this.scope(target);
     const snapshot = this.snapshot(target);
-    const workflows = this.list(target).map(workflow => ({
+    const enrolled = workflowId === null ? this.list(target) : [this.workflow(target, workflowId)];
+    const workflows = enrolled.map(workflow => ({
       ...workflow, unreviewedPaths: this.newPaths(target, workflow).length,
       health: this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince),
       ...(workflow.telemetry && { runtimeStatus: this.telemetry.summary(workflow, scope, workflow.policy, 'live', now, workflow.monitoringSince) }),

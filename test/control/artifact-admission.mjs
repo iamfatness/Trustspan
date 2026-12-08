@@ -362,6 +362,11 @@ try {
   const inventoryHealth = trust.healthReport(targetId, workflow.id, inventoryAt);
   const coverage = (document, release) => verifyCbomCoverage(document, inventoryHealth, scope, Date.now(), release);
   assert.equal(coverage(inventoryProof, releaseExport).artifactDeployment.artifactRef, installedRef);
+  const scopedInventory = inventoryCbom(trust, { map: () => ({ certificates: [] }) }, targetId, inventoryAt, inventory, [], true,
+    { workflowId: workflow.id });
+  const scopedCoverage = coverage(signCbom(scopedInventory.bom, trust.scope(targetId), scopedInventory.mtlsReceipts), releaseExport);
+  assert.equal(scopedCoverage.workflowScoped, true);
+  assert.equal(scopedCoverage.artifactDeployment.artifactRef, installedRef);
   assert.throws(() => coverage(inventoryProof, blockedExport), /requires a verified deployment or rollback/);
   assert.throws(() => coverage(inventoryProof, recoveryExport), /deployment evidence differs from the signed observation/);
   const wrongLink = structuredClone(bom);

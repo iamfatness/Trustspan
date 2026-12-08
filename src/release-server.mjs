@@ -10,7 +10,7 @@ import { loadConfig } from './release-config.mjs';
 import { identityVerifier } from './release-identity.mjs';
 import { summary } from './release-journal.mjs';
 import { getInventory, inventorySchema, saveInventory } from './release-inventory.mjs';
-import { hash, releaseId, requireShape } from './release-state.mjs';
+import { hash, identifier, releaseId, requireShape } from './release-state.mjs';
 import { ReleaseStore } from './release-store.mjs';
 import { discoveryWorker, loadTrustIntegrations } from './trust-integrations.mjs';
 import { TrustOperations } from './trust-operations.mjs';
@@ -354,7 +354,10 @@ async function handle(req, res) {
       if (action === 'cbom') {
         const now = Date.now();
         const signed = url.searchParams.get('format') === 'signed';
-        const inventory = inventoryCbom(trust, topology, target, now, store.artifactInventory(target, now), managedKeys.view(target, now).sources, signed);
+        const workflows = url.searchParams.getAll('workflow');
+        if (workflows.length && (workflows.length !== 1 || !identifier.test(workflows[0]))) problem(400, 'Choose one confirmed workflow');
+        const inventory = inventoryCbom(trust, topology, target, now, store.artifactInventory(target, now),
+          managedKeys.view(target, now).sources, signed, { workflowId: workflows[0] });
         if (signed) return json(res, 200, signCbom(inventory.bom, trust.scope(target), inventory.mtlsReceipts, trust.coordinatorBuild));
         return json(res, 200, inventory);
       }

@@ -302,6 +302,10 @@ assert.equal(covered.pairs[0].tlsCoverage, 'unknown', 'Passive mTLS evidence can
 assert.equal(covered.pairs[0].mtls.peersVerified, 1);
 assert.equal(covered.pairs[0].mtls.sources[0].status, 'verified-observations');
 assert.equal(covered.pairs[0].mtls.sources[0].reportedStatus, 'partial');
+const scopedInventory = inventoryCbom(trust, emptyInventory, target, start + 30_032, undefined, [], true, { workflowId: workflow.id });
+const scopedCoverage = verifyCbomCoverage(signCbom(scopedInventory.bom, scope, scopedInventory.mtlsReceipts), inventoryHealth, scope);
+assert.equal(scopedCoverage.workflowScoped, true);
+assert.deepEqual(scopedCoverage.pairs[0].mtls, covered.pairs[0].mtls);
 const legacyCbom = signCbom(currentInventory.bom, scope);
 assert.deepEqual(verifyCbomCoverage(legacyCbom, inventoryHealth, scope).pairs[0].mtls, { peersVerified: 0, status: 'unverified' });
 const staleInventory = inventoryAt(60_032, true);

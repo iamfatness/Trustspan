@@ -21,6 +21,7 @@ import { inspectTrustBundle } from '../../src/trust-bundles.mjs';
 import { signTelemetry } from '../../src/trust-telemetry.mjs';
 import { signGraphSnapshot } from '../../src/trust-graph.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { signWindowsFleet } from '../../src/trust-windows-fleet.mjs';
 import { signWindowsDns } from '../../src/trust-windows-dns.mjs';
 import { runWindowsDnsAction } from '../../src/trust-windows-dns-runner.mjs';
@@ -382,11 +383,28 @@ try {
   await healthButton.press('Enter');
   const healthFile = await healthDownload;
   assert.equal(healthFile.suggestedFilename(), 'checkout-live-health.json');
-  assert.equal(verifyTrustExport(JSON.parse(readFileSync(await healthFile.path(), 'utf8')), 'workflow-health',
-    verificationScope(verification)).status, 'healthy');
+  const healthEvidence = JSON.parse(readFileSync(await healthFile.path(), 'utf8'));
+  assert.equal(verifyTrustExport(healthEvidence, 'workflow-health', verificationScope(verification)).status, 'healthy');
+  const cbomButton = page.getByRole('button', { name: 'Download signed workflow CBOM' });
+  await healthButton.focus();
+  await healthButton.press('Tab');
+  assert.ok(await cbomButton.evaluate(button => button === document.activeElement));
+  const scopedCbomRoute = '**/api/v1/trust-settings/*/cbom?*';
+  await page.route(scopedCbomRoute, route => route.fulfill({ status: 503, json: { error: 'Inventory temporarily unavailable' } }));
+  await cbomButton.press('Enter');
+  await page.getByText('Inventory temporarily unavailable', { exact: true }).waitFor();
+  await page.unroute(scopedCbomRoute);
+  const workflowCbomDownload = page.waitForEvent('download');
+  await cbomButton.focus();
+  await cbomButton.press('Enter');
+  const cbomFile = await workflowCbomDownload;
+  assert.equal(cbomFile.suggestedFilename(), 'checkout-cbom.json');
+  const cbomEvidence = JSON.parse(readFileSync(await cbomFile.path(), 'utf8'));
+  assert.equal(verifyCbomCoverage(cbomEvidence, healthEvidence, verificationScope(verification)).workflowScoped, true);
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.ok(await cbomButton.evaluate(button => button.scrollWidth <= button.clientWidth));
     if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await page.locator('.trust-workflow').screenshot({
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-workflow-evidence-' + width + '.png'),
     });
