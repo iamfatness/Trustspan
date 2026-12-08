@@ -158,8 +158,9 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
     signedInventoriesVerified: report.schemaVersion === 2 ? report.before.length + report.after.length : 0 };
 }
 
-export function verifyArtifactRecovery(report, expectedSource) {
+export function verifyArtifactRecovery(report, expectedSource, { requireArtifactImpact = false } = {}) {
   checkManifest(report, 'artifact-recovery', expectedSource, [1, 2]);
+  if (requireArtifactImpact) assert.equal(report.schemaVersion, 2, 'Current package requires signed artifact impact evidence');
   const { manifest } = report;
   const scope = verificationScope(report.verification);
   assert.equal(scope.selected.targetId, manifest.target);
@@ -207,6 +208,10 @@ export function verifyArtifactRecovery(report, expectedSource) {
     assert.equal(report.evidenceClass, 'fixture');
     const checkImpact = (document, release, ref, confidence) => {
       const payload = signed(document, 'trust-graph-impact', scope);
+      if (confidence === 'unknown') {
+        assert.equal(Date.parse(payload.at), Date.parse(release.deployedArtifact.observedAt) + scope.trust.maxObservationAgeSeconds * 1000,
+          'The expired impact checkpoint must use the deployment freshness cutoff');
+      }
       const verified = verifyTrustExport(document, 'trust-graph-impact', scope, scopes,
         Math.max(Date.now(), Date.parse(payload.at)));
       assert.equal(verified.workflow, manifest.workflow);
@@ -274,12 +279,13 @@ export function verifyShortCertificateRenewal(report, expectedSource) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [directory, source, ...flags] = process.argv.slice(2);
-  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal'].includes(flag)),
-    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal]');
+  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-artifact-impact'].includes(flag)),
+    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-artifact-impact]');
   const read = name => JSON.parse(readFileSync(join(directory, name), 'utf8'));
   const requireSignedCbom = flags.includes('--require-signed-cbom');
   console.log(JSON.stringify(verifyEmergencyRotation(read('emergency-rotation.json'), source, { requireSignedCbom })));
-  console.log(JSON.stringify(verifyArtifactRecovery(read('artifact-recovery.json'), source)));
+  console.log(JSON.stringify(verifyArtifactRecovery(read('artifact-recovery.json'), source,
+    { requireArtifactImpact: flags.includes('--require-artifact-impact') })));
   const renewal = 'short-certificate-renewal.json';
   if (flags.includes('--require-short-renewal') || existsSync(join(directory, renewal))) {
     console.log(JSON.stringify(verifyShortCertificateRenewal(read(renewal), source)));

@@ -163,7 +163,8 @@ jobs:
           TRUSTSPAN_ROTATION_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/emergency-rotation.json
         run: |
           node test/control/emergency-rotation.mjs
-          node test/control/verify-recovery-scenarios.mjs "$RUNNER_TEMP/recovery-scenarios" "$GITHUB_SHA" --require-signed-cbom --require-short-renewal
+          node test/control/verify-recovery-scenarios.mjs "$RUNNER_TEMP/recovery-scenarios" "$GITHUB_SHA" \
+            --require-signed-cbom --require-short-renewal --require-artifact-impact
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-recovery-scenarios

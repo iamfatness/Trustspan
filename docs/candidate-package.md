@@ -207,8 +207,10 @@ The candidate evidence archive also includes `emergency-rotation.json` and `arti
 
 Each target's signed CycloneDX snapshots tie the predecessor and successor certificates to the same workflow path and revision. The offline verifier checks source attribution and freshness against the signed observations before the hold and after retirement. It verifies both the packaged and independently reproduced reports with networking disabled.
 
+The current artifact drill also checks reverse impact from the rollback and replacement signing keys and the replacement signature algorithm. It verifies the installed digest against the signed deployment, links the consuming service to its owner, and confirms that expiry changes the dependency to Unknown. [Directed trust graph](trust-operations.md#trace-directed-trust-across-service-boundaries)
+
 ```sh
-node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(cat /path/to/SOURCE_COMMIT)" --require-signed-cbom
+node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(cat /path/to/SOURCE_COMMIT)" --require-signed-cbom --require-artifact-impact
 ```
 
 ## Verify a shorter certificate lifetime
