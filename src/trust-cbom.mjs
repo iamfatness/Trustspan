@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
+import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { seal } from './operator-evidence.mjs';
 import { hash } from './release-state.mjs';
 import { pathChecks } from './trust-vantages.mjs';
@@ -335,13 +336,14 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
     components: [...components.values()], services, dependencies: [...dependencies].map(([ref, values]) => ({ ref, dependsOn: [...values] })) } };
 }
 
-export function signCbom(bom, scope, mtlsReceipts) {
+export function signCbom(bom, scope, mtlsReceipts, coordinatorBuild) {
   return seal({ schemaVersion: 1, kind: 'trust-cbom', at: bom.metadata.timestamp,
     targetSha256: scope.selected.targetSha256, environment: scope.selected.environment, bom,
-    ...(mtlsReceipts !== undefined && { mtlsReceipts }) }, scope.privateKey);
+    ...(mtlsReceipts !== undefined && { mtlsReceipts }), ...(coordinatorBuild && { coordinatorBuild }) }, scope.privateKey);
 }
 
 export function verifyCbom(payload, scope) {
+  if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
   const { bom } = payload;
   assert.equal(payload.schemaVersion, 1);
   assert.equal(payload.targetSha256, scope.selected.targetSha256);

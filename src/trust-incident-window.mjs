@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { identifier, requireShape, sha256 } from './release-state.mjs';
 
 export const incidentWindowKind = 'workflow-incident-window';
@@ -15,7 +16,9 @@ export function verifyIncidentWindow(payload, scope) {
   const hasCarryIn = Object.hasOwn(payload, 'includesCarryIn');
   const hasEarlierSessions = Object.hasOwn(payload, 'includesEarlierSessions');
   requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'version', 'policy', 'monitoringSince', 'from', 'to', 'at', 'incidents',
+    ...(Object.hasOwn(payload, 'coordinatorBuild') ? ['coordinatorBuild'] : []),
     ...(hasCarryIn ? ['includesCarryIn'] : []), ...(hasEarlierSessions ? ['includesEarlierSessions'] : [])]);
+  if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
   if (hasCarryIn) assert.equal(payload.includesCarryIn, true, 'Invalid incident window carry-in claim');
   if (hasEarlierSessions) assert.ok(hasCarryIn && payload.includesEarlierSessions === true, 'Earlier session coverage requires carry-in');
   assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Incident window belongs to another target');

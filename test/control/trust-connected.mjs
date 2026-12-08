@@ -1822,6 +1822,30 @@ try {
   assert.equal(bundleReview.completeBundleVerified, true);
   assert.equal(bundleReview.connectorOriginsVerified, true);
   assert.deepEqual(bundleReview.partnerRelationship, pilotReview.partnerRelationship);
+  if (coordinatorBuild) {
+    assert.deepEqual(bundleReview.verifiedExportBuilds,
+      ['cbom', 'certificate-impact', 'incident', 'incident-window', 'pending-dependencies', 'recovery-dependencies']);
+    const otherBuild = { ...coordinatorBuild, sourceRevision: '9'.repeat(40) };
+    for (const [field, kind, exportName] of [
+      ['recovery', 'trust-incident', 'incident'],
+      ['incidentWindow', 'workflow-incident-window', 'incident-window'],
+      ['pendingGraph', 'trust-graph-impact', 'pending-dependencies'],
+      ['graph', 'trust-graph-impact', 'recovery-dependencies'],
+      ['consumerImpact', 'trust-graph-impact', 'certificate-impact'],
+      ['cbomEvidence', 'trust-cbom', 'cbom'],
+    ]) {
+      const document = field === 'cbomEvidence' ? bundle.evidence.cbomEvidence.inventory : bundle.evidence[field];
+      const { payload } = openSignedEnvelope(document, kind, [verifying.coordinator]);
+      const altered = seal({ ...payload, coordinatorBuild: otherBuild }, coordinator.privateKey);
+      const replacement = field === 'cbomEvidence' ? { ...bundle.evidence.cbomEvidence, inventory: altered } : altered;
+      assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, [field]: replacement } }, verifying),
+        new RegExp(exportName + ' differs from the approved coordinator build'));
+    }
+    const { payload: { coordinatorBuild: unusedBuild, ...withoutBuild } } = openSignedEnvelope(pendingGraph, 'trust-graph-impact',
+      [verifying.coordinator]);
+    assert.throws(() => verifyPilotReview(liveEnrollment, { ...liveReviewInputs, pendingGraph: seal(withoutBuild, coordinator.privateKey) }, verifying),
+      /pending-dependencies differs from the approved coordinator build/);
+  }
   assert.equal(bundleReview.incidentWindow.evidenceSha256, hash(pilotWindow));
   assertPilotApprovedDestinations(bundleReview);
   for (const kind of ['opening', 'recovery']) {

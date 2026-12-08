@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verifyReleaseExport } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
@@ -564,7 +565,9 @@ export class TrustGraph {
     }
     assert.ok(input.scope === undefined || input.scope === 'workflow', 'Choose a graph search scope');
     const queryMeasurement = { elapsedMicros: Math.round((performance.now() - started) * 1000), ...queryGraphSize([graph], 1) };
-    const evidence = seal({ schemaVersion: 1, kind: 'trust-graph-impact', graph, input, result, at: graph.at, queryMeasurement }, scope.privateKey);
+    const coordinatorBuild = this.trust.coordinatorBuild;
+    const evidence = seal({ schemaVersion: 1, kind: 'trust-graph-impact', graph, input, result, at: graph.at, queryMeasurement,
+      ...(coordinatorBuild && { coordinatorBuild }) }, scope.privateKey);
     return { ...result, revision: graph.revision, queryMeasurement, evidence };
   }
 }
@@ -606,6 +609,7 @@ function sourceStatus(latest, deadline, now) {
 }
 
 export function verifyGraphImpact(payload, scope) {
+  if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
   const { graph, input, result } = payload;
   const { revision, at, name, configuration, evidenceSources, documents, ...projection } = graph;
   assert.equal(graph.targetSha256, scope.selected.targetSha256);

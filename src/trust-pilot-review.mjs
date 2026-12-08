@@ -280,6 +280,12 @@ export function verifyPilotReview(plan, {
       assert.deepEqual(checkpoint?.coordinatorBuild, approval.coordinatorBuild, 'Signed workflow checkpoint differs from the approved coordinator build');
     }
   }
+  const verifiedExportBuilds = [];
+  function verifyExportBuild(kind, document) {
+    if (!approval?.coordinatorBuild || !live && !Object.hasOwn(document, 'coordinatorBuild')) return;
+    assert.deepEqual(document.coordinatorBuild, approval.coordinatorBuild, kind + ' differs from the approved coordinator build');
+    verifiedExportBuilds.push(kind);
+  }
   if (approval) assert.ok(approval.approvedAt <= initial.at, 'Pilot approval must precede the signed baseline');
   const waiting = signed(pending, 'workflow-health');
   const incidentMetrics = verifyIncidentMetrics(recovery, scope, now);
@@ -354,10 +360,12 @@ export function verifyPilotReview(plan, {
   });
   assert.ok(incident.events.every(event => !event.affected?.some(item => item.path === paths.control.path &&
     (item.vantage ?? null) === paths.control.observer)), 'The control observer entered the incident recovery scope');
+  verifyExportBuild('incident', incident);
   assert.ok(initial.at <= opening.at && opening.at <= waiting.at && waiting.at <= closure.at, 'Pilot snapshots are out of order');
   let reviewedIncidentWindow;
   if (incidentWindow) {
     const window = verifyTrustExport(incidentWindow, incidentWindowKind, scope, new Map(), now);
+    verifyExportBuild('incident-window', window);
     verifyScope(window);
     assert.equal(window.monitoringSince, initial.since, 'Pilot incident window belongs to another monitoring session');
     assert.equal(window.from, initial.at, 'Pilot incident window must start at the baseline capture');
@@ -409,7 +417,9 @@ export function verifyPilotReview(plan, {
     }
   }
 
-  const { graph, input } = signed(dependencyGraph, 'trust-graph-impact');
+  const recoveryExport = signed(dependencyGraph, 'trust-graph-impact');
+  verifyExportBuild('recovery-dependencies', recoveryExport);
+  const { graph, input } = recoveryExport;
   verifyScope(graph);
   assert.ok(graph.at >= closure.at && input.subject === graph.root && input.direction === 'dependencies' && !graph.truncated,
     'Supply a complete post-recovery dependency graph from the workflow entry');
@@ -448,7 +458,9 @@ export function verifyPilotReview(plan, {
   let pendingTraceCoverage;
   let pendingOriginsMatched = false;
   if (pendingGraph) {
-    const { graph: during, input } = signed(pendingGraph, 'trust-graph-impact');
+    const pendingExport = signed(pendingGraph, 'trust-graph-impact');
+    verifyExportBuild('pending-dependencies', pendingExport);
+    const { graph: during, input } = pendingExport;
     verifyScope(during);
     assert.equal(during.monitoringSince, initial.since, 'Pending graph belongs to another monitoring session');
     assert.equal(during.maxAgeSeconds, initial.maxAgeSeconds, 'Pending graph uses a different observer freshness window');
@@ -471,6 +483,7 @@ export function verifyPilotReview(plan, {
   let partnerHealthCheck;
   if (cbomEvidence) {
     cbomCoverage = verifyCbomCoverage(cbomEvidence.inventory, cbomEvidence.health, scope, now);
+    verifyExportBuild('cbom', openSignedEnvelope(cbomEvidence.inventory, 'trust-cbom', [scope.coordinator]).payload);
     verifyScope({ workflow: cbomCoverage.workflow, version: cbomCoverage.workflowRevision, policy: cbomCoverage.policy });
     assert.ok(cbomCoverage.healthAt >= closure.at, 'Pilot CBOM requires signed workflow health captured at or after recovery');
     const health = openSignedEnvelope(cbomEvidence.health, 'workflow-health', [scope.coordinator]).payload;
@@ -494,7 +507,9 @@ export function verifyPilotReview(plan, {
   let impactOriginsMatched = true;
   if (consumerImpact) {
     assert.ok(cbomCoverage, 'Pilot consumer impact requires verified CBOM coverage');
-    const { graph: impactGraph, input, result } = signed(consumerImpact, 'trust-graph-impact');
+    const impactExport = signed(consumerImpact, 'trust-graph-impact');
+    verifyExportBuild('certificate-impact', impactExport);
+    const { graph: impactGraph, input, result } = impactExport;
     verifyScope(impactGraph);
     assert.ok(input.direction === 'consumers' && result.rootAffected, 'Supply a reverse impact query that reaches the pilot workflow');
     assert.equal(impactGraph.monitoringSince, graph.monitoringSince, 'Reverse impact belongs to another monitoring session');
@@ -538,6 +553,7 @@ export function verifyPilotReview(plan, {
     ...(approvedOrder && { approvedOrder, approvedOrderVerified: true }),
     ...(openingFailure && { openingFailure }),
     ...(approval?.coordinatorBuild && { coordinatorBuild: approval.coordinatorBuild, coordinatorBuildVerified: true }),
+    ...(verifiedExportBuilds.length && { verifiedExportBuilds: verifiedExportBuilds.sort() }),
     ...(authorization !== undefined && { authorizationRecordVerified: true }),
     ...(approval?.preflightSha256 && { preflightSha256: approval.preflightSha256, connectorPreflightsVerified: Boolean(connectorReview) }),
     ...(connectorReview && { connectorReview: { ...connectorReview, ...connectorEntry } }),

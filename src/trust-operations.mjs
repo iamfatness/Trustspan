@@ -752,6 +752,7 @@ export class TrustOperations {
     `).all(to, targetSha256, id, earliest, to, from, from, incidentWindowLimit + 1);
     assert.ok(incidents.length <= incidentWindowLimit, 'Choose a shorter reporting window to include every recorded incident');
     return seal({ schemaVersion: 1, kind: incidentWindowKind, targetSha256, workflow: id, version, policy,
+      ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }),
       monitoringSince, from, to, at, incidents, ...(includeCarryIn && { includesCarryIn: true, includesEarlierSessions: true }) }, scope.privateKey);
   }
 
@@ -944,7 +945,7 @@ export class TrustOperations {
       return { ...delivery, ...(acceptedDestinations.length && { acceptedDestinations }), ...(routeStates.length && { routeStates }) };
     });
     return seal({ schemaVersion: 1, kind: 'trust-incident', targetSha256: scope.selected.targetSha256, workflow,
-      at: date(now), ...incident, deliveries,
+      at: date(now), ...incident, deliveries, ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }),
       checks: readIncidentCheckpoints(this.db, scope.selected.targetSha256, incident.events) }, scope.privateKey);
   }
 

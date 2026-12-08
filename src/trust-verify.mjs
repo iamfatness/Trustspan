@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { X509Certificate } from 'node:crypto';
+import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { verifyGoogleCaReport } from './trust-google-ca.mjs';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -377,6 +378,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     return { kind, action: payload.proposal.action, issuer: payload.status, client: payload.client, at: payload.at };
   }
   if (kind === 'trust-incident') {
+    if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
     assert.equal(payload.targetSha256, scope.selected.targetSha256);
     assert.ok(payload.events.length > 0 && payload.events[0].open && payload.events.length === payload.checks.length,
       'Incident timeline is incomplete');

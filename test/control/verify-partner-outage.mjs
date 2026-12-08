@@ -323,9 +323,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const pilotFlags = ['--require-pilot-evidence', '--require-pending-graph', '--require-signed-enrollment', '--require-incident-response',
     '--require-pilot-bundle', '--require-approved-destinations', '--require-pilot-ci-ownership', '--require-authorized-pilot-order',
     '--require-coordinator-build', '--require-pilot-incident-window', '--require-control-outcome', '--require-preflight-capture',
-    '--require-connector-origins', '--require-partner-relationship'];
+    '--require-connector-origins', '--require-partner-relationship', '--require-pilot-export-builds'];
   assert.ok(report && flags.every(flag => ['--require-binding', '--require-graph', ...pilotFlags].includes(flag)),
-    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window] [--require-control-outcome] [--require-preflight-capture] [--require-connector-origins] [--require-partner-relationship]');
+    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window] [--require-control-outcome] [--require-preflight-capture] [--require-connector-origins] [--require-partner-relationship] [--require-pilot-export-builds]');
   const evidence = JSON.parse(readFileSync(report, 'utf8'));
   const requirePilotEvidence = flags.some(flag => pilotFlags.includes(flag));
   if (flags.includes('--require-graph') || requirePilotEvidence) {
@@ -335,7 +335,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const result = verifyPartnerOutage(evidence, source, flags.length > 0);
   const requireControlOutcome = flags.includes('--require-control-outcome');
   if (requireControlOutcome) assert.ok(result.controlOutcomeVerified, 'Missing approved control application outcome');
-  const requireBuild = flags.includes('--require-coordinator-build');
+  const requireExportBuilds = flags.includes('--require-pilot-export-builds');
+  const requireBuild = flags.includes('--require-coordinator-build') || requireExportBuilds;
   const requireIncidentWindow = flags.includes('--require-pilot-incident-window');
   const requirePreflightCapture = flags.includes('--require-preflight-capture');
   if (requirePreflightCapture) assert.ok(result.preflightCaptureVerified, 'Missing verified connector preflight capture times');
@@ -399,6 +400,12 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     if (requireBuild) {
       assert.ok(result.coordinatorBuildVerified && bundleReview.coordinatorBuildVerified,
         'Missing verified pilot coordinator build');
+    }
+    if (requireExportBuilds) {
+      assert.deepEqual(bundleReview.verifiedExportBuilds,
+        ['cbom', 'certificate-impact', 'incident', 'incident-window', 'pending-dependencies', 'recovery-dependencies'],
+        'Every pilot export must match the approved coordinator build');
+      result.verifiedExportBuilds = bundleReview.verifiedExportBuilds;
     }
     if (requireDestinations) {
       assertPilotApprovedDestinations(bundleReview);
