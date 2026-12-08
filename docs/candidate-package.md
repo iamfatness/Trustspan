@@ -145,8 +145,10 @@ The current verifier also matches the installed coordinator's signed incident wi
 
 The signed fixture `graph-source-refresh.json` traces checkout through a queue, a workload, a service account, and a federation issuer. It also traces consumers of the issuer key across checkout and returns. Refreshing the deployment inventory removes its old artifact link while retaining the queue relationship from the mesh collector. Partial and stale mesh reports lower confidence in the checkout route. A complete refresh signed by the [standalone adapter example](../fixtures/sign-graph-source.mjs) restores it while independent federation evidence remains current and the external partner remains Unknown. Three signed ingestion receipts verify the applied refresh, its exact replay, and an older unavailable snapshot. The older submission leaves the restored graph and its receipt intact.
 
+The verifier checks the checkout alternative signing key, its support group, and the source snapshot digest in both workflow and target scope. The final checkpoint retains the same source receipt at its expiry. The stale source remains visible and its key no longer qualifies as an observed alternative. [Impact review procedure](trust-operations.md#trace-directed-trust-across-service-boundaries)
+
 ```sh
-node test/control/verify-graph-source-refresh.mjs /path/to/graph-source-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-ingestion-receipts
+node test/control/verify-graph-source-refresh.mjs /path/to/graph-source-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-ingestion-receipts --require-alternative-expiry
 ```
 
 ## Verify the shared CA cutover on a current candidate

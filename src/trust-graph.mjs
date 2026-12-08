@@ -568,17 +568,21 @@ export function verifyTargetGraphImpact(payload, scope) {
   assert.deepEqual(payload.records[0].input, payload.input);
   const workflows = new Set();
   const workflowDependencies = [];
+  const observedAlternatives = [];
   for (const item of payload.records) {
     assert.ok(!workflows.has(item.graph.workflow), 'The graph report repeats a workflow');
     workflows.add(item.graph.workflow);
     assert.deepEqual(item.input, { ...payload.input, revision: item.graph.revision });
     const valid = verifyGraphImpact({ ...item, kind: 'trust-graph-impact', at: payload.at }, scope);
     if (valid.workflowDependency) workflowDependencies.push(valid.workflowDependency);
+    observedAlternatives.push(...valid.observedAlternatives.map(alternative => ({
+      workflow: valid.workflow, revision: valid.revision, ...alternative,
+    })));
     if (valid.truncated) assert.ok(payload.truncated);
   }
   verifyQueryMeasurement(payload.queryMeasurement, payload.records.map(record => record.graph), payload.scanned);
   return { kind: payload.kind, scanned: payload.scanned, matched: payload.records.length, affectedWorkflows: workflowDependencies.length,
-    workflowDependencies,
+    workflowDependencies, observedAlternatives,
     truncated: payload.truncated, at: payload.at, ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }) };
 }
 
@@ -884,10 +888,20 @@ export function verifyGraphImpact(payload, scope) {
   verifyQueryMeasurement(payload.queryMeasurement, [graph], 1);
   const matchesByConfidence = { confirmed: 0, potential: 0, unknown: 0 };
   for (const match of result.matches) matchesByConfidence[match.confidence]++;
-  const root = input.direction === 'consumers' && result.matches.find(match => match.node.id === graph.root);
+  const matches = new Map(result.matches.map(match => [match.node.id, match]));
+  const observedAlternatives = result.alternatives.flatMap(({ edge, consumer, alternative }) => {
+    const observations = reported.get(edge).filter(source => source.status === 'observed' && source.reference).map(source => ({
+      source: source.name, sourceKind: source.kind, observedAt: source.at, evidenceSha256: source.reference,
+    }));
+    if (!observations.length) return [];
+    const match = matches.get(consumer.id);
+    return [{ consumer, alternative, edge, owner: consumer.owner ?? graph.owner, ownerSource: consumer.owner ? 'node' : 'workflow',
+      consumerConfidence: match?.confidence ?? null, consumerRoute: match?.route ?? [], observations }];
+  });
+  const root = input.direction === 'consumers' && matches.get(graph.root);
   const workflowDependency = root ? { workflow: graph.workflow, confidence: root.confidence, owner: root.owner, route: root.route } : null;
   return { kind: payload.kind, workflow: graph.workflow, revision, direction: input.direction, affected: result.matches.length,
-    rootAffected: result.rootAffected, matchesByConfidence, workflowDependency, truncated: result.truncated, at,
+    rootAffected: result.rootAffected, matchesByConfidence, workflowDependency, observedAlternatives, truncated: result.truncated, at,
     ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }) };
 }
 

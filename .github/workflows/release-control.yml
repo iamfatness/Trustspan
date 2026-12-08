@@ -108,7 +108,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/recovery-scenarios"
           node test/trust-graph.mjs
-          node test/control/verify-graph-source-refresh.mjs "$TRUSTSPAN_GRAPH_SOURCE_EVIDENCE" "$GITHUB_SHA" --require-ingestion-receipts
+          node test/control/verify-graph-source-refresh.mjs "$TRUSTSPAN_GRAPH_SOURCE_EVIDENCE" "$GITHUB_SHA" --require-ingestion-receipts --require-alternative-expiry
       - run: node test/trust-probe.mjs
       - run: node test/trust-dns.mjs
       - run: node test/trust-setup.mjs
