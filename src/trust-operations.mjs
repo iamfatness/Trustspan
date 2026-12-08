@@ -8,6 +8,7 @@ import { matchOutcomeRule, TrustOutcomes, validateOutcome, validateOutcomeRequir
 import { matchDecisionRule, summarizeDecisions, TrustDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { matchConsumer, TrustConsumers, validateConsumerEvidence, validateConsumerRules } from './trust-consumers.mjs';
 import { prepareConsumerBundles } from './trust-bundles.mjs';
+import { runtimeCorrelationByteLimit } from './trust-runtime-correlation.mjs';
 import { runtimeAlerts, TrustTelemetry, validateTelemetry, validateTelemetryRules } from './trust-telemetry.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { incidentSignals, TrustIncidentRelationships } from './trust-incident-relationships.mjs';
@@ -510,12 +511,21 @@ export class TrustOperations {
     const scope = this.scope(target);
     const workflow = this.workflow(target, id);
     const { policy, monitoringSince: since } = workflow;
+    const exported = includeWindowReceipts ? { remaining: runtimeCorrelationByteLimit - 2, receipts: {}, truncated: false } : null;
     const sources = this.telemetry.summary(workflow, scope, policy, 'live', now, since, { detail: true, includeWindowReceipts }).map(row => ({ ...row,
       recent: row.recent.map(item => ({ ...item, correlated: this.telemetry.correlate(row.rule, item.event, workflow, scope,
-        policy, 'live', this.decisions, this.outcomes, now, since) })),
+        policy, 'live', this.decisions, this.outcomes, now, since, row.windowReceipts?.status === 'replayable' ? exported : null) })),
     }));
+    const correlationEvidence = exported && {
+      schemaVersion: 1, paths: workflow.paths.map(path => path.id), locations: workflow.vantages ?? {},
+      decisions: workflow.decisions ?? {}, outcomes: workflow.outcomes ?? {}, maxAgeSeconds: workflow.maxAgeSeconds,
+      reservedProbeKeys: [...new Set([...(workflow.consumers ?? []).flatMap(rule => [rule.issuer, rule.distribution, rule.runtime]),
+        ...(this.graph?.settings(target, id).sources ?? []).map(rule => rule.signer)])].sort(),
+      receipts: exported.receipts, truncated: exported.truncated,
+    };
     const report = { schemaVersion: 1, kind: 'trust-runtime-report', targetSha256: scope.selected.targetSha256, workflow: id, version: workflow.version,
-      policy: policy ?? null, since: since ?? null, at: date(now), sourceEvidenceVersion: 1, signalEvidenceVersion: 1, ...(includeWindowReceipts && { windowEvidenceVersion: 1 }), sources };
+      policy: policy ?? null, since: since ?? null, at: date(now), sourceEvidenceVersion: 1, signalEvidenceVersion: 1,
+      ...(includeWindowReceipts && { windowEvidenceVersion: 1, correlationEvidence }), sources };
     return { ...report, evidence: seal(report, scope.privateKey) };
   }
 

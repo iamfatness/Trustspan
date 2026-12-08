@@ -1791,7 +1791,7 @@ function paintRuntime(parent, target, workflow) {
       for (const item of cohort.recent) {
         const event = put(list, 'li', [new Date(item.event.at).toLocaleString(), label(item.result), label(item.reason)].join(' · '), 'trust-path');
         if (item.correlated) put(event, 'p', ['Probe ' + label(item.correlated.probeResult),
-          item.correlated.verifier && 'Verifier ' + label(item.correlated.verifier.result),
+          item.correlated.verifier && 'Verifier ' + label(item.correlated.verifier.policyStatus ?? item.correlated.verifier.result),
           item.correlated.outcome && 'Application ' + label(item.correlated.outcome.result)].filter(Boolean).join(' · '), 'meta');
         else if (item.event.operationSha256) put(event, 'p', 'No matching workflow operation observed.', 'meta');
       }

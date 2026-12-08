@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
+import { runtimeOperationRef, summarizeRuntimeCorrelation, verifyRuntimeCorrelations } from './trust-runtime-correlation.mjs';
 import { checkStream } from './trust-vantages.mjs';
 
 export const telemetryProfiles = ['tls', 'token', 'artifact', 'federation', 'webhook'];
@@ -301,7 +302,7 @@ export class TrustTelemetry {
       }));
   }
 
-  correlate(rule, event, workflow, scope, policy, lane, decisions, outcomes, now, since) {
+  correlate(rule, event, workflow, scope, policy, lane, decisions, outcomes, now, since, exported) {
     if (!event.operationSha256) return null;
     const keys = [scope.selected.targetSha256, workflow.id, workflow.version, rule.path, checkStream(policy, lane, rule.vantage), event.operationSha256];
     const row = this.db.prepare('SELECT c.document FROM trust_operation_checks o JOIN trust_checks c ON c.scope=o.scope AND c.workflow=o.workflow' +
@@ -309,14 +310,24 @@ export class TrustTelemetry {
       ' WHERE o.scope=? AND o.workflow=? AND o.version=? AND o.path=? AND o.stream=? AND o.operation=? AND o.observed_at BETWEEN ? AND ?')
       .get(...keys, since, date(now));
     if (!row) return null;
-    const { payload: check } = openSignedEnvelope(JSON.parse(row.document), 'workflow-check', scope.trust.evidenceKeys);
+    const probe = JSON.parse(row.document);
+    const { payload: check } = openSignedEnvelope(probe, 'workflow-check', scope.trust.evidenceKeys);
     const verifier = workflow.decisions?.[rule.path];
     const application = workflow.outcomes?.[rule.path];
     const receipt = verifier ? decisions.operationInWindow(check, verifier, scope.trust.evidenceKeys, since, date(now)) : null;
     const outcome = application ? outcomes.assess(check, application, scope.trust.evidenceKeys, now, since, workflow.maxAgeSeconds) : null;
-    return { probeAt: check.observedAt, probeResult: check.operation,
-      verifier: receipt ? { profile: receipt.payload.profile, result: receipt.payload.result, reason: receipt.payload.reason } : null,
-      outcome: outcome ? { assertion: outcome.assertion, result: outcome.status } : null };
+    if (exported) {
+      const reference = runtimeOperationRef(rule, event);
+      if (!Object.hasOwn(exported.receipts, reference)) {
+        const receipts = { probe, verifier: receipt?.evidence ?? null, outcome: outcome?.evidence ?? null };
+        const bytes = Buffer.byteLength(JSON.stringify(reference)) + Buffer.byteLength(JSON.stringify(receipts)) + 2;
+        if (bytes <= exported.remaining) {
+          exported.receipts[reference] = receipts;
+          exported.remaining -= bytes;
+        } else exported.truncated = true;
+      }
+    }
+    return summarizeRuntimeCorrelation(check, receipt?.payload, outcome, verifier, now, workflow.maxAgeSeconds);
   }
 
   remember(scope, workflow, policy, row) {
@@ -599,8 +610,11 @@ export function verifyRuntimeReport(report, scope) {
       else if (row.latestAnomaly) unmeasuredAnomalies++;
     }
   }
+  const hasCorrelations = Object.hasOwn(report, 'correlationEvidence');
+  assert.ok(!hasCorrelations || includesWindow, 'Operation correlation requires the signed runtime window');
+  const correlations = hasCorrelations ? verifyRuntimeCorrelations(report, scope, windowCoverage) : null;
   return { kind: report.kind, workflow: report.workflow, cohorts: sources.size,
     degraded: report.sources.filter(row => row.status === 'degraded').length, at: report.at, sourceCompromises,
     ...(includesCoverage && { sourcesWithReceipts }), ...(includesSignalLatency && { signalLatency, unmeasuredAnomalies }),
-    ...(includesWindow && { windowCoverage }) };
+    ...(includesWindow && { windowCoverage }), ...correlations };
 }
