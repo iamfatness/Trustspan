@@ -162,6 +162,9 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .trust-path { width: 100%; padding-block: .5rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .trust-path p, .trust-form p, .trust-criterion { margin: .25rem 0; }
 .trust-path input { margin-right: .45rem; }
+.rollout-waves { width: min(100%, 33rem); margin: 0; }
+.rollout-waves :is(.trust-path, .trust-path > div) { display: grid; gap: .5rem; }
+.rollout-waves button { justify-self: start; }
 .trust-draft { padding-block: .6rem; }
 .trust-draft summary { cursor: pointer; }
 
