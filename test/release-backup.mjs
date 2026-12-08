@@ -8,13 +8,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { approvalFor, digest, measurement, nonce, openSignedEnvelope, seal, target } from '../src/operator-evidence.mjs';
+import { approvalFor, digest, evidenceKeyId, measurement, nonce, openSignedEnvelope, seal, target } from '../src/operator-evidence.mjs';
 import { archiveSnapshot, restoreDatabase, snapshotDatabase, verifySnapshot } from '../src/release-backup.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { approvalRequest, hash } from '../src/release-state.mjs';
 import { approveRestoration, restorationRequest, resumeRestoration, verifyMonitoringRestoreSet } from '../src/release-restore.mjs';
 import { ReleaseStore } from '../src/release-store.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
+import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
 import { RiskRecommendations } from '../src/trust-risk.mjs';
 import { TrustRollouts } from '../src/trust-rollouts.mjs';
 import { compareEvidenceRetention, profileEvidenceRetention, verifyEvidenceRetention, verifyEvidenceRetentionSnapshot } from '../src/trust-retention.mjs';
@@ -108,10 +109,12 @@ async function verifyMonitoringRestore() {
   const databasePath = join(root, 'monitor-primary.sqlite');
   const snapshotPath = join(root, 'monitor-snapshot.sqlite');
   const standbyPath = join(root, 'monitor-standby.sqlite');
+  const application = keys();
   const monitorTargets = new Map(['external', 'internal'].map(id => {
     const reportManifest = { ...manifest, targetId: id, topology: 'operator-runner' };
     const enrolled = { ...verification, manifest: reportManifest, mode: 'report', deploymentBinding: null,
-      trust: { ...verification.trust, targetSha256: target(reportManifest).targetSha256 } };
+      trust: { ...verification.trust, targetSha256: target(reportManifest).targetSha256,
+        evidenceKeys: [observer.publicKey, application.publicKey] } };
     return [id, { ...verificationScope(enrolled), argo: null, privateKey: coordinator.privateKey }];
   }));
   const token = randomBytes(32).toString('hex');
@@ -122,7 +125,11 @@ async function verifyMonitoringRestore() {
   }), { mode: 0o600 });
   const reportStore = new ReleaseStore(databasePath, monitorTargets);
   const checks = new Map();
+  const outcome = { assertion: 'payment-authorized', source: 'checkout-payments', provenance: 'application',
+    signer: evidenceKeyId(application.publicKey) };
+  let checkoutPath;
   let incident;
+  let incidentBeforeRestore;
   let acknowledgment;
   let mitigation;
   try {
@@ -133,28 +140,36 @@ async function verifyMonitoringRestore() {
       const entry = { id: 'checkout', name: 'Checkout', ci: { id: 'checkout', owner: team, support: team } };
       const from = { id: 'entry:' + workflowId, name: 'Customer' };
       const path = { id: hash({ from: from.id, to: entry.id }), from, to: entry, sources: ['configured-entry'] };
-      trust.discover(id, { workflows: [{ id: workflowId, name: 'Checkout', entry, edges: [path] }], services: [entry], unmatched: [] });
+      const diagnostic = { id: 'checkout-canary', name: 'Checkout canary', ci: { id: 'checkout-canary', owner: team, support: team } };
+      const canary = { id: hash({ from: entry.id, to: diagnostic.id }), from: entry, to: diagnostic, sources: ['topology'] };
+      const paths = id === 'external' ? [path, canary] : [path];
+      trust.discover(id, { workflows: [{ id: workflowId, name: 'Checkout', entry, edges: paths }],
+        services: id === 'external' ? [entry, diagnostic] : [entry], unmatched: [] });
       const now = Date.now() - 10;
       const workflow = trust.confirm(id, workflowId, 'operator', { snapshot: hash(trust.snapshot(id)),
-        requiredPaths: [path.id], successCriterion: 'Authorize payment', maxAgeSeconds: 300 }, now);
+        requiredPaths: paths.map(item => item.id), successCriterion: 'Authorize payment', maxAgeSeconds: 300,
+        ...(id === 'external' && { outcomes: { [path.id]: outcome } }) }, now);
       const policy = hash('monitoring-only policy');
       trust.monitor(id, workflowId, 'operator', { version: workflow.version, policy }, now);
       const check = (time, passing = true, overrides = {}) => seal({
         schemaVersion: 1, kind: 'workflow-check', targetSha256: scope.selected.targetSha256, workflow: workflowId,
-        path: path.id, version: workflow.version, policy, lane: 'live', observedAt: new Date(time).toISOString(),
+        path: id === 'external' ? canary.id : path.id, version: workflow.version, policy, lane: 'live', observedAt: new Date(time).toISOString(),
         identitySha256: passing ? hash('monitoring fixture certificate') : null, trust: passing ? 'accepted' : 'rejected',
         operation: passing ? 'passed' : 'unverified', detail: passing ? 'Payment authorized' : 'Fixture certificate rejected',
         ...overrides,
       }, observer.privateKey);
       checks.set(id, check);
-      trust.observe(id, workflowId, check(now + 1, id === 'internal'));
+      trust.observe(id, workflowId, check(now + 1));
       if (id !== 'external') continue;
-      trust.observe(id, workflowId, check(now + 2, false));
+      checkoutPath = path.id;
+      trust.observe(id, workflowId, check(now + 1, false, { path: checkoutPath, operationSha256: hash('first checkout rejection') }));
+      trust.observe(id, workflowId, check(now + 2, false, { path: checkoutPath, operationSha256: hash('second checkout rejection') }));
       incident = trust.incidentInbox([id], { target: id, state: 'open', owner: '', search: '', offset: 0 }).incidents[0];
       acknowledgment = { incident: incident.id, request: randomUUID(), type: 'acknowledged', note: '' };
       mitigation = { ...acknowledgment, request: randomUUID(), type: 'mitigation', note: 'Staged the approved checkout certificate.' };
       trust.respond(id, workflowId, 'operator', acknowledgment);
       trust.respond(id, workflowId, 'operator', mitigation);
+      incidentBeforeRestore = trust.exportIncident(id, workflowId, incident.id);
     }
   } finally {
     reportStore.close();
@@ -266,34 +281,76 @@ async function verifyMonitoringRestore() {
       assert.ok(reviewed.reconciliationMs > 0);
       const altered = openSignedEnvelope(restoreReport, 'restore-monitoring-report', [targetScope.coordinator]).payload;
       altered.observation = evidence.find(entry => entry.target !== id).observation;
-      writeFileSync(reportPath, JSON.stringify(seal(altered, targetScope.privateKey)), { mode: 0o600 });
-      assert.throws(() => cli('verify-monitoring-report', ['--evidence', reportPath, '--verification', verificationPath]),
+      const alteredPath = join(root, 'monitor-' + id + '-altered-report.json');
+      writeFileSync(alteredPath, JSON.stringify(seal(altered, targetScope.privateKey)), { mode: 0o600 });
+      assert.throws(() => cli('verify-monitoring-report', ['--evidence', alteredPath, '--verification', verificationPath]),
         /Canary differs from the signed approval/);
     }
     assert.deepEqual((await api(reportPath)).events, original.events, 'The canary must not close the incident');
     await api(incidentPath, acknowledgment);
     await api(incidentPath, mitigation);
     await api(workflowPath + '/check', external(Date.now()));
+    const operationSha256 = hash('restored checkout fixture operation');
+    const recoveryProbe = external(Date.now(), true, { path: checkoutPath, operationSha256 });
+    await api(workflowPath + '/check', recoveryProbe);
+    assert.equal((await api(reportPath)).events.at(-1).open, true);
+    const { payload: checkout } = openSignedEnvelope(recoveryProbe, 'workflow-check', monitorTargets.get('external').trust.evidenceKeys);
+    const { targetSha256, workflow, version, path, policy, lane } = checkout;
+    await api(workflowPath + '/outcome', signWorkflowOutcome({ targetSha256, workflow, version, path, policy, lane,
+      source: outcome.source, assertion: outcome.assertion, provenance: outcome.provenance, operationSha256,
+      eventSha256: hash('restored checkout fixture acknowledgment'), observedAt: new Date().toISOString(), result: 'passed',
+    }, application.privateKey));
     const recovered = await until('the monitoring incident and recovery delivery', async () => {
       const report = await api(reportPath);
       return report.events.at(-1).open === false && report.response.notification.status === 'delivered' ? report : null;
     });
-    assert.deepEqual(recovered.events.slice(0, -1), original.events);
+    assert.deepEqual(recovered.events.slice(0, original.events.length), original.events);
     assert.deepEqual(recovered.actions, original.actions);
     assert.equal(recovered.response.requirements[0].status, 'verified');
     assert.equal(receiver.errors.length, 0);
     assert.equal(receiver.receipts.size, 2);
     assert.deepEqual(receiver.attempts.map(item => item.kind), ['trust-incident-opened', 'trust-incident-recovered']);
     assert.equal(receiver.attempts[0].id, hash({ event: originalNotification, destination: 'webhook:estate-receiver' }));
+    const incidentExport = await api(workflowPath + '/incident-export?id=' + incident.id);
+    const beforePath = join(root, 'incident-before-restore.json');
+    const afterPath = join(root, 'incident-after-restore.json');
+    const externalScope = monitorTargets.get('external');
+    writeFileSync(beforePath, JSON.stringify(incidentBeforeRestore), { mode: 0o600 });
+    writeFileSync(afterPath, JSON.stringify(incidentExport), { mode: 0o600 });
+    const recoveryArgs = ['--evidence', join(root, 'monitor-external-restore-report.json'),
+      '--verification', join(root, 'monitor-external-restore-verification.json'),
+      '--incident-before', beforePath, '--incident-after', afterPath];
+    const verifiedRecovery = cli('verify-monitoring-recovery', recoveryArgs);
+    assert.equal(verifiedRecovery.recoveryVerified, true);
+    assert.equal(verifiedRecovery.affectedPathsAndObservers, 1);
+    assert.equal(verifiedRecovery.signedApplicationOutcomes, 1);
+    assert.equal(verifiedRecovery.incident, incident.id);
+    assert.equal(verifiedRecovery.snapshotSha256, snapshot.sha256);
+    assert.equal(verifiedRecovery.reconciledAt, reviewedSet.reconciledAt);
+    assert.ok(verifiedRecovery.recoveryMs > 0);
+    const earlier = openSignedEnvelope(incidentExport, 'trust-incident', [externalScope.coordinator]).payload;
+    const earlierCheck = earlier.checks.at(-1).paths.find(item => item.path.id === checkoutPath);
+    earlierCheck.observedAt = reviewedSet.reconciledAt;
+    earlierCheck.evidence = seal({ ...checkout, observedAt: earlierCheck.observedAt }, observer.privateKey);
+    const earlyRecovery = seal(earlier, coordinator.privateKey);
+    assert.equal(verifyTrustExport(earlyRecovery, 'trust-incident', externalScope).recoveryVerified, true);
+    writeFileSync(afterPath, JSON.stringify(earlyRecovery), { mode: 0o600 });
+    assert.throws(() => cli('verify-monitoring-recovery', recoveryArgs), /requires fresh evidence after reconciliation/);
+    const downgraded = openSignedEnvelope(incidentExport, 'trust-incident', [externalScope.coordinator]).payload;
+    const closure = downgraded.checks.at(-1);
+    delete closure.requiredOutcomes[checkoutPath];
+    delete closure.paths.find(item => item.path.id === checkoutPath).outcome;
+    const transportOnly = seal(downgraded, coordinator.privateKey);
+    assert.equal(verifyTrustExport(transportOnly, 'trust-incident', externalScope).recoveryVerified, true);
+    writeFileSync(afterPath, JSON.stringify(transportOnly), { mode: 0o600 });
+    assert.throws(() => cli('verify-monitoring-recovery', recoveryArgs), /Recovery changed the enrolled verification requirements/);
     const fixtureOutput = process.env.TRUSTSPAN_MONITORING_RESTORE_EVIDENCE;
     if (fixtureOutput) {
       const fixtureRevision = process.env.TRUSTSPAN_MONITORING_RESTORE_SOURCE;
       assert.match(fixtureRevision ?? '', /^[a-f0-9]{40}$/);
-      const incidentExport = await api(workflowPath + '/incident-export?id=' + incident.id);
-      assert.equal(verifyTrustExport(incidentExport, 'trust-incident', monitorTargets.get('external')).recoveryVerified, true);
       const payload = {
         schemaVersion: 1, kind: 'monitoring-archive-fixture', evidenceClass: 'fixture', sourceRevision: fixtureRevision,
-        snapshot: { sha256: archived.sha256, bytes: archived.bytes }, reports, incident: incidentExport,
+        snapshot: { sha256: archived.sha256, bytes: archived.bytes }, reports, incident: incidentExport, incidentBeforeRestore,
       };
       const roster = [...monitorTargets.values()].map(item => item.verification);
       writeFileSync(fixtureOutput, JSON.stringify({ verification: roster, evidence: seal(payload, coordinator.privateKey) }) + '\n',
