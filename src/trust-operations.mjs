@@ -13,6 +13,7 @@ import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { incidentSignals, TrustIncidentRelationships } from './trust-incident-relationships.mjs';
 import { incidentBackupRouteId, isIncidentNotice, isIncidentReceiptNotice, notificationIncidentLink, TrustNotificationStatus } from './trust-notification-status.mjs';
 import { assignedTeamAcceptance, assignmentNotice, incidentResponseRequest, incidentSupportGroup } from './trust-incident-assignment.mjs';
+import { incidentWindowKind, incidentWindowLimit, validateIncidentWindow } from './trust-incident-window.mjs';
 
 const date = time => new Date(time).toISOString();
 const parsed = row => row ? JSON.parse(row.document) : null;
@@ -46,6 +47,7 @@ export class TrustOperations {
       "CREATE INDEX IF NOT EXISTS trust_incidents_queue ON trust_incidents(scope,json_extract(document,'$.open'),json_extract(document,'$.at') DESC);" +
       'CREATE TABLE IF NOT EXISTS trust_incident_events (scope TEXT NOT NULL,workflow TEXT NOT NULL,document TEXT NOT NULL);' +
       "CREATE INDEX IF NOT EXISTS trust_incident_history ON trust_incident_events(scope,workflow,json_extract(document,'$.id'));" +
+      "CREATE INDEX IF NOT EXISTS trust_incident_opened_at ON trust_incident_events(scope,workflow,json_extract(document,'$.at'));" +
       'CREATE TABLE IF NOT EXISTS trust_incident_checks (scope TEXT NOT NULL,event TEXT NOT NULL,document TEXT NOT NULL, PRIMARY KEY(scope,event));' +
       'CREATE TABLE IF NOT EXISTS trust_incident_actions (scope TEXT NOT NULL,incident TEXT NOT NULL,action TEXT NOT NULL,document TEXT NOT NULL,' +
       ' PRIMARY KEY(scope,incident,action));' +
@@ -672,6 +674,32 @@ export class TrustOperations {
       "AND json_extract(document,'$.id')=? ORDER BY rowid DESC LIMIT 1").get(scope, workflow, id);
     assert.ok(row, 'Incident is outside this workflow or target');
     return parsed(row);
+  }
+
+  incidentWindow(target, id, from, to, now = Date.now()) {
+    const scope = this.scope(target);
+    const { version, policy, monitoringSince } = this.workflow(target, id);
+    assert.match(policy, sha256, 'Enable workflow monitoring before exporting an incident window');
+    const at = date(now);
+    validateIncidentWindow({ monitoringSince, from, to, at });
+    const targetSha256 = scope.selected.targetSha256;
+    const incidents = this.db.prepare(`
+      SELECT json_extract(opening.document,'$.id') AS id, json_extract(opening.document,'$.at') AS openedAt,
+        (SELECT MIN(json_extract(closing.document,'$.at')) FROM trust_incident_events closing
+          WHERE closing.scope=opening.scope AND closing.workflow=opening.workflow
+            AND json_extract(closing.document,'$.id')=json_extract(opening.document,'$.id')
+            AND json_extract(closing.document,'$.open')=0 AND json_extract(closing.document,'$.at')<=?) AS closedAt
+      FROM trust_incident_events opening
+      WHERE opening.scope=? AND opening.workflow=? AND json_extract(opening.document,'$.at')>=? AND json_extract(opening.document,'$.at')<?
+        AND json_extract(opening.document,'$.open')=1
+        AND opening.rowid=(SELECT MIN(history.rowid) FROM trust_incident_events history
+          WHERE history.scope=opening.scope AND history.workflow=opening.workflow
+            AND json_extract(history.document,'$.id')=json_extract(opening.document,'$.id'))
+      ORDER BY openedAt,id LIMIT ?
+    `).all(to, targetSha256, id, from, to, incidentWindowLimit + 1);
+    assert.ok(incidents.length <= incidentWindowLimit, 'Choose a shorter reporting window to include every recorded incident');
+    return seal({ schemaVersion: 1, kind: incidentWindowKind, targetSha256, workflow: id, version, policy,
+      monitoringSince, from, to, at, incidents }, scope.privateKey);
   }
 
   incidentResponse(target, id, incidentId, now = Date.now()) {
