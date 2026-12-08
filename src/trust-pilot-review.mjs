@@ -85,6 +85,7 @@ function openPilotEnrollment(document, scope) {
   const { signer, payload } = openSignedEnvelope(document, 'trust-pilot-enrollment', scope.trust.approvalKeys);
   requireShape(payload, ['schemaVersion', 'kind', 'enrollment', 'evidenceClass', 'workflowOwner', 'authorizationSha256', 'approvedAt',
     ...(Object.hasOwn(payload, 'preflightSha256') ? ['preflightSha256'] : []),
+    ...(Object.hasOwn(payload, 'preflightNotBefore') ? ['preflightNotBefore'] : []),
     ...(Object.hasOwn(payload, 'destinations') ? ['destinations'] : []),
     ...(Object.hasOwn(payload, 'approvedOrder') ? ['approvedOrder'] : []),
     ...(Object.hasOwn(payload, 'coordinatorBuild') ? ['coordinatorBuild'] : [])]);
@@ -130,12 +131,18 @@ function openPilotEnrollment(document, scope) {
   assert.match(payload.authorizationSha256, sha256, 'Supply the digest of the reviewed pilot authorization');
   const time = Date.parse(payload.approvedAt);
   assert.ok(Number.isFinite(time) && new Date(time).toISOString() === payload.approvedAt, 'Invalid pilot approval time');
+  if (Object.hasOwn(payload, 'preflightNotBefore')) {
+    const earliest = Date.parse(payload.preflightNotBefore);
+    assert.ok(Number.isFinite(earliest) && new Date(earliest).toISOString() === payload.preflightNotBefore && earliest <= time,
+      'The approved earliest connector capture must be a UTC time at or before approval');
+  }
   return { ...payload, approver: signer };
 }
 
 export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
   requireShape(plan, ['enrollment', 'evidenceClass', 'workflowOwner', 'authorizationSha256',
     ...(Object.hasOwn(plan, 'preflightSha256') ? ['preflightSha256'] : []),
+    ...(Object.hasOwn(plan, 'preflightNotBefore') ? ['preflightNotBefore'] : []),
     ...(Object.hasOwn(plan, 'destinations') ? ['destinations'] : []),
     ...(Object.hasOwn(plan, 'approvedOrder') ? ['approvedOrder'] : []),
     ...(Object.hasOwn(plan, 'coordinatorBuild') ? ['coordinatorBuild'] : [])]);
@@ -160,7 +167,19 @@ function verifyEnrollmentInputs(approval, authorization, preflights) {
   assert.ok(approval?.preflightSha256, 'The signed pilot enrollment does not bind connector preflights');
   assert.deepEqual({ dynatrace: hash(preflights.dynatrace), serviceNow: hash(preflights.serviceNow) }, approval.preflightSha256,
     'Connector reports differ from the signed pilot enrollment');
-  return reviewPilotConnectors(preflights.dynatrace, preflights.serviceNow);
+  const review = reviewPilotConnectors(preflights.dynatrace, preflights.serviceNow);
+  const captures = review.captures ?? {};
+  const complete = Boolean(captures.dynatrace && captures.serviceNow);
+  if (approval.evidenceClass === 'live-customer' || approval.preflightNotBefore) {
+    assert.ok(complete, 'The pilot requires recorded capture times for both connector preflights');
+  }
+  for (const [provider, { startedAt, completedAt }] of Object.entries(captures)) {
+    assert.ok(completedAt <= approval.approvedAt, provider + ' connector preflight finished after pilot approval');
+    assert.ok(!approval.preflightNotBefore || startedAt >= approval.preflightNotBefore,
+      provider + ' connector preflight began before the approved capture time');
+  }
+  return { ...review, ...(complete && { captureVerified: true }),
+    ...(approval.preflightNotBefore && { approvedCaptureNotBefore: approval.preflightNotBefore }) };
 }
 
 function assertConnectorReadiness(connectorReview) {
@@ -589,6 +608,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
         ...draft, ...(connectorReview && { preflightSha256: connectorReview.preflightSha256 }),
       }, readFileSync(key, 'utf8'), scope);
       if (draft.evidenceClass === 'live-customer') checkPilotEnrollment(approval, authorization, preflights, scope, true);
+      else if (preflights) verifyEnrollmentInputs(openPilotEnrollment(approval, scope), authorization, preflights);
       console.log(JSON.stringify(approval));
     } else if (args[0] === 'enrollment') {
       const [, plan, verification, ...extra] = args;

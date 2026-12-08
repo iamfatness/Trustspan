@@ -194,6 +194,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   let pendingTraceCoverageVerified = false;
   let signedEnrollmentVerified = false;
   let connectorPreflightsVerified = false;
+  let preflightCaptureVerified = false;
   let connectorIngressVerified = false;
   let ciOwnershipVerified = false;
   let approvedOrderVerified = false;
@@ -215,6 +216,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     if (report.pilotPreflights) {
       assert.equal(pilot.connectorPreflightsVerified, true);
       connectorPreflightsVerified = true;
+      preflightCaptureVerified = pilot.connectorReview.captureVerified === true;
       if (scenario.schemaVersion === 2) {
         assert.equal(pilot.connectorReview.smartscapeIngressVerified, true);
         assert.equal(pilot.connectorReview.ingressEntity, scenario.paths.gateway[1]);
@@ -297,6 +299,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     ...(controlOutcomeVerified && { controlOutcomeVerified }),
     ...(pendingTraceCoverageVerified && { pendingTraceCoverageVerified }),
     ...(connectorPreflightsVerified && { connectorPreflightsVerified }),
+    ...(preflightCaptureVerified && { preflightCaptureVerified }),
     ...(connectorIngressVerified && { connectorIngressVerified }),
     ...(ciOwnershipVerified && { ciOwnershipVerified }),
     ...(approvedOrderVerified && { approvedOrderVerified }),
@@ -309,9 +312,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const [report, source, ...flags] = process.argv.slice(2);
   const pilotFlags = ['--require-pilot-evidence', '--require-pending-graph', '--require-signed-enrollment', '--require-incident-response',
     '--require-pilot-bundle', '--require-approved-destinations', '--require-pilot-ci-ownership', '--require-authorized-pilot-order',
-    '--require-coordinator-build', '--require-pilot-incident-window', '--require-control-outcome'];
+    '--require-coordinator-build', '--require-pilot-incident-window', '--require-control-outcome', '--require-preflight-capture'];
   assert.ok(report && flags.every(flag => ['--require-binding', '--require-graph', ...pilotFlags].includes(flag)),
-    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window] [--require-control-outcome]');
+    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window] [--require-control-outcome] [--require-preflight-capture]');
   const evidence = JSON.parse(readFileSync(report, 'utf8'));
   const requirePilotEvidence = flags.some(flag => pilotFlags.includes(flag));
   if (flags.includes('--require-graph') || requirePilotEvidence) {
@@ -323,7 +326,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   if (requireControlOutcome) assert.ok(result.controlOutcomeVerified, 'Missing approved control application outcome');
   const requireBuild = flags.includes('--require-coordinator-build');
   const requireIncidentWindow = flags.includes('--require-pilot-incident-window');
-  const requireApprovedOrder = requireBuild || requireIncidentWindow || requireControlOutcome || flags.includes('--require-authorized-pilot-order');
+  const requirePreflightCapture = flags.includes('--require-preflight-capture');
+  if (requirePreflightCapture) assert.ok(result.preflightCaptureVerified, 'Missing verified connector preflight capture times');
+  const requireApprovedOrder = requireBuild || requireIncidentWindow || requireControlOutcome || requirePreflightCapture ||
+    flags.includes('--require-authorized-pilot-order');
   if (requireIncidentWindow) assert.ok(result.pilotIncidentWindowVerified, 'Missing signed pilot incident window');
   const requireCiOwnership = requireApprovedOrder || flags.includes('--require-pilot-ci-ownership');
   const requireDestinations = requireCiOwnership || flags.includes('--require-approved-destinations');
@@ -362,6 +368,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     }, scope);
     const bundleReview = verifyPilotReviewBundle(bundle, scope);
     result.pilotBundleVerified = bundleReview.completeBundleVerified;
+    if (requirePreflightCapture) assert.equal(bundleReview.connectorReview.captureVerified, true);
     if (requireIncidentWindow) assert.equal(bundleReview.incidentWindow.evidenceSha256, hash(evidence.pilotIncidentWindow));
     if (requireCiOwnership) {
       assert.ok(result.ciOwnershipVerified, 'Missing verified ServiceNow CI ownership for the approved pilot paths');

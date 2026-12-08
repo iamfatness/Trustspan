@@ -155,6 +155,7 @@ export async function preflightDynatrace(config, { fetcher = fetch, env = proces
     requireShape(oauth, ['clientIdEnv', 'clientSecretEnv', ...(Object.hasOwn(oauth, 'resource') ? ['resource'] : []),
       ...(Object.hasOwn(oauth, 'origin') ? ['origin'] : [])]);
   }
+  const startedAt = new Date(now()).toISOString();
   const token = await connectorToken(config, fetcher, env, true);
   const entity = serviceCorrelation(config.entity);
   const selector = 'toSmartscapeId(' + JSON.stringify(entity) + ')';
@@ -167,19 +168,20 @@ export async function preflightDynatrace(config, { fetcher = fetch, env = proces
   const windowStart = new Date(windowEndMs - windowMinutes * 60_000).toISOString();
   const windowEnd = new Date(windowEndMs).toISOString();
   const result = { schemaVersion: 1, origin: base, entity, serviceVisible: true, windowMinutes, windowStart, windowEnd };
+  const finish = data => ({ ...result, ...data, capture: { startedAt, completedAt: new Date(now()).toISOString() } });
   let spans;
   try {
     spans = await queryGrail(config, 'fetch spans, timeframe:' + JSON.stringify(windowStart + '/' + windowEnd) +
       ' | filter dt.smartscape.service == ' + selector +
       ' | summarize count = count()', token, fetcher);
   } catch (error) {
-    return { ...result, spanCount: null, traceCoverage: 'unknown', traceCoverageReason: traceQueryFailure(error) };
+    return finish({ spanCount: null, traceCoverage: 'unknown', traceCoverageReason: traceQueryFailure(error) });
   }
   assert.ok(spans.length === 1 && Number.isSafeInteger(spans[0].count) && spans[0].count >= 0,
     'Dynatrace did not return a span count');
   const spanCount = spans[0].count;
-  return spanCount > 0 ? { ...result, spanCount, traceCoverage: 'observed' } :
-    { ...result, spanCount, traceCoverage: 'unknown', traceCoverageReason: 'empty' };
+  return finish(spanCount > 0 ? { spanCount, traceCoverage: 'observed' } :
+    { spanCount, traceCoverage: 'unknown', traceCoverageReason: 'empty' });
 }
 
 async function fetchCmdb(serviceNow, fetcher, token) {
@@ -228,7 +230,7 @@ async function fetchCmdb(serviceNow, fetcher, token) {
   return { cmdb, relationships: relationships.filter(row => recordIds.has(row.from) && recordIds.has(row.to)) };
 }
 
-export async function preflightServiceNow(config, { fetcher = fetch, env = process.env } = {}) {
+export async function preflightServiceNow(config, { fetcher = fetch, env = process.env, now = Date.now } = {}) {
   const usesOAuth = Object.hasOwn(config, 'oauth');
   const optional = ['table', 'fields', 'entryEntity', 'expectedLinks'];
   requireShape(config, ['schemaVersion', 'origin', 'ciIds', usesOAuth ? 'oauth' : 'tokenEnv',
@@ -256,6 +258,7 @@ export async function preflightServiceNow(config, { fetcher = fetch, env = proce
     assert.ok(from !== to && scoped.has(from) && scoped.has(to), 'Expected relationships must connect two scoped pilot CIs');
     return { from, to, typeId };
   });
+  const startedAt = new Date(now()).toISOString();
   const token = await connectorToken(config, fetcher, env);
   const { cmdb, relationships } = await fetchCmdb({ ...config, ciIds, relationshipDepth: 0 }, fetcher, token);
   const byId = new Map(cmdb.map(ci => [ci.id, ci]));
@@ -269,7 +272,7 @@ export async function preflightServiceNow(config, { fetcher = fetch, env = proce
   }
   const observedLinks = new Set(relationships.map(link => hash([link.from, link.to, link.typeId])));
   return {
-    schemaVersion: 1, origin: base, entryCiId: ciIds[0],
+    schemaVersion: 1, origin: base, entryCiId: ciIds[0], capture: { startedAt, completedAt: new Date(now()).toISOString() },
     ...(entryCorrelation && { entryEntity, entryCorrelation }),
     ownershipReady: ciIds.every(id => byId.get(id)?.owner && byId.get(id)?.support),
     cis: ciIds.map(id => ({ id, visible: byId.has(id), ownerId: byId.get(id)?.owner?.id ?? null,
@@ -279,6 +282,18 @@ export async function preflightServiceNow(config, { fetcher = fetch, env = proce
   };
 }
 
+function isUtcTimestamp(value) {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+}
+
+function preflightCapture(report) {
+  requireShape(report.capture, ['startedAt', 'completedAt']);
+  const { startedAt, completedAt } = report.capture;
+  assert.ok([startedAt, completedAt].every(isUtcTimestamp) &&
+    startedAt <= completedAt, 'Supply a valid UTC interval for the connector preflight capture');
+  return { startedAt, completedAt };
+}
+
 export function reviewPilotConnectors(dynatrace, serviceNow) {
   assert.ok(dynatrace?.schemaVersion === 1 && typeof dynatrace.entity === 'string' && smartscapeService.test(dynatrace.entity) &&
     dynatrace.serviceVisible === true && ['observed', 'unknown'].includes(dynatrace.traceCoverage),
@@ -286,6 +301,13 @@ export function reviewPilotConnectors(dynatrace, serviceNow) {
   assert.ok(serviceNow?.schemaVersion === 1 && typeof serviceNow.entryCiId === 'string' && sysId.test(serviceNow.entryCiId) &&
     typeof serviceNow.ownershipReady === 'boolean' && Array.isArray(serviceNow.links),
   'Supply the ServiceNow CI preflight result');
+  const captures = Object.fromEntries(Object.entries({ dynatrace, serviceNow })
+    .filter(([, report]) => Object.hasOwn(report, 'capture')).map(([provider, report]) => [provider, preflightCapture(report)]));
+  if (captures.dynatrace) {
+    const { startedAt, completedAt } = captures.dynatrace;
+    assert.ok(isUtcTimestamp(dynatrace.windowEnd) && startedAt <= dynatrace.windowEnd && dynatrace.windowEnd <= completedAt,
+      'Dynatrace trace query must end within the connector capture');
+  }
   const entryEntity = serviceCorrelation(serviceNow.entryEntity);
   const ingressEntity = serviceCorrelation(dynatrace.entity);
   let ingressCorrelation = 'unknown';
@@ -325,6 +347,7 @@ export function reviewPilotConnectors(dynatrace, serviceNow) {
     traceCoverage: dynatrace.traceCoverage,
     linksNeedingReview,
     preflightSha256: { dynatrace: hash(dynatrace), serviceNow: hash(serviceNow) },
+    ...(Object.keys(captures).length && { captures }),
   };
 }
 

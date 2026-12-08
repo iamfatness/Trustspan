@@ -1220,6 +1220,7 @@ try {
     authorizationSha256: hash(partnerScenario),
     destinations,
     approvedOrder,
+    preflightNotBefore: approvedOrder.from,
     ...(coordinatorBuild && { coordinatorBuild }),
     enrollment: { schemaVersion: 2, targetSha256: selected.targetSha256, workflow: partnerWorkflowId,
       version: partnerWorkflow.version, policy: partnerPolicy, supportGroup: partnerOwner, outcome: partnerOutcome.assertion,
@@ -1268,6 +1269,9 @@ try {
   assert.deepEqual(enrollmentReview.approvedOrder, approvedOrder);
   assert.equal(enrollmentReview.connectorReview.ingressCorrelation, 'matched');
   assert.equal(enrollmentReview.connectorReview.traceCoverage, 'unknown');
+  assert.equal(enrollmentReview.connectorReview.captureVerified, true);
+  assert.equal(enrollmentReview.connectorReview.approvedCaptureNotBefore, approvedOrder.from);
+  assert.deepEqual(enrollmentReview.connectorReview.captures, { dynatrace: dynatrace.capture, serviceNow: serviceNow.capture });
   const { cis: omittedCiOwnership, ...legacyServiceNow } = pilotPreflights.serviceNow;
   const withoutCiOwnership = approvePilotEnrollment({ ...pilotPlan, evidenceClass: 'live-customer',
     preflightSha256: { dynatrace: hash(pilotPreflights.dynatrace), serviceNow: hash(legacyServiceNow) },
@@ -1494,6 +1498,20 @@ try {
     preflightSha256: { dynatrace: hash(pilotPreflights.dynatrace), serviceNow: hash(pilotPreflights.serviceNow) } };
   const liveEnrollment = approvePilotEnrollment(livePlan, approver.privateKey, verifying, Date.parse(approvedAt));
   const liveReviewInputs = { ...pilotSnapshots, authorization, preflights: pilotPreflights };
+  const { capture: serviceNowCapture, ...serviceNowWithoutCapture } = serviceNow;
+  for (const [report, expected] of [
+    [serviceNowWithoutCapture, /requires recorded capture times for both connector preflights/],
+    [{ ...serviceNow, capture: { ...serviceNowCapture, completedAt: new Date(Date.parse(approvedAt) + 1).toISOString() } },
+      /serviceNow connector preflight finished after pilot approval/],
+    [{ ...serviceNow, capture: { ...serviceNowCapture, startedAt: new Date(Date.parse(approvedOrder.from) - 1).toISOString() } },
+      /serviceNow connector preflight began before the approved capture time/],
+  ]) {
+    const preflights = { dynatrace, serviceNow: report };
+    const approval = approvePilotEnrollment({ ...livePlan,
+      preflightSha256: { dynatrace: hash(dynatrace), serviceNow: hash(report) },
+    }, approver.privateKey, verifying, Date.parse(approvedAt));
+    assert.throws(() => verifyPilotReview(approval, { ...liveReviewInputs, preflights }, verifying), expected);
+  }
   for (const [inputs, expected] of [
     [{ ...liveReviewInputs, authorization: undefined }, /requires the reviewed authorization and both connector reports/],
     [{ ...liveReviewInputs, preflights: undefined }, /requires the reviewed authorization and both connector reports/],
@@ -1526,6 +1544,7 @@ try {
   const fullReviewArgs = [...pilotReviewArgs, '--authorization', authorizationFile, ...preflightArgs,
     '--incident-window', files('pilot-incident-window.json', pilotWindow)];
   const pilotReview = JSON.parse(execFileSync(process.execPath, fullReviewArgs, { encoding: 'utf8' }));
+  assert.equal(pilotReview.connectorReview.captureVerified, true);
   const implicitLiveArgs = pilotReviewArgs.map(file => file === enrollmentFile ? files('live-enrollment-scope-test.json', liveEnrollment) : file);
   const implicitLiveReview = spawnSync(process.execPath, implicitLiveArgs, { encoding: 'utf8' });
   assert.equal(implicitLiveReview.status, 2);
