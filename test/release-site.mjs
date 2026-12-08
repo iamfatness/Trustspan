@@ -208,9 +208,15 @@ for (const [name, verify] of [['emergency-rotation', verifyEmergencyRotation], [
   assert.ok(html.includes('href="' + reportPath + '"'));
   const response = get(reportPath);
   assert.equal(response.status, 200);
-  const result = verify(await response.json(), 'dba393dcc96720f9bb7a7818f5b8736163320260', { requireSignedCbom: true });
+  const emergency = name === 'emergency-rotation';
+  const expectedSource = emergency ? '0fef23caa499c944bcc30e0fa12a09f405798e1a' : 'dba393dcc96720f9bb7a7818f5b8736163320260';
+  const result = verify(await response.json(), expectedSource, { requireSignedCbom: true, requireEmergencyDispatch: emergency });
   assert.equal(result.scenario, name);
-  if (name === 'emergency-rotation') assert.equal(result.signedInventoriesVerified, 4);
+  if (emergency) {
+    assert.equal(result.signedInventoriesVerified, 4);
+    assert.equal(result.expiredExceptionWithdrawalVerified, true);
+    assert.equal(result.emergencyWaveDispatchesVerified, 2);
+  }
 }
 assert.match(html, /href="\/evidence\/v0\.2-baseline\.json"/);
 assert.match(html, /href="\/evidence\/v0\.2-regression\.json"/);
@@ -322,6 +328,7 @@ const firstOrderReport = verifyTrustExport(firstOrder.evidence, 'issuer-action-r
 assert.equal(firstOrderReport.action, 'issue');
 assert.equal(firstOrderReport.issuer, 'provider-applied');
 assert.equal(restoreScenario.evidenceLink, archivePath);
+assert.equal(restoreScenario.evidenceClass, 'Signed fixture');
 assert.equal(scenarioStatus(restoreScenario, { 'monitoring-restore': 3 }).status, 'Held · one target still pending');
 assert.equal(scenarioStatus(restoreScenario, { 'monitoring-restore': 4 }).status, 'Monitoring ready · checkout incident open');
 assert.equal(scenarioStatus(restoreScenario, { 'monitoring-restore': 5 }).tone, 'verified');
@@ -341,6 +348,8 @@ for (const [id, evidenceLink] of [['federation', federatedAccessPath], ['delegat
 for (const [id, pausedAt, completedAt] of [['emergency-rotation', 2, 4], ['artifact-recovery', 4, 5]]) {
   const scenario = scenarios.find(candidate => candidate.id === id);
   assert.equal(scenario.evidenceLink, '/evidence/' + id + '.json');
+  assert.equal(scenario.evidenceClass, 'Signed fixture');
+  assert.equal(scenario.environment, 'Fixture');
   assert.match(scenarioStatus(scenario, { [id]: pausedAt }).status, /^Held/);
   assert.equal(scenarioStatus(scenario, { [id]: completedAt }).status, 'Change verified');
 }

@@ -1,4 +1,4 @@
-import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs?v=certificate-lifecycle';
+import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs?v=emergency-dispatch';
 
 import { demoConnectors, integrationRecords, integrationFields } from './integration-data.mjs?v=cloudflare-custom-edge';
 
@@ -402,6 +402,7 @@ function showCase(feedback = '') {
   }
   factList(byId('case-facts'), [
     ['Workflow', currentCase.workflow], ['Responsible team', currentCase.owner], ['Business impact', currentCase.impact],
+    ...(currentCase.evidenceClass ? [['Evidence', currentCase.evidenceClass]] : []),
   ]);
   const investigation = byId('case-investigation');
   if (investigation.dataset.caseId !== currentCase.id) {
