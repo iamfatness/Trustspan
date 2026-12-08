@@ -72,6 +72,8 @@ Check `destinationDeliveries.opening` and `destinationDeliveries.recovery` for t
 
 Check `pendingOrder` for the test order, checkpoint time, and the signed transport and verifier receipt digests. Those observations must fall between the incident opening and the pending checkpoint. `orderAcknowledgmentSha256` identifies the later signed application receipt for the same order. The verifier and application acknowledgment requirements must match across both checkpoints.
 
+Check `dependencyQueries` for the graph revision, observation time, and traversal confidence for each approved service at both checkpoints. A traversal that reaches a graph or query limit fails the pilot review. Source coverage gaps still appear as Unknown in the signed evidence.
+
 For the full handoff, take a post-recovery signed workflow-health snapshot and export the signed CBOM. Use the same internal observer evidence in that snapshot and the forward graph. The reviewer checks that the internal probe was current at incident closure and reports when its later coverage became stale, missing, or inconclusive. At the post-recovery snapshot, collect a passing signed receipt for the approved control application. The verifier checks the control probe and outcome together and records their digests under `controlCoverage.postRecovery`. Within that snapshot's freshness window, export the signed reverse impact query for the certificate on the affected partner path and observer. [Cryptographic inventory](trust-operations.md#export-the-cryptographic-inventory) · [Consumer queries](trust-operations.md#trace-directed-trust-across-service-boundaries)
 
 ```sh

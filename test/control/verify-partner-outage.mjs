@@ -258,6 +258,10 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     assert.equal(pilot.baselineCoverage.coveredPercent, 100);
     assert.equal(pilot.controlCoverage.path, manifest.paths.control);
     assert.equal(pilot.controlCoverage.checkpoints.length, recovered.events.length + 2);
+    for (const query of [pilot.dependencyQueries.recovery, ...(report.pendingGraph ? [pilot.dependencyQueries.pending] : [])]) {
+      assert.deepEqual(Object.fromEntries(Object.entries(query.paths).map(([role, path]) => [role, path.service])),
+        Object.fromEntries(Object.entries(scenario.paths).map(([role, directions]) => [role === 'gateway' ? 'ingress' : role, directions[1]])));
+    }
     controlOutcomeVerified = pilot.controlCoverage.applicationOutcomeVerified === true;
     if (controlOutcomeVerified && report.partnerConsumerImpact) {
       const control = path(gap, 'control');

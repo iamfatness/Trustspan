@@ -2010,12 +2010,35 @@ try {
   assert.throws(() => verifyPilotReviewBundle(bundle, verificationScope(otherVerification)));
   function editGraphImpact(document, edit) {
     const { payload } = openSignedEnvelope(document, 'trust-graph-impact', [verifying.coordinator]);
-    edit(payload.graph, payload.input);
+    edit(payload.graph, payload.input, payload);
     const { revision, at, name, configuration, evidenceSources, documents, ...projection } = payload.graph;
     payload.graph.revision = payload.input.revision = hash(projection);
     payload.result = traverseGraph(payload.graph, payload.input);
     return seal(payload, coordinator.privateKey);
   }
+  for (const key of ['pendingGraph', 'graph']) {
+    const capped = editGraphImpact(bundle.evidence[key], (graph, input, payload) => {
+      let parent = graph.nodes.find(node => node.kind === 'service' && node.ref === internalPath.to.id);
+      for (let hop = 0; hop < 13; hop++) {
+        const node = { kind: 'queue', ref: 'fixture-downstream-' + hop, name: 'Downstream queue ' + hop };
+        node.id = hash({ kind: node.kind, ref: node.ref });
+        graph.nodes.push(node);
+        const edge = { from: parent.id, to: node.id, relation: 'publishes-to' };
+        graph.edges.push({ id: hash(edge), ...edge,
+          sources: [{ name: 'topology', kind: 'topology', status: 'declared', at: null, reference: null }] });
+        parent = node;
+      }
+      delete payload.queryMeasurement;
+      assert.equal(graph.truncated, false);
+    });
+    assert.equal(verifyTrustExport(capped, 'trust-graph-impact', verifying).truncated, true);
+    assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, [key]: capped } }, verifying),
+      key === 'pendingGraph' ? /complete dependency graph captured while the pilot order was awaiting acknowledgment/ :
+        /complete post-recovery dependency graph from the workflow entry/);
+  }
+  assert.equal(bundleReview.dependencyQueries.pending.paths.partner.service, partnerPath.to.id);
+  assert.equal(bundleReview.dependencyQueries.recovery.paths.internal.service, internalPath.to.id);
+  assert.equal(bundleReview.dependencyQueries.recovery.paths.internal.confidence, 'potential');
   for (const [key, provider] of [['graph', 'serviceNow'], ['pendingGraph', 'dynatrace'], ['consumerImpact', 'serviceNow']]) {
     const changed = editGraphImpact(bundle.evidence[key], graph => {
       graph.connectorOriginSha256[provider] = hash('another connector origin');

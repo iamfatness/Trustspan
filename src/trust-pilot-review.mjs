@@ -431,9 +431,9 @@ export function verifyPilotReview(plan, {
 
   const recoveryExport = signed(dependencyGraph, 'trust-graph-impact');
   verifyExportBuild('recovery-dependencies', recoveryExport);
-  const { graph, input } = recoveryExport;
+  const { graph, input, result: recoveryResult } = recoveryExport;
   verifyScope(graph);
-  assert.ok(graph.at >= closure.at && input.subject === graph.root && input.direction === 'dependencies' && !graph.truncated,
+  assert.ok(graph.at >= closure.at && input.subject === graph.root && input.direction === 'dependencies' && !recoveryResult.truncated,
     'Supply a complete post-recovery dependency graph from the workflow entry');
   const service = (graph, ref) => graph.nodes.find(item => item.kind === 'service' && item.ref === ref);
   function verifyGraphRoute(graph) {
@@ -462,6 +462,16 @@ export function verifyPilotReview(plan, {
       declaration: edges.partner.sources.find(source => source.kind === 'manual' && source.status === 'declared' && source.reference) };
   }
   const { edges, declaration: manual, connectorOriginsMatched: recoveryOriginsMatched } = verifyGraphRoute(graph);
+  function reviewDependencyPaths(query, edges) {
+    const matches = new Map(query.result.matches.map(match => [match.node.id, match]));
+    const paths = Object.fromEntries(Object.entries(edges).map(([role, edge]) => {
+      const match = matches.get(edge.to);
+      assert.ok(match, 'The signed dependency query did not return the approved ' + role + ' service');
+      return [role, { service: match.node.ref, confidence: match.confidence }];
+    }));
+    return { at: query.graph.at, graphRevision: query.graph.revision, paths };
+  }
+  const dependencyQueries = { recovery: reviewDependencyPaths(recoveryExport, edges) };
   if (enrollment.manualDependency) assert.ok(manual, 'Missing signed operator declaration for the partner dependency');
   if (partnerRelationship && enrollment.manualDependency) assert.ok(manual.at <= initial.at,
     'Declare the partner relationship before the signed baseline');
@@ -472,17 +482,18 @@ export function verifyPilotReview(plan, {
   if (pendingGraph) {
     const pendingExport = signed(pendingGraph, 'trust-graph-impact');
     verifyExportBuild('pending-dependencies', pendingExport);
-    const { graph: during, input } = pendingExport;
+    const { graph: during, input, result } = pendingExport;
     verifyScope(during);
     assert.equal(during.monitoringSince, initial.since, 'Pending graph belongs to another monitoring session');
     assert.equal(during.maxAgeSeconds, initial.maxAgeSeconds, 'Pending graph uses a different observer freshness window');
     assert.ok(waiting.at <= during.at && during.at <= recovered.outcome.observedAt && during.at < closure.at && input.subject === during.root &&
-      during.root === graph.root && input.direction === 'dependencies' && !during.truncated,
+      during.root === graph.root && input.direction === 'dependencies' && !result.truncated,
     'Supply a complete dependency graph captured while the pilot order was awaiting acknowledgment');
     assert.equal(during.traceCoverage?.status, 'unknown', 'The pending dependency graph is missing incomplete trace coverage');
     assert.ok(Date.parse(during.traceCoverage.at) + during.maxAgeSeconds * 1000 > Date.parse(during.at),
       'The pending trace coverage observation is stale');
-    const { declaration, connectorOriginsMatched } = verifyGraphRoute(during);
+    const { edges, declaration, connectorOriginsMatched } = verifyGraphRoute(during);
+    dependencyQueries.pending = reviewDependencyPaths(pendingExport, edges);
     pendingOriginsMatched = connectorOriginsMatched;
     if (enrollment.manualDependency) {
       assert.ok(declaration && declaration.reference === manual.reference && declaration.at <= waiting.at,
@@ -578,6 +589,7 @@ export function verifyPilotReview(plan, {
     orderAcknowledgedAt: recovered.outcome.observedAt, orderAcknowledgmentSha256: hash(recovered.outcome.evidence),
     recoveryVerifiedAt: closure.at, manualDependencyRecorded: Boolean(manual),
     internalObserverGap,
+    dependencyQueries,
     controlCoverage: { ...paths.control, checkpoints: controlCheckpoints,
       ...(postRecoveryControl && { postRecovery: postRecoveryControl }),
       ...(approval && enrollment.controlOutcome && { approvedOutcome: enrollment.controlOutcome, applicationOutcomeVerified: true }) },
