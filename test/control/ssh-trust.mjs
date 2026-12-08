@@ -11,7 +11,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { evidenceKeyId, openSignedEnvelope, seal, target as selection } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
-import { inventoryCbom } from '../../src/trust-cbom.mjs';
+import { cbomReference, inventoryCbom, signCbom } from '../../src/trust-cbom.mjs';
+import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { readSshCaOutcome, readSshOutcome, sshEndpoint, sshOperation } from '../../src/trust-ssh.mjs';
@@ -117,11 +118,25 @@ try {
   const config = { ...endpoint, url, workflow, version, path: path.id, vantage, policy, lane: 'live',
     targetSha256: scope.selected.targetSha256, user: username, identityFile: file('user'), userCertificateFile: file('user-cert.pub'),
     hostPublicKeyFile: file('host.pub'), signingKeyFile: file('observer.pem') };
-  const inspection = () => ({ report: trust.healthReport(target, workflow), cbom: inventoryCbom(trust, topology, target).bom });
+  const inspect = (id, at = Date.now()) => {
+    const report = trust.healthReport(target, id, at);
+    const { bom: cbom } = inventoryCbom(trust, topology, target, at);
+    return { report, cbom, inventory: signCbom(cbom, scope) };
+  };
+  const inspection = () => inspect(workflow);
+  const coverage = (record, at) => verifyCbomCoverage(record.inventory, record.report, scope, at);
+  const sshCoverage = (record, hostTrust, userTrust, at) => {
+    const result = coverage(record, at);
+    assert.deepEqual([result.requiredPairs, result.unknownPairs, result.sshRequiredPairs, result.sshHostVerifiedPairs, result.sshUserVerifiedPairs],
+      [1, 0, 1, Number(hostTrust === 'verified'), Number(userTrust === 'accepted')]);
+    assert.equal(result.pairs[0].tlsCoverage, 'not-applicable');
+    assert.deepEqual([result.pairs[0].ssh.hostTrust, result.pairs[0].ssh.userTrust], [hostTrust, userTrust]);
+  };
   const report = record => verifyTrustExport(record.report, 'workflow-health', scope);
   const declared = inspection();
   assert.equal(report(declared).status, 'unverified');
   assert.ok(!declared.cbom.dependencies.length);
+  sshCoverage(declared, 'unverified', 'unverified');
   const hostLog = 'debug1: Server host key: ssh-ed25519 SHA256:' + Buffer.from(endpoint.hostKeySha256, 'hex').toString('base64').replace(/=+$/, '') +
     '\ndebug1: Host \'trustspan-probe\' is known and matches the ED25519 host key.\n';
   const observation = async (state, options = {}) => {
@@ -146,6 +161,7 @@ try {
   const hostRejected = inspection();
   assert.equal(report(hostRejected).status, 'broken');
   assert.ok(!hostRejected.cbom.dependencies.length);
+  sshCoverage(hostRejected, 'rejected', 'unverified');
 
   if (real) writeFileSync(file('principals'), 'other-principal\n');
   const denied = await observation('rejectedUser');
@@ -153,18 +169,29 @@ try {
   const userRejected = inspection();
   assert.equal(report(userRejected).status, 'broken');
   assert.equal(userRejected.cbom.dependencies[0].dependsOn.some(ref => ref.includes('ssh-user-certificate')), false);
+  sshCoverage(userRejected, 'verified', 'rejected');
+  const claimedUserUse = structuredClone(userRejected.cbom);
+  const tested = claimedUserUse.services[0].properties.find(item => item.name === 'trustspan:ssh-user-certificate-tested').value;
+  claimedUserUse.dependencies[0].dependsOn.push(tested);
+  assert.throws(() => coverage({ ...userRejected, inventory: signCbom(claimedUserUse, scope) }), /SSH runtime dependencies differ/);
   if (real) writeFileSync(file('principals'), 'fixture-observer\n');
   const accepted = await observation('accepted');
   assert.equal(trust.observe(target, workflow, accepted).operation, 'passed', daemonOutput);
   const recovered = inspection();
   assert.equal(report(recovered).status, 'healthy');
   assert.ok(recovered.cbom.dependencies[0].dependsOn.some(ref => ref.includes('ssh-user-certificate')));
+  sshCoverage(recovered, 'verified', 'accepted');
+  const wrongPin = structuredClone(recovered.cbom);
+  wrongPin.services[0].properties.find(item => item.name === 'trustspan:ssh-host-key-pin').value = tested;
+  assert.throws(() => coverage({ ...recovered, inventory: signCbom(wrongPin, scope) }), /SSH pins, checks, or provenance differ/);
   assert.ok(recovered.cbom.components.some(component => component.cryptoProperties?.protocolProperties?.type === 'ssh'));
   assert.doesNotMatch(JSON.stringify(recovered.cbom), /fixture-observer|private-fixture|127\.0\.0\.1|ssh-ed25519-cert-v01/);
   assert.equal(topology.map(target).certificates.length, 0, 'SSH keys must not become X.509 inventory');
-  const stale = inventoryCbom(trust, topology, target, Date.now() + 60_001);
+  const staleAt = Date.now() + 60_001;
+  const stale = inventoryCbom(trust, topology, target, staleAt);
   assert.deepEqual([stale.coverage.sshRequired, stale.coverage.sshHostVerified, stale.coverage.sshUserVerified], [1, 0, 0]);
   assert.equal(stale.bom.dependencies.length, 0);
+  sshCoverage(inspect(workflow, staleAt), 'unverified', 'unverified', staleAt);
   const changed = openSignedEnvelope(recovered.report, 'workflow-health', [scope.coordinator]).payload;
   changed.paths[0].locations[0].ssh.userTrust = 'rejected';
   assert.throws(() => report({ report: seal(changed, coordinator.privateKey) }), /SSH evidence differs/);
@@ -184,7 +211,7 @@ try {
     successCriterion: 'Authenticate the host principal and automation user certificate', maxAgeSeconds: 60,
     vantages: { [caPath.id]: [{ id: vantage, signer: evidenceKeyId(observer.publicKey), endpoint: caEndpoint }] } }).version;
   trust.monitor(target, caWorkflow, 'operator', { version: caVersion, policy: caPolicy });
-  const snapshot = () => ({ report: trust.healthReport(target, caWorkflow), cbom: inventoryCbom(trust, topology, target).bom });
+  const snapshot = () => inspect(caWorkflow);
   const caDeclared = snapshot();
   const fp = value => Buffer.from(value, 'hex').toString('base64').replace(/=+$/, '');
   const clientLog = (serial, authority = caEndpoint.hostCaSha256) => 'debug1: Server host certificate: ssh-ed25519-cert-v01@openssh.com SHA256:' +
@@ -231,6 +258,14 @@ try {
   const hostCert = record => record.cbom.components.find(item => item['bom-ref'].includes('urn:trustspan:ssh-host-certificate:'))?.['bom-ref'];
   assert.equal(hostCert(caRejected), undefined);
   assert.notEqual(hostCert(caRecovered), hostCert(caBaseline), 'The CBOM represents host certificate renewal separately from the key');
+  sshCoverage(caDeclared, 'unverified', 'unverified');
+  sshCoverage(caBaseline, 'verified', 'accepted');
+  sshCoverage(caRejected, 'rejected', 'unverified');
+  sshCoverage(caRecovered, 'verified', 'accepted');
+  const wrongCertificate = structuredClone(caRecovered.cbom);
+  const certificate = wrongCertificate.components.find(item => item['bom-ref'] === hostCert(caRecovered));
+  certificate.cryptoProperties.certificateProperties.subjectPublicKeyRef = cbomReference(scope.selected.targetSha256, 'ssh-host-key', hash('incorrect subject'));
+  assert.throws(() => coverage({ ...caRecovered, inventory: signCbom(wrongCertificate, scope) }), /SSH component details differ/);
   assert.doesNotMatch(JSON.stringify(caRecovered.cbom), /private-host-certificate-id|fixture-observer|127\.0\.0\.1|other\.example/);
   if (process.env.TRUSTSPAN_SSH_HOST_CA_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_SSH_HOST_CA_EVIDENCE, JSON.stringify({
     source: real ? 'Disposable OpenSSH host and user certificate authentication' : 'OpenSSH certificates with simulated client diagnostics',
