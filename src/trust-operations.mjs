@@ -540,7 +540,9 @@ export class TrustOperations {
   evaluate(target, workflow, policy, now = Date.now(), since = '', lane = 'live') {
     const scope = this.scope(target);
     const at = date(now);
-    const discovery = this.snapshot(target)?.workflows.find(draft => draft.id === workflow.id);
+    const snapshot = this.snapshot(target);
+    const discovery = snapshot?.workflows.find(draft => draft.id === workflow.id);
+    const ownershipIssues = new Map((snapshot?.unmatched ?? []).map(item => [item.id, item.reason]));
     const check = this.db.prepare('SELECT document FROM trust_checks WHERE scope=? AND workflow=? AND version=? AND path=?' +
       ' AND policy=? AND observed_at>=? AND observed_at<=? ORDER BY observed_at DESC LIMIT 2');
     const paths = workflow.paths.map(path => {
@@ -589,9 +591,11 @@ export class TrustOperations {
       const locations = workflow.vantages?.[path.id]?.map(assess);
       const summary = locations ? locations.find(check => check.status === summaryState(locations)) : assess();
       const currentPath = discovery?.edges.find(edge => edge.id === path.id);
-      const edgeOwner = currentPath ? currentPath.to.ci?.support : path.to.ci?.support;
+      const ownershipIssue = ownershipIssues.get(path.to.id);
+      const edgeOwner = ownershipIssue === 'ambiguous-ci' ? null : (currentPath ?? path).to.ci?.support;
       const owner = edgeOwner ?? discovery?.entry.ci?.support ?? workflow.entry.ci.support;
-      return { ...summary, path, owner, ownerSource: edgeOwner ? 'path' : 'workflow-fallback', ...(locations && { locations }) };
+      return { ...summary, path, owner, ownerSource: edgeOwner ? 'path' : 'workflow-fallback',
+        ...(ownershipIssue && { ownershipIssue }), ...(locations && { locations }) };
     });
     return { state: summaryState(paths), paths, ...(workflow.vantages && { requiredLocations: workflow.vantages }),
       ...(workflow.outcomes && { requiredOutcomes: workflow.outcomes }), ...(workflow.decisions && { requiredDecisions: workflow.decisions }) };

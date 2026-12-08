@@ -21,7 +21,7 @@ export function measureWorkflowCoverage(snapshot, at) {
     return { kind, ...(receipt.purpose && { purpose: receipt.purpose }), observedAt: expiresAt ? receipt.observedAt : null,
       expiresAt, coverageDeadline, freshness };
   }
-  const pairs = snapshot.paths.flatMap(({ path, owner, ownerSource, ...item }) => pathChecks(item).map(check => {
+  const pairs = snapshot.paths.flatMap(({ path, owner, ownerSource, ownershipIssue, ...item }) => pathChecks(item).map(check => {
     const receipts = [receiptStatus('probe', check), ...(check.outcome ? [receiptStatus('application-outcome', check.outcome)] : []),
       ...(check.decisions ?? []).map(decision => receiptStatus('verifier-decision', decision))];
     const ownerRecorded = Boolean(owner?.id);
@@ -33,7 +33,7 @@ export function measureWorkflowCoverage(snapshot, at) {
     return { path: path.id, observer: check.vantage ?? null, status: check.status, ownerRecorded, ownerFallback,
       supportGroup: ownerRecorded ? { id: owner.id, name: owner.name ?? null } : null,
       ownerSource: ownerRecorded ? ownerSource ?? null : null,
-      missingEvidence, staleEvidence, staleAt, inconclusive, receipts };
+      ...(ownershipIssue && { ownershipIssue }), missingEvidence, staleEvidence, staleAt, inconclusive, receipts };
   }));
   const coveredPairs = pairs.filter(pair => pair.ownerRecorded && !pair.missingEvidence && !pair.staleEvidence && !pair.inconclusive).length;
   return {

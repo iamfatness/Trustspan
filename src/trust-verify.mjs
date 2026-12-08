@@ -168,6 +168,10 @@ function verifyPaths(paths, scope, expected) {
   }
   for (const item of paths) {
     assert.equal(item.path.id, hash({ from: item.path.from.id, to: item.path.to.id }), 'Required path identifier changed');
+    if (Object.hasOwn(item, 'ownershipIssue')) {
+      assert.ok(['ambiguous-ci', 'missing-owner-or-support', 'unmatched-ci'].includes(item.ownershipIssue), 'Unknown discovery ownership issue');
+      if (item.ownershipIssue === 'ambiguous-ci') assert.equal(item.ownerSource, 'workflow-fallback', 'Ambiguous ownership requires workflow fallback');
+    }
     const required = vantages[item.path.id];
     if (!required) {
       assert.equal(item.locations, undefined, 'Unexpected location projection without a signed requirement');
