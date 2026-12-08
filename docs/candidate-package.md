@@ -105,7 +105,7 @@ node test/control/verify-partner-outage.mjs /path/to/partner-order-outage.json "
 
 The independent approval binds the fixture label and workflow owner to the enrollment before the baseline. The pending dependency graph verifies that trace coverage was Unknown while the order still awaited acknowledgment and that the declared partner dependency retained its owner. The post-recovery graph records the missing internal observer separately. The CBOM review checks every required path and observer against signed workflow health, including the missing internal TLS evidence and the observed partner certificate. For an earlier packet with a pending graph, use `--require-pending-graph`. Use `--require-pilot-evidence` for an earlier packet with just a signed CBOM and post-recovery graph.
 
-Current candidate builds use `--require-authorized-pilot-order` in the installed kit's offline check. It verifies the approved order reference and UTC window, the reviewed ServiceNow CI, owner, and support group for each of the four paths, and the approved destination receipts. Earlier candidates can use `--require-pilot-ci-ownership`, `--require-approved-destinations`, `--require-pilot-bundle`, or `--require-incident-response` according to their evidence. The `trustspan-connected-scenarios` CI artifact includes a standalone fixture bundle. Use the [partner pilot runbook](partner-order-pilot.md#hand-off-the-offline-review) to capture and verify customer evidence.
+Current candidate builds use `--require-coordinator-build` when verifying the partner fixture reproduced by the installed CLI. This matches the approved package version and source revision to the signed incident and workflow checkpoints. The source rehearsal uses `--require-authorized-pilot-order` to verify the approved order and window, the reviewed CI owners and support groups, and the approved destination receipts. Earlier candidates can use `--require-pilot-ci-ownership`, `--require-approved-destinations`, `--require-pilot-bundle`, or `--require-incident-response` according to their evidence. The `trustspan-connected-scenarios` CI artifact includes a standalone fixture bundle. Use the [partner pilot runbook](partner-order-pilot.md#hand-off-the-offline-review) to capture and verify customer evidence.
 
 When the packet includes `partnerConsumerImpact`, the same command verifies the signed reverse query against the observed partner certificate and the post-recovery CBOM coverage. The result includes `certificateImpactVerified: true` alongside the fixture classification. The [pilot operating guide](trust-operations.md#verify-the-partner-order-pilot-offline) shows how to capture and review the corresponding evidence on an enrolled partner workflow.
 
@@ -125,6 +125,16 @@ Download the `trustspan-coordinator-upgrade` workflow artifact and verify it off
 
 ```sh
 node test/control/coordinator-upgrade.mjs verify /path/to/coordinator-upgrade.json "$(cat /path/to/SOURCE_COMMIT)" --require-workflow
+```
+
+## Verify incident routing on the installed coordinator
+
+The candidate install workflow runs a synthetic checkout on a disposable Kubernetes cluster. The coordinator sends opening and recovery notices to a named test webhook. The receiver signs each acceptance with its own key, and the checkout stays open after transport recovers until the same operation has a signed application acknowledgment.
+
+After the install check passes, download the `trustspan-staging-incident-routing` workflow artifact. The offline verifier matches the receiver signatures to the destination receipts in the signed incident. It checks the source commit, the support group, the incident and delivery IDs, and the pending and recovered states. This exercises owned staging with a test receiver. Customer delivery requires its own evidence. [Partner pilot handoff](partner-order-pilot.md#hand-off-the-offline-review)
+
+```sh
+node test/control/staging-incident-routing.mjs verify /path/to/staging-incident-routing.json "$(cat /path/to/SOURCE_COMMIT)"
 ```
 
 ## Verify a graph source refresh

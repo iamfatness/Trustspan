@@ -12,6 +12,11 @@ COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --omit=dev && npm cache clean --force
 COPY src/ ./src/
 COPY console/ ./console/
+ARG SOURCE_REVISION
+RUN if [ -n "$SOURCE_REVISION" ]; then \
+      printf '%s\n' "$SOURCE_REVISION" | grep -Eq '^[a-f0-9]{40}$' && \
+      printf '%s\n' "$SOURCE_REVISION" > /app/SOURCE_COMMIT; \
+    fi
 USER 1000:1000
 EXPOSE 8788
 ENTRYPOINT ["node", "src/release-server.mjs"]

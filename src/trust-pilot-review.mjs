@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { digest, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
@@ -46,7 +47,9 @@ function openPilotEnrollment(document, scope) {
   requireShape(payload, ['schemaVersion', 'kind', 'enrollment', 'evidenceClass', 'workflowOwner', 'authorizationSha256', 'approvedAt',
     ...(Object.hasOwn(payload, 'preflightSha256') ? ['preflightSha256'] : []),
     ...(Object.hasOwn(payload, 'destinations') ? ['destinations'] : []),
-    ...(Object.hasOwn(payload, 'approvedOrder') ? ['approvedOrder'] : [])]);
+    ...(Object.hasOwn(payload, 'approvedOrder') ? ['approvedOrder'] : []),
+    ...(Object.hasOwn(payload, 'coordinatorBuild') ? ['coordinatorBuild'] : [])]);
+  if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
   if (Object.hasOwn(payload, 'approvedOrder')) {
     const { approvedOrder } = payload;
     requireShape(approvedOrder, ['operationSha256', 'from', 'to']);
@@ -86,7 +89,8 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
   requireShape(plan, ['enrollment', 'evidenceClass', 'workflowOwner', 'authorizationSha256',
     ...(Object.hasOwn(plan, 'preflightSha256') ? ['preflightSha256'] : []),
     ...(Object.hasOwn(plan, 'destinations') ? ['destinations'] : []),
-    ...(Object.hasOwn(plan, 'approvedOrder') ? ['approvedOrder'] : [])]);
+    ...(Object.hasOwn(plan, 'approvedOrder') ? ['approvedOrder'] : []),
+    ...(Object.hasOwn(plan, 'coordinatorBuild') ? ['coordinatorBuild'] : [])]);
   if (plan.evidenceClass === 'live-customer') assert.ok(plan.approvedOrder, 'Live pilot enrollment requires an approved test order and window');
   const document = seal({ ...plan, schemaVersion: 1, kind: 'trust-pilot-enrollment', approvedAt: new Date(now).toISOString() }, key);
   openPilotEnrollment(document, scope);
@@ -119,10 +123,11 @@ function checkPilotEnrollment(document, authorization, preflights, scope, requir
   assert.equal(connectorReview.ingressCorrelation, 'matched',
     `Pilot ingress correlation is ${connectorReview.ingressCorrelation}. Compare the Smartscape service with the entry CI.`);
   assert.ok(connectorReview.ownershipReady, 'Confirm the owner and support group on each scoped ServiceNow CI');
-  const { approver, approvedAt, approvedOrder, authorizationSha256, destinations, evidenceClass, enrollment, workflowOwner } = approval;
+  const { approver, approvedAt, approvedOrder, authorizationSha256, coordinatorBuild, destinations, evidenceClass, enrollment, workflowOwner } = approval;
   return { enrollmentVerified: true, evidenceClass, environment: scope.selected.environment, enrollment, workflowOwner,
     approver, approvedAt, authorizationSha256, enrollmentSha256: hash(document), connectorReview,
-    ...(destinations && { approvedDestinations: destinations }), ...(approvedOrder && { approvedOrder }) };
+    ...(destinations && { approvedDestinations: destinations }), ...(approvedOrder && { approvedOrder }),
+    ...(coordinatorBuild && { coordinatorBuild }) };
 }
 
 function approvedDestinationReceipts(incident, destinations, group) {
@@ -165,6 +170,11 @@ export function verifyPilotReview(plan, {
   }
 
   const initial = signed(baseline, 'workflow-health');
+  function verifyBuild(checkpoint) {
+    if (approval?.coordinatorBuild) {
+      assert.deepEqual(checkpoint?.coordinatorBuild, approval.coordinatorBuild, 'Signed workflow checkpoint differs from the approved coordinator build');
+    }
+  }
   if (approval) assert.ok(approval.approvedAt <= initial.at, 'Pilot approval must precede the signed baseline');
   const waiting = signed(pending, 'workflow-health');
   const incidentMetrics = verifyIncidentMetrics(recovery, scope, now);
@@ -205,6 +215,7 @@ export function verifyPilotReview(plan, {
         'Pilot checkpoint routing differs from ServiceNow for the ' + role + ' path');
     }
   }
+  [initial, waiting, ...incident.checks].forEach(verifyBuild);
   for (const snapshot of [initial, waiting, firstCheck, finalCheck]) {
     verifyScope({ ...snapshot, workflow: snapshot.workflow ?? incident.workflow });
     verifySnapshotPaths(snapshot);
@@ -291,8 +302,10 @@ export function verifyPilotReview(plan, {
     cbomCoverage = verifyCbomCoverage(cbomEvidence.inventory, cbomEvidence.health, scope, now);
     verifyScope({ workflow: cbomCoverage.workflow, version: cbomCoverage.workflowRevision, policy: cbomCoverage.policy });
     assert.ok(cbomCoverage.healthAt >= closure.at, 'Pilot CBOM requires signed workflow health captured at or after recovery');
-    if (pathOwnership) {
-      verifySnapshotPaths(openSignedEnvelope(cbomEvidence.health, 'workflow-health', [scope.coordinator]).payload);
+    if (pathOwnership || approval?.coordinatorBuild) {
+      const health = openSignedEnvelope(cbomEvidence.health, 'workflow-health', [scope.coordinator]).payload;
+      verifyBuild(health);
+      if (pathOwnership) verifySnapshotPaths(health);
     }
   }
 
@@ -324,6 +337,7 @@ export function verifyPilotReview(plan, {
     ...(approval && { workflowOwner: approval.workflowOwner, authorizationSha256: approval.authorizationSha256,
       approvedAt: approval.approvedAt, approver: approval.approver }),
     ...(approvedOrder && { approvedOrder, approvedOrderVerified: true }),
+    ...(approval?.coordinatorBuild && { coordinatorBuild: approval.coordinatorBuild, coordinatorBuildVerified: true }),
     ...(authorization !== undefined && { authorizationRecordVerified: true }),
     ...(approval?.preflightSha256 && { preflightSha256: approval.preflightSha256, connectorPreflightsVerified: Boolean(connectorReview) }),
     ...(connectorReview && { connectorReview: { ...connectorReview, ...connectorEntry } }),

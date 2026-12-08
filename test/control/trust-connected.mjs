@@ -11,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { canonicalJSON, digest, evidenceKeyId, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
+import { readCoordinatorBuild } from '../../src/coordinator-build.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { signAdcsInventory } from '../../src/trust-adcs.mjs';
@@ -1089,12 +1090,14 @@ try {
   const destinations = { primary: { route: 'partner-on-call', type: 'teams', endpointSha256 } };
   const approvedOrder = { operationSha256: randomBytes(32).toString('hex'), from: new Date().toISOString(),
     to: new Date(Date.now() + 5 * 60_000).toISOString() };
+  const coordinatorBuild = readCoordinatorBuild();
   const pilotPlan = {
     evidenceClass: partnerScenario.evidenceClass,
     workflowOwner: ciId('order operations'),
     authorizationSha256: hash(partnerScenario),
     destinations,
     approvedOrder,
+    ...(coordinatorBuild && { coordinatorBuild }),
     enrollment: { schemaVersion: 2, targetSha256: selected.targetSha256, workflow: partnerWorkflowId,
       version: partnerWorkflow.version, policy: partnerPolicy, supportGroup: partnerOwner, outcome: partnerOutcome.assertion,
       manualDependency: true, paths: { ingress: { path: gatewayPath.id, observer: null }, partner: { path: partnerPath.id, observer: null },
@@ -1354,6 +1357,20 @@ try {
   assert.equal(pilotReview.pathOwnership.partner.ownerId, ciId('trading-partner owner'));
   assert.equal(pilotReview.approvedOrderVerified, true);
   assert.deepEqual(pilotReview.approvedOrder, approvedOrder);
+  if (coordinatorBuild) {
+    assert.equal(coordinatorBuild.sourceRevision, process.env.GITHUB_SHA);
+    assert.equal(pilotReview.coordinatorBuildVerified, true);
+    assert.deepEqual(pilotReview.coordinatorBuild, coordinatorBuild);
+    const otherBuild = { ...coordinatorBuild, sourceRevision: hash('another coordinator build').slice(0, 40) };
+    const wrongBuild = approvePilotEnrollment({ ...pilotPlan, preflightSha256: enrollmentReview.connectorReview.preflightSha256,
+      coordinatorBuild: otherBuild,
+    }, approver.privateKey, verifying, Date.parse(approvedAt));
+    assert.throws(() => verifyPilotReview(wrongBuild, { ...pilotSnapshots, preflights: pilotPreflights }, verifying),
+      /checkpoint differs from the approved coordinator build/);
+    const changedBuildCheckpoint = seal({ ...openHealth(waitingForOrder), coordinatorBuild: otherBuild }, coordinator.privateKey);
+    assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, pending: changedBuildCheckpoint, preflights: pilotPreflights },
+      verifying), /checkpoint differs from the approved coordinator build/);
+  }
   const preflightSha256 = enrollmentReview.connectorReview.preflightSha256;
   for (const [order, expected] of [
     [{ ...approvedOrder, operationSha256: hash('another approved order') }, /belongs to another approved order/],
