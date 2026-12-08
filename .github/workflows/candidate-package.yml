@@ -71,7 +71,7 @@ jobs:
           helm package deploy/chart --version "$RELEASE_VERSION" --app-version "$RELEASE_VERSION" --destination dist
           git archive "$GITHUB_SHA" LICENSE THIRD_PARTY_NOTICES.md README.md console docs fixtures policies schemas src package.json package-lock.json \
             test/release-backup.mjs test/trust-decisions.mjs test/trust-operations.mjs test/trust-setup.mjs test/trust-integrations.mjs test/trust-portfolio.mjs \
-            test/control/enterprise-trial.mjs test/control/estate-search.mjs test/control/estate-http-load.mjs test/control/estate-restore.mjs \
+            test/control/enterprise-trial.mjs test/control/estate-search.mjs test/control/estate-http-load.mjs test/control/estate-restore.mjs test/control/verify-estate-failover.mjs \
             test/control/trust-connected.mjs test/control/verify-partner-outage.mjs test/control/verify-rsa-matrix.mjs test/control/verify-delegated-action.mjs test/control/artifact-admission.mjs \
             test/control/emergency-rotation.mjs test/control/verify-recovery-scenarios.mjs test/control/verify-monitoring-archive.mjs \
             test/control/issuer-actions.mjs test/control/adcs-actions.mjs test/control/windows-fleet.mjs test/control/nginx-deployment.mjs \
@@ -208,7 +208,8 @@ jobs:
             node test/control/enterprise-trial.mjs
             TRUSTSPAN_RISK_FIXTURE_DIR="$RUNNER_TEMP/evidence/installed-advisory-routing" node fixtures/enterprise-risk-recommendation.mjs
             node test/control/estate-search.mjs
-            TRUSTSPAN_ESTATE_SOAK_SECONDS=6 node test/control/estate-search.mjs --http --failover
+            TRUSTSPAN_ESTATE_SOAK_SECONDS=6 TRUSTSPAN_ESTATE_FAILOVER_EVIDENCE="$RUNNER_TEMP/evidence/estate-failover.json" \
+              node test/control/estate-search.mjs --http --failover
             TRUSTSPAN_MONITORING_RESTORE_SOURCE="$GITHUB_SHA" \
               TRUSTSPAN_MONITORING_RESTORE_EVIDENCE="$RUNNER_TEMP/evidence/installed-monitoring-restore.json" \
               TRUSTSPAN_FOOTPRINT_EVIDENCE="$RUNNER_TEMP/evidence/workflow-footprint" \
@@ -284,6 +285,7 @@ jobs:
               node test/control/verify-runtime-compromise.mjs /proof/installed-runtime-compromise.json "$1" --require-window-replay --require-operation-correlation
               node test/control/verify-monitoring-archive.mjs /proof/installed-monitoring-restore.json "$1" \
                 --require-incident-continuity --snapshot /proof/installed-monitoring-backup.sqlite
+              node test/control/verify-estate-failover.mjs /proof/estate-failover.json "$1"
               node src/trust-retention.mjs compare --verification /proof/workflow-footprint/verification.json \
                 --earlier /proof/workflow-footprint/earlier-footprint.json --later /proof/workflow-footprint/later-footprint.json \
                 --earlier-snapshot /proof/workflow-footprint/earlier.sqlite --later-snapshot /proof/workflow-footprint/later.sqlite
@@ -411,6 +413,11 @@ jobs:
           path: |
             ${{ runner.temp }}/evidence/installed-monitoring-restore.json
             ${{ runner.temp }}/evidence/installed-monitoring-backup.sqlite
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-estate-failover-fixture
+          path: ${{ runner.temp }}/evidence/estate-failover.json
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
