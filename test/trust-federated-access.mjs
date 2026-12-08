@@ -15,10 +15,12 @@ import { TrustGraph } from '../src/trust-graph.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { TrustTopology } from '../src/trust-topology.mjs';
 import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
+import { approveTransitionCriteria, verifyApprovedTransitionCoverage } from '../src/trust-transition-coverage.mjs';
+import { transitionReport } from '../src/trust-transitions.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
 
 const evidenceKey = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
-const [probe, gateway, application, coordinator] = Array.from({ length: 4 }, evidenceKey);
+const [probe, gateway, application, coordinator, approver] = Array.from({ length: 5 }, evidenceKey);
 const signingKey = kid => {
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   return { privateKey, jwk: { ...publicKey.export({ format: 'jwk' }), kid, alg: 'ES256', use: 'sig' } };
@@ -26,6 +28,9 @@ const signingKey = kid => {
 const retired = signingKey('old');
 const next = signingKey('new');
 const controlKey = signingKey('control');
+const legacyPair = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const legacyKey = { privateKey: legacyPair.privateKey,
+  jwk: { ...legacyPair.publicKey.export({ format: 'jwk' }), kid: 'legacy-control', alg: 'RS256', use: 'sig' } };
 const fingerprint = async key => Buffer.from(await calculateJwkThumbprint(key.jwk), 'base64url').toString('hex');
 const [retiredCredentialSha256, successorCredentialSha256, controlCredentialSha256] =
   await Promise.all([retired, next, controlKey].map(fingerprint));
@@ -41,7 +46,7 @@ const verification = { manifest, mode: 'report', deploymentBinding: null,
   trust: { schemaVersion: 1, environment: 'stage', targetSha256: enrollmentTarget(manifest).targetSha256,
     maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60,
     evidenceKeys: [probe.publicKey, gateway.publicKey, application.publicKey].map(key => key.export({ type: 'spki', format: 'pem' })),
-    approvalKeys: [evidenceKey().publicKey.export({ type: 'spki', format: 'pem' })] } };
+    approvalKeys: [approver.publicKey.export({ type: 'spki', format: 'pem' })] } };
 const scope = { ...verificationScope(verification), privateKey: coordinator.privateKey };
 const now = Date.now();
 const seconds = Math.floor(now / 1000);
@@ -49,7 +54,7 @@ let clock = now;
 const issue = (key, changes = {}, typ = 'at+jwt', kid = key.jwk.kid) => new SignJWT({
   iss: issuer, aud: audience, sub: 'fixture-workload', client_id: 'fixture-client', jti: 'fixture-issuance',
   iat: seconds - 3, exp: seconds + 300, scope: 'orders:submit', ...changes,
-}).setProtectedHeader({ alg: 'ES256', typ, kid }).sign(key.privateKey);
+}).setProtectedHeader({ alg: key.jwk.alg, typ, kid }).sign(key.privateKey);
 const date = () => new Date(clock).toISOString();
 const db = new DatabaseSync(':memory:');
 let service;
@@ -74,16 +79,26 @@ try {
     outcomes: { [path.id]: outcome, [controlPath.id]: outcome } }, now);
   const policy = hash('checkout policy');
   trust.monitor(target, target, 'operator', { version, policy }, now);
+  const transitionEnd = now + 200;
+  const transitionFrom = new Date(now).toISOString();
+  const transitionTo = new Date(transitionEnd).toISOString();
+  const selections = { legacy: ['rs256'], successor: ['es256'], hybrid: [] };
+  const purpose = 'federation-token-signature';
+  const criteria = { schemaVersion: 1, purpose, acceptedSelections: ['es256'], minimumAdoptionPercent: 60, minimumAttemptsPerCohort: 4 };
+  const signatureTransitionApproval = approveTransitionCriteria({ schemaVersion: 1, evidenceClass: 'fixture', workflow: target, version,
+    policy, monitoringSince: transitionFrom, from: transitionFrom, to: transitionTo, selections, criteria,
+  }, scope, approver.privateKey, now);
   const enrollment = { targetSha256: scope.selected.targetSha256, workflow: target, version, policy, path: path.id, lane: 'live' };
   const controlEnrollment = { ...enrollment, path: controlPath.id };
-  const makeVerifier = (binding, config, keySet) =>
-    createFederatedAccessVerifier({ oidc: { issuer, audience, jwksURL: 'https://idp.example/keys', algorithm: 'ES256' },
+  const makeVerifier = (binding, config, keySet, algorithm = 'ES256') =>
+    createFederatedAccessVerifier({ oidc: { issuer, audience, jwksURL: 'https://idp.example/keys', algorithm },
       binding: { ...binding, source: config.source, action: config.action }, requiredScopes: ['orders:submit'],
       maxLifetimeSeconds: 600, retiredCredentialSha256: config.retiredCredentialSha256 }, gateway.privateKey, { keySet, now: () => ++clock });
   const gatewayResolver = (...args) => gatewayKeySet(...args);
   gatewayResolver.jwks = () => gatewayKeySet.jwks();
   const verifier = makeVerifier(enrollment, rule, gatewayResolver);
   const controlVerifier = makeVerifier(controlEnrollment, controlRule, createLocalJWKSet({ keys: [controlKey.jwk] }));
+  const legacyVerifier = makeVerifier(controlEnrollment, controlRule, createLocalJWKSet({ keys: [legacyKey.jwk] }), 'RS256');
   const verdict = async (token, operation, purpose) => {
     const result = await verifier('Bearer ' + token, hash(operation), purpose);
     const { payload } = openSignedEnvelope(result.evidence, 'workflow-verifier', [gateway.publicKey]);
@@ -129,7 +144,7 @@ try {
   service = createServer(async (request, response) => {
     try {
       const operation = request.headers['x-trustspan-operation'];
-      const check = request.url === '/control' ? controlVerifier : verifier;
+      const check = request.url === '/legacy-control' ? legacyVerifier : request.url === '/control' ? controlVerifier : verifier;
       const { authorized, evidence } = await check(request.headers.authorization, operation);
       trust.observeDecision(target, target, evidence, clock);
       if (!authorized) return response.writeHead(403).end('Authorization denied');
@@ -147,9 +162,10 @@ try {
       provenance: outcome.provenance, operationSha256, eventSha256: hash('ledger:' + operation), observedAt: date(),
       result: acceptedOrders.has(operationSha256) ? 'passed' : 'failed' }, application.privateKey), clock);
   };
-  const submit = async (key, operation, expectedStatus, { control = false, withAcknowledgment = true } = {}) => {
+  const submit = async (key, operation, expectedStatus, { control = false, legacy = false, withAcknowledgment = true } = {}) => {
     const binding = control ? controlEnrollment : enrollment;
-    const response = await fetch('http://127.0.0.1:' + service.address().port + (control ? '/control' : '/checkout'), { method: 'POST', headers: {
+    const route = legacy ? '/legacy-control' : control ? '/control' : '/checkout';
+    const response = await fetch('http://127.0.0.1:' + service.address().port + route, { method: 'POST', headers: {
       authorization: 'Bearer ' + await issue(key), 'x-trustspan-operation': hash(operation),
     } });
     assert.equal(response.status, expectedStatus);
@@ -227,6 +243,27 @@ try {
   assert.ok(signatureEdge?.sources.some(source => source.kind === 'verifier' && source.status === 'observed'));
   const recoveredSignatureImpact = trust.graph.report(target, target, { ...query, revision: recoveredGraph.revision }, clock).evidence;
   assert.ok(verifyTrustExport(recoveredSignatureImpact, 'trust-graph-impact', scope, new Map(), clock).rootAffected);
+  await submit(next, 'second-successor-payment', 200);
+  await negativeControl('second-successor-payment');
+  await submit(legacyKey, 'legacy-algorithm-control', 200, { control: true, legacy: true });
+  await submit(legacyKey, 'second-legacy-algorithm-control', 200, { control: true, legacy: true });
+  assert.ok(clock <= transitionEnd);
+  clock = transitionEnd;
+  const signatureTransitionHealth = snapshot();
+  const transition = transitionReport(trust, target, { workflow: target, purpose, lane: 'live',
+    policy, from: transitionFrom, to: transitionTo, selections: { ...selections, legacy: ['RS256'] }, includeReceipts: true }, clock);
+  const summary = verifyTrustExport(transition.evidence, 'trust-transition', scope, new Map(), clock);
+  assert.deepEqual(summary.totals, { attempts: 8, legacy: 2, successor: 5, hybrid: 0, other: 0, unknown: 1,
+    succeeded: 7, failed: 0, inconclusive: 1 });
+  assert.equal(summary.verifierReceiptsVerified, 7);
+  const readiness = verifyApprovedTransitionCoverage(transition.evidence, signatureTransitionHealth, signatureTransitionApproval, scope, clock).readiness;
+  assert.equal(readiness.status, 'hold');
+  assert.equal(readiness.aggregate.meetsTarget, true);
+  assert.deepEqual(readiness.cohorts.find(cohort => cohort.path === controlPath.id).reasons, ['below-adoption-target']);
+  const invalidTransition = openSignedEnvelope(transition.evidence, 'trust-transition', [coordinator.publicKey]).payload;
+  invalidTransition.cohorts.find(cohort => cohort.path === controlPath.id).samples.find(sample => sample.selection === 'rs256').selection = 'es256';
+  assert.throws(() => verifyTrustExport(seal(invalidTransition, coordinator.privateKey), 'trust-transition', scope, new Map(), clock),
+    /Transition selection differs from the signed verifier receipt/);
   if (process.env.TRUSTSPAN_FEDERATED_ACCESS_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_FEDERATED_ACCESS_EVIDENCE,
     JSON.stringify({ source: 'Local access token issuer and loopback checkout gateway', verification, verifiedAt: date(), report }, null, 2) + '\n');
   if (process.env.TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE) {
@@ -239,7 +276,7 @@ try {
       refreshedCache: { at: refreshedCache.observedAt, credentials: [retiredCredentialSha256, successorCredentialSha256] },
       staleCacheEvidence, refreshedCacheEvidence,
       baseline, stale, awaitingOutcome, awaitingRetirement, recovered: report, staleSignatureImpact, recoveredSignatureImpact,
-      staleCbom, recoveredCbom, recoveredHealth,
+      staleCbom, recoveredCbom, recoveredHealth, signatureTransition: transition.evidence, signatureTransitionApproval, signatureTransitionHealth,
     }, coordinator.privateKey);
     writeFileSync(process.env.TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');
   }
