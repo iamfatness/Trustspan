@@ -30,6 +30,7 @@ import { validateEffectiveCaa, validateZoneAudit } from './trust-dns.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { incidentWindowKind, verifyIncidentWindow } from './trust-incident-window.mjs';
 import { incidentPairKey, verifyIncidentFailureCutoffs } from './trust-incident-scope.mjs';
+import { certificateLifetimeSeconds, validateRenewalLifetimeLimit } from './trust-certificate-renewals.mjs';
 
 function verifyDecisions(item, probe, rule, scope, expected) {
   if (!rule) {
@@ -227,6 +228,15 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.equal(providerResult.fingerprint, next.fingerprint, 'The verified action issued a different replacement');
     const predecessor = new X509Certificate(providerResult.originalCertificate);
     const replacement = new X509Certificate(providerResult.certificate);
+    const replacementValiditySeconds = certificateLifetimeSeconds(replacement);
+    const maximumReplacementLifetimeHours = prior.maximumReplacementLifetimeHours;
+    validateRenewalLifetimeLimit(maximumReplacementLifetimeHours);
+    assert.equal(next.maximumReplacementLifetimeHours, maximumReplacementLifetimeHours,
+      'Renewal completion changed the enrolled replacement lifetime limit');
+    if (maximumReplacementLifetimeHours !== undefined) {
+      assert.ok(replacementValiditySeconds <= maximumReplacementLifetimeHours * 3600,
+        'Signed replacement exceeds the enrolled replacement lifetime limit');
+    }
     const predecessorExpiresAt = predecessor.validToDate.toISOString();
     const replacementExpiresAt = replacement.validToDate.toISOString();
     assert.equal(prior.expiresAt, predecessorExpiresAt, 'Predecessor schedule expiry differs from the signed certificate');
@@ -244,8 +254,9 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     return { kind, jobId, lineage: prior.lineage, owner: prior.owner, issuerActionId: proposal.id,
       predecessorFingerprint: prior.fingerprint, replacementFingerprint: next.fingerprint, predecessorExpiresAt,
       replacementExpiresAt,
-      predecessorValiditySeconds: (predecessor.validToDate - predecessor.validFromDate) / 1000,
-      replacementValiditySeconds: (replacement.validToDate - replacement.validFromDate) / 1000,
+      predecessorValiditySeconds: certificateLifetimeSeconds(predecessor),
+      replacementValiditySeconds,
+      ...(maximumReplacementLifetimeHours !== undefined && { maximumReplacementLifetimeHours, replacementLifetimeLimitMet: true }),
       completedAt: at, deadlineMet: Date.parse(at) < Date.parse(predecessorExpiresAt), nextScheduleRevision: revision };
   }
   if (kind === 'trust-target-graph-impact') return verifyTargetGraphImpact(payload, scope);

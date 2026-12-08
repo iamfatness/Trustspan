@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { X509Certificate } from 'node:crypto';
 import { seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { pathChecks } from './trust-vantages.mjs';
@@ -16,7 +17,22 @@ const nextSteps = {
   uncertain: 'Reconcile provider state before attempting another request.',
   'provider-rejected': 'Review the issuer rejection before resubmitting.',
   'issued-awaiting-client': 'Check deployment of the issued leaf and run the required client and business checks.',
+  'replacement-lifetime-exceeded': 'The issued leaf exceeds the enrolled lifetime limit. Review the issuer policy and replacement.',
 };
+
+export function validateRenewalLifetimeLimit(hours) {
+  assert.ok(hours === undefined || Number.isSafeInteger(hours) && hours > 0 && Number.isSafeInteger(hours * hour),
+    'Use a positive whole-hour replacement lifetime limit');
+}
+
+export function certificateLifetimeSeconds(certificate) {
+  return (certificate.validToDate - certificate.validFromDate) / 1000;
+}
+
+function replacementWithinLifetime(pem, maximumReplacementLifetimeHours) {
+  return maximumReplacementLifetimeHours === undefined ||
+    certificateLifetimeSeconds(new X509Certificate(pem)) <= maximumReplacementLifetimeHours * 3600;
+}
 
 export class CertificateRenewals {
   constructor(trust, issuers, actions, setup, writable) {
@@ -72,7 +88,10 @@ export class CertificateRenewals {
   configure(target, principal, input, now = Date.now()) {
     assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
     assert.equal(principal.role, 'operator', 'Operator access is required');
-    requireShape(input, ['lineage', 'provider', 'fingerprint', 'leadHours', 'escalationHours', 'revision']);
+    const hasLifetimeLimit = Object.hasOwn(input, 'maximumReplacementLifetimeHours');
+    requireShape(input, ['lineage', 'provider', 'fingerprint', 'leadHours', 'escalationHours', 'revision',
+      ...(hasLifetimeLimit ? ['maximumReplacementLifetimeHours'] : [])]);
+    validateRenewalLifetimeLimit(input.maximumReplacementLifetimeHours ?? undefined);
     assert.match(input.lineage, identifier);
     assert.match(input.provider, identifier);
     assert.match(input.fingerprint, sha256);
@@ -84,6 +103,8 @@ export class CertificateRenewals {
     const scope = this.setup.scope(target);
     return this.trust.transaction(() => {
       const previous = this.#policy(scope, input.lineage);
+      const maximumReplacementLifetimeHours = hasLifetimeLimit ? input.maximumReplacementLifetimeHours ?? undefined :
+        previous?.maximumReplacementLifetimeHours;
       let completion;
       assert.equal(previous?.revision ?? null, input.revision, 'Renewal policy changed. Reload it before saving.');
       if (previous) {
@@ -94,6 +115,10 @@ export class CertificateRenewals {
           const action = last && this.#action(target, last);
           assert.ok(action?.status === 'provider-applied' && action.providerResult?.fingerprint === input.fingerprint,
             'Advance the lineage using the exact leaf issued by its last approved renewal');
+          assert.equal(maximumReplacementLifetimeHours, previous.maximumReplacementLifetimeHours,
+            'Save a lifetime limit change before advancing the renewal schedule');
+          assert.ok(replacementWithinLifetime(action.providerResult.certificate, previous.maximumReplacementLifetimeHours),
+            'The issued leaf exceeds the enrolled replacement lifetime limit');
           const issuerReport = this.actions.report(target, action.proposal.id, now);
           assert.equal(issuerReport.client, 'verified',
             'Verify the renewed leaf on the enrolled client paths before advancing its schedule');
@@ -104,6 +129,7 @@ export class CertificateRenewals {
       const expiresAt = enrolled.certificate.expiresAt;
       const value = { lineage: input.lineage, provider: input.provider, fingerprint: input.fingerprint, owner: principal.id,
         providerRevision: enrolled.source.revision, accessRevision: enrolled.access.revision, expiresAt,
+        ...(maximumReplacementLifetimeHours !== undefined && { maximumReplacementLifetimeHours }),
         leadHours: input.leadHours, escalationHours: input.escalationHours,
         dueAt: iso(Date.parse(expiresAt) - input.leadHours * hour), escalationAt: iso(Date.parse(expiresAt) - input.escalationHours * hour) };
       const policy = { ...value, revision: hash({ value, prior: previous?.revision ?? null }) };
@@ -161,7 +187,9 @@ export class CertificateRenewals {
   #progress(target, job, policy, now) {
     const action = this.#action(target, job);
     const current = policy?.expiresAt === job.expiresAt && policy.fingerprint === job.fingerprint;
-    const clientVerified = Boolean(job.completion) || (action?.status === 'provider-applied' && (!current ||
+    const lifetimeExceeded = current && action?.status === 'provider-applied' &&
+      !replacementWithinLifetime(action.providerResult.certificate, policy.maximumReplacementLifetimeHours);
+    const clientVerified = Boolean(job.completion) || (!lifetimeExceeded && action?.status === 'provider-applied' && (!current ||
       this.actions.report(target, action.proposal.id, now).client === 'verified'));
     const escalation = !current || clientVerified ? null :
       now >= Date.parse(job.expiresAt) ? 'expired' : now >= Date.parse(policy.escalationAt) ? 'urgent' : null;
@@ -172,7 +200,8 @@ export class CertificateRenewals {
         blocked = source.revision !== policy.providerRevision || access.revision !== policy.accessRevision;
       } catch { blocked = true; }
     }
-    const status = clientVerified ? 'client-verified' : action?.status === 'provider-applied' ? 'issued-awaiting-client' :
+    const status = lifetimeExceeded ? 'replacement-lifetime-exceeded' : clientVerified ? 'client-verified' :
+      action?.status === 'provider-applied' ? 'issued-awaiting-client' :
       action?.status ?? (blocked ? 'issuer-review-required' : 'awaiting-csr');
     return { action, current, escalation, status };
   }

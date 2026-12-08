@@ -326,7 +326,10 @@ extendedKeyUsage = serverAuth
   assert.equal(baseline.identitySha256, priorFingerprint);
   const renew = { provider: 'vault', fingerprint: priorFingerprint, action: 'renew', reason: 'Rotate the checkout leaf without exporting the key', csr: read('successor.csr') };
   await assert.rejects(actions.propose(target, operator, { ...renew, csr: read('broader.csr') }), /cannot change the certificate subject or DNS/);
-  const scheduled = { lineage: 'checkout-gateway', provider: 'vault', fingerprint: priorFingerprint, leadHours: 2, escalationHours: 1, revision: null };
+  const scheduled = { lineage: 'checkout-gateway', provider: 'vault', fingerprint: priorFingerprint, leadHours: 2, escalationHours: 1,
+    maximumReplacementLifetimeHours: 24, revision: null };
+  assert.throws(() => renewals.configure(target, operator, { ...scheduled, maximumReplacementLifetimeHours: 0 }),
+    /positive whole-hour replacement lifetime limit/);
   const future = renewals.configure(target, operator, scheduled);
   assert.equal(renewals.view(target).jobs.length, 0);
   const renewalPolicy = renewals.configure(target, operator, { ...scheduled, leadHours: 26, escalationHours: 25, revision: future.revision });
@@ -402,7 +405,8 @@ extendedKeyUsage = serverAuth
   assert.equal(renewals.view(target).jobs[0].status, 'issued-awaiting-client');
   assert.equal(renewals.view(target).jobs[0].escalation, 'urgent');
   await lifecycle.refresh(target, 'vault', fetcher);
-  const advance = { ...scheduled, fingerprint: successorFingerprint, revision: renewalPolicy.revision };
+  const { maximumReplacementLifetimeHours, ...scheduleWithoutLifetime } = scheduled;
+  const advance = { ...scheduleWithoutLifetime, fingerprint: successorFingerprint, revision: renewalPolicy.revision };
   assert.throws(() => renewals.configure(target, operator, advance), /Verify the renewed leaf/);
   assert.throws(() => renewals.evidence(target, job.id), /no signed renewal completion record/);
   const revocation = await actions.propose(target, operator, { ...renew, action: 'revoke', reason: 'Revoke the known checkout leaf following the approved replacement', csr: null });
@@ -445,7 +449,21 @@ extendedKeyUsage = serverAuth
     JSON.stringify({ evidenceClass: 'provider-response-fixture', verification,
       schedule: seal({ schemaVersion: 1, kind: 'certificate-renewal-fixture', policy: renewalPolicy, queued: job,
         completed: renewals.view(target).jobs[0] }, coordinator.privateKey), evidence: renewed.evidence }, null, 2) + '\n');
-  const nextSchedule = renewals.configure(target, operator, advance);
+  const shorterPolicy = renewals.configure(target, operator, {
+    ...renewalPolicyConfig(renewalPolicy), maximumReplacementLifetimeHours: 12,
+  });
+  function renewalPolicyConfig(policy) {
+    return { ...scheduled, leadHours: policy.leadHours, escalationHours: policy.escalationHours, revision: policy.revision };
+  }
+  assert.equal(renewals.view(target).jobs[0].status, 'replacement-lifetime-exceeded');
+  assert.equal(renewals.view(target).jobs[0].escalation, 'urgent');
+  assert.throws(() => renewals.configure(target, operator, { ...advance, revision: shorterPolicy.revision }),
+    /issued leaf exceeds the enrolled replacement lifetime limit/);
+  assert.throws(() => renewals.configure(target, operator, { ...advance, maximumReplacementLifetimeHours: null, revision: shorterPolicy.revision }),
+    /Save a lifetime limit change before advancing/);
+  assert.throws(() => renewals.evidence(target, job.id), /no signed renewal completion record/);
+  const reviewedPolicy = renewals.configure(target, operator, renewalPolicyConfig(shorterPolicy));
+  const nextSchedule = renewals.configure(target, operator, { ...advance, revision: reviewedPolicy.revision });
   const completion = renewals.evidence(target, job.id);
   const verifiedCompletion = JSON.parse(execFileSync(process.execPath, ['src/trust-verify.mjs', 'certificate-renewal-completion',
     write('renewal-completion.json', JSON.stringify(completion)), write('verification.json', JSON.stringify(verification)),
@@ -457,6 +475,9 @@ extendedKeyUsage = serverAuth
   assert.equal(verifiedCompletion.nextScheduleRevision, nextSchedule.revision);
   assert.equal(verifiedCompletion.predecessorExpiresAt, new X509Certificate(read('prior.pem')).validToDate.toISOString());
   assert.equal(verifiedCompletion.deadlineMet, true);
+  assert.equal(verifiedCompletion.maximumReplacementLifetimeHours, maximumReplacementLifetimeHours);
+  assert.equal(verifiedCompletion.replacementLifetimeLimitMet, true);
+  assert.equal(nextSchedule.maximumReplacementLifetimeHours, maximumReplacementLifetimeHours);
   assert.ok(verifiedCompletion.replacementValiditySeconds < verifiedCompletion.predecessorValiditySeconds);
   assert.ok(verifiedCompletion.replacementExpiresAt > verifiedCompletion.predecessorExpiresAt);
   const restartedAfterCompletion = new CertificateRenewals(trust, lifecycle, actions, setup, () => true);
@@ -476,17 +497,22 @@ extendedKeyUsage = serverAuth
   const { revision: ignoredRevision, ...wrongSchedule } = completedPayload.nextSchedule;
   wrongSchedule.fingerprint = hash('unverified replacement');
   const wrongReplacement = seal({ ...completedPayload,
-    nextSchedule: { ...wrongSchedule, revision: hash({ value: wrongSchedule, prior: renewalPolicy.revision }) },
+    nextSchedule: { ...wrongSchedule, revision: hash({ value: wrongSchedule, prior: reviewedPolicy.revision }) },
   }, coordinator.privateKey);
   assert.throws(() => verifyTrustExport(wrongReplacement, 'certificate-renewal-completion', scope), /issued a different replacement/);
   const { revision: discardedRevision, ...wrongDates } = completedPayload.nextSchedule;
   wrongDates.expiresAt = new Date(Date.parse(wrongDates.expiresAt) + 3_600_000).toISOString();
   assert.throws(() => verifyTrustExport(seal({ ...completedPayload,
-    nextSchedule: { ...wrongDates, revision: hash({ value: wrongDates, prior: renewalPolicy.revision }) },
+    nextSchedule: { ...wrongDates, revision: hash({ value: wrongDates, prior: reviewedPolicy.revision }) },
   }, coordinator.privateKey), 'certificate-renewal-completion', scope), /Replacement schedule expiry differs from the signed certificate/);
   const impossibleWindow = { ...completedPayload.priorSchedule, escalationAt: completedPayload.priorSchedule.dueAt };
   assert.throws(() => verifyTrustExport(seal({ ...completedPayload, priorSchedule: impossibleWindow }, coordinator.privateKey),
     'certificate-renewal-completion', scope), /Renewal escalation differs from the scheduled window/);
+  const { revision: unused, ...overLimitSchedule } = { ...completedPayload.nextSchedule, maximumReplacementLifetimeHours: 12 };
+  assert.throws(() => verifyTrustExport(seal({ ...completedPayload,
+    priorSchedule: { ...completedPayload.priorSchedule, maximumReplacementLifetimeHours: 12 },
+    nextSchedule: { ...overLimitSchedule, revision: hash({ value: overLimitSchedule, prior: reviewedPolicy.revision }) },
+  }, coordinator.privateKey), 'certificate-renewal-completion', scope), /Signed replacement exceeds the enrolled replacement lifetime limit/);
   if (process.env.TRUSTSPAN_SHORT_RENEWAL_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_SHORT_RENEWAL_EVIDENCE, JSON.stringify({
     schemaVersion: 1, scenario: 'short-certificate-renewal', evidenceClass: 'fixture',
     sourceRevision: process.env.GITHUB_SHA ?? execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),

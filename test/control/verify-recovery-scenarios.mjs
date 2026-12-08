@@ -361,6 +361,8 @@ export function verifyShortCertificateRenewal(report, expectedSource) {
   assert.equal(recovered.observation.operation, 'passed');
   return { scenario: report.scenario, evidenceClass: report.evidenceClass, workflow: manifest.workflow,
     predecessorValiditySeconds: verified.predecessorValiditySeconds, replacementValiditySeconds: verified.replacementValiditySeconds,
+    ...(verified.replacementLifetimeLimitMet && { maximumReplacementLifetimeHours: verified.maximumReplacementLifetimeHours,
+      replacementLifetimeLimitMet: true }),
     shorterLifetimeVerified: true, heldOnFailedOperation: true, deadlineMet: true, completionVerified: true };
 }
 
