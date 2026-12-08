@@ -355,7 +355,7 @@ async function handle(req, res) {
         const now = Date.now();
         const signed = url.searchParams.get('format') === 'signed';
         const inventory = inventoryCbom(trust, topology, target, now, store.artifactInventory(target, now), managedKeys.view(target, now).sources, signed);
-        if (signed) return json(res, 200, signCbom(inventory.bom, trust.scope(target), inventory.mtlsReceipts));
+        if (signed) return json(res, 200, signCbom(inventory.bom, trust.scope(target), inventory.mtlsReceipts, trust.coordinatorBuild));
         return json(res, 200, inventory);
       }
       if (action === 'issuers') {
