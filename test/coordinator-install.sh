@@ -105,7 +105,7 @@ spec:
         - name: issuer
           image: "$image"
           imagePullPolicy: IfNotPresent
-          command: ["node", "/app/test/control/staging-incident-receiver.mjs"]
+          command: ["node", "--preserve-symlinks-main", "/app/test/control/staging-incident-receiver.mjs"]
           args: ["/app/test/control/jwks.json", "/tls/tls.crt", "/tls/tls.key", "/receiver/receiver-signing.key"]
           env:
             - {name: TRUSTSPAN_ROUTING_SOURCE, value: "${GITHUB_SHA:-}"}
@@ -139,9 +139,18 @@ if [[ -n "${TRUSTSPAN_ROUTING_EVIDENCE:-}" ]]; then
   chart+=(--set trustIntegrations.enabled=true --set trustIntegrations.credentialsSecret=coordinator-integrations)
 fi
 helm lint "$chart_path" "${chart[@]}"
-"${kube[@]}" rollout status deployment/issuer --timeout=120s
+wait_for_deployment() {
+  local deployment="$1"
+  if ! "${kube[@]}" rollout status "deployment/$deployment" --timeout=120s; then
+    "${kube[@]}" get pods -o wide || true
+    "${kube[@]}" logs "deployment/$deployment" --tail=40 || true
+    "${kube[@]}" logs "deployment/$deployment" --previous --tail=40 || true
+    return 1
+  fi
+}
+wait_for_deployment issuer
 helm upgrade --install coordinator "$chart_path" --kube-context "$context" --namespace "$ns" "${chart[@]}"
-"${kube[@]}" rollout status deployment/coordinator --timeout=120s
+wait_for_deployment coordinator
 "${kube[@]}" get pvc coordinator -o json | jq -e '.status.phase == "Bound"'
 if "${kube[@]}" auth can-i --quiet --as="system:serviceaccount:$ns:coordinator" get secrets; then
   echo 'Report-only coordinator service account can read Secrets' >&2
@@ -190,7 +199,7 @@ if [[ -n "${TRUSTSPAN_BASELINE_ARCHIVE:-}" ]]; then
     "${upgrade_chart[@]}" --set "image=$baseline_image"
 
   start_upgrade_forward() {
-    "${kube[@]}" rollout status deployment/coordinator-upgrade --timeout=120s
+    wait_for_deployment coordinator-upgrade
     "${kube[@]}" port-forward --address 127.0.0.1 deployment/coordinator-upgrade 28789:8788 > "$state/upgrade-forward.log" 2>&1 &
     forward=$!
     curl "${curl_options[@]}" --fail --retry 8 --retry-delay 1 --retry-connrefused https://localhost:28789/health | jq -e '.status == "ready"'
