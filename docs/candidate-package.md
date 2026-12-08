@@ -153,6 +153,14 @@ node test/control/verify-reload-drill.mjs /path/to/process-reload-drill.json "$(
 
 The verifier reports the workflow revision, observer, freshness window, sample size, and observed intervals for distribution, reload, and first use. The same [offline reload review](trust-operations.md#track-what-each-consumer-loaded) compares the consumer stages and impact reports and verifies that the external partner's coverage gap remains. These intervals describe one fixture reload. The install runner repeats the drill and verifies both exports without network access.
 
+Current candidate builds also carry `pinned-consumer-reload.json`. Two loopback HTTPS clients share a planned replacement. One verifies a successful checkout with the replacement. The second rejects the new certificate and still uses the previous pin. A declared external partner has Unknown runtime. The signed cohort review holds at that checkpoint and shows which client still has the old certificate loaded and exercised.
+
+```sh
+node test/control/verify-pinned-consumer.mjs /path/to/pinned-consumer-reload.json "$(cat /path/to/SOURCE_COMMIT)"
+```
+
+The packaged and installed replays use fixture evidence. Use the [consumer review procedure](trust-operations.md#track-what-each-consumer-loaded) to collect the corresponding evidence from an enrolled customer workflow.
+
 ## Verify negotiated TLS transition counts
 
 The package carries `negotiated-transition.json` with 16 loopback TLS probes over two enrolled observer locations. Both observers exercise X25519, ML-KEM-768, and X25519+ML-KEM-768 against an HTTPS checkout. Each observer also records one rejected trust check and one inconclusive probe without a negotiated group. The report includes its signed probe receipts so the [normal transition verifier](trust-operations.md#measure-cryptographic-transitions) can independently recompute every selection and result. The fixture verifier also checks the sample size, revision, observer locations, and freshness window.
