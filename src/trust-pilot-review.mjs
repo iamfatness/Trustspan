@@ -329,6 +329,7 @@ export function verifyPilotReview(plan, {
   }
 
   let cbomCoverage;
+  let partnerHealthCheck;
   if (cbomEvidence) {
     cbomCoverage = verifyCbomCoverage(cbomEvidence.inventory, cbomEvidence.health, scope, now);
     verifyScope({ workflow: cbomCoverage.workflow, version: cbomCoverage.workflowRevision, policy: cbomCoverage.policy });
@@ -338,6 +339,7 @@ export function verifyPilotReview(plan, {
     if (pathOwnership) verifySnapshotPaths(health);
     assert.equal(health.since, graph.monitoringSince, 'Post-recovery health belongs to another monitoring session');
     assert.equal(health.maxAgeSeconds, graph.maxAgeSeconds, 'Post-recovery health uses a different observer freshness window');
+    partnerHealthCheck = checkAt(health, paths.partner);
     const internal = checkAt(health, paths.internal);
     assert.equal(checkAt(health, paths.control).status, 'healthy', 'Post-recovery health is missing the healthy control');
     assert.equal(internal.evidence ? hash(internal.evidence) : undefined, internalObserverGap.graphProbeSha256,
@@ -355,18 +357,32 @@ export function verifyPilotReview(plan, {
     const { graph: impactGraph, input, result } = signed(consumerImpact, 'trust-graph-impact');
     verifyScope(impactGraph);
     assert.ok(input.direction === 'consumers' && result.rootAffected, 'Supply a reverse impact query that reaches the pilot workflow');
+    assert.equal(impactGraph.monitoringSince, graph.monitoringSince, 'Reverse impact belongs to another monitoring session');
+    assert.equal(impactGraph.maxAgeSeconds, graph.maxAgeSeconds, 'Reverse impact uses a different observer freshness window');
+    verifyGraphRoute(impactGraph);
     const healthAt = Date.parse(cbomCoverage.healthAt);
     const graphAt = Date.parse(impactGraph.at);
     assert.ok(graphAt >= healthAt && graphAt < healthAt + cbomCoverage.freshnessSeconds * 1000,
       'Capture consumer impact within the post-recovery health freshness window');
     const partnerPair = cbomCoverage.pairs.find(pair => pair.path === paths.partner.path && pair.observer === paths.partner.observer);
+    const partner = service(impactGraph, route.partner.to.id);
+    const partnerMatch = result.matches.find(match => match.node.id === partner.id);
+    const certificateEdge = impactGraph.edges.find(edge => edge.from === partner.id && edge.to === result.subject.id &&
+      edge.relation === 'authenticates-with');
     assert.ok(result.subject.kind === 'certificate' && result.subject.ref === partnerPair?.certificateSha256 &&
-      impactGraph.edges.some(edge => edge.to === result.subject.id && edge.relation === 'authenticates-with' &&
-        edge.sources.some(source => source.kind === 'probe' && source.status === 'observed' &&
-          source.path === paths.partner.path && source.vantage === paths.partner.observer)),
-      'Query the certificate observed on the affected partner path and observer');
+      partnerMatch?.confidence === 'confirmed' && partnerMatch.owner.id === enrollment.supportGroup && partnerHealthCheck.evidence,
+    'Query the certificate observed on the affected partner path and observer');
+    const { signer: partnerSigner } = openSignedEnvelope(partnerHealthCheck.evidence, 'workflow-check', scope.trust.evidenceKeys);
+    const partnerProbe = certificateEdge?.sources.find(source => {
+      if (source.kind !== 'probe' || source.status !== 'observed' || source.path !== paths.partner.path ||
+        source.vantage !== paths.partner.observer || source.at < partnerHealthCheck.observedAt || source.at > impactGraph.at) return false;
+      if (source.at === partnerHealthCheck.observedAt) return source.reference === hash(partnerHealthCheck.evidence);
+      return openSignedEnvelope(impactGraph.documents[source.reference], 'workflow-check', scope.trust.evidenceKeys).signer === partnerSigner;
+    });
+    assert.ok(partnerProbe, 'Reverse impact requires the post-recovery partner probe or a newer check from the same observer');
     certificateImpact = { at: impactGraph.at, graphRevision: impactGraph.revision, path: paths.partner.path,
       observer: paths.partner.observer, certificateSha256: result.subject.ref, action: input.action,
+      probeSha256: partnerProbe.reference,
       matches: result.matches, alternatives: result.alternatives, gaps: result.gaps, truncated: impactGraph.truncated || result.truncated };
   }
 
