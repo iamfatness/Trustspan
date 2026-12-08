@@ -808,6 +808,18 @@ try {
   });
   assert.equal(confirmedSynthetic.synthetic, syntheticDraft.synthetic);
   assert.equal((await api('')).workflows.find(item => item.id === syntheticDraft.id).health.state, 'unverified');
+  const syntheticView = await (await setup('graph?workflow=' + syntheticDraft.id, 'operator')).json();
+  const syntheticQuery = await setup('graph-impact?workflow=' + syntheticDraft.id, 'operator', {
+    revision: syntheticView.revision, subject: syntheticView.root, direction: 'dependencies', action: 'rotate',
+  });
+  assert.equal(syntheticQuery.status, 200);
+  const { matches: syntheticMatches, evidence: syntheticImpact } = await syntheticQuery.json();
+  assert.ok(syntheticMatches.some(match => match.node.ref === syntheticDraft.entry.id && match.confidence === 'potential'));
+  verifyTrustExport(syntheticImpact, 'trust-graph-impact', verificationScope(verification));
+  const syntheticReport = openSignedEnvelope(syntheticImpact, 'trust-graph-impact', [createPublicKey(coordinator.publicKey)]).payload;
+  const syntheticRelationship = syntheticReport.graph.edges.find(edge => edge.from === syntheticView.root &&
+    edge.sources.some(source => source.kind === 'synthetic'));
+  assert.equal(syntheticRelationship.sources.find(source => source.kind === 'synthetic').monitor, syntheticDraft.synthetic);
   const firstMap = await (await setup('topology', 'operator')).json();
   assert.ok(firstMap.certificates.some(cert => cert.services.some(item => item.source === 'observed')));
   const edit = await setup('topology', 'operator', { revision: firstMap.revision, kind: 'service', id: 'manual:partner',
@@ -2401,6 +2413,24 @@ try {
   const discoveryExport = root + '/discovery-health';
   const getDiscovery = () => read(reviewerAccess, discoveryExport);
   const discoveryReports = {};
+  async function captureDiscoveryImpact(status) {
+    const view = await read(reviewerAccess, graphRoute + '/graph' + graphQuery);
+    const archive = view.nodes.find(node => node.ref === 'SERVICE-receipt-archive');
+    assert.ok(archive, 'The retained topology must include the trace-only dependency');
+    const { evidence } = await read(reviewerAccess, graphRoute + '/graph-impact' + graphQuery, {
+      revision: view.revision, subject: view.root, direction: 'dependencies', action: 'rotate',
+    });
+    const reviewed = verifyTrustExport(evidence, 'trust-graph-impact', verifying);
+    const { payload } = openSignedEnvelope(evidence, 'trust-graph-impact', [verifying.coordinator]);
+    const sources = payload.graph.edges.filter(edge => edge.to === archive.id).flatMap(edge => edge.sources);
+    assert.ok(sources.some(source => source.name === 'trace' && source.status === status));
+    if (status === 'unknown') {
+      assert.deepEqual(reviewed.discoveryCoverage, { status: 'stale', reason: 'refresh-failed' });
+      assert.equal(payload.result.matches.find(match => match.node.id === archive.id).confidence, 'unknown');
+      assert.ok(payload.graph.edges.some(edge => edge.sources.some(source => source.kind === 'manual' && source.status === 'declared')));
+    }
+    return evidence;
+  }
   async function captureDiscovery(name, status, reason) {
     const previous = verifyTrustExport(await getDiscovery(), discoveryKind, verifying).lastAttempt;
     await api('/discover', {});
@@ -2420,11 +2450,22 @@ try {
   assert.equal((await request(otherOperatorAccess, discoveryExport)).status, 403);
   const baselineDiscovery = await captureDiscovery('baseline', 'current', null);
   unavailablePartnerTraces = true;
-  const partialDiscovery = await captureDiscovery('partial', 'partial', 'unavailable');
+  await captureDiscovery('partial', 'partial', 'unavailable');
   unavailablePartnerTraces = false;
+  const beforeFailure = await captureDiscovery('before-failure', 'current', null);
+  discoveryReports['current-impact'] = await captureDiscoveryImpact('observed');
   unavailableCmdb = true;
   const failedDiscovery = await captureDiscovery('failed', 'stale', 'refresh-failed');
-  assert.deepEqual(failedDiscovery.success, partialDiscovery.success);
+  assert.deepEqual(failedDiscovery.success, beforeFailure.success);
+  discoveryReports['stale-impact'] = await captureDiscoveryImpact('unknown');
+  const overstatedImpact = editGraphImpact(discoveryReports['stale-impact'], graph => {
+    graph.edges.flatMap(edge => edge.sources).find(source => source.name === 'trace').status = 'observed';
+  });
+  assert.throws(() => verifyTrustExport(overstatedImpact, 'trust-graph-impact', verifying), /Retained connector evidence cannot confirm/);
+  const wrongMonitor = editGraphImpact(syntheticImpact, graph => {
+    graph.edges.flatMap(edge => edge.sources).find(source => source.kind === 'synthetic').monitor = 'HTTP_MONITOR-0000000000000000';
+  });
+  assert.throws(() => verifyTrustExport(wrongMonitor, 'trust-graph-impact', verifying), /monitor differs from the workflow enrollment/);
   child.kill();
   await childExit;
   await startCoordinator();
@@ -2433,6 +2474,8 @@ try {
   assert.deepEqual(restarted, { ...failedDiscovery, at: restarted.at }, 'The coordinator must retain discovery health after restart');
   unavailableCmdb = false;
   const restoredDiscovery = await captureDiscovery('restored', 'current', null);
+  discoveryReports['restored-impact'] = await captureDiscoveryImpact('observed');
+  discoveryReports['synthetic-impact'] = syntheticImpact;
   assert.equal(restoredDiscovery.failure.at, failedDiscovery.failure.at);
   assert.notEqual(restoredDiscovery.success.snapshotSha256, baselineDiscovery.success.snapshotSha256);
   if (process.env.TRUSTSPAN_DISCOVERY_HEALTH_EVIDENCE) {

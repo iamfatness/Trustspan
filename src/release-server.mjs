@@ -105,8 +105,6 @@ store.db.exec(inventorySchema);
 const trust = new TrustOperations(store.db, targets, readCoordinatorBuild());
 const topology = new TrustTopology(trust, target => getInventory(store.db, targets.get(target)));
 trust.topology = topology;
-const graph = new TrustGraph(trust, topology, store);
-trust.graph = graph;
 const rollouts = new TrustRollouts(store, trust);
 store.checkWorkflowPromotion = (state, now, record) => rollouts.assertPromotion(state, now, record);
 store.checkWorkflowWithdrawal = state => rollouts.assertWithdrawal(state);
@@ -119,6 +117,8 @@ function writable() {
   return !guard || Boolean(guard.reconciled_at);
 }
 const discovery = discoveryWorker(trust, () => targets.keys(), target => setup.effective(target), writable);
+const graph = new TrustGraph(trust, topology, store, discovery.health);
+trust.graph = graph;
 const acmInventory = new AwsAcmInventory(process.env.TRUSTSPAN_AWS_ACM_ROLES, undefined, process.env.TRUSTSPAN_AWS_ACM_WRITE_ROLES);
 const issuerLifecycle = new IssuerLifecycle(trust, setup, target => topology.map(target), writable, acmInventory);
 topology.issuerInventory = target => issuerLifecycle.snapshots(target);

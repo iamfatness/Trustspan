@@ -97,11 +97,14 @@ RC 25 adds existing-issuer certificate deployment and rollback on dedicated NGIN
 
 ## Verify discovery freshness
 
-The `discovery-health` fixture in the release evidence shows successful Dynatrace and ServiceNow discovery, a trace outage with partial coverage, a ServiceNow outage with stale retained topology, the same stale topology after restarting the coordinator, and a successful refresh. Verify the five coordinator-signed captures with their public verification configuration. [Discovery health in the console](trust-operations.md#verify-discovery-freshness-offline)
+The `discovery-health` fixture in the release evidence shows successful Dynatrace and ServiceNow discovery, a trace outage with partial coverage, a ServiceNow outage with stale retained topology, the same stale topology after restarting the coordinator, and a successful refresh. The impact reports follow a trace-only dependency through loss and restoration of discovery coverage. A separate signed report verifies the declared ingress from an enrolled synthetic monitor. [Discovery health in the console](trust-operations.md#verify-discovery-freshness-offline)
 
 ```sh
-for checkpoint in baseline partial failed restarted restored; do
+for checkpoint in baseline partial before-failure failed restarted restored; do
   node src/trust-verify.mjs trust-discovery-health "discovery-health/$checkpoint.json" discovery-health/verification.json
+done
+for checkpoint in current stale restored synthetic; do
+  node src/trust-verify.mjs trust-graph-impact "discovery-health/$checkpoint-impact.json" discovery-health/verification.json
 done
 ```
 
