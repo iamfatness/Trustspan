@@ -679,30 +679,34 @@ export class TrustOperations {
     return parsed(row);
   }
 
-  incidentWindow(target, id, from, to, now = Date.now()) {
+  incidentWindow(target, id, from, to, now = Date.now(), { includeCarryIn = false } = {}) {
     const scope = this.scope(target);
     const { version, policy, monitoringSince } = this.workflow(target, id);
     assert.match(policy, sha256, 'Enable workflow monitoring before exporting an incident window');
     const at = date(now);
     validateIncidentWindow({ monitoringSince, from, to, at });
     const targetSha256 = scope.selected.targetSha256;
+    const earliest = includeCarryIn ? monitoringSince : from;
     const incidents = this.db.prepare(`
-      SELECT json_extract(opening.document,'$.id') AS id, json_extract(opening.document,'$.at') AS openedAt,
-        (SELECT MIN(json_extract(closing.document,'$.at')) FROM trust_incident_events closing
-          WHERE closing.scope=opening.scope AND closing.workflow=opening.workflow
-            AND json_extract(closing.document,'$.id')=json_extract(opening.document,'$.id')
-            AND json_extract(closing.document,'$.open')=0 AND json_extract(closing.document,'$.at')<=?) AS closedAt
-      FROM trust_incident_events opening
-      WHERE opening.scope=? AND opening.workflow=? AND json_extract(opening.document,'$.at')>=? AND json_extract(opening.document,'$.at')<?
-        AND json_extract(opening.document,'$.open')=1
-        AND opening.rowid=(SELECT MIN(history.rowid) FROM trust_incident_events history
-          WHERE history.scope=opening.scope AND history.workflow=opening.workflow
-            AND json_extract(history.document,'$.id')=json_extract(opening.document,'$.id'))
+      SELECT id, openedAt, closedAt FROM (
+        SELECT json_extract(opening.document,'$.id') AS id, json_extract(opening.document,'$.at') AS openedAt,
+          (SELECT MIN(json_extract(closing.document,'$.at')) FROM trust_incident_events closing
+            WHERE closing.scope=opening.scope AND closing.workflow=opening.workflow
+              AND json_extract(closing.document,'$.id')=json_extract(opening.document,'$.id')
+              AND json_extract(closing.document,'$.open')=0 AND json_extract(closing.document,'$.at')<=?) AS closedAt
+        FROM trust_incident_events opening
+        WHERE opening.scope=? AND opening.workflow=? AND json_extract(opening.document,'$.at')>=? AND json_extract(opening.document,'$.at')<?
+          AND json_extract(opening.document,'$.open')=1
+          AND opening.rowid=(SELECT MIN(history.rowid) FROM trust_incident_events history
+            WHERE history.scope=opening.scope AND history.workflow=opening.workflow
+              AND json_extract(history.document,'$.id')=json_extract(opening.document,'$.id'))
+      )
+      WHERE openedAt>=? OR closedAt IS NULL OR closedAt>?
       ORDER BY openedAt,id LIMIT ?
-    `).all(to, targetSha256, id, from, to, incidentWindowLimit + 1);
+    `).all(to, targetSha256, id, earliest, to, from, from, incidentWindowLimit + 1);
     assert.ok(incidents.length <= incidentWindowLimit, 'Choose a shorter reporting window to include every recorded incident');
     return seal({ schemaVersion: 1, kind: incidentWindowKind, targetSha256, workflow: id, version, policy,
-      monitoringSince, from, to, at, incidents }, scope.privateKey);
+      monitoringSince, from, to, at, incidents, ...(includeCarryIn && { includesCarryIn: true }) }, scope.privateKey);
   }
 
   incidentResponse(target, id, incidentId, now = Date.now()) {

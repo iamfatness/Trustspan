@@ -104,7 +104,7 @@ jobs:
           node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA" --require-cohort-readiness --require-approved-criteria
           node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA" --require-cache-evidence
           node test/control/verify-graph-source-refresh.mjs rehearsal/graph-source-refresh.json "$GITHUB_SHA" --require-ingestion-receipts
-          node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/portfolio-input.json --require-incident-windows
+          node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/portfolio-input.json --require-incident-windows --require-carry-in
           node "$RUNNER_TEMP/cli/fixtures/verify-risk-routing.mjs" rehearsal/advisory-routing "$GITHUB_SHA"
           (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json short-certificate-renewal.json process-reload-drill.json pinned-consumer-reload.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json workflow-portfolio advisory-routing)
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
@@ -276,8 +276,8 @@ jobs:
               node test/control/verify-graph-source-refresh.mjs /proof/installed-graph-source-refresh.json "$1" --require-ingestion-receipts
               node test/control/verify-recovery-scenarios.mjs /proof "$1" --require-signed-cbom --require-short-renewal --require-artifact-impact --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch
               node test/control/verify-recovery-scenarios.mjs /proof/installed-recovery-scenarios "$1" --require-signed-cbom --require-short-renewal --require-artifact-impact --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch
-              node src/trust-portfolio.mjs /proof/workflow-portfolio/portfolio-input.json --require-incident-windows
-              node src/trust-portfolio.mjs /proof/installed-workflow-portfolio/portfolio-input.json --require-incident-windows
+              node src/trust-portfolio.mjs /proof/workflow-portfolio/portfolio-input.json --require-incident-windows --require-carry-in
+              node src/trust-portfolio.mjs /proof/installed-workflow-portfolio/portfolio-input.json --require-incident-windows --require-carry-in
               node fixtures/verify-risk-routing.mjs /proof/advisory-routing "$1"
               node fixtures/verify-risk-routing.mjs /proof/installed-advisory-routing "$1"
             ' offline-verification "$GITHUB_SHA"

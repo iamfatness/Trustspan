@@ -75,8 +75,8 @@ function enroll(config, locations) {
     },
     incidentId(offset) { return trust.view(targetId, end + offset).workflows[0].incident.id; },
     incident(id, offset) { return trust.exportIncident(targetId, workflow, id, end + offset); },
-    incidentWindow(windowFrom = from, windowTo = to) {
-      return trust.incidentWindow(targetId, workflow, windowFrom, windowTo, end);
+    incidentWindow(windowFrom = from, windowTo = to, includeCarryIn = true) {
+      return trust.incidentWindow(targetId, workflow, windowFrom, windowTo, end, { includeCarryIn });
     },
     evidence(input = transitionInput) {
       return { verification: config, health: trust.healthReport(targetId, workflow, end),
@@ -96,9 +96,12 @@ try {
   const recovered = active.incidentId(-39_000);
   const earlyReport = active.incident(recovered, -39_000);
   active.check(-20_000, edge, 'MLKEM768');
+  waiting.check(-127_000, edge, 'X25519', false);
+  waiting.check(-126_000, edge, 'X25519', false);
+  const unresolved = waiting.incidentId(-126_000);
   waiting.check(-100_000, pinned, 'X25519');
   waiting.check(-10_000, edge, 'X25519MLKEM768');
-  const unresolved = waiting.incidentId(-10_000);
+  assert.equal(waiting.incidentId(-10_000), unresolved);
   const first = { ...active.evidence(), incidentWindow: active.incidentWindow(), incidents: [active.incident(recovered, 0)] };
   const second = waiting.evidence();
   second.incidentWindow = waiting.incidentWindow();
@@ -114,6 +117,9 @@ try {
   assert.deepEqual(result.coverage, { requiredPairs: 3, coveredPairs: 2, coveredPercent: 200 / 3 });
   assert.equal(result.incidents.records, 2);
   assert.equal(result.incidents.verifiedWindows, 2);
+  assert.equal(result.incidents.carryInWindows, 2);
+  assert.equal(result.incidents.openedWithinWindow, 1);
+  assert.equal(result.incidents.carriedIn, 1);
   assert.equal(result.incidents.unresolvedAtWindowEnd, 1);
   assert.equal(result.incidents.recoveredWithinWindow, 1);
   assert.equal(result.incidents.recoveryTimingSamples, 1);
@@ -131,6 +137,7 @@ try {
   assert.ok(delayedRow.transition.readiness.cohorts.find(cohort => cohort.observer === pinned[0]).reasons.includes('stale'));
   assert.equal(delayedRow.transition.approval.sha256, hash(second.transitionApproval));
   assert.equal(delayedRow.incidents[0].verifiedRecoveryAt, null);
+  assert.equal(delayedRow.incidents[0].carriedIn, true);
 
   const review = workflows => verifyWorkflowPortfolio({ ...input, workflows });
   assert.throws(() => review([first, first]), /each target and workflow only once/);
@@ -163,12 +170,25 @@ try {
   assert.equal(oneMeasured.workflows.find(row => row.target === 'checkout-west').incidents, null);
   const noOpeningsFrom = time(-5000);
   const noOpenings = verifyWorkflowPortfolio({ ...input, from: noOpeningsFrom, workflows: [
-    { verification: complete, health: first.health, incidentWindow: active.incidentWindow(noOpeningsFrom) },
-    { verification: delayed, health: second.health, incidentWindow: waiting.incidentWindow(noOpeningsFrom) },
+    { verification: complete, health: first.health, incidentWindow: active.incidentWindow(noOpeningsFrom, to, false) },
+    { verification: delayed, health: second.health, incidentWindow: waiting.incidentWindow(noOpeningsFrom, to, false) },
   ] });
   assert.equal(noOpenings.incidents.records, 0);
   assert.equal(noOpenings.incidents.verifiedWindows, 2);
   assert.ok(noOpenings.workflows.every(row => row.incidents.length === 0));
+  const closedAtStart = time(-20_000);
+  const carried = (fromTime, includeEast) => verifyWorkflowPortfolio({ ...input, from: fromTime, workflows: [
+    { verification: complete, health: first.health, incidentWindow: active.incidentWindow(fromTime),
+      incidents: includeEast ? first.incidents : [] },
+    { verification: delayed, health: second.health, incidentWindow: waiting.incidentWindow(fromTime), incidents: second.incidents },
+  ] }, Date.now(), { requireCarryIn: true });
+  assert.equal(carried(time(-30_000), true).incidents.recoveredWithinWindow, 1);
+  assert.equal(carried(time(-30_000), true).incidents.carriedIn, 2);
+  assert.equal(carried(closedAtStart, false).incidents.carriedIn, 1);
+  assert.throws(() => verifyWorkflowPortfolio({ ...input, workflows: [first,
+    { verification: delayed, health: second.health, incidentWindow: waiting.incidentWindow(from, to, false) },
+  ] }, Date.now(), { requireCarryIn: true }), /Every workflow requires signed carry-in coverage/);
+
 
   const files = input.workflows.map((row, index) => {
     const subdirectory = join(directory, String(index));
@@ -183,10 +203,10 @@ try {
   });
   const manifest = join(directory, 'portfolio-input.json');
   writeFileSync(manifest, JSON.stringify({ ...input, workflows: files }));
-  const offline = JSON.parse(execFileSync(process.execPath, ['src/trust-portfolio.mjs', manifest, '--require-incident-windows'], { encoding: 'utf8' }));
+  const offline = JSON.parse(execFileSync(process.execPath, ['src/trust-portfolio.mjs', manifest, '--require-incident-windows', '--require-carry-in'], { encoding: 'utf8' }));
   assert.deepEqual(offline, result);
   if (process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE) cpSync(directory, process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE, { recursive: true });
-  console.log('Verified signed portfolio coverage, recovery timing, and approved transition readiness across two targets with a stale cohort.');
+  console.log('Verified signed incident carry-in, recovery timing, and approved transition readiness across two targets with a stale cohort.');
 } finally {
   store.close();
   rmSync(directory, { recursive: true, force: true });

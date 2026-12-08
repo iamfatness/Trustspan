@@ -12,13 +12,17 @@ export function validateIncidentWindow({ monitoringSince, from, to, at }) {
 }
 
 export function verifyIncidentWindow(payload, scope) {
-  requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'version', 'policy', 'monitoringSince', 'from', 'to', 'at', 'incidents']);
+  const hasCarryIn = Object.hasOwn(payload, 'includesCarryIn');
+  requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'version', 'policy', 'monitoringSince', 'from', 'to', 'at', 'incidents',
+    ...(hasCarryIn ? ['includesCarryIn'] : [])]);
+  if (hasCarryIn) assert.equal(payload.includesCarryIn, true, 'Invalid incident window carry-in claim');
   assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Incident window belongs to another target');
   assert.match(payload.workflow, identifier);
   assert.match(payload.version, sha256);
   assert.match(payload.policy, sha256);
   validateIncidentWindow(payload);
   const { from, to, incidents } = payload;
+  const earliest = hasCarryIn ? payload.monitoringSince : from;
   assert.ok(Array.isArray(incidents) && incidents.length <= incidentWindowLimit, 'Invalid signed incident window size');
   const seen = new Set();
   let previous = '';
@@ -27,10 +31,11 @@ export function verifyIncidentWindow(payload, scope) {
     requireShape(incident, ['id', 'openedAt', 'closedAt']);
     assert.match(id, sha256);
     assert.ok(!seen.has(id), 'Incident window repeats a recorded incident');
-    assert.ok(isoTime(openedAt) && openedAt >= from && openedAt < to && openedAt + id > previous,
+    assert.ok(isoTime(openedAt) && openedAt >= earliest && openedAt < to && openedAt + id > previous,
       'Recorded incident opens outside the window or its order changed');
     assert.ok(closedAt === null || (isoTime(closedAt) && closedAt >= openedAt && closedAt <= to),
       'Recorded incident closes outside the window');
+    if (openedAt < from) assert.ok(closedAt === null || closedAt > from, 'Carry-in incident must be open after the window starts');
     seen.add(id);
     previous = openedAt + id;
   }
