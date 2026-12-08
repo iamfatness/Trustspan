@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
-import { hash, requireShape } from './release-state.mjs';
+import { hash, requireShape, sha256 } from './release-state.mjs';
 import { verifyIncidentMetrics } from './trust-incident-metrics.mjs';
 import { incidentWindowKind } from './trust-incident-window.mjs';
 import { verifyApprovedTransitionCoverage, verifyTransitionCoverage } from './trust-transition-coverage.mjs';
@@ -17,6 +17,33 @@ const optionalWorkflowFields = ['incidents', 'incidentWindow', 'transition', 'tr
 const isoTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) &&
   new Date(Date.parse(value)).toISOString() === value;
 
+function verifyIncidentScope(payload, coverage, incidentWindow, to) {
+  const sameRevision = check => check?.version === coverage.workflowRevision && check.policy === coverage.policy;
+  if (!incidentWindow?.includesEarlierSessions) {
+    assert.ok(payload.checks.every(sameRevision), 'Incident evidence must use the health snapshot’s workflow revision and policy');
+    if (incidentWindow) assert.ok(payload.at >= to && payload.checks.every(check => check.since === incidentWindow.monitoringSince),
+      'Incident evidence must cover the signed window in the same monitoring session');
+    return false;
+  }
+
+  assert.ok(payload.at >= to, 'Incident evidence must cover the signed window');
+  const { monitoringSince } = incidentWindow;
+  let previousSince = '';
+  for (const [index, check] of payload.checks.entries()) {
+    const { at } = payload.events[index];
+    assert.ok(isoTime(check?.since) && check.since >= previousSince && check.since <= at,
+      'Incident monitoring sessions are out of order');
+    assert.match(check.version, sha256);
+    assert.match(check.policy, sha256);
+    if (check.since === monitoringSince || (at > monitoringSince && at <= to)) {
+      assert.ok(check.since === monitoringSince && sameRevision(check),
+        'Incident checkpoint in the reporting session differs from signed workflow health');
+    }
+    previousSince = check.since;
+  }
+  return payload.checks[0].since < monitoringSince;
+}
+
 function reviewIncidents(documents, coverage, scope, { from, to }, incidentWindow, now) {
   if (documents === undefined && !incidentWindow) return null;
   if (documents === undefined) documents = [];
@@ -26,15 +53,11 @@ function reviewIncidents(documents, coverage, scope, { from, to }, incidentWindo
     const incident = verifyIncidentMetrics(document, scope, now);
     const { payload } = openSignedEnvelope(document, 'trust-incident', [scope.coordinator]);
     assert.equal(incident.workflow, coverage.workflow, 'Incident belongs to another workflow');
-    assert.ok(payload.checks.every(check => check?.version === coverage.workflowRevision && check.policy === coverage.policy),
-      'Incident evidence must use the health snapshot’s workflow revision and policy');
-    if (incidentWindow) {
-      assert.ok(payload.at >= to && payload.checks.every(check => check.since === incidentWindow.monitoringSince),
-        'Incident evidence must cover the signed window in the same monitoring session');
-    }
+    const fromEarlierSession = verifyIncidentScope(payload, coverage, incidentWindow, to);
     const carriedIn = incident.openedAt < from;
     assert.ok(incident.openedAt < to && (!carriedIn || (incidentWindow?.includesCarryIn &&
-      incident.openedAt >= incidentWindow.monitoringSince && (!incident.verifiedRecoveryAt || incident.verifiedRecoveryAt > from))),
+      (incidentWindow.includesEarlierSessions || incident.openedAt >= incidentWindow.monitoringSince) &&
+      (!incident.verifiedRecoveryAt || incident.verifiedRecoveryAt > from))),
     'Incident is outside the portfolio window');
     if (carriedIn) assert.ok(incidentWindow.incidents.some(item => item.id === incident.incident),
       'Carry-in incident is missing from the signed window');
@@ -43,6 +66,7 @@ function reviewIncidents(documents, coverage, scope, { from, to }, incidentWindo
     const recovered = Boolean(incident.verifiedRecoveryAt && incident.verifiedRecoveryAt <= to);
     return { id: incident.incident, openedAt: incident.openedAt, recovered,
       ...(incidentWindow?.includesCarryIn && { carriedIn }),
+      ...(incidentWindow?.includesEarlierSessions && { fromEarlierSession }),
       verifiedRecoveryAt: recovered ? incident.verifiedRecoveryAt : null,
       openingCutoffVerified: incident.openingCutoffVerified,
       recoveryMs: recovered && incident.openingCutoffVerified ? incident.recoveryMs : null,
@@ -91,10 +115,12 @@ function reviewWorkflow(entry, window, now) {
   return { target: scope.selected.targetId, targetSha256, environment, workflow, workflowRevision, policy,
     coverage: { ...summary, gaps },
     incidents, ...(incidentWindow && { incidentWindow: { at: incidentWindow.at, evidenceSha256: hash(entry.incidentWindow),
-      ...(incidentWindow.includesCarryIn && { includesCarryIn: true }) } }), transition };
+      ...(incidentWindow.includesCarryIn && { includesCarryIn: true }),
+      ...(incidentWindow.includesEarlierSessions && { includesEarlierSessions: true }) } }), transition };
 }
 
-export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncidentWindows = false, requireCarryIn = false } = {}) {
+export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncidentWindows = false, requireCarryIn = false,
+  requireEarlierSessions = false } = {}) {
   requireShape(packet, ['schemaVersion', 'evidenceClass', 'from', 'to', 'workflows']);
   assert.equal(packet.schemaVersion, 1, 'Unsupported portfolio input version');
   const { evidenceClass, from, to } = packet;
@@ -113,6 +139,8 @@ export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncid
   if (requireIncidentWindows) assert.equal(verifiedWindows, workflows.length, 'Every workflow requires a verified incident window');
   const carryInWindows = workflows.filter(row => row.incidentWindow?.includesCarryIn).length;
   if (requireCarryIn) assert.equal(carryInWindows, workflows.length, 'Every workflow requires signed carry-in coverage');
+  const earlierSessionWindows = workflows.filter(row => row.incidentWindow?.includesEarlierSessions).length;
+  if (requireEarlierSessions) assert.equal(earlierSessionWindows, workflows.length, 'Every workflow requires signed carry-in coverage across monitoring sessions');
   const incidents = workflows.flatMap(row => row.incidents ?? []);
   const verifiedIncidents = incidents.filter(incident => incident.recovered);
   const unresolvedInSubmittedEvidence = incidents.length - verifiedIncidents.length;
@@ -144,11 +172,13 @@ export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncid
   }
   return { schemaVersion: 1, kind: 'workflow-portfolio-review', evidenceClass, evidenceClassSource: 'reviewer-declared', window,
     coverage: { requiredPairs, coveredPairs, coveredPercent: coveredPairs * 100 / requiredPairs },
-    incidents: { reportingWorkflows: workflows.filter(row => row.incidents !== null).length, verifiedWindows, carryInWindows, records: incidents.length,
+    incidents: { reportingWorkflows: workflows.filter(row => row.incidents !== null).length, verifiedWindows, carryInWindows,
+      earlierSessionWindows, records: incidents.length,
       ...(carryInWindows > 0 && { carriedIn: incidents.filter(row => row.carriedIn).length,
         openedWithinWindow: incidents.filter(row => !row.carriedIn).length }),
+      ...(earlierSessionWindows > 0 && { fromEarlierSessions: incidents.filter(row => row.fromEarlierSession).length }),
       recoveredWithinWindow: verifiedIncidents.length, unresolvedInSubmittedEvidence,
-      unresolvedAtWindowEnd: carryInWindows === workflows.length ? unresolvedInSubmittedEvidence : null,
+      unresolvedAtWindowEnd: earlierSessionWindows === workflows.length ? unresolvedInSubmittedEvidence : null,
       recoveryTimingSamples: measuredTimes.length, medianRecoveryMs },
     transition, workflows };
 }
@@ -156,8 +186,8 @@ export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncid
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
     const [filename, ...flags] = process.argv.slice(2);
-    assert.ok(filename && flags.every(flag => ['--require-incident-windows', '--require-carry-in'].includes(flag)),
-      'Usage: node src/trust-portfolio.mjs portfolio-input.json [--require-incident-windows] [--require-carry-in]');
+    assert.ok(filename && flags.every(flag => ['--require-incident-windows', '--require-carry-in', '--require-earlier-sessions'].includes(flag)),
+      'Usage: node src/trust-portfolio.mjs portfolio-input.json [--require-incident-windows] [--require-carry-in] [--require-earlier-sessions]');
     const manifest = resolve(filename);
     const directory = dirname(manifest);
     const read = file => JSON.parse(readFileSync(resolve(directory, file), 'utf8'));
@@ -174,7 +204,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     });
     const requireIncidentWindows = flags.includes('--require-incident-windows');
     const requireCarryIn = flags.includes('--require-carry-in');
-    console.log(JSON.stringify(verifyWorkflowPortfolio({ ...packet, workflows }, Date.now(), { requireIncidentWindows, requireCarryIn }), null, 2));
+    const requireEarlierSessions = flags.includes('--require-earlier-sessions');
+    console.log(JSON.stringify(verifyWorkflowPortfolio({ ...packet, workflows }, Date.now(), { requireIncidentWindows, requireCarryIn, requireEarlierSessions }), null, 2));
   } catch (error) {
     console.error(error.message.split('\n')[0]);
     process.exitCode = 2;

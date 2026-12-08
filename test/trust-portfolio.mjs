@@ -65,10 +65,11 @@ function enroll(config, locations, supportGroup) {
   trust.monitor(targetId, workflow, 'fixture-operator', { version, policy }, start);
   const transitionApproval = approveTransitionCriteria({ schemaVersion: 1, evidenceClass: 'fixture', workflow, version, policy,
     monitoringSince: new Date(start).toISOString(), from, to, selections, criteria }, verificationScope(config), approval.privateKey, start);
+  let activePolicy = policy;
   return {
     check(offset, [vantage, observer], group, passing = true) {
       const document = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: config.trust.targetSha256,
-        workflow, version, path: path.id, policy, lane: 'live', vantage, observedAt: time(offset),
+        workflow, version, path: path.id, policy: activePolicy, lane: 'live', vantage, observedAt: time(offset),
         identitySha256: hash('fixture-checkout-leaf'), trust: 'accepted', operation: passing ? 'passed' : 'failed',
         detail: passing ? 'Fixture checkout acknowledged' : 'Fixture checkout acknowledgment failed',
         transport: { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', keyExchange: group,
@@ -78,6 +79,10 @@ function enroll(config, locations, supportGroup) {
     },
     incidentId(offset) { return trust.view(targetId, end + offset).workflows[0].incident.id; },
     incident(id, offset) { return trust.exportIncident(targetId, workflow, id, end + offset); },
+    switchPolicy(nextPolicy, offset) {
+      trust.monitor(targetId, workflow, 'fixture-operator', { version, policy: nextPolicy }, end + offset);
+      activePolicy = nextPolicy;
+    },
     health(offset = 0) { return trust.healthReport(targetId, workflow, end + offset); },
     incidentWindow(windowFrom = from, windowTo = to, includeCarryIn = true) {
       return trust.incidentWindow(targetId, workflow, windowFrom, windowTo, Math.max(end, Date.parse(windowTo)), { includeCarryIn });
@@ -122,6 +127,7 @@ try {
   assert.equal(result.incidents.records, 2);
   assert.equal(result.incidents.verifiedWindows, 2);
   assert.equal(result.incidents.carryInWindows, 2);
+  assert.equal(result.incidents.earlierSessionWindows, 2);
   assert.equal(result.incidents.openedWithinWindow, 1);
   assert.equal(result.incidents.carriedIn, 1);
   assert.equal(result.incidents.unresolvedAtWindowEnd, 1);
@@ -225,29 +231,100 @@ try {
     { verification: delayed, health: second.health, incidentWindow: waiting.incidentWindow(from, to, false) },
   ] }, Date.now(), { requireCarryIn: true }), /Every workflow requires signed carry-in coverage/);
 
+  const revisedPolicy = hash('replacement portfolio policy');
+  active.check(1_500, edge, 'MLKEM768', false);
+  active.check(1_501, edge, 'MLKEM768', false);
+  const carriedAcrossPolicy = active.incidentId(1_501);
+  active.switchPolicy(revisedPolicy, 1_600);
+  const afterSwitch = toOffset => {
+    const windowFrom = time(1_620);
+    const windowTo = time(toOffset);
+    return { ...input, from: windowFrom, to: windowTo, workflows: [
+      { verification: complete, health: active.health(toOffset), incidentWindow: active.incidentWindow(windowFrom, windowTo),
+        incidents: [active.incident(carriedAcrossPolicy, toOffset)] },
+      { verification: delayed, health: waiting.health(toOffset), incidentWindow: waiting.incidentWindow(windowFrom, windowTo) },
+    ] };
+  };
+  const whilePending = afterSwitch(1_800);
+  const carryInAcrossPolicy = verifyWorkflowPortfolio(whilePending, Date.now(), { requireEarlierSessions: true });
+  assert.equal(carryInAcrossPolicy.incidents.earlierSessionWindows, 2);
+  assert.equal(carryInAcrossPolicy.incidents.carriedIn, 1);
+  assert.equal(carryInAcrossPolicy.incidents.fromEarlierSessions, 1);
+  assert.equal(carryInAcrossPolicy.incidents.unresolvedAtWindowEnd, 1);
+  const pending = carryInAcrossPolicy.workflows.find(row => row.target === 'checkout-east');
+  assert.equal(pending.policy, revisedPolicy);
+  assert.equal(pending.incidents[0].fromEarlierSession, true);
+  assert.throws(() => verifyWorkflowPortfolio({ ...whilePending, workflows: [
+    { ...whilePending.workflows[0], incidents: [] }, whilePending.workflows[1],
+  ] }), /incident exports differ from the signed window/);
 
-  const files = input.workflows.map((row, index) => {
-    const subdirectory = join(directory, String(index));
-    mkdirSync(subdirectory);
-    for (const [name, document] of Object.entries({ verification: row.verification, health: row.health,
-      transition: row.transition, transitionApproval: row.transitionApproval, incident: row.incidents[0], incidentWindow: row.incidentWindow })) {
-      writeFileSync(join(subdirectory, name + '.json'), JSON.stringify(document));
-    }
-    const file = name => String(index) + '/' + name + '.json';
-    return { verification: file('verification'), health: file('health'), transition: file('transition'),
-      transitionApproval: file('transitionApproval'), incidents: [file('incident')], incidentWindow: file('incidentWindow') };
+  active.check(2_100, edge, 'MLKEM768');
+  const afterRecovery = afterSwitch(2_200);
+  const verifiedAcrossPolicy = verifyWorkflowPortfolio(afterRecovery, Date.now(), { requireEarlierSessions: true });
+  assert.equal(verifiedAcrossPolicy.incidents.fromEarlierSessions, 1);
+  assert.equal(verifiedAcrossPolicy.incidents.recoveredWithinWindow, 1);
+  assert.equal(verifiedAcrossPolicy.incidents.unresolvedAtWindowEnd, 0);
+  assert.equal(verifiedAcrossPolicy.incidents.medianRecoveryMs, 599);
+  const recoveredAfterCutoff = verifyWorkflowPortfolio({ ...whilePending, workflows: [
+    { ...whilePending.workflows[0], incidents: afterRecovery.workflows[0].incidents }, whilePending.workflows[1],
+  ] }, Date.now(), { requireEarlierSessions: true });
+  assert.equal(recoveredAfterCutoff.incidents.recoveredWithinWindow, 0);
+  assert.equal(recoveredAfterCutoff.incidents.unresolvedAtWindowEnd, 1);
+
+  const { payload: wrongRecovery } = openSignedEnvelope(afterRecovery.workflows[0].incidents[0], 'trust-incident',
+    [verificationScope(complete).coordinator]);
+  const { checks } = wrongRecovery;
+  checks.at(-1).policy = policy;
+  const recoveryProbe = checks.at(-1).paths[0].locations[0];
+  const { payload: oldPolicyProbe } = openSignedEnvelope(recoveryProbe.evidence, 'workflow-check', verificationScope(complete).trust.evidenceKeys);
+  recoveryProbe.evidence = seal({ ...oldPolicyProbe, policy }, east.privateKey);
+  assert.throws(() => verifyWorkflowPortfolio({ ...afterRecovery, workflows: [
+    { ...afterRecovery.workflows[0], incidents: [seal(wrongRecovery, coordinator.privateKey)] }, afterRecovery.workflows[1],
+  ] }), /reporting session differs from signed workflow health/);
+
+  const archivedWindows = input.workflows.map(row => {
+    const { payload } = openSignedEnvelope(row.incidentWindow, 'workflow-incident-window', [verificationScope(row.verification).coordinator]);
+    delete payload.includesEarlierSessions;
+    return { ...row, incidentWindow: seal(payload, coordinator.privateKey) };
   });
-  const manifest = join(directory, 'portfolio-input.json');
-  writeFileSync(manifest, JSON.stringify({ ...input, workflows: files }));
-  const offline = JSON.parse(execFileSync(process.execPath, ['src/trust-portfolio.mjs', manifest, '--require-incident-windows', '--require-carry-in'], { encoding: 'utf8' }));
+  const sameSessionOnly = verifyWorkflowPortfolio({ ...input, workflows: archivedWindows });
+  assert.equal(sameSessionOnly.incidents.carryInWindows, 2);
+  assert.equal(sameSessionOnly.incidents.unresolvedAtWindowEnd, null);
+  assert.throws(() => verifyWorkflowPortfolio({ ...input, workflows: archivedWindows }, Date.now(), { requireEarlierSessions: true }),
+    /requires signed carry-in coverage across monitoring sessions/);
+
+  function writePacket(packet, name) {
+    const files = packet.workflows.map(({ incidents, ...row }, index) => {
+      const folder = name + '-' + index;
+      mkdirSync(join(directory, folder));
+      const write = (label, document) => {
+        const relative = folder + '/' + label + '.json';
+        writeFileSync(join(directory, relative), JSON.stringify(document));
+        return relative;
+      };
+      return { ...Object.fromEntries(Object.entries(row).map(([label, document]) => [label, write(label, document)])),
+        ...(incidents && { incidents: incidents.map((document, index) => write('incident-' + index, document)) }) };
+    });
+    const manifest = join(directory, name + '.json');
+    writeFileSync(manifest, JSON.stringify({ ...packet, workflows: files }));
+    return { manifest, files };
+  }
+  const offlineReview = (manifest, ...flags) => JSON.parse(execFileSync(process.execPath,
+    ['src/trust-portfolio.mjs', manifest, ...flags], { encoding: 'utf8' }));
+  const { manifest, files } = writePacket(input, 'portfolio-input');
+  const offline = offlineReview(manifest, '--require-incident-windows', '--require-carry-in', '--require-earlier-sessions');
   assert.deepEqual(offline, result);
   const incomplete = join(directory, 'incomplete-portfolio-input.json');
   const { verification: lateVerification, health: lateHealth } = files[1];
   writeFileSync(incomplete, JSON.stringify({ ...input, workflows: [files[0], { verification: lateVerification, health: lateHealth }] }));
-  const incompleteReview = JSON.parse(execFileSync(process.execPath, ['src/trust-portfolio.mjs', incomplete], { encoding: 'utf8' }));
+  const incompleteReview = offlineReview(incomplete);
   assert.deepEqual(incompleteReview, oneMeasured);
+  const crossSessionOpen = writePacket(whilePending, 'cross-session-open');
+  const crossSessionRecovered = writePacket(afterRecovery, 'cross-session-recovered');
+  assert.deepEqual(offlineReview(crossSessionOpen.manifest, '--require-earlier-sessions'), carryInAcrossPolicy);
+  assert.deepEqual(offlineReview(crossSessionRecovered.manifest, '--require-earlier-sessions'), verifiedAcrossPolicy);
   if (process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE) cpSync(directory, process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE, { recursive: true });
-  console.log('Verified support ownership, complete and partial incident windows, recovery timing, and approved transition readiness across two targets.');
+  console.log('Verified carry-in through a policy change, complete and partial incident windows, recovery timing, and transition readiness across two targets.');
 } finally {
   store.close();
   rmSync(directory, { recursive: true, force: true });

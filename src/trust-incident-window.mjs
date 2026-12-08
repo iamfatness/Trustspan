@@ -13,16 +13,18 @@ export function validateIncidentWindow({ monitoringSince, from, to, at }) {
 
 export function verifyIncidentWindow(payload, scope) {
   const hasCarryIn = Object.hasOwn(payload, 'includesCarryIn');
+  const hasEarlierSessions = Object.hasOwn(payload, 'includesEarlierSessions');
   requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'version', 'policy', 'monitoringSince', 'from', 'to', 'at', 'incidents',
-    ...(hasCarryIn ? ['includesCarryIn'] : [])]);
+    ...(hasCarryIn ? ['includesCarryIn'] : []), ...(hasEarlierSessions ? ['includesEarlierSessions'] : [])]);
   if (hasCarryIn) assert.equal(payload.includesCarryIn, true, 'Invalid incident window carry-in claim');
+  if (hasEarlierSessions) assert.ok(hasCarryIn && payload.includesEarlierSessions === true, 'Earlier session coverage requires carry-in');
   assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Incident window belongs to another target');
   assert.match(payload.workflow, identifier);
   assert.match(payload.version, sha256);
   assert.match(payload.policy, sha256);
   validateIncidentWindow(payload);
   const { from, to, incidents } = payload;
-  const earliest = hasCarryIn ? payload.monitoringSince : from;
+  const earliest = hasEarlierSessions ? '' : hasCarryIn ? payload.monitoringSince : from;
   assert.ok(Array.isArray(incidents) && incidents.length <= incidentWindowLimit, 'Invalid signed incident window size');
   const seen = new Set();
   let previous = '';
