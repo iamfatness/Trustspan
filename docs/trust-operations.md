@@ -1244,6 +1244,8 @@ A failed refresh leaves the last accepted topology visible with stale coverage. 
 
 Directed impact reports keep retained connector relationships visible with Unknown evidence and the discovery coverage gap. A relationship can still be confirmed by independent current evidence. A synthetic monitor's configured ingress is a declaration, with the enrolled monitor ID in the signed report. Request traces and qualifying workflow checks provide their own evidence.
 
+If the coordinator cannot read the stored integration credentials, the report marks retained topology stale with `credentials-unavailable`. Enrolled reviewers can still export signed discovery, workflow, impact, and incident evidence. The coordinator continues accepting signed observations and queues incident notices until it can read the configured destinations. Restore the original integration storage key to resume delivery. [Coordinator backup and restore](coordinator-backup.md)
+
 Select **Download signed discovery health** as an enrolled target reviewer or operator. Use the target's independently supplied verification configuration.
 
 ```sh

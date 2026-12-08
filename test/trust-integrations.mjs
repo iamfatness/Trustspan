@@ -17,6 +17,7 @@ const discoveries = [];
 const attempts = [];
 const inFlight = new Map();
 let writable = true;
+let blocked;
 const workerDatabase = new DatabaseSync(':memory:');
 const workerTrust = new TrustOperations(workerDatabase, new Map(targets.map(id => [id, { selected: { targetSha256: id } }])));
 const worker = discoveryWorker({
@@ -40,7 +41,7 @@ const worker = discoveryWorker({
       inFlight.delete(target);
     }
   },
-}, () => targets, () => config, () => writable,
+}, () => targets, target => target === blocked ? { ...config, credentialsUnavailable: true } : config, () => writable,
 async () => ({ topology: [], spans: [], cmdb: [], relationships: [] }));
 
 await worker.tick();
@@ -65,6 +66,15 @@ await setImmediate();
 due.add('sandbox');
 await assert.rejects(worker.tick(), /notification dispatch deferred/);
 assert.equal(attempts.at(-1), 'sandbox', 'A dispatch error must not starve another target');
+
+blocked = 'south';
+due.add(blocked);
+const beforeLoss = scans.length;
+await worker.tick();
+assert.ok(scans.slice(beforeLoss).includes(blocked), 'Monitoring continues for the target with unavailable credentials');
+assert.equal(attempts.slice(4).includes(blocked), false, 'Notification delivery remains queued without credentials');
+assert.deepEqual(worker.status(blocked).coverage, { status: 'stale', reason: 'credentials-unavailable' });
+await assert.rejects(worker.refresh(blocked), /Restore the integration storage key/);
 
 writable = false;
 for (const gate of inFlight.values()) gate.resolve();

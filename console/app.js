@@ -1978,7 +1978,7 @@ function paintTrustHealth(targets, rollouts, availableReleases) {
     const section = put(list, 'section', '', 'trust-target');
     const heading = put(section, 'div', '', 'title-row trust-heading');
     put(heading, 'h2', row.target);
-    if (role === 'operator' && row.discovery.configured) {
+    if (role === 'operator' && row.discovery.configured && !row.discovery.credentialsUnavailable) {
       const discover = put(heading, 'form', '');
       trustAction(discover, 'Refresh discovery', credential => request('/' + row.target + '/discover', credential, {}, workflowRoute));
     }

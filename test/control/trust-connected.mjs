@@ -336,9 +336,11 @@ try {
       TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: randomBytes(32).toString('hex'), TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS: origin,
       FIXTURE_DT_ID: 'fixture-dt', FIXTURE_SN_ID: 'fixture-sn', FIXTURE_SECRET: 'fixture-only', FIXTURE_WEBHOOK_TOKEN: 'fixture-webhook' },
   };
-  async function startCoordinator() {
+  async function startCoordinator(storageKey = coordinatorOptions.env.TRUSTSPAN_INTEGRATIONS_STORAGE_KEY) {
     stderr = '';
-    child = spawn(process.execPath, ['src/release-server.mjs', config, files('state.sqlite')], coordinatorOptions);
+    child = spawn(process.execPath, ['src/release-server.mjs', config, files('state.sqlite')], {
+      ...coordinatorOptions, env: { ...coordinatorOptions.env, TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: storageKey },
+    });
     childExit = once(child, 'exit');
     child.stderr.on('data', value => { stderr += value; });
     await until('coordinator', async () => (await fetch(base + '/health').catch(() => null))?.ok);
@@ -2413,7 +2415,7 @@ try {
   const discoveryExport = root + '/discovery-health';
   const getDiscovery = () => read(reviewerAccess, discoveryExport);
   const discoveryReports = {};
-  async function captureDiscoveryImpact(status) {
+  async function captureDiscoveryImpact(status, staleReason = 'refresh-failed') {
     const view = await read(reviewerAccess, graphRoute + '/graph' + graphQuery);
     const archive = view.nodes.find(node => node.ref === 'SERVICE-receipt-archive');
     assert.ok(archive, 'The retained topology must include the trace-only dependency');
@@ -2425,7 +2427,7 @@ try {
     const sources = payload.graph.edges.filter(edge => edge.to === archive.id).flatMap(edge => edge.sources);
     assert.ok(sources.some(source => source.name === 'trace' && source.status === status));
     if (status === 'unknown') {
-      assert.deepEqual(reviewed.discoveryCoverage, { status: 'stale', reason: 'refresh-failed' });
+      assert.deepEqual(reviewed.discoveryCoverage, { status: 'stale', reason: staleReason });
       assert.equal(payload.result.matches.find(match => match.node.id === archive.id).confidence, 'unknown');
       assert.ok(payload.graph.edges.some(edge => edge.sources.some(source => source.kind === 'manual' && source.status === 'declared')));
     }
@@ -2478,6 +2480,61 @@ try {
   discoveryReports['synthetic-impact'] = syntheticImpact;
   assert.equal(restoredDiscovery.failure.at, failedDiscovery.failure.at);
   assert.notEqual(restoredDiscovery.success.snapshotSha256, baselineDiscovery.success.snapshotSha256);
+  child.kill();
+  await childExit;
+  await startCoordinator(randomBytes(32).toString('hex'));
+  discoveryReports['storage-key-unavailable'] = await getDiscovery();
+  const keyUnavailable = verifyTrustExport(discoveryReports['storage-key-unavailable'], discoveryKind, verifying);
+  assert.deepEqual(keyUnavailable.coverage, { status: 'stale', reason: 'credentials-unavailable' });
+  assert.deepEqual(keyUnavailable.success, restoredDiscovery.success);
+  assert.deepEqual(keyUnavailable.failure, restoredDiscovery.failure);
+  const lockedView = await read(reviewerAccess, root);
+  assert.equal(lockedView.discovery.configured, true);
+  assert.ok(lockedView.workflows.some(item => item.id === partnerWorkflowId));
+  const lockedSettings = await (await setup('integrations', 'operator')).json();
+  assert.equal(lockedSettings.credentialsUnavailable, true);
+  assert.deepEqual(lockedSettings.credentials, []);
+  assert.equal((await request(access, root + '/discover', {})).status, 409);
+  assert.equal((await setup('discover', 'operator', {})).status, 409);
+  discoveryReports['storage-key-impact'] = await captureDiscoveryImpact('unknown', 'credentials-unavailable');
+  const existingRecovery = await read(reviewerAccess, root + '/' + partnerWorkflowId + '/incident-export?id=' + incidentIdForPartner);
+  assert.equal(verifyTrustExport(existingRecovery, 'trust-incident', verifying).recoveryVerified, true);
+
+  await partnerApi('check', await probeInternal());
+  await partnerApi('check', await probeGateway());
+  await (await submitOrder(controlPath, 'control-partner'))();
+  await (await submitOrder(partnerPath, 'replacement-partner'))();
+  assert.equal(verifyHealth(await partnerApi('health-export')).status, 'healthy');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await delay(5);
+    await partnerApi('check', await partnerProbe(partnerPath, badOrigin + '/partner-orders', { correlateOutcome: true }));
+  }
+  const lockedIncident = verifyHealth(await partnerApi('health-export')).incident;
+  assert.equal(lockedIncident.open, true);
+  await (await submitOrder(partnerPath, 'replacement-partner'))();
+  const lockedIncidentExport = () => read(reviewerAccess, root + '/' + partnerWorkflowId + '/incident-export?id=' + lockedIncident.id);
+  await delay(1100);
+  discoveryReports['storage-key-queued-incident'] = await lockedIncidentExport();
+  assert.equal(verifyTrustExport(discoveryReports['storage-key-queued-incident'], 'trust-incident', verifying).recoveryVerified, true);
+  const queued = openSignedEnvelope(discoveryReports['storage-key-queued-incident'], 'trust-incident', [verifying.coordinator]).payload.deliveries;
+  assert.deepEqual(queued.map(delivery => delivery.kind), ['trust-incident-opened', 'trust-incident-recovered']);
+  assert.ok(queued.every(delivery => delivery.deliveredAt === null && !delivery.acceptedDestinations));
+
+  child.kill();
+  await childExit;
+  await startCoordinator();
+  discoveryReports['storage-key-restored'] = await getDiscovery();
+  const keyRestored = verifyTrustExport(discoveryReports['storage-key-restored'], discoveryKind, verifying);
+  assert.deepEqual(keyRestored.coverage, { status: 'current', reason: null });
+  assert.deepEqual(keyRestored.success, keyUnavailable.success);
+  discoveryReports['storage-key-delivered-incident'] = await until('queued incident delivery after restoring the storage key', async () => {
+    const evidence = await lockedIncidentExport();
+    const { payload } = openSignedEnvelope(evidence, 'trust-incident', [verifying.coordinator]);
+    if (!payload.deliveries.every(delivery => delivery.deliveredAt)) return null;
+    assert.deepEqual(payload.deliveries.map(delivery => delivery.id), queued.map(delivery => delivery.id));
+    return evidence;
+  });
+  assert.equal(verifyTrustExport(discoveryReports['storage-key-delivered-incident'], 'trust-incident', verifying).recoveryVerified, true);
   if (process.env.TRUSTSPAN_DISCOVERY_HEALTH_EVIDENCE) {
     const directory = process.env.TRUSTSPAN_DISCOVERY_HEALTH_EVIDENCE;
     mkdirSync(directory, { recursive: true });
