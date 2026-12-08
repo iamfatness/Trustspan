@@ -103,6 +103,14 @@ The clean Helm installation exercises an owned issuer with a predecessor and suc
 node test/control/staging-identity-rotation.mjs verify installed-identity-rotation.json "$(cat SOURCE_COMMIT)"
 ```
 
+## Verify recovery after a failed Helm upgrade
+
+An isolated owned deployment opens a checkout incident, records operator response actions, and exports its signed journal. The next Helm revision fails to become ready because its OIDC key cache setting is invalid. After Helm rollback, a fresh pod uses the same persistent claim and serves the original signed journal and open incident. The incident remains open after transport returns and closes after a signed application acknowledgment. [Installation and upgrade](coordinator-install.md) · [Production administration acceptance](next-major-release-plan.md#enterprise-maturity-work)
+
+```sh
+node test/control/coordinator-upgrade.mjs verify-rollback installed-failed-upgrade.json "$(cat SOURCE_COMMIT)"
+```
+
 ## Verify discovery freshness
 
 The `discovery-health` fixture in the release evidence shows successful Dynatrace and ServiceNow discovery, a trace outage with partial coverage, a ServiceNow outage with stale retained topology, the same stale topology after restarting the coordinator, and a successful refresh. The impact reports follow a trace-only dependency through loss and restoration of discovery coverage. A separate signed report verifies the declared ingress from an enrolled synthetic monitor. [Discovery health in the console](trust-operations.md#verify-discovery-freshness-offline)
