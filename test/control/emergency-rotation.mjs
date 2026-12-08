@@ -219,8 +219,52 @@ try {
   const mismatchedAfter = [{ ...after[0], cbom: seal(mismatchedCbom, east.scope.privateKey) }, after[1]];
   assert.throws(() => verifyEmergencyRotation({ ...rotation, after: mismatchedAfter }, source, { requireSignedCbom: true }),
     /Inventory path certificate differs from the signed observation/);
+
+  const policy = hash('planned regional candidate');
+  const retiredIdentity = hash('planned regional predecessor');
+  for (const ctx of fixture) {
+    ctx.policy = policy;
+    ctx.retired = retiredIdentity;
+    now++;
+    prepare(ctx, ctx.names);
+  }
+  const waveConsumerTargets = Object.fromEntries(fixture.map(ctx =>
+    [ctx.id, Object.fromEntries(ctx.names.map(name => [name, ctx.replacement]))]));
+  const planned = rollouts.create(east.id, 'checkout', operator, { version: east.workflow.version,
+    policy, since: at(), waves: fixture.map(ctx => ctx.release), retiredIdentity, waveConsumerTargets }, now);
+  assert.throws(() => submit(east, 'promote', {}), /rotation-east needs passing shadow/);
+  probe(east, 'rehearsal');
+  for (const consumer of east.names) stages(east, 'rehearsal', consumer);
+  submit(east, 'promote', {});
+  apply(east);
+  probe(east, 'live');
+  for (const consumer of east.names) stages(east, 'live', consumer);
+  assert.throws(() => submit(west, 'promote', {}), /rotation-west needs passing shadow/);
+  const destinationHold = rollouts.export(planned.id, operator, now);
+  assert.equal(verifyTrustExport(destinationHold, 'trust-rollout', east.scope, scopes, now).status, 'held');
+  probe(west, 'rehearsal');
+  stages(west, 'rehearsal', west.names[0]);
+  submit(west, 'promote', {});
+  apply(west);
+  assert.throws(() => rollouts.complete(planned.id, operator, now), /Fresh post-cutover/);
+  const completionHold = rollouts.export(planned.id, operator, now);
+  assert.equal(verifyTrustExport(completionHold, 'trust-rollout', east.scope, scopes, now).status, 'awaiting-final-evidence');
+  probe(west, 'live');
+  stages(west, 'live', west.names[0]);
+  assert.equal(rollouts.complete(planned.id, operator, now).status, 'complete');
+  const plannedCompletion = rollouts.export(planned.id, operator, now);
+  const verified = verifyTrustExport(plannedCompletion, 'trust-rollout', east.scope, scopes, now);
+  assert.equal(verified.waveTargetsVerified, 2);
+  assert.equal(verified.retired, true);
+  const misrouted = openSignedEnvelope(plannedCompletion, 'trust-rollout', [east.scope.coordinator]).payload;
+  const westDecision = openSignedEnvelope(misrouted.promotionDecisions[1], 'trust-wave-decision', [east.scope.coordinator]).payload;
+  westDecision.shadow = westDecision.preceding[0];
+  misrouted.promotionDecisions[1] = seal(westDecision, east.scope.privateKey);
+  assert.throws(() => verifyTrustExport(seal(misrouted, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now), /rotation-west/);
+  rotation.plannedRollout = { evidenceClass: 'fixture', destinationHold, completionHold, completed: plannedCompletion };
+  verifyEmergencyRotation(rotation, source, { requireSignedCbom: true, requireScopedWaves: true });
   if (process.env.TRUSTSPAN_ROTATION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ROTATION_EVIDENCE, JSON.stringify(rotation, null, 2) + '\n');
-  console.log('Emergency rotation verified scoped and expiring approval, changing exposure, independent target gates, hard holds, and offline retirement.');
+  console.log('Emergency and planned rotation verified independent target gates, hard holds, post-cutover checks, and offline retirement.');
 } finally {
   store.close();
 }

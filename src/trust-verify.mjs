@@ -543,6 +543,12 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     return { kind, workflow: payload.workflow, status: payload.state, incident: payload.incident, at: payload.at };
   }
   assert.equal(payload.scope, scope.selected.targetSha256);
+  const scopedWaves = payload.waves.some(wave => wave.workflowBinding);
+  if (scopedWaves) {
+    assert.ok(!payload.emergency && payload.waves.length >= 2 && new Set(payload.waves.map(wave => wave.target)).size === payload.waves.length);
+    assert.equal(payload.target, payload.waves[0].target);
+    assert.equal(payload.version, payload.waves[0].workflowBinding?.version);
+  }
   if (payload.emergency) {
     assert.ok(payload.waves.length >= 2 && new Set(payload.waves.map(wave => wave.target)).size === payload.waves.length);
     assert.equal(payload.target, payload.waves[0].target);
@@ -554,16 +560,31 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   assert.equal(payload.waves.length, payload.promotionDecisions.length);
   const confirmed = [];
   const usedExceptions = [];
-  function verifyRotationProof(proof, wave, at, lane, since, baseline = false) {
+  function verifyBoundWave(wave, enrolled) {
+    if (!scopedWaves) return;
+    const binding = wave.workflowBinding;
+    requireShape(binding, ['targetSha256', 'version', 'policy', 'retiredIdentity', 'consumerTargets']);
+    assert.equal(binding.targetSha256, enrolled.selected.targetSha256);
+    assert.match(binding.version, /^[a-f0-9]{64}$/);
+    assert.equal(binding.policy, payload.policy);
+    assert.equal(binding.retiredIdentity, payload.retiredIdentity);
+    assert.ok(binding.consumerTargets && typeof binding.consumerTargets === 'object' && !Array.isArray(binding.consumerTargets));
+    for (const replacement of Object.values(binding.consumerTargets)) {
+      assert.match(replacement, /^[a-f0-9]{64}$/);
+      assert.notEqual(replacement, binding.retiredIdentity);
+    }
+  }
+  function verifyWaveProof(proof, wave, at, lane, since, baseline = false) {
+    const binding = wave.rotation ?? wave.workflowBinding;
     const enrolled = waveScopes.get(wave.target);
     assert.ok(enrolled, 'Supply trusted verification for ' + wave.target);
     assert.equal(proof.target, wave.target);
     assert.equal(proof.targetSha256, enrolled.selected.targetSha256);
-    assert.equal(proof.targetSha256, wave.rotation.targetSha256);
+    assert.equal(proof.targetSha256, binding.targetSha256);
     assert.equal(proof.workflow, payload.workflowId);
-    assert.equal(proof.version, wave.rotation.version);
-    if (!baseline) assert.equal(proof.policy, wave.rotation.policy);
-    else assert.notEqual(proof.policy, wave.rotation.policy);
+    assert.equal(proof.version, binding.version);
+    if (!baseline) assert.equal(proof.policy, binding.policy);
+    else assert.notEqual(proof.policy, binding.policy);
     assert.match(proof.policy, /^[a-f0-9]{64}$/);
     assert.equal(proof.lane, lane);
     assert.equal(proof.at, at);
@@ -577,16 +598,39 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     const context = { ...proof, requiredLocations: evidence.requiredLocations,
       requiredDecisions: evidence.requiredDecisions, requiredOutcomes: evidence.requiredOutcomes };
     verifyPaths(evidence.paths, enrolled, context);
-    assert.equal(evidence.state, summaryState(evidence.paths), 'Emergency workflow state disagrees with path evidence');
-    if (!baseline && Object.keys(wave.rotation.consumerTargets).length) {
-      verifyConsumerProof(consumerProof, wave.rotation.consumerTargets, evidence.paths, enrolled, context);
+    assert.equal(evidence.state, summaryState(evidence.paths), 'Wave workflow state disagrees with path evidence');
+    if (!baseline && Object.keys(binding.consumerTargets).length) {
+      verifyConsumerProof(consumerProof, binding.consumerTargets, evidence.paths, enrolled, context);
     } else assert.equal(consumerProof, null);
+  }
+  function verifyDestinationGate(decision, wave) {
+    const since = (payload.recoveries ?? []).filter(item => item.position === wave.position && item.replacedAt <= decision.at)
+      .reduce((latest, item) => item.recoveredAt > latest ? item.recoveredAt : latest, payload.since);
+    verifyWaveProof(decision.shadow, wave, decision.at, 'rehearsal', since);
+    assert.equal(decision.shadow.evidence.state, 'healthy', 'Destination rehearsal failed');
+    const retired = (wave.rotation ?? wave.workflowBinding).retiredIdentity;
+    if (retired !== null) assert.ok(verifiedRetirement(decision.shadow.evidence.paths, retired),
+      'Destination rehearsal retirement test failed');
+    if (decision.baseline) {
+      verifyWaveProof(decision.baseline, wave, decision.at, 'live', decision.baseline.since, true);
+      assert.equal(decision.baseline.evidence.state, 'healthy', 'Destination baseline workflow failed');
+    }
+    assert.equal(decision.preceding.length, wave.position, 'Preceding live evidence is missing');
+    for (const [index, proof] of decision.preceding.entries()) {
+      const earlier = confirmed[index];
+      const previous = payload.waves[index];
+      assert.equal(earlier.status, 'verified');
+      verifyWaveProof(proof, previous, decision.at, 'live', earlier.timeline.at(-1).at);
+      assert.ok(compliantRotationLive(proof, (previous.rotation ?? previous.workflowBinding).retiredIdentity),
+        'Preceding recovery or retirement is unverified');
+    }
   }
   function verifyWave(wave, document, release) {
     if (release.artifact) {
       assert.equal(release.artifact.workflow.id, payload.workflowId, 'Artifact is bound to another rollout workflow');
       if (wave.target === payload.target) assert.equal(release.artifact.workflow.version, payload.version, 'Artifact workflow revision changed');
       if (payload.emergency) assert.equal(release.artifact.workflow.version, wave.rotation.version);
+      if (scopedWaves) assert.equal(release.artifact.workflow.version, wave.workflowBinding.version);
     }
     const promoted = release.timeline.find(event => event.action === 'promote');
     if (!document) {
@@ -599,26 +643,16 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.equal(decision.proposalSha256, wave.proposalSha256);
     assert.equal(decision.position, wave.position);
     assert.equal(decision.at, promoted?.at);
+    if (scopedWaves) {
+      verifyDestinationGate(decision, wave);
+      assert.ok(!decision.shadow.consumerProof || decision.shadow.consumerProof.every(row => row.status === 'ready'),
+        'A destination consumer did not verify the replacement in rehearsal');
+      return;
+    }
     if (payload.emergency) {
       assert.notEqual(decision.approvedOrder.actor, payload.actor, 'The emergency order must be approved independently');
       verifyRotationAuthorization(decision.approvedOrder, orderRequest(payload), scope, decision.at);
-      const since = (payload.recoveries ?? []).filter(item => item.position === wave.position && item.replacedAt <= decision.at)
-        .reduce((latest, item) => item.recoveredAt > latest ? item.recoveredAt : latest, payload.since);
-      verifyRotationProof(decision.shadow, wave, decision.at, 'rehearsal', since);
-      assert.equal(decision.shadow.evidence.state, 'healthy', 'Emergency shadow workflow failed');
-      assert.ok(verifiedRetirement(decision.shadow.evidence.paths, wave.rotation.retiredIdentity), 'Emergency shadow retirement test failed');
-      if (decision.baseline) {
-        verifyRotationProof(decision.baseline, wave, decision.at, 'live', decision.baseline.since, true);
-        assert.equal(decision.baseline.evidence.state, 'healthy', 'Emergency baseline workflow failed');
-      }
-      assert.equal(decision.preceding.length, wave.position, 'Preceding live evidence is missing');
-      for (const [index, proof] of decision.preceding.entries()) {
-        const earlier = confirmed[index];
-        const previous = payload.waves[index];
-        assert.equal(earlier.status, 'verified');
-        verifyRotationProof(proof, previous, decision.at, 'live', earlier.timeline.at(-1).at);
-        assert.ok(compliantRotationLive(proof, previous.rotation.retiredIdentity), 'Preceding recovery or retirement is unverified');
-      }
+      verifyDestinationGate(decision, wave);
       if (rotationExposures(decision.shadow.consumerProof).length) {
         assert.ok(decision.exception, 'Emergency override approval is missing');
         assert.notEqual(decision.exception.actor, payload.actor, 'The emergency exception must be approved independently');
@@ -644,6 +678,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   const released = payload.waves.map((wave, index) => {
     const enrolled = waveScopes.get(wave.target);
     assert.ok(enrolled, 'Supply trusted verification for ' + wave.target);
+    verifyBoundWave(wave, enrolled);
     const release = verifyReleaseExport(payload.releaseExports[index], enrolled, now);
     assert.equal(release.releaseId, wave.id);
     assert.equal(release.proposalSha256, wave.proposalSha256);
@@ -658,6 +693,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   for (const [index, wave] of recoveries.entries()) {
     const enrolled = waveScopes.get(wave.target);
     assert.ok(enrolled, 'Supply trusted verification for ' + wave.target);
+    verifyBoundWave(wave, enrolled);
     const recovered = verifyReleaseExport(payload.recoveryExports[index], enrolled, now);
     assert.equal(recovered.releaseId, wave.id);
     assert.equal(recovered.proposalSha256, wave.proposalSha256);
@@ -680,7 +716,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       assert.equal(wave?.status, 'approved');
       const since = (payload.recoveries ?? []).filter(item => item.position === index)
         .reduce((latest, item) => item.recoveredAt > latest ? item.recoveredAt : latest, payload.since);
-      verifyRotationProof(payload.shadow, wave, payload.at, 'rehearsal', since);
+      verifyWaveProof(payload.shadow, wave, payload.at, 'rehearsal', since);
       assert.deepEqual(payload.exposures ?? [], rotationExposures(payload.shadow.consumerProof));
     }
     if (payload.rotationLive) {
@@ -688,7 +724,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       assert.equal(payload.rotationLive.length, pending < 0 ? released.length : pending);
       for (const [index, proof] of payload.rotationLive.entries()) {
         assert.equal(released[index].status, 'verified');
-        verifyRotationProof(proof, payload.waves[index], payload.at, 'live', released[index].timeline.at(-1).at);
+        verifyWaveProof(proof, payload.waves[index], payload.at, 'live', released[index].timeline.at(-1).at);
       }
     }
     if (payload.status === 'verified') {
@@ -697,6 +733,22 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         'Emergency retirement requires current verified live evidence in every wave target');
     } else assert.equal(payload.retired, false, 'Emergency retirement is unverified');
     return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at };
+  }
+  if (scopedWaves) {
+    if (payload.waveLive) {
+      assert.equal(payload.waveLive.length, released.length);
+      for (const [index, proof] of payload.waveLive.entries()) {
+        assert.equal(released[index].status, 'verified');
+        verifyWaveProof(proof, payload.waves[index], payload.at, 'live', released[index].timeline.at(-1).at);
+      }
+    }
+    if (payload.status === 'verified') {
+      assert.ok(payload.waveLive?.every((proof, index) => compliantRotationLive(proof, payload.waves[index].workflowBinding.retiredIdentity)),
+        'Completion requires current verified live evidence in every wave target');
+    }
+    assert.equal(payload.retired, payload.status === 'verified' && payload.retiredIdentity !== null);
+    return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at,
+      ...(payload.status === 'verified' && { waveTargetsVerified: payload.waves.length }) };
   }
   if (payload.evidence) {
     const context = { ...payload, requiredLocations: payload.evidence.requiredLocations,
