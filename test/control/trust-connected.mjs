@@ -14,11 +14,13 @@ import { hash } from '../../src/release-state.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { signAdcsInventory } from '../../src/trust-adcs.mjs';
 import { signDecision } from '../../src/trust-decisions.mjs';
+import { traverseGraph } from '../../src/trust-graph.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
-import { approvePilotEnrollment, verifyPilotReview } from '../../src/trust-pilot-review.mjs';
+import { approvePilotEnrollment, assertPilotApprovedDestinations, verifyPilotReview, verifyPilotReviewBundle } from '../../src/trust-pilot-review.mjs';
+import { incidentDestinationFingerprint } from '../../src/trust-notification-status.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { cbomReference } from '../../src/trust-cbom.mjs';
 import { signWindowsStores } from '../../src/trust-windows-store.mjs';
@@ -549,6 +551,14 @@ try {
   assert.equal((await request(access, incidentEndpoint, { ...reassignment, request: randomUUID(), group: ciId(paymentsSupport),
     previousAssignment: reassignment.request })).status, 409);
   const { payload: badHandoff } = openSignedEnvelope(backupRouting, 'trust-incident', [verificationScope(verification).coordinator]);
+  for (const kind of ['trust-incident-opened', 'trust-incident-recovered']) {
+    const notice = badHandoff.deliveries.find(delivery => delivery.kind === kind);
+    const receipt = notice.acceptedDestinations.find(destination => destination.backup);
+    assert.equal(receipt.route, 'incident-backup');
+    assert.equal(receipt.group, null);
+    assert.equal(receipt.endpointSha256, incidentDestinationFingerprint(origin + '/route/incident-backup'));
+    assert.equal(receipt.deliveryId, notice.backup.deliveryId);
+  }
   badHandoff.actions.find(action => action.type === 'reassigned').fromGroups = [reassignment.group];
   assert.throws(() => verifyTrustExport(seal(badHandoff, coordinator.privateKey), 'trust-incident', verificationScope(verification)),
     /differs from the previous response groups/);
@@ -997,11 +1007,12 @@ try {
 
   const integrationState = await (await setup('integrations', 'operator')).json();
   const partnerOwner = ciId(partnerScenario.supportGroup);
+  const partnerDestination = origin + '/teams?sig=fixture-partner';
   const partnerConfig = await setup('integrations', 'operator', { revision: integrationState.revision, config: {
     ...directConfig, entry: { id: partnerWorkflowId, name: 'Partner order acknowledgment', entity: '', route: '/partner-orders' },
     serviceNow: { ...directConfig.serviceNow, ciIds: ['order-gateway', 'trading-partner', 'control-partner', 'order-intake'].map(ciId) },
     notifications: [{ id: 'partner-on-call', type: 'teams', group: partnerOwner }],
-  }, credentials: { 'route:partner-on-call': origin + '/teams?sig=fixture-partner' } });
+  }, credentials: { 'route:partner-on-call': partnerDestination } });
   assert.equal(partnerConfig.status, 200, await partnerConfig.text());
   const [partnerFrom, partnerTo] = partnerScenario.paths.partner;
   const partnerDraft = (state, source) => {
@@ -1045,10 +1056,14 @@ try {
     decisions: { [partnerPath.id]: partnerDecision, [controlPath.id]: partnerDecision },
     outcomes: { [partnerPath.id]: partnerOutcome, [controlPath.id]: partnerOutcome } });
   const partnerPolicy = hash(partnerScenario.policyId);
+  const { endpointSha256 } = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-review.mjs', 'destination-fingerprint',
+    files('pilot-destination.json', { url: partnerDestination })], { encoding: 'utf8' }));
+  const destinations = { primary: { route: 'partner-on-call', type: 'teams', endpointSha256 } };
   const pilotPlan = {
     evidenceClass: partnerScenario.evidenceClass,
     workflowOwner: ciId('order operations'),
     authorizationSha256: hash(partnerScenario),
+    destinations,
     enrollment: { schemaVersion: 2, targetSha256: selected.targetSha256, workflow: partnerWorkflowId,
       version: partnerWorkflow.version, policy: partnerPolicy, supportGroup: partnerOwner, outcome: partnerOutcome.assertion,
       manualDependency: true, paths: { ingress: { path: gatewayPath.id, observer: null }, partner: { path: partnerPath.id, observer: null },
@@ -1080,6 +1095,7 @@ try {
   assert.equal(enrollmentReview.enrollment.targetSha256, selected.targetSha256);
   assert.equal(enrollmentReview.enrollment.version, partnerWorkflow.version);
   assert.equal(enrollmentReview.enrollmentSha256, hash(pilotEnrollment));
+  assert.deepEqual(enrollmentReview.approvedDestinations, destinations);
   assert.equal(enrollmentReview.connectorReview.ingressCorrelation, 'matched');
   assert.equal(enrollmentReview.connectorReview.traceCoverage, 'unknown');
   const otherServiceNow = { ...pilotPreflights.serviceNow, entryEntity: 'SERVICE-AAAAAAAAAAAAAAAA' };
@@ -1360,6 +1376,68 @@ try {
   assert.throws(() => verifyPilotReview(pilotEnrollment, {
     ...pilotSnapshots, cbomEvidence: { inventory: signedCbom, health: missingObserver }, consumerImpact: dependencyGraph,
   }, verifying), /reverse impact query/);
+  const bundleArgs = [pilotReviewArgs[0], 'create-bundle', ...cbomReviewArgs.slice(1), '--consumer-impact', impactFile];
+  const bundle = JSON.parse(execFileSync(process.execPath, bundleArgs, { encoding: 'utf8' }));
+  const bundleFile = files('pilot-review-bundle.json', bundle);
+  const bundleReviewArgs = [pilotReviewArgs[0], 'verify-bundle', bundleFile, pilotVerification];
+  const bundleReview = JSON.parse(execFileSync(process.execPath, bundleReviewArgs, { encoding: 'utf8' }));
+  assert.equal(bundleReview.completeBundleVerified, true);
+  assertPilotApprovedDestinations(bundleReview);
+  for (const kind of ['opening', 'recovery']) {
+    assert.equal(bundleReview.destinationDeliveries[kind].length, 1);
+    const { route, type, endpointSha256, group, backup } = bundleReview.destinationDeliveries[kind][0];
+    assert.deepEqual({ route, type, endpointSha256 }, destinations.primary);
+    assert.equal(group, partnerOwner);
+    assert.equal(backup, false);
+  }
+  assert.ok(!JSON.stringify(recoveredPartner).includes(partnerDestination), 'Destination secrets must be excluded from signed incident evidence');
+  const wrongDestination = approvePilotEnrollment({ ...pilotPlan, preflightSha256: enrollmentReview.connectorReview.preflightSha256,
+    destinations: { primary: { ...destinations.primary, endpointSha256: incidentDestinationFingerprint(origin + '/teams?sig=other') } } },
+  approver.privateKey, verifying, Date.parse(enrollmentReview.approvedAt));
+  assert.throws(() => verifyPilotReviewBundle({ ...bundle, enrollment: wrongDestination }, verifying),
+    /approved destination must accept the opening notice/);
+  const { payload: genericDelivery } = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]);
+  genericDelivery.deliveries.find(delivery => delivery.kind === 'trust-incident-recovered').acceptedDestinations[0].group = null;
+  assert.throws(() => verifyPilotReviewBundle({ ...bundle,
+    evidence: { ...bundle.evidence, recovery: seal(genericDelivery, coordinator.privateKey) } }, verifying),
+  /approved destination must accept the recovery notice/);
+  const { payload: borrowedDestination } = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]);
+  const [openingDelivery, recoveryDelivery] = ['trust-incident-opened', 'trust-incident-recovered']
+    .map(kind => borrowedDestination.deliveries.find(delivery => delivery.kind === kind));
+  recoveryDelivery.acceptedDestinations = openingDelivery.acceptedDestinations;
+  assert.throws(() => verifyTrustExport(seal(borrowedDestination, coordinator.privateKey), 'trust-incident', verifying),
+    /Destination receipt belongs to another notification/);
+  assert.equal(bundleReview.bundleSha256, hash(bundle));
+  assert.deepEqual(bundleReview.evidenceSha256, reviewWithImpact.evidenceSha256);
+  assert.deepEqual(bundleReview.certificateImpact, reviewWithImpact.certificateImpact);
+  assert.equal(bundleReview.cbomCoverage.unknownPairs, 1);
+  const missingImpact = spawnSync(process.execPath, bundleArgs.slice(0, -2), { encoding: 'utf8' });
+  assert.equal(missingImpact.status, 2);
+  assert.match(missingImpact.stderr, /requires both preflights, all snapshots, scoped CBOM, and reverse impact evidence/);
+  assert.equal(missingImpact.stdout, '');
+  const liveBundle = spawnSync(process.execPath, [...bundleReviewArgs, '--require-live-evidence'], { encoding: 'utf8' });
+  assert.equal(liveBundle.status, 2);
+  assert.match(liveBundle.stderr, /requires a signed live-customer enrollment/);
+  for (const [substituted, error] of [
+    [{ ...bundle, authorization: Buffer.from(authorization + '\n').toString('base64url') }, /authorization record does not match/],
+    [{ ...bundle, preflights: changedPreflights }, /Connector reports differ/],
+    [{ ...bundle, evidence: { ...bundle.evidence, recovery: incidentWithoutOpeningNotice } }, /requires a confirmed opening notice/],
+    [{ ...bundle, evidence: { ...bundle.evidence, consumerImpact: dependencyGraph } }, /reverse impact query/],
+  ]) assert.throws(() => verifyPilotReviewBundle(substituted, verifying), error);
+  assert.throws(() => verifyPilotReviewBundle(bundle, verificationScope(otherVerification)));
+  const { payload: limitedImpact } = openSignedEnvelope(partnerConsumerImpact, 'trust-graph-impact', [verifying.coordinator]);
+  const { revision, at: impactAt, name, configuration, evidenceSources, documents, ...projection } = limitedImpact.graph;
+  limitedImpact.graph.truncated = true;
+  limitedImpact.graph.revision = hash({ ...projection, truncated: true });
+  limitedImpact.input.revision = limitedImpact.graph.revision;
+  limitedImpact.result = traverseGraph(limitedImpact.graph, limitedImpact.input);
+  const cappedImpact = seal(limitedImpact, coordinator.privateKey);
+  assert.equal(verifyTrustExport(cappedImpact, 'trust-graph-impact', verifying).truncated, true);
+  assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, consumerImpact: cappedImpact } }, verifying),
+    /complete reverse certificate impact query/);
+  if (process.env.TRUSTSPAN_PARTNER_BUNDLE_EVIDENCE) {
+    writeFileSync(process.env.TRUSTSPAN_PARTNER_BUNDLE_EVIDENCE, JSON.stringify(bundle, null, 2) + '\n');
+  }
   const mismatched = structuredClone(portableInventory);
   const observationTimestamp = mismatched.bom.services
     .filter(service => service.properties.some(property =>

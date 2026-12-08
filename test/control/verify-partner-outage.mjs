@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
+import { canonicalJSON, openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { verifyWorkflowCoverage } from '../../src/trust-workflow-coverage.mjs';
-import { verifyPilotReview } from '../../src/trust-pilot-review.mjs';
+import { assertPilotApprovedDestinations, createPilotReviewBundle, verifyPilotReview, verifyPilotReviewBundle } from '../../src/trust-pilot-review.mjs';
 import { assertPilotIncidentResponse, verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
 import scenario from '../../fixtures/partner-outage.v1.json' with { type: 'json' };
 
@@ -232,10 +232,11 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [report, source, flag, ...extra] = process.argv.slice(2);
-  const pilotFlags = ['--require-pilot-evidence', '--require-pending-graph', '--require-signed-enrollment', '--require-incident-response'];
+  const pilotFlags = ['--require-pilot-evidence', '--require-pending-graph', '--require-signed-enrollment', '--require-incident-response',
+    '--require-pilot-bundle', '--require-approved-destinations'];
   assert.ok(report && !extra.length &&
     (flag === undefined || ['--require-binding', '--require-graph', ...pilotFlags].includes(flag)),
-  'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-incident-response]');
+  'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-approved-destinations]');
   const evidence = JSON.parse(readFileSync(report, 'utf8'));
   const requirePilotEvidence = pilotFlags.includes(flag);
   if (flag === '--require-graph' || requirePilotEvidence) {
@@ -243,7 +244,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   }
   if (requirePilotEvidence) assert.ok(evidence.signedCbom, 'Missing signed CBOM');
   const result = verifyPartnerOutage(evidence, source, flag !== undefined);
-  const requireResponse = flag === '--require-incident-response';
+  const requireDestinations = flag === '--require-approved-destinations';
+  const requireBundle = requireDestinations || flag === '--require-pilot-bundle';
+  const requireResponse = requireBundle || flag === '--require-incident-response';
   const requireEnrollment = requireResponse || flag === '--require-signed-enrollment';
   if (flag === '--require-pending-graph' || requireEnrollment) {
     assert.ok(result.pendingTraceCoverageVerified, 'Missing signed pending trace coverage');
@@ -263,6 +266,22 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   if (requireResponse) {
     assertPilotIncidentResponse(verifyIncidentMetrics(evidence.partnerRecovery, verificationScope(evidence.verification)));
     result.incidentResponseVerified = true;
+  }
+  if (requireBundle) {
+    assert.ok(result.certificateImpactVerified && result.connectorPreflightsVerified, 'Missing verified reverse impact or connector preflights');
+    const scope = verificationScope(evidence.verification);
+    const bundle = createPilotReviewBundle(evidence.pilotEnrollment, {
+      authorization: canonicalJSON(scenario), preflights: evidence.pilotPreflights, baseline: evidence.baselineHealth,
+      pending: evidence.waitingForOrder, recovery: evidence.partnerRecovery, graph: evidence.dependencyGraph,
+      pendingGraph: evidence.pendingGraph, cbomEvidence: { inventory: evidence.signedCbom, health: evidence.missingObserver },
+      consumerImpact: evidence.partnerConsumerImpact,
+    }, scope);
+    const bundleReview = verifyPilotReviewBundle(bundle, scope);
+    result.pilotBundleVerified = bundleReview.completeBundleVerified;
+    if (requireDestinations) {
+      assertPilotApprovedDestinations(bundleReview);
+      result.approvedDestinationsVerified = true;
+    }
   }
   console.log(JSON.stringify(result));
 }
