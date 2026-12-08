@@ -1164,11 +1164,19 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const escalation = field(form, 'Urgent before expiry in hours', { type: 'number', value: existing?.escalationHours ?? 168 });
       escalation.min = '1';
       escalation.max = '2159';
+      const lifetime = field(form, 'Maximum replacement lifetime in hours', {
+        type: 'number', value: existing?.maximumReplacementLifetimeHours, optional: true,
+      });
+      lifetime.min = '1';
       perform(form, 'Save renewal schedule', async () => {
         const lineageId = lineage.value.trim();
         const prior = renewalPolicies.find(row => row.lineage === lineageId);
         await api('issuer-renewal?operation=schedule', { lineage: lineageId, provider: source.id, fingerprint: certificate.fingerprint,
-          leadHours: lead.valueAsNumber, escalationHours: escalation.valueAsNumber, revision: prior?.revision ?? null });
+          leadHours: lead.valueAsNumber, escalationHours: escalation.valueAsNumber, revision: prior?.revision ?? null,
+          ...((lifetime.value || existing?.maximumReplacementLifetimeHours !== undefined) && {
+            maximumReplacementLifetimeHours: lifetime.value ? lifetime.valueAsNumber : null,
+          }),
+        });
         await render();
       });
     }
@@ -1184,6 +1192,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           job ? words(job.status) : 'Scheduled'].filter(Boolean).join(' · '));
         node(row, 'p', 'Owner ' + policy.owner + ' · Due ' + new Date(policy.dueAt).toLocaleString(), 'meta');
         node(row, 'p', 'Expires ' + new Date(policy.expiresAt).toLocaleString(), 'meta');
+        if (policy.maximumReplacementLifetimeHours !== undefined) {
+          node(row, 'p', 'Maximum replacement lifetime · ' + policy.maximumReplacementLifetimeHours + ' hours', 'meta');
+        }
         node(row, 'code', policy.fingerprint, 'trust-fingerprint');
         if (job?.replacementFingerprint) node(row, 'p', 'Issued leaf SHA-256 · ' + job.replacementFingerprint, 'meta trust-fingerprint');
         if (job?.actionId) node(row, 'p', 'Issuer request · ' + job.actionId.slice(0, 12), 'meta');
