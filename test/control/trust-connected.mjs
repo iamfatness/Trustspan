@@ -971,6 +971,14 @@ try {
   const observedCredentials = new Set(expandedCbom.bom.dependencies.flatMap(item => item.dependsOn).filter(ref => ref.includes(':credential:')));
   assert.equal(observedCredentials.size, 2, 'The affected and control paths use separate grants. The retired grant is evidence only.');
   assert.ok(!JSON.stringify(expandedCbom.bom).includes(retiredGrantDigest));
+  const credentialCbomHealth = await api('/checkout/health-export');
+  const credentialCbomResponse = await setup('cbom?format=signed', 'operator');
+  assert.equal(credentialCbomResponse.status, 200);
+  const credentialCbom = await credentialCbomResponse.json();
+  const inventoryCredentialReview = verifyCbomCoverage(credentialCbom, credentialCbomHealth, verifying);
+  const verifierDecisions = inventoryCredentialReview.pairs.find(row => row.path === payments.id).verifiers;
+  assert.deepEqual(verifierDecisions.map(({ purpose, status, runtimeUse }) => [purpose, status, runtimeUse]),
+    [['operation', 'accepted', true], ['retirement', 'rejected', false]]);
   if (process.env.TRUSTSPAN_VERIFIER_CBOM) writeFileSync(process.env.TRUSTSPAN_VERIFIER_CBOM, JSON.stringify(expandedCbom.bom, null, 2) + '\n');
   const transitionResponse = await setup('transitions', 'operator', { workflow: workflow.id, purpose: 'delegated-credential',
     lane: 'live', policy: null, from: new Date(Date.now() - 60_000).toISOString(), to: null,
@@ -1009,6 +1017,7 @@ try {
       baseline: delegationBaseline, denied: delegationDenied, awaitingRetiredCheck: delegationAwaitingRetiredCheck,
       recovered: delegationIncident, credentialImpact: grantImpact.evidence, retiredImpact: retiredImpact.evidence, transition: transition.evidence,
       transitionWorkflowHealth,
+      credentialCbom, credentialCbomHealth,
     }, null, 2) + '\n');
   }
 

@@ -4,6 +4,8 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash, sha256 } from '../../src/release-state.mjs';
+import { cbomReference } from '../../src/trust-cbom.mjs';
+import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
@@ -118,8 +120,23 @@ export function verifyDelegatedAction(report, expectedSource, requireReceipts = 
     assert.deepEqual(new Set(coverage.observerCoverage.map(row => row.path)), new Set([manifest.affected, manifest.control]));
     credentialTransitionVerified = true;
   }
+  let credentialInventoryVerified;
+  if (report.credentialCbom || report.credentialCbomHealth) {
+    assert.ok(report.credentialCbom && report.credentialCbomHealth, 'Supply both signed credential inventory and workflow health');
+    const coverage = verifyCbomCoverage(report.credentialCbom, report.credentialCbomHealth, scope);
+    assert.equal(coverage.workflowRevision, manifest.version);
+    assert.equal(coverage.policy, manifest.policy);
+    const decisions = coverage.pairs.find(pair => pair.path === manifest.affected).verifiers;
+    const ref = credential => cbomReference(scope.selected.targetSha256, 'credential', credential);
+    assert.deepEqual(decisions.map(({ purpose, status, credentialRef, runtimeUse }) => [purpose, status, credentialRef, runtimeUse]),
+      [['operation', 'accepted', ref(successor.credentialSha256), true], ['retirement', 'rejected', ref(manifest.retired), false]]);
+    assert.ok(coverage.pairs.find(pair => pair.path === manifest.control).verifiers.some(decision =>
+      decision.credentialRef === ref(controlGrant) && decision.runtimeUse));
+    credentialInventoryVerified = true;
+  }
   return { workflow: manifest.workflow, controlStayedHealthy: true, retiredGrantRejected: true, recoveryVerified: true,
-    ...(credentialTransitionVerified && { credentialTransitionVerified }) };
+    ...(credentialTransitionVerified && { credentialTransitionVerified }),
+    ...(credentialInventoryVerified && { credentialInventoryVerified }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

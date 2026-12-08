@@ -4,7 +4,8 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash } from './release-state.mjs';
-import { cbomReference, cbomSshComponents, cbomTlsComponents, isSshHostKeyRef } from './trust-cbom.mjs';
+import { cbomReference, cbomSshComponents, cbomTlsComponents, cbomVerifierComponents, isSshHostKeyRef } from './trust-cbom.mjs';
+import { evaluateDecision } from './trust-decisions.mjs';
 import { sshOperation } from './trust-ssh.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
@@ -51,6 +52,22 @@ function verifySshCoverage({ scope, endpoint, observation, observedAt, propertie
     ...(observation && { observedAt }) };
 }
 
+function verifyCredentialCoverage({ scope, rule, decisions, millis, freshnessSeconds, currentProbe, properties, used, components }) {
+  const verifiers = (decisions ?? []).map(({ purpose, decision, observedAt }) => ({
+    purpose, status: evaluateDecision(rule, decision, millis, freshnessSeconds), observedAt,
+    ...(decision && { profile: decision.profile, credential: decision.credentialSha256 }),
+  }));
+  const projection = cbomVerifierComponents(scope, verifiers, currentProbe);
+  const reported = properties.filter(item => ['trustspan:verifier-coverage', 'trustspan:verifier-evidence'].includes(item.name));
+  assert.deepEqual(reported.map(hash).sort(), projection.properties.map(hash).sort(), 'CBOM verifier decisions differ from signed health');
+  const links = used.filter(reference => reference.startsWith('urn:trustspan:credential:'));
+  assert.deepEqual(links.sort(), projection.uses.map(item => item.reference).sort(), 'CBOM credential runtime dependencies differ from signed health');
+  for (const asset of projection.assets) {
+    assert.deepEqual(components.get(asset['bom-ref']), asset, 'CBOM verifier credential differs from signed health');
+  }
+  return projection.decisions;
+}
+
 export function verifyCbomCoverage(inventory, health, scope, now = Date.now()) {
   function verify(document, kind) {
     verifyTrustExport(document, kind, scope, new Map(), now);
@@ -89,6 +106,8 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now()) {
     const uses = dependencies.get(pathRef) ?? [];
     const sshCoverage = verifySshCoverage({ scope: targetSha256, endpoint: ssh ? endpoint : null,
       observation: sameObservation ? check.ssh : null, observedAt: check.observedAt, properties: service.properties, used: uses, components });
+    const verifiers = verifyCredentialCoverage({ scope: targetSha256, rule: snapshot.requiredDecisions?.[binding.path],
+      decisions: check.decisions, millis, freshnessSeconds, currentProbe: sameObservation, properties: service.properties, used: uses, components });
     const tlsUses = uses.filter(reference => reference.startsWith('urn:trustspan:tls:') ||
       components.get(reference)?.cryptoProperties?.protocolProperties?.type === 'tls');
     if (transport) {
@@ -117,6 +136,7 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now()) {
     return { path: binding.path, observer: check.vantage ?? null, supportGroup: item.owner?.id ?? null,
       ownerSource: item.ownerSource ?? null, tlsCoverage,
       ...(sshCoverage && { ssh: sshCoverage }),
+      ...(verifiers.length && { verifiers }),
       ...(transport && { observedAt: check.observedAt, certificateSha256: check.identitySha256, transport }) };
   }));
   const sshPairs = pairs.filter(pair => pair.ssh);
