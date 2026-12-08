@@ -1006,6 +1006,18 @@ Use `fixture` for a synthetic run, `owned-staging` for an owned staging run, or 
 node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approver.pem --authorization pilot-authorization.pdf > approved-pilot.json
 ```
 
+### Verify enrollment before collecting the baseline
+
+After the approver binds both connector reports, check the signed enrollment offline with the trusted target verification file and the reviewer's copy of the exact authorization record.
+
+```sh
+node src/trust-pilot-review.mjs enrollment approved-pilot.json verification.json \
+  --require-live-evidence --authorization pilot-authorization.pdf \
+  --dynatrace dynatrace-result.json --servicenow servicenow-result.json > enrollment-review.json
+```
+
+The command verifies the approver signature, target scope, authorization digest, and both preflight digests. It also checks that the preflights correlate to the same ingress and that ownership is available for the scoped CIs. The output identifies the approved workflow revision and policy and preserves Unknown trace coverage for review. For a fixture or owned-staging rehearsal, omit `--require-live-evidence`. The completed pilot review checks the enrolled route against the signed baseline and verifies the recovery separately.
+
 ### Capture the partner-order pilot
 
 Use the approved customer-owned staging target and dedicated test order. The workflow owner confirms the partner link and support group. Set `manualDependency` in the approved plan when the link requires a signed operator declaration. Confirm the declaration before the pending capture and keep the same declaration through recovery.
