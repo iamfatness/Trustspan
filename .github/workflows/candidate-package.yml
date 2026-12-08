@@ -197,6 +197,7 @@ jobs:
           (
             cd "$RUNNER_TEMP/cli"
             TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE="$RUNNER_TEMP/installed-partner-outage.json" \
+              TRUSTSPAN_CONNECTED_PORTFOLIO_EVIDENCE="$RUNNER_TEMP/evidence/connected-portfolio" \
               TRUSTSPAN_DELEGATED_ACTION_EVIDENCE="$RUNNER_TEMP/installed-delegated-agent-action.json" node test/control/trust-connected.mjs
             node fixtures/enterprise-operator-demo.mjs --verify
             node test/control/enterprise-trial.mjs
@@ -290,6 +291,10 @@ jobs:
                   node src/trust-portfolio.mjs "/proof/$portfolio/$scenario.json" --require-earlier-sessions
                 done
               done
+              for scenario in both-open one-recovered; do
+                folder="/proof/connected-portfolio/$scenario"
+                node src/trust-portfolio.mjs "$folder/portfolio-input.json" --roster "$folder/reviewer-roster.json" --require-earlier-sessions
+              done
               node fixtures/verify-risk-routing.mjs /proof/advisory-routing "$1"
               node fixtures/verify-risk-routing.mjs /proof/installed-advisory-routing "$1"
             ' offline-verification "$GITHUB_SHA"
@@ -309,6 +314,11 @@ jobs:
         with:
           name: trustspan-staging-incident-routing
           path: ${{ runner.temp }}/staging-incident-routing.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-connected-portfolio
+          path: ${{ runner.temp }}/evidence/connected-portfolio/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:

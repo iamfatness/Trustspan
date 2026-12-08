@@ -122,6 +122,7 @@ jobs:
           TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE: ${{ runner.temp }}/partner-order-outage.json
           TRUSTSPAN_PARTNER_BUNDLE_EVIDENCE: ${{ runner.temp }}/partner-review-bundle.json
           TRUSTSPAN_DELEGATED_ACTION_EVIDENCE: ${{ runner.temp }}/delegated-agent-action.json
+          TRUSTSPAN_CONNECTED_PORTFOLIO_EVIDENCE: ${{ runner.temp }}/connected-portfolio
         run: |
           node test/control/trust-connected.mjs
           node test/control/verify-partner-outage.mjs "$TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE" "$GITHUB_SHA" --require-authorized-pilot-order --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship
@@ -133,6 +134,7 @@ jobs:
             ${{ runner.temp }}/partner-order-outage.json
             ${{ runner.temp }}/partner-review-bundle.json
             ${{ runner.temp }}/delegated-agent-action.json
+            ${{ runner.temp }}/connected-portfolio/
           if-no-files-found: error
       - name: Reproduce signed artifact admission and recovery
         env:
