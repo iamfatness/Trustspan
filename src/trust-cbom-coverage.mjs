@@ -53,18 +53,24 @@ function verifySshCoverage({ scope, endpoint, observation, observedAt, propertie
     ...(observation && { observedAt }) };
 }
 
-function verifyCredentialCoverage({ scope, rule, decisions, millis, freshnessSeconds, currentProbe, properties, used, components }) {
-  const verifiers = (decisions ?? []).map(({ purpose, decision, observedAt }) => ({
+function verifyCredentialCoverage({ scope, rule, decisions, millis, freshnessSeconds, currentProbe, properties, used, components, tokenSignatures }) {
+  const verifiers = (decisions ?? []).map(({ purpose, decision, observedAt, evidence }) => ({
     purpose, status: evaluateDecision(rule, decision, millis, freshnessSeconds), observedAt,
     ...(decision && { profile: decision.profile, credential: decision.credentialSha256 }),
+    ...(decision?.tokenSignatureAlgorithm && evidence && { tokenSignatureAlgorithm: decision.tokenSignatureAlgorithm, receiptSha256: hash(evidence) }),
   }));
-  const projection = cbomVerifierComponents(scope, verifiers, currentProbe);
-  const reported = properties.filter(item => ['trustspan:verifier-coverage', 'trustspan:verifier-evidence'].includes(item.name));
+  const hasSignedAlgorithm = (decisions ?? []).some(item => item.decision && Object.hasOwn(item.decision, 'tokenSignatureAlgorithm'));
+  const projection = cbomVerifierComponents(scope, verifiers, currentProbe, rule?.profile === 'federated-session' && (tokenSignatures || hasSignedAlgorithm));
+  const reported = properties.filter(item => ['trustspan:verifier-coverage', 'trustspan:verifier-evidence',
+    'trustspan:token-signature-coverage', 'trustspan:token-signature-evidence'].includes(item.name));
   assert.deepEqual(reported.map(hash).sort(), projection.properties.map(hash).sort(), 'CBOM verifier decisions differ from signed health');
   const links = used.filter(reference => reference.startsWith('urn:trustspan:credential:'));
   assert.deepEqual(links.sort(), projection.uses.map(item => item.reference).sort(), 'CBOM credential runtime dependencies differ from signed health');
+  const algorithmLinks = used.filter(reference => reference.startsWith('urn:trustspan:token-signature:') ||
+    components.get(reference)?.properties?.some(property => property.name === 'trustspan:use' && property.value === 'token-signature'));
+  assert.deepEqual(algorithmLinks.sort(), projection.algorithmUses.sort(), 'CBOM token signature dependencies differ from signed health');
   for (const asset of projection.assets) {
-    assert.deepEqual(components.get(asset['bom-ref']), asset, 'CBOM verifier credential differs from signed health');
+    assert.deepEqual(components.get(asset['bom-ref']), asset, 'CBOM verifier asset differs from signed health');
   }
   return projection.decisions;
 }
@@ -177,6 +183,7 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
       receiptsByPath.set(pathRef, sources);
     }
   }
+  const tokenSignatures = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === 'token-signature');
   const pairs = snapshot.paths.flatMap(item => pathChecks(item).map(check => {
     const binding = { workflow: snapshot.workflow, path: item.path.id, ...(check.vantage && { vantage: check.vantage }) };
     const pathRef = ref('path', binding);
@@ -204,7 +211,8 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
     const sshCoverage = verifySshCoverage({ scope: targetSha256, endpoint: ssh ? endpoint : null,
       observation: sameObservation ? check.ssh : null, observedAt: check.observedAt, properties: service.properties, used: uses, components });
     const verifiers = verifyCredentialCoverage({ scope: targetSha256, rule: snapshot.requiredDecisions?.[binding.path],
-      decisions: check.decisions, millis, freshnessSeconds, currentProbe: sameObservation, properties: service.properties, used: uses, components });
+      decisions: check.decisions, millis, freshnessSeconds, currentProbe: sameObservation, properties: service.properties, used: uses, components,
+      tokenSignatures });
     const tlsUses = uses.filter(reference => reference.startsWith('urn:trustspan:tls:') ||
       components.get(reference)?.cryptoProperties?.protocolProperties?.type === 'tls');
     if (transport) {

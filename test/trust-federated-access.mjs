@@ -7,6 +7,8 @@ import { calculateJwkThumbprint, createLocalJWKSet, SignJWT } from 'jose';
 import { evidenceKeyId, openSignedEnvelope, seal, target as enrollmentTarget } from '../src/operator-evidence.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
+import { cbomReference, inventoryCbom, signCbom } from '../src/trust-cbom.mjs';
+import { verifyCbomCoverage } from '../src/trust-cbom-coverage.mjs';
 import { createFederatedAccessVerifier } from '../src/trust-federated-access.mjs';
 import { verifyFederatedCache } from '../src/trust-federated-cache.mjs';
 import { TrustGraph } from '../src/trust-graph.mjs';
@@ -98,6 +100,10 @@ try {
   };
   const health = () => trust.view(target, clock).workflows[0];
   const snapshot = () => trust.healthReport(target, target, clock);
+  const inventory = () => {
+    const { bom, mtlsReceipts } = inventoryCbom(trust, topology, target, clock, undefined, [], true);
+    return signCbom(bom, scope, mtlsReceipts);
+  };
   const unsupported = await verdict(await issue(signingKey('missing')), 'unknown-key');
   assert.equal(unsupported.payload.result, 'unverified');
   assert.equal(unsupported.authorized, false);
@@ -168,6 +174,20 @@ try {
   assert.ok(health().incident.open);
   await submit(controlKey, 'control-during-refresh', 200, { control: true });
   const stale = snapshot();
+  const staleCbom = inventory();
+  const staleCoverage = verifyCbomCoverage(staleCbom, stale, scope, clock);
+  const operationDecision = (coverage, path) => coverage.pairs.find(pair => pair.path === path).verifiers.find(item => item.purpose === 'operation');
+  assert.equal(operationDecision(staleCoverage, path.id).tokenSignatureCoverage, 'unknown');
+  const observedControlSignature = operationDecision(staleCoverage, controlPath.id);
+  assert.equal(observedControlSignature.tokenSignatureCoverage, 'observed');
+  assert.equal(observedControlSignature.tokenSignatureAlgorithm, 'ES256');
+  const overclaimed = openSignedEnvelope(staleCbom, 'trust-cbom', [coordinator.publicKey]).payload;
+  const affectedPathRef = cbomReference(scope.selected.targetSha256, 'path', { workflow: target, path: path.id });
+  const affectedPathDependency = overclaimed.bom.dependencies.find(item => item.ref === affectedPathRef);
+  if (affectedPathDependency) affectedPathDependency.dependsOn.push(observedControlSignature.tokenSignatureRef);
+  else overclaimed.bom.dependencies.push({ ref: affectedPathRef, dependsOn: [observedControlSignature.tokenSignatureRef] });
+  assert.throws(() => verifyCbomCoverage(seal(overclaimed, coordinator.privateKey), stale, scope, clock),
+    /CBOM token signature dependencies differ from signed health/);
   const staleGraph = trust.graph.view(target, target, clock);
   assert.ok(staleGraph.gaps.some(gap => gap.source === rule.source && gap.reason === 'Token signing algorithm is unverified'));
   const tokenSignature = staleGraph.nodes.find(node => node.kind === 'algorithm' && node.ref === 'token-signature:ES256');
@@ -198,6 +218,9 @@ try {
   const recovered = health().incident;
   assert.equal(recovered.open, false);
   const report = trust.exportIncident(target, target, recovered.id, clock);
+  const recoveredHealth = snapshot();
+  const recoveredCbom = inventory();
+  assert.equal(operationDecision(verifyCbomCoverage(recoveredCbom, recoveredHealth, scope, clock), path.id).tokenSignatureAlgorithm, 'ES256');
   assert.equal(verifyTrustExport(report, 'trust-incident', scope, new Map(), clock).recoveryVerified, true);
   const recoveredGraph = trust.graph.view(target, target, clock);
   const signatureEdge = recoveredGraph.edges.find(edge => edge.from === affectedVerifier.id && edge.to === tokenSignature.id);
@@ -216,10 +239,14 @@ try {
       refreshedCache: { at: refreshedCache.observedAt, credentials: [retiredCredentialSha256, successorCredentialSha256] },
       staleCacheEvidence, refreshedCacheEvidence,
       baseline, stale, awaitingOutcome, awaitingRetirement, recovered: report, staleSignatureImpact, recoveredSignatureImpact,
+      staleCbom, recoveredCbom, recoveredHealth,
     }, coordinator.privateKey);
     writeFileSync(process.env.TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');
   }
-  console.log('Verified a stale federated verifier, a healthy control, a signed order acknowledgment, and correlated predecessor denial.');
+  clock += 61_000;
+  const expiredCoverage = verifyCbomCoverage(inventory(), snapshot(), scope, clock);
+  assert.ok(expiredCoverage.pairs.every(pair => operationDecision(expiredCoverage, pair.path).tokenSignatureCoverage === 'unknown'));
+  console.log('Verified a stale federated verifier, scoped CBOM and algorithm impact, a healthy control, and signed order recovery.');
 } finally {
   if (service) await new Promise(resolve => service.close(resolve));
   db.close();

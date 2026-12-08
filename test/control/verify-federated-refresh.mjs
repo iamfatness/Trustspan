@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
-import { sha256 } from '../../src/release-state.mjs';
+import { hash, sha256 } from '../../src/release-state.mjs';
+import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { verifyFederatedCache } from '../../src/trust-federated-cache.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
-assert.ok(file && flags.every(flag => ['--require-cache-evidence', '--require-signature-impact'].includes(flag)),
-  'Usage: node test/control/verify-federated-refresh.mjs evidence.json source-commit [--require-cache-evidence] [--require-signature-impact]');
+assert.ok(file && flags.every(flag => ['--require-cache-evidence', '--require-signature-impact', '--require-signature-cbom'].includes(flag)),
+  'Usage: node test/control/verify-federated-refresh.mjs evidence.json source-commit [--require-cache-evidence] [--require-signature-impact] [--require-signature-cbom]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -134,7 +135,33 @@ if (includesSignatureImpact) {
     assert.equal(graph.gaps.some(gap => gap.source === affectedVerifier && gap.reason === 'Token signing algorithm is unverified'), checkpoint.gap);
   }
 }
+const includesSignatureCbom = Boolean(fixture.staleCbom || fixture.recoveredCbom || fixture.recoveredHealth);
+if (flags.includes('--require-signature-cbom')) assert.ok(includesSignatureCbom, 'Missing signed token signature inventory');
+if (includesSignatureCbom) {
+  const restoredHealth = signed(fixture.recoveredHealth, 'workflow-health');
+  assert.equal(restoredHealth.at, incident.at);
+  for (const [index, path] of paths(restoredHealth).entries()) {
+    const closed = [recovered, healthy][index];
+    assert.equal(hash(path.decisions[0].evidence), hash(closed.decisions[0].evidence), 'CBOM recovery checkpoint uses a different verifier receipt');
+  }
+  for (const [inventory, health, affectedCoverage] of [
+    [fixture.staleCbom, fixture.stale, 'unknown'],
+    [fixture.recoveredCbom, fixture.recoveredHealth, 'observed'],
+  ]) {
+    const review = verifyCbomCoverage(inventory, health, scope);
+    assert.equal(review.workflow, fixture.workflow);
+    assert.equal(review.workflowRevision, fixture.version);
+    assert.equal(review.policy, fixture.policy);
+    for (const [path, expected] of [[affected, affectedCoverage], [control, 'observed']]) {
+      const decision = review.pairs.find(pair => pair.path === path).verifiers.find(item => item.purpose === 'operation');
+      assert.equal(decision.tokenSignatureCoverage, expected);
+      assert.equal(decision.tokenSignatureAlgorithm, expected === 'observed' ? 'ES256' : undefined);
+      if (expected === 'observed') assert.match(decision.verifierReceiptSha256, sha256);
+    }
+  }
+}
 console.log(JSON.stringify({ workflow: fixture.workflow, evidenceClass: fixture.evidenceClass, staleVerifierVerified: true,
   healthyControlVerified: true, businessRecoveryVerified: true, predecessorRejectionVerified: true,
   ...(includesCacheEvidence && { verifierCacheReceiptsVerified: 2 }),
-  ...(includesSignatureImpact && { tokenSignatureImpactVerified: true }) }));
+  ...(includesSignatureImpact && { tokenSignatureImpactVerified: true }),
+  ...(includesSignatureCbom && { tokenSignatureCbomVerified: true }) }));
