@@ -28,6 +28,12 @@ jobs:
             sudo apt-get install --yes openssh-server
           fi
           node test/control/ssh-trust.mjs
+          for fixture in "$TRUSTSPAN_SSH_EVIDENCE" "$TRUSTSPAN_SSH_HOST_CA_EVIDENCE"; do
+            jq -c '.recovered.inventory' "$fixture" > "$RUNNER_TEMP/ssh-cbom.json"
+            jq -c '.recovered.report' "$fixture" > "$RUNNER_TEMP/ssh-health.json"
+            jq -c '.verification' "$fixture" > "$RUNNER_TEMP/ssh-verification.json"
+            node src/trust-cbom-coverage.mjs "$RUNNER_TEMP/ssh-cbom.json" "$RUNNER_TEMP/ssh-health.json" "$RUNNER_TEMP/ssh-verification.json"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-ssh-workflow

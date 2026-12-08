@@ -658,7 +658,7 @@ The review verifies the signatures, the original receipt at expiry, and a new co
 
 Open **Cryptographic inventory** for an enrolled target. A current TLS probe reports the observed protocol, cipher suite, key establishment group when exposed by the runtime, server public-key algorithm and RSA modulus size or curve, and certificate-signature OID. Scope coverage is shown over required paths. Certificate inventory records retain their collection sources. The CycloneDX 1.6 JSON export uses opaque workflow path references and records the extent of live coverage. [CycloneDX 1.6 reference](https://cyclonedx.org/docs/1.6/json/)
 
-For an offline evidence packet, request the signed CycloneDX export with a token for the enrolled target. Use the verification configuration from target enrollment. The verifier checks the coordinator signature, target, export time and TLS coverage counts. The envelope contains the exact portable CycloneDX document. Each required path records its workflow revision, opaque observer reference, freshness window and observed or unknown TLS coverage. SSH paths with no TLS requirement report that TLS coverage is inapplicable.
+For an offline evidence packet, request the signed CycloneDX export with a token for the enrolled target. Use the verification configuration from target enrollment. The verifier checks the coordinator signature, target, export time, and the reported TLS and SSH counts. The envelope contains the exact portable CycloneDX document. Each required path records its workflow revision, opaque observer reference, freshness window and observed or unknown TLS coverage. SSH paths with no TLS requirement report that TLS coverage is inapplicable.
 
 ```sh
 curl -fsS -H "Authorization: Bearer $TRUSTSPAN_TOKEN" \
@@ -666,11 +666,13 @@ curl -fsS -H "Authorization: Bearer $TRUSTSPAN_TOKEN" \
 node src/trust-verify.mjs trust-cbom cbom-evidence.json verification.json
 ```
 
-For a workflow coverage review, download **Workflow health** as signed evidence immediately before exporting the signed CBOM. The reviewer checks each enrolled path and observer against signed health, including its TLS classification, cipher suite, server public key, certificate signature, and key establishment when observed. An expired observer cannot claim a TLS protocol. The report lists each path's recorded support group and any Unknown coverage. If an observation changed between downloads, capture both exports again. [TO-12 acceptance](trust-observability-spec.md#functional-requirements)
+For a workflow coverage review, download **Workflow health** as signed evidence immediately before exporting the signed CBOM. The reviewer checks each enrolled path and observer against signed health, including its TLS classification, cipher suite, server public key, certificate signature, and key establishment when observed. SSH verification checks the configured host and user CA pins, host verification, and user certificate acceptance separately. Only fresh verified use creates runtime dependency links. A rejected user certificate remains visible as tested. The review reports the support group and Unknown coverage for each path. If an observation changed between downloads, capture both exports again. [TO-12 acceptance](trust-observability-spec.md#functional-requirements)
 
 ```sh
 node src/trust-cbom-coverage.mjs cbom-evidence.json workflow-health.json verification.json
 ```
+
+To replay the SSH review with fixture evidence, download `ssh-workflow.json` or `ssh-host-ca.json` from the `trustspan-ssh-workflow` CI artifact. Export `.recovered.inventory`, `.recovered.report`, and `.verification` into the three input files. Use the `hostRejected`, `userRejected`, or `declared` snapshot where present to compare coverage before recovery.
 
 The inventory also shows separately signed verifier decisions, including denials, stale evidence, and retired-credential checks. Accepted operational credentials are listed as path dependencies. Artifact releases show candidate and recovery admission decisions alongside independently observed installed bytes. A current matching installed digest is linked to its enrolled workflow revision and path. The portable BOM uses opaque references for credential and artifact identifiers.
 

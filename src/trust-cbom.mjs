@@ -28,6 +28,58 @@ export function cbomTlsComponents(scope, transport) {
   return { signature, tls, assets: [signature, publicKey, exchange, tls].filter(Boolean) };
 }
 
+export function cbomSshComponents(scope, endpoint, observation, observedAt) {
+  const ref = (kind, value) => cbomReference(scope, kind, value);
+  const authority = Boolean(endpoint.hostCaSha256);
+  const hostRef = authority ? ref('ssh-host-ca', endpoint.hostCaSha256) : ref('ssh-host-key', endpoint.hostKeySha256);
+  const caRef = ref('ssh-user-ca', endpoint.userCaSha256);
+  const properties = [property(authority ? 'ssh-host-ca-pin' : 'ssh-host-key-pin', hostRef), property('ssh-user-ca-pin', caRef),
+    property('ssh-host-check', observation?.hostTrust ?? 'unverified'), property('ssh-user-check', observation?.userTrust ?? 'unverified')];
+  const assets = [];
+  const uses = [];
+  const key = (name, reference, material = {}) => asset(name + ' ' + reference.slice(-12), reference,
+    { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key', ...material } });
+  const algorithm = (purpose, value, detail) => {
+    const component = algorithmAsset(scope, purpose, value, detail);
+    assets.push(component);
+    return component['bom-ref'];
+  };
+  const hostKey = observation?.hostKey;
+  const algorithmRef = hostKey ? algorithm('ssh-host-public-key', hostKey.algorithm, { 'public-key-bits': hostKey.bits }) : null;
+  assets.push(key(authority ? 'SSH host CA' : 'SSH host key', hostRef, algorithmRef ? { algorithmRef, size: hostKey.bits } : {}));
+  assets.push(key('SSH user CA', caRef));
+  if (!observation) return { properties, assets, uses };
+  properties.push(property('ssh-check-observed-at', observedAt), property('ssh-source', 'signed-live-client-check'));
+  if (observation.hostTrust !== 'verified') return { properties, assets, uses };
+  const protocol = ref('ssh-protocol', '2.0');
+  assets.push(asset('SSH 2.0', protocol, { assetType: 'protocol', protocolProperties: { type: 'ssh', version: '2.0' } }));
+  uses.push(...[protocol, hostRef, algorithmRef].filter(Boolean));
+  if (observation.hostCertificate) {
+    const certificate = observation.hostCertificate;
+    const subjectRef = ref('ssh-host-key', certificate.publicKeyFingerprint);
+    const certRef = ref('ssh-host-certificate', certificate);
+    const hostAlgorithm = algorithm('ssh-host-public-key', certificate.algorithm, {});
+    assets.push(key('SSH host key', subjectRef, { algorithmRef: hostAlgorithm }));
+    assets.push(asset('SSH host certificate ' + certRef.slice(-12), certRef,
+      { assetType: 'certificate', certificateProperties: { certificateFormat: 'OpenSSH', subjectPublicKeyRef: subjectRef } },
+      [property('ssh-issuing-key', hostRef)]));
+    uses.push(certRef, subjectRef, hostAlgorithm);
+  }
+  const user = observation.userCertificate;
+  const userRef = ref('ssh-user-certificate', user.fingerprint);
+  const userKeyRef = algorithm('ssh-user-public-key', user.algorithm, { 'public-key-bits': user.bits });
+  assets.push(asset('SSH user certificate ' + userRef.slice(-12), userRef,
+    { assetType: 'certificate', certificateProperties: { certificateFormat: 'OpenSSH', ...(user.expiresAt && { notValidAfter: user.expiresAt }) } },
+    [property('ssh-issuing-key', caRef), property('ssh-subject-key-algorithm', userKeyRef)]));
+  properties.push(property('ssh-user-certificate-tested', userRef));
+  if (observation.userTrust === 'accepted') uses.push(userRef, caRef, userKeyRef);
+  return { properties, assets, uses };
+}
+
+export const isSshHostKeyRef = reference => reference.startsWith('urn:trustspan:ssh-host-key:');
+const keyDetail = component => component?.cryptoProperties?.relatedCryptoMaterialProperties?.size != null ? 2 :
+  component?.cryptoProperties?.relatedCryptoMaterialProperties?.algorithmRef ? 1 : 0;
+
 export function inventoryCbom(trust, topology, target, now = Date.now(), artifactInventory = { releases: [], truncated: false }, managedKeys = []) {
   const scope = trust.scope(target).selected.targetSha256;
   const inventory = topology.map(target);
@@ -63,48 +115,6 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
     const uses = dependencies.get(reference) ?? new Set();
     for (const value of values.filter(Boolean)) uses.add(value);
     dependencies.set(reference, uses);
-  }
-
-  function addSsh(app, endpoint, observation, observedAt) {
-    const authority = Boolean(endpoint.hostCaSha256);
-    const hostRef = authority ? ref('ssh-host-ca', endpoint.hostCaSha256) : ref('ssh-host-key', endpoint.hostKeySha256);
-    const caRef = ref('ssh-user-ca', endpoint.userCaSha256);
-    const hostKey = observation?.hostKey;
-    const algorithmRef = hostKey ? addAlgorithm('ssh-host-public-key', hostKey.algorithm, { 'public-key-bits': hostKey.bits }) : null;
-    if (hostKey || !components.has(hostRef)) components.set(hostRef, asset((authority ? 'SSH host CA ' : 'SSH host key ') + hostRef.slice(-12), hostRef,
-      { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key',
-        ...(algorithmRef && { algorithmRef, size: hostKey.bits }) } }));
-    if (!components.has(caRef)) components.set(caRef, asset('SSH user CA ' + caRef.slice(-12), caRef,
-      { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key' } }));
-    app.properties.push(property(authority ? 'ssh-host-ca-pin' : 'ssh-host-key-pin', hostRef), property('ssh-user-ca-pin', caRef),
-      property('ssh-host-check', observation?.hostTrust ?? 'unverified'),
-      property('ssh-user-check', observation?.userTrust ?? 'unverified'));
-    if (!observation) return;
-    app.properties.push(property('ssh-check-observed-at', observedAt), property('ssh-source', 'signed-live-client-check'));
-    if (observation.hostTrust !== 'verified') return;
-    const protocol = ref('ssh-protocol', '2.0');
-    components.set(protocol, asset('SSH 2.0', protocol, { assetType: 'protocol', protocolProperties: { type: 'ssh', version: '2.0' } }));
-    addUses(app['bom-ref'], [protocol, hostRef, algorithmRef]);
-    if (observation.hostCertificate) {
-      const certificate = observation.hostCertificate;
-      const subjectRef = ref('ssh-host-key', certificate.publicKeyFingerprint);
-      const certRef = ref('ssh-host-certificate', certificate);
-      const hostAlgorithm = addAlgorithm('ssh-host-public-key', certificate.algorithm, {});
-      if (!components.has(subjectRef)) components.set(subjectRef, asset('SSH host key ' + subjectRef.slice(-12), subjectRef,
-        { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key', algorithmRef: hostAlgorithm } }));
-      components.set(certRef, asset('SSH host certificate ' + certRef.slice(-12), certRef,
-        { assetType: 'certificate', certificateProperties: { certificateFormat: 'OpenSSH', subjectPublicKeyRef: subjectRef } },
-        [property('ssh-issuing-key', hostRef)]));
-      addUses(app['bom-ref'], [certRef, subjectRef, hostAlgorithm]);
-    }
-    const user = observation.userCertificate;
-    const userRef = ref('ssh-user-certificate', user.fingerprint);
-    const userKeyRef = addAlgorithm('ssh-user-public-key', user.algorithm, { 'public-key-bits': user.bits });
-    components.set(userRef, asset('SSH user certificate ' + userRef.slice(-12), userRef,
-      { assetType: 'certificate', certificateProperties: { certificateFormat: 'OpenSSH', ...(user.expiresAt && { notValidAfter: user.expiresAt }) } },
-      [property('ssh-issuing-key', caRef), property('ssh-subject-key-algorithm', userKeyRef)]));
-    app.properties.push(property('ssh-user-certificate-tested', userRef));
-    if (observation.userTrust === 'accepted') addUses(app['bom-ref'], [userRef, caRef, userKeyRef]);
   }
 
   for (const item of inventory.certificates) addCertificate(item);
@@ -171,7 +181,17 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
         property('tls-coverage', transport ? 'observed' : ssh ? 'not-applicable' : 'unknown'),
       ] };
       services.push(app);
-      if (ssh) addSsh(app, enrollment, fresh ? check.ssh : null, check.observedAt);
+      if (ssh) {
+        const projection = cbomSshComponents(scope, enrollment, fresh ? check.ssh : null, check.observedAt);
+        app.properties.push(...projection.properties);
+        if (projection.uses.length) addUses(pathRef, projection.uses);
+        for (const component of projection.assets) {
+          const reference = component['bom-ref'];
+          if (!isSshHostKeyRef(reference) || keyDetail(component) >= keyDetail(components.get(reference))) {
+            components.set(reference, component);
+          }
+        }
+      }
       for (const bundle of bundles) {
         const reference = ref('trust-bundle', { digest: bundle.digest, members: bundle.members });
         if (!components.has(reference)) {
@@ -300,7 +320,16 @@ export function verifyCbom(payload, scope) {
   const covered = states.filter(state => state === 'observed').length;
   assert.equal(metadata.get('trustspan:runtime-covered-paths'), String(covered));
   assert.equal(metadata.get('trustspan:unobserved-paths'), String(bom.services.length - covered));
+  const ssh = bom.services.filter((_, index) => states[index] === 'not-applicable');
+  const sshHostVerified = ssh.filter(service => service.properties.some(item => item.name === 'trustspan:ssh-host-check' && item.value === 'verified')).length;
+  const sshUserVerified = ssh.filter(service => service.properties.some(item => item.name === 'trustspan:ssh-user-check' && item.value === 'accepted')).length;
+  if (ssh.length || metadata.has('trustspan:ssh-required-paths')) {
+    assert.equal(metadata.get('trustspan:ssh-required-paths'), String(ssh.length), 'CBOM SSH enrollment count differs from the included paths');
+    assert.equal(metadata.get('trustspan:ssh-host-verified'), String(sshHostVerified), 'CBOM SSH host count differs from the included paths');
+    assert.equal(metadata.get('trustspan:ssh-user-verified'), String(sshUserVerified), 'CBOM SSH user count differs from the included paths');
+  }
   return { kind: payload.kind, targetSha256: payload.targetSha256, environment: payload.environment,
     at: payload.at, required: bom.services.length, covered, tlsUnknown: states.filter(state => state === 'unknown').length,
+    ...(ssh.length && { sshRequired: ssh.length, sshHostVerified, sshUserVerified }),
     bomSha256: hash(bom) };
 }
