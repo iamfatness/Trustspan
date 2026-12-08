@@ -660,6 +660,8 @@ An adapter can submit the same v1 payload using its own signer. The [reference s
 
 The signed reports preserve graph revisions, proposed action, traversal and source evidence. Target-wide reports give the number of searched workflows and flag limits. New reports also include a single coordinator query measurement. Elapsed time covers graph construction and traversal up to evidence assembly, before signing and HTTP delivery. The verifier checks the included graph sizes and age of the oldest recorded graph source observation. Use multiple reports from the enrolled pilot before publishing latency percentiles. Replay with `node test/trust-graph.mjs`. Set `TRUSTSPAN_GRAPH_EVIDENCE` to retain the checkout, returns and partial-source evidence from the fixture.
 
+The offline verifier reports confirmed, potential, and Unknown matches separately. Each reachable workflow entry includes the dependency confidence, support owner, and ordered edge IDs for the verified route. Use these results to identify who needs to assess the change. Workflow health or rehearsal evidence establishes the business impact. [TO-13 acceptance](trust-observability-spec.md#functional-requirements) · [Trust Observability plan](trust-observability-plan.md)
+
 ### Exercise an independently implemented graph source
 
 Choose one workflow and one read-only source in the approved exercise environment. Confirm the workflow's path and owner. The adapter team implements the v1 snapshot and signing contract, registers its public evidence key, and uses **Enroll or update a graph source** to get the binding for that workflow. Submit a fresh complete snapshot with a relationship the responder expects to trace.

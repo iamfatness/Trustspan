@@ -217,6 +217,10 @@ export function verifyArtifactRecovery(report, expectedSource, { requireArtifact
       assert.equal(verified.workflow, manifest.workflow);
       assert.equal(payload.result.subject.ref, ref);
       assert.equal(verified.rootAffected, true);
+      if (confidence === 'unknown') {
+        assert.equal(verified.workflowDependency.confidence, 'unknown');
+        assert.ok(verified.matchesByConfidence.unknown > 0);
+      }
       const installed = payload.result.matches.find(match => match.node.kind === 'artifact' && match.node.ref === release.deployedArtifact.sha256);
       assert.equal(installed?.confidence, confidence);
       const endpoint = payload.result.matches.find(match => match.route.length === 2 && match.node.kind === 'service');
