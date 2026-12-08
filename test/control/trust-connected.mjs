@@ -341,7 +341,11 @@ try {
       options.body = JSON.stringify(data);
       options.headers['content-type'] = 'application/json';
     }
-    return fetch(base + path, options);
+    return fetch(base + path, options).catch(error => {
+      const endpoint = path.split('?')[0];
+      const exited = child.exitCode === null ? '' : ' (coordinator exited ' + child.exitCode + ')';
+      throw new Error((options.method ?? 'GET') + ' ' + endpoint + ' could not reach the coordinator' + exited, { cause: error });
+    });
   }
   async function read(token, path, data) {
     const response = await request(token, path, data);
