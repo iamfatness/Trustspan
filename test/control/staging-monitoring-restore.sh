@@ -55,6 +55,7 @@ NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs open 
   --output /tmp/source.sqlite > "$state/snapshot.json"
 snapshot_sha="$(jq -er 'select(.releases == 0) | .sha256' "$state/snapshot.json")"
 "${kube[@]}" exec "deployment/$primary" -- cat /tmp/source.sqlite > "$state/source.sqlite"
+mkdir -p "$state/archive"
 node src/backup.mjs archive --snapshot "$state/source.sqlite" --sha256 "$snapshot_sha" --directory "$state/archive" > "$state/archive.json"
 snapshot="$(jq -er '.path' "$state/archive.json")"
 stop_forward
