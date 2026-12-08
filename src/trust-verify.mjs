@@ -158,7 +158,7 @@ function verifyPaths(paths, scope, expected) {
     verifyOutcome(item, path, payload, outcomes[path.id], scope, expected);
     verifyDecisions(item, payload, decisions[path.id], scope, expected);
     if (item.status === 'healthy') {
-      assert.ok(Date.parse(expected.at) - Date.parse(payload.observedAt) <= expected.maxAgeSeconds * 1000,
+      assert.ok(Date.parse(expected.at) - Date.parse(payload.observedAt) < expected.maxAgeSeconds * 1000,
         'Passing evidence had expired');
       assert.equal(payload.trust, 'accepted');
       assert.equal(payload.operation, 'passed');

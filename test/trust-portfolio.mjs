@@ -138,6 +138,7 @@ try {
   assert.equal(activeCoverage.pairs[0].ownerSource, 'path');
   const staleGap = delayedRow.coverage.gaps.find(gap => gap.observer === pinned[0]);
   assert.equal(staleGap.staleEvidence, true);
+  assert.equal(staleGap.staleAt, time(-40_000));
   assert.deepEqual(staleGap.supportGroup, support);
   assert.equal(staleGap.ownerSource, 'workflow-fallback');
   const fallbackGap = delayedRow.coverage.gaps.find(gap => gap.observer === edge[0]);

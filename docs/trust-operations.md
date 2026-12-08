@@ -1188,7 +1188,7 @@ Download the signed workflow-health export and the trusted verification configur
 node src/trust-workflow-coverage.mjs checkout-live-health.json verification.json
 ```
 
-The report records the workflow revision, freshness window, and coverage denominator. A required path and observer pair counts as covered when it has a recorded support owner and fresh, conclusive evidence for its required checks. A fresh, verified failure can supply coverage. Unknown and stale evidence are reported separately and can overlap when a pair needs several receipts. Each pair includes the support group recorded in the signed snapshot and identifies workflow fallback when used. [Coverage measure](trust-observability-plan.md#pilot-and-measurement)
+The report records the workflow revision, freshness window, and coverage denominator. A required path and observer pair counts as covered when it has a recorded support owner and fresh, conclusive evidence for its required checks. A fresh, verified failure can supply coverage. Each pair includes the recorded support group, any workflow fallback, and separate freshness for its probe, application outcome, and required verifier decisions. The receipt expires at its signed observation time plus the enrolled freshness interval. `staleAt` identifies the earliest expired receipt in the pair. `coverageDeadline` records the coordinator's deadline for coverage, including when a new probe arrives without its required business acknowledgment. Unknown and stale evidence can overlap when a pair needs several receipts. [Coverage measure](trust-observability-plan.md#pilot-and-measurement)
 
 ### Measure a verified incident offline
 
