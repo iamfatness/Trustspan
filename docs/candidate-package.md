@@ -153,6 +153,12 @@ The recovery checkpoint also matches the adapter's signed submission, the coordi
 node test/control/verify-graph-source-refresh.mjs /path/to/graph-source-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission --require-ingestion-bundles
 ```
 
+The `graph-source-qualification` directory contains a separate fixture in which the reference signer submits to a running coordinator through the public adapter endpoint. Replay it to verify that a duplicate and an older submission leave the applied receipt's snapshot current and that the signed query traces the new queue back to the workflow entry. [Adapter qualification](trust-operations.md#exercise-an-independently-implemented-graph-source)
+
+```sh
+node src/trust-graph-source-review.mjs --verify-qualification graph-source-qualification/verification.json graph-source-qualification/qualification.json
+```
+
 ## Verify the shared CA cutover on a current candidate
 
 The [shared CA retirement manifest](../fixtures/shared-ca-retirement.v1.json) defines the two observer locations, policy, expected checks, and evidence files. This is **owned staging** evidence from two independent disposable Kubernetes clusters. Each cluster has three signed rehearsals that block a stale downstream trust bundle, approve a corrected revision, and exercise a recovery revision under the active retirement policy. Each cluster also has five gateway observations in its `trust-overlap` directory. The enrolled observer signs each overlap observation along with its source commit, phase, collection time and manifest digest. The verifier checks acceptance of both chains during overlap, rejection of the retired upstream chain while ingress TLS still works, and successful workload delivery using the replacement chain.
