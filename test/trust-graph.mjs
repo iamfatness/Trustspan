@@ -10,7 +10,7 @@ import { evidenceKeyId, openSignedEnvelope, seal, target as enrollment } from '.
 import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
 import { TrustGraph, signGraphSnapshot, traverseGraph, validateGraphSnapshot, graphSourceReceiptKind } from '../src/trust-graph.mjs';
-import { verifyGraphSourceRecovery } from '../src/trust-graph-source-review.mjs';
+import { verifyGraphSourceIngestion, verifyGraphSourceRecovery } from '../src/trust-graph-source-review.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { TrustTopology } from '../src/trust-topology.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
@@ -220,6 +220,7 @@ assert.equal(stale.matches.find(match => match.node.id === active.root).confiden
 const staleSummary = verifyTrustExport(stale.evidence, 'trust-graph-impact', scope, new Map(), start + 60_018);
 assert.equal(staleSummary.workflowDependency.confidence, 'unknown');
 let ingestionReceipts;
+let ingestionBundles;
 let submittedRecovery;
 const adapterDirectory = mkdtempSync(join(tmpdir(), 'trustspan-graph-adapter-'));
 try {
@@ -241,8 +242,10 @@ try {
   assert.deepEqual(results.map(({ applied, disposition }) => [applied, disposition]),
     [[true, 'applied'], [false, 'duplicate'], [false, 'older']]);
   ingestionReceipts = results.map(result => result.receipt);
+  ingestionBundles = results.map((result, index) => ({ ...result, submission: submitted[index] }));
   for (const [index, receipt] of ingestionReceipts.entries()) {
-    const verified = verifyTrustExport(receipt, graphSourceReceiptKind, scope);
+    const verified = verifyGraphSourceIngestion(ingestionBundles[index], scope);
+    assert.equal(verified.receiptSha256, hash(receipt));
     assert.equal(verified.signer, evidenceKeyId(runtime.publicKey));
     assert.equal(verified.snapshotSha256, hash(submitted[index]));
     assert.equal(verified.currentSnapshotSha256, hash(current));
@@ -270,6 +273,7 @@ assert.ok(afterAlternativeExpiry.gaps.some(item => item.source === 'verifier-eas
 const adapterCheckpoints = { baseline: limitedReport.evidence, expired: stale.evidence, restored: restored.evidence };
 const ingestion = { receipt: ingestionReceipts[0], submission: submittedRecovery };
 const adapterReview = verifyGraphSourceRecovery('mesh-east', { ...adapterCheckpoints, ingestion }, scope);
+assert.deepEqual(verifyGraphSourceRecovery('mesh-east', { ...adapterCheckpoints, ingestion: ingestionBundles[0] }, scope), adapterReview);
 assert.equal(adapterReview.sourceSigner, evidenceKeyId(runtime.publicKey));
 assert.deepEqual(adapterReview.ingestion, { appliedAt: at(60_020), snapshotSha256: hash(submittedRecovery), receiptSha256: hash(ingestion.receipt) });
 assert.throws(() => verifyGraphSourceRecovery('mesh-east', { ...adapterCheckpoints,
@@ -301,7 +305,7 @@ if (process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE) {
     study: study.evidence, forward: forward.evidence, acrossWorkflows: targetStudy.evidence,
     afterRefresh: afterRefresh.evidence, partial: after.evidence, beforeExpiry: limitedReport.evidence,
     afterAlternativeExpiry: afterAlternativeExpiry.evidence,
-    stale: stale.evidence, restored: restored.evidence, ingestionReceipts, submittedRecovery,
+    stale: stale.evidence, restored: restored.evidence, ingestionReceipts, submittedRecovery, ingestionBundles,
   }, coordinator.privateKey);
   writeFileSync(process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');
 }

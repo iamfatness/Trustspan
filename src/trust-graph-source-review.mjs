@@ -7,11 +7,9 @@ import { hash, identifier, requireShape } from './release-state.mjs';
 import { graphSourceReceiptKind, validateGraphSnapshot } from './trust-graph.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
-function verifyRecoverySubmission(ingestion, expired, restored, scope, now) {
+function verifySubmissionReceipt(ingestion, scope, now) {
   requireShape(ingestion, ['receipt', 'submission']);
   const receipt = verifyTrustExport(ingestion.receipt, graphSourceReceiptKind, scope, new Map(), now);
-  assert.equal(receipt.disposition, 'applied', 'Use the receipt that applied the recovery snapshot');
-  assert.ok(receipt.at >= expired.graph.at && receipt.at <= restored.graph.at, 'Ingestion receipt is outside the recovery checkpoints');
   const { payload: submission, signer } = openSignedEnvelope(ingestion.submission, 'trust-graph-source', scope.trust.evidenceKeys);
   validateGraphSnapshot(submission);
   const snapshotSha256 = hash(ingestion.submission);
@@ -20,10 +18,28 @@ function verifyRecoverySubmission(ingestion, expired, restored, scope, now) {
     assert.equal(receipt[field], submission[field], 'Ingestion receipt differs from the signed snapshot ' + field);
   }
   assert.equal(receipt.signer, signer, 'Ingestion receipt differs from the submitting signer');
-  assert.equal(restored.source.signer, signer, 'Restored graph uses a different enrolled signer');
-  assert.equal(restored.source.receipt, snapshotSha256, 'Restored graph did not retain the submitted snapshot');
-  assert.equal(restored.source.completeReceipt, snapshotSha256, 'Restored graph uses a different complete snapshot');
-  return { appliedAt: receipt.at, snapshotSha256, receiptSha256: hash(ingestion.receipt) };
+  return { ...receipt, receiptSha256: hash(ingestion.receipt) };
+}
+
+export function verifyGraphSourceIngestion(result, scope, now = Date.now()) {
+  requireShape(result, ['applied', 'coverage', 'disposition', 'receipt', 'submission']);
+  const { applied, coverage, disposition, receipt, submission } = result;
+  const verified = verifySubmissionReceipt({ receipt, submission }, scope, now);
+  assert.equal(disposition, verified.disposition, 'Graph ingestion disposition differs from the signed receipt');
+  assert.equal(coverage, verified.coverage, 'Graph ingestion coverage differs from the signed receipt');
+  assert.equal(applied, verified.disposition === 'applied', 'Graph ingestion apply status differs from the signed receipt');
+  return verified;
+}
+
+function verifyRecoverySubmission(ingestion, expired, restored, scope, now) {
+  const receipt = Object.hasOwn(ingestion, 'applied') ? verifyGraphSourceIngestion(ingestion, scope, now) :
+    verifySubmissionReceipt(ingestion, scope, now);
+  assert.equal(receipt.disposition, 'applied', 'Use the receipt that applied the recovery snapshot');
+  assert.ok(receipt.at >= expired.graph.at && receipt.at <= restored.graph.at, 'Ingestion receipt is outside the recovery checkpoints');
+  assert.equal(restored.source.signer, receipt.signer, 'Restored graph uses a different enrolled signer');
+  assert.equal(restored.source.receipt, receipt.snapshotSha256, 'Restored graph did not retain the submitted snapshot');
+  assert.equal(restored.source.completeReceipt, receipt.snapshotSha256, 'Restored graph uses a different complete snapshot');
+  return { appliedAt: receipt.at, snapshotSha256: receipt.snapshotSha256, receiptSha256: receipt.receiptSha256 };
 }
 
 export function verifyGraphSourceRecovery(sourceId, { baseline, expired, restored, ingestion }, scope, now = Date.now()) {
@@ -91,16 +107,24 @@ export function verifyGraphSourceRecovery(sourceId, { baseline, expired, restore
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    const [source, verification, baseline, expired, restored, option, receipt, submission, ...extra] = process.argv.slice(2);
-    assert.ok(source && verification && baseline && expired && restored && !extra.length &&
-      (option === undefined || (option === '--ingestion' && receipt && submission)),
-      'Usage: node src/trust-graph-source-review.mjs SOURCE verification.json baseline.json expired.json restored.json [--ingestion receipt.json submitted.json]');
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
-    const review = verifyGraphSourceRecovery(source, {
-      baseline: read(baseline), expired: read(expired), restored: read(restored),
-      ...(option && { ingestion: { receipt: read(receipt), submission: read(submission) } }),
-    }, verificationScope(read(verification)));
-    console.log(JSON.stringify(review));
+    const [source, verification, baseline, expired, restored, option, receipt, submission, ...extra] = process.argv.slice(2);
+    if (source === '--verify-ingestion') {
+      assert.ok(verification && baseline && expired === undefined,
+        'Usage: node src/trust-graph-source-review.mjs --verify-ingestion verification.json collector-result.json');
+      console.log(JSON.stringify(verifyGraphSourceIngestion(read(baseline), verificationScope(read(verification)))));
+    } else {
+      assert.ok(source && verification && baseline && expired && restored && !extra.length &&
+        (option === undefined || option === '--ingestion' && receipt && submission ||
+          option === '--ingestion-bundle' && receipt && submission === undefined),
+      'Usage: node src/trust-graph-source-review.mjs SOURCE verification.json baseline.json expired.json restored.json [--ingestion receipt.json submitted.json | --ingestion-bundle collector-result.json]');
+      const ingestion = option === '--ingestion-bundle' ? read(receipt) :
+        option === '--ingestion' ? { receipt: read(receipt), submission: read(submission) } : undefined;
+      const review = verifyGraphSourceRecovery(source, {
+        baseline: read(baseline), expired: read(expired), restored: read(restored), ingestion,
+      }, verificationScope(read(verification)));
+      console.log(JSON.stringify(review));
+    }
   } catch (error) {
     console.error(error.message.split('\n')[0]);
     process.exitCode = 2;

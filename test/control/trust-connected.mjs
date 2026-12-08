@@ -17,6 +17,7 @@ import { verificationScope } from '../../src/release-journal.mjs';
 import { signAdcsInventory } from '../../src/trust-adcs.mjs';
 import { signDecision } from '../../src/trust-decisions.mjs';
 import { traverseGraph } from '../../src/trust-graph.mjs';
+import { verifyGraphSourceIngestion } from '../../src/trust-graph-source-review.mjs';
 import { signTelemetry } from '../../src/trust-telemetry.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
@@ -40,6 +41,7 @@ const internalObserver = key();
 const application = key();
 const verifier = key();
 const telemetrySigner = key();
+const graphSourceSigner = key();
 const grantIssuer = key();
 const approver = key();
 const access = randomBytes(32).toString('hex');
@@ -52,7 +54,8 @@ const manifest = { schemaVersion: 1, targetId: 'checkout-stage', environment: 's
 const selected = target(manifest);
 const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey,
   trust: { schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256,
-    evidenceKeys: [observer.publicKey, internalObserver.publicKey, application.publicKey, verifier.publicKey, telemetrySigner.publicKey],
+    evidenceKeys: [observer.publicKey, internalObserver.publicKey, application.publicKey, verifier.publicKey, telemetrySigner.publicKey,
+      graphSourceSigner.publicKey],
     approvalKeys: [approver.publicKey],
     maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60 } };
 const otherCoordinator = key();
@@ -2077,6 +2080,67 @@ try {
     }, null, 2) + '\n');
   }
 
+  const graphRoute = '/api/v1/trust-settings/' + manifest.targetId;
+  const graphQuery = '?workflow=' + partnerWorkflowId;
+  const enrolledGraph = await read(reviewerAccess, graphRoute + '/graph' + graphQuery);
+  const adapterSource = { id: 'partner-adapter-exercise', kind: 'runtime', signer: evidenceKeyId(graphSourceSigner.publicKey),
+    maxAgeSeconds: 60 };
+  const adapterConfiguration = await read(access, graphRoute + '/graph' + graphQuery, {
+    version: enrolledGraph.version, revision: enrolledGraph.configuration.revision, declared: [],
+    sources: [adapterSource],
+  });
+  const queue = { kind: 'queue', ref: 'adapter-order-queue', name: 'Adapter order queue' };
+  const observedGraph = { targetSha256: selected.targetSha256, workflow: partnerWorkflowId, version: enrolledGraph.version,
+    enrollment: adapterConfiguration.sources[0].enrollment, source: adapterSource.id,
+    observedAt: new Date().toISOString(), coverage: 'complete',
+    edges: [{ from: { kind: 'service', ref: partnerPath.to.id, name: partnerPath.to.name }, to: queue, relation: 'publishes-to' }],
+  };
+  const adapterKey = files('graph-adapter.pem', graphSourceSigner.privateKey);
+  async function collectGraph(snapshot, ...flags) {
+    const collectorConfig = files('graph-collector.json', { snapshot, signingKeyFile: adapterKey,
+      coordinator: { origin: base, target: manifest.targetId, tokenEnv: 'TRUSTSPAN_GRAPH_TEST_TOKEN' } });
+    const result = await promisify(execFile)(process.execPath, ['src/trust-graph-collector.mjs', collectorConfig, ...flags], {
+      env: { ...process.env, TRUSTSPAN_GRAPH_TEST_TOKEN: collectorAccess }, encoding: 'utf8',
+    });
+    return JSON.parse(result.stdout);
+  }
+  const appliedGraph = await collectGraph(observedGraph, '--include-submission');
+  const duplicateGraph = await collectGraph(observedGraph, '--include-submission');
+  const olderGraph = await collectGraph({ ...observedGraph, coverage: 'unavailable', edges: [],
+    observedAt: new Date(Date.parse(observedGraph.observedAt) - 1).toISOString() }, '--include-submission');
+  assert.equal((await collectGraph(observedGraph)).submission, undefined);
+  const adapterChecks = [appliedGraph, duplicateGraph, olderGraph].map(result => verifyGraphSourceIngestion(result, verifying));
+  assert.deepEqual(adapterChecks.map(receipt => receipt.disposition), ['applied', 'duplicate', 'older']);
+  assert.ok(adapterChecks.every(receipt => receipt.currentSnapshotSha256 === hash(appliedGraph.submission)));
+  assert.throws(() => verifyGraphSourceIngestion({ ...appliedGraph, applied: false }, verifying), /differs from the signed receipt/);
+  const mismatchedAdapter = { ...appliedGraph, submission: olderGraph.submission };
+  assert.throws(() => verifyGraphSourceIngestion(mismatchedAdapter, verifying), /differs from its signed ingestion receipt/);
+  const adapterCLI = ['src/trust-graph-source-review.mjs', '--verify-ingestion', pilotVerification];
+  const replay = JSON.parse(execFileSync(process.execPath, [...adapterCLI, files('adapter-applied.json', appliedGraph)], { encoding: 'utf8' }));
+  assert.deepEqual(replay, adapterChecks[0]);
+  const badReplay = spawnSync(process.execPath, [...adapterCLI, files('adapter-mismatched.json', mismatchedAdapter)], { encoding: 'utf8' });
+  assert.equal(badReplay.status, 2);
+  assert.match(badReplay.stderr, /differs from its signed ingestion receipt/);
+  const adapterEndpoint = root + '/' + partnerWorkflowId + '/graph-source';
+  assert.equal((await request(reviewerAccess, adapterEndpoint, appliedGraph.submission)).status, 403);
+  assert.equal((await request(collectorAccess, graphRoute + '/graph' + graphQuery)).status, 403);
+  assert.equal((await request(otherOperatorAccess, graphRoute + '/graph' + graphQuery)).status, 403);
+  const adaptedView = await read(reviewerAccess, graphRoute + '/graph' + graphQuery);
+  const adaptedNode = adaptedView.nodes.find(node => node.kind === queue.kind && node.ref === queue.ref);
+  assert.ok(adaptedNode, 'The enrolled source should add the order queue');
+  const { evidence: adapterImpact } = await read(reviewerAccess, graphRoute + '/graph-impact' + graphQuery, {
+    revision: adaptedView.revision, subject: adaptedNode.id, direction: 'consumers', action: 'rotate',
+  });
+  assert.equal(verifyTrustExport(adapterImpact, 'trust-graph-impact', verifying).rootAffected, true);
+  const adapterPayload = openSignedEnvelope(adapterImpact, 'trust-graph-impact', [verifying.coordinator]).payload;
+  assert.ok(adapterPayload.graph.edges.some(edge => edge.to === adaptedNode.id && edge.sources.some(source =>
+    source.name === adapterSource.id && source.reference === hash(appliedGraph.submission))));
+  if (process.env.TRUSTSPAN_GRAPH_INGESTION_EVIDENCE) {
+    writeFileSync(process.env.TRUSTSPAN_GRAPH_INGESTION_EVIDENCE, JSON.stringify({
+      evidenceClass: 'fixture', sourceRevision: process.env.GITHUB_SHA, verification,
+      applied: appliedGraph, duplicate: duplicateGraph, older: olderGraph, impact: adapterImpact,
+    }, null, 2) + '\n');
+  }
   assert.deepEqual(fixtureErrors, []);
   if (process.env.TRUSTSPAN_CONNECTED_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_CONNECTED_EVIDENCE, JSON.stringify({

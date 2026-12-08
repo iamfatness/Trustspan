@@ -3,12 +3,13 @@ import { readFileSync } from 'node:fs';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
-import { verifyGraphSourceRecovery } from '../../src/trust-graph-source-review.mjs';
+import { verifyGraphSourceIngestion, verifyGraphSourceRecovery } from '../../src/trust-graph-source-review.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
-assert.ok(file && flags.every(flag => ['--require-ingestion-receipts', '--require-alternative-expiry', '--require-recovery-submission'].includes(flag)),
-  'Usage: node test/control/verify-graph-source-refresh.mjs evidence.json source-commit [--require-ingestion-receipts] [--require-alternative-expiry] [--require-recovery-submission]');
+assert.ok(file && flags.every(flag => ['--require-ingestion-receipts', '--require-alternative-expiry', '--require-recovery-submission',
+  '--require-ingestion-bundles'].includes(flag)),
+  'Usage: node test/control/verify-graph-source-refresh.mjs evidence.json source-commit [--require-ingestion-receipts] [--require-alternative-expiry] [--require-recovery-submission] [--require-ingestion-bundles]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -35,9 +36,17 @@ const checkpoints = ['study', 'afterRefresh', 'partial', 'stale', 'restored'].ma
 });
 const [baseline, refreshed, partial, stale, restored] = checkpoints;
 if (flags.includes('--require-recovery-submission')) assert.ok(fixture.submittedRecovery, 'Current package requires a signed adapter recovery submission');
+if (flags.includes('--require-ingestion-bundles')) assert.ok(fixture.ingestionBundles, 'Current package requires bundled submissions and receipts');
+if (fixture.ingestionBundles) {
+  const verified = fixture.ingestionBundles.map(bundle => verifyGraphSourceIngestion(bundle, scope));
+  assert.deepEqual(verified.map(item => item.disposition), ['applied', 'duplicate', 'older']);
+  assert.deepEqual(verified.map(item => item.receiptSha256), fixture.ingestionReceipts.map(hash));
+}
 if (fixture.beforeExpiry) {
   const drill = { baseline: fixture.beforeExpiry, expired: fixture.stale, restored: fixture.restored,
-    ...(fixture.submittedRecovery && { ingestion: { receipt: fixture.ingestionReceipts?.[0], submission: fixture.submittedRecovery } }) };
+    ...(fixture.submittedRecovery && {
+      ingestion: fixture.ingestionBundles?.[0] ?? { receipt: fixture.ingestionReceipts?.[0], submission: fixture.submittedRecovery },
+    }) };
   const review = verifyGraphSourceRecovery('mesh-east', drill, scope);
   if (fixture.submittedRecovery) assert.equal(review.ingestion.snapshotSha256, hash(fixture.submittedRecovery));
   assert.ok(review.relationships.some(item => item.from === 'checkout-gateway' &&
@@ -164,6 +173,7 @@ console.log(JSON.stringify({ evidenceClass: fixture.evidenceClass, sourceRevisio
   workflowRevision: baseline.graph.version, affectedWorkflows: 2, sourceFreshnessSeconds: meshSource(baseline).maxAgeSeconds,
   independentSourceRefreshVerified: true, confidenceRestored: true, partnerUnknown: true,
   ...(fixture.submittedRecovery && { recoverySubmissionVerified: true }),
+  ...(fixture.ingestionBundles && { ingestionBundlesVerified: fixture.ingestionBundles.length }),
   observedAlternativeVerified: true, ...(fixture.afterAlternativeExpiry && { expiredAlternativeExcluded: true }),
   ...(fixture.ingestionReceipts && { ingestionReceiptsVerified: fixture.ingestionReceipts.length }),
   forwardQuery: forwardSummary.queryMeasurement, targetQuery: acrossSummary.queryMeasurement }));
