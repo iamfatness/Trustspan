@@ -12,7 +12,8 @@ import { digestArtifact, observeAdmission, observeDeployedArtifact, signArtifact
 import { verificationScope, verifyReleaseExport } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { ReleaseStore } from '../../src/release-store.mjs';
-import { inventoryCbom } from '../../src/trust-cbom.mjs';
+import { inventoryCbom, signCbom } from '../../src/trust-cbom.mjs';
+import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
@@ -226,6 +227,12 @@ try {
   assert.equal(submit('observe', mountedObservation(recovery, 'rollback', baselineRevision), mismatchId).status, 'rolled-back');
   const recoveryExport = database.export(mismatchId);
   assert.equal(verifyReleaseExport(recoveryExport, scope).deployedArtifact.sha256, await digestArtifact(baselineFile));
+  const recoveryAt = Date.now();
+  const recoveryInventory = inventoryCbom(trust, { map: () => ({ certificates: [] }) }, targetId, recoveryAt,
+    database.artifactInventory(targetId, recoveryAt), [], true);
+  const rollbackInventory = signCbom(recoveryInventory.bom, trust.scope(targetId), recoveryInventory.mtlsReceipts);
+  const rollbackHealth = trust.healthReport(targetId, workflow.id, recoveryAt);
+  assert.equal(verifyCbomCoverage(rollbackInventory, rollbackHealth, scope, Date.now(), recoveryExport).artifactDeployment.role, 'recovery');
 
   const replacement = await approveCandidate();
   const targets = Object.fromEntries(consumers.map(rule => [rule.id, successorDigest]));
@@ -283,16 +290,27 @@ try {
   delete altered.consumerReadiness[0].stages.exercised.evidence;
   assert.throws(() => verifyTrustExport(seal(altered, coordinator.privateKey), 'trust-rollout', scope, new Map([[targetId, scope]])),
     /disagrees with signed stage evidence/);
-  const inventory = database.artifactInventory(targetId);
+  const inventoryAt = Date.now();
+  const inventory = database.artifactInventory(targetId, inventoryAt);
   assert.ok(inventory.releases.some(record => record.candidate.reason === 'retired-signer' && record.deployment === null));
   assert.ok(inventory.releases.some(record => record.deployment?.status === 'historical'));
   assert.equal(inventory.releases.find(record => record.deployment?.status === 'observed')?.id, replacement);
-  const { bom } = inventoryCbom(trust, { map: () => ({ certificates: [] }) }, targetId, Date.now(), inventory);
+  const { bom, mtlsReceipts } = inventoryCbom(trust, { map: () => ({ certificates: [] }) }, targetId, inventoryAt, inventory, [], true);
   const files = bom.components.filter(item => item.type === 'file');
   assert.equal(files.length, 3);
   const installedRef = files.find(item => item.properties.some(property => property.value.startsWith('observed:')))['bom-ref'];
   assert.ok(bom.dependencies.some(item => item.ref === bom.services[0]['bom-ref'] && item.dependsOn.includes(installedRef)));
   assert.ok(!JSON.stringify(bom).includes(verified.deployedArtifact.sha256));
+  const inventoryProof = signCbom(bom, trust.scope(targetId), mtlsReceipts);
+  const inventoryHealth = trust.healthReport(targetId, workflow.id, inventoryAt);
+  const coverage = (document, release) => verifyCbomCoverage(document, inventoryHealth, scope, Date.now(), release);
+  assert.equal(coverage(inventoryProof, releaseExport).artifactDeployment.artifactRef, installedRef);
+  assert.throws(() => coverage(inventoryProof, blockedExport), /requires a verified deployment or rollback/);
+  assert.throws(() => coverage(inventoryProof, recoveryExport), /deployment evidence differs from the signed observation/);
+  const wrongLink = structuredClone(bom);
+  const pathDependency = wrongLink.dependencies.find(item => item.ref === wrongLink.services[0]['bom-ref']);
+  pathDependency.dependsOn = pathDependency.dependsOn.filter(ref => ref !== installedRef);
+  assert.throws(() => coverage(signCbom(wrongLink, trust.scope(targetId), mtlsReceipts), releaseExport), /path artifact dependencies differ/);
   if (process.env.TRUSTSPAN_ARTIFACT_CBOM) writeFileSync(process.env.TRUSTSPAN_ARTIFACT_CBOM, JSON.stringify(bom, null, 2) + '\n');
   if (process.env.TRUSTSPAN_ARTIFACT_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_ARTIFACT_EVIDENCE, JSON.stringify({ schemaVersion: 1, scenario: 'artifact-recovery', sourceRevision: source,
@@ -301,7 +319,8 @@ try {
         faults: ['Retired publisher', 'Installed bytes differ from the approved artifact', 'Consumers retain the old artifact after deployment'],
         expected: 'Block the retired signer, roll back mismatched bytes and verify the approved replacement after consumer reload.',
         verifier: 'node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit]' },
-      verification: config, blocked: blockedExport, rollback: recoveryExport, replacement: releaseExport, heldRollout, rollout: rolloutExport }, null, 2) + '\n');
+      verification: config, blocked: blockedExport, rollback: recoveryExport, replacement: releaseExport, heldRollout, rollout: rolloutExport,
+      inventory: inventoryProof, health: inventoryHealth, rollbackInventory, rollbackHealth }, null, 2) + '\n');
   }
   console.log('Verified retired signer denial, deployment rollback, replacement, stale consumer hold, manual reload, and offline release and rollout evidence.');
 } finally {
