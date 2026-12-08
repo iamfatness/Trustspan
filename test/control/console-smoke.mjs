@@ -2947,6 +2947,10 @@ try {
       notified = true;
       return route.fulfill({ json: { id: 'fixture-notification' } });
     }
+    if (query.has('notification')) {
+      assert.equal(query.get('notification'), 'fixture-notification');
+      return route.fulfill({ json: { fixture: 'signed notification' } });
+    }
     const selected = query.get('advisory');
     if (!selected) return route.fulfill({ json: { reviewed: reviewed ? [{ advisory: cirg }, { advisory: actionable }] : [],
       reviewTemplate: cirg, notify: true } });
@@ -2959,7 +2963,7 @@ try {
           { from: 'Customer', to: 'Checkout', purpose: 'certificate-signature', algorithm: 'ML-DSA', state: 'coverage-gap', detail: 'Parameter unverified' }],
         declarations: [], action: advisory.action, verification: advisory.verification,
         canNotify: selected === actionable.id, notificationId: selected === actionable.id ? 'fixture-notification' : null,
-        ...(notified && selected === actionable.id && { notification: 'Queued' }),
+        ...(notified && selected === actionable.id && { notification: 'Queued', notificationEvidence: true }),
       }] } });
   });
   await settingsView.selectOption('risk-advisories');
@@ -2983,6 +2987,9 @@ try {
   await riskSection.getByLabel('Reviewed advisory', { exact: true }).selectOption(actionable.id);
   await riskSection.getByRole('button', { name: 'Notify responsible team' }).click();
   await riskSection.getByText('Owner notification · Queued', { exact: true }).waitFor();
+  const riskDownload = page.waitForEvent('download');
+  await riskSection.getByRole('button', { name: 'Download signed notification evidence' }).click();
+  assert.match((await riskDownload).suggestedFilename(), /^risk-notification-.*\.json$/);
   assert.ok(reviewed && notified);
   console.log('Chrome verified trust and source enrollment, advisory review, owner notification, graph queries, issuer actions, signed reports, and emergency approval.');
 } finally {

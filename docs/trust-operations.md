@@ -157,6 +157,16 @@ Selectors match cryptographic purpose, algorithm family, and exact parameter val
 
 For a reviewed actionable advisory, a current matching signed observation and an assigned support group enable **Notify responsible team**. Trustspan saves the recommendation and reuses its delivery record for the same advisory revision, workflow revision, active monitoring session, and recipient set. After any of these change, reload the recommendation and review current evidence before notifying again. Existing decisions remain in the audit record. Production changes require independently signed approval and rollout checks. Run `node fixtures/enterprise-risk-recommendation.mjs` to replay the CIRG and actionable acceptance cases locally. [Release acceptance criteria](next-major-release-plan.md#risk-and-recommendation-engine) · [CIRG initial assessment](https://cirg.org/statements/1/) · [TLS hybrid groups](https://datatracker.ietf.org/doc/html/rfc10024) · [ML-DSA certificate identifiers](https://www.rfc-editor.org/rfc/rfc9881.html)
 
+Choose **Download signed notification evidence** on a recorded recommendation or request `GET /api/v1/trust-settings/{target}/risk-advisories?notification={notificationId}`. Capture the export again after delivery if the first export was pending. Verify it with the enrolled target's trusted verification file.
+
+```sh
+node src/trust-risk-evidence.mjs risk-notification.json verification.json
+```
+
+The verifier checks the saved advisory revision, the matched observations at the notification time, workflow and policy scope, and the corresponding support groups. The coordinator signs the delivery record and reports pending attempts or recorded destination acceptance. The signed workflow health is reported separately. Older notification records created before signed workflow capture remain available in the audit history.
+
+The release-control workflow publishes the pending and delivered loopback results in the `trustspan-risk-notification-fixture` artifact. Verify `pending.json` or `delivered.json` with the included fixture `verification.json`. These files record simulated delivery responses.
+
 ### Connect a certificate issuer
 
 In **Trust setup**, choose **Issuer lifecycle**. Integration managers can add multiple connections with separate credentials, scopes, refresh intervals, and renewal warnings. Readers on the target can review records and workflow impact. Credentials use the same encrypted storage as other console integrations.

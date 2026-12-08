@@ -301,6 +301,7 @@ async function handle(req, res) {
       const advisory = url.searchParams.get('advisory');
       const mayReview = writable() && principal.role === 'operator' && setup.can(principal, target, 'topology');
       if (req.method === 'GET') {
+        if (url.searchParams.has('notification')) return json(res, 200, risk.notificationEvidence(target, url.searchParams.get('notification')));
         if (advisory) return json(res, 200, risk.report(target, advisory, Number(url.searchParams.get('offset') ?? 0)));
         return json(res, 200, { reviewed: risk.list(target), ...(mayReview && { reviewTemplate: cirgAdvisory(), notify: true }) });
       }
