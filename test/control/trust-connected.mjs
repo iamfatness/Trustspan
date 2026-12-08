@@ -1485,6 +1485,8 @@ try {
   assert.ok(reviewWithImpact.certificateImpact.matches.some(match => match.owner?.id === partnerOwner));
   assert.ok(reviewWithImpact.certificateImpact.gaps.some(gap => gap.vantage === internalVantage));
   assert.equal(reviewWithImpact.evidenceSha256.consumerImpact, hash(partnerConsumerImpact));
+  const partnerHealthProbe = openHealth(missingObserver).paths.find(item => item.path.id === partnerPath.id).evidence;
+  assert.equal(reviewWithImpact.certificateImpact.probeSha256, hash(partnerHealthProbe));
   assert.throws(() => verifyPilotReview(pilotEnrollment, {
     ...pilotSnapshots, cbomEvidence: { inventory: signedCbom, health: missingObserver }, consumerImpact: dependencyGraph,
   }, verifying), /reverse impact query/);
@@ -1537,16 +1539,45 @@ try {
     [{ ...bundle, evidence: { ...bundle.evidence, consumerImpact: dependencyGraph } }, /reverse impact query/],
   ]) assert.throws(() => verifyPilotReviewBundle(substituted, verifying), error);
   assert.throws(() => verifyPilotReviewBundle(bundle, verificationScope(otherVerification)));
-  const { payload: limitedImpact } = openSignedEnvelope(partnerConsumerImpact, 'trust-graph-impact', [verifying.coordinator]);
-  const { revision, at: impactAt, name, configuration, evidenceSources, documents, ...projection } = limitedImpact.graph;
-  limitedImpact.graph.truncated = true;
-  limitedImpact.graph.revision = hash({ ...projection, truncated: true });
-  limitedImpact.input.revision = limitedImpact.graph.revision;
-  limitedImpact.result = traverseGraph(limitedImpact.graph, limitedImpact.input);
-  const cappedImpact = seal(limitedImpact, coordinator.privateKey);
+  function editReverseImpact(edit) {
+    const { payload } = openSignedEnvelope(partnerConsumerImpact, 'trust-graph-impact', [verifying.coordinator]);
+    edit(payload.graph, payload.input);
+    const { revision, at, name, configuration, evidenceSources, documents, ...projection } = payload.graph;
+    payload.graph.revision = payload.input.revision = hash(projection);
+    payload.result = traverseGraph(payload.graph, payload.input);
+    return seal(payload, coordinator.privateKey);
+  }
+  const cappedImpact = editReverseImpact(graph => { graph.truncated = true; });
   assert.equal(verifyTrustExport(cappedImpact, 'trust-graph-impact', verifying).truncated, true);
   assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, consumerImpact: cappedImpact } }, verifying),
     /complete reverse certificate impact query/);
+  const reviewReverseImpact = consumerImpact => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, consumerImpact } }, verifying);
+  const changedPartnerOwner = editReverseImpact(graph => {
+    const partner = graph.nodes.find(node => node.kind === 'service' && node.ref === partnerPath.to.id);
+    partner.owner = { id: 'different-team', name: 'Different team' };
+  });
+  assert.ok(verifyTrustExport(changedPartnerOwner, 'trust-graph-impact', verifying).rootAffected);
+  assert.throws(() => reviewReverseImpact(changedPartnerOwner), /routing differs from ServiceNow/);
+  const earlierSession = editReverseImpact(graph => {
+    graph.monitoringSince = new Date(Date.parse(graph.monitoringSince) - 1000).toISOString();
+  });
+  assert.ok(verifyTrustExport(earlierSession, 'trust-graph-impact', verifying).rootAffected);
+  assert.throws(() => reviewReverseImpact(earlierSession), /Reverse impact belongs to another monitoring session/);
+  const laterProbe = (key) => editReverseImpact((graph, input) => {
+    const certificate = graph.edges.find(edge => edge.to === input.subject && edge.sources.some(source => source.path === partnerPath.id));
+    const source = certificate.sources.find(source => source.reference === hash(partnerHealthProbe));
+    const { payload } = openSignedEnvelope(graph.documents[source.reference], 'workflow-check', verifying.trust.evidenceKeys);
+    payload.observedAt = new Date(Date.parse(payload.observedAt) + 1).toISOString();
+    assert.ok(payload.observedAt <= graph.at);
+    const receipt = seal(payload, key);
+    source.at = payload.observedAt;
+    source.reference = hash(receipt);
+    graph.documents[source.reference] = receipt;
+  });
+  assert.notEqual(reviewReverseImpact(laterProbe(observer.privateKey)).certificateImpact.probeSha256, hash(partnerHealthProbe));
+  const differentObserver = laterProbe(internalObserver.privateKey);
+  assert.ok(verifyTrustExport(differentObserver, 'trust-graph-impact', verifying).rootAffected);
+  assert.throws(() => reviewReverseImpact(differentObserver), /Reverse impact requires the post-recovery partner probe/);
   if (process.env.TRUSTSPAN_PARTNER_BUNDLE_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_PARTNER_BUNDLE_EVIDENCE, JSON.stringify(bundle, null, 2) + '\n');
   }
