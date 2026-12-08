@@ -107,10 +107,13 @@ try {
   const entry = { id: 'checkout-service', name: 'Checkout gateway', ci: { id: 'checkout-ci', fqdn: fleetHost, owner, support } };
   const browserEntry = { id: 'entry:checkout', name: 'Customer browser' };
   const partner = { id: 'partner', name: 'Settlement partner' };
+  const responseTeam = { id: 'incident-response', name: 'Incident response operations' };
+  const responseService = { id: 'incident-coordination', name: 'Incident coordination', ci: { id: 'coordination-ci', support: responseTeam } };
   const edges = [{ id: hash({ from: browserEntry.id, to: entry.id }), from: browserEntry, to: entry,
     sources: ['configured-entry'], lastSeen: null }, { id: hash({ from: entry.id, to: partner.id }), from: entry, to: partner,
     sources: ['cmdb'], lastSeen: null }];
   trustPreview.discover(selected.targetId, { workflows: [{ id: 'checkout', name: 'Checkout', entry, edges }],
+    services: [entry, partner, responseService],
     unmatched: [{ id: 'partner', name: 'Settlement partner', reason: 'unmatched-ci' }] });
   db.close();
   const workflowAPI = base + '/api/v1/trust-workflows/' + selected.targetId + '/checkout';
@@ -1486,6 +1489,27 @@ try {
   await inbox.getByLabel('Mitigation note').fill('Restored the approved checkout certificate and started client verification.');
   await inbox.getByRole('button', { name: 'Add mitigation note' }).click();
   await inbox.getByText('Mitigation by operator-console', { exact: true }).waitFor();
+  const reassign = inbox.getByText('Reassign response', { exact: true });
+  await reassign.press('Enter');
+  const newResponseGroup = inbox.getByLabel('New response group');
+  await newResponseGroup.selectOption(responseTeam.id);
+  const reason = inbox.getByLabel('Reason for reassignment');
+  assert.equal(await reason.evaluate(input => input.form.checkValidity()), false);
+  await reason.fill('Escalated checkout recovery to the incident response team.');
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    for (const width of [390, 1440]) {
+      await inbox.setViewportSize({ width, height: 900 });
+      await reason.focus();
+      assert.ok(await inbox.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await inbox.locator('[data-incident-assignment]').screenshot({
+        path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-incident-reassign-' + width + '.png'),
+      });
+    }
+  }
+  await inbox.getByRole('button', { name: 'Notify new response group' }).click();
+  await inbox.getByText('Response assigned to ' + responseTeam.name + ' by operator-console', { exact: true }).waitFor();
+  assert.ok(await reassign.evaluate(input => input === document.activeElement));
+  await inbox.locator('.incident-facts').getByText(responseTeam.name, { exact: true }).waitFor();
   await inbox.getByRole('button', { name: 'Back to incidents' }).click();
   await inbox.getByRole('button', { name: /Checkout.*Trust failure/ }).focus();
   await inbox.setViewportSize({ width: 1440, height: 980 });
