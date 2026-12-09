@@ -16,7 +16,7 @@ const route = 'stage-on-call';
 const group = routing.successorGroup;
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
 
-function verify(packet, revision) {
+function verify(packet, revision, { requireProbeReceipts = false } = {}) {
   requireShape(packet, ['schemaVersion', 'evidenceClass', 'verification', 'receiverPublicKey', 'firstProbe', 'retryProbe',
     'rejected', 'delivered', 'receipts']);
   assert.equal(packet.schemaVersion, 1);
@@ -49,6 +49,15 @@ function verify(packet, revision) {
   assert.equal(dispatch.matches[0].evidenceSha256, hash(packet.retryProbe), 'Accepted retry must bind the fresh peer observation');
   assert.equal(dispatch.matches[0].purpose, 'server-public-key');
   assert.equal(dispatch.matches[0].algorithm, 'EC');
+  const probeReceiptsVerified = delivered.approvalProbeReceiptsVerified === true;
+  if (requireProbeReceipts) assert.ok(probeReceiptsVerified, 'Current staged advisory requires approval probe receipt evidence');
+  if (probeReceiptsVerified) {
+    assert.equal(dispatch.probeReceiptsVerified, true);
+    assert.equal(delivered.matches[0].probeReceiptStatus, 'verified');
+    assert.equal(dispatch.matches[0].probeReceiptStatus, 'verified');
+    assert.ok(delivered.matches[0].probeReceivedAt <= delivered.at &&
+      delivered.matches[0].probeReceivedAt < dispatch.matches[0].probeReceivedAt && dispatch.matches[0].probeReceivedAt <= dispatch.at);
+  }
   const probes = [packet.firstProbe, packet.retryProbe].map(document =>
     openSignedEnvelope(document, 'workflow-check', scope.trust.evidenceKeys).payload);
   assert.ok(probes.every(probe => probe.trust === 'accepted' && probe.operation === 'passed'));
@@ -84,7 +93,7 @@ function verify(packet, revision) {
   return { evidenceClass: packet.evidenceClass, sourceRevision: revision, workflow: delivered.workflow,
     route, group, deliveryId: acceptance.deliveryId, endpointSha256: acceptance.endpointSha256,
     receiverPod: success.receiverPod, retryIdVerified: true, freshDispatchVerified: true, receiverAcceptanceVerified: true,
-    rejectedAt: failure.at, acceptedAt: success.at };
+    ...(probeReceiptsVerified && { probeReceiptsVerified }), rejectedAt: failure.at, acceptedAt: success.at };
 }
 
 async function capture(directory) {
@@ -153,9 +162,11 @@ async function capture(directory) {
   writeFileSync(path('advisory-dispatch-checkpoints.json'), JSON.stringify({ firstProbe, retryProbe, rejected, delivered }) + '\n', { mode: 0o600 });
 }
 
-const [mode, file, revision, ...extra] = process.argv.slice(2);
+const [mode, file, revision, requirement, ...extra] = process.argv.slice(2);
+const requireProbeReceipts = requirement === '--require-probe-receipts';
 assert.ok(['capture', 'assemble', 'verify'].includes(mode) && file && (mode === 'capture' ? !revision : /^[a-f0-9]{40}$/.test(revision)) &&
-  !extra.length, 'Usage: node test/control/staging-advisory-dispatch.mjs capture state-directory | assemble|verify input source-commit');
+  !extra.length && (!requirement || (mode === 'verify' && requireProbeReceipts)),
+'Usage: node test/control/staging-advisory-dispatch.mjs capture state-directory | assemble input source-commit | verify input source-commit [--require-probe-receipts]');
 if (mode === 'capture') {
   await capture(file);
 } else if (mode === 'assemble') {
@@ -165,8 +176,8 @@ if (mode === 'capture') {
     JSON.parse(Buffer.from(document.payload, 'base64url')).kind === kind);
   const packet = { schemaVersion: 1, evidenceClass: 'owned-staging', verification, receiverPublicKey,
     ...read(join(file, 'advisory-dispatch-checkpoints.json')), receipts };
-  verify(packet, revision);
+  verify(packet, revision, { requireProbeReceipts: true });
   console.log(JSON.stringify(packet));
 } else {
-  console.log(JSON.stringify(verify(read(file === '-' ? 0 : file), revision)));
+  console.log(JSON.stringify(verify(read(file === '-' ? 0 : file), revision, { requireProbeReceipts })));
 }

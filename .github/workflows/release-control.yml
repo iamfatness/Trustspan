@@ -254,7 +254,9 @@ jobs:
       - name: Verify signed advisory routing
         env:
           TRUSTSPAN_RISK_FIXTURE_DIR: ${{ runner.temp }}/risk-notification-fixture
-        run: node fixtures/enterprise-risk-recommendation.mjs
+        run: |
+          node fixtures/enterprise-risk-recommendation.mjs
+          node fixtures/verify-risk-routing.mjs "$TRUSTSPAN_RISK_FIXTURE_DIR" "$GITHUB_SHA" --require-dispatch-evidence --require-probe-receipts
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-risk-notification-fixture

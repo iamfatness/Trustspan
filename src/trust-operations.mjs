@@ -1093,7 +1093,7 @@ export class TrustOperations {
     })) };
   }
 
-  healthReport(target, id, now = Date.now()) {
+  healthReport(target, id, now = Date.now(), { advisoryReceiptTiming = false } = {}) {
     const workflow = this.workflow(target, id);
     assert.ok(workflow.policy && workflow.monitoringSince, 'Enable live monitoring before exporting workflow health');
     const scope = this.scope(target);
@@ -1103,6 +1103,7 @@ export class TrustOperations {
     return seal({ schemaVersion: 1, kind: 'workflow-health', targetSha256: scope.selected.targetSha256,
       workflow: id, version: workflow.version, policy: workflow.policy, since: workflow.monitoringSince, at,
       maxAgeSeconds: workflow.maxAgeSeconds, successCriterion: workflow.successCriterion,
+      ...(advisoryReceiptTiming && { advisoryReceiptTiming: true }),
       reviewedPathsSha256: hash(reviewedWorkflowPaths(workflow)),
       ...(workflow.reviewedGraphPathDetails && { reviewedGraphPathDetailsSha256: hash(workflow.reviewedGraphPathDetails) }),
       ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }),
@@ -1171,7 +1172,7 @@ export class TrustOperations {
         return;
       }
       attemptedAt = checkedAt;
-      dispatchProof = this.healthReport(target, event.workflow, checkedAt);
+      dispatchProof = this.healthReport(target, event.workflow, checkedAt, { advisoryReceiptTiming: true });
       dispatchSha256 = hash(dispatchProof);
     }
     const link = item.attempts === 0 ? notificationIncidentLink(config.incidentOrigin, target, event) : '';

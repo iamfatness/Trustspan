@@ -11,6 +11,16 @@ const iso = value => typeof value === 'string' && Number.isFinite(Date.parse(val
 const holdReasons = new Set(['workflow-changed', 'fresh-match-required', 'routing-changed']);
 const routeStates = new Set(['delivered', 'route-removed', 'sending', 'route-unavailable', 'destination-rejected', 'confirmation-missing']);
 
+function reviewAdvisoryChecks(health, selectors, requireReceiptTiming = false) {
+  const hasReceiptTiming = Object.hasOwn(health, 'advisoryReceiptTiming');
+  if (requireReceiptTiming || hasReceiptTiming) {
+    assert.equal(health.advisoryReceiptTiming, true, 'Advisory checkpoint omits the signed receipt policy');
+    assert.equal(health.probeReceiptCutoff, true, 'Advisory checkpoint omits signed probe receipts');
+  }
+  return { ...advisoryChecks(health.paths, selectors, Date.parse(health.at), health.maxAgeSeconds, health.requiredLocations,
+    hasReceiptTiming ? health.since : undefined), hasReceiptTiming };
+}
+
 function reviewDispatches(delivery, { advisory, decision, health, recipients, exportedAt, inDecisionWindow }, scope, now) {
   const { dispatchProofs, acceptedDestinations } = delivery;
   assert.ok(dispatchProofs && typeof dispatchProofs === 'object' && !Array.isArray(dispatchProofs) &&
@@ -44,11 +54,12 @@ function reviewDispatches(delivery, { advisory, decision, health, recipients, ex
       for (const field of ['workflow', 'version', 'policy', 'since']) {
         assert.equal(dispatch[field], health[field], 'Advisory dispatch changed the approved workflow scope');
       }
-      const current = advisoryChecks(dispatch.paths, advisory.selectors, Date.parse(dispatch.at), dispatch.maxAgeSeconds, dispatch.requiredLocations);
+      const current = reviewAdvisoryChecks(dispatch, advisory.selectors, health.advisoryReceiptTiming);
       assert.ok(current.recipients.length && riskNotificationId(scope.selected.targetSha256, decision.revision,
         dispatch.workflow, dispatch.version, dispatch.policy, dispatch.since, current.recipients) === decision.id,
       'Advisory dispatch requires a fresh match for the approved support groups');
       dispatches.set(dispatchSha256, { at: dispatch.at, evidenceSha256: dispatchSha256,
+        ...(current.hasReceiptTiming && { probeReceiptsVerified: true }),
         matches: current.checks.filter(check => check.state === 'observed') });
     }
     assert.equal(dispatches.get(dispatchSha256).at, attemptedAt, 'Advisory dispatch evidence is for another attempt');
@@ -86,7 +97,7 @@ export function verifyRiskNotification(document, scope, now = Date.now()) {
   assert.equal(health.successCriterion, recommendation.operation);
   assert.equal(recommendation.action, advisory.action);
   assert.deepEqual(recommendation.verification, advisory.verification);
-  const { checks, recipients } = advisoryChecks(health.paths, advisory.selectors, Date.parse(health.at), health.maxAgeSeconds, health.requiredLocations);
+  const { checks, recipients, hasReceiptTiming } = reviewAdvisoryChecks(health, advisory.selectors);
   assert.ok(recipients.length, 'No responsible team has a current signed match');
   assert.deepEqual(recommendation.checks, checks, 'Recommendation checks differ from the signed workflow');
   assert.deepEqual(recommendation.recipients, recipients, 'Notification recipients differ from the signed workflow');
@@ -98,10 +109,15 @@ export function verifyRiskNotification(document, scope, now = Date.now()) {
   requireShape(delivery, ['deliveredAt', 'confirmedAt', 'routes', ...(Object.hasOwn(delivery, 'hold') ? ['hold'] : []),
     ...(hasDispatchProofs ? ['dispatchProofs', 'acceptedDestinations'] : [])]);
   assert.ok(Array.isArray(delivery.routes));
+  if (hasReceiptTiming && delivery.routes.some(route => route.status === 'delivered')) {
+    assert.ok(hasDispatchProofs, 'Advisory delivery requires signed dispatch receipt evidence');
+  }
   const inDecisionWindow = value => iso(value) && value >= decision.at && value <= payload.at;
+  let hold;
   if (Object.hasOwn(delivery, 'hold')) {
     const { at, reason, workflowHealth: currentProof } = delivery.hold;
     requireShape(delivery.hold, ['at', 'reason', 'workflowHealth']);
+    hold = { at, reason };
     assert.ok(delivery.deliveredAt === null && inDecisionWindow(at) && holdReasons.has(reason),
       'Notification hold is invalid');
     if (currentProof) {
@@ -111,8 +127,12 @@ export function verifyRiskNotification(document, scope, now = Date.now()) {
       assert.equal(current.at, at);
       const sameSession = current.version === health.version && current.policy === health.policy && current.since === health.since;
       if (sameSession) {
-        const { recipients: currentRecipients } = advisoryChecks(current.paths, advisory.selectors, Date.parse(at), current.maxAgeSeconds,
-          current.requiredLocations);
+        const currentReview = reviewAdvisoryChecks(current, advisory.selectors, hasReceiptTiming);
+        const { recipients: currentRecipients } = currentReview;
+        if (currentReview.hasReceiptTiming) {
+          hold.probeReceiptsChecked = true;
+          hold.receiptGaps = currentReview.checks.filter(check => ['unknown', 'outside-window'].includes(check.probeReceiptStatus));
+        }
         const currentId = riskNotificationId(payload.targetSha256, record.revision, current.workflow, current.version,
           current.policy, current.since, currentRecipients);
         assert.ok(currentRecipients.length === 0 ? reason === 'fresh-match-required' :
@@ -158,9 +178,10 @@ export function verifyRiskNotification(document, scope, now = Date.now()) {
     workflow: health.workflow, workflowRevision: health.version, policy: health.policy, monitoringSince: health.since,
     operation: health.successCriterion, workflowHealth: workflow.status, action: recommendation.action,
     verification: recommendation.verification, recipients, matches: checks.filter(check => check.state === 'observed'),
+    ...(hasReceiptTiming && { approvalProbeReceiptsVerified: true }),
     delivery: { deliveredAt: delivery.deliveredAt, confirmedAt: delivery.confirmedAt, routes: delivery.routes,
       ...dispatch,
-      ...(delivery.hold && { hold: { at: delivery.hold.at, reason: delivery.hold.reason } }) },
+      ...(hold && { hold }) },
     status: delivery.deliveredAt ? 'delivered' : delivery.hold ? 'held' : 'pending',
   };
 }
