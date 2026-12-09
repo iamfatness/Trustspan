@@ -147,4 +147,18 @@ node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.jso
 
 Set `requireNoticeSequence` on the signed approval for current builds. The completed review reports `noticeSequenceVerified` when the recovery preserves the signed pending notices and records the later recovery notice. When an archived approval predates notice sequencing, its bundle remains replayable without the strict sequence flag. For an approved packaged install, add `--source-commit` with the full commit from the independently verified release manifest. Review requires the signed coordinator build to match that commit.
 
+### Retain the independent review
+
+A reviewer can sign a receipt after verifying the complete bundle offline. The receipt binds the bundle, trusted verification configuration, review requirements, outcome, and review time by digest. The reviewer uses a separate Ed25519 signing key. A second reviewer obtains its public key independently and recomputes the review from the original bundle and verification file.
+
+```sh
+node src/trust-pilot-review-receipt.mjs sign pilot-bundle.json verification.json reviewer-private.pem \
+  --require-live-evidence --require-notice-sequence --source-commit "$SOURCE_COMMIT" > pilot-review-receipt.json
+
+node src/trust-pilot-review-receipt.mjs verify pilot-bundle.json verification.json pilot-review-receipt.json reviewer-public.pem \
+  --require-live-evidence --require-notice-sequence --source-commit "$SOURCE_COMMIT" > verified-pilot-review.json
+```
+
+Set `SOURCE_COMMIT` to the full commit from the independently verified package manifest. The verify command enforces the supplied requirements against the signed receipt. The recomputed review preserves the evidence class, path holds, and Unknown coverage. [TO-08](trust-observability-spec.md#functional-requirements) · [Candidate fixture](candidate-package.md#verify-the-partner-outage-in-a-candidate-package)
+
 For individual exports, save the signed dependency query from before the failure as `baseline-graph.json`. Export the still-open incident as `pending-incident.json` after the operator records both responses and before the application acknowledges the order. The automated capture includes both. The reviewer checks `baselineGraphVerified`, `pendingResponseVerified`, and `completeBundleVerified` with the separately trusted verification file. The bundle contains the original signed exports, the reviewed authorization bytes, and both connector results. Share it through the approved partner channel. Both bundle commands require confirmed incident routing, scoped inventory, and a complete reverse impact query. Use `--require-live-evidence` to reject fixture or owned-staging enrollment when reviewing the customer pilot. A customer bundle requires the signed baseline dependency graph and the signed pending incident response, even when the reviewer omits `--require-live-evidence`. It also requires the reviewed authorization, both connector preflights, the signed incident window and confirmed response at the approved destinations. For fixture or owned-staging bundle reviews, use `--require-baseline-graph` and `--require-pending-response` to require both signed checkpoints.
