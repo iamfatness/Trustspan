@@ -22,7 +22,7 @@ import { verifyTrustExport } from '../src/trust-verify.mjs';
 import { verifyWorkflowCoverage } from '../src/trust-workflow-coverage.mjs';
 
 const evidenceKey = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
-const [probe, gateway, application, coordinator, approver] = Array.from({ length: 5 }, evidenceKey);
+const [probe, gateway, application, coordinator, approver, runtime] = Array.from({ length: 6 }, evidenceKey);
 const signingKey = kid => {
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   return { privateKey, jwk: { ...publicKey.export({ format: 'jwk' }), kid, alg: 'ES256', use: 'sig' } };
@@ -48,7 +48,7 @@ const verification = { manifest, mode: 'report', deploymentBinding: null,
   coordinatorKey: coordinator.publicKey.export({ type: 'spki', format: 'pem' }),
   trust: { schemaVersion: 1, environment: 'stage', targetSha256: enrollmentTarget(manifest).targetSha256,
     maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60,
-    evidenceKeys: [probe.publicKey, gateway.publicKey, application.publicKey].map(key => key.export({ type: 'spki', format: 'pem' })),
+    evidenceKeys: [probe.publicKey, gateway.publicKey, application.publicKey, runtime.publicKey].map(key => key.export({ type: 'spki', format: 'pem' })),
     approvalKeys: [approver.publicKey.export({ type: 'spki', format: 'pem' })] } };
 const scope = { ...verificationScope(verification), privateKey: coordinator.privateKey };
 const now = Date.now();
@@ -90,9 +90,12 @@ try {
     issuerSha256: hash(issuer), audienceSha256: hash(audience), retiredCredentialSha256 };
   const controlRule = { ...rule, issuerSha256: hash(controlIssuer), retiredCredentialSha256: null };
   const outcome = { assertion: 'order-recorded', source: 'order-ledger', signer: evidenceKeyId(application.publicKey), provenance: 'application' };
+  const telemetrySource = 'payments-runtime';
   const { version } = trust.confirm(target, 'checkout', 'operator', { snapshot: hash(trust.snapshot(target)), requiredPaths: [path.id, controlPath.id],
     maxAgeSeconds: 60, successCriterion: 'Order accepted', decisions: { [path.id]: rule, [controlPath.id]: controlRule },
-    outcomes: { [path.id]: outcome, [controlPath.id]: outcome } }, now);
+    outcomes: { [path.id]: outcome, [controlPath.id]: outcome }, telemetry: [{ source: telemetrySource, path: path.id, vantage: null,
+      profile: 'federation', signer: evidenceKeyId(runtime.publicKey), heartbeatSeconds: 30, windowSeconds: 60,
+      minSamples: 1, maxFailurePercent: 0, allowedAlgorithms: ['es256'], maxLifetimeSeconds: 180 }] }, now);
   const policy = hash('checkout policy');
   trust.monitor(target, target, 'operator', { version, policy }, now);
   const returnsRule = { ...rule, source: 'returns-gateway' };
@@ -157,19 +160,33 @@ try {
   }, scope, approver.privateKey, now);
   const enrollment = { targetSha256: scope.selected.targetSha256, workflow: target, version, policy, path: path.id, lane: 'live' };
   const controlEnrollment = { ...enrollment, path: controlPath.id };
+  const verifierConfig = (binding, config, algorithm, issuerUrl) => ({ oidc: { issuer: issuerUrl, audience,
+    jwksURL: new URL('/keys', issuerUrl).href, algorithm }, binding: { ...binding, source: config.source, action: config.action },
+    requiredScopes: ['orders:submit'], maxLifetimeSeconds: 600, retiredCredentialSha256: config.retiredCredentialSha256 });
   const makeVerifier = (binding, config, keySet, algorithm = 'ES256', issuerUrl = issuer) =>
-    createFederatedAccessVerifier({ oidc: { issuer: issuerUrl, audience, jwksURL: new URL('/keys', issuerUrl).href, algorithm },
-      binding: { ...binding, source: config.source, action: config.action }, requiredScopes: ['orders:submit'],
-      maxLifetimeSeconds: 600, retiredCredentialSha256: config.retiredCredentialSha256 }, gateway.privateKey, { keySet, now: () => ++clock });
+    createFederatedAccessVerifier(verifierConfig(binding, config, algorithm, issuerUrl), gateway.privateKey, { keySet, now: () => ++clock });
   const gatewayResolver = (...args) => gatewayKeySet(...args);
   gatewayResolver.jwks = () => gatewayKeySet.jwks();
-  const verifier = makeVerifier(enrollment, rule, gatewayResolver);
+  const enrolledGateway = { ...verifierConfig(enrollment, rule, 'ES256', issuer), telemetrySource };
+  assert.throws(() => createFederatedAccessVerifier(enrolledGateway, gateway.privateKey, { keySet: gatewayResolver,
+    telemetrySigningKey: gateway.privateKey }), /requires a separate Ed25519 signing key/);
+  const verifier = createFederatedAccessVerifier(enrolledGateway, gateway.privateKey, { keySet: gatewayResolver, now: () => ++clock,
+    telemetrySigningKey: runtime.privateKey });
+  const heartbeat = verifier.telemetryHeartbeat();
+  assert.deepEqual(openSignedEnvelope(heartbeat, 'workflow-telemetry', [runtime.publicKey]).payload.events, []);
+  trust.observeTelemetry(target, target, heartbeat, clock);
   const controlVerifier = makeVerifier(controlEnrollment, controlRule, createLocalJWKSet({ keys: [controlKey.jwk] }), 'ES256', controlIssuer);
   const legacyVerifier = makeVerifier(controlEnrollment, controlRule, createLocalJWKSet({ keys: [legacyKey.jwk] }), 'RS256', controlIssuer);
   const verdict = async (token, operation, purpose) => {
     const result = await verifier('Bearer ' + token, hash(operation), purpose);
     const { payload } = openSignedEnvelope(result.evidence, 'workflow-verifier', [gateway.publicKey]);
     assert.ok(!JSON.stringify(payload).includes('fixture-workload') && !JSON.stringify(payload).includes(token));
+    if (result.telemetry) {
+      const { payload: batch } = openSignedEnvelope(result.telemetry, 'workflow-telemetry', [runtime.publicKey]);
+      assert.ok(!JSON.stringify(batch).includes('fixture-workload') && !JSON.stringify(batch).includes(token));
+      assert.equal(batch.events[0].operationSha256, hash(operation));
+      return { ...result, payload, telemetryEvent: batch.events[0] };
+    }
     return { ...result, payload };
   };
   const observe = (operation, response, body, binding) => {
@@ -194,7 +211,14 @@ try {
   const wrongKey = await verdict(await issue(retired, {}, 'at+jwt', next.jwk.kid), 'wrong-signing-key');
   assert.equal(wrongKey.payload.reason, 'invalid-signature');
   assert.equal(wrongKey.payload.tokenSignatureAlgorithm, null);
+  assert.equal(wrongKey.telemetryEvent.algorithm, null);
+  assert.equal(wrongKey.telemetryEvent.lifetimeSeconds, null);
+  assert.equal(wrongKey.telemetryEvent.reason, 'invalid-signature');
   assert.equal(unsupported.payload.tokenSignatureAlgorithm, null);
+  assert.equal(unsupported.telemetryEvent.outcome, 'unknown');
+  const retiredAttempt = await verdict(await issue(retired), 'retired-key-attempt');
+  assert.equal(retiredAttempt.authorized, false);
+  assert.equal(retiredAttempt.telemetryEvent.reason, 'retired-credential');
   assert.notEqual(wrongKey.payload.credentialSha256, retiredCredentialSha256);
   for (const [label, claims, reason] of [
     ['cross-audience', { aud: [audience, 'urn:other'] }, 'audience-mismatch'],
@@ -212,8 +236,9 @@ try {
     try {
       const operation = request.headers['x-trustspan-operation'];
       const check = request.url === '/legacy-control' ? legacyVerifier : request.url === '/control' ? controlVerifier : verifier;
-      const { authorized, evidence } = await check(request.headers.authorization, operation);
+      const { authorized, evidence, telemetry } = await check(request.headers.authorization, operation);
       trust.observeDecision(target, target, evidence, clock);
+      if (telemetry) trust.observeTelemetry(target, target, telemetry, clock);
       if (!authorized) return response.writeHead(403).end('Authorization denied');
       acceptedOrders.add(operation);
       return response.writeHead(200).end('Order accepted');
@@ -245,6 +270,7 @@ try {
     const control = await verdict(await issue(retired), operation, 'retirement');
     assert.equal(control.authorized, false);
     assert.equal(control.payload.credentialSha256, retiredCredentialSha256);
+    assert.equal(control.telemetry, undefined);
     trust.observeDecision(target, target, control.evidence, clock);
   };
   await submit(next, 'initial-payment', 200);
@@ -252,6 +278,18 @@ try {
   await submit(controlKey, 'control-before-refresh', 200, { control: true });
   assert.equal(health().health.state, 'healthy');
   const baseline = snapshot();
+  const runtimeReport = () => trust.runtimeReport(target, target, clock, { includeWindowReceipts: true });
+  const baselineTelemetry = runtimeReport();
+  const baselineSource = baselineTelemetry.sources.find(row => row.rule.source === telemetrySource);
+  assert.equal(baselineSource.status, 'degraded');
+  assert.deepEqual(baselineSource.counts, { passed: 0, failed: 1, unknown: 0 });
+  const [drift] = baselineSource.recent;
+  assert.equal(drift.event.algorithm, 'es256');
+  assert.equal(drift.event.lifetimeSeconds, 303);
+  const linked = verifyTrustExport(baselineTelemetry.evidence, 'trust-runtime-report', scope, new Map(), clock);
+  assert.equal(linked.operationLinks[0].operationSha256, hash('initial-payment'));
+  assert.equal(linked.operationLinks[0].verifierResult, 'accepted');
+  assert.equal(linked.operationLinks[0].outcomeResult, 'passed');
   gatewayKeySet = createLocalJWKSet({ keys: [retired.jwk] });
   const staleCacheEvidence = await verifier.cacheObservation();
   await submit(next, 'failed-payment', 403);
@@ -259,6 +297,11 @@ try {
   assert.ok(health().incident.open);
   await submit(controlKey, 'control-during-refresh', 200, { control: true });
   const stale = snapshot();
+  const staleTelemetry = runtimeReport();
+  const staleSource = staleTelemetry.sources.find(row => row.rule.source === telemetrySource);
+  const unverifiedAttempt = staleSource.recent.find(item => item.event.operationSha256 === hash('failed-payment'));
+  assert.deepEqual([unverifiedAttempt.event.outcome, unverifiedAttempt.event.algorithm, unverifiedAttempt.event.lifetimeSeconds], ['unknown', null, null]);
+  assert.equal(verifyTrustExport(staleTelemetry.evidence, 'trust-runtime-report', scope, new Map(), clock).sourcesWithReceipts, 1);
   const staleCbom = inventory();
   const staleCoverage = verifyCbomCoverage(staleCbom, stale, scope, clock);
   const operationDecision = (coverage, path) => coverage.pairs.find(pair => pair.path === path).verifiers.find(item => item.purpose === 'operation');
@@ -584,6 +627,7 @@ try {
       staleCache: { at: staleCache.observedAt, credentials: [retiredCredentialSha256] },
       refreshedCache: { at: refreshedCache.observedAt, credentials: [retiredCredentialSha256, successorCredentialSha256] },
       staleCacheEvidence, refreshedCacheEvidence,
+      runtimeTelemetry: { baseline: baselineTelemetry.evidence, stale: staleTelemetry.evidence, source: telemetrySource },
       baseline, stale, awaitingOutcome, awaitingRetirement, recovered: report, staleSignatureImpact, recoveredSignatureImpact,
       targetSignatureImpact: { stale: staleTargetSignature.evidence, resolved: resolvedTargetSignature.evidence,
         alternate: returnsImpact.evidence, alternatePath: returnsPath.id, alternateObserver: returnsObserver.id },
@@ -602,6 +646,7 @@ try {
     writeFileSync(process.env.TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');
   }
   clock += 61_000;
+  assert.equal(runtimeReport().sources.find(row => row.rule.source === telemetrySource).status, 'stale');
   const expiredCoverage = verifyCbomCoverage(inventory(), snapshot(), scope, clock);
   assert.ok(expiredCoverage.pairs.every(pair => operationDecision(expiredCoverage, pair.path).tokenSignatureCoverage === 'unknown'));
   const expiredSignatureReview = verifyTrustExport(targetSignatureQuery().evidence, 'trust-target-graph-impact', scope, new Map(), clock);
