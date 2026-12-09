@@ -1663,6 +1663,8 @@ function paintWavePlanner(parent, candidates, initial, workflowId, emergency = f
   const since = field(form, emergency ? 'Shadow checks started' : 'Rollout rehearsal started', 'datetime-local');
   const requireConsumerOutcomes = field(form, 'Require signed application outcomes for consumer use', 'checkbox');
   requireConsumerOutcomes.required = false;
+  const requireCaControls = field(form, 'Require approved HTTPS CA controls', 'checkbox');
+  requireCaControls.required = false;
   let plannedPolicy;
   let plannedRetirement;
   if (!emergency) {
@@ -1681,9 +1683,20 @@ function paintWavePlanner(parent, candidates, initial, workflowId, emergency = f
   }
   function updateRequiredDigests() {
     if (emergency) return;
+    plannedRetirement.required = requireCaControls.checked;
+    plannedRetirement.parentElement.firstChild.textContent = requireCaControls.checked ?
+      'Retired CA SHA-256' : 'Retired identity SHA-256 (optional)';
     const inputs = replacementInputs();
     const required = Boolean(requireConsumerOutcomes.checked || plannedRetirement.value || inputs.some(input => input.value));
     for (const input of inputs) input.required = required;
+  }
+  function updateCaFields() {
+    for (const { caFields, caControls } of configured.values()) {
+      if (!caFields) continue;
+      caFields.hidden = !requireCaControls.checked;
+      for (const { endpoint, leaf } of caControls) endpoint.disabled = leaf.disabled = caFields.hidden;
+    }
+    updateRequiredDigests();
   }
   function updateOptions() {
     const used = [...configured.values()].map(item => item.select.value).filter(Boolean);
@@ -1709,6 +1722,7 @@ function paintWavePlanner(parent, candidates, initial, workflowId, emergency = f
       const wave = candidates.find(candidate => candidate.target === select.value);
       configuration.wave = wave;
       configuration.replacements = [];
+      configuration.caFields = null;
       if (wave) {
         if (emergency) {
           configuration.policy = field(content, 'Candidate policy for ' + wave.target, 'text');
@@ -1721,8 +1735,25 @@ function paintWavePlanner(parent, candidates, initial, workflowId, emergency = f
           input.addEventListener('input', updateRequiredDigests);
           return [rule.id, input];
         });
+        const caFields = put(content, 'section', '');
+        put(caFields, 'strong', 'HTTPS CA controls for ' + wave.target);
+        configuration.caFields = caFields;
+        configuration.caControls = wave.workflow.paths.flatMap(path =>
+          (wave.workflow.vantages?.[path.id] ?? [null]).map(observer => {
+            const entry = put(caFields, 'div', '', 'trust-path');
+            const name = path.from.name + ' → ' + path.to.name + ' · ' + (observer?.id ?? 'Default observer');
+            entry.setAttribute('role', 'group');
+            entry.setAttribute('aria-label', name);
+            put(entry, 'p', name, 'meta');
+            const endpoint = field(entry, 'Endpoint SHA-256', 'text');
+            const leaf = field(entry, 'Served leaf SHA-256', 'text');
+            endpoint.pattern = leaf.pattern = '[a-f0-9]{64}';
+            endpoint.spellcheck = leaf.spellcheck = false;
+            return { path: path.id, observer: observer?.id ?? null, endpoint, leaf };
+          }));
       }
       updateOptions();
+      updateCaFields();
     };
     if (!first) {
       const remove = put(item, 'button', 'Remove wave', 'plain');
@@ -1737,6 +1768,7 @@ function paintWavePlanner(parent, candidates, initial, workflowId, emergency = f
   add.addEventListener('click', () => append(false));
   plannedRetirement?.addEventListener('input', updateRequiredDigests);
   requireConsumerOutcomes.addEventListener('change', updateRequiredDigests);
+  requireCaControls.addEventListener('change', updateCaFields);
   trustAction(form, emergency ? 'Create emergency rotation' : 'Create gated rollout', credential => {
     if (emergency && configured.size < 2) { add.focus(); throw new Error('Add at least one more release wave.'); }
     const order = [...configured.values()];
@@ -1744,6 +1776,12 @@ function paintWavePlanner(parent, candidates, initial, workflowId, emergency = f
     const input = { version: context.workflow.version, since: new Date(since.value).toISOString(),
       waves: order.map(({ wave }) => wave.release.releaseId),
       ...(requireConsumerOutcomes.checked && { requireConsumerOutcomes: true }) };
+    if (requireCaControls.checked) {
+      input.waveRetiredCaControls = Object.fromEntries(order.map(({ wave, caControls }) => [wave.target,
+        caControls.map(({ path, observer, endpoint, leaf }) => ({
+          path, observer, endpointSha256: endpoint.value, leafSha256: leaf.value,
+        }))]));
+    }
     if (emergency) {
       input.emergency = order.map(row => ({
         version: row.wave.workflow.version, policy: row.policy.value.trim(), retiredIdentity: row.retired.value.trim(),
@@ -1764,7 +1802,7 @@ function paintWavePlanner(parent, candidates, initial, workflowId, emergency = f
   });
 }
 
-function paintEmergencyReview(parent, rollout, next) {
+function paintEmergencyReview(parent, rollout) {
   put(parent, 'p', rollout.status === 'complete' ? 'Retirement verified in every wave target' :
     rollout.orderApproved ? 'Emergency order approved' : 'Awaiting independent approval of the order', 'meta');
   for (const proof of [rollout.shadow, ...(rollout.rotationLive ?? [])].filter(Boolean)) {
@@ -1782,10 +1820,25 @@ function paintEmergencyReview(parent, rollout, next) {
     const list = put(details, 'ul', '', 'trust-paths');
     for (const exposure of exception.exposures) put(list, 'li', exposure.consumer + ' · ' + label(exposure.status), 'trust-path');
   }
+}
+
+function waveCaControls(wave) {
+  return (wave.rotation ?? wave.workflowBinding)?.retiredCaControls;
+}
+
+function paintWaveAuthorizations(parent, rollout, next) {
   if (!next || !['operator', 'approver'].includes(role)) return;
+  const actions = [];
+  if (rollout.emergency) {
+    actions.push(['order', 'Download emergency order']);
+    if (rollout.exposures?.length) actions.push(['exception', 'Download exception request']);
+  }
+  if (waveCaControls(next) && (next.status === 'approved' || rollout.queuedWithdrawal?.release === next.id)) {
+    actions.push(['ca-control', 'Download HTTPS CA control request for ' + next.target]);
+  }
+  if (!actions.length) return;
   const route = '/' + rollout.id + '/rotation-authorization';
-  for (const [type, title] of [['order', 'Download emergency order'], ['exception', 'Download exception request']]) {
-    if (type === 'exception' && !rollout.exposures?.length) continue;
+  for (const [type, title] of actions) {
     trustAction(put(parent, 'form', '', 'trust-form'), title, async credential => {
       const data = await request(route + '?type=' + type, credential, undefined, '/trust-rollouts');
       if (credential === token && view === 'trust-health') downloadTrustRecord('trustspan-rotation-' + type, data);
@@ -2072,7 +2125,22 @@ function paintTrustHealth(targets, rollouts, availableReleases) {
     if (rollout.blockedReason) put(card, 'p', rollout.blockedReason, 'meta');
     for (const consumer of rollout.consumerReadiness ?? []) paintConsumer(card, consumer);
     const waves = put(card, 'ol', '');
-    for (const wave of rollout.waves) put(waves, 'li', wave.target + ' · ' + label(wave.status));
+    for (const wave of rollout.waves) {
+      const row = put(waves, 'li', wave.target + ' · ' + label(wave.status));
+      const controls = waveCaControls(wave);
+      if (!controls?.length) continue;
+      const details = put(row, 'details', '', 'trust-draft');
+      put(details, 'summary', 'HTTPS CA controls · ' + controls.length);
+      const workflow = targets.find(target => target.target === wave.target)?.workflows.find(item => item.id === rollout.workflowId);
+      const paths = new Map((workflow?.paths ?? []).map(path => [path.id, path.from.name + ' → ' + path.to.name]));
+      for (const control of controls) {
+        const item = put(details, 'section', '', 'trust-path');
+        put(item, 'strong', (paths.get(control.path) ?? control.path) + ' · ' + (control.observer ?? 'Default observer'),
+          'trust-fingerprint');
+        put(item, 'p', 'Endpoint SHA-256 · ' + control.endpointSha256, 'meta trust-fingerprint');
+        put(item, 'p', 'Served leaf SHA-256 · ' + control.leafSha256, 'meta trust-fingerprint');
+      }
+    }
     if (rollout.recoveries?.length) {
       const past = put(card, 'details', '', 'trust-draft');
       put(past, 'summary', 'Recovery history');
@@ -2081,7 +2149,8 @@ function paintTrustHealth(targets, rollouts, availableReleases) {
         ' · ' + new Date(wave.recoveredAt).toLocaleString());
     }
     const next = rollout.waves.find(wave => wave.status !== 'verified');
-    if (rollout.emergency) paintEmergencyReview(card, rollout, next);
+    if (rollout.emergency) paintEmergencyReview(card, rollout);
+    paintWaveAuthorizations(card, rollout, next);
     if (role === 'operator' && next && rollout.status === 'approved') {
       trustAction(put(card, 'form', '', 'trust-form'), 'Promote ' + next.target,
         credential => request('/' + next.id + '/promote', credential, {}));
