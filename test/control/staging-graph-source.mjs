@@ -168,4 +168,14 @@ for (const [name, document] of Object.entries({ verification, lifecycle, 'after-
   writeFileSync(file, JSON.stringify(document) + '\n');
   chmodSync(file, 0o644);
 }
-console.log('Verified the Python adapter, signed source expiry, scope removal, and checkout recovery on the installed coordinator.');
+const implementationFile = join(output, 'graph-source-adapter.py');
+const findingsFile = join(output, 'findings.txt');
+const reviewFile = join(output, 'adapter-review.json');
+writeFileSync(implementationFile, readFileSync(adapter));
+writeFileSync(findingsFile, 'The signed checkout stayed open across graph source expiry and refresh. A signed checkout outcome verified the same operation after refresh.\n');
+const endorsement = execFileSync(process.execPath, ['src/trust-graph-source-review.mjs', '--approve-adapter-review',
+  join(output, 'verification.json'), join(output, 'lifecycle.json'), 'owned-staging-reviewers',
+  implementationFile, findingsFile, join(state, 'graph-adapter-reviewer.key')], { encoding: 'utf8' });
+writeFileSync(reviewFile, endorsement);
+for (const file of [implementationFile, findingsFile, reviewFile]) chmodSync(file, 0o644);
+console.log('Verified the Python adapter, signed source expiry, scope removal, checkout recovery, and separate reviewer signature on the installed coordinator.');

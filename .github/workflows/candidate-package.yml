@@ -607,6 +607,12 @@ jobs:
             src/trust-graph-source-review.mjs --verify-lifecycle /adapter/verification.json /adapter/lifecycle.json --require-incident \
             | jq -e --arg revision "$GITHUB_SHA" '.qualification.coordinatorBuild.sourceRevision == $revision and (.incident.outcomes | length > 0)'
           docker run --rm --pull never --network none --read-only \
+            --mount "type=bind,src=$RUNNER_TEMP/evidence/installed-adapter-lifecycle,dst=/adapter,readonly" \
+            --workdir /app --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
+            src/trust-graph-source-review.mjs --verify-adapter-review /adapter/verification.json /adapter/lifecycle.json \
+            owned-staging-reviewers /adapter/graph-source-adapter.py /adapter/findings.txt /adapter/adapter-review.json \
+            | jq -e '.evidenceClass == "owned-staging"'
+          docker run --rm --pull never --network none --read-only \
             --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/evidence/installed-adapter-lifecycle,dst=/adapter,readonly" \
             --workdir /kit --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
