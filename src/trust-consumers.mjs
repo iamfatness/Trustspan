@@ -142,12 +142,15 @@ export function reviewCurrentConsumer(row, health, context, scope) {
   return { timing, applicationOutcome };
 }
 
-export function consumerOutcomeBlocker(proof, scope, { receiptOnly = false } = {}) {
+export function consumerOutcomeBlocker(proof, scope, { receiptOnly = false, scanAllConsumers = true } = {}) {
   for (const row of proof.consumerProof ?? []) {
     if (row.status !== 'ready') continue;
     const outcome = consumerOutcome(row, proof.evidence, proof, scope);
     if (outcome.status === 'passed') continue;
-    if (receiptOnly && !outcome.receiptHold) return null;
+    if (receiptOnly && !outcome.receiptHold) {
+      if (!scanAllConsumers) return null;
+      continue;
+    }
     return row.rule.id + ' · ' + outcome.reason;
   }
   return null;

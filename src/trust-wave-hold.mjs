@@ -47,14 +47,14 @@ export function unresolvedWaveConsumers(proof, binding, requireOutcomes, scope) 
   });
 }
 
-export function completionReceiptHold(proofs, scopeForTarget) {
+export function completionReceiptHold(proofs, scopeForTarget, { scanAllConsumers = true } = {}) {
   for (const proof of proofs) {
     const reason = rolloutProbeReceiptHoldReason(proof.target, proof.evidence);
     if (reason) return { proof, reason, criterion: 'probe-receipt-timing' };
   }
   for (const proof of proofs) {
     if (!proof.evidence?.consumerReceiptTimingRequired) continue;
-    const reason = consumerOutcomeBlocker(proof, scopeForTarget(proof.target), { receiptOnly: true });
+    const reason = consumerOutcomeBlocker(proof, scopeForTarget(proof.target), { receiptOnly: true, scanAllConsumers });
     if (reason) return { proof, reason: proof.target + ' · ' + reason, criterion: 'consumer-outcome' };
   }
   return null;
@@ -80,7 +80,7 @@ export function completionHoldForRollout(rollout, scopeForTarget) {
   if (!['held', 'awaiting-final-evidence'].includes(rollout.status) ||
       !rollout.waves.every(wave => wave.status === 'verified')) return null;
   const proofs = rollout.rotationLive ?? rollout.waveLive ?? [];
-  const hold = completionReceiptHold(proofs, scopeForTarget) ??
+  const hold = completionReceiptHold(proofs, scopeForTarget, { scanAllConsumers: rollout.completionReceiptScan === 'all-consumers' }) ??
     (rollout.requireConsumerOutcomes ? completionConsumerOutcomeHold(proofs, scopeForTarget) : null) ??
     (rollout.requireLatestTransition && completionTransitionHold(proofs, scopeForTarget, rollout.actor));
   return hold?.reason === rollout.blockedReason ? hold : null;

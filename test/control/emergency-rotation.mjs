@@ -708,7 +708,7 @@ try {
     ctx.policy = policy;
     ctx.retired = retiredIdentity;
     now++;
-    prepare(ctx, ctx.names, true);
+    prepare(ctx, ctx.id === west.id ? [...ctx.names, 'west-signer'] : ctx.names, true);
   }
   const waveConsumerTargets = Object.fromEntries(fixture.map(ctx =>
     [ctx.id, Object.fromEntries(ctx.names.map(name => [name, ctx.replacement]))]));
@@ -846,11 +846,30 @@ try {
   assert.throws(() => verifyTrustExport(seal(forgedCompletion, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
     /signed workflow check refers to a different operation/);
   checkoutWithEarlyReceipt(west, 'live');
+  stages(west, 'live', west.names[0], west.replacement, hash('different settled order'));
   assert.throws(() => rollouts.complete(planned.id, operator, now), /Fresh post-cutover/);
   plannedReceiptTiming.completion = exportConsumerReceiptHold(planned, scopes, 'completion', west, west);
+  const mixedHold = verifyTrustExport(plannedReceiptTiming.completion, 'trust-rollout', east.scope, scopes, now);
+  assert.match(mixedHold.hold.reason, /west-signer.*probe receipt falls outside/);
+  assert.deepEqual(mixedHold.hold.unresolvedConsumers.map(({ consumer, receiptHold, reason }) =>
+    [consumer, receiptHold?.code ?? reason]), [
+    ['west-runtime', 'The signed workflow check refers to a different operation'],
+    ['west-signer', 'probe-receipt-outside-window'],
+  ]);
   const { payload: earlyCompletion } = openSignedEnvelope(plannedReceiptTiming.completion, 'trust-rollout', [east.scope.coordinator]);
   assert.throws(() => verifyTrustExport(seal({ ...earlyCompletion, status: 'verified', retired: true }, east.scope.privateKey),
-    'trust-rollout', east.scope, scopes, now), /probe receipt falls outside/);
+    'trust-rollout', east.scope, scopes, now), /west-runtime.*different operation/);
+  const oldReason = 'Rollout held: ' + west.id + ' · west-runtime · The signed workflow check refers to a different operation';
+  const oldHold = { ...earlyCompletion, blockedReason: oldReason, completionHolds: [...earlyCompletion.completionHolds] };
+  assert.throws(() => verifyTrustExport(seal(oldHold, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
+    /Completion receipt hold differs from signed live evidence/);
+  delete oldHold.completionReceiptScan;
+  const { payload: oldAttempt } = openSignedEnvelope(oldHold.completionHolds.at(-1), 'trust-rollout-completion-hold', [east.scope.coordinator]);
+  delete oldAttempt.completionReceiptScan;
+  oldHold.completionHolds = [seal({ ...oldAttempt, reason: oldReason }, east.scope.privateKey)];
+  const historicalHold = verifyTrustExport(seal(oldHold, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now);
+  assert.equal(historicalHold.hold.reason, oldReason);
+  assert.equal(historicalHold.completionHoldHistory.at(-1).reason, oldReason);
   checkout(west, 'live', { outcomeReceiptDelayMs: 500 });
   assert.equal(rollouts.complete(planned.id, operator, now).status, 'complete');
   const plannedCompletion = rollouts.export(planned.id, operator, now);
