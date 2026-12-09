@@ -18,9 +18,16 @@ async function listen(app, address) {
   return app.address().port;
 }
 
-export async function exerciseRenewalListener({ directory: state, binding, issuerReport, hostname, anchor, prior, successor, key, clients }) {
-  const directory = mkdtempSync(join(state, 'nginx-'));
-  const nginx = '/usr/sbin/nginx';
+const profiles = {
+  nginx: { binary: '/usr/sbin/nginx', configName: 'nginx.conf', versionPattern: /nginx version: nginx\/(\d+\.\d+\.\d+)/,
+    start: (directory, config) => ['-p', directory + '/', '-c', config, '-g', 'daemon off;'], stop: 'SIGQUIT' },
+  apache: { binary: '/usr/sbin/apache2', configName: 'httpd.conf', versionPattern: /Server version: Apache\/(\d+\.\d+\.\d+)/,
+    start: (directory, config) => ['-d', directory, '-f', config, '-DFOREGROUND'], stop: 'SIGWINCH' },
+};
+
+export async function exerciseRenewalListener({ adapter, directory: state, binding, issuerReport, hostname, anchor, prior, successor, key, clients }) {
+  const { binary, configName, versionPattern, start, stop } = profiles[adapter];
+  const directory = mkdtempSync(join(state, adapter + '-'));
   const response = 'checkout order acknowledged\n';
   const path = '/checkout';
   const pointer = join(directory, 'current');
@@ -30,7 +37,7 @@ export async function exerciseRenewalListener({ directory: state, binding, issue
     res.writeHead(req.url !== path ? 404 : pendingOrder ? 503 : 200);
     res.end(pendingOrder ? 'checkout order pending\n' : response);
   });
-  const actors = ['rollout-operator', 'rollout-approver', 'nginx-runner'].map(id => ({ id, ...key() }));
+  const actors = ['rollout-operator', 'rollout-approver', adapter + '-runner'].map(id => ({ id, ...key() }));
   const [operator, approver, runner] = actors;
   const publicRole = ({ id, publicKey }) => ({ id, publicKey });
   function write(name, body) {
@@ -47,10 +54,10 @@ export async function exerciseRenewalListener({ directory: state, binding, issue
     return { ref, version };
   }
   try {
-    const version = spawnSync(nginx, ['-v'], { encoding: 'utf8', timeout: 5000 });
-    assert.equal(version.status, 0, 'Use an installed NGINX binary for the native renewal rehearsal');
-    const [, nginxVersion] = /^nginx version: nginx\/(\d+\.\d+\.\d+)\s*$/.exec(version.stderr) ?? [];
-    assert.ok(nginxVersion, 'Record the exact NGINX version');
+    const version = spawnSync(binary, ['-v'], { encoding: 'utf8', timeout: 5000 });
+    assert.equal(version.status, 0, 'Use an installed server binary for ' + adapter);
+    const [, listenerVersion] = versionPattern.exec(version.stdout + version.stderr) ?? [];
+    assert.ok(listenerVersion, 'Record the exact server version for ' + adapter);
     const host = '127.0.0.1';
     const upstreamPort = await listen(app, host);
     const reserved = createServer();
@@ -61,14 +68,14 @@ export async function exerciseRenewalListener({ directory: state, binding, issue
     const caFile = write('ca.pem', anchor);
     const old = stage('prior', prior);
     const next = stage('successor', successor);
-    const deployment = { schemaVersion: 1, target: 'vault-nginx-stage', revision: 1, adapter: 'nginx', hostname, port, path,
+    const deployment = { schemaVersion: 1, target: 'vault-' + adapter + '-stage', revision: 1, adapter, hostname, port, path,
       responseSha256: digest(response), caSha256: digest(anchor), deniedLeaves: [], operator: publicRole(operator),
       approver: publicRole(approver), runner: publicRole(runner),
       observers: clients.map(client => ({ id: client.id, publicKey: client.key.publicKey, address: client.address })), bindingSha256: '' };
     const config = linuxConfiguration(deployment, directory, upstreamPort);
     deployment.bindingSha256 = digest(config);
     symlinkSync(old.version, pointer);
-    listener = spawn(nginx, ['-p', directory + '/', '-c', write('nginx.conf', config), '-g', 'daemon off;'], { stdio: 'ignore' });
+    listener = spawn(binary, start(directory, write(configName, config)), { stdio: 'ignore' });
     const probe = client => probeLinuxListener(deployment, client.address, anchor);
     async function observe(client, leaf) {
       for (let attempt = 0; attempt < 40 && listener.exitCode === null; attempt++) {
@@ -76,7 +83,7 @@ export async function exerciseRenewalListener({ directory: state, binding, issue
         if (check.leafSha256 === leaf && check.status !== null) return check;
         await delay(100);
       }
-      assert.fail('NGINX observer did not serve the intended leaf');
+      assert.fail(adapter + ' observer did not serve the intended leaf');
     }
     for (const client of clients) assert.equal((await observe(client, old.ref.leafSha256)).status, 200);
 
@@ -85,7 +92,7 @@ export async function exerciseRenewalListener({ directory: state, binding, issue
         predecessor: predecessor ? hash(predecessor) : null }, operator.privateKey);
       const approval = approveDeployment(deployment, proposal, approver.privateKey);
       const input = { proposal, approval, predecessor, previousReport };
-      const local = { directory, nginx, upstreamPort, caFile };
+      const local = { directory, [adapter]: binary, upstreamPort, caFile };
       const receipt = await runLinuxDeployment('apply', deployment, local, input, runner.privateKey);
       assert.equal(openDeploymentReceipt(deployment, receipt).execution, 'read-back');
       const checks = [];
@@ -112,11 +119,11 @@ export async function exerciseRenewalListener({ directory: state, binding, issue
     assert.throws(() => verifyRenewalDeployment(pinned, issuerReport, installed, rollback), /held installation/);
     assert.throws(() => verifyRenewalDeployment({ ...pinned, policy: hash('different policy') }, issuerReport, installed), /bound workflow path/);
     assert.throws(() => verifyRenewalDeployment({ ...pinned, provider: 'unrelated-issuer' }, issuerReport, installed), /different enrolled issuer/);
-    return { binding: pinned, nginxVersion, held, rollback, installed };
+    return { binding: pinned, [adapter + 'Version']: listenerVersion, held, rollback, installed };
   } finally {
     if (listener && listener.exitCode === null) {
       const stopped = once(listener, 'exit');
-      listener.kill('SIGQUIT');
+      listener.kill(stop);
       await stopped;
     }
     if (app.listening) await new Promise(resolve => app.close(resolve));

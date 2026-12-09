@@ -338,24 +338,27 @@ try {
   const recoveredHealth = await api(workflowPath + 'health-export');
   const progress = { lagging: laggingProgress, pending: pendingProgress, restarted: restartProgress,
     lifetime: lifetimeProgress, ready: readyProgress };
-  const nativeDeployment = native ? await exerciseRenewalListener({ directory: state, issuerReport: issued, hostname: nativeHostname,
+  const rehearse = adapter => exerciseRenewalListener({ adapter, directory: state, issuerReport: issued, hostname: nativeHostname,
     binding: { schemaVersion: 1, verification, provider, workflow: workflowId, version: binding.version, policy, path },
-    anchor: enrolled.issuer, prior: { cert: enrolled.predecessor, key: file('prior.key') }, successor, key: keys, clients }) : null;
+    anchor: enrolled.issuer, prior: { cert: enrolled.predecessor, key: file('prior.key') }, successor, key: keys, clients });
+  const nativeDeployment = native ? await rehearse('nginx') : null;
+  const apacheDeployment = native ? await rehearse('apache') : null;
   const attestation = seal({ schemaVersion: 1, kind: 'staging-vault-renewal', evidenceClass: 'owned-staging',
     requiredObservers: clients.map(client => client.id),
     vaultInventory: { beforeIssuance, afterIssuance, afterRetry },
     sourceRevision, vaultVersion: enrolled.version, mount, actionRole, limitedSchedule: narrower, issuedSha256: hash(issued),
     pendingSha256: hash(pending), completionSha256: hash(completion), healthSha256: hash(recoveredHealth), progressSha256: hash(progress),
     reminderSha256: hash(reminder), ...(nativeDeployment && { nativeDeploymentSha256: hash(nativeDeployment) }),
+    ...(apacheDeployment && { apacheDeploymentSha256: hash(apacheDeployment) }),
     checkedAt: new Date().toISOString() }, staging.privateKey);
   const evidence = { verification, issuer: enrolled.issuer, authority: staging.publicKey, attestation, issued, pending, completion,
-    recoveredHealth, progress, reminder, ...(nativeDeployment && { nativeDeployment }) };
+    recoveredHealth, progress, reminder, ...(nativeDeployment && { nativeDeployment }), ...(apacheDeployment && { apacheDeployment }) };
   const verified = verifyStagingVaultRenewal(evidence, sourceRevision);
   assert.ok(verified.signedProgressVerified && verified.heldOnOlderLeaf && verified.heldOnMissingObserverOutcome);
   assert.equal(verified.restartReplayVerified, true);
   assert.equal(verified.advanceReminderVerified, true);
   assert.equal(verified.probeReceiptsVerified, true);
-  if (native) assert.equal(verified.nativeDeploymentVerified, true);
+  if (native) assert.ok(verified.nativeDeploymentVerified && verified.apacheDeploymentVerified);
   console.log(JSON.stringify(verified));
   writeFileSync(output, JSON.stringify(evidence) + '\n', { mode: 0o644 });
 } finally {

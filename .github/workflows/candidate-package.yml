@@ -362,7 +362,7 @@ jobs:
           TRUSTSPAN_FEDERATION_EVIDENCE="$RUNNER_TEMP/evidence/staging-federation-refresh.json" \
           TRUSTSPAN_MANUAL_PIN_EVIDENCE="$RUNNER_TEMP/evidence/staging-manual-pin.json" \
             bash test/coordinator-install.sh "$RUNNER_TEMP/fresh-install"
-      - name: Verify shorter renewal and native NGINX deployment against isolated Vault PKI
+      - name: Verify shorter renewal and native Linux deployments against isolated Vault PKI
         run: |
           docker build -f deploy/staging-linux-listener.Dockerfile --build-arg "COORDINATOR_IMAGE=trustspan-coordinator:$RELEASE_VERSION" \
             -t "trustspan-staging-listener:$RELEASE_VERSION" .
@@ -432,7 +432,7 @@ jobs:
               node test/control/verify-monitoring-archive.mjs /proof/installed-monitoring-restore.json "$1" \
                 --require-incident-continuity --snapshot /proof/installed-monitoring-backup.sqlite
               node test/control/verify-estate-failover.mjs /proof/estate-failover.json "$1"
-              node test/control/verify-staging-vault-renewal.mjs /proof/staging-vault-renewal.json "$1" --require-advance-reminder --require-native-deployment
+              node test/control/verify-staging-vault-renewal.mjs /proof/staging-vault-renewal.json "$1" --require-advance-reminder --require-native-deployment --require-apache-deployment
               node src/trust-retention.mjs compare --verification /proof/workflow-footprint/verification.json \
                 --earlier /proof/workflow-footprint/earlier-footprint.json --later /proof/workflow-footprint/later-footprint.json \
                 --earlier-snapshot /proof/workflow-footprint/earlier.sqlite --later-snapshot /proof/workflow-footprint/later.sqlite
