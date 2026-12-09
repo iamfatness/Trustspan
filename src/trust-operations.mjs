@@ -7,7 +7,7 @@ import { checkStream, hasHttpsEndpointPin, pathChecks, summaryState, validateHtt
   verifyHttpsEndpointPin, verifyLdapsAnchorEnrollment, workflowProbeState } from './trust-vantages.mjs';
 import { matchOutcomeRule, TrustOutcomes, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { delegatedIdentityMismatch, matchDecisionRule, summarizeDecisions, TrustDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
-import { matchConsumer, TrustConsumers, validateConsumerEvidence, validateConsumerRules } from './trust-consumers.mjs';
+import { matchConsumer, reviewCurrentConsumer, TrustConsumers, validateConsumerEvidence, validateConsumerRules } from './trust-consumers.mjs';
 import { prepareConsumerBundles, validateTlsAnchorObservation } from './trust-bundles.mjs';
 import { runtimeCorrelationByteLimit } from './trust-runtime-correlation.mjs';
 import { runtimeAlerts, TrustTelemetry, validateTelemetry, validateTelemetryRules } from './trust-telemetry.mjs';
@@ -589,6 +589,13 @@ export class TrustOperations {
     return { ...report, evidence: seal(report, scope.privateKey) };
   }
 
+  currentConsumerEvidence(target, id, now = Date.now()) {
+    return {
+      consumers: this.consumerReport(target, id, now).evidence,
+      workflowHealth: this.healthReport(target, id, now),
+    };
+  }
+
   runtimeReport(target, id, now = Date.now(), { includeWindowReceipts = false } = {}) {
     const scope = this.scope(target);
     const workflow = this.workflow(target, id);
@@ -1119,11 +1126,16 @@ export class TrustOperations {
     const workflows = enrolled.map(workflow => {
       const draft = snapshot?.workflows.find(item => item.id === workflow.id);
       const graphPathReview = this.graph?.pathReview(target, workflow, draft, now);
+      const since = workflow.monitoringSince ?? '';
+      const health = this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince);
+      const context = { at: date(now), since, maxAgeSeconds: workflow.maxAgeSeconds };
+      const consumerState = workflow.consumers && this.consumers.assess(workflow, scope, workflow.policy, 'live', now, since)
+        .map(row => workflow.policy ? { ...row, ...reviewCurrentConsumer(row, health, context, scope) } : row);
       return { ...workflow, unreviewedPaths: this.#unreviewedPaths(workflow, draft, graphPathReview).length,
         ...(graphPathReview && { graphPathReview }),
-        health: this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince),
+        health,
         ...(workflow.telemetry && { runtimeStatus: this.telemetry.summary(workflow, scope, workflow.policy, 'live', now, workflow.monitoringSince) }),
-        ...(workflow.consumers && { consumerState: this.consumers.assess(workflow, scope, workflow.policy, 'live', now, workflow.monitoringSince ?? '') }),
+        ...(consumerState && { consumerState }),
         incident: parsed(this.db.prepare('SELECT document FROM trust_incidents WHERE scope=? AND workflow=?')
           .get(scope.selected.targetSha256, workflow.id)),
       };

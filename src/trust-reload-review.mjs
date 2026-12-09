@@ -4,7 +4,9 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { consumerAssociation, consumerOutcome, currentConsumerStage, hasComparableConsumerRuntime } from './trust-consumers.mjs';
+import {
+  consumerAssociation, consumerOutcome, consumerStageIntervals, currentConsumerStage, hasComparableConsumerRuntime, reviewCurrentConsumer,
+} from './trust-consumers.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 function replacementTiming(row, context, replacementDigest, loaded, exercised) {
@@ -19,9 +21,8 @@ function replacementTiming(row, context, replacementDigest, loaded, exercised) {
   const distributedAt = currentDeliveryStage('distributed');
   const loadedAt = loaded?.digest === replacementDigest ? loaded.stateAt : null;
   const exercisedAt = exercised?.digest === replacementDigest ? exercised.stateAt : null;
-  const elapsed = (start, end) => start && end && start <= end ? Date.parse(end) - Date.parse(start) : null;
-  return { issuedAt, distributedAt, loadedAt, exercisedAt, distributionMs: elapsed(issuedAt, distributedAt),
-    reloadMs: elapsed(distributedAt, loadedAt), firstUseMs: elapsed(loadedAt, exercisedAt) };
+  const timestamps = { issuedAt, distributedAt, loadedAt, exercisedAt };
+  return { ...timestamps, ...consumerStageIntervals(timestamps) };
 }
 
 function runtimeCheckpoint(row, context, kind, previousDigest, replacementDigest) {
@@ -211,20 +212,53 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
     evidenceSha256: Object.fromEntries(Object.entries(evidence).map(([name, document]) => [name, hash(document)])) };
 }
 
+export function verifyCurrentConsumerReview(evidence, scope, now = Date.now()) {
+  requireShape(evidence, ['consumers', 'workflowHealth']);
+  const open = (document, kind) => {
+    verifyTrustExport(document, kind, scope, new Map(), now);
+    return openSignedEnvelope(document, kind, [scope.coordinator]).payload;
+  };
+  const report = open(evidence.consumers, 'trust-consumer-report');
+  const health = open(evidence.workflowHealth, 'workflow-health');
+  for (const field of ['workflow', 'version', 'policy', 'since', 'at', 'maxAgeSeconds']) {
+    assert.equal(report[field], health[field], 'Consumer and workflow evidence differ at ' + field);
+  }
+  assert.deepEqual(report.coordinatorBuild, health.coordinatorBuild, 'Consumer and workflow evidence come from different builds');
+  assert.deepEqual([...report.paths].sort(), health.paths.map(row => row.path.id).sort(), 'Consumer and workflow evidence cover different paths');
+  for (const field of ['requiredLocations', 'requiredOutcomes', 'requiredDecisions']) {
+    assert.deepEqual(report[field] ?? {}, health[field] ?? {}, 'Consumer and workflow enrollment differ at ' + field);
+  }
+  return { targetSha256: report.targetSha256, environment: scope.selected.environment, workflow: report.workflow, version: report.version,
+    policy: report.policy, at: report.at, ...(report.coordinatorBuild && { coordinatorBuild: report.coordinatorBuild }),
+    consumers: report.consumers.map(row => ({
+      id: row.rule.id, path: row.rule.path, observer: row.rule.vantage, stageStatus: row.status,
+      supportGroup: health.paths.find(item => item.path.id === row.rule.path).owner?.id ?? null,
+      ...reviewCurrentConsumer(row, health, report, scope),
+    })),
+    evidenceSha256: Object.fromEntries(Object.entries(evidence).map(([name, document]) => [name, hash(document)])),
+  };
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    const [plan, verification, before, after, beforeImpact, afterImpact, flag, health, ...extra] = process.argv.slice(2);
-    assert.ok(plan && verification && before && after && beforeImpact && afterImpact && !extra.length &&
-      (flag === undefined || flag === '--workflow-health' && health),
-    'Usage: node src/trust-reload-review.mjs reload-plan.json verification.json before.json after.json before-impact.json after-impact.json [--workflow-health health.json]');
+    const args = process.argv.slice(2);
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
-    const reviewPlan = read(plan);
-    const result = verifyReloadReview(reviewPlan, {
-      before: read(before), after: read(after), beforeImpact: read(beforeImpact), afterImpact: read(afterImpact),
-      ...(health && { workflowHealth: read(health) }),
-    }, verificationScope(read(verification)));
-    console.log(JSON.stringify(result));
-    if (result.consumerReadiness === 'held' && (reviewPlan.schemaVersion === 2 || result.workflowOutcomeHold)) process.exitCode = 1;
+    if (args[0] === 'verify-current') {
+      assert.equal(args.length, 3, 'Usage: node src/trust-reload-review.mjs verify-current consumer-evidence.json verification.json');
+      console.log(JSON.stringify(verifyCurrentConsumerReview(read(args[1]), verificationScope(read(args[2])))));
+    } else {
+      const [plan, verification, before, after, beforeImpact, afterImpact, flag, health, ...extra] = args;
+      assert.ok(plan && verification && before && after && beforeImpact && afterImpact && !extra.length &&
+        (flag === undefined || flag === '--workflow-health' && health),
+      'Usage: node src/trust-reload-review.mjs reload-plan.json verification.json before.json after.json before-impact.json after-impact.json [--workflow-health health.json]');
+      const reviewPlan = read(plan);
+      const result = verifyReloadReview(reviewPlan, {
+        before: read(before), after: read(after), beforeImpact: read(beforeImpact), afterImpact: read(afterImpact),
+        ...(health && { workflowHealth: read(health) }),
+      }, verificationScope(read(verification)));
+      console.log(JSON.stringify(result));
+      if (result.consumerReadiness === 'held' && (reviewPlan.schemaVersion === 2 || result.workflowOutcomeHold)) process.exitCode = 1;
+    }
   } catch (error) {
     console.error(error.message.split('\n')[0]);
     process.exitCode = 2;

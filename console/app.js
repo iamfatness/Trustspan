@@ -1463,12 +1463,25 @@ function telemetryFields(parent, path, enrolled) {
 }
 
 function paintConsumer(parent, row) {
-  const { rule, stages, status, expected } = row;
+  const { rule, stages, status, expected, timing, applicationOutcome } = row;
   const details = put(parent, 'details', '', 'trust-draft');
   const progress = status === 'ready' ? (expected ? 'Replacement evidence ready' : 'Stage evidence current') : label(status);
   put(details, 'summary', [rule.id, rule.vantage, progress].filter(Boolean).join(' · '));
   put(details, 'p', label(rule.store) + ' · ' + label(rule.refresh) + ' refresh', 'meta');
   if (expected) put(put(details, 'p', 'Expected digest ', 'meta'), 'code', expected, 'trust-fingerprint');
+  if (timing) {
+    const duration = ms => ms === null ? 'Unknown' : ms.toLocaleString() + ' ms';
+    put(details, 'p', ['Distribution · ' + duration(timing.distributionMs), 'Reload · ' + duration(timing.reloadMs),
+      'First use · ' + duration(timing.firstUseMs)].join(' · '), 'meta');
+  }
+  if (applicationOutcome) {
+    const result = { passed: 'Verified', failed: 'Failed', unverified: 'Unknown' };
+    put(details, 'p', 'Same-operation application outcome · ' + result[applicationOutcome.status], 'meta');
+    if (applicationOutcome.reason) put(details, 'p', applicationOutcome.reason, 'meta');
+    if (applicationOutcome.proof) {
+      put(put(details, 'p', 'Operation ', 'meta'), 'code', applicationOutcome.proof.operationSha256, 'trust-fingerprint');
+    }
+  }
   const list = put(details, 'ul', '', 'trust-paths');
   for (const stage of ['issued', 'distributed', 'loaded', 'exercised']) {
     const record = stages[stage];
@@ -1978,10 +1991,14 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
   if (workflow.incident) paintIncident(article, row.target, workflow);
   if (workflow.telemetry?.length) paintRuntime(article, row.target, workflow);
   if (workflow.policy && workflow.consumerState?.length) {
+    const consumerRoute = '/' + encodeURIComponent(row.target) + '/' + encodeURIComponent(workflow.id);
     trustAction(put(article, 'form', '', 'trust-form'), 'Download signed consumer report', async credential => {
-      const route = '/' + encodeURIComponent(row.target) + '/' + encodeURIComponent(workflow.id) + '/consumer-report';
-      const report = await request(route, credential, undefined, workflowRoute);
+      const report = await request(consumerRoute + '/consumer-report', credential, undefined, workflowRoute);
       if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-consumers', report.evidence);
+    }, false);
+    trustAction(put(article, 'form', '', 'trust-form'), 'Download current consumer evidence', async credential => {
+      const evidence = await request(consumerRoute + '/consumer-review', credential, undefined, workflowRoute);
+      if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-consumer-review', evidence);
     }, false);
   }
   const paths = put(article, 'ul', '', 'trust-paths');

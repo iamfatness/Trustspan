@@ -753,6 +753,7 @@ async function handle(req, res) {
     if (req.method === 'GET' && action === 'runtime-report') return json(res, 200, trust.runtimeReport(target, id, Date.now(),
       { includeWindowReceipts: url.searchParams.get('includeWindowReceipts') === 'true' }));
     if (req.method === 'GET' && action === 'consumer-report') return json(res, 200, trust.consumerReport(target, id));
+    if (req.method === 'GET' && action === 'consumer-review') return json(res, 200, trust.currentConsumerEvidence(target, id));
     if (req.method === 'POST') {
       if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
       if (topologyAction && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');

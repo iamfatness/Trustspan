@@ -15,7 +15,7 @@ import { collectRuntimeConsumer, processConsumerResponder } from '../../src/trus
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
-import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
+import { verifyCurrentConsumerReview, verifyReloadReview } from '../../src/trust-reload-review.mjs';
 import { httpsProbeAuthority, pathChecks } from '../../src/trust-vantages.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
@@ -25,8 +25,10 @@ const responseBody = 'Checkout acknowledged';
 const stamp = () => new Date().toISOString();
 const readJSON = file => JSON.parse(readFileSync(file, 'utf8'));
 
-function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuilds }) {
-  requireShape(packet, ['verification', 'session', 'plan', 'before', 'beforeImpact', 'waiting', 'earlyProbe', 'differentLeaf', 'recovered']);
+function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuilds, requireCurrentReview }) {
+  requireShape(packet, ['verification', 'session', 'plan', 'before', 'beforeImpact', 'waiting', 'earlyProbe', 'differentLeaf', 'recovered',
+    ...(Object.hasOwn(packet, 'currentReviews') ? ['currentReviews'] : [])]);
+  if (requireCurrentReview) assert.ok(packet.currentReviews, 'Current consumer and workflow checkpoints are required');
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
   const session = verifyTrustExport(packet.session, accessSessionKind, scope);
@@ -73,11 +75,43 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
     assert.equal(proof.applicationReceivedAt, recovered.check.outcome.receivedAt);
     assert.ok(proof.probeReceivedAt && proof.applicationReceivedAt);
   }
+  if (packet.currentReviews) {
+    const names = ['waiting', 'earlyProbe', 'differentLeaf', 'recovered'];
+    requireShape(packet.currentReviews, names);
+    for (const [index, name] of names.entries()) {
+      const current = verifyCurrentConsumerReview(packet.currentReviews[name], scope);
+      const { review, row } = cases[index];
+      assert.equal(current.workflow, workflowId);
+      assert.deepEqual(current.coordinatorBuild, session.coordinatorBuild);
+      assert.equal(current.consumers.length, 1);
+      const [consumer] = current.consumers;
+      assert.equal(consumer.id, row.id);
+      assert.equal(consumer.path, row.path);
+      assert.equal(consumer.supportGroup, row.supportGroup);
+      if (index === 0) {
+        assert.equal(consumer.stageStatus, 'loaded-different-digest');
+        assert.equal(consumer.timing.reloadMs, null);
+        assert.equal(consumer.timing.firstUseMs, null);
+        assert.equal(consumer.applicationOutcome.status, 'unverified');
+        continue;
+      }
+      assert.equal(consumer.stageStatus, 'ready');
+      for (const metric of ['distributionMs', 'reloadMs', 'firstUseMs']) {
+        assert.equal(consumer.timing[metric], row.after.replacementTiming[metric]);
+      }
+      assert.deepEqual(consumer.applicationOutcome, row.after.applicationOutcome);
+      assert.ok(current.at >= review.assessedAt);
+    }
+    assert.throws(() => verifyCurrentConsumerReview({
+      ...packet.currentReviews.waiting, workflowHealth: packet.currentReviews.recovered.workflowHealth,
+    }, scope), /Consumer and workflow evidence differ at at/);
+  }
   return { evidenceClass: 'owned-staging', sourceRevision: revision, workflow: workflowId, consumer: recovered.row.id,
     supportGroup: recovered.row.supportGroup, timing: recovered.row.after.replacementTiming,
     heldBeforeManualLoad: true, rejectedEarlyProbe: true, rejectedDifferentLeaf: true, readiness: recovered.review.consumerReadiness,
     ...(probeReceiptVerified && { probeReceiptVerified }),
-    ...(checkpointBuildsVerified && { checkpointBuildsVerified }) };
+    ...(checkpointBuildsVerified && { checkpointBuildsVerified }),
+    ...(packet.currentReviews && { currentConsumerReviewsVerified: true }) };
 }
 
 async function capture(state) {
@@ -190,7 +224,19 @@ async function capture(state) {
     };
     const consumerReport = async () => (await api('reviewer', base + '/consumer-report')).evidence;
     const impact = async () => (await api('reviewer', '/trust-settings/' + target + '/impact', { kind: 'certificate', id: previous.digest })).evidence;
-    const snapshot = async () => ({ after: await consumerReport(), afterImpact: await impact(), workflowHealth: await api('reviewer', base + '/health-export') });
+    const currentReviews = {};
+    const snapshot = async name => {
+      const checkpoint = { after: await consumerReport(), afterImpact: await impact(), workflowHealth: await api('reviewer', base + '/health-export') };
+      const current = await api('reviewer', base + '/consumer-review');
+      const view = await api('reviewer', '/trust-workflows/' + target);
+      const [row] = view.workflows.find(item => item.id === workflow).consumerState;
+      const [review] = verifyCurrentConsumerReview(current, scope).consumers;
+      assert.equal(row.status, review.stageStatus);
+      assert.deepEqual(row.timing, review.timing);
+      assert.deepEqual(row.applicationOutcome, review.applicationOutcome);
+      currentReviews[name] = current;
+      return checkpoint;
+    };
     const order = () => hash(randomUUID());
     await pinnedOrder(order());
     const before = await consumerReport();
@@ -198,7 +244,8 @@ async function capture(state) {
     service.setSecureContext(replacement.context);
     await assert.rejects(pinnedOrder(order()), /client rejected the different leaf/);
     await submitState();
-    const waiting = await snapshot();
+    const waiting = await snapshot('waiting');
+    await api('collector', base + '/consumer-review', undefined, 403);
 
     const early = order();
     await observe(early);
@@ -206,7 +253,7 @@ async function capture(state) {
     loaded = { digest: read('delivered-pin'), stateAt: stamp() };
     await pinnedOrder(early);
     await acknowledge(early);
-    const earlyProbe = await snapshot();
+    const earlyProbe = await snapshot('earlyProbe');
 
     const different = order();
     service.setSecureContext(previous.context);
@@ -214,16 +261,16 @@ async function capture(state) {
     service.setSecureContext(replacement.context);
     await pinnedOrder(different);
     await acknowledge(different);
-    const differentLeaf = await snapshot();
+    const differentLeaf = await snapshot('differentLeaf');
 
     const final = order();
     await pinnedOrder(final);
     await observe(final);
     await acknowledge(final);
-    const recovered = await snapshot();
+    const recovered = await snapshot('recovered');
     const plan = { schemaVersion: 2, workflow, version: enrollment.version, policy, consumer,
       previousDigest: previous.digest, replacementDigest: replacement.digest, requireCohortOutcomes: true };
-    return { verification, session, plan, before, beforeImpact, waiting, earlyProbe, differentLeaf, recovered };
+    return { verification, session, plan, before, beforeImpact, waiting, earlyProbe, differentLeaf, recovered, currentReviews };
   } finally {
     service.closeAllConnections();
     await Promise.all([service, socket].filter(Boolean).map(server => new Promise(resolve => server.close(resolve))));
@@ -231,12 +278,13 @@ async function capture(state) {
 }
 
 const [mode, value, revision, ...flags] = process.argv.slice(2);
-const allowedFlags = ['--require-reload-receipts', '--require-checkpoint-builds'];
+const allowedFlags = ['--require-reload-receipts', '--require-checkpoint-builds', '--require-current-review'];
 assert.ok(['capture', 'verify'].includes(mode) && value &&
   (!flags.length || (mode === 'verify' && flags.every(flag => allowedFlags.includes(flag)))),
-'Usage: node test/control/staging-manual-pin.mjs capture state-directory source-commit | verify packet source-commit [--require-reload-receipts] [--require-checkpoint-builds]');
+'Usage: node test/control/staging-manual-pin.mjs capture state-directory source-commit | verify packet source-commit [--require-reload-receipts] [--require-checkpoint-builds] [--require-current-review]');
 assert.match(revision, gitCommit);
 console.log(JSON.stringify(mode === 'capture' ? await capture(value) : verify(readJSON(value), revision, {
   requireReceiptTiming: flags.includes('--require-reload-receipts'),
   requireCheckpointBuilds: flags.includes('--require-checkpoint-builds'),
+  requireCurrentReview: flags.includes('--require-current-review'),
 })));
