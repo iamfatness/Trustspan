@@ -21,7 +21,8 @@ import { verifyIncidentActions, verifyOpeningOwnership } from './trust-incident-
 import { verifyCbom } from './trust-cbom.mjs';
 import { consumerAssociation, consumerOutcomeBlocker, unknownConsumerImpact, verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
 import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest, rotationExposures,
-  verifyRotationAuthorization } from './trust-emergency.mjs';
+  verifyRotationAuthorization, waveEvidenceHoldReason } from './trust-emergency.mjs';
+import { measureWaveHold } from './trust-wave-hold.mjs';
 import { validateTelemetryRules, verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
 import { graphSourceReceiptKind, verifyGraphImpact, verifyGraphSourceReceipt, verifyTargetGraphImpact } from './trust-graph.mjs';
 import { azureVersionClients, issuerClientState, issuerImpactCheck, verifiedIssuerRenewalCheck,
@@ -949,25 +950,41 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.equal(promoted.action, 'promote');
     assert.equal(payload.queuedWithdrawal.operationId, released[index].releaseId + '-' + promoted.sequence);
   }
-  const consumerOutcomeHoldVerified = Object.hasOwn(payload, 'consumerOutcomeHold');
-  if (consumerOutcomeHoldVerified) {
-    const hold = payload.consumerOutcomeHold;
-    requireShape(hold, ['release', 'proof']);
-    assert.ok(requireConsumerOutcomes && payload.status === 'held' && (!payload.emergency || payload.orderAuthorization),
-      'Consumer outcome hold requires a held, scoped rollout with any applicable emergency authorization');
+  function verifyActiveHold(hold) {
+    assert.ok((scopedWaves || payload.emergency) && payload.status === 'held' && (!payload.emergency || payload.orderAuthorization),
+      'Evidence hold requires a held, scoped rollout with any applicable emergency authorization');
     const next = released.findIndex(release => release.status !== 'verified');
     const destination = payload.waves[next];
     assert.ok(destination?.id === hold.release && (destination.status === 'approved' || payload.queuedWithdrawal?.release === hold.release),
-      'Consumer outcome hold must belong to the wave awaiting promotion or dispatch');
+      'Evidence hold must belong to the wave awaiting promotion or dispatch');
     const { proof } = hold;
     const index = payload.waves.findIndex(wave => wave.target === proof.target);
     const wave = payload.waves[index];
-    assert.ok(index >= 0 && index <= next, 'Consumer outcome hold is from outside the active rollout gate');
+    assert.ok(index >= 0 && index <= next, 'Evidence hold is from outside the active rollout gate');
     const since = index < next ? released[index].timeline.at(-1).at :
       (payload.recoveries ?? []).filter(item => item.position === next)
         .reduce((latest, item) => item.recoveredAt > latest ? item.recoveredAt : latest, payload.since);
     const lane = index < next ? 'live' : 'rehearsal';
     verifyWaveProof(proof, wave, payload.at, lane, since);
+    return { proof, wave, lane };
+  }
+  const consumerOutcomeHoldVerified = Object.hasOwn(payload, 'consumerOutcomeHold');
+  const waveEvidenceHoldVerified = Object.hasOwn(payload, 'waveEvidenceHold');
+  assert.ok(!consumerOutcomeHoldVerified || !waveEvidenceHoldVerified, 'Rollout records competing evidence holds');
+  if (waveEvidenceHoldVerified) {
+    const hold = payload.waveEvidenceHold;
+    requireShape(hold, ['release', 'criterion', 'proof']);
+    const { proof, wave, lane } = verifyActiveHold(hold);
+    assert.equal(hold.criterion === 'preceding-live', lane === 'live', 'Rollout hold criterion differs from its evidence lane');
+    assert.ok(hold.criterion !== 'shadow-consumers' || scopedWaves && !payload.emergency,
+      'This rollout uses an emergency exception for rehearsal consumer exposures');
+    const reason = waveEvidenceHoldReason(hold.criterion, proof, wave.rotation ?? wave.workflowBinding);
+    assert.ok(reason && payload.blockedReason === reason, 'Rollout evidence hold does not match its signed proof');
+  }
+  if (consumerOutcomeHoldVerified) {
+    requireShape(payload.consumerOutcomeHold, ['release', 'proof']);
+    assert.ok(requireConsumerOutcomes, 'Consumer outcome hold requires an approved outcome gate');
+    const { proof, wave, lane } = verifyActiveHold(payload.consumerOutcomeHold);
     if (lane === 'live') {
       assert.ok(compliantRotationLive(proof, wave.rotation ?? wave.workflowBinding),
         'Preceding consumer outcome hold requires verified replacement and retirement');
@@ -976,6 +993,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.ok(reason && payload.blockedReason === 'Rollout held: ' + proof.target + ' · ' + reason,
       'Consumer outcome hold does not match the signed runtime and application receipts');
   }
+  const hold = measureWaveHold(payload, waveScopes);
   const recoveries = payload.recoveries ?? [];
   assert.equal(recoveries.length, payload.recoveryExports.length);
   assert.equal(recoveries.length, payload.recoveryDecisions.length);
@@ -1025,6 +1043,9 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     } else assert.equal(payload.retired, false, 'Emergency retirement is unverified');
     return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at,
       ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
+      ...(waveEvidenceHoldVerified && { waveEvidenceHoldVerified }),
+      ...(hold && { hold }),
+      ...(payload.blockedReason && { blockedReason: payload.blockedReason }),
       ...(payload.status === 'verified' && payload.dispatchEvidence && { waveDispatchesVerified: payload.waves.length,
         ...(caControlRollout && { caRetirementControlsVerified: true }) }) };
   }
@@ -1047,6 +1068,9 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.equal(payload.retired, payload.status === 'verified' && payload.retiredIdentity !== null);
     return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at,
       ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
+      ...(waveEvidenceHoldVerified && { waveEvidenceHoldVerified }),
+      ...(hold && { hold }),
+      ...(payload.blockedReason && { blockedReason: payload.blockedReason }),
       ...(payload.status === 'verified' && { waveTargetsVerified: payload.waves.length,
         ...(caControlRollout && { caRetirementControlsVerified: true }),
         ...(payload.dispatchEvidence && { waveDispatchesVerified: payload.waves.length }) }) };

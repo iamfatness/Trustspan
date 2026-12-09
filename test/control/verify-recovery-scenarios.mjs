@@ -187,7 +187,8 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
   let consumerOutcomeHoldVerified = false;
   if (requireScopedWaves || requireDispatchEvidence || requireQueuedWithdrawal) assert.ok(report.plannedRollout, 'Current package requires scoped planned rollout evidence');
   if (report.plannedRollout) {
-    const { evidenceClass, destinationHold, dispatchHold, expiredApproval, completionHold, unrelatedOperation, completed: plannedCompletion } = report.plannedRollout;
+    const { evidenceClass, destinationHold, consumerHold, dispatchHold, expiredApproval, completionHold, unrelatedOperation,
+      completed: plannedCompletion } = report.plannedRollout;
     assert.equal(evidenceClass, 'fixture');
     const [destination, cutover, final] = [destinationHold, completionHold, plannedCompletion].map(verifiedRollout);
     assert.ok(destination.rollout.id === cutover.rollout.id && cutover.rollout.id === final.rollout.id);
@@ -195,6 +196,20 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
     assert.deepEqual(destination.rollout.waves.map(wave => wave.status), ['verified', 'approved']);
     assert.equal(destination.result.status, 'held');
     assert.ok(destination.rollout.blockedReason.includes(manifest.targets[1] + ' needs passing shadow'));
+    if (consumerHold) {
+      const shadow = verifyRetirementMetrics(destinationHold, first, scopes).hold;
+      assert.equal(shadow.criterion, 'shadow-paths');
+      assert.equal(shadow.destination, manifest.targets[1]);
+      assert.equal(shadow.pairs[0].supportGroup.id, 'platform');
+      assert.equal(shadow.pairs[0].status, 'unverified');
+      const consumer = verifiedRollout(consumerHold);
+      assert.equal(consumer.rollout.id, destination.rollout.id);
+      assert.ok(destination.rollout.at < consumer.rollout.at && consumer.rollout.at < cutover.rollout.at);
+      const metrics = verifyRetirementMetrics(consumerHold, first, scopes).hold;
+      assert.equal(metrics.criterion, 'shadow-consumers');
+      assert.equal(metrics.gate, 'promotion');
+      assert.equal(metrics.unresolvedConsumers[0].stages.loaded.status, 'different-digest');
+    }
     assert.deepEqual(cutover.rollout.waves.map(wave => wave.status), ['verified', 'verified']);
     assert.equal(cutover.result.status, 'awaiting-final-evidence');
     assert.equal(cutover.rollout.blockedReason, 'Fresh post-cutover evidence is required in ' + manifest.targets[1]);

@@ -4,9 +4,18 @@ import { hash, releaseId, requireShape, sha256, validateApproval } from './relea
 import { pathChecks, validateRetiredCaControls, verifiedRetirement } from './trust-vantages.mjs';
 import { consumerOutcomeBlocker, consumerTargets } from './trust-consumers.mjs';
 import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest, RotationApprovals, rotationExposures,
-  verifyRotationAuthorization } from './trust-emergency.mjs';
+  verifyRotationAuthorization, waveEvidenceHoldReason } from './trust-emergency.mjs';
 
 const parsed = row => row ? JSON.parse(row.document) : null;
+
+function assertWaveEvidence(criterion, proof, binding) {
+  const reason = waveEvidenceHoldReason(criterion, proof, binding);
+  if (reason) {
+    const error = new assert.AssertionError({ message: reason });
+    error.waveEvidenceHold = { criterion, proof };
+    throw error;
+  }
+}
 
 export class TrustRollouts {
   constructor(store, trust) {
@@ -261,18 +270,16 @@ export class TrustRollouts {
       assert.equal(history.state.status, 'verified', 'Rollout held: complete or recover the preceding wave');
       const binding = wave.rotation ?? wave.workflowBinding;
       const proof = this.#waveProof(plan, wave, 'live', history.timeline.at(-1).at, now, capture);
-      assert.ok(compliantRotationLive(proof, binding), 'Rollout held: ' + wave.target +
-        (binding.retiredIdentity === null ? ' needs current live replacement evidence' : ' needs current live replacement and retired-identity rejection'));
+      assertWaveEvidence('preceding-live', proof, binding);
       this.#assertConsumerOutcomes(plan, proof);
       return proof;
     });
     const since = (plan.recoveries ?? []).filter(item => item.position === position)
       .reduce((latest, item) => item.recoveredAt > latest ? item.recoveredAt : latest, plan.since);
     const shadow = this.#waveProof(plan, wave, 'rehearsal', since, now, capture);
-    assert.equal(shadow.evidence.state, 'healthy', 'Rollout held: ' + wave.target + ' needs passing shadow checks on every required path');
+    assertWaveEvidence('shadow-paths', shadow, binding);
     this.#assertConsumerOutcomes(plan, shadow);
-    if (binding.retiredIdentity !== null) assert.ok(verifiedRetirement(shadow.evidence.paths, binding.retiredIdentity, binding.retiredCaControls),
-      'Rollout held: ' + wave.target + ' must reject the scoped retired identity in rehearsal');
+    assertWaveEvidence('shadow-retirement', shadow, binding);
     const workflow = this.trust.workflow(wave.target, plan.workflowId);
     let baseline = null;
     if (workflow.policy && workflow.policy !== shadow.policy) {
@@ -373,8 +380,7 @@ export class TrustRollouts {
     if (wave.workflowBinding) {
       assert.equal(release.targetSha256, wave.workflowBinding.targetSha256, 'Wave release belongs to another target scope');
       const gate = this.#destinationGate(plan, membership.position, now, capture);
-      const blocked = gate.shadow.consumerProof?.find(row => row.status !== 'ready');
-      assert.ok(!blocked, blocked && 'Rollout held: ' + wave.target + ' · ' + blocked.rule.id + ' · ' + blocked.status.replaceAll('-', ' '));
+      assertWaveEvidence('shadow-consumers', gate.shadow, wave.workflowBinding);
       save(gate);
       return;
     }
@@ -441,6 +447,7 @@ export class TrustRollouts {
     const pendingDispatch = next !== -1 && dispatches && !dispatches[next] &&
       waves[next].status === 'deploying' && histories[next].state.intent?.direction === 'promotion';
     let consumerOutcomeHold;
+    let waveEvidenceHold;
     if (next !== -1 && (waves[next].status === 'approved' || pendingDispatch)) {
       try {
         const { state, scope } = histories[next];
@@ -452,6 +459,7 @@ export class TrustRollouts {
         if (includeEvidence && error.consumerOutcomeProof) consumerOutcomeHold = {
           release: waves[next].id, proof: error.consumerOutcomeProof,
         };
+        if (includeEvidence && error.waveEvidenceHold) waveEvidenceHold = { release: waves[next].id, ...error.waveEvidenceHold };
       }
     }
     const last = histories.at(-1).timeline.at(-1);
@@ -531,6 +539,7 @@ export class TrustRollouts {
       return row ? JSON.parse(row.document) : null;
     };
     return includeEvidence ? { ...result, evidence, maxAgeSeconds, ...(consumerOutcomeHold && { consumerOutcomeHold }),
+      ...(waveEvidenceHold && { waveEvidenceHold }),
       ...(dispatches && { waveDispatches: dispatches, recoveryDispatches: (plan.recoveries ?? []).map(wave => dispatch(wave.id)) }),
       promotionDecisions: plan.waves.map(wave => decision(wave.id)),
       recoveryDecisions: (plan.recoveries ?? []).map(wave => decision(wave.id)),

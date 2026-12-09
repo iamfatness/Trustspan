@@ -4,10 +4,10 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { replay, verificationScope } from './release-journal.mjs';
 import { hash } from './release-state.mjs';
-import { consumerOutcome } from './trust-consumers.mjs';
 import { compliantRotationLive } from './trust-emergency.mjs';
-import { pathChecks, verifiedPathRetirement } from './trust-vantages.mjs';
+import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
+import { measureWavePaths, unresolvedWaveConsumers } from './trust-wave-hold.mjs';
 
 const latestTime = times => times.filter(Boolean).sort().at(-1) ?? null;
 const duration = (from, to) => from && to ? Date.parse(to) - Date.parse(from) : null;
@@ -24,26 +24,11 @@ function measureWave(rollout, wave, index, scope, waveScope) {
   const dispatch = dispatchDocument ? openSignedEnvelope(dispatchDocument, 'trust-wave-dispatch', [scope.coordinator]).payload : null;
   const rehearsal = decision ? decision.shadow :
     rollout.shadow?.target === wave.target ? rollout.shadow : null;
-  const paths = (proof ?? rehearsal)?.evidence.paths;
-  const pairs = paths?.flatMap(({ path, ...item }) => pathChecks(item).map(check => {
-    if (!proof) return { path: path.id, observer: check.vantage ?? null, status: 'awaiting-live-evidence', observedAt: null };
-    const approved = binding.retiredCaControls?.find(control => control.path === path.id && control.observer === (check.vantage ?? null));
-    const retired = (!binding.retiredCaControls || approved) && verifiedPathRetirement(check, binding.retiredIdentity, approved);
-    const status = retired ? 'verified' : check.status !== 'healthy' ? check.status : 'retirement-unverified';
-    return { path: path.id, observer: check.vantage ?? null, status,
-      observedAt: check.observedAt ?? null, retirementControl: check.retirement?.outcome ?? null,
-      requiredEvidenceAt: retired ? latestTime([check.observedAt, check.outcome?.observedAt,
-        ...(check.decisions ?? []).map(receipt => receipt.observedAt)]) : null };
-  })) ?? null;
-  const unresolvedConsumers = Object.keys(binding.consumerTargets).map(consumer => {
-    const row = proof?.consumerProof?.find(item => item.rule.id === consumer);
-    if (rollout.requireConsumerOutcomes && row?.status === 'ready') {
-      const outcome = consumerOutcome(row, proof.evidence, proof, waveScope);
-      if (outcome.status !== 'passed') return { consumer, status: 'application-outcome-unverified', reason: outcome.reason };
-    }
-    return { consumer, status: row?.status ?? 'awaiting-live-evidence' };
-  }).filter(row => row.status !== 'ready');
-  const verified = Boolean(proof && compliantRotationLive(proof, binding) && !unresolvedConsumers.length);
+  const pairs = proof ? measureWavePaths(proof, binding) : rehearsal?.evidence.paths.flatMap(({ path, ...item }) =>
+    pathChecks(item).map(check => ({ path: path.id, observer: check.vantage ?? null, status: 'awaiting-live-evidence',
+      observedAt: null }))) ?? null;
+  const consumers = unresolvedWaveConsumers(proof, binding, rollout.requireConsumerOutcomes, waveScope);
+  const verified = Boolean(proof && compliantRotationLive(proof, binding) && !consumers.length);
   const verifiedAt = verified ? proof.at : null;
   const latestRequiredObservationAt = verified ? latestTime([
     ...pairs.map(pair => pair.requiredEvidenceAt),
@@ -59,7 +44,9 @@ function measureWave(rollout, wave, index, scope, waveScope) {
     monitoringSince: proof?.monitoringSince ?? null, eligibleSince: proof?.since ?? null,
     freshnessSeconds: proof?.maxAgeSeconds ?? null, requiredPairs: pairs?.length ?? null,
     verifiedPairs: pairs?.filter(pair => pair.status === 'verified').length ?? null, pairs,
-    unresolvedPairs: pairs?.filter(pair => pair.status !== 'verified') ?? null, unresolvedConsumers,
+    unresolvedPairs: pairs?.filter(pair => pair.status !== 'verified') ?? null, unresolvedConsumers: consumers,
+    ...(rehearsal && { rehearsal: { at: rehearsal.at, pairs: measureWavePaths(rehearsal, binding),
+      unresolvedConsumers: unresolvedWaveConsumers(rehearsal, binding, rollout.requireConsumerOutcomes, waveScope) } }),
     latestRequiredObservationAt, verifiedAt,
     timeFromMonitoringToRetirementEvidenceMs: duration(proof?.monitoringSince, latestRequiredObservationAt),
     timeToRetirementEvidenceMs: duration(proof?.since, latestRequiredObservationAt),
@@ -76,6 +63,7 @@ export function verifyRetirementMetrics(document, scope, waveScopes, now = Date.
   const waves = payload.waves.map((wave, index) => measureWave(payload, wave, index, scope, waveScopes.get(wave.target)));
   return { rollout: payload.id, workflow: payload.workflowId, measuredAt: payload.at, mode: payload.emergency ? 'emergency' : 'planned',
     coordinatorTarget: scope.selected.targetId, evidenceSha256: hash(document),
+    status: verified.status, blockedReason: payload.blockedReason ?? null, hold: verified.hold ?? null,
     retirementVerified: verified.retired, verifiedAt: verified.retired ? payload.at : null, waves };
 }
 
