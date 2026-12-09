@@ -1697,8 +1697,8 @@ try {
   const webhookSourceReview = JSON.parse(execFileSync(process.execPath,
     ['src/trust-pilot-capture.mjs', 'verify-baseline', webhookConfig, webhookBaselineFile], { encoding: 'utf8' }));
   assert.equal(webhookSourceReview.baseline.webhookRuntime.source, 'partner-events');
-  assert.equal(webhookSourceReview.baseline.webhookRuntime.path, enrollment.paths.partner.path);
-  assert.equal(webhookSourceReview.baseline.webhookRuntime.observer, enrollment.paths.partner.observer);
+  assert.equal(webhookSourceReview.baseline.webhookRuntime.path, approvedPilotPaths.partner.path);
+  assert.equal(webhookSourceReview.baseline.webhookRuntime.observer, approvedPilotPaths.partner.observer);
   const missingSource = approvePilotEnrollment({ ...webhookPlan, webhookRuntimeSource: 'missing-webhook-source' },
     approver.privateKey, verifying);
   const missingSourceConfig = files('webhook-missing-source-config.json', { ...JSON.parse(readFileSync(webhookConfig, 'utf8')),
