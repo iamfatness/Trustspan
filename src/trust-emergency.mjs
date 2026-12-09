@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { verifiedRetirement } from './trust-vantages.mjs';
+import { pathChecks, verifiedRetirement } from './trust-vantages.mjs';
 
 const time = value => new Date(value).toISOString();
 const validTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) && time(Date.parse(value)) === value;
@@ -71,8 +71,18 @@ export function verifyRotationAuthorization(record, expected, scope, at) {
   return { signer, expiresAt: payload.expiresAt, reason: payload.reason };
 }
 
+export function rolloutProbeReceiptHoldReason(target, evidence) {
+  if (evidence?.probeReceiptTimingRequired !== true || evidence.state !== 'healthy') return null;
+  for (const { path, ...item } of evidence.paths) {
+    const missing = pathChecks(item).find(check => typeof check.probeReceivedAt !== 'string');
+    if (missing) return 'Rollout held: ' + target + ' · ' + path.from.name + ' → ' + path.to.name +
+      ' · ' + (missing.vantage ?? 'Default observer') + ' · Probe receipt time is Unknown';
+  }
+  return null;
+}
+
 export function compliantRotationLive(proof, { retiredIdentity, retiredCaControls }) {
-  return proof.evidence.state === 'healthy' &&
+  return proof.evidence.state === 'healthy' && !rolloutProbeReceiptHoldReason(proof.target, proof.evidence) &&
     (retiredIdentity === null || verifiedRetirement(proof.evidence.paths, retiredIdentity, retiredCaControls)) &&
     (!proof.consumerProof || proof.consumerProof.every(row => row.status === 'ready'));
 }
@@ -80,6 +90,10 @@ export function compliantRotationLive(proof, { retiredIdentity, retiredCaControl
 export function waveEvidenceHoldReason(criterion, proof, binding) {
   const { target, evidence, consumerProof } = proof;
   const { retiredIdentity, retiredCaControls } = binding;
+  if (['preceding-live', 'shadow-paths', 'baseline-live'].includes(criterion)) {
+    const receiptHold = rolloutProbeReceiptHoldReason(target, evidence);
+    if (receiptHold) return receiptHold;
+  }
   let reason;
   switch (criterion) {
     case 'preceding-live':
@@ -88,6 +102,9 @@ export function waveEvidenceHoldReason(criterion, proof, binding) {
       break;
     case 'shadow-paths':
       if (evidence.state !== 'healthy') reason = ' needs passing shadow checks on every required path';
+      break;
+    case 'baseline-live':
+      if (evidence.state !== 'healthy') reason = ' has unhealthy or unverified live paths';
       break;
     case 'shadow-retirement':
       if (retiredIdentity !== null && !verifiedRetirement(evidence.paths, retiredIdentity, retiredCaControls)) {

@@ -6,7 +6,7 @@ import { consumerOutcomeBlocker, consumerTargets } from './trust-consumers.mjs';
 import { openTransitionApproval, rolloutTransitionBlocker, rolloutTransitionWindow } from './trust-transition-coverage.mjs';
 import { transitionReport } from './trust-transitions.mjs';
 import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest, RotationApprovals, rotationExposures,
-  verifyRotationAuthorization, waveEvidenceHoldReason } from './trust-emergency.mjs';
+  rolloutProbeReceiptHoldReason, verifyRotationAuthorization, waveEvidenceHoldReason } from './trust-emergency.mjs';
 
 const parsed = row => row ? JSON.parse(row.document) : null;
 
@@ -146,7 +146,7 @@ export class TrustRollouts {
       if (input.waveConsumerTargets !== undefined) requireShape(input.waveConsumerTargets, waves.map(wave => wave.target));
       if (waveRetiredCaControls) requireShape(waveRetiredCaControls, waves.map(wave => wave.target));
       const plan = { id, scope: hashOfScope, target, workflowId, version: input.version,
-        policy: input.policy, since: input.since, retiredIdentity: input.retiredIdentity, waves,
+        policy: input.policy, since: input.since, retiredIdentity: input.retiredIdentity, waves, probeReceiptTimingRequired: true,
         ...(targets && { consumerTargets: targets }),
         ...(input.emergency && { emergency: true }),
         ...(requireConsumerOutcomes && { requireConsumerOutcomes }),
@@ -261,7 +261,7 @@ export class TrustRollouts {
       assert.equal(workflow.policy, binding.policy, 'Rollout held: enable the candidate live policy in ' + target);
       if (workflow.monitoringSince > since) since = workflow.monitoringSince;
     }
-    const evidence = this.trust.evaluate(target, workflow, binding.policy, now, since, lane);
+    const evidence = { ...this.trust.evaluate(target, workflow, binding.policy, now, since, lane), probeReceiptTimingRequired: true };
     const consumerProof = Object.keys(binding.consumerTargets).length ? this.trust.consumers.assess(workflow, scope,
       binding.policy, lane, now, since, binding.consumerTargets, includeEvidence) : null;
     const proof = { target, targetSha256: binding.targetSha256, workflow: plan.workflowId, version: binding.version,
@@ -345,9 +345,11 @@ export class TrustRollouts {
     const workflow = this.trust.workflow(wave.target, plan.workflowId);
     let baseline = null;
     if (workflow.policy && workflow.policy !== shadow.policy) {
-      const evidence = this.trust.evaluate(wave.target, workflow, workflow.policy, now, workflow.monitoringSince);
-      assert.equal(evidence.state, 'healthy', 'Rollout held: ' + wave.target + ' has unhealthy or unverified live paths');
-      baseline = { ...shadow, lane: 'live', policy: workflow.policy, since: workflow.monitoringSince, evidence, consumerProof: null };
+      const evidence = { ...this.trust.evaluate(wave.target, workflow, workflow.policy, now, workflow.monitoringSince),
+        probeReceiptTimingRequired: true };
+      baseline = { ...shadow, lane: 'live', policy: workflow.policy, since: workflow.monitoringSince,
+        monitoringSince: workflow.monitoringSince, evidence, consumerProof: null };
+      assertWaveEvidence('baseline-live', baseline, binding);
     }
     return { shadow, preceding, baseline, ...(approvedCaControl && { approvedCaControl }) };
   }
@@ -494,14 +496,19 @@ export class TrustRollouts {
     const workflow = this.workflow(plan, now);
     const since = (plan.recoveries ?? []).reduce((latest, item) => item.recoveredAt > latest ? item.recoveredAt : latest, plan.since);
     const lane = 'rehearsal';
-    const evidence = this.trust.evaluate(plan.target, workflow, plan.policy, now, since, lane);
+    const evidence = { ...this.trust.evaluate(plan.target, workflow, plan.policy, now, since, lane), probeReceiptTimingRequired: true };
     assert.equal(evidence.state, 'healthy', 'Rollout held: fresh passing workflow evidence is required for each path');
+    const receiptHold = rolloutProbeReceiptHoldReason(plan.target, evidence);
+    assert.ok(!receiptHold, receiptHold);
     assert.ok(plan.retiredIdentity === null || !evidence.paths.some(item => pathChecks(item).some(check =>
       check.retirement?.identitySha256 === plan.retiredIdentity && check.retirement.anchorControl)),
     'Rollout held: typed CA retirement requires approved controls in a scoped wave');
     if (workflow.policy && workflow.policy !== plan.policy) {
-      const health = this.trust.evaluate(plan.target, workflow, workflow.policy, now, workflow.monitoringSince);
+      const health = { ...this.trust.evaluate(plan.target, workflow, workflow.policy, now, workflow.monitoringSince),
+        probeReceiptTimingRequired: true };
       assert.equal(health.state, 'healthy', 'Rollout held: the live workflow is unhealthy or unverified');
+      const baselineReceiptHold = rolloutProbeReceiptHoldReason(plan.target, health);
+      assert.ok(!baselineReceiptHold, baselineReceiptHold);
     }
     const proof = plan.consumerTargets ? this.trust.consumers.assess(workflow, this.trust.scope(plan.target),
       plan.policy, lane, now, since, plan.consumerTargets, promotion) : null;
@@ -511,7 +518,7 @@ export class TrustRollouts {
       const decision = seal({ schemaVersion: 1, kind: 'trust-wave-decision', rollout: plan.id, release: wave.id,
         workflow: plan.workflowId, version: plan.version, policy: plan.policy, targetSha256: plan.scope, lane, since,
         maxAgeSeconds: workflow.maxAgeSeconds, proposalSha256: wave.proposalSha256, position: membership.position,
-        at: new Date(now).toISOString(), paths: evidence.paths,
+        at: new Date(now).toISOString(), paths: evidence.paths, probeReceiptTimingRequired: true, probeReceiptCutoff: true,
         ...(evidence.requiredLocations && { requiredLocations: evidence.requiredLocations }),
         ...(evidence.requiredOutcomes && { requiredOutcomes: evidence.requiredOutcomes }),
         ...(evidence.requiredDecisions && { requiredDecisions: evidence.requiredDecisions }),
@@ -588,6 +595,13 @@ export class TrustRollouts {
           retired = plan.retiredIdentity !== null && ready && verifiedRetirement(evidence.paths, plan.retiredIdentity);
           if (!ready) blockedReason = 'Fresh replacement evidence is required from every enrolled consumer';
           if (ready && evidence.state === 'healthy' && (plan.retiredIdentity === null || retired)) status = 'verified';
+        }
+        const liveProofs = rotationLive ?? waveLive ?? (evidence ? [{ target: plan.target, evidence }] : []);
+        const receiptHold = liveProofs.map(proof => rolloutProbeReceiptHoldReason(proof.target, proof.evidence)).find(Boolean);
+        if (receiptHold) {
+          status = 'held';
+          blockedReason = receiptHold;
+          retired = false;
         }
       } catch (error) {
         if (error.code !== 'ERR_ASSERTION') throw error;
