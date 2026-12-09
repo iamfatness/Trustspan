@@ -264,8 +264,10 @@ Current candidates include the adoption criteria signed by an enrolled approver 
 
 ```sh
 node test/control/negotiated-transition.mjs --verify /path/to/negotiated-transition.json "$(cat /path/to/SOURCE_COMMIT)" \
-  --require-cohort-readiness --require-approved-criteria
+  --require-cohort-readiness --require-approved-criteria --require-business-outcome
 ```
+
+The fixture also approves version 2 criteria for a separate checkout workflow. Both cohorts negotiate hybrid TLS and meet the adoption target. Settlement's signed application failure holds readiness, and a later order stays held while its acknowledgment is pending. The late acknowledgment verifies the same order in a fresh review. The original cutoff stays held. A newer acknowledgment for a different operation cannot satisfy the approved window. [Planned-change requirements](must-have-features.md#p1--planned-cryptographic-change)
 
 Use `--require-cohort-readiness` alone for archived packets with the stale cohort checkpoint.
 
