@@ -156,6 +156,10 @@ function reviewPilotGraphPaths(graph, health, requireReviewedPaths) {
     assert.equal(hash(scope.reviewed), health.reviewedPathsSha256, 'Graph path review differs from signed workflow enrollment');
     assert.deepEqual(scope.required, health.paths.map(item => item.path.id).sort(), 'Graph required paths differ from signed workflow health');
   }
+  if (health?.reviewedGraphPathDetailsSha256) {
+    const details = Object.fromEntries((graph.reviewedGraphPathStates ?? []).map(({ path, status, ...definition }) => [path, definition]));
+    assert.equal(hash(details), health.reviewedGraphPathDetailsSha256, 'Graph path provenance differs from signed workflow enrollment');
+  }
   const gaps = graphPathReviewGaps(graph);
   const status = gaps.length ? 'hold' : health?.reviewedPathsSha256 ? 'reviewed' : 'unverified';
   return { status, graphRevision: graph.revision, at: graph.at, gaps };

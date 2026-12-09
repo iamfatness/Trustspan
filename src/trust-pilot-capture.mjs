@@ -149,6 +149,9 @@ function reviewedPaths(capture, coordinator) {
   const { reviewed, required } = graph.workflowPathReview;
   const requiredSet = new Set(required);
   const paths = new Map(reviewed.map(path => [path, { role: requiredSet.has(path) ? 'required' : 'optional' }]));
+  for (const { path, from, to, status } of graph.reviewedGraphPathStates ?? []) {
+    Object.assign(paths.get(path), { from: from.id, to: to.id, coverage: status });
+  }
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
   for (const edge of graph.edges) {
     if (edge.relation !== 'calls') continue;
@@ -182,7 +185,9 @@ export function verifyPilotReapproval(previous, replacement, scope, requireLive 
     const replacementRole = after.get(path)?.role ?? null;
     if (previousRole === replacementRole) continue;
     const { from, to } = after.get(path)?.from ? after.get(path) : before.get(path) ?? {};
-    changes.push({ path, previousRole, replacementRole, ...(from && { from, to }) });
+    const previousCoverage = before.get(path)?.coverage;
+    changes.push({ path, previousRole, replacementRole, ...(from && { from, to }),
+      ...(replacementRole === null && previousCoverage && { previousCoverage }) });
   }
   assert.ok(changes.length, 'The signed workflow path scopes are identical');
   return { schemaVersion: 1, kind: 'trust-pilot-scope-reapproval', evidenceClass: first.evidenceClass,

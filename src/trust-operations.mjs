@@ -225,22 +225,35 @@ export class TrustOperations {
         .get(this.scope(target).selected.targetSha256, id));
       const graphReview = prior && this.graph?.pathReview(target, prior, draft, now);
       const reviewedGraphPaths = new Set(prior?.reviewedGraphPaths ?? []);
+      const graphPathDetails = new Map(Object.entries(prior?.reviewedGraphPathDetails ?? {}));
+      const graphCandidates = new Map(graphReview?.paths.map(path => [path.id, path]));
       if (Object.hasOwn(input, 'graphPathReview')) {
         const requested = input.graphPathReview;
-        requireShape(requested, ['revision', 'paths']);
+        const hasRemoval = Object.hasOwn(requested ?? {}, 'remove');
+        requireShape(requested, ['revision', 'paths', ...(hasRemoval ? ['remove'] : [])]);
         assert.match(requested.revision, sha256);
-        assert.ok(Array.isArray(requested.paths) && requested.paths.length && new Set(requested.paths).size === requested.paths.length,
-          'Select distinct graph paths to review');
+        const remove = hasRemoval ? requested.remove : [];
+        assert.ok([requested.paths, remove].every(ids => Array.isArray(ids) && new Set(ids).size === ids.length) &&
+          (requested.paths.length || remove.length), 'Select distinct graph paths to review or remove');
         assert.equal(graphReview?.revision, requested.revision, 'Graph paths changed; reload before confirming');
-        const available = new Set(graphReview.paths.filter(path => path.reviewable).map(path => path.id));
         for (const path of requested.paths) {
-          assert.ok(available.has(path), 'Review only graph paths that have current evidence or a declaration');
+          assert.ok(graphCandidates.get(path)?.reviewable, 'Review only graph paths that have current evidence or a declaration');
           reviewedGraphPaths.add(path);
         }
+        for (const path of remove) {
+          assert.ok(graphCandidates.get(path)?.removable, 'Remove only reviewed optional graph paths with current evidence of absence');
+          reviewedGraphPaths.delete(path);
+          graphPathDetails.delete(path);
+        }
+      }
+      for (const path of reviewedGraphPaths) {
+        const candidate = graphCandidates.get(path);
+        if (candidate?.reviewable && !graphPathDetails.has(path)) graphPathDetails.set(path, candidate.details);
       }
       const record = { id, name: draft.name, entry: draft.entry, ...(draft.synthetic && { synthetic: draft.synthetic }),
         paths, reviewedPaths: [...new Set([...draft.edges.map(edge => edge.id), ...reviewedGraphPaths])].sort(),
         ...(reviewedGraphPaths.size && { reviewedGraphPaths: [...reviewedGraphPaths].sort() }),
+        ...(graphPathDetails.size && { reviewedGraphPathDetails: Object.fromEntries(graphPathDetails) }),
         maxAgeSeconds: input.maxAgeSeconds,
         successCriterion: input.successCriterion.trim(), confirmedBy: actor, confirmedAt: date(now) };
       const vantages = Object.hasOwn(input, 'vantages') ? validateVantages(input.vantages, paths, this.scope(target).trust.evidenceKeys) :
@@ -1081,6 +1094,7 @@ export class TrustOperations {
       workflow: id, version: workflow.version, policy: workflow.policy, since: workflow.monitoringSince, at: date(now),
       maxAgeSeconds: workflow.maxAgeSeconds, successCriterion: workflow.successCriterion,
       reviewedPathsSha256: hash(reviewedWorkflowPaths(workflow)),
+      ...(workflow.reviewedGraphPathDetails && { reviewedGraphPathDetailsSha256: hash(workflow.reviewedGraphPathDetails) }),
       ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }),
       ...(workflow.telemetry?.length && { requiredTelemetry: workflow.telemetry }),
       incident: incident ? { id: incident.id, open: incident.open } : null,
