@@ -62,10 +62,12 @@ The capture CLI uses the scoped reviewer token and the signed pilot approval. Cr
 Run each command at its corresponding checkpoint. After verified recovery, capture the final bundle when the agreed internal observer gap is visible and the other required evidence is still current.
 
 ~~~sh
-node src/trust-pilot-capture.mjs baseline capture-config.json --require-live-evidence > pilot-baseline.json
-node src/trust-pilot-capture.mjs pending capture-config.json pilot-baseline.json --require-live-evidence > pilot-pending.json
-node src/trust-pilot-capture.mjs complete capture-config.json pilot-pending.json --require-live-evidence > pilot-bundle.json
+node src/trust-pilot-capture.mjs baseline capture-config.json --require-live-evidence --output pilot-baseline.json
+node src/trust-pilot-capture.mjs pending capture-config.json pilot-baseline.json --require-live-evidence --output pilot-pending.json
+node src/trust-pilot-capture.mjs complete capture-config.json pilot-pending.json --require-live-evidence --output pilot-bundle.json
 ~~~
+
+Use a new output filename in an existing directory on a filesystem with hard-link support. The command creates the checkpoint file after its signed evidence verifies. If the command fails before publication, the destination remains available for a retry. Existing checkpoints are protected when the same filename is supplied again. The file is created with owner-only permissions on Unix. Omit `--output` when a pipeline consumes the JSON directly. [Pilot exit evidence](must-have-features.md#p0--first-partner-order-pilot)
 
 The command reads coordinator evidence. Baseline capture fails if the signed graph is incomplete or differs from the enrolled scope and checked connector origins. Pending capture checks the approved connector origins, paths, support groups, and partner declaration before saving the open-order checkpoint. It also requires the approved opening destination to accept delivery and the operator to record acknowledgment and mitigation. Resolve any mismatch and rerun pending capture while the order is still open. Completion rechecks the saved pending graph before requesting recovery evidence. The completed bundle retains both signed checkpoints. The operator controls when to perform the test order and publish its application acknowledgment. The independent reviewer runs `verify-bundle` with the separately trusted verification file.
 

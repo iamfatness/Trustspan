@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { linkSync, lstatSync, mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { openSignedEnvelope } from './operator-evidence.mjs';
@@ -190,12 +190,27 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
     recovery, graph, cbomEvidence, consumerImpact, incidentWindow, authorization, preflights }, scope, requireLive);
 }
 
+function publishCapture(destination, content) {
+  const directory = mkdtempSync(join(dirname(destination), '.trustspan-pilot-'));
+  const staged = join(directory, 'capture.json');
+  try {
+    writeFileSync(staged, content, { flag: 'wx', mode: 0o600, flush: true });
+    linkSync(staged, destination);
+  } finally {
+    rmSync(staged, { force: true });
+    rmdirSync(directory);
+  }
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
     const { positionals: [mode, filename, checkpoint, ...extra], values } = parseArgs({ allowPositionals: true,
-      options: { 'require-live-evidence': { type: 'boolean' } } });
+      options: { 'require-live-evidence': { type: 'boolean' }, output: { type: 'string' } } });
     assert.ok(modes.includes(mode) && filename && Boolean(checkpoint) === (mode !== 'baseline') && !extra.length,
-      'Usage: node src/trust-pilot-capture.mjs baseline|pending|complete capture-config.json [prior-capture.json] [--require-live-evidence]');
+      'Usage: node src/trust-pilot-capture.mjs baseline|pending|complete capture-config.json [prior-capture.json] ' +
+      '[--require-live-evidence] [--output new-capture.json]');
+    const destination = values.output === undefined ? undefined : resolve(values.output);
+    if (destination !== undefined) assert.ok(!lstatSync(destination, { throwIfNoEntry: false }), 'Pilot capture output already exists');
     const configPath = resolve(filename);
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
     const config = read(configPath);
@@ -208,7 +223,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       enrollment: read(local(config.enrollment)), authorization: readFileSync(local(config.authorization)),
       preflights: { dynatrace: read(local(config.dynatrace)), serviceNow: read(local(config.serviceNow)) },
     }, scope, { prior: checkpoint && read(checkpoint), requireLive: values['require-live-evidence'] });
-    console.log(JSON.stringify(artifact));
+    const content = JSON.stringify(artifact) + '\n';
+    if (destination === undefined) process.stdout.write(content);
+    else publishCapture(destination, content);
   } catch (error) {
     console.error(error.message.split('\n')[0]);
     process.exitCode = 2;
