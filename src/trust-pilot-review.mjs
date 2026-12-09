@@ -28,7 +28,8 @@ export function pilotPathCheck(snapshot, pair) {
     if (check.evidence) assert.deepEqual(check.endpoint, pair.httpsObserver.endpoint,
       'Signed pilot probe differs from the approved HTTPS endpoint');
   }
-  return { ...check, supportGroup: path.owner?.id ?? null, ownerSource: path.ownerSource, path: path.path };
+  return { ...check, supportGroup: path.owner?.id ?? null, ownerSource: path.ownerSource, ownershipIssue: path.ownershipIssue,
+    currentOwnership: path.currentOwnership, path: path.path };
 }
 
 function verifyPilotHttpsLocation(locations, pair) {
@@ -87,9 +88,36 @@ export function verifyPilotConnectorPaths(route, enrollment, connectorReview, ev
   return { connectorEntry, pathOwnership, partnerRelationship };
 }
 
+function verifyCurrentPilotOwnership(current, expected, role) {
+  assert.ok(current?.ciId && current.ownerId && current.supportGroupId,
+    'Current ServiceNow ownership is unresolved for the ' + role + ' path');
+  for (const field of ['ciId', 'ownerId', 'supportGroupId']) {
+    assert.equal(current[field].toLowerCase(), expected[field], 'Current ServiceNow ownership differs for the ' + role + ' path (' + field + ')');
+  }
+}
+
+export function verifyPilotCheckpointOwnership(snapshot, enrollment, pathOwnership, requireCurrentOwnership) {
+  if (requireCurrentOwnership) assert.ok(pathOwnership, 'Current pilot ownership requires per-CI ServiceNow ownership records');
+  if (!pathOwnership) return;
+  for (const [role, pair] of Object.entries(enrollment.paths)) {
+    const check = pilotPathCheck(snapshot, pair);
+    const expected = pathOwnership[role];
+    const { ci } = check.path.to;
+    assert.equal(ci?.id?.toLowerCase(), expected.ciId, 'Pilot checkpoint changed the enrolled CI for the ' + role + ' path');
+    assert.equal(ci.owner?.id?.toLowerCase(), expected.ownerId, 'Pilot checkpoint CI owner differs from ServiceNow for the ' + role + ' path');
+    assert.ok(!check.ownershipIssue, 'Current ServiceNow ownership is unresolved for the ' + role + ' path (' + check.ownershipIssue + ')');
+    assert.ok(ci.support?.id?.toLowerCase() === expected.supportGroupId && check.ownerSource === 'path' &&
+      check.supportGroup?.toLowerCase() === expected.supportGroupId,
+    'Pilot checkpoint routing differs from ServiceNow for the ' + role + ' path');
+    if (requireCurrentOwnership || check.currentOwnership !== undefined) verifyCurrentPilotOwnership(check.currentOwnership, expected, role);
+  }
+}
+
 const service = (graph, ref) => graph.nodes.find(item => item.kind === 'service' && item.ref === ref);
 
-function verifyPilotGraphRoute(graph, { route, enrollment, connectorReview, evidenceClass, pathOwnership, partnerRelationship }) {
+function verifyPilotGraphRoute(graph, { route, enrollment, connectorReview, evidenceClass, pathOwnership, partnerRelationship,
+  requireCurrentOwnership }) {
+  if (requireCurrentOwnership) assert.ok(!graph.discoveryHealth, 'Refresh unverified connector discovery before capturing current pilot ownership');
   verifyPilotGraphEndpoints(graph, enrollment);
   const origins = connectorReview?.connectorOriginSha256;
   if (evidenceClass === 'live-customer') assert.ok(graph.connectorOriginSha256, 'The signed pilot graph is missing connector origin digests');
@@ -102,8 +130,10 @@ function verifyPilotGraphRoute(graph, { route, enrollment, connectorReview, evid
     const to = service(graph, path.to.id);
     const edge = graph.edges.find(item => item.from === from?.id && item.to === to?.id && item.relation === 'calls');
     assert.ok(edge, 'The signed graph is missing the approved ' + role + ' path');
-    if (pathOwnership) assert.equal(to.owner?.id?.toLowerCase(), pathOwnership[role].supportGroupId,
-      'Pilot graph routing differs from ServiceNow for the ' + role + ' path');
+    if (pathOwnership) {
+      assert.equal(to.owner?.id?.toLowerCase(), pathOwnership[role].supportGroupId, 'Pilot graph routing differs from ServiceNow for the ' + role + ' path');
+      if (requireCurrentOwnership || Object.hasOwn(to, 'currentOwnership')) verifyCurrentPilotOwnership(to.currentOwnership, pathOwnership[role], role);
+    }
     return [role, edge];
   }));
   assert.equal(service(graph, route.partner.to.id).owner?.id, enrollment.supportGroup);
@@ -127,7 +157,7 @@ function reviewDependencyPaths(query, edges) {
   return { at: query.graph.at, graphRevision: query.graph.revision, paths };
 }
 
-export function verifyPilotBaselineGraph(query, initial, { enrollment, connectorReview, evidenceClass, coordinatorBuild }, deadline) {
+export function verifyPilotBaselineGraph(query, initial, { enrollment, connectorReview, evidenceClass, coordinatorBuild, requireCurrentOwnership }, deadline) {
   const { graph, input, result } = query;
   if (coordinatorBuild) assert.deepEqual(query.coordinatorBuild, coordinatorBuild, 'Baseline graph differs from the approved coordinator build');
   for (const field of ['workflow', 'version', 'policy', 'maxAgeSeconds']) {
@@ -144,15 +174,16 @@ export function verifyPilotBaselineGraph(query, initial, { enrollment, connector
   }
   const route = pilotWorkflowRoute(initial, enrollment);
   const ownership = verifyPilotConnectorPaths(route, enrollment, connectorReview, evidenceClass);
+  verifyPilotCheckpointOwnership(initial, enrollment, ownership.pathOwnership, requireCurrentOwnership);
   const { edges, declaration, connectorOriginsMatched } = verifyPilotGraphRoute(graph,
-    { route, enrollment, connectorReview, evidenceClass, ...ownership });
+    { route, enrollment, connectorReview, evidenceClass, requireCurrentOwnership, ...ownership });
   if (enrollment.manualDependency) assert.ok(declaration && declaration.at <= initial.at,
     'Capture the approved partner declaration before the signed baseline');
   return { ...reviewDependencyPaths(query, edges), connectorOriginsMatched,
     ...(declaration && { declarationSha256: declaration.reference }) };
 }
 
-export function verifyPilotPendingGraph(query, initial, waiting, { enrollment, connectorReview, evidenceClass }, deadline) {
+export function verifyPilotPendingGraph(query, initial, waiting, { enrollment, connectorReview, evidenceClass, requireCurrentOwnership }, deadline) {
   const { graph, input, result } = query;
   for (const field of ['workflow', 'version', 'policy']) {
     assert.equal(graph[field], enrollment[field], 'Evidence belongs to another pilot workflow revision or policy');
@@ -167,8 +198,9 @@ export function verifyPilotPendingGraph(query, initial, waiting, { enrollment, c
     'The pending trace coverage observation is stale');
   const route = pilotWorkflowRoute(initial, enrollment);
   const ownership = verifyPilotConnectorPaths(route, enrollment, connectorReview, evidenceClass);
+  verifyPilotCheckpointOwnership(waiting, enrollment, ownership.pathOwnership, requireCurrentOwnership);
   const { edges, declaration, connectorOriginsMatched } = verifyPilotGraphRoute(graph,
-    { route, enrollment, connectorReview, evidenceClass, ...ownership });
+    { route, enrollment, connectorReview, evidenceClass, requireCurrentOwnership, ...ownership });
   if (enrollment.manualDependency) assert.ok(declaration && declaration.at <= waiting.at,
     'The same signed partner declaration must cover the pending order and recovery');
   return { dependencies: reviewDependencyPaths(query, edges), connectorOriginsMatched,
@@ -252,7 +284,9 @@ function openPilotEnrollment(document, scope) {
     ...(Object.hasOwn(payload, 'destinations') ? ['destinations'] : []),
     ...(Object.hasOwn(payload, 'responseOperators') ? ['responseOperators'] : []),
     ...(Object.hasOwn(payload, 'approvedOrder') ? ['approvedOrder'] : []),
-    ...(Object.hasOwn(payload, 'coordinatorBuild') ? ['coordinatorBuild'] : [])]);
+    ...(Object.hasOwn(payload, 'coordinatorBuild') ? ['coordinatorBuild'] : []),
+    ...(Object.hasOwn(payload, 'requireCurrentOwnership') ? ['requireCurrentOwnership'] : [])]);
+  if (Object.hasOwn(payload, 'requireCurrentOwnership')) assert.equal(payload.requireCurrentOwnership, true, 'Current ownership must be required when specified');
   if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
   if (Object.hasOwn(payload, 'partnerRelationship')) {
     const { partnerRelationship } = payload;
@@ -339,13 +373,16 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
     ...(Object.hasOwn(plan, 'destinations') ? ['destinations'] : []),
     ...(Object.hasOwn(plan, 'responseOperators') ? ['responseOperators'] : []),
     ...(Object.hasOwn(plan, 'approvedOrder') ? ['approvedOrder'] : []),
-    ...(Object.hasOwn(plan, 'coordinatorBuild') ? ['coordinatorBuild'] : [])]);
+    ...(Object.hasOwn(plan, 'coordinatorBuild') ? ['coordinatorBuild'] : []),
+    ...(Object.hasOwn(plan, 'requireCurrentOwnership') ? ['requireCurrentOwnership'] : [])]);
+  if (Object.hasOwn(plan, 'requireCurrentOwnership')) assert.equal(plan.requireCurrentOwnership, true, 'Current ownership must be required when specified');
   if (plan.evidenceClass === 'live-customer') {
     assert.ok(plan.approvedOrder, 'Live pilot enrollment requires an approved test order and window');
     assert.ok(plan.approvedOrder.failureOperationSha256, 'Live pilot enrollment requires an approved failure operation');
     assert.ok(Object.hasOwn(plan, 'responseOperators'), 'Live pilot approval requires approved response operators');
   }
-  const document = seal({ ...plan, schemaVersion: 1, kind: 'trust-pilot-enrollment', approvedAt: new Date(now).toISOString() }, key);
+  const document = seal({ ...plan, ...(plan.evidenceClass === 'live-customer' && { requireCurrentOwnership: true }),
+    schemaVersion: 1, kind: 'trust-pilot-enrollment', approvedAt: new Date(now).toISOString() }, key);
   openPilotEnrollment(document, scope);
   return document;
 }
@@ -409,11 +446,12 @@ export function verifyPilotEnrollment(document, authorization, preflights, scope
   if (approval.evidenceClass === 'live-customer') assertLivePilotInputs(approval, authorization, connectorReview);
   assertConnectorReadiness(connectorReview);
   const { approver, approvedAt, approvedOrder, authorizationSha256, coordinatorBuild, destinations, evidenceClass, enrollment,
-    responseOperators, workflowOwner } = approval;
+    responseOperators, workflowOwner, requireCurrentOwnership } = approval;
   return { enrollmentVerified: true, evidenceClass, environment: scope.selected.environment, enrollment, workflowOwner,
     approver, approvedAt, authorizationSha256, enrollmentSha256: hash(document), connectorReview,
     ...(destinations && { approvedDestinations: destinations }), ...(approvedOrder && { approvedOrder }),
     ...(responseOperators && { approvedResponseOperators: responseOperators }),
+    ...(requireCurrentOwnership && { requireCurrentOwnership }),
     ...(coordinatorBuild && { coordinatorBuild }) };
 }
 
@@ -465,7 +503,8 @@ function verifyResponseOperators({ acknowledgedBy, mitigationRecordedBy }, appro
 }
 
 export function verifyPilotPendingIncident(document,
-  { initial, waiting, enrollment, approvedOrder, approvedDestinations, approvedResponseOperators, coordinatorBuild }, scope,
+  { initial, waiting, enrollment, approvedOrder, approvedDestinations, approvedResponseOperators, coordinatorBuild,
+    connectorReview, evidenceClass, requireCurrentOwnership }, scope,
   now = Date.now()) {
   const metrics = verifyIncidentMetrics(document, scope, now);
   const { payload: incident } = openSignedEnvelope(document, 'trust-incident', [scope.coordinator]);
@@ -479,6 +518,15 @@ export function verifyPilotPendingIncident(document,
     incident.checks.every(check => check?.since === initial.since && check.version === enrollment.version &&
     check.policy === enrollment.policy && check.maxAgeSeconds === initial.maxAgeSeconds),
   'Pending incident evidence differs from the approved monitoring session');
+  const route = pilotWorkflowRoute(initial, enrollment);
+  const { pathOwnership } = verifyPilotConnectorPaths(route, enrollment, connectorReview, evidenceClass);
+  const pendingOperation = pilotPathCheck(waiting, enrollment.paths.partner).operationSha256;
+  for (const [index, checkpoint] of incident.checks.entries()) {
+    verifyPilotCheckpointOwnership(checkpoint, enrollment, pathOwnership, requireCurrentOwnership);
+    verifyPilotControlCheckpoint({ snapshot: checkpoint, at: incident.events[index].at,
+      checkpoint: index === 0 ? 'incident-opened' : 'incident-updated' }, enrollment,
+    pendingOperation, approvedOrder?.failureOperationSha256);
+  }
   const { partner } = enrollment.paths;
   assert.ok(opening.findings.some(finding => finding.path === partner.path && (finding.vantage ?? null) === partner.observer &&
     finding.supportGroup?.id === enrollment.supportGroup && ['broken', 'policy-violation'].includes(finding.status)),
@@ -533,6 +581,7 @@ export function verifyPilotReview(plan, {
   if (!approval) validateEnrollment(enrollment, scope);
   const connectorReview = verifyEnrollmentInputs(approval, authorization, preflights);
   const live = approval?.evidenceClass === 'live-customer';
+  const requireCurrentOwnership = approval?.requireCurrentOwnership;
   if (live) {
     assertLivePilotInputs(approval, authorization, connectorReview);
     assertConnectorReadiness(connectorReview);
@@ -577,19 +626,6 @@ export function verifyPilotReview(plan, {
   const route = pilotWorkflowRoute(initial, enrollment);
   const { connectorEntry, pathOwnership, partnerRelationship } = verifyPilotConnectorPaths(
     route, enrollment, connectorReview, approval?.evidenceClass);
-  function verifySnapshotPaths(snapshot) {
-    for (const [role, pair] of Object.entries(paths)) {
-      const check = pilotPathCheck(snapshot, pair);
-      if (!pathOwnership) continue;
-      const expected = pathOwnership[role];
-      const { ci } = check.path.to;
-      assert.equal(ci?.id?.toLowerCase(), expected.ciId, 'Pilot checkpoint changed the enrolled CI for the ' + role + ' path');
-      assert.equal(ci.owner?.id?.toLowerCase(), expected.ownerId, 'Pilot checkpoint CI owner differs from ServiceNow for the ' + role + ' path');
-      assert.ok(ci.support?.id?.toLowerCase() === expected.supportGroupId && check.ownerSource === 'path' &&
-        check.supportGroup?.toLowerCase() === expected.supportGroupId,
-        'Pilot checkpoint routing differs from ServiceNow for the ' + role + ' path');
-    }
-  }
   const checkpoints = [
     { snapshot: initial, at: initial.at, checkpoint: 'baseline' },
     { snapshot: waiting, at: waiting.at, checkpoint: 'order-pending' },
@@ -602,7 +638,7 @@ export function verifyPilotReview(plan, {
     assert.equal(snapshot.since, initial.since, 'Pilot checkpoints belong to different monitoring sessions');
     assert.equal(snapshot.maxAgeSeconds, initial.maxAgeSeconds, 'Pilot checkpoints use different observation freshness windows');
     verifyScope({ ...snapshot, workflow: snapshot.workflow ?? incident.workflow });
-    verifySnapshotPaths(snapshot);
+    verifyPilotCheckpointOwnership(snapshot, enrollment, pathOwnership, requireCurrentOwnership);
     return verifyPilotControlCheckpoint({ snapshot, at, checkpoint }, enrollment, partial.operationSha256,
       approval?.approvedOrder?.failureOperationSha256);
   }
@@ -685,7 +721,7 @@ export function verifyPilotReview(plan, {
     'Supply a complete post-recovery dependency graph from the workflow entry');
   const evidenceClass = approval?.evidenceClass;
   const verifyGraphRoute = value => verifyPilotGraphRoute(value,
-    { route, enrollment, connectorReview, evidenceClass, pathOwnership, partnerRelationship });
+    { route, enrollment, connectorReview, evidenceClass, pathOwnership, partnerRelationship, requireCurrentOwnership });
   const { edges, declaration: manual, connectorOriginsMatched: recoveryOriginsMatched } = verifyGraphRoute(graph);
   const dependencyQueries = { recovery: reviewDependencyPaths(recoveryExport, edges) };
   if (enrollment.manualDependency) assert.ok(manual, 'Missing signed operator declaration for the partner dependency');
@@ -696,7 +732,7 @@ export function verifyPilotReview(plan, {
     verifyExportBuild('baseline-dependencies', baselineExport);
     const firstFailureAt = [affectedPartner.since, opening.at, openingFailure?.observedAt].filter(Boolean).sort()[0];
     const baselineDependencies = verifyPilotBaselineGraph(baselineExport, initial,
-      { enrollment, connectorReview, evidenceClass, coordinatorBuild: approval?.coordinatorBuild }, firstFailureAt);
+      { enrollment, connectorReview, evidenceClass, coordinatorBuild: approval?.coordinatorBuild, requireCurrentOwnership }, firstFailureAt);
     if (enrollment.manualDependency) assert.equal(baselineDependencies.declarationSha256, manual.reference,
       'The same signed partner declaration must cover the baseline and recovery');
     dependencyQueries.baseline = baselineDependencies;
@@ -710,7 +746,7 @@ export function verifyPilotReview(plan, {
     verifyExportBuild('pending-dependencies', pendingExport);
     const { graph: during } = pendingExport;
     const { dependencies, connectorOriginsMatched, declarationSha256, traceCoverage } = verifyPilotPendingGraph(
-      pendingExport, initial, waiting, { enrollment, connectorReview, evidenceClass }, recovered.outcome.observedAt);
+      pendingExport, initial, waiting, { enrollment, connectorReview, evidenceClass, requireCurrentOwnership }, recovered.outcome.observedAt);
     assert.ok(during.at < closure.at && during.root === graph.root,
       'Supply a complete dependency graph captured while the pilot order was awaiting acknowledgment');
     dependencyQueries.pending = dependencies;
@@ -793,7 +829,8 @@ export function verifyPilotReview(plan, {
   if (pendingIncident) {
     const { incident: stillOpen, openingReceipts, response } = verifyPilotPendingIncident(pendingIncident,
       { initial, waiting, enrollment, approvedOrder, approvedDestinations: approval?.destinations,
-        approvedResponseOperators: approval?.responseOperators, coordinatorBuild: approval?.coordinatorBuild }, scope, now);
+        approvedResponseOperators: approval?.responseOperators, coordinatorBuild: approval?.coordinatorBuild, connectorReview,
+        evidenceClass, requireCurrentOwnership }, scope, now);
     assert.ok(stillOpen.at <= recovered.outcome.observedAt && stillOpen.at <= closure.at,
       'Capture the pending incident response before the order acknowledgment and recovery');
     verifyRetainedIncidentResponse(stillOpen, incident);
@@ -831,6 +868,7 @@ export function verifyPilotReview(plan, {
     ...(baselineGraph && { baselineGraphVerified: true }),
     ...(pendingResponse && { pendingResponseVerified: true, pendingResponse }),
     ...(pathOwnership && { pathOwnership }),
+    ...(requireCurrentOwnership && { currentOwnershipVerified: true }),
     version: enrollment.version, policy: enrollment.policy, supportGroup: enrollment.supportGroup, incident: incident.id,
     pendingOrder: { operationSha256: partial.operationSha256, checkpointAt: waiting.at,
       transport: { observedAt: partial.observedAt, probeSha256: hash(partial.evidence) },

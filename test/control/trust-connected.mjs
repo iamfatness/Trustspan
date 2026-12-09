@@ -116,6 +116,7 @@ const retiredGrantDigest = hash('fixture-original-grant');
 const revokedGrants = new Set();
 let paymentsSupport = 'payments operations';
 let ambiguousPaymentsCi = false;
+let partnerCiOwnerOverride;
 let rejectPaymentsNotice = false;
 const receipts = [];
 const routedReceipts = [];
@@ -261,7 +262,8 @@ try {
             { parent: reference('order-gateway'), child: reference('control-partner'), type: reference('depends') }] :
           [ci('checkout', 'SERVICE-checkout', 'checkout operations'),
             ci('payments', 'SERVICE-payments', paymentsSupport), ci('settlement', ambiguousPaymentsCi ? 'SERVICE-payments' : '', 'settlement operations'),
-            ci('order-gateway', partnerIngress, 'order operations'), ci('trading-partner', 'SERVICE-partner', 'partner on-call'),
+            ci('order-gateway', partnerIngress, 'order operations'), { ...ci('trading-partner', 'SERVICE-partner', 'partner on-call'),
+              ...(partnerCiOwnerOverride && { owned_by: reference(partnerCiOwnerOverride) }) },
             ci('control-partner', 'SERVICE-control-partner', 'control on-call'), ci('order-intake', 'SERVICE-order-intake', 'order operations')];
         return send({ result: records });
       }
@@ -1433,6 +1435,7 @@ try {
   const partnerRelationship = { from: partnerPath.from.ci.id, to: partnerPath.to.ci.id, typeId: ciId('depends') };
   const pilotPlan = {
     evidenceClass: partnerScenario.evidenceClass,
+    requireCurrentOwnership: true,
     workflowOwner: ciId('order operations'),
     responseOperators: ['operator'],
     authorizationSha256: hash(partnerScenario),
@@ -1464,14 +1467,13 @@ try {
   assert.deepEqual(serviceNow.cis, scopedPilotCis);
   assert.deepEqual(serviceNow.links.map(link => link.status), ['observed', 'missing']);
   assert.equal(dynatrace.traceCoverageReason, 'sampled');
-  const pilotPreflights = {
-    dynatrace, serviceNow,
-  };
+  const pilotPreflights = { dynatrace, serviceNow };
   const dynatraceArgs = ['--dynatrace', files('pilot-dynatrace.json', pilotPreflights.dynatrace)];
   const preflightArgs = [...dynatraceArgs, '--servicenow', files('pilot-servicenow.json', pilotPreflights.serviceNow)];
   const pilotEnrollment = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-review.mjs', 'approve',
     files('pilot-plan.json', pilotPlan), pilotVerification, files('pilot-approver.pem', approver.privateKey),
     '--authorization', authorizationFile, ...preflightArgs], { encoding: 'utf8' }));
+  pilotPlan.preflightSha256 = { dynatrace: hash(dynatrace), serviceNow: hash(serviceNow) };
   const enrollmentFile = files('approved-pilot.json', pilotEnrollment);
   const enrollmentCommand = ['src/trust-pilot-review.mjs', 'enrollment'];
   const enrollmentArgs = [...enrollmentCommand, enrollmentFile, pilotVerification];
@@ -1608,6 +1610,7 @@ try {
   assert.equal(baselineReview.stage, 'baseline');
   assert.equal(baselineReview.checkpointSha256, hash(baselineCapture));
   assert.equal(baselineReview.baseline.dependencies.connectorOriginsMatched, true);
+  assert.equal(baselineReview.currentOwnershipVerified, true);
   assert.throws(() => runPilotCheckpointReview('pending', baselineCaptureFile));
   assert.throws(() => runPilotCheckpointReview('baseline', baselineCaptureFile, '--require-live-evidence'), /requires a signed live-customer enrollment/);
   assert.equal(baselineCapture.schemaVersion, 3);
@@ -1623,6 +1626,30 @@ try {
     assert.ok(url.pathname.endsWith('/graph-impact') && request.method === 'POST');
     return Response.json({ evidence: wrongBaselineOrigin });
   } }), /Signed pilot graph connector origins differ from the reviewed preflights/);
+  partnerCiOwnerOverride = 'temporary trading partner owner';
+  assert.equal((await setup('discover', 'operator', {})).status, 202);
+  const driftedHealth = await until('ServiceNow owner changed while the routing group stayed fixed', async () => {
+    const document = await partnerApi('health-export');
+    const path = openHealth(document).paths.find(item => item.path.id === partnerPath.id);
+    return path.currentOwnership?.ownerId === ciId(partnerCiOwnerOverride) ? document : null;
+  });
+  const driftedPath = openHealth(driftedHealth).paths.find(item => item.path.id === partnerPath.id);
+  assert.equal(driftedPath.currentOwnership.supportGroupId, partnerOwner);
+  assert.equal(driftedPath.path.to.ci.owner.id, partnerPath.to.ci.owner.id);
+  assert.equal(driftedPath.ownerSource, 'path');
+  const driftReason = /Current ServiceNow ownership differs for the partner path \(ownerId\)/;
+  await assert.rejects(runCapture('baseline'), driftReason);
+  const driftedCapture = { ...baselineCapture, baseline: driftedHealth };
+  const driftedCaptureFile = files('baseline-ownership-drift.json', driftedCapture);
+  assert.throws(() => runPilotCheckpointReview('baseline', driftedCaptureFile), driftReason);
+  partnerCiOwnerOverride = undefined;
+  assert.equal((await setup('discover', 'operator', {})).status, 202);
+  await until('restored ServiceNow owner before the pilot run', async () => {
+    const document = await partnerApi('health-export');
+    const path = openHealth(document).paths.find(item => item.path.id === partnerPath.id);
+    return path.currentOwnership?.ownerId === partnerPath.to.ci.owner.id;
+  });
+
   const lookalike = await partnerProbe(partnerPath, { url: partnerOrigin + partnerScenario.requestTargets.gateway, correlateOutcome: true });
   const { payload: lookalikeCheck } = openSignedEnvelope(lookalike, 'workflow-check', verifying.trust.evidenceKeys);
   assert.equal(lookalikeCheck.trust, 'accepted');
@@ -1695,6 +1722,10 @@ try {
       /Signed pilot graph connector origins differ from the reviewed preflights/],
     [graph => { graph.nodes.find(node => node.kind === 'service' && node.ref === partnerPath.to.id).owner.id = ciId('wrong support group'); },
       /Pilot graph routing differs from ServiceNow for the partner path/],
+    [graph => { graph.nodes.find(node => node.kind === 'service' && node.ref === partnerPath.to.id).currentOwnership.ciId = ciId('different CI'); },
+      /Current ServiceNow ownership differs for the partner path \(ciId\)/],
+    [graph => { delete graph.nodes.find(node => node.kind === 'service' && node.ref === partnerPath.to.id).currentOwnership; },
+      /Current ServiceNow ownership is unresolved for the partner path/],
   ];
   for (const [edit, error] of invalidPendingGraphs) {
     const invalidGraph = editGraphImpact(pendingGraph, edit);
@@ -1715,6 +1746,12 @@ try {
   assert.equal(pendingReview.checkpointSha256, hash(pendingCapture));
   assert.equal(pendingReview.pending.incident, incidentIdForPartner);
   assert.equal(pendingReview.pending.response.responseOperatorsVerified, true);
+  assert.equal(pendingReview.currentOwnershipVerified, true);
+  const unresolvedPending = structuredClone(openIncident);
+  const pendingPath = unresolvedPending.checks[0].paths.find(item => item.path.id === partnerPath.id);
+  pendingPath.currentOwnership.ownerId = null;
+  assert.throws(() => runPilotCheckpointReview('pending', files('pending-unresolved-owner.json', { ...pendingCapture,
+    pendingIncident: seal(unresolvedPending, coordinator.privateKey) })), /Current ServiceNow ownership is unresolved for the partner path/);
   assert.equal(pendingReview.pending.traceCoverage.status, 'unknown');
   assert.equal(pendingReview.pending.response.approvedOpening.primary.status, 'confirmed');
   assert.throws(() => runPilotCheckpointReview('baseline', pendingCaptureFile));
@@ -1850,6 +1887,7 @@ try {
   assert.throws(() => verifyPilotReviewBundle({ ...automatedBundle, evidence: { ...automatedBundle.evidence,
     baselineGraph: automatedBundle.evidence.pendingGraph } }, verifying), /complete baseline dependency graph captured.*before the pilot failure/);
   assert.equal(automatedReview.pendingResponseVerified, true);
+  assert.equal(automatedReview.currentOwnershipVerified, true);
   assert.equal(automatedReview.pendingResponse.responseOperatorsVerified, true);
   assert.equal(automatedReview.responseOperatorsVerified, true);
   assert.deepEqual(automatedReview.approvedResponseOperators, pilotPlan.responseOperators);
@@ -1928,6 +1966,7 @@ try {
     packageFile('checkpoints.json', JSON.stringify({ schemaVersion: 1, verification: 'verification.json',
       enrollment: 'enrollment.json', authorization: 'authorization.bin', dynatrace: 'dynatrace.json', serviceNow: 'servicenow.json' }) + '\n');
     packageFile('baseline.json', readFileSync(baselineCaptureFile));
+    packageFile('baseline-ownership-drift.json', readFileSync(driftedCaptureFile));
     packageFile('pending.json', readFileSync(pendingCaptureFile));
     packageFile('enrollment.json', JSON.stringify(pilotEnrollment) + '\n');
     packageFile('authorization.bin', authorization);
@@ -1956,14 +1995,14 @@ try {
     from: openHealth(baselineHealth).at, to: measures.verifiedRecoveryAt,
   }));
   const pilotSnapshots = { baseline: baselineHealth, pending: waitingForOrder, recovery: partnerRecovery,
-    graph: dependencyGraph, pendingGraph, incidentWindow: pilotWindow };
+    graph: dependencyGraph, pendingGraph, incidentWindow: pilotWindow, preflights: pilotPreflights };
   const { payload: { enrollment: approvedPlan, evidenceClass, workflowOwner, authorizationSha256, approvedAt } } =
     openSignedEnvelope(pilotEnrollment, 'trust-pilot-enrollment', verifying.trust.approvalKeys);
   // Test the stricter live-customer branch with ephemeral fixture keys. The exported packet retains its fixture enrollment.
   const livePlan = { ...pilotPlan, evidenceClass: 'live-customer',
     preflightSha256: { dynatrace: hash(pilotPreflights.dynatrace), serviceNow: hash(pilotPreflights.serviceNow) } };
   const liveEnrollment = approvePilotEnrollment(livePlan, approver.privateKey, verifying, Date.parse(approvedAt));
-  const liveReviewInputs = { ...pilotSnapshots, authorization, preflights: pilotPreflights };
+  const liveReviewInputs = { ...pilotSnapshots, authorization };
   const liveCaptureInput = { ...captureInput, enrollment: liveEnrollment };
   const { baselineGraph: omittedBaselineGraph, pendingIncident: omittedPendingIncident, ...legacyCapture } = pendingCapture;
   for (const [prior, error] of [
@@ -1975,7 +2014,7 @@ try {
       fetcher: () => assert.fail('The live capture must require all saved checkpoints before requesting recovery'),
     }), error);
   }
-  const { responseOperators, ...legacyLivePlan } = livePlan;
+  const { responseOperators, requireCurrentOwnership: previousOwnershipRequirement, ...legacyLivePlan } = livePlan;
   assert.throws(() => approvePilotEnrollment(legacyLivePlan, approver.privateKey, verifying, Date.parse(approvedAt)),
     /requires approved response operators/);
   assert.throws(() => approvePilotEnrollment({ ...livePlan, responseOperators: ['operator', 'operator'] },
@@ -2041,7 +2080,7 @@ try {
   assert.equal(liveApprovalWithoutFiles.status, 2);
   assert.match(liveApprovalWithoutFiles.stderr, /Live pilot approval requires --authorization and both connector reports/);
   assert.equal(liveApprovalWithoutFiles.stdout, '');
-  const misplacedIngress = approvePilotEnrollment({ evidenceClass, workflowOwner, authorizationSha256,
+  const misplacedIngress = approvePilotEnrollment({ evidenceClass, workflowOwner, authorizationSha256, preflightSha256: pilotPlan.preflightSha256,
     enrollment: { ...approvedPlan, paths: { ...approvedPlan.paths, ingress: approvedPlan.paths.control, control: approvedPlan.paths.ingress } },
   }, approver.privateKey, verifying, Date.parse(approvedAt));
   assert.throws(() => verifyPilotReview(misplacedIngress, pilotSnapshots, verifying), /approved pilot paths must connect/);
@@ -2248,7 +2287,9 @@ try {
     approver.privateKey, verifying), /requires an approved failure operation/);
   assert.throws(() => approvePilotEnrollment({ ...pilotPlan, approvedOrder: { ...approvedOrder, failureOperationSha256: approvedOrder.operationSha256 } },
     approver.privateKey, verifying), /distinct operation references/);
-  assert.equal(verifyPilotReview(pilotEnrollment, pilotSnapshots, verifying).connectorPreflightsVerified, false);
+  assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, preflights: undefined }, verifying),
+    /Current pilot ownership requires per-CI ServiceNow ownership records/);
+  assert.equal(verifyPilotReview(pilotEnrollment, pilotSnapshots, verifying).connectorPreflightsVerified, true);
   const changedPreflights = { ...pilotPreflights, serviceNow: { ...pilotPreflights.serviceNow, ownershipReady: false } };
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, preflights: changedPreflights }, verifying),
     /Connector reports differ from the signed pilot enrollment/);

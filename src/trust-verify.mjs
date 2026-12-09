@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { X509Certificate } from 'node:crypto';
 import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { discoveryHealthKind, verifyDiscoveryHealth } from './trust-discovery-health.mjs';
+import { validateCurrentOwnership } from './trust-discovery.mjs';
 import { integrationHistoryKind, verifyIntegrationHistory } from './trust-integration-history.mjs';
 import { accessSessionKind, verifyAccessSession } from './release-identity.mjs';
 import { verifyGoogleCaReport } from './trust-google-ca.mjs';
@@ -238,6 +239,12 @@ function verifyPaths(paths, scope, expected) {
     if (Object.hasOwn(item, 'ownershipIssue')) {
       assert.ok(['ambiguous-ci', 'missing-owner-or-support', 'unmatched-ci'].includes(item.ownershipIssue), 'Unknown discovery ownership issue');
       if (item.ownershipIssue === 'ambiguous-ci') assert.equal(item.ownerSource, 'workflow-fallback', 'Ambiguous ownership requires workflow fallback');
+    }
+    if (Object.hasOwn(item, 'currentOwnership')) {
+      validateCurrentOwnership(item.currentOwnership);
+      if (item.ownershipIssue === 'ambiguous-ci') assert.equal(item.currentOwnership, null, 'Ambiguous ownership cannot resolve a CI');
+      if (item.currentOwnership?.supportGroupId) assert.equal(item.owner?.id, item.currentOwnership.supportGroupId,
+        'Current discovery support group differs from path routing');
     }
     const required = vantages[item.path.id];
     if (!required) {
