@@ -9,7 +9,7 @@ import { requireShape, sha256 } from './release-state.mjs';
 import { verifyWorkflowCbomEvidence } from './trust-cbom-coverage.mjs';
 import { createPilotReviewBundle, pilotDestinationReceipts, pilotPathCheck, pilotWorkflowRoute,
   verifyPilotBaselineGraph, verifyPilotConnectorPaths, verifyPilotControlCheckpoint, verifyPilotEnrollment,
-  verifyPilotGraphEndpoints, verifyPilotPendingIncident } from './trust-pilot-review.mjs';
+  verifyPilotGraphEndpoints, verifyPilotPendingGraph, verifyPilotPendingIncident } from './trust-pilot-review.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 const captureKind = 'trust-pilot-capture';
@@ -70,7 +70,7 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
         'The signed graph query is incomplete or differs from the approved pilot scope');
         if (coordinatorBuild) assert.deepEqual(build, coordinatorBuild, 'Graph differs from the approved coordinator build');
         verifyPilotGraphEndpoints(graph, enrollment);
-        return { document: report.evidence, signedQuery, graph };
+        return { document: report.evidence, signedQuery };
       } catch (error) {
         if (error.status !== 409 || attempt !== 0) throw error;
       }
@@ -131,22 +131,30 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
   assert.equal(prior.kind, captureKind);
   assert.equal(prior.enrollmentSha256, enrollmentSha256, 'Capture belongs to another signed pilot approval');
   const initial = baselineHealth(prior.baseline);
-  if (hasBaselineGraph) verifyPilotBaselineGraph(signed(prior.baselineGraph, 'trust-graph-impact'), initial, reviewed, approvedOrder?.to);
+  const baselineDependencies = hasBaselineGraph &&
+    verifyPilotBaselineGraph(signed(prior.baselineGraph, 'trust-graph-impact'), initial, reviewed, approvedOrder?.to);
+  function verifyPendingCaptureGraph(query, health) {
+    if (coordinatorBuild) assert.deepEqual(query.coordinatorBuild, coordinatorBuild, 'Graph differs from the approved coordinator build');
+    const dependencies = verifyPilotPendingGraph(query, initial, health, reviewed, approvedOrder?.to);
+    if (enrollment.manualDependency && baselineDependencies) {
+      assert.equal(dependencies.declarationSha256, baselineDependencies.declarationSha256,
+        'The same signed partner declaration must cover the pending order and baseline');
+    }
+  }
   const incidentExport = (id, label) => request(workflow + '/incident-export?' + new URLSearchParams({ id }), label);
 
   if (mode === 'pending') {
     const pending = await request(workflow + '/health-export', 'signed pending health');
     const health = pendingHealth(pending, initial);
-    const { graph, document: pendingGraph } = await captureGraph('dependencies', view => view.root);
-    assert.ok(graph.at >= health.at && graph.monitoringSince === initial.since && graph.traceCoverage?.status === 'unknown' &&
-      Date.parse(graph.traceCoverage.at) + graph.maxAgeSeconds * 1000 > Date.parse(graph.at),
-    'Capture the incomplete dependency trace while the approved order is pending');
+    const { signedQuery, document: pendingGraph } = await captureGraph('dependencies', view => view.root);
+    verifyPendingCaptureGraph(signedQuery, health);
     const pendingIncident = await incidentExport(health.incident.id, 'signed pending incident response');
     verifyPilotPendingIncident(pendingIncident, { initial, waiting: health, ...reviewed }, scope);
     return { ...prior, pending, pendingGraph, pendingIncident };
   }
 
   const waiting = pendingHealth(prior.pending, initial);
+  verifyPendingCaptureGraph(signed(prior.pendingGraph, 'trust-graph-impact'), waiting);
   if (hasPendingIncident) verifyPilotPendingIncident(prior.pendingIncident, { initial, waiting, ...reviewed }, scope);
   const recovery = await incidentExport(waiting.incident.id, 'signed recovered incident');
   const recovered = verifyTrustExport(recovery, 'trust-incident', scope);

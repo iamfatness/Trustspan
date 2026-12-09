@@ -1603,6 +1603,27 @@ try {
   const { payload: { graph: waitingGraph } } = openSignedEnvelope(pendingGraph, 'trust-graph-impact', [verifying.coordinator]);
   assert.equal(waitingGraph.traceCoverage.reason, 'sampled');
   assert.equal(pendingCapture.enrollmentSha256, hash(pilotEnrollment));
+  const captureInput = { origin: base, token: reviewerAccess, enrollment: pilotEnrollment, authorization, preflights: pilotPreflights };
+  const invalidPendingGraphs = [
+    [graph => { graph.connectorOriginSha256.dynatrace = hash('another Dynatrace tenant'); },
+      /Signed pilot graph connector origins differ from the reviewed preflights/],
+    [graph => { graph.nodes.find(node => node.kind === 'service' && node.ref === partnerPath.to.id).owner.id = ciId('wrong support group'); },
+      /Pilot graph routing differs from ServiceNow for the partner path/],
+  ];
+  for (const [edit, error] of invalidPendingGraphs) {
+    const invalidGraph = editGraphImpact(pendingGraph, edit);
+    const { payload: { graph } } = openSignedEnvelope(invalidGraph, 'trust-graph-impact', [verifying.coordinator]);
+    await assert.rejects(capturePilot('pending', captureInput, verifying, { prior: baselineCapture, fetcher: async url => {
+      if (url.pathname.endsWith('/health-export')) return Response.json(waitingForOrder);
+      if (url.pathname.endsWith('/graph')) return Response.json(graph);
+      assert.ok(url.pathname.endsWith('/graph-impact'), 'The invalid graph must stop capture before incident export');
+      return Response.json({ evidence: invalidGraph });
+    } }), error);
+    await assert.rejects(capturePilot('complete', captureInput, verifying, {
+      prior: { ...pendingCapture, pendingGraph: invalidGraph },
+      fetcher: () => assert.fail('The saved invalid graph must stop capture before any coordinator request'),
+    }), error);
+  }
   const { payload: openIncident } = openSignedEnvelope(pendingIncident, 'trust-incident', [verifying.coordinator]);
   assert.ok(openIncident.events.at(-1).open);
   for (const [action, message] of [['acknowledged', 'acknowledgment'], ['mitigation', 'mitigation']]) {
