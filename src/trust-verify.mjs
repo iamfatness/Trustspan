@@ -837,6 +837,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.match(payload.policy, /^[a-f0-9]{64}$/);
     assert.ok(Number.isFinite(Date.parse(payload.since)) && payload.since <= payload.at &&
       Number.isSafeInteger(payload.maxAgeSeconds) && payload.maxAgeSeconds >= 60 && payload.maxAgeSeconds <= 86400);
+    if (Object.hasOwn(payload, 'consumerRulesSha256')) assert.match(payload.consumerRulesSha256, sha256, 'Invalid workflow consumer enrollment digest');
     const timing = verifyPaths(payload.paths, scope, { ...payload, lane: 'live' });
     assert.equal(payload.state, summaryState(payload.paths), 'Workflow health disagrees with the required paths');
     if (payload.incident !== null) {

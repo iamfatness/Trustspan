@@ -34,7 +34,7 @@ import { EstateWorkloads, exportEstate, exportEstateSelection, searchEstate } fr
 import { IisDeployments } from './trust-iis-deployment.mjs';
 import { ManagedKeyActions } from './trust-managed-key-actions.mjs';
 import { currentImpactSubjects, impactReport } from './trust-impact.mjs';
-import { inventoryCbom, signCbom, workflowCbomEvidenceKind } from './trust-cbom.mjs';
+import { captureWorkflowCbom, inventoryCbom, signCbom } from './trust-cbom.mjs';
 import { transitionReport } from './trust-transitions.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 import { openPilotEnrollment } from './trust-pilot-review.mjs';
@@ -385,13 +385,11 @@ async function handle(req, res) {
         const [workflowId] = workflows;
         const capture = () => {
           const now = Date.now();
-          const health = paired ? trust.healthReport(target, workflowId, now) : undefined;
           const inventory = inventoryCbom(trust, topology, target, now, store.artifactInventory(target, now),
             managedKeys.view(target, now).sources, signed, { workflowId });
+          if (paired) return captureWorkflowCbom(trust, target, workflowId, inventory, now);
           if (!signed) return inventory;
-          const document = signCbom(inventory.bom, trust.scope(target), inventory.mtlsReceipts, trust.coordinatorBuild,
-            { workflowHealthSha256: health && hash(health) });
-          return paired ? { schemaVersion: 1, kind: workflowCbomEvidenceKind, inventory: document, health } : document;
+          return signCbom(inventory.bom, trust.scope(target), inventory.mtlsReceipts, trust.coordinatorBuild);
         };
         return json(res, 200, paired ? trust.transaction(capture, { deferred: true }) : capture());
       }

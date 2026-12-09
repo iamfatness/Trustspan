@@ -158,16 +158,22 @@ function verifyArtifactDeployment(document, snapshot, scope, at, pairs, componen
 }
 
 export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), artifactRelease) {
-  function verify(document, kind) {
-    verifyTrustExport(document, kind, scope, new Map(), now);
-    return openSignedEnvelope(document, kind, [scope.coordinator]).payload;
-  }
-  const { bom, at, targetSha256, mtlsReceipts, workflowHealthSha256 } = verify(inventory, 'trust-cbom');
-  const snapshot = verify(health, 'workflow-health');
+  const inventoryReview = verifyTrustExport(inventory, 'trust-cbom', scope, new Map(), now);
+  const { bom, at, targetSha256, mtlsReceipts, workflowHealthSha256, consumerEvidence } =
+    openSignedEnvelope(inventory, 'trust-cbom', [scope.coordinator]).payload;
+  verifyTrustExport(health, 'workflow-health', scope, new Map(), now);
+  const snapshot = openSignedEnvelope(health, 'workflow-health', [scope.coordinator]).payload;
   const healthDigest = hash(health);
   if (workflowHealthSha256 !== undefined) {
     assert.equal(workflowHealthSha256, healthDigest, 'CBOM was captured with a different signed workflow health export');
     assert.equal(at, snapshot.at, 'Bound CBOM and workflow health have different capture times');
+    if (snapshot.consumerRulesSha256) assert.ok(consumerEvidence, 'CBOM is missing signed workflow consumer evidence');
+  }
+  if (consumerEvidence) {
+    const { payload: report } = openSignedEnvelope(consumerEvidence, 'trust-consumer-report', [scope.coordinator]);
+    assert.equal(hash(report.consumers.map(row => row.rule)), snapshot.consumerRulesSha256, 'CBOM consumer enrollment differs from signed workflow health');
+    assert.deepEqual(report.requiredLocations, snapshot.requiredLocations ?? {}, 'CBOM consumer observer enrollment differs from signed workflow health');
+    assert.equal(report.maxAgeSeconds, snapshot.maxAgeSeconds, 'CBOM consumer freshness differs from signed workflow health');
   }
   const millis = Date.parse(at);
   const freshnessSeconds = snapshot.maxAgeSeconds;
@@ -300,6 +306,7 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
     policy: snapshot.policy, at, healthAt: snapshot.at, freshnessSeconds, requiredPairs: pairs.length,
     ...(workflowScope !== undefined && { workflowScoped: true }),
     ...(workflowHealthSha256 !== undefined && { workflowHealthBound: true }),
+    ...(inventoryReview.consumerBundles && { consumerBundles: inventoryReview.consumerBundles }),
     observedPairs: pairs.filter(pair => pair.tlsCoverage === 'observed').length,
     unknownPairs: pairs.filter(pair => pair.tlsCoverage === 'unknown').length,
     ...(probeReceiptCoverage && { unknownProbeReceiptPairs: pairs.filter(pair => pair.probeReceipt.timing === 'unknown').length }),

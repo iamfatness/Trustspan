@@ -1,17 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { validateCoordinatorBuild } from './coordinator-build.mjs';
-import { seal } from './operator-evidence.mjs';
+import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, requireShape, sha256 } from './release-state.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { sshKeyExchangePurpose, sshOperation } from './trust-ssh.mjs';
-import { consumerBundles } from './trust-consumers.mjs';
+import { consumerBundles, verifyConsumerReport } from './trust-consumers.mjs';
+import { bundleStores } from './trust-bundles.mjs';
 import { assertCycloneDxSchema } from './trust-cbom-schema.mjs';
 
 const property = (name, value) => ({ name: 'trustspan:' + name, value: String(value) });
 const conclusiveVerifier = new Set(['accepted', 'denied', 'rejected', 'policy-violation']);
 const workflowScopeProperty = 'trustspan:workflow-scope';
 const declaredAssetsProperty = 'trustspan:workflow-declared-assets';
+const caBundleProperty = 'trustspan:ca-bundle';
 export const tlsAnchorCoverageProfile = 'tls-trust-anchor-coverage';
 export const tlsAnchorCoverageProperty = 'trustspan:' + tlsAnchorCoverageProfile;
 export const workflowProbeReceiptProfile = 'workflow-probe-receipt';
@@ -25,6 +27,9 @@ export const cbomWorkflowScope = bom => bom.metadata.properties.find(item => ite
 export const workflowCbomEvidenceKind = 'workflow-cbom-evidence';
 export const cbomWorkflowReference = (scope, id, version, policy, monitoringSince) =>
   cbomReference(scope, 'workflow', { id, version, policy, monitoringSince });
+const bundleRef = (scope, { digest, members }) => cbomReference(scope, 'trust-bundle', { digest, members });
+const bundleProperty = (reference, { consumer, sources, current }) =>
+  ({ name: caBundleProperty, value: JSON.stringify({ ref: reference, consumer, sources, current }) });
 
 function scopedAssetRefs(services, components, dependencies) {
   const refs = new Set();
@@ -311,7 +316,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
         }
       }
       for (const bundle of bundles) {
-        const reference = ref('trust-bundle', { digest: bundle.digest, members: bundle.members });
+        const reference = bundleRef(scope, bundle);
         recordDeclarations(pathRef, [reference]);
         if (!components.has(reference)) {
           const component = asset('CA trust bundle ' + bundle.digest.slice(0, 12), reference,
@@ -325,9 +330,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
           return member;
         });
         addUses(reference, memberRefs);
-        app.properties.push(property('ca-bundle', JSON.stringify({
-          ref: reference, consumer: bundle.consumer, sources: bundle.sources, current: bundle.current,
-        })));
+        app.properties.push(bundleProperty(reference, bundle));
         if (bundle.current) addUses(pathRef, [reference]);
       }
       for (const source of peerEvidence) {
@@ -447,11 +450,85 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
   return { coverage, rows, artifactReleases, ...(includePeerReceipts && { mtlsReceipts }), bom };
 }
 
-export function signCbom(bom, scope, mtlsReceipts, coordinatorBuild, { workflowHealthSha256 } = {}) {
+export function signCbom(bom, scope, mtlsReceipts, coordinatorBuild, { workflowHealthSha256, consumerEvidence } = {}) {
   return seal({ schemaVersion: 1, kind: 'trust-cbom', at: bom.metadata.timestamp,
     targetSha256: scope.selected.targetSha256, environment: scope.selected.environment, bom,
     ...(mtlsReceipts !== undefined && { mtlsReceipts }), ...(coordinatorBuild && { coordinatorBuild }),
-    ...(workflowHealthSha256 !== undefined && { workflowHealthSha256 }) }, scope.privateKey);
+    ...(workflowHealthSha256 !== undefined && { workflowHealthSha256 }),
+    ...(consumerEvidence !== undefined && { consumerEvidence }) }, scope.privateKey);
+}
+
+export function captureWorkflowCbom(trust, target, workflowId, inventory, now) {
+  const health = trust.healthReport(target, workflowId, now);
+  const consumerEvidence = trust.workflow(target, workflowId).consumers?.length ?
+    trust.consumerReport(target, workflowId, now, { includeFirstUse: false }).evidence : undefined;
+  const document = signCbom(inventory.bom, trust.scope(target), inventory.mtlsReceipts, trust.coordinatorBuild,
+    { workflowHealthSha256: hash(health), consumerEvidence });
+  return { schemaVersion: 1, kind: workflowCbomEvidenceKind, inventory: document, health };
+}
+
+function verifyCbomBundles(payload, scope, components, dependencies) {
+  const { bom, targetSha256, consumerEvidence } = payload;
+  assert.ok(payload.workflowHealthSha256, 'CBOM bundle receipts require a bound workflow export');
+  const { payload: report } = openSignedEnvelope(consumerEvidence, 'trust-consumer-report', [scope.coordinator]);
+  verifyConsumerReport(report, scope);
+  assert.equal(report.at, payload.at, 'CBOM and consumer evidence have different capture times');
+  assert.equal(cbomWorkflowScope(bom), cbomWorkflowReference(targetSha256, report.workflow, report.version, report.policy, report.since),
+    'CBOM consumer evidence belongs to a different workflow scope');
+  assert.deepEqual(report.coordinatorBuild, payload.coordinatorBuild, 'CBOM and consumer evidence identify different coordinator builds');
+
+  const pathRef = (path, vantage) => cbomReference(targetSha256, 'path', { workflow: report.workflow, path, ...(vantage && { vantage }) });
+  const byPath = new Map(report.paths.flatMap(path =>
+    (report.requiredLocations?.[path]?.map(location => location.id) ?? [null]).map(vantage => [pathRef(path, vantage), []])));
+  const gaps = [];
+  for (const row of report.consumers) {
+    const { id, path, vantage, store } = row.rule;
+    const entries = byPath.get(pathRef(path, vantage));
+    assert.ok(entries, 'CBOM consumer evidence belongs to a different observer');
+    const bundles = consumerBundles(row, report);
+    entries.push(...bundles);
+    if (bundleStores.includes(store) && !bundles.some(bundle => bundle.current)) {
+      gaps.push({ consumer: id, path, observer: vantage, load: row.stages.loaded.status, use: row.stages.exercised.status });
+    }
+  }
+  assert.deepEqual(new Set(bom.services.map(service => service['bom-ref'])), new Set(byPath.keys()),
+    'CBOM observer scope differs from signed consumer evidence');
+
+  const bundleRefs = refs => refs.filter(reference => reference.startsWith('urn:trustspan:trust-bundle:')).sort();
+  let verified = 0;
+  let current = 0;
+  let declaredOnly = 0;
+  function verifyAsset(reference, digest, type) {
+    const component = components.get(reference);
+    assert.ok(component?.cryptoProperties?.assetType === type && component.hashes?.some(item => item.alg === 'SHA-256' && item.content === digest),
+      'CBOM bundle or member fingerprint differs from signed consumer evidence');
+  }
+  for (const service of bom.services) {
+    const reference = service['bom-ref'];
+    const bundles = byPath.get(reference);
+    const pairs = bundles.map(bundle => [bundleRef(targetSha256, bundle), bundle]);
+    assert.deepEqual(service.properties.filter(item => item.name === caBundleProperty).map(item => item.value).sort(),
+      pairs.map(([ref, bundle]) => bundleProperty(ref, bundle).value).sort(), 'CBOM CA bundle provenance differs from signed consumer evidence');
+    const declarations = service.properties.filter(item => item.name === declaredAssetsProperty);
+    assert.ok(declarations.length <= 1, 'Duplicate CBOM workflow asset declarations');
+    assert.deepEqual(bundleRefs(declarations.length ? JSON.parse(declarations[0].value) : []), [...new Set(pairs.map(([ref]) => ref))].sort(),
+      'CBOM CA bundle declarations differ from signed consumer evidence');
+    assert.deepEqual(bundleRefs(dependencies.get(reference) ?? []), [...new Set(pairs.filter(([, bundle]) => bundle.current)
+      .map(([ref]) => ref))].sort(), 'CBOM active CA bundle dependencies differ from signed consumer evidence');
+    for (const [ref, bundle] of pairs) {
+      verifyAsset(ref, bundle.digest, 'related-crypto-material');
+      const members = bundle.members.map(digest => {
+        const member = cbomReference(targetSha256, 'certificate', digest);
+        verifyAsset(member, digest, 'certificate');
+        return member;
+      });
+      assert.deepEqual([...(dependencies.get(ref) ?? [])].sort(), members.sort(), 'CBOM CA bundle membership differs from signed consumer evidence');
+      verified++;
+      if (bundle.current) current++;
+      if (bundle.sources.length === 1 && bundle.sources[0] === 'declared') declaredOnly++;
+    }
+  }
+  return { verified, current, declaredOnly, gaps };
 }
 
 export function verifyCbom(payload, scope) {
@@ -467,10 +544,12 @@ export function verifyCbom(payload, scope) {
   const metadata = new Map(bom.metadata.properties.map(({ name, value }) => [name, value]));
   assert.equal(metadata.get('trustspan:target'), payload.targetSha256);
   const workflowScope = cbomWorkflowScope(bom);
+  let bundleCoverage;
   if (Object.hasOwn(payload, 'workflowHealthSha256')) {
     assert.ok(workflowScope, 'Bound workflow health requires a workflow-scoped CBOM');
     assert.match(payload.workflowHealthSha256, sha256, 'Invalid workflow health digest');
   }
+  if (Object.hasOwn(payload, 'consumerEvidence')) assert.ok(workflowScope, 'CBOM bundle receipts require a workflow scope');
   if (workflowScope !== undefined) {
     assert.equal(bom.metadata.properties.filter(item => item.name === workflowScopeProperty).length, 1, 'Duplicate CBOM workflow scope');
     assert.match(workflowScope, /^urn:trustspan:workflow:[a-f0-9]{64}$/, 'Invalid CBOM workflow scope');
@@ -480,6 +559,10 @@ export function verifyCbom(payload, scope) {
     const serviceRefs = new Set(bom.services.map(service => service['bom-ref']));
     assert.ok(used.size === bom.components.length && [...dependencies.keys()].every(ref => used.has(ref) || serviceRefs.has(ref)),
       'Workflow CBOM contains assets outside its declared services');
+    if (Object.hasOwn(payload, 'consumerEvidence')) {
+      assert.ok(serviceRefs.size === bom.services.length && dependencies.size === bom.dependencies.length, 'Duplicate CBOM service or dependency reference');
+      bundleCoverage = verifyCbomBundles(payload, scope, components, dependencies);
+    }
   }
   assert.equal(metadata.get('trustspan:required-paths'), String(bom.services.length));
   const delegationProfiles = bom.metadata.properties.filter(item => item.name === 'trustspan:profile' && item.value === delegatedIdentityProfile);
@@ -543,6 +626,7 @@ export function verifyCbom(payload, scope) {
   return { kind: payload.kind, targetSha256: payload.targetSha256, environment: payload.environment,
     at: payload.at, required: bom.services.length, covered, tlsUnknown: states.filter(state => state === 'unknown').length,
     ...(workflowScope !== undefined && { workflowScope }),
+    ...(bundleCoverage && { consumerBundles: bundleCoverage }),
     ...(ssh.length && { sshRequired: ssh.length, sshHostVerified, sshUserVerified }),
     bomSha256: hash(bom) };
 }

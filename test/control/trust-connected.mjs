@@ -3700,6 +3700,22 @@ try {
       writeFileSync(join(directory, name + '.json'), JSON.stringify(document) + '\n');
     }
   }
+  const scopeView = await otherApi('');
+  const scopedConsumer = { id: 'isolated-partner', path: otherEntry.id, vantage: null, store: 'static-bundle', refresh: 'manual',
+    bundlePem: readFileSync(trusted.cert, 'ascii'), issuer: null, distribution: null, runtime: null };
+  const bundleWorkflow = await otherApi('/checkout/confirm', { snapshot: scopeView.snapshotHash,
+    requiredPaths: [otherEntry.id], successCriterion: workflowResponse, maxAgeSeconds: 90, consumers: [scopedConsumer] });
+  await otherApi('/checkout/monitor', { version: bundleWorkflow.version, policy: oldPolicy });
+  const bundleRoute = '/api/v1/trust-settings/' + otherManifest.targetId + '/cbom?workflow=checkout';
+  const reviewerCbom = await read(otherReviewerAccess, bundleRoute + '&format=evidence');
+  const bundleCoverage = verifyWorkflowCbomEvidence(reviewerCbom, otherScope);
+  assert.deepEqual(bundleCoverage.consumerBundles, { verified: 1, current: 0, declaredOnly: 1, gaps: [
+    { consumer: scopedConsumer.id, path: otherEntry.id, observer: null, load: 'source-unenrolled', use: 'source-unenrolled' },
+  ] });
+  const opaqueCbom = await read(otherReviewerAccess, bundleRoute + '&format=signed');
+  assert.equal(openSignedEnvelope(opaqueCbom, 'trust-cbom', [otherScope.coordinator]).payload.consumerEvidence, undefined);
+  assert.equal((await request(reviewerAccess, bundleRoute + '&format=evidence')).status, 403);
+
   assert.deepEqual(fixtureErrors, []);
   if (process.env.TRUSTSPAN_CONNECTED_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_CONNECTED_EVIDENCE, JSON.stringify({
@@ -3710,7 +3726,7 @@ try {
         transitiveImpactWithCoverageGaps: true, windowsStoreInventoryJoinedAsPotentialImpact: true, independentApplicationRecovery: true,
         delegatedAuthorizationAndRetirement: true, delegatedCredentialTransition: true },
       verification, reassignedRouting, fallbackRouting, backupRouting, rehearsal: evidence, impact: observed.evidence,
-      targetIsolation: { reviewerHealth, reviewerIncident, otherVerification, otherHealth, otherIncident: otherExport },
+      targetIsolation: { reviewerHealth, reviewerIncident, otherVerification, otherHealth, otherIncident: otherExport, reviewerCbom },
       incident: incidentBundle, applicationIncident: recoveredOutcomeIncident,
       delegationIncident, credentialImpact: grantImpact.evidence, graphImpact: graphReport.evidence, transition: transition.evidence,
     }, null, 2) + '\n');
