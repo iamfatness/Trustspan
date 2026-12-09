@@ -57,6 +57,7 @@ const adminAccess = randomBytes(32).toString('hex');
 const reviewerAccess = randomBytes(32).toString('hex');
 const collectorAccess = randomBytes(32).toString('hex');
 const otherOperatorAccess = randomBytes(32).toString('hex');
+const otherReviewerAccess = randomBytes(32).toString('hex');
 const manifest = { schemaVersion: 1, targetId: 'checkout-stage', environment: 'staging', topology: 'operator-runner',
   profile: 'gateway-tls', policySha256: hash('live-checkout-policy') };
 const selected = target(manifest);
@@ -338,6 +339,8 @@ try {
     { id: 'collector', role: 'collector', targets: [manifest.targetId], approvalKeyId: null, tokenSha256: digest(collectorAccess) },
     { id: 'isolated-operator', role: 'operator', targets: [otherManifest.targetId], approvalKeyId: null,
       tokenSha256: digest(otherOperatorAccess) },
+    { id: 'isolated-reviewer', role: 'reviewer', targets: [otherManifest.targetId], approvalKeyId: null,
+      tokenSha256: digest(otherReviewerAccess) },
   ] });
   const checkoutEntry = { id: 'checkout', name: 'Checkout', entity: 'SERVICE-checkout', route: '/checkout' };
   const discoveryConfig = {
@@ -633,24 +636,35 @@ try {
 
   const { payload: otherCheckpoint } = openSignedEnvelope(otherHealth, 'workflow-health', [otherScope.coordinator]);
   const portfolioReviewer = key();
+  const captureSources = files('portfolio-sources.json', { schemaVersion: 1, workflows: [
+    { origin: base, tokenEnv: 'PORTFOLIO_EAST_REVIEWER', workflow: 'checkout', verification },
+    { origin: base, tokenEnv: 'PORTFOLIO_WEST_REVIEWER', workflow: 'checkout', verification: otherVerification },
+  ] });
+  const portfolioCaptureEnv = { ...process.env, PORTFOLIO_EAST_REVIEWER: reviewerAccess, PORTFOLIO_WEST_REVIEWER: otherReviewerAccess };
   async function reviewPortfolio(health, name) {
     const { payload: checkpoint } = openSignedEnvelope(health, 'workflow-health', [mainScope.coordinator]);
     const from = otherCheckpoint.since;
     const to = checkpoint.at;
-    const path = '/checkout/incident-window?' + new URLSearchParams({ from, to, includeCarryIn: 'true' });
-    const [window, incident, otherWindow, otherIncidentExport, latestOtherHealth] = await Promise.all([
-      read(reviewerAccess, root + path), read(reviewerAccess, root + incidentExport(fallbackIncident.id)),
-      otherApi(path), otherApi(incidentExport(otherIncident.id)), otherApi(healthExport),
-    ]);
     const header = { schemaVersion: 1, evidenceClass: 'fixture', from, to };
-    const workflows = [
-      { verification, health, incidentWindow: window, incidents: [incident] },
-      { verification: otherVerification, health: latestOtherHealth, incidentWindow: otherWindow, incidents: [otherIncidentExport] },
-    ];
     const roster = { ...header, workflows: [verification, otherVerification].map(config => ({
       targetSha256: config.trust.targetSha256, workflow: 'checkout', verificationSha256: hash(config),
     })) };
-    const packet = { ...header, workflows };
+    const rosterFile = files('portfolio-roster-' + name + '.json', roster);
+    const runCapture = (env, rosterPath = rosterFile) => promisify(execFile)(process.execPath,
+      ['src/trust-portfolio.mjs', '--capture', captureSources, '--roster', rosterPath], { env, maxBuffer: 16 * 1024 * 1024 });
+    if (name === 'both-open') {
+      const wrongRoster = files('portfolio-mismatched-roster.json', { ...roster,
+        workflows: [roster.workflows[0], { ...roster.workflows[1], verificationSha256: hash('different enrollment') }] });
+      await assert.rejects(runCapture(portfolioCaptureEnv, wrongRoster),
+        error => error.code === 2 && error.stdout === '' && /Verification file differs from the reviewer roster/.test(error.stderr));
+      for (const credential of [reviewerAccess, otherOperatorAccess]) {
+        await assert.rejects(runCapture({ ...portfolioCaptureEnv, PORTFOLIO_WEST_REVIEWER: credential }),
+          error => error.code === 2 && error.stdout === '' && /Use a reviewer credential scoped to/.test(error.stderr));
+      }
+    }
+    const { stdout } = await runCapture(portfolioCaptureEnv);
+    const packet = JSON.parse(stdout);
+    assert.ok(!stdout.includes(reviewerAccess) && !stdout.includes(otherReviewerAccess));
     const attestation = signWorkflowPortfolioReview(packet, roster, portfolioReviewer.privateKey);
     const { review } = verifySignedPortfolioReview(attestation, packet, roster, portfolioReviewer.publicKey);
     const portfolioDir = process.env.TRUSTSPAN_CONNECTED_PORTFOLIO_EVIDENCE;
@@ -661,11 +675,7 @@ try {
         writeFileSync(join(scenario, file), JSON.stringify(value));
         return file;
       };
-      const entries = workflows.map(({ incidents, ...entry }, index) => ({
-        ...Object.fromEntries(Object.entries(entry).map(([kind, data]) => [kind, write(index + '-' + kind + '.json', data)])),
-        incidents: [write(index + '-incident.json', incidents[0])],
-      }));
-      write('portfolio-input.json', { ...header, workflows: entries });
+      write('portfolio-input.json', packet);
       write('reviewer-roster.json', roster);
       write('signed-review.json', attestation);
       writeFileSync(join(scenario, 'reviewer-public.pem'), portfolioReviewer.publicKey);

@@ -20,6 +20,11 @@ const isoTime = value => typeof value === 'string' && Number.isFinite(Date.parse
   new Date(Date.parse(value)).toISOString() === value;
 const workflowKey = row => row.targetSha256 + ':' + row.workflow;
 
+function validatePortfolioWindow({ evidenceClass, from, to }, now) {
+  assert.ok(evidenceClasses.includes(evidenceClass), 'Specify fixture, owned-staging, or live-customer evidence');
+  assert.ok(isoTime(from) && isoTime(to) && from < to && Date.parse(to) <= now, 'Select a valid portfolio observation window');
+}
+
 function verifyRoster(roster, evidenceClass, { from, to }, workflows) {
   requireShape(roster, ['schemaVersion', 'evidenceClass', 'from', 'to', 'workflows']);
   assert.equal(roster.schemaVersion, 1, 'Unsupported portfolio roster version');
@@ -173,8 +178,7 @@ export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncid
   if (hasHandoffOption) assert.equal(packet.includeResponseHandoffs, true, 'Set includeResponseHandoffs to true or omit it');
   assert.equal(packet.schemaVersion, 1, 'Unsupported portfolio input version');
   const { evidenceClass, from, to } = packet;
-  assert.ok(evidenceClasses.includes(evidenceClass), 'Specify fixture, owned-staging, or live-customer evidence');
-  assert.ok(isoTime(from) && isoTime(to) && from < to && Date.parse(to) <= now, 'Select a valid portfolio observation window');
+  validatePortfolioWindow(packet, now);
   assert.ok(Array.isArray(packet.workflows) && packet.workflows.length >= 2, 'Supply at least two signed workflow baselines');
 
   const window = { from, to };
@@ -281,43 +285,116 @@ export function verifySignedPortfolioReview(document, packet, roster, reviewerPu
     review: expected.review };
 }
 
+async function captureWorkflowPortfolio(input, roster, readEvidence) {
+  const includeHandoffs = Object.hasOwn(input, 'includeResponseHandoffs');
+  requireShape(input, ['schemaVersion', 'workflows', ...(includeHandoffs ? ['includeResponseHandoffs'] : [])]);
+  assert.equal(input.schemaVersion, 1, 'Unsupported portfolio capture version');
+  if (includeHandoffs) assert.equal(input.includeResponseHandoffs, true, 'Set includeResponseHandoffs to true or omit it');
+  assert.ok(Array.isArray(input.workflows) && input.workflows.length >= 2, 'Supply at least two portfolio capture sources');
+  const { schemaVersion, evidenceClass, from, to } = roster;
+  const header = { schemaVersion, evidenceClass, from, to };
+  validatePortfolioWindow(header, Date.now());
+
+  const sources = input.workflows.map(entry => {
+    requireShape(entry, ['origin', 'tokenEnv', 'workflow', 'verification',
+      ...['transition', 'transitionApproval'].filter(field => Object.hasOwn(entry, field))]);
+    assert.match(entry.workflow, identifier);
+    const site = new URL(entry.origin);
+    assert.ok(site.href === site.origin + '/' && (site.protocol === 'https:' ||
+      site.protocol === 'http:' && site.hostname === '127.0.0.1'), 'Use the HTTPS coordinator origin or loopback HTTP');
+    assert.match(entry.tokenEnv, /^[A-Z][A-Z0-9_]{1,100}$/);
+    const token = process.env[entry.tokenEnv];
+    assert.ok(typeof token === 'string' && /^[\x21-\x7e]+$/.test(token), 'Missing scoped reviewer credential ' + entry.tokenEnv);
+    const verification = readEvidence(entry.verification);
+    const scope = verificationScope(verification);
+    assert.ok(entry.transitionApproval === undefined || entry.transition !== undefined, 'An approved transition requires its signed report');
+    return { site, token, workflow: entry.workflow, scope, verification,
+      ...(entry.transition !== undefined && { transition: readEvidence(entry.transition) }),
+      ...(entry.transitionApproval !== undefined && { transitionApproval: readEvidence(entry.transitionApproval) }) };
+  });
+  const enrolled = sources.map(({ scope, workflow, verification }) =>
+    ({ targetSha256: scope.selected.targetSha256, workflow, verificationSha256: hash(verification) }));
+  assert.equal(new Set(enrolled.map(workflowKey)).size, enrolled.length, 'Supply each target and workflow only once');
+  verifyRoster(roster, evidenceClass, { from, to }, enrolled);
+  const windowQuery = new URLSearchParams({ from, to, includeCarryIn: 'true' });
+  const workflows = await Promise.all(sources.map(async ({ site, token, workflow, scope, ...entry }) => {
+    const target = scope.selected.targetId;
+    async function get(path) {
+      const response = await fetch(new URL(path, site), { redirect: 'error', signal: AbortSignal.timeout(15_000),
+        headers: { authorization: 'Bearer ' + token } });
+      assert.ok(response.ok, 'Could not capture portfolio evidence for ' + target + '/' + workflow + ' (HTTP ' + response.status + ')');
+      return response.json();
+    }
+    const session = await get('/api/v1/session');
+    assert.ok(session.role === 'reviewer' && session.targets?.some(item => item.id === target),
+      'Use a reviewer credential scoped to ' + target);
+    const path = '/api/v1/trust-workflows/' + target + '/' + workflow;
+    const [health, incidentWindow] = await Promise.all([
+      get(path + '/health-export'), get(path + '/incident-window?' + windowQuery),
+    ]);
+    const window = verifyTrustExport(incidentWindow, incidentWindowKind, scope);
+    assert.ok(window.workflow === workflow && window.from === from && window.to === to && window.includesEarlierSessions,
+      'The signed incident window must match the requested workflow and cover earlier sessions');
+    const incidents = [];
+    for (const incident of window.incidents) {
+      const query = new URLSearchParams({ id: incident.id });
+      incidents.push(await get(path + '/incident-export?' + query));
+    }
+    return { ...entry, health, incidentWindow, incidents };
+  }));
+  const packet = { ...header, workflows, ...(includeHandoffs && { includeResponseHandoffs: true }) };
+  verifyWorkflowPortfolio(packet, Date.now(), { roster, requireEarlierSessions: true });
+  return packet;
+}
+
+async function runPortfolioCommand() {
+  const { values, positionals: [filename, ...extra] } = parseArgs({ allowPositionals: true, options: {
+    capture: { type: 'boolean' }, roster: { type: 'string' }, 'require-incident-windows': { type: 'boolean' },
+    'require-carry-in': { type: 'boolean' }, 'require-earlier-sessions': { type: 'boolean' },
+    'sign-review': { type: 'string' }, 'verify-review': { type: 'string' }, 'reviewer-key': { type: 'string' },
+  } });
+  assert.ok(filename && !extra.length, 'Usage: node src/trust-portfolio.mjs portfolio-input.json [--roster reviewer-roster.json] ' +
+    '[--require-incident-windows] [--require-carry-in] [--require-earlier-sessions] ' +
+    '[--sign-review private.pem | --verify-review signed-review.json --reviewer-key public.pem] or use --capture sources.json --roster reviewer-roster.json');
+  const { 'sign-review': signKey, 'verify-review': attestation, 'reviewer-key': reviewerKey } = values;
+  assert.ok(!(signKey && attestation) && Boolean(attestation) === Boolean(reviewerKey),
+    'Choose either signing or verification with a trusted reviewer public key');
+  const manifest = resolve(filename);
+  const directory = dirname(manifest);
+  const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
+  const read = value => typeof value === 'string' ? readJson(resolve(directory, value)) : value;
+  const packet = read(manifest);
+  if (values.capture) {
+    assert.ok(values.roster && Object.keys(values).every(flag => ['capture', 'roster'].includes(flag)),
+      'Capture requires the independently supplied reviewer roster');
+    const capture = await captureWorkflowPortfolio(packet, readJson(resolve(values.roster)), read);
+    console.log(JSON.stringify(capture, null, 2));
+    return;
+  }
+  assert.ok(Array.isArray(packet.workflows), 'Supply signed workflow baselines');
+  const workflows = packet.workflows.map(entry => {
+    requireShape(entry, ['verification', 'health', ...optionalWorkflowFields.filter(field => Object.hasOwn(entry, field))]);
+    assert.ok(entry.incidents === undefined || Array.isArray(entry.incidents), 'Supply incident evidence as an array');
+    return { verification: read(entry.verification), health: read(entry.health),
+      ...(entry.incidents !== undefined && { incidents: entry.incidents.map(read) }),
+      ...(entry.incidentWindow !== undefined && { incidentWindow: read(entry.incidentWindow) }),
+      ...(entry.transition !== undefined && { transition: read(entry.transition) }),
+      ...(entry.transitionApproval !== undefined && { transitionApproval: read(entry.transitionApproval) }) };
+  });
+  const options = { requireIncidentWindows: values['require-incident-windows'], requireCarryIn: values['require-carry-in'],
+    requireEarlierSessions: values['require-earlier-sessions'],
+    ...(values.roster !== undefined && { roster: readJson(resolve(values.roster)) }) };
+  const resolvedPacket = { ...packet, workflows };
+  const readKey = file => readFileSync(resolve(file), 'utf8');
+  const result = signKey ? signWorkflowPortfolioReview(resolvedPacket, options.roster, readKey(signKey)) :
+    attestation ? verifySignedPortfolioReview(readJson(resolve(attestation)), resolvedPacket, options.roster, readKey(reviewerKey)) :
+      verifyWorkflowPortfolio(resolvedPacket, Date.now(), options);
+  console.log(JSON.stringify(result, null, 2));
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    const { values, positionals: [filename, ...extra] } = parseArgs({ allowPositionals: true, options: {
-      roster: { type: 'string' }, 'require-incident-windows': { type: 'boolean' },
-      'require-carry-in': { type: 'boolean' }, 'require-earlier-sessions': { type: 'boolean' },
-      'sign-review': { type: 'string' }, 'verify-review': { type: 'string' }, 'reviewer-key': { type: 'string' },
-    } });
-    assert.ok(filename && !extra.length, 'Usage: node src/trust-portfolio.mjs portfolio-input.json [--roster reviewer-roster.json] ' +
-      '[--require-incident-windows] [--require-carry-in] [--require-earlier-sessions] ' +
-      '[--sign-review private.pem | --verify-review signed-review.json --reviewer-key public.pem]');
-    const { 'sign-review': signKey, 'verify-review': attestation, 'reviewer-key': reviewerKey } = values;
-    assert.ok(!(signKey && attestation) && Boolean(attestation) === Boolean(reviewerKey),
-      'Choose either signing or verification with a trusted reviewer public key');
-    const manifest = resolve(filename);
-    const directory = dirname(manifest);
-    const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
-    const read = file => readJson(resolve(directory, file));
-    const packet = read(manifest);
-    assert.ok(Array.isArray(packet.workflows), 'Supply signed workflow baselines');
-    const workflows = packet.workflows.map(entry => {
-      requireShape(entry, ['verification', 'health', ...optionalWorkflowFields.filter(field => Object.hasOwn(entry, field))]);
-      assert.ok(entry.incidents === undefined || Array.isArray(entry.incidents), 'Supply incident evidence as an array');
-      return { verification: read(entry.verification), health: read(entry.health),
-        ...(entry.incidents !== undefined && { incidents: entry.incidents.map(read) }),
-        ...(entry.incidentWindow !== undefined && { incidentWindow: read(entry.incidentWindow) }),
-        ...(entry.transition !== undefined && { transition: read(entry.transition) }),
-        ...(entry.transitionApproval !== undefined && { transitionApproval: read(entry.transitionApproval) }) };
-    });
-    const options = { requireIncidentWindows: values['require-incident-windows'], requireCarryIn: values['require-carry-in'],
-      requireEarlierSessions: values['require-earlier-sessions'],
-      ...(values.roster !== undefined && { roster: readJson(resolve(values.roster)) }) };
-    const resolvedPacket = { ...packet, workflows };
-    const readKey = file => readFileSync(resolve(file), 'utf8');
-    const result = signKey ? signWorkflowPortfolioReview(resolvedPacket, options.roster, readKey(signKey)) :
-      attestation ? verifySignedPortfolioReview(readJson(resolve(attestation)), resolvedPacket, options.roster, readKey(reviewerKey)) :
-        verifyWorkflowPortfolio(resolvedPacket, Date.now(), options);
-    console.log(JSON.stringify(result, null, 2));
+    await runPortfolioCommand();
   } catch (error) {
     console.error(error.message.split('\n')[0]);
     process.exitCode = 2;

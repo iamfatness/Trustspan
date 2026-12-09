@@ -1497,7 +1497,36 @@ Choose a reporting window and at least two critical workflows with comparable si
 
 The monitoring session in each capture must be active at the reporting cutoff. Coverage and approved transition readiness use that cutoff. If a later probe, business outcome, or verifier decision replaced the receipt needed for the earlier window, the corresponding pair has Unknown coverage. Export health at the cutoff to retain those receipts. The output records the signed capture time and status alongside the coverage measured at the cutoff.
 
-Save a manifest with paths relative to that file. Include signed incidents that opened within the window and signed transition reports with probe receipts when available. Use the same window, cryptographic purpose, and legacy, successor, and hybrid selections for every transition report. Include the corresponding `transitionApproval` to verify readiness against that workflow's pre-approved criteria. The approval must use the portfolio's evidence class.
+Use an independently supplied reviewer roster to capture a portable packet directly from the enrolled coordinators. For each workflow, supply its coordinator origin, a reviewer credential environment variable, and the verification file from trusted enrollment. Keep credentials in the environment. File paths are relative to the source file. For example, save the following as `portfolio-sources.json`.
+
+```json
+{
+  "schemaVersion": 1,
+  "workflows": [
+    {
+      "origin": "https://coordinator.example.com",
+      "tokenEnv": "TRUSTSPAN_EAST_REVIEWER_TOKEN",
+      "workflow": "checkout",
+      "verification": "east/verification.json"
+    },
+    {
+      "origin": "https://coordinator.example.com",
+      "tokenEnv": "TRUSTSPAN_WEST_REVIEWER_TOKEN",
+      "workflow": "returns",
+      "verification": "west/verification.json"
+    }
+  ]
+}
+```
+
+```sh
+node src/trust-portfolio.mjs --capture portfolio-sources.json --roster reviewer-roster.json > portfolio-input.json
+node src/trust-portfolio.mjs portfolio-input.json --roster reviewer-roster.json --require-earlier-sessions > portfolio-review.json
+```
+
+Capture uses the roster’s evidence class and observation window. It fetches the signed health, complete incident window with carry-in across sessions, and every incident named in the window. It verifies the complete packet before writing it. Run capture shortly after the roster cutoff while current health still covers the reporting session. Assess signed transition readiness by adding `transition` and, when applicable, `transitionApproval` file paths to the corresponding source entries. Keep the independent roster with the packet for offline review.
+
+For manual collection, save a manifest with paths relative to that file. Include signed incidents that opened within the window and signed transition reports with probe receipts when available. Use the same window, cryptographic purpose, and legacy, successor, and hybrid selections for every transition report. Include the corresponding `transitionApproval` to verify readiness against that workflow's pre-approved criteria. The approval must use the portfolio's evidence class.
 
 To prove that the incident exports cover the recorded window, use the scoped reviewer credential with `GET /api/v1/trust-workflows/{target}/{workflow}/incident-window`. URL-encode the UTC `from` and `to` query parameters from the portfolio. Save the response as `incidentWindow` in that workflow's manifest entry. The coordinator signs the incidents that opened during the selected window and their recorded closure times at its cutoff. For a portfolio that measures unresolved incidents at the cutoff, include `includeCarryIn=true` in the query. A current coordinator also includes incidents that were already open at the start, including incidents from earlier workflow revisions or policies. Export the individual incidents at or after the cutoff. If an incident recovers in the reporting session, the closing checkpoint must match that session's workflow revision and policy. An incident closed exactly at the start is excluded. An empty signed window verifies zero matching incidents for the selected coverage.
 
