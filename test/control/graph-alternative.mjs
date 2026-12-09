@@ -11,17 +11,19 @@ import { approveAlternativeRehearsal, verifyAlternativeRehearsal } from '../../s
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { TrustTopology } from '../../src/trust-topology.mjs';
+import { checkStream } from '../../src/trust-vantages.mjs';
 
 const key = () => generateKeyPairSync('ed25519', { publicKeyEncoding: { type: 'spki', format: 'pem' },
   privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
-const [coordinator, approver, observer, graphSource, application, verifier] = Array.from({ length: 6 }, key);
+const [coordinator, approver, observer, controlObserver, graphSource, application, verifier] = Array.from({ length: 7 }, key);
+const observers = [['ingress', observer], ['recovery-control', controlObserver]];
 const manifest = { schemaVersion: 1, targetId: 'alternative-fixture', environment: 'isolated-checkout', topology: 'operator-runner',
   profile: 'gateway-tls', policySha256: hash('checkout legacy policy') };
 const { targetId } = manifest;
 const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey,
   trust: { schemaVersion: 1, environment: manifest.environment, targetSha256: target(manifest).targetSha256,
     maxObservationAgeSeconds: 120, maxApprovalAgeSeconds: 120, approvalKeys: [approver.publicKey],
-    evidenceKeys: [observer, graphSource, application, verifier].map(pair => pair.publicKey) } };
+    evidenceKeys: [observer, controlObserver, graphSource, application, verifier].map(pair => pair.publicKey) } };
 const scope = { ...verificationScope(verification), privateKey: coordinator.privateKey };
 const db = new DatabaseSync(':memory:');
 const trust = new TrustOperations(db, new Map([[targetId, scope]]));
@@ -47,7 +49,7 @@ try {
     issuerSha256: hash('order signing issuer'), audienceSha256: null };
   const { version } = trust.confirm(targetId, workflow, 'operator', { snapshot: hash(snapshot), requiredPaths: [path],
     successCriterion: 'Accept and acknowledge the partner order', maxAgeSeconds: 60,
-    vantages: { [path]: [{ id: 'ingress', signer: evidenceKeyId(observer.publicKey) }] },
+    vantages: { [path]: observers.map(([id, keyPair]) => ({ id, signer: evidenceKeyId(keyPair.publicKey) })) },
     outcomes: { [path]: { ...outcome, signer: evidenceKeyId(application.publicKey) } },
     decisions: { [path]: { ...decision, retiredCredentialSha256: legacy, signer: evidenceKeyId(verifier.publicKey) } },
   }, start);
@@ -79,7 +81,7 @@ try {
   assert.equal(initial.alternatives.length, 1);
   const [selected] = initial.alternatives;
   const operationSha256 = hash('approved synthetic order');
-  const binding = { targetSha256: scope.selected.targetSha256, workflow, version, path, policy, lane: 'rehearsal', vantage: 'ingress' };
+  const binding = { targetSha256: scope.selected.targetSha256, workflow, version, path, policy, lane: 'rehearsal' };
   const proposal = { schemaVersion: 1, evidenceClass: 'fixture', policy, from: at(4), to: at(62_000),
     checks: [{ edge: selected.edge, path, observer: 'ingress', operationSha256 }] };
   const approval = approveAlternativeRehearsal(proposal, initial.evidence, scope, approver.privateKey, start + 3);
@@ -91,22 +93,30 @@ try {
   const alternateApproval = approveAlternativeRehearsal({ ...proposal,
     checks: [{ ...proposal.checks[0], operationSha256: otherOrder }] }, initial.evidence, scope, approver.privateKey, start + 3);
 
+  const retriedOrder = hash('fresh approved synthetic order');
+  const retryApproval = approveAlternativeRehearsal({ ...proposal,
+    checks: [{ ...proposal.checks[0], operationSha256: retriedOrder }] }, initial.evidence, scope, approver.privateKey, start + 3);
+
   function record(operationSha256, offset, credential, result) {
-    const operationBinding = { ...binding, operationSha256 };
-    trust.observe(targetId, workflow, seal({ schemaVersion: 1, kind: 'workflow-check', ...operationBinding,
-      observedAt: at(offset), trust: 'accepted', operation: 'passed', identitySha256: hash('checkout peer certificate'),
-      detail: 'Authenticated HTTPS checkout' }, observer.privateKey), start + offset);
-    for (const [purpose, credentialSha256, verdict, reason] of [['operation', credential, 'accepted', 'authorized'],
-      ['retirement', legacy, 'denied', 'retired-credential']]) {
-      trust.observeDecision(targetId, workflow, signDecision({ ...operationBinding, ...decision, credentialSha256,
-        purpose, result: verdict, reason, observedAt: at(offset + 1), eventSha256: hash({ operationSha256, purpose }) }, verifier.privateKey),
-      start + offset + 1);
+    for (const [vantage, keyPair] of observers) {
+      const operationBinding = { ...binding, vantage, operationSha256 };
+      trust.observe(targetId, workflow, seal({ schemaVersion: 1, kind: 'workflow-check', ...operationBinding,
+        observedAt: at(offset), trust: 'accepted', operation: 'passed', identitySha256: hash('checkout peer certificate'),
+        detail: 'Authenticated HTTPS checkout' }, keyPair.privateKey), start + offset);
+      for (const [purpose, credentialSha256, verdict, reason] of [['operation', credential, 'accepted', 'authorized'],
+        ['retirement', legacy, 'denied', 'retired-credential']]) {
+        trust.observeDecision(targetId, workflow, signDecision({ ...operationBinding, ...decision, credentialSha256,
+          purpose, result: verdict, reason, observedAt: at(offset + 1), eventSha256: hash({ operationSha256, vantage, purpose }) }, verifier.privateKey),
+        start + offset + 1);
+      }
     }
     if (result) acknowledge(operationSha256, offset + 2, result);
   }
   function acknowledge(operationSha256, offset, result) {
-    trust.observeOutcome(targetId, workflow, signWorkflowOutcome({ ...binding, operationSha256, ...outcome,
-      eventSha256: hash({ operationSha256, result }), observedAt: at(offset), result }, application.privateKey), start + offset);
+    for (const [vantage] of observers) {
+      trust.observeOutcome(targetId, workflow, signWorkflowOutcome({ ...binding, vantage, operationSha256, ...outcome,
+        eventSha256: hash({ operationSha256, vantage, result }), observedAt: at(offset), result }, application.privateKey), start + offset);
+    }
   }
   function packet(offset) {
     return { approval, impact: initial.evidence, currentImpact: study(offset).evidence,
@@ -136,15 +146,58 @@ try {
     openSignedEnvelope(unrelatedOrder.rehearsal, 'workflow-rehearsal', [scope.coordinator]).payload.paths[0].locations[0].outcome.evidence;
   assert.throws(() => verifyAlternativeRehearsal({ ...confirmed, rehearsal: seal(projection, scope.privateKey) }, scope),
     /Application outcome refers to another operation/);
+  const setReceipt = (vantage, receipt) => {
+    assert.equal(db.prepare('UPDATE trust_checks SET received_at=? WHERE scope=? AND workflow=? AND version=? AND path=? AND policy=? AND observed_at=?')
+      .run(receipt, scope.selected.targetSha256, workflow, version, path, checkStream(policy, 'rehearsal', vantage), at(11)).changes, 1);
+  };
+  setReceipt('recovery-control', null);
+  const controlReceiptUnknown = packet(17);
+  const controlHold = verifyAlternativeRehearsal(controlReceiptUnknown, scope);
+  assert.equal(controlHold.status, 'held');
+  assert.equal(controlHold.workflowHealthy, true);
+  assert.equal(controlHold.checks[0].status, 'verified');
+  assert.deepEqual(controlHold.receiptHolds, [{
+    path, observer: 'recovery-control', owner, probeReceivedAt: null, reason: 'probe-receipt-time-unknown',
+  }]);
+  setReceipt('recovery-control', at(11));
+  setReceipt('ingress', at(3));
+  const earlyProbe = verifyAlternativeRehearsal(packet(18), scope);
+  assert.equal(earlyProbe.status, 'held');
+  assert.equal(earlyProbe.checks[0].reason, 'probe-receipt-outside-window');
+  setReceipt('ingress', null);
+  const approvedReceiptUnknown = packet(19);
+  const approvedHold = verifyAlternativeRehearsal(approvedReceiptUnknown, scope);
+  assert.equal(approvedHold.status, 'held');
+  assert.equal(approvedHold.workflowHealthy, true);
+  assert.equal(approvedHold.checks[0].reason, 'probe-receipt-time-unknown');
+
+  const earlyReceipt = (assign, reason) => {
+    const { payload } = openSignedEnvelope(confirmed.rehearsal, 'workflow-rehearsal', [scope.coordinator]);
+    assign(payload.paths[0].locations[0]);
+    const result = verifyAlternativeRehearsal({ ...confirmed, rehearsal: seal(payload, coordinator.privateKey) }, scope);
+    assert.equal(result.status, 'held');
+    assert.equal(result.checks[0].reason, reason);
+  };
+  earlyReceipt(check => { check.outcome.receivedAt = at(3); }, 'application-receipt-outside-window');
+  earlyReceipt(check => { check.decisions[0].receivedAt = at(3); }, 'verifier-receipt-outside-window');
+
+  record(retriedOrder, 20, candidate, 'passed');
+  const recovered = { ...packet(23), approval: retryApproval };
+  const afterHold = verifyAlternativeRehearsal(recovered, scope);
+  assert.equal(afterHold.status, 'verified');
+  assert.deepEqual(afterHold.receiptHolds, []);
+  assert.equal(afterHold.checks[0].operationSha256, retriedOrder);
+  assert.equal(afterHold.checks[0].probeReceivedAt, at(20));
+  assert.equal(verifyAlternativeRehearsal(approvedReceiptUnknown, scope).status, 'held');
   const expired = packet(60_002);
   assert.equal(verifyAlternativeRehearsal(expired, scope).checks[0].reason, 'alternative-unobserved');
   if (process.env.TRUSTSPAN_ALTERNATIVE_EVIDENCE) {
     assert.match(process.env.GITHUB_SHA, /^[a-f0-9]{40}$/);
     writeFileSync(process.env.TRUSTSPAN_ALTERNATIVE_EVIDENCE, JSON.stringify({ verification,
       evidence: seal({ schemaVersion: 1, kind: 'graph-alternative-fixture', sourceRevision: process.env.GITHUB_SHA,
-        unrelatedOrder, wrongKey, pending, confirmed, expired }, scope.privateKey) }) + '\n');
+        unrelatedOrder, wrongKey, pending, confirmed, expired, controlReceiptUnknown, approvedReceiptUnknown, recovered }, scope.privateKey) }) + '\n');
   }
-  console.log('Verified approved alternative use, same-order application recovery, rejection of the retired credential, and stale graph holds.');
+  console.log('Verified alternate use, same-order recovery, retired credential rejection, and holds on stale graph or missing receipts.');
 } finally {
   db.close();
 }
