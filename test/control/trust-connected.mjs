@@ -2022,6 +2022,10 @@ try {
     'bom-ref': cbomReference(coverage.targetSha256, 'artifact', hash('unrelated target artifact')) });
   assert.throws(() => verifyCbomCoverage(seal(unrelatedComponent, coordinator.privateKey), missingObserver, verifying),
     /Workflow CBOM contains assets outside its declared services/);
+  const invalidCycloneDx = structuredClone(portableInventory);
+  invalidCycloneDx.bom.version = 0;
+  assert.throws(() => verifyCbomCoverage(seal(invalidCycloneDx, coordinator.privateKey), missingObserver, verifying),
+    /Invalid CycloneDX 1\.6 CBOM at \/version/);
   assert.equal(pilotReview.cbomCoverage, undefined);
   const cbomFile = files('pilot-cbom.json', signedCbom);
   const cbomHealthFile = files('pilot-cbom-health.json', missingObserver);
@@ -2334,6 +2338,9 @@ try {
   else wrongStaleCoverage.bom.dependencies.push({ ref: staleRef, dependsOn: [tlsRef] });
   assert.throws(() => verifyCbomCoverage(seal(wrongStaleCoverage, coordinator.privateKey), missingObserver, verifying),
     /CBOM claims a TLS protocol without a current observation/);
+  await partnerApi('check', await probeGateway());
+  await (await submitOrder(controlPath, 'control-partner'))();
+  await (await submitOrder(partnerPath, 'replacement-partner'))();
   await partnerApi('check', await probeInternal());
   const freshPostRecoveryHealth = await partnerApi('health-export');
   assert.equal(verifyHealth(freshPostRecoveryHealth).status, 'healthy');
