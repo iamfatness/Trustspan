@@ -1,4 +1,4 @@
-const fixtureReviewer = '16f7814cdbf369c7675900839160fff8e5fef9fbbcdab5e909aaa40b979c65c4';
+const fixtureReviewer = 'd629c397a0aa078d7e8ed678cfa741c20dc1ab0da4111e3b35c30dcee53a4c3e';
 const kind = 'trust-pilot-review-receipt';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -40,6 +40,7 @@ export async function verifyPartnerFixture({ bundle, verification, receipt, revi
     [bundle, verification, review].map(value => sha256(encoder.encode(canonical(value)))),
   );
   if (payload.kind !== kind || payload.schemaVersion !== 1 || !payload.requirements.requireNoticeSequence ||
+      !payload.requirements.requireDiscoveryCheckpoints ||
       payload.evidenceClass !== 'fixture' || review.evidenceClass !== 'fixture' || review.workflow !== 'partner-orders' ||
       payload.bundleSha256 !== bundleSha256 || payload.verificationSha256 !== verificationSha256 || payload.reviewSha256 !== reviewSha256) {
     throw new Error('Fixture files differ from the signed review');

@@ -110,13 +110,19 @@ for (const filename of readdirSync(evidenceDirectory).filter(name => name.endsWi
 }
 assert.match(html, /href="\/evidence\/partner-order-review\.json" download/);
 const partnerReview = await get('/evidence/partner-order-review.json').json();
-const fixtureSource = '0312b3316f0653b4a48f6f69be7c133bba63a07e';
+const fixtureSource = '7edbefec94e63810a5cfa7e0bf2cd151456b62fa';
 const replay = verifyPilotReviewReceipt(partnerReview.receipt, partnerReview.bundle, verificationScope(partnerReview.verification),
-  partnerReview.reviewerPublicKey, { requireNoticeSequence: true, sourceCommit: fixtureSource });
+  partnerReview.reviewerPublicKey, { requireNoticeSequence: true, requireDiscoveryCheckpoints: true, sourceCommit: fixtureSource });
 assert.deepEqual(await verifyPartnerFixture(partnerReview), replay.review);
 assert.equal(replay.evidenceClass, 'fixture');
 assert.equal(replay.review.pendingOrder.acknowledgment, 'missing');
 assert.equal(replay.review.pendingTraceCoverage.status, 'unknown');
+const { baseline: pilotBaseline, pending: pilotPending, recovery: pilotRecovery } = replay.review.dependencyQueries;
+assert.equal(pilotBaseline.discovery.coverage.status, 'current');
+assert.deepEqual(pilotPending.discovery.coverage, { status: 'partial', reason: 'sampled' });
+for (const discovery of [pilotPending.discovery, pilotRecovery.discovery, replay.review.certificateImpact.discovery]) {
+  assert.equal(discovery.configurationSha256, pilotBaseline.discovery.configurationSha256);
+}
 assert.equal(replay.review.approvedRouting.handoffRecovery.status, 'confirmed');
 assert.deepEqual(replay.review.noticeSequence, { opening: 1, pendingThrough: 2, recovery: 3 });
 assert.equal(replay.review.controlCoverage.applicationOutcomeVerified, true);

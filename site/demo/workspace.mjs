@@ -261,11 +261,13 @@ partnerReviewLoad.addEventListener('click', async () => {
     const { approvedRouting, cbomCoverage, controlCoverage, dependencyQueries, incidentMetrics, internalObserverGap,
       noticeSequence, orderAcknowledgedAt, pendingOrder, pendingTraceCoverage, recoveryVerifiedAt } = review;
     const openingGroup = incidentMetrics.openingNoticeOwners[0].group.name;
+    const discovery = dependencyQueries.pending.discovery;
     factList(facts, [
       ['Evidence class', 'Fixture · synthetic partner and connector data'],
       ['Opening route', openingGroup + ' · ' + approvedRouting.opening.primary.status],
       ['Accountable team after handoff', approvedRouting.handoff.group.name + ' · accepted the handoff'],
       ['While the order was open', 'HTTPS restored and verifier accepted the credential · order acknowledgment ' + pendingOrder.acknowledgment],
+      ['Pending connector discovery', 'Signed refresh verified at ' + discovery.snapshotAt],
       ['Pending trace coverage', pendingTraceCoverage.status + ' · ' + pendingTraceCoverage.reason + ' traces'],
       ['Business outcome', 'Application acknowledged the same order at ' + orderAcknowledgedAt + ' · recovery verified at ' + recoveryVerifiedAt],
       ['Recovery delivery', approvedRouting.handoff.group.name + ' · ' + approvedRouting.handoffRecovery.status],
