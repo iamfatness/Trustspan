@@ -49,6 +49,8 @@ const grantIssuer = key();
 const approver = key();
 const partnerReceiver = key();
 const partnerReceiptSigner = evidenceKeyId(partnerReceiver.publicKey);
+const handoffReceiver = key();
+const handoffReceiptSigner = evidenceKeyId(handoffReceiver.publicKey);
 const access = randomBytes(32).toString('hex');
 const adminAccess = randomBytes(32).toString('hex');
 const reviewerAccess = randomBytes(32).toString('hex');
@@ -60,7 +62,7 @@ const selected = target(manifest);
 const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey,
   trust: { schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256,
     evidenceKeys: [observer.publicKey, internalObserver.publicKey, application.publicKey, verifier.publicKey, telemetrySigner.publicKey,
-      graphSourceSigner.publicKey, partnerReceiver.publicKey],
+      graphSourceSigner.publicKey, partnerReceiver.publicKey, handoffReceiver.publicKey],
     approvalKeys: [approver.publicKey],
     maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60 } };
 const otherCoordinator = key();
@@ -276,13 +278,14 @@ try {
         const route = url.pathname.slice('/route/'.length);
         const event = JSON.parse(await body(req));
         routedReceipts.push({ route, event });
-        if (route === 'partner-on-call' && ['trust-incident-opened', 'trust-incident-recovered'].includes(event.kind)) {
+        if (['partner-on-call', 'order-operations'].includes(route) && event.kind?.startsWith('trust-incident-')) {
           const context = JSON.parse(Buffer.from(req.headers['x-trustspan-receipt-context'], 'base64url').toString());
           const { incidentUrl, ...notice } = event;
           assert.deepEqual(context, { schemaVersion: 1, kind: 'trust-webhook-acceptance', targetSha256: selected.targetSha256,
             notificationSha256: hash(notice), deliveryId: req.headers['idempotency-key'],
             endpointSha256: incidentDestinationFingerprint(new URL(req.url, origin)) });
-          const receipt = seal({ ...context, receivedAt: new Date().toISOString() }, partnerReceiver.privateKey);
+          const receiver = route === 'order-operations' ? handoffReceiver : partnerReceiver;
+          const receipt = seal({ ...context, receivedAt: new Date().toISOString() }, receiver.privateKey);
           return res.writeHead(204, { 'x-trustspan-receipt': Buffer.from(JSON.stringify(receipt)).toString('base64url') }).end();
         }
         return res.writeHead(rejectPaymentsNotice && url.pathname === '/route/payments-on-call' ? 503 : 204).end();
@@ -1353,11 +1356,14 @@ try {
   const integrationState = await (await setup('integrations', 'operator')).json();
   const partnerOwner = ciId(partnerScenario.supportGroup);
   const partnerDestination = origin + '/route/partner-on-call?sig=fixture-partner';
+  const handoffGroup = ciId('order operations');
+  const handoffDestination = origin + '/route/order-operations?sig=fixture-operations';
   const partnerConfig = await setup('integrations', 'operator', { revision: integrationState.revision, config: {
     ...directConfig, entry: { id: partnerWorkflowId, name: 'Partner order acknowledgment', entity: '', route: '/partner-orders' },
     serviceNow: { ...directConfig.serviceNow, ciIds: ['order-gateway', 'trading-partner', 'control-partner', 'order-intake'].map(ciId) },
-    notifications: [{ id: 'partner-on-call', type: 'webhook', group: partnerOwner, receiptSigner: partnerReceiptSigner }],
-  }, credentials: { 'route:partner-on-call': partnerDestination } });
+    notifications: [{ id: 'partner-on-call', type: 'webhook', group: partnerOwner, receiptSigner: partnerReceiptSigner },
+      { id: 'order-operations', type: 'webhook', group: handoffGroup, receiptSigner: handoffReceiptSigner }],
+  }, credentials: { 'route:partner-on-call': partnerDestination, 'route:order-operations': handoffDestination } });
   assert.equal(partnerConfig.status, 200, await partnerConfig.text());
   const [partnerFrom, partnerTo] = partnerScenario.paths.partner;
   const partnerDraft = (state, source) => {
@@ -1653,6 +1659,13 @@ try {
   await partnerApi('incident', { incident: incidentIdForPartner, request: randomUUID(), type: 'acknowledged', note: '' });
   await partnerApi('incident', { incident: incidentIdForPartner, request: randomUUID(), type: 'mitigation',
     note: 'Restored TLS and replaced the revoked partner credential. Confirm the order acknowledgment.' });
+  const partnerHandoff = await partnerApi('incident', { incident: incidentIdForPartner, request: randomUUID(),
+    type: 'reassigned', group: handoffGroup, previousAssignment: null, note: 'Order operations will confirm the partner acknowledgment.' });
+  assert.deepEqual(partnerHandoff.fromGroups, [partnerOwner]);
+  await until('approved partner handoff receipt', async () => {
+    const document = await partnerApi('incident-export?id=' + incidentIdForPartner);
+    return verifyIncidentMetrics(document, verifying).responseAssignments?.[0].notification.assignedTeamAcceptedAt;
+  });
   await delay(5);
   acknowledgeOrders = false;
   const acknowledge = await submitOrder(partnerPath, 'replacement-partner', approvedOrder.operationSha256);
@@ -1793,12 +1806,13 @@ try {
   assert.equal(measures.recoveryCoverage.coveredPairs, 4, JSON.stringify(measures.recoveryCoverage));
   const recoveredPartner = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]).payload;
   assert.deepEqual(recoveredPartner.events[0].recipients, [partnerOwner]);
-  assert.deepEqual(recoveredPartner.actions.map(action => action.type), ['acknowledged', 'mitigation']);
+  assert.deepEqual(recoveredPartner.actions.map(action => action.type), ['acknowledged', 'mitigation', 'reassigned']);
   assert.equal(measures.acknowledgedAt, recoveredPartner.actions[0].at);
   assert.equal(measures.acknowledgedBy, 'operator');
   assert.equal(measures.mitigationRecordedAt, recoveredPartner.actions[1].at);
   assert.equal(measures.mitigationRecordedBy, 'operator');
-  const [partnerAcknowledgment, partnerMitigation] = recoveredPartner.actions;
+  const [partnerAcknowledgment, partnerMitigation, retainedHandoff] = recoveredPartner.actions;
+  assert.deepEqual(retainedHandoff, partnerHandoff);
   for (const [actions, expected] of [
     [[{ ...partnerAcknowledgment, actor: '' }, partnerMitigation], /Invalid incident response actor/],
     [[partnerAcknowledgment, { ...partnerMitigation, note: '' }], /invalid incident mitigation reason/],
@@ -1806,7 +1820,7 @@ try {
     [[partnerAcknowledgment, { ...partnerMitigation, at: new Date(Date.parse(recoveredPartner.at) + 1).toISOString() }],
       /response is outside the signed incident timeline/],
   ]) {
-    assert.throws(() => verifyIncidentMetrics(seal({ ...recoveredPartner, actions }, coordinator.privateKey), verifying), expected);
+    assert.throws(() => verifyIncidentMetrics(seal({ ...recoveredPartner, actions: [...actions, retainedHandoff] }, coordinator.privateKey), verifying), expected);
   }
   assert.ok(measures.recoveryNoticeConfirmedAt >= measures.verifiedRecoveryAt);
   assert.ok(recoveredPartner.deliveries.some(delivery => delivery.kind === 'trust-incident-opened' && delivery.deliveredAt));
@@ -1843,6 +1857,45 @@ try {
   assert.equal(automatedReview.pendingResponse.acknowledgedAt, measures.acknowledgedAt);
   assert.equal(automatedReview.pendingResponse.mitigationRecordedAt, measures.mitigationRecordedAt);
   assert.equal(automatedReview.pendingResponse.approvedOpening.primary.status, 'confirmed');
+
+  const { payload: { approvedAt: handoffApprovedAt } } = openSignedEnvelope(pilotEnrollment,
+    'trust-pilot-enrollment', verifying.trust.approvalKeys);
+  const handoffApproval = { group: handoffGroup, destination: { route: 'order-operations', type: 'webhook',
+    endpointSha256: incidentDestinationFingerprint(handoffDestination), receiptSigner: handoffReceiptSigner } };
+  const approveHandoff = handoff => approvePilotEnrollment({ ...pilotPlan,
+    preflightSha256: { dynatrace: hash(pilotPreflights.dynatrace), serviceNow: hash(pilotPreflights.serviceNow) },
+    destinations: { ...destinations, handoff } }, approver.privateKey, verifying, Date.parse(handoffApprovedAt));
+  assert.throws(() => approveHandoff({ ...handoffApproval, destination: { ...handoffApproval.destination, receiptSigner: partnerReceiptSigner } }),
+    /separate named handoff destination and signing key/);
+  const handoffBundle = { ...automatedBundle, enrollment: approveHandoff(handoffApproval) };
+  const handoffReview = verifyPilotReviewBundle(handoffBundle, verifying);
+  assert.deepEqual(handoffReview.pendingResponse.handoff, handoffReview.approvedRouting.handoff);
+  assert.equal(handoffReview.approvedRouting.handoff.group.id, handoffGroup);
+  assert.equal(handoffReview.approvedRouting.handoffRecovery.status, 'confirmed');
+  assert.ok(handoffReview.approvedRouting.handoff.acceptedAt <= handoffReview.orderAcknowledgedAt);
+  const handoffReplay = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-review.mjs', 'verify-bundle',
+    files('approved-handoff-bundle.json', handoffBundle), pilotVerification, '--require-pending-response'], { encoding: 'utf8' }));
+  assert.deepEqual(handoffReplay.approvedRouting, handoffReview.approvedRouting);
+
+  const wrongHandoff = { ...handoffApproval, destination: { ...handoffApproval.destination, endpointSha256: hash('different receiver') } };
+  assert.throws(() => verifyPilotReviewBundle({ ...handoffBundle, enrollment: approveHandoff(wrongHandoff) }, verifying),
+    /approved assigned team to accept the incident handoff/);
+  assert.throws(() => approveHandoff({ ...handoffApproval, group: partnerOwner }), /different support group/);
+  const unsignedHandoff = structuredClone(openIncident);
+  const handoffNotice = unsignedHandoff.deliveries.find(item => item.kind === 'trust-incident-reassigned');
+  delete handoffNotice.acceptedDestinations;
+  assert.throws(() => verifyPilotReviewBundle({ ...handoffBundle, evidence: { ...handoffBundle.evidence,
+    pendingIncident: seal(unsignedHandoff, coordinator.privateKey) } }, verifying), /approved assigned team to accept the incident handoff/);
+  const changedPending = { ...openIncident, actions: openIncident.actions.map(action =>
+    action.type === 'reassigned' ? { ...action, actor: 'unapproved-operator' } : action) };
+  assert.throws(() => verifyPilotReviewBundle({ ...handoffBundle, evidence: { ...handoffBundle.evidence,
+    pendingIncident: seal(changedPending, coordinator.privateKey) } }, verifying), /handoff was recorded by an unapproved operator/);
+  const missingHandoffRecovery = structuredClone(recoveredPartner);
+  const editedRecoveryNotice = missingHandoffRecovery.deliveries.find(item => item.kind === 'trust-incident-recovered');
+  editedRecoveryNotice.acceptedDestinations = editedRecoveryNotice.acceptedDestinations.filter(item => item.group !== handoffGroup);
+  editedRecoveryNotice.routeStates = editedRecoveryNotice.routeStates.filter(item => item.name !== handoffApproval.destination.route);
+  assert.throws(() => verifyPilotReviewBundle({ ...handoffBundle, evidence: { ...handoffBundle.evidence,
+    recovery: seal(missingHandoffRecovery, coordinator.privateKey) } }, verifying), /assigned team must accept the recovery notice/);
   assert.ok(automatedReview.pendingResponse.capturedAt <= automatedReview.orderAcknowledgedAt);
   if (coordinatorBuild) assert.ok(automatedReview.verifiedExportBuilds.includes('pending-incident'));
   assert.throws(() => verifyPilotReviewBundle({ ...automatedBundle, evidence: { ...automatedBundle.evidence,
@@ -1870,6 +1923,7 @@ try {
     mkdirSync(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE, { recursive: true });
     writeFileSync(join(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE, 'bundle.json'), JSON.stringify(automatedBundle) + '\n');
     const packageFile = (path, data) => writeFileSync(join(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE, path), data);
+    packageFile('approved-handoff-bundle.json', JSON.stringify(handoffBundle) + '\n');
     packageFile('verification.json', JSON.stringify(verification) + '\n');
     packageFile('checkpoints.json', JSON.stringify({ schemaVersion: 1, verification: 'verification.json',
       enrollment: 'enrollment.json', authorization: 'authorization.bin', dynatrace: 'dynatrace.json', serviceNow: 'servicenow.json' }) + '\n');
@@ -2425,11 +2479,12 @@ try {
     destinations: { ...destinations, backup: backupDestination } }, approver.privateKey, verifying, Date.parse(enrollmentReview.approvedAt));
   const { payload: backupOnlyRecovery } = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]);
   const backupNotice = backupOnlyRecovery.deliveries.find(delivery => delivery.kind === 'trust-incident-recovered');
-  const [{ receiverReceipt: unusedReceipt, receiptSigner: unusedSigner, ...primaryReceipt }] = backupNotice.acceptedDestinations;
+  const { receiverReceipt: unusedReceipt, receiptSigner: unusedSigner, ...primaryReceipt } =
+    backupNotice.acceptedDestinations.find(receipt => receipt.group === partnerOwner);
   const backupDeliveryId = hash({ event: backupNotice.id, destination: incidentBackupRouteId(backupDestination.type, backupDestination.route) });
   backupNotice.acceptedDestinations = [{ ...primaryReceipt, ...backupDestination, deliveryId: backupDeliveryId, group: null, backup: true }];
-  backupNotice.routeStates = backupNotice.routeStates.map(route => route.deliveryId === primaryReceipt.deliveryId ?
-    { ...route, deliveryId: backupDeliveryId, kind: backupDestination.type, name: backupDestination.route } : route);
+  const primaryState = backupNotice.routeStates.find(route => route.deliveryId === primaryReceipt.deliveryId);
+  backupNotice.routeStates = [{ ...primaryState, deliveryId: backupDeliveryId, kind: backupDestination.type, name: backupDestination.route }];
   backupNotice.backup = { route: backupDestination.route, type: backupDestination.type, deliveryId: backupDeliveryId, reason: 'primary-unavailable' };
   const backupBundle = { ...bundle, enrollment: withBackup,
     evidence: { ...bundle.evidence, recovery: seal(backupOnlyRecovery, coordinator.privateKey) } };
@@ -2447,14 +2502,16 @@ try {
   assert.throws(() => verifyPilotReviewBundle({ ...bundle, enrollment: wrongDestination }, verifying),
     /approved destination must accept the opening notice/);
   const { payload: genericDelivery } = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]);
-  genericDelivery.deliveries.find(delivery => delivery.kind === 'trust-incident-recovered').acceptedDestinations[0].group = null;
+  genericDelivery.deliveries.find(delivery => delivery.kind === 'trust-incident-recovered').acceptedDestinations
+    .find(receipt => receipt.group === partnerOwner).group = null;
   assert.throws(() => verifyPilotReviewBundle({ ...bundle,
     evidence: { ...bundle.evidence, recovery: seal(genericDelivery, coordinator.privateKey) } }, verifying),
   /approved destination must accept the recovery notice/);
   const { payload: borrowedDestination } = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]);
   const [openingDelivery, recoveryDelivery] = ['trust-incident-opened', 'trust-incident-recovered']
     .map(kind => borrowedDestination.deliveries.find(delivery => delivery.kind === kind));
-  recoveryDelivery.acceptedDestinations[0].receiverReceipt = openingDelivery.acceptedDestinations[0].receiverReceipt;
+  recoveryDelivery.acceptedDestinations.find(receipt => receipt.group === partnerOwner).receiverReceipt =
+    openingDelivery.acceptedDestinations.find(receipt => receipt.group === partnerOwner).receiverReceipt;
   assert.throws(() => verifyTrustExport(seal(borrowedDestination, coordinator.privateKey), 'trust-incident', verifying),
     /Webhook receipt belongs to a different target, notification, or destination/);
   recoveryDelivery.acceptedDestinations = openingDelivery.acceptedDestinations;

@@ -9,6 +9,7 @@ import { hash, identifier, releaseId, requireShape, sha256 } from './release-sta
 import { workflowCbomEvidenceKind } from './trust-cbom.mjs';
 import { verifyCbomCoverage, verifyWorkflowCbomEvidence } from './trust-cbom-coverage.mjs';
 import { reviewPilotConnectors, verifyPilotConnectorEntry } from './trust-discovery.mjs';
+import { incidentSupportGroup } from './trust-incident-assignment.mjs';
 import { assertPilotIncidentResponse, verifyIncidentMetrics, verifyRetainedIncidentResponse } from './trust-incident-metrics.mjs';
 import { incidentWindowKind } from './trust-incident-window.mjs';
 import { incidentDestinationFingerprint, validateIncidentDestination } from './trust-notification-status.mjs';
@@ -282,11 +283,25 @@ function openPilotEnrollment(document, scope) {
   if (Object.hasOwn(payload, 'destinations')) {
     const { destinations } = payload;
     const hasBackup = Object.hasOwn(destinations ?? {}, 'backup');
-    requireShape(destinations, ['primary', ...(hasBackup ? ['backup'] : [])]);
+    const hasHandoff = Object.hasOwn(destinations ?? {}, 'handoff');
+    requireShape(destinations, ['primary', ...(hasBackup ? ['backup'] : []), ...(hasHandoff ? ['handoff'] : [])]);
     validateIncidentDestination(destinations.primary, scope);
     if (hasBackup) {
       validateIncidentDestination(destinations.backup, scope);
       assert.notEqual(destinations.primary.endpointSha256, destinations.backup.endpointSha256, 'Choose a separate backup endpoint');
+    }
+    if (hasHandoff) {
+      const { handoff } = destinations;
+      requireShape(handoff, ['group', 'destination']);
+      assert.match(handoff.group, incidentSupportGroup, 'Choose an enrolled handoff support group');
+      assert.notEqual(handoff.group, payload.enrollment?.supportGroup, 'Choose a different support group for the handoff');
+      validateIncidentDestination(handoff.destination, scope);
+      assert.ok(handoff.destination.receiptSigner, 'The handoff destination requires an independent receiver signature');
+      assert.ok([destinations.primary, destinations.backup].filter(Boolean).every(destination =>
+        destination.endpointSha256 !== handoff.destination.endpointSha256 && destination.route !== handoff.destination.route &&
+        destination.receiptSigner !== handoff.destination.receiptSigner),
+      'Choose a separate named handoff destination and signing key');
+      assert.ok(payload.responseOperators?.length, 'Pilot handoff approval requires approved response operators');
     }
   }
   if (Object.hasOwn(payload, 'responseOperators')) {
@@ -402,19 +417,44 @@ export function verifyPilotEnrollment(document, authorization, preflights, scope
     ...(coordinatorBuild && { coordinatorBuild }) };
 }
 
+function matchesPilotDestination(receipt, expected, group) {
+  return expected && receipt.group === group &&
+    ['route', 'type', 'endpointSha256'].every(field => receipt[field] === expected[field]) &&
+    (!expected.receiptSigner || (receipt.receiptSigner === expected.receiptSigner && receipt.receiverReceipt));
+}
+
 export function pilotDestinationReceipts(incident, destinations, group) {
   const matched = (kind, event) => {
     const delivery = incident.deliveries?.find(item => item.kind === kind);
     if (!delivery?.confirmedAt || !event.recipients.includes(group)) return [];
     return (delivery.acceptedDestinations ?? []).filter(receipt => {
       const expected = receipt.backup ? destinations.backup : destinations.primary;
-      return expected && receipt.group === (receipt.backup ? null : group) &&
-        ['route', 'type', 'endpointSha256'].every(field => receipt[field] === expected[field]) &&
-        (!expected.receiptSigner || (receipt.receiptSigner === expected.receiptSigner && receipt.receiverReceipt));
+      return matchesPilotDestination(receipt, expected, receipt.backup ? null : group);
     });
   };
-  return { opening: matched('trust-incident-opened', incident.events[0]),
+  const result = { opening: matched('trust-incident-opened', incident.events[0]),
     recovery: matched('trust-incident-recovered', incident.events.at(-1)) };
+  if (destinations.handoff) {
+    const { destination, group: assignedGroup } = destinations.handoff;
+    const recovery = incident.deliveries?.find(item => item.kind === 'trust-incident-recovered');
+    result.handoffRecovery = (recovery?.acceptedDestinations ?? []).filter(receipt =>
+      !receipt.backup && matchesPilotDestination(receipt, destination, assignedGroup));
+  }
+  return result;
+}
+
+function verifyPilotHandoff(metrics, handoff, approvedOperators) {
+  if (!handoff) return null;
+  const assignments = metrics.responseAssignments ?? [];
+  assert.equal(assignments.length, 1, 'The pilot requires exactly one approved incident handoff');
+  const [{ actor, at, group, fromGroups, notification }] = assignments;
+  assert.ok(approvedOperators?.includes(actor), 'Pilot handoff was recorded by an unapproved operator');
+  assert.equal(group.id, handoff.group, 'The incident was reassigned to a different support group than approved');
+  const receipt = notification.acceptedDestinations.find(item =>
+    !item.backup && matchesPilotDestination(item, handoff.destination, handoff.group));
+  assert.ok(receipt, 'Wait for the approved assigned team to accept the incident handoff');
+  return { actor, at, group, fromGroups, notificationId: notification.id, acceptedAt: receipt.acceptedAt,
+    deliveryId: receipt.deliveryId, receiptSha256: hash(receipt) };
 }
 
 function verifyResponseOperators({ acknowledgedBy, mitigationRecordedBy }, approvedOperators) {
@@ -453,13 +493,15 @@ export function verifyPilotPendingIncident(document,
   }
   assertPilotIncidentResponse(metrics, { pending: true });
   const responseOperatorsVerified = verifyResponseOperators(metrics, approvedResponseOperators);
+  const handoff = verifyPilotHandoff(metrics, approvedDestinations?.handoff, approvedResponseOperators);
   const openingReceipts = approvedDestinations && pilotDestinationReceipts(incident, approvedDestinations, enrollment.supportGroup).opening;
   if (approvedDestinations) assert.ok(openingReceipts.length, 'An approved destination must accept the opening notice before pending capture');
   return { incident, openingReceipts, response: {
     capturedAt: incident.at, acknowledgedAt: metrics.acknowledgedAt, acknowledgedBy: metrics.acknowledgedBy,
     mitigationRecordedAt: metrics.mitigationRecordedAt, mitigationRecordedBy: metrics.mitigationRecordedBy,
     ...(approvedResponseOperators && { responseOperatorsVerified }),
-    ...(openingReceipts && { approvedOpening: measureApprovedNotice(opening, openingReceipts) }), evidenceSha256: metrics.evidenceSha256,
+    ...(openingReceipts && { approvedOpening: measureApprovedNotice(opening, openingReceipts) }),
+    ...(handoff && { handoff }), evidenceSha256: metrics.evidenceSha256,
   } };
 }
 
@@ -467,6 +509,8 @@ export function assertPilotApprovedDestinations(review) {
   assert.ok(review.approvedDestinations, 'Pilot review requires approved notification destinations');
   assert.ok(review.destinationDeliveries.opening.length, 'An approved destination must accept the opening notice');
   assert.ok(review.destinationDeliveries.recovery.length, 'An approved destination must accept the recovery notice');
+  if (review.approvedDestinations.handoff) assert.ok(review.destinationDeliveries.handoffRecovery.length,
+    'The approved assigned team must accept the recovery notice');
 }
 
 function measureApprovedNotice(event, receipts) {
@@ -743,6 +787,8 @@ export function verifyPilotReview(plan, {
 
   const destinationDeliveries = approval?.destinations && pilotDestinationReceipts(incident, approval.destinations, enrollment.supportGroup);
   const responseOperatorsVerified = verifyResponseOperators(incidentMetrics, approval?.responseOperators);
+  const handoff = verifyPilotHandoff(incidentMetrics, approval?.destinations?.handoff, approval?.responseOperators);
+  if (handoff) assert.ok(pendingIncident, 'An approved handoff requires a signed pending incident checkpoint');
   let pendingResponse;
   if (pendingIncident) {
     const { incident: stillOpen, openingReceipts, response } = verifyPilotPendingIncident(pendingIncident,
@@ -751,6 +797,7 @@ export function verifyPilotReview(plan, {
     assert.ok(stillOpen.at <= recovered.outcome.observedAt && stillOpen.at <= closure.at,
       'Capture the pending incident response before the order acknowledgment and recovery');
     verifyRetainedIncidentResponse(stillOpen, incident);
+    if (handoff) assert.deepEqual(response.handoff, handoff, 'Recovery changed the signed pending handoff acceptance');
     if (openingReceipts) {
       const retained = new Set(destinationDeliveries.opening.map(hash));
       assert.ok(openingReceipts.every(receipt => retained.has(hash(receipt))), 'Recovery omitted a signed opening delivery receipt');
@@ -764,6 +811,7 @@ export function verifyPilotReview(plan, {
     ...(destinationDeliveries && { approvedDestinations: approval.destinations, destinationDeliveries, approvedRouting: {
       opening: measureApprovedNotice(opening, destinationDeliveries.opening),
       recovery: measureApprovedNotice(closure, destinationDeliveries.recovery),
+      ...(handoff && { handoff, handoffRecovery: measureApprovedNotice(closure, destinationDeliveries.handoffRecovery).primary }),
     } }),
     ...(approval && { workflowOwner: approval.workflowOwner, authorizationSha256: approval.authorizationSha256,
       approvedAt: approval.approvedAt, approver: approval.approver, responseOperatorsVerified }),
@@ -807,10 +855,8 @@ export function verifyPilotReview(plan, {
       ...(approval && { enrollment: hash(plan) }),
       ...(cbomCoverage && { cbomInventory: hash(cbomEvidence.inventory), cbomHealth: hash(cbomEvidence.health) }),
       ...(certificateImpact && { consumerImpact: hash(consumerImpact) }) } };
-  if (live) {
-    assertPilotIncidentResponse(review.incidentMetrics);
-    assertPilotApprovedDestinations(review);
-  }
+  if (live) assertPilotIncidentResponse(review.incidentMetrics);
+  if (live || handoff) assertPilotApprovedDestinations(review);
   return review;
 }
 

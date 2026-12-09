@@ -44,6 +44,8 @@ node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approv
 
 Enroll the four HTTPS request targets before approving the order. Copy each enrolled observer key digest and endpoint fingerprint into the matching `enrollment.paths` entry under `httpsObserver`. Keep the partner hostname, port, and request target fixed through both the controlled trust failure and recovery. The reviewer confirms the approved pins across baseline, pending order, incident checkpoints, and the signed dependency and impact graphs. A complete review reports `httpsEndpointsVerified` when the approval and evidence include all four bindings. [Enroll an HTTPS request target](trust-operations.md#enroll-an-https-request-target)
 
+For a planned response handoff, sign the alternate support group and receiver under `destinations.handoff`. Record one reassignment from the enrolled incident, then wait for the new group's signed acceptance before saving the pending checkpoint. Collect a signed recovery acceptance from the same group after the order is acknowledged. [Approve the handoff destination](trust-operations.md#approve-the-partner-order-pilot)
+
 The capture CLI uses the scoped reviewer token and the signed pilot approval. Create `capture-config.json` with paths relative to the config file.
 
 ~~~json
