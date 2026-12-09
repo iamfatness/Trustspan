@@ -1726,6 +1726,27 @@ try {
   assert.equal(partial.edge.to.ci.support.id, partnerOwner);
   await assert.rejects(runCapture('pending', baselineCaptureFile, '--output', baselineCaptureFile), /Pilot capture output already exists/);
   assert.deepEqual(JSON.parse(readFileSync(baselineCaptureFile, 'utf8')), baselineCapture);
+  await refreshExtraPartnerPath(true);
+  const latePathCaptureFile = join(dir, 'pilot-pending-late-path.json');
+  const latePathCapture = await runCapture('pending', baselineCaptureFile, '--output', latePathCaptureFile);
+  const latePathReview = runPilotCheckpointReview('pending', latePathCaptureFile);
+  const { pathReview: extraPathReview } = latePathReview.pending;
+  assert.equal(extraPathReview.status, 'hold');
+  assert.equal(extraPathReview.gaps.length, 1);
+  const [latePath] = extraPathReview.gaps;
+  assert.equal(latePath.status, 'unknown');
+  assert.equal(latePath.from, 'SERVICE-partner');
+  assert.equal(latePath.to, 'SERVICE-late-partner-receipt');
+  assert.equal(latePath.ownerSource, 'workflow-fallback');
+  assert.ok(latePath.supportGroup?.id);
+  const disguisedPendingGraph = editGraphImpact(latePathCapture.pendingGraph, graph => {
+    graph.workflowPathReview.reviewed = [...graph.workflowPathReview.reviewed, latePath.path].sort();
+    graph.gaps = graph.gaps.filter(gap => gap.source !== 'workflow-path-review' || gap.path !== latePath.path);
+  });
+  assert.throws(() => runPilotCheckpointReview('pending', files('disguised-new-path.json', {
+    ...latePathCapture, pendingGraph: disguisedPendingGraph,
+  })), /Graph path review differs from signed workflow enrollment/);
+  await refreshExtraPartnerPath(false);
   const pendingCaptureFile = join(dir, 'pilot-pending-capture.json');
   const pendingCapture = await runCapture('pending', baselineCaptureFile, '--output', pendingCaptureFile);
   const { pending: waitingForOrder, pendingGraph, pendingIncident } = pendingCapture;
@@ -1776,27 +1797,6 @@ try {
   assert.equal(pendingReview.pending.response.approvedOpening.primary.status, 'confirmed');
   assert.equal(pendingReview.pending.pathReview.status, 'reviewed');
 
-  await refreshExtraPartnerPath(true);
-  const latePathCaptureFile = join(dir, 'pilot-pending-late-path.json');
-  const latePathCapture = await runCapture('pending', baselineCaptureFile, '--output', latePathCaptureFile);
-  const latePathReview = runPilotCheckpointReview('pending', latePathCaptureFile);
-  const { pathReview: extraPathReview } = latePathReview.pending;
-  assert.equal(extraPathReview.status, 'hold');
-  assert.equal(extraPathReview.gaps.length, 1);
-  const [latePath] = extraPathReview.gaps;
-  assert.equal(latePath.status, 'unknown');
-  assert.equal(latePath.from, 'SERVICE-partner');
-  assert.equal(latePath.to, 'SERVICE-late-partner-receipt');
-  assert.equal(latePath.ownerSource, 'workflow-fallback');
-  assert.ok(latePath.supportGroup?.id);
-  const disguisedPendingGraph = editGraphImpact(latePathCapture.pendingGraph, graph => {
-    graph.workflowPathReview.reviewed = [...graph.workflowPathReview.reviewed, latePath.path].sort();
-    graph.gaps = graph.gaps.filter(gap => gap.source !== 'workflow-path-review' || gap.path !== latePath.path);
-  });
-  assert.throws(() => runPilotCheckpointReview('pending', files('disguised-new-path.json', {
-    ...latePathCapture, pendingGraph: disguisedPendingGraph,
-  })), /Graph path review differs from signed workflow enrollment/);
-  await refreshExtraPartnerPath(false);
   assert.throws(() => runPilotCheckpointReview('baseline', pendingCaptureFile));
   const lateBaseline = editGraphImpact(baselineGraph, (graph, _, payload) => { graph.at = payload.at = waitingGraph.at; });
   assert.throws(() => runPilotCheckpointReview('pending', files('late-baseline.json', { ...pendingCapture, baselineGraph: lateBaseline })),
