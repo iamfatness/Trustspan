@@ -17,10 +17,13 @@ const workflowId = 'federated-checkout';
 const sources = { affected: 'federated-order-gateway', control: 'control-order-gateway' };
 const outcome = { assertion: 'order-recorded', source: 'order-ledger', provenance: 'application' };
 const keyCacheSeconds = 5;
+const telemetrySource = 'checkout-oauth-runtime';
 const readJSON = file => JSON.parse(readFileSync(file, 'utf8'));
 
-function verify(packet, revision) {
-  requireShape(packet, ['verification', 'session', 'baseline', 'stale', 'pending', 'acknowledged', 'recovered', 'staleCache', 'refreshedCache']);
+function verify(packet, revision, requireGatewayTelemetry) {
+  const hasTelemetry = Object.hasOwn(packet, 'runtimeTelemetry');
+  if (requireGatewayTelemetry) assert.ok(hasTelemetry, 'Missing owned-staging gateway telemetry');
+  requireShape(packet, ['verification', 'session', 'baseline', 'stale', 'pending', 'acknowledged', 'recovered', 'staleCache', 'refreshedCache', ...(hasTelemetry ? ['runtimeTelemetry'] : [])]);
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
   const signed = (document, kind) => openSignedEnvelope(document, kind, [scope.coordinator]).payload;
@@ -98,8 +101,47 @@ function verify(packet, revision) {
   assert.equal(cachedAfter.path, affected);
   assert.ok(session.at <= baseline.at && baseline.at <= cachedBefore.observedAt && cachedBefore.observedAt <= failed.observedAt &&
     stale.at < cachedAfter.observedAt && cachedAfter.observedAt <= pending.at && pending.at <= acknowledged.at && acknowledged.at <= recovery.at);
+  if (hasTelemetry) {
+    requireShape(packet.runtimeTelemetry, ['baseline', 'stale', 'recovered']);
+    function runtime(checkpoint, item) {
+      const evidence = packet.runtimeTelemetry[checkpoint];
+      const proof = verifyTrustExport(evidence, 'trust-runtime-report', scope);
+      const report = signed(evidence, 'trust-runtime-report');
+      assert.equal(report.coordinatorBuild?.sourceRevision, revision);
+      assert.equal(report.workflow, workflowId);
+      assert.equal(report.version, baseline.version);
+      assert.equal(report.policy, baseline.policy);
+      assert.equal(report.since, baseline.since);
+      assert.equal(proof.windowCoverage.find(row => row.source === telemetrySource).status, 'receipt-verified');
+      assert.equal(proof.heartbeatCoverage.find(row => row.source === telemetrySource).status, 'receipt-verified');
+      const source = report.sources.find(row => row.rule.source === telemetrySource);
+      assert.equal(source.rule.path, affected);
+      assert.equal(source.rule.profile, 'federation');
+      const event = source.recent.find(row => row.event.operationSha256 === item.operationSha256);
+      const link = proof.operationLinks.find(row => row.operationSha256 === item.operationSha256);
+      return { source, event, link };
+    }
+    const drift = runtime('baseline', before);
+    assert.equal(drift.source.status, 'degraded');
+    assert.equal(drift.event.reason, 'unexpected-lifetime');
+    assert.equal(drift.event.event.algorithm, 'es256');
+    assert.equal(drift.event.event.lifetimeSeconds, 45);
+    assert.equal(drift.link.verifierResult, 'accepted');
+    assert.equal(drift.link.outcomeResult, 'passed');
+    const unavailable = runtime('stale', failed);
+    assert.deepEqual([unavailable.event.result, unavailable.event.event.algorithm, unavailable.event.event.lifetimeSeconds], ['unknown', null, null]);
+    assert.equal(unavailable.link.verifierResult, null);
+    assert.equal(unavailable.link.outcomeResult, 'failed');
+    const replacement = runtime('recovered', recovered);
+    assert.equal(replacement.event.result, 'passed');
+    assert.equal(replacement.event.event.algorithm, 'es256');
+    assert.equal(replacement.event.event.lifetimeSeconds, 20);
+    assert.equal(replacement.link.verifierResult, 'accepted');
+    assert.equal(replacement.link.outcomeResult, 'passed');
+  }
   return { evidenceClass: 'owned-staging', sourceRevision: revision, workflow: workflowId, incident: incident.id,
-    staleVerifierVerified: true, pendingOutcomeVerified: true, retiredCredentialRejected: true, recoveryVerified: true };
+    staleVerifierVerified: true, pendingOutcomeVerified: true, retiredCredentialRejected: true, recoveryVerified: true,
+    ...(hasTelemetry && { gatewayTelemetryVerified: true }) };
 }
 
 async function capture(state) {
@@ -111,9 +153,10 @@ async function capture(state) {
   assert.equal(workflow, workflowId);
   const scope = verificationScope(verification);
   const verifierKey = read('federation-verifier.key');
+  const telemetryKey = read('federation-telemetry.key');
   const applicationKey = read('application-signing.key');
   const probeKey = read('observer-signing.key');
-  const tokens = Object.fromEntries(['operator', 'reviewer'].map(role => [role, read('fixture-' + role + '.token')]));
+  const tokens = Object.fromEntries(['operator', 'reviewer', 'collector'].map(role => [role, read('fixture-' + role + '.token')]));
   const generate = async kid => {
     const { publicKey, privateKey } = await generateKeyPair('ES256', { extractable: true });
     const jwk = { ...await exportJWK(publicKey), kid, alg: 'ES256', use: 'sig' };
@@ -143,7 +186,7 @@ async function capture(state) {
     }
     try {
       const decision = await verifiers[side](req.headers.authorization, operation, purpose);
-      decisions.set(operation, decision.evidence);
+      decisions.set(operation, decision);
       if (decision.authorized) completed.set(operation, side);
       return res.writeHead(decision.authorized ? 202 : 403).end();
     } catch {
@@ -173,9 +216,12 @@ async function capture(state) {
     const rule = { profile: 'federated-session', action: 'submit-order', source: sources.affected,
       signer: evidenceKeyId(verifierKey), issuerSha256: hash(issuer), audienceSha256: hash(audience), retiredCredentialSha256: retired.id };
     const ledger = { ...outcome, signer: evidenceKeyId(applicationKey) };
+    const runtimeRule = { source: telemetrySource, path: affected, vantage: null, profile: 'federation',
+      signer: evidenceKeyId(telemetryKey), heartbeatSeconds: 30, windowSeconds: 60, minSamples: 1, maxFailurePercent: 0,
+      allowedAlgorithms: ['es256'], maxLifetimeSeconds: 30 };
     const enrollment = await request('operator', base + '/confirm', { snapshot: snapshotHash, requiredPaths: [affected, control],
       successCriterion: 'Record the checkout order', maxAgeSeconds: 60, outcomes: { [affected]: ledger, [control]: ledger },
-      decisions: { [affected]: rule, [control]: { ...rule, source: sources.control, retiredCredentialSha256: null } } });
+      telemetry: [runtimeRule], decisions: { [affected]: rule, [control]: { ...rule, source: sources.control, retiredCredentialSha256: null } } });
     const policy = hash('Installed federated checkout policy');
     await request('operator', base + '/monitor', { version: enrollment.version, policy });
     const binding = side => ({ targetSha256: scope.selected.targetSha256, workflow, version: enrollment.version, policy,
@@ -183,8 +229,13 @@ async function capture(state) {
     for (const side of Object.keys(sources)) {
       verifiers[side] = createFederatedAccessVerifier({ oidc: { issuer, audience, algorithm: 'ES256', jwksCacheSeconds: keyCacheSeconds,
         jwksURL: issuer + (side === 'affected' ? '/keys' : '/control-keys') }, binding: { ...binding(side), source: sources[side], action: rule.action },
-      requiredScopes: ['orders:submit'], maxLifetimeSeconds: 60, retiredCredentialSha256: side === 'affected' ? retired.id : null }, verifierKey);
+        ...(side === 'affected' && { telemetrySource }), requiredScopes: ['orders:submit'], maxLifetimeSeconds: 60,
+        retiredCredentialSha256: side === 'affected' ? retired.id : null }, verifierKey,
+      side === 'affected' ? { telemetrySigningKey: telemetryKey } : undefined);
     }
+    const observeTelemetry = document => request('collector', base + '/telemetry', document);
+    const runtimeReport = async () => (await request('reviewer', base + '/runtime-report?includeWindowReceipts=true')).evidence;
+    await observeTelemetry(verifiers.affected.telemetryHeartbeat());
     const health = () => request('reviewer', base + '/health-export');
     const observe = (route, document) => request('operator', base + '/' + route, document);
     const acknowledge = (side, operationSha256, expected) => {
@@ -193,15 +244,16 @@ async function capture(state) {
         eventSha256: hash({ operationSha256, event: 'ledger' }), observedAt: new Date().toISOString(),
         result: expected ? 'passed' : 'failed' }, applicationKey));
     };
-    async function attempt(side, key, expected, { operation = hash(randomUUID()), purpose = 'operation', report = true } = {}) {
+    async function attempt(side, key, expected, { operation = hash(randomUUID()), purpose = 'operation', report = true, lifetime = 45 } = {}) {
+      const issuedAt = Math.floor(Date.now() / 1000);
       const jwt = await new SignJWT({ client_id: 'checkout-client', scope: 'orders:submit' })
-        .setIssuer(issuer).setAudience(audience).setSubject('checkout-workload').setJti(randomUUID()).setIssuedAt().setExpirationTime('45s')
+        .setIssuer(issuer).setAudience(audience).setSubject('checkout-workload').setJti(randomUUID()).setIssuedAt(issuedAt).setExpirationTime(issuedAt + lifetime)
         .setProtectedHeader({ alg: 'ES256', typ: 'at+jwt', kid: key.jwk.kid }).sign(key.privateKey);
       const response = await fetch(issuer + (side === 'affected' ? '/order' : '/control'), { method: 'POST',
         headers: { authorization: 'Bearer ' + jwt, 'x-trustspan-operation': operation, 'x-trustspan-purpose': purpose },
         redirect: 'error', signal: AbortSignal.timeout(10_000) });
       assert.equal(response.status, expected);
-      const evidence = decisions.get(operation);
+      const { evidence, telemetry } = decisions.get(operation);
       assert.ok(decisions.delete(operation), 'The gateway must sign the observed verifier decision');
       if (!report) return evidence;
       if (purpose === 'operation') {
@@ -210,6 +262,7 @@ async function capture(state) {
           operation: response.ok ? 'passed' : 'failed', detail: 'Observed the staging gateway HTTP response after HTTPS verification' }, probeKey));
       }
       await observe('verifier', evidence);
+      if (telemetry) await observeTelemetry(telemetry);
       return operation;
     }
     const updateControl = async () => acknowledge('control', await attempt('control', healthy, 202), true);
@@ -218,12 +271,14 @@ async function capture(state) {
     await attempt('affected', retired, 403, { operation: initial, purpose: 'retirement' });
     await acknowledge('affected', initial, true);
     const baseline = await health();
+    const baselineRuntime = await runtimeReport();
     assert.equal(jwksReads, 1);
     keys = [successor.jwk, retired.jwk];
     const staleCache = await verifiers.affected.cacheObservation();
     await acknowledge('affected', await attempt('affected', successor, 403), false);
     assert.equal(jwksReads, 1, 'The stale gateway cache must have served the failed decision');
     const stale = await health();
+    const staleRuntime = await runtimeReport();
 
     await delay(keyCacheSeconds * 1000);
     // This previously cached kid must trigger a refresh once the configured cache lifetime expires.
@@ -231,21 +286,24 @@ async function capture(state) {
     assert.equal(jwksReads, 2, 'The previously cached key must have caused an HTTPS refresh after expiry');
     const refreshedCache = await verifiers.affected.cacheObservation();
     await updateControl();
-    const replacement = await attempt('affected', successor, 202);
+    const replacement = await attempt('affected', successor, 202, { lifetime: 20 });
     const pending = await health();
     await acknowledge('affected', replacement, true);
     const acknowledged = await health();
     await attempt('affected', retired, 403, { operation: replacement, purpose: 'retirement' });
     const { incident } = openSignedEnvelope(stale, 'workflow-health', [scope.coordinator]).payload;
     const recovered = await request('reviewer', base + '/incident-export?id=' + incident.id);
-    return { verification, session, baseline, stale, pending, acknowledged, recovered, staleCache, refreshedCache };
+    const recoveredRuntime = await runtimeReport();
+    return { verification, session, baseline, stale, pending, acknowledged, recovered, staleCache, refreshedCache,
+      runtimeTelemetry: { baseline: baselineRuntime, stale: staleRuntime, recovered: recoveredRuntime } };
   } finally {
     app.closeAllConnections();
     await new Promise(resolve => app.close(resolve));
   }
 }
 
-const [mode, input, revision, ...extra] = process.argv.slice(2);
-assert.ok(['capture', 'verify'].includes(mode) && input && !extra.length);
+const [mode, input, revision, flag, ...extra] = process.argv.slice(2);
+assert.ok(['capture', 'verify'].includes(mode) && input && !extra.length &&
+  (!flag || mode === 'verify' && flag === '--require-gateway-telemetry'));
 assert.match(revision, gitCommit);
-console.log(JSON.stringify(mode === 'capture' ? await capture(input) : verify(readJSON(input), revision)));
+console.log(JSON.stringify(mode === 'capture' ? await capture(input) : verify(readJSON(input), revision, Boolean(flag))));

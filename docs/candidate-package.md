@@ -387,10 +387,10 @@ node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refre
 
 ### Verify the installed HTTPS issuer refresh
 
-The `staging-federation-refresh.json` packet comes from an **owned staging** Helm install with a disposable HTTPS issuer and checkout gateway. The gateway first rejects a valid successor token while its cached key set lacks the successor. After the configured cache lifetime, it retrieves the replacement JWKS over HTTPS. The coordinator keeps the incident open after successor acceptance and after the ledger records the order. It closes after the gateway rejects the enrolled predecessor on that same operation. Signed health checkpoints preserve the healthy control path throughout.
+The `staging-federation-refresh.json` packet comes from an **owned staging** Helm install with a disposable HTTPS issuer and checkout gateway. The gateway first rejects a valid successor token while its cached key set lacks the successor. After the configured cache lifetime, it retrieves the replacement JWKS over HTTPS. The coordinator keeps the incident open after successor acceptance and after the ledger records the order. It closes after the gateway rejects the enrolled predecessor on that same operation. Signed health checkpoints preserve the healthy control path throughout. The collector signs a separate runtime sequence, including the initial lifetime breach during a successful order, Unknown coverage during the cache failure, and a compliant replacement token on the recovered order.
 
 ```sh
-node test/control/staging-federation-refresh.mjs verify /path/to/staging-federation-refresh.json "$(cat /path/to/SOURCE_COMMIT)"
+node test/control/staging-federation-refresh.mjs verify /path/to/staging-federation-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-gateway-telemetry
 ```
 
 The [support matrix](trust-observability-support.md) records the remaining customer qualification. See the [Phase 3 checkpoint](agenda.md#phase-checkpoints) for its pilot scope.
