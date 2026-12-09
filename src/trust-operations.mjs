@@ -10,6 +10,7 @@ import { delegatedIdentityMismatch, matchDecisionRule, summarizeDecisions, Trust
 import { matchConsumer, reviewCurrentConsumer, TrustConsumers, validateConsumerEvidence, validateConsumerRules } from './trust-consumers.mjs';
 import { prepareConsumerBundles, validateTlsAnchorObservation } from './trust-bundles.mjs';
 import { runtimeCorrelationByteLimit } from './trust-runtime-correlation.mjs';
+import { runtimeDispatchKind, runtimeNoticeKinds, runtimeRouteKey, runtimeRoutingByteLimit, runtimeRoutingLimit } from './trust-runtime-routing.mjs';
 import { runtimeAlerts, TrustTelemetry, validateTelemetry, validateTelemetryRules } from './trust-telemetry.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { incidentSignals, TrustIncidentRelationships } from './trust-incident-relationships.mjs';
@@ -33,10 +34,21 @@ const parsed = row => row ? JSON.parse(row.document) : null;
 const passesAfter = (check, since) => check.status === 'healthy' && check.observedAt > since &&
   (!check.outcome || check.outcome.observedAt > since) &&
   (check.decisions ?? []).every(item => item.observedAt > since);
-function runtimeSupportGroup(workflow, discovery, path) {
-  const currentPath = discovery?.edges.find(item => item.id === path.id);
-  return (currentPath ?? path).to.ci?.support ?? discovery?.entry.ci?.support ?? workflow.entry.ci.support;
+function pathSupportGroup(workflow, discovery, path, currentPath, ownershipIssue) {
+  const edgeOwner = ownershipIssue === 'ambiguous-ci' ? null : (currentPath ?? path).to.ci?.support;
+  return { owner: edgeOwner ?? discovery?.entry.ci?.support ?? workflow.entry.ci.support,
+    ownerSource: edgeOwner ? 'path' : 'workflow-fallback' };
 }
+
+function runtimeSupportGroup(workflow, snapshot, path) {
+  const discovery = snapshot?.workflows.find(item => item.id === workflow.id);
+  const currentPath = discovery?.edges.find(item => item.id === path.id);
+  const ownershipIssue = snapshot?.unmatched?.find(item => item.id === path.to.id)?.reason;
+  return pathSupportGroup(workflow, discovery, path, currentPath, ownershipIssue);
+}
+
+const runtimeNoticeScope = (workflow, source) =>
+  ({ source, version: workflow.version, policy: workflow.policy, since: workflow.monitoringSince });
 
 const incidentScope = event => event.affected ?? event.findings.map(item =>
   ({ path: item.path, ...(item.vantage && { vantage: item.vantage }), since: event.at }));
@@ -109,6 +121,7 @@ export class TrustOperations {
       " AND json_extract(event.document,'$.supersededBy') IS NULL" +
       ` AND (json_extract(event.document,'$.kind') IN (${independentNotices}) OR NOT EXISTS (` +
       'SELECT 1 FROM trust_notifications prior WHERE prior.scope=event.scope AND prior.sent_at IS NULL' +
+      ` AND prior.next_attempt<${Number.MAX_SAFE_INTEGER}` +
       " AND json_extract(prior.document,'$.supersededBy') IS NULL" +
       ` AND coalesce(json_extract(prior.document,'$.kind'),'') NOT IN (${independentNotices})` +
       " AND prior.rowid<event.rowid AND json_extract(prior.document,'$.workflow')=json_extract(event.document,'$.workflow')))" +
@@ -614,15 +627,38 @@ export class TrustOperations {
     const report = { schemaVersion: 1, kind: 'trust-runtime-report', targetSha256: scope.selected.targetSha256, workflow: id, version: workflow.version,
       policy: policy ?? null, since: since ?? null, at: date(now), sourceEvidenceVersion: 2, signalEvidenceVersion: 1,
       ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }),
-      ...(includeWindowReceipts && { windowEvidenceVersion: 1, heartbeatEvidenceVersion: 1, correlationEvidence }), sources };
+      ...(includeWindowReceipts && { windowEvidenceVersion: 1, heartbeatEvidenceVersion: 1, correlationEvidence,
+        notificationRouting: this.#runtimeRoutingEvidence(scope.selected.targetSha256, workflow, date(now)) }), sources };
     return { ...report, evidence: seal(report, scope.privateKey) };
+  }
+
+  #runtimeRoutingEvidence(scope, workflow, at) {
+    const rows = this.db.prepare(`SELECT id,document FROM trust_notifications WHERE scope=?
+      AND json_extract(document,'$.workflow')=? AND json_extract(document,'$.at') BETWEEN ? AND ?
+      AND json_extract(document,'$.runtime.version')=? AND json_extract(document,'$.runtime.policy')=?
+      AND json_extract(document,'$.runtime.since')=? ORDER BY rowid DESC LIMIT ?`)
+      .all(scope, workflow.id, workflow.monitoringSince ?? at, at, workflow.version, workflow.policy, workflow.monitoringSince, runtimeRoutingLimit + 1);
+    const notices = [];
+    let remaining = runtimeRoutingByteLimit - 2;
+    let truncated = rows.length > runtimeRoutingLimit;
+    for (const row of rows.slice(0, runtimeRoutingLimit)) {
+      const event = parsed(row);
+      const { path, vantage } = event.findings[0];
+      const deliveries = this.notificationStatus.acceptedForEvent(row.id).filter(item => item.dispatchProof && item.acceptedAt <= at);
+      const notice = { id: row.id, kind: event.kind, source: event.runtime.source, path, observer: vantage,
+        queuedAt: event.at, queuedSupportGroup: event.recipients[0], deliveries };
+      const bytes = Buffer.byteLength(JSON.stringify(notice)) + 1;
+      if (bytes > remaining) { truncated = true; break; }
+      notices.push(notice);
+      remaining -= bytes;
+    }
+    return { schemaVersion: 1, notices, truncated };
   }
 
   queueSourceCompromises(target, workflow, rule, reports, now) {
     const scope = this.scope(target).selected.targetSha256;
-    const discovery = this.snapshot(target)?.workflows.find(item => item.id === workflow.id);
     const path = workflow.paths.find(item => item.id === rule.path);
-    const supportGroup = runtimeSupportGroup(workflow, discovery, path);
+    const { owner: supportGroup } = runtimeSupportGroup(workflow, this.snapshot(target), path);
     const since = date(Math.max(Date.parse(workflow.monitoringSince), now - rule.windowSeconds * 1000));
     const insert = this.db.prepare('INSERT OR IGNORE INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)');
     for (const report of reports) {
@@ -630,8 +666,8 @@ export class TrustOperations {
       const { subjectKind, subjectSha256, assessment } = report.compromise;
       const id = hash({ scope, workflow: workflow.id, version: workflow.version, policy: workflow.policy, source: rule.source, event: report.id });
       const message = { id, kind: 'trust-runtime-compromise-reported', target, workflow: workflow.id, name: workflow.name,
-        at: date(now), recipients: [supportGroup.id], findings: [{ path: path.id, from: path.from.name, to: path.to.name,
-          vantage: rule.vantage, supportGroup, status: 'compromise-reported',
+        at: date(now), recipients: [supportGroup.id], runtime: runtimeNoticeScope(workflow, rule.source),
+        findings: [{ path: path.id, from: path.from.name, to: path.to.name, vantage: rule.vantage, supportGroup, status: 'compromise-reported',
           detail: rule.source + ' reports ' + assessment + ' compromise of ' + subjectKind + ' ' + subjectSha256.slice(0, 12) }] };
       insert.run(id, scope, now, JSON.stringify(message));
     }
@@ -640,17 +676,18 @@ export class TrustOperations {
   updateRuntime(target, workflow, now, source, batch = null) {
     if (!workflow.policy || !workflow.telemetry?.length) return;
     const scope = this.scope(target);
-    const discovery = this.snapshot(target)?.workflows.find(item => item.id === workflow.id);
+    const snapshot = this.snapshot(target);
     const rows = this.telemetry.summary(workflow, scope, workflow.policy, 'live', now, workflow.monitoringSince, { source });
     for (const row of rows) {
       const previous = this.telemetry.remember(scope.selected.targetSha256, workflow, workflow.policy, row);
       if (previous === row.status || (!runtimeAlerts.includes(row.status) &&
         !(row.status === 'within-threshold' && runtimeAlerts.includes(previous)))) continue;
       const path = row.path;
-      const supportGroup = runtimeSupportGroup(workflow, discovery, path);
+      const { owner: supportGroup } = runtimeSupportGroup(workflow, snapshot, path);
       const message = { id: hash({ scope: scope.selected.targetSha256, workflow: workflow.id, version: workflow.version, source: row.rule.source }),
         kind: row.status === 'within-threshold' ? 'trust-runtime-within-threshold' : row.status === 'degraded' ? 'trust-runtime-anomaly' : 'trust-runtime-coverage-gap',
         at: date(now), target, workflow: workflow.id, name: workflow.name, recipients: [supportGroup.id],
+        runtime: runtimeNoticeScope(workflow, row.rule.source),
         findings: [{ path: path.id, from: path.from.name, to: path.to.name, vantage: row.rule.vantage, supportGroup, status: row.status,
           detail: row.rule.source + ' · ' + row.counts.failed + ' failed · ' + row.counts.passed + ' passed · ' + row.counts.unknown + ' unknown' }] };
       const id = hash(message);
@@ -738,9 +775,8 @@ export class TrustOperations {
       const currentCi = ownershipIssue === 'ambiguous-ci' ? null : currentPath?.to.ci;
       const currentOwnership = currentCi?.id ? { ciId: currentCi.id, ownerId: currentCi.owner?.id ?? null,
         supportGroupId: currentCi.support?.id ?? null } : null;
-      const edgeOwner = ownershipIssue === 'ambiguous-ci' ? null : (currentPath ?? path).to.ci?.support;
-      const owner = edgeOwner ?? discovery?.entry.ci?.support ?? workflow.entry.ci.support;
-      return { ...summary, path, owner, ownerSource: edgeOwner ? 'path' : 'workflow-fallback', currentOwnership,
+      const support = pathSupportGroup(workflow, discovery, path, currentPath, ownershipIssue);
+      return { ...summary, path, ...support, currentOwnership,
         ...(ownershipIssue && { ownershipIssue }), ...(locations && { locations }) };
     });
     return { state: summaryState(paths), paths, probeReceiptCutoff: true, ...(workflow.vantages && { requiredLocations: workflow.vantages }),
@@ -1216,12 +1252,47 @@ export class TrustOperations {
     if (failed) throw failed.reason;
   }
 
+  #runtimeDispatch(target, event, notificationSha256, at) {
+    const scope = this.scope(target);
+    const workflow = parsed(this.db.prepare('SELECT document FROM trust_workflows WHERE scope=? AND id=?')
+      .get(scope.selected.targetSha256, event.workflow));
+    if (!workflow?.policy || !workflow.monitoringSince || event.at < workflow.monitoringSince) return null;
+    const finding = event.findings[0];
+    const source = event.runtime?.source ?? finding?.detail?.split(' ', 1)[0];
+    const rule = workflow.telemetry?.find(item => item.source === source && item.path === finding?.path && item.vantage === finding?.vantage);
+    if (!rule || event.kind === 'trust-runtime-compromise-reported' && !rule.allowCompromiseReports) return null;
+    const runtime = runtimeNoticeScope(workflow, source);
+    if (event.runtime && hash(event.runtime) !== hash(runtime)) return null;
+    const path = workflow.paths.find(item => item.id === rule.path);
+    if (!path) return null;
+    const { owner, ownerSource } = runtimeSupportGroup(workflow, this.snapshot(target), path);
+    const proof = seal({ schemaVersion: 1, kind: runtimeDispatchKind, notificationSha256,
+      targetSha256: scope.selected.targetSha256, workflow: workflow.id, ...runtime, at: date(at),
+      path: path.id, observer: rule.vantage, owner, ownerSource }, scope.privateKey);
+    return { proof, runtime, owner };
+  }
+
   async #deliverNotification(target, config, fetcher, now, item, clock) {
     const db = this.db;
-    const { deliveryHold, ...event } = parsed(item);
+    const { deliveryHold, ...queuedEvent } = parsed(item);
+    let event = queuedEvent;
     let dispatchProof;
     let dispatchSha256;
     let attemptedAt = now;
+    let runtimeDispatch;
+    if (runtimeNoticeKinds.includes(event.kind)) {
+      attemptedAt = clock();
+      runtimeDispatch = this.#runtimeDispatch(target, event, item.id, attemptedAt);
+      if (!runtimeDispatch) {
+        db.prepare(`UPDATE trust_notifications SET next_attempt=?,document=json_set(document,'$.deliveryHold',json(?))
+          WHERE id=? AND next_attempt<=? AND sent_at IS NULL AND json_extract(document,'$.supersededBy') IS NULL`)
+          .run(Number.MAX_SAFE_INTEGER, JSON.stringify({ at: date(attemptedAt), reason: 'runtime-workflow-scope-changed' }), item.id, now);
+        return;
+      }
+      const { owner } = runtimeDispatch;
+      event = { ...event, runtime: runtimeDispatch.runtime, recipients: [owner.id],
+        findings: event.findings.map(finding => ({ ...finding, supportGroup: owner })) };
+    }
     if (renewalNotificationKinds.includes(event.kind)) {
       const checkedAt = clock();
       const reason = this.certificateRenewals ? this.certificateRenewals.deliveryHold(target, event, checkedAt) : 'schedule-unavailable';
@@ -1248,9 +1319,11 @@ export class TrustOperations {
     }
     const link = item.attempts === 0 ? notificationIncidentLink(config.incidentOrigin, target, event) : '';
     if (link) event.incidentUrl = link;
+    const storedEvent = runtimeDispatch ? { ...queuedEvent, runtime: runtimeDispatch.runtime } : event;
+    const updateEvent = link || deliveryHold || runtimeDispatch && !queuedEvent.runtime;
     const leased = db.prepare('UPDATE trust_notifications SET next_attempt=?,attempts=attempts+1,document=coalesce(?,document)' +
       " WHERE id=? AND next_attempt<=? AND sent_at IS NULL AND json_extract(document,'$.supersededBy') IS NULL")
-      .run(now + 120000, link || deliveryHold ? JSON.stringify(event) : null, item.id, now);
+      .run(now + 120000, updateEvent ? JSON.stringify(storedEvent) : null, item.id, now);
     if (!leased.changes) return;
     const destinations = [];
     const webhook = config.webhook ?? (config.url ? config : null);
@@ -1267,7 +1340,8 @@ export class TrustOperations {
       ] }] }] }),
     };
     for (const variable of new Set(slackGroups)) {
-      destinations.push({ id: 'slack:' + variable, kind: 'slack', name: null, url: process.env[variable], payload: slack });
+      const group = runtimeDispatch && config.slackByGroup?.[runtimeDispatch.owner.id] === variable ? runtimeDispatch.owner.id : null;
+      destinations.push({ id: 'slack:' + variable, kind: 'slack', name: null, group, url: process.env[variable], payload: slack });
     }
     let backup;
     for (const route of config.routes ?? []) {
@@ -1288,7 +1362,17 @@ export class TrustOperations {
     }
     try {
       assert.ok(destinations.length || backup, 'No route configured for this incident');
-      const routes = this.notificationStatus.deliveries(item.id, backup ? [...destinations, backup] : destinations);
+      const legacyReceipt = runtimeDispatch ? db.prepare('SELECT 1 FROM trust_notification_deliveries WHERE id=? AND binding IS NULL') : null;
+      const routeOptions = runtimeDispatch ? destinations.map(destination => {
+        const group = destination.group ?? null;
+        if ((group === null || queuedEvent.recipients[0] === group) &&
+          legacyReceipt.get(hash({ event: item.id, destination: destination.id }))) return destination;
+        const routeSha256 = hash(destination.id);
+        const url = URL.parse(destination.url);
+        const endpoint = url?.protocol === 'https:' && !url.username && !url.password && !url.hash ? incidentDestinationFingerprint(url) : null;
+        return { ...destination, routeSha256, bindingKey: runtimeRouteKey(routeSha256, group, endpoint) };
+      }) : backup ? [...destinations, backup] : destinations;
+      const routes = this.notificationStatus.deliveries(item.id, routeOptions);
       const backupRoute = backup ? routes.pop() : null;
       const useBackupForFollowUp = backupRoute && db.prepare(`
         SELECT 1 FROM trust_notifications WHERE scope=? AND sent_at IS NOT NULL
@@ -1332,7 +1416,9 @@ export class TrustOperations {
                 .run(JSON.stringify({ [dispatchSha256]: dispatchProof }), item.scope, item.id);
             });
           } else {
-            this.notificationStatus.accepted(destination, date(attemptedAt), acceptedAt, url, event.kind, { receiverReceipt });
+            this.notificationStatus.accepted(destination, date(attemptedAt), acceptedAt, url, event.kind, {
+              receiverReceipt, ...(runtimeDispatch && { runtimeDispatchProof: runtimeDispatch.proof }),
+            });
           }
         } catch (error) {
           this.notificationStatus.failed(item.id, deliveryId, state);

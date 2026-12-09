@@ -4,6 +4,7 @@ import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { runtimeOperationRef, summarizeRuntimeCorrelation, verifyRuntimeCorrelations } from './trust-runtime-correlation.mjs';
 import { checkStream } from './trust-vantages.mjs';
+import { verifyRuntimeRouting } from './trust-runtime-routing.mjs';
 
 export const telemetryProfiles = ['tls', 'token', 'artifact', 'federation', 'webhook'];
 export const runtimeAlerts = ['degraded', 'stale', 'partial', 'unavailable'];
@@ -721,10 +722,12 @@ export function verifyRuntimeReport(report, scope) {
   const hasCorrelations = Object.hasOwn(report, 'correlationEvidence');
   assert.ok(!hasCorrelations || includesWindow, 'Operation correlation requires the signed runtime window');
   const correlations = hasCorrelations ? verifyRuntimeCorrelations(report, scope, windowCoverage) : null;
+  const notificationRouting = Object.hasOwn(report, 'notificationRouting') ?
+    verifyRuntimeRouting(report.notificationRouting, report, scope) : null;
   return { kind: report.kind, workflow: report.workflow, cohorts: sources.size,
     degraded: report.sources.filter(row => row.status === 'degraded').length, at: report.at, sourceCompromises,
     ...(coordinatorBuild && { coordinatorBuild }),
     ...(includesCoverage && { sourcesWithReceipts }), ...(includesSignalLatency && { signalLatency, unmeasuredAnomalies }),
-    ...(includesCarryIn && { sourceCoverage }),
+    ...(includesCarryIn && { sourceCoverage }), ...(notificationRouting && { notificationRouting }),
     ...(includesWindow && { windowCoverage }), ...(includesHeartbeatWindow && { heartbeatCoverage }), ...correlations };
 }
