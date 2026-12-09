@@ -340,7 +340,13 @@ try {
   const queued = openSignedEnvelope(dispatchHold, 'trust-rollout', [east.scope.coordinator]).payload;
   assert.equal(queued.waveDispatches[1], null);
   assert.ok(queued.promotionDecisions[1]);
-  assert.equal(verifyTrustExport(dispatchHold, 'trust-rollout', east.scope, scopes, now).status, 'held');
+  assert.equal(queued.consumerOutcomeHold.release, west.release);
+  assert.equal(queued.consumerOutcomeHold.proof.evidence.state, 'healthy');
+  const verifiedDispatchHold = verifyTrustExport(dispatchHold, 'trust-rollout', east.scope, scopes, now);
+  assert.equal(verifiedDispatchHold.status, 'held');
+  assert.equal(verifiedDispatchHold.consumerOutcomeHoldVerified, true);
+  assert.throws(() => verifyTrustExport(seal({ ...queued, blockedReason: 'No application result' }, east.scope.privateKey),
+    'trust-rollout', east.scope, scopes, now), /hold does not match the signed runtime and application receipts/);
   const withdrawn = store.pending().find(state => state.releaseId === west.release);
   const withdrawalRequest = { release: withdrawn.releaseId, operationId: withdrawn.intent.operationId };
   assert.throws(() => rollouts.withdraw(planned.id, { ...operator, targets: [west.id] }, withdrawalRequest, hash(nonce()), now), { message: 'Unknown trust rollout' });
@@ -359,6 +365,9 @@ try {
   checkout(east, 'live', { correlate: false });
   checkout(west, 'rehearsal');
   assert.throws(() => submit(west, 'promote', {}), /rotation-east.*different operation/);
+  const precedingHold = rollouts.export(planned.id, operator, now);
+  assert.equal(openSignedEnvelope(precedingHold, 'trust-rollout', [east.scope.coordinator]).payload.consumerOutcomeHold.proof.lane, 'live');
+  assert.equal(verifyTrustExport(precedingHold, 'trust-rollout', east.scope, scopes, now).consumerOutcomeHoldVerified, true);
   checkout(east, 'live');
   submit(west, 'promote', {});
   const admitted = store.pending().find(state => state.releaseId === west.release);

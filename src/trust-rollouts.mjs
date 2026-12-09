@@ -211,6 +211,15 @@ export class TrustRollouts {
     return reason && proof.target + ' · ' + reason;
   }
 
+  #assertConsumerOutcomes(plan, proof) {
+    const reason = this.#consumerOutcomeBlocker(plan, proof);
+    if (reason) {
+      const error = new assert.AssertionError({ message: 'Rollout held: ' + reason });
+      error.consumerOutcomeProof = proof;
+      throw error;
+    }
+  }
+
   #rotationGate(plan, position, now, capture) {
     const at = new Date(now).toISOString();
     const scope = this.trust.scope(plan.target);
@@ -229,8 +238,7 @@ export class TrustRollouts {
       const proof = this.#waveProof(plan, wave, 'live', history.timeline.at(-1).at, now, capture);
       assert.ok(compliantRotationLive(proof, retired), 'Rollout held: ' + wave.target +
         (retired === null ? ' needs current live replacement evidence' : ' needs current live replacement and retired-identity rejection'));
-      const blockedOutcome = this.#consumerOutcomeBlocker(plan, proof);
-      assert.ok(!blockedOutcome, blockedOutcome && 'Rollout held: ' + blockedOutcome);
+      this.#assertConsumerOutcomes(plan, proof);
       return proof;
     });
     const wave = plan.waves[position];
@@ -238,8 +246,7 @@ export class TrustRollouts {
       .reduce((latest, item) => item.recoveredAt > latest ? item.recoveredAt : latest, plan.since);
     const shadow = this.#waveProof(plan, wave, 'rehearsal', since, now, capture);
     assert.equal(shadow.evidence.state, 'healthy', 'Rollout held: ' + wave.target + ' needs passing shadow checks on every required path');
-    const blockedOutcome = this.#consumerOutcomeBlocker(plan, shadow);
-    assert.ok(!blockedOutcome, blockedOutcome && 'Rollout held: ' + blockedOutcome);
+    this.#assertConsumerOutcomes(plan, shadow);
     const retired = (wave.rotation ?? wave.workflowBinding).retiredIdentity;
     if (retired !== null) assert.ok(verifiedRetirement(shadow.evidence.paths, retired),
       'Rollout held: ' + wave.target + ' must reject the scoped retired identity in rehearsal');
@@ -302,7 +309,7 @@ export class TrustRollouts {
       'Dispatch has already been admitted. Reconcile the recorded deployment instead.');
   }
 
-  assertPromotion(release, now, record = false) {
+  assertPromotion(release, now, record = false, retainProof = false) {
     const membership = this.db.prepare('SELECT rollout_id,position FROM trust_rollout_members WHERE release_id=?').get(release.releaseId);
     if (!membership) return;
     const plan = this.read(membership.rollout_id);
@@ -311,7 +318,7 @@ export class TrustRollouts {
     assert.equal(release.proposalSha256, wave.proposalSha256, 'Rollout proposal revision changed');
     const promotion = record === true;
     const dispatch = record === 'dispatch' && plan.dispatchEvidence === true;
-    const capture = promotion || dispatch;
+    const capture = promotion || dispatch || retainProof;
     if (dispatch) {
       const current = this.store.read(wave.id);
       assert.ok(current.state.status === 'deploying' && current.state.intent?.operationId === release.intent?.operationId,
@@ -319,7 +326,7 @@ export class TrustRollouts {
       validateApproval(current.state, current.state.approval, current.scope, now);
     }
     const save = gate => {
-      if (!capture) return;
+      if (!promotion && !dispatch) return;
       const decision = seal({ schemaVersion: 1, kind: dispatch ? 'trust-wave-dispatch' : 'trust-wave-decision',
         at: new Date(now).toISOString(), rollout: plan.id, release: wave.id, proposalSha256: wave.proposalSha256,
         position: membership.position, ...(dispatch && { operationId: release.intent.operationId }),
@@ -399,14 +406,18 @@ export class TrustRollouts {
     let blockedReason = null;
     const pendingDispatch = next !== -1 && dispatches && !dispatches[next] &&
       waves[next].status === 'deploying' && histories[next].state.intent?.direction === 'promotion';
+    let consumerOutcomeHold;
     if (next !== -1 && (waves[next].status === 'approved' || pendingDispatch)) {
       try {
         const { state, scope } = histories[next];
         if (pendingDispatch) validateApproval(state, state.approval, scope, now);
-        this.assertPromotion(state, now);
+        this.assertPromotion(state, now, false, includeEvidence);
       } catch (error) {
         if (error.code !== 'ERR_ASSERTION') throw error;
         blockedReason = error.message.split('\n')[0];
+        if (includeEvidence && error.consumerOutcomeProof) consumerOutcomeHold = {
+          release: waves[next].id, proof: error.consumerOutcomeProof,
+        };
       }
     }
     const last = histories.at(-1).timeline.at(-1);
@@ -483,7 +494,7 @@ export class TrustRollouts {
       const row = this.db.prepare('SELECT document FROM trust_wave_decisions WHERE release_id=?').get(id);
       return row ? JSON.parse(row.document) : null;
     };
-    return includeEvidence ? { ...result, evidence, maxAgeSeconds,
+    return includeEvidence ? { ...result, evidence, maxAgeSeconds, ...(consumerOutcomeHold && { consumerOutcomeHold }),
       ...(dispatches && { waveDispatches: dispatches, recoveryDispatches: (plan.recoveries ?? []).map(wave => dispatch(wave.id)) }),
       promotionDecisions: plan.waves.map(wave => decision(wave.id)),
       recoveryDecisions: (plan.recoveries ?? []).map(wave => decision(wave.id)),

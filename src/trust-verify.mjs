@@ -829,6 +829,33 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.equal(promoted.action, 'promote');
     assert.equal(payload.queuedWithdrawal.operationId, released[index].releaseId + '-' + promoted.sequence);
   }
+  const consumerOutcomeHoldVerified = Object.hasOwn(payload, 'consumerOutcomeHold');
+  if (consumerOutcomeHoldVerified) {
+    const hold = payload.consumerOutcomeHold;
+    requireShape(hold, ['release', 'proof']);
+    assert.ok(requireConsumerOutcomes && payload.status === 'held' && (!payload.emergency || payload.orderAuthorization),
+      'Consumer outcome hold requires a held, scoped rollout with any applicable emergency authorization');
+    const next = released.findIndex(release => release.status !== 'verified');
+    const destination = payload.waves[next];
+    assert.ok(destination?.id === hold.release && (destination.status === 'approved' || payload.queuedWithdrawal?.release === hold.release),
+      'Consumer outcome hold must belong to the wave awaiting promotion or dispatch');
+    const { proof } = hold;
+    const index = payload.waves.findIndex(wave => wave.target === proof.target);
+    const wave = payload.waves[index];
+    assert.ok(index >= 0 && index <= next, 'Consumer outcome hold is from outside the active rollout gate');
+    const since = index < next ? released[index].timeline.at(-1).at :
+      (payload.recoveries ?? []).filter(item => item.position === next)
+        .reduce((latest, item) => item.recoveredAt > latest ? item.recoveredAt : latest, payload.since);
+    const lane = index < next ? 'live' : 'rehearsal';
+    verifyWaveProof(proof, wave, payload.at, lane, since);
+    if (lane === 'live') {
+      const retired = (wave.rotation ?? wave.workflowBinding).retiredIdentity;
+      assert.ok(compliantRotationLive(proof, retired), 'Preceding consumer outcome hold requires verified replacement and retirement');
+    } else assert.equal(proof.evidence.state, 'healthy', 'Consumer outcome hold requires otherwise passing rehearsal checks');
+    const reason = consumerOutcomeBlocker(proof, waveScopes.get(proof.target));
+    assert.ok(reason && payload.blockedReason === 'Rollout held: ' + proof.target + ' · ' + reason,
+      'Consumer outcome hold does not match the signed runtime and application receipts');
+  }
   const recoveries = payload.recoveries ?? [];
   assert.equal(recoveries.length, payload.recoveryExports.length);
   assert.equal(recoveries.length, payload.recoveryDecisions.length);
@@ -877,6 +904,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       payload.rotationLive.forEach(verifyConsumerOutcomes);
     } else assert.equal(payload.retired, false, 'Emergency retirement is unverified');
     return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at,
+      ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
       ...(payload.status === 'verified' && payload.dispatchEvidence && { waveDispatchesVerified: payload.waves.length }) };
   }
   if (scopedWaves) {
@@ -894,6 +922,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     }
     assert.equal(payload.retired, payload.status === 'verified' && payload.retiredIdentity !== null);
     return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at,
+      ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
       ...(payload.status === 'verified' && { waveTargetsVerified: payload.waves.length,
         ...(payload.dispatchEvidence && { waveDispatchesVerified: payload.waves.length }) }) };
   }

@@ -183,6 +183,7 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
       verifyRotationInventory(after.cbom, scope, match.path.id, check, { ...proof, at: completed.at });
     }
   }
+  let consumerOutcomeHoldVerified = false;
   if (requireScopedWaves || requireDispatchEvidence || requireQueuedWithdrawal) assert.ok(report.plannedRollout, 'Current package requires scoped planned rollout evidence');
   if (report.plannedRollout) {
     const { evidenceClass, destinationHold, dispatchHold, expiredApproval, completionHold, unrelatedOperation, completed: plannedCompletion } = report.plannedRollout;
@@ -207,6 +208,7 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
       assert.ok(dispatch.rollout.blockedReason.startsWith('Rollout held: ' + manifest.targets[1]) && dispatch.rollout.blockedReason.includes(reason));
       assert.ok(dispatch.rollout.promotionDecisions[1]);
       assert.equal(dispatch.rollout.waveDispatches[1], null);
+      consumerOutcomeHoldVerified = dispatch.result.consumerOutcomeHoldVerified === true;
       assert.equal(final.result.waveDispatchesVerified, manifest.targets.length);
     }
     if (requireQueuedWithdrawal) assert.ok(expiredApproval, 'Current package requires a queued withdrawal checkpoint');
@@ -255,6 +257,7 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
     ...(report.expiredException && { emergencyWaveDispatchesVerified: manifest.targets.length, expiredExceptionWithdrawalVerified: true }),
     ...(report.plannedRollout && { plannedWaveTargetsVerified: manifest.targets.length }),
     ...(report.plannedRollout?.dispatchHold && { plannedWaveDispatchesVerified: manifest.targets.length }),
+    ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
     ...(report.plannedRollout?.expiredApproval && { queuedWithdrawalVerified: true }) };
 }
 
