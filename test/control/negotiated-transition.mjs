@@ -14,6 +14,7 @@ import { evidenceKeyId, openSignedEnvelope, seal, target as selectTarget } from 
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
+import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { sshEndpoint } from '../../src/trust-ssh.mjs';
 import { transitionReport } from '../../src/trust-transitions.mjs';
@@ -38,6 +39,84 @@ const bodySha256 = createHash('sha256').update(body).digest('hex');
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { format: 'pem', type: 'pkcs8' } });
 const pub = pair => pair.publicKey.export({ format: 'pem', type: 'spki' });
 
+const businessCriteria = { ...criteria, schemaVersion: 2, minimumAdoptionPercent: 100, minimumAttemptsPerCohort: 1,
+  acceptedSelections: selections.hybrid, requireApplicationOutcome: true };
+
+async function captureBusinessTransition({ trust, scope, approver, application, observers, endpoint, certificate, directory, service }) {
+  const workflow = 'checkout-migration';
+  const from = { id: 'entry:' + workflow, name: 'Migration checkout' };
+  const path = hash({ from: from.id, to: service.id });
+  const discovered = trust.discover(targetId, { workflows: [{ id: workflow, name: 'Checkout migration', entry: service,
+    edges: [{ id: path, from, to: service, sources: ['configured-entry'] }] }] });
+  const rule = { assertion: 'order-recorded', source: 'checkout-ledger', provenance: 'application' };
+  const { version } = trust.confirm(targetId, workflow, 'fixture-operator', { snapshot: hash(discovered), requiredPaths: [path],
+    successCriterion: 'Record the checkout order', maxAgeSeconds: 120,
+    vantages: { [path]: locations.map(id => ({ id, signer: evidenceKeyId(observers.get(id).publicKey) })) },
+    outcomes: { [path]: { ...rule, signer: evidenceKeyId(application.publicKey) } } });
+  const policy = hash('Hybrid checkout with signed business evidence');
+  const started = Date.now();
+  const monitoringSince = new Date(started).toISOString();
+  trust.monitor(targetId, workflow, 'fixture-operator', { version, policy }, started);
+  const cutoff = started + 6000;
+  const to = new Date(cutoff).toISOString();
+  const approval = approveTransitionCriteria({ schemaVersion: 1, evidenceClass: 'fixture', workflow, version, policy,
+    monitoringSince, from: monitoringSince, to, selections, criteria: businessCriteria }, scope, approver.privateKey, started);
+  const binding = { targetSha256: scope.selected.targetSha256, workflow, version, path, policy, lane: 'live' };
+  const observe = async (vantage, order) => {
+    await delay(2);
+    tls.DEFAULT_ECDH_CURVE = groups.hybrid;
+    const request = { ...binding, vantage, operationSha256: hash({ order, vantage, version }) };
+    trust.observe(targetId, workflow, await runTrustProbe({ ...request, signingKeyFile: join(directory, vantage + '.key'),
+      url: endpoint, expectedStatus: 200, expectedBodySha256: bodySha256, caFile: certificate, disallowedIdentities: [] }));
+    return request;
+  };
+  const outcome = (request, result) => trust.observeOutcome(targetId, workflow, signWorkflowOutcome({ ...request, ...rule,
+    eventSha256: hash({ order: request.operationSha256, result }), observedAt: new Date().toISOString(), result }, application.privateKey));
+  outcome(await observe('storefront', 'control-order'), 'passed');
+  outcome(await observe('settlement', 'failed-order'), 'failed');
+  const input = { workflow, purpose, policy, lane: 'live', from: monitoringSince, selections, includeReceipts: true };
+  const failedReport = transitionReport(trust, targetId, { ...input, to: null }).evidence;
+  const failedHealth = trust.healthReport(targetId, workflow);
+  const pending = await observe('settlement', 'pending-order');
+  assert.ok(Date.now() < cutoff, 'Collect the two settlement probes before the approved cutoff');
+  await delay(cutoff - Date.now() + 20);
+  const report = transitionReport(trust, targetId, { ...input, to }).evidence;
+  const pendingHealth = trust.healthReport(targetId, workflow);
+  await delay(2);
+  outcome(pending, 'passed');
+  const recoveredHealth = trust.healthReport(targetId, workflow);
+  outcome(await observe('settlement', 'later-order'), 'passed');
+  const laterHealth = trust.healthReport(targetId, workflow);
+  return { approval, report, pendingHealth, recoveredHealth, laterHealth, failedReport, failedHealth };
+}
+
+function verifyBusinessTransition(packet, scope) {
+  const { approval, report, pendingHealth, recoveredHealth, laterHealth, failedReport, failedHealth } = packet;
+  const review = (health, options) => verifyApprovedTransitionCoverage(report, health, approval, scope, Date.now(), options).readiness;
+  const pending = review(pendingHealth);
+  const recovered = review(recoveredHealth);
+  const historical = review(recoveredHealth, { assessAtWindowEnd: true });
+  const newerOperation = review(laterHealth);
+  const failed = verifyTransitionCoverage(failedReport, failedHealth, scope, Date.now(), businessCriteria).readiness;
+  assert.deepEqual(pending.criteria, businessCriteria);
+  for (const checkpoint of [pending, recovered, historical, newerOperation]) {
+    assert.deepEqual(checkpoint.aggregate, { attempts: 3, successfulAcceptedAttempts: 3, adoptionPercent: 100, meetsTarget: true });
+    const control = checkpoint.cohorts.find(cohort => cohort.observer === 'storefront');
+    assert.equal(control.applicationOutcome, 'passed');
+    assert.deepEqual(control.reasons, []);
+  }
+  for (const checkpoint of [pending, historical, newerOperation]) {
+    assert.equal(checkpoint.status, 'hold');
+    assert.deepEqual(checkpoint.cohorts.find(cohort => cohort.observer === 'settlement').reasons, ['application-outcome-unverified']);
+  }
+  assert.equal(recovered.status, 'meets-criteria');
+  assert.equal(recovered.cohorts.find(cohort => cohort.observer === 'settlement').applicationOutcome, 'passed');
+  assert.equal(failed.aggregate.adoptionPercent, 100);
+  assert.equal(failed.status, 'hold');
+  assert.deepEqual(failed.cohorts.find(cohort => cohort.observer === 'settlement').reasons, ['application-outcome-failed']);
+  return { heldWithoutAcknowledgment: true, heldOnSignedFailure: true, verifiedSameOperation: true, historicalHoldPreserved: true };
+}
+
 async function generate(file, sourceRevision) {
   const directory = mkdtempSync(join(tmpdir(), 'trustspan-negotiated-transition-'));
   const database = new DatabaseSync(':memory:');
@@ -60,13 +139,14 @@ async function generate(file, sourceRevision) {
     }
     const coordinator = key();
     const approver = key();
+    const application = key();
     const observers = new Map(locations.map(location => [location, key()]));
     const manifest = { schemaVersion: 1, targetId, environment: 'loopback-tls-transition', topology: 'operator-runner',
       profile: 'gateway-tls', policySha256: hash('TLS key-establishment transition fixture') };
     const targetSha256 = selectTarget(manifest).targetSha256;
     const verification = { manifest, mode: 'report', coordinatorKey: pub(coordinator), deploymentBinding: null,
       trust: { schemaVersion: 1, environment: manifest.environment, targetSha256, maxObservationAgeSeconds: 120,
-        maxApprovalAgeSeconds: 120, evidenceKeys: [...observers.values()].map(pub), approvalKeys: [pub(approver)] } };
+        maxApprovalAgeSeconds: 120, evidenceKeys: [...observers.values(), application].map(pub), approvalKeys: [pub(approver)] } };
     const scope = verificationScope(verification);
     const trust = new TrustOperations(database, new Map([[targetId, { ...verificationScope(verification), privateKey: coordinator.privateKey }]]));
     const entry = { id: 'entry:checkout', name: 'Checkout ingress' };
@@ -222,10 +302,15 @@ async function generate(file, sourceRevision) {
     delete changed.probeReceipts[sample.observationSha256];
     assert.throws(() => verifyTrustExport(seal(changed, coordinator.privateKey), 'trust-transition', scope),
       /Missing or mismatched transition probe receipt/);
+    const unenrolled = verifyTransitionCoverage(report, workflowHealth, scope, Date.now(), businessCriteria).readiness;
+    assert.equal(unenrolled.status, 'hold');
+    assert.ok(unenrolled.cohorts.every(cohort => cohort.reasons.includes('application-outcome-not-enrolled')));
+    const businessTransition = await captureBusinessTransition({ trust, scope, approver, application, observers,
+      endpoint: endpoints.get(groups.hybrid), certificate, directory, service });
     const observerIds = Object.fromEntries([...observers].map(([location, pair]) => [location, evidenceKeyId(pair.publicKey)]));
     const evidence = seal({ schemaVersion: 1, kind: 'negotiated-tls-transition', evidenceClass: 'fixture',
       sourceRevision, path, sshPath, observerIds, report, probes, workflowHealth, delayedWorkflowHealth, approval, approvedReport,
-      approvedHealth }, coordinator.privateKey);
+      approvedHealth, businessTransition }, coordinator.privateKey);
     writeFileSync(file, JSON.stringify({ verification, evidence }, null, 2) + '\n');
   } finally {
     tls.DEFAULT_ECDH_CURVE = defaultGroups;
@@ -235,7 +320,7 @@ async function generate(file, sourceRevision) {
   }
 }
 
-function verify(file, sourceRevision, { requireReadiness, requireApprovedCriteria }) {
+function verify(file, sourceRevision, { requireReadiness, requireApprovedCriteria, requireBusinessOutcome }) {
   const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
   const scope = verificationScope(verification);
   const { payload } = openSignedEnvelope(evidence, 'negotiated-tls-transition', [scope.coordinator]);
@@ -244,6 +329,8 @@ function verify(file, sourceRevision, { requireReadiness, requireApprovedCriteri
   assert.equal(payload.sourceRevision, sourceRevision);
   if (requireReadiness) assert.ok(payload.delayedWorkflowHealth, 'Missing signed stale cohort checkpoint');
   if (requireApprovedCriteria) assert.ok(payload.approval && payload.approvedReport && payload.approvedHealth, 'Missing signed transition criteria');
+  if (requireBusinessOutcome) assert.ok(payload.businessTransition, 'Missing signed transition business outcome checkpoints');
+  const businessOutcome = payload.businessTransition && verifyBusinessTransition(payload.businessTransition, scope);
   const summary = verifyTrustExport(payload.report, 'trust-transition', scope);
   const { payload: report } = openSignedEnvelope(payload.report, 'trust-transition', [scope.coordinator]);
   assert.equal(report.purpose, purpose);
@@ -318,6 +405,7 @@ function verify(file, sourceRevision, { requireReadiness, requireApprovedCriteri
   console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevision, version: report.workflow.version,
     observers: locations, freshnessSeconds: report.maxAgeSeconds, totals: summary.totals,
     ...(payload.approval && { approvedCriteriaVerified: true }),
+    ...(businessOutcome && { businessOutcome }),
     ...(payload.delayedWorkflowHealth && { verifiedAggregateWithStaleCohort: true }),
     ...(payload.sshPath && { excludedSshPaths: summary.excludedSshPaths }),
     ...(report.probeReceipts && { probeReceiptsVerified: summary.probeReceiptsVerified }) }));
@@ -325,9 +413,10 @@ function verify(file, sourceRevision, { requireReadiness, requireApprovedCriteri
 
 const [mode, file, sourceRevision, ...flags] = process.argv.slice(2);
 assert.ok(['--generate', '--verify'].includes(mode) && file &&
-  flags.every(flag => ['--require-cohort-readiness', '--require-approved-criteria'].includes(flag)),
-  'Usage: node test/control/negotiated-transition.mjs --generate|--verify evidence.json source-commit [--require-cohort-readiness] [--require-approved-criteria]');
+  flags.every(flag => ['--require-cohort-readiness', '--require-approved-criteria', '--require-business-outcome'].includes(flag)),
+  'Usage: node test/control/negotiated-transition.mjs --generate|--verify evidence.json source-commit [--require-cohort-readiness] [--require-approved-criteria] [--require-business-outcome]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 if (mode === '--generate') await generate(file, sourceRevision);
 verify(file, sourceRevision, { requireReadiness: mode === '--generate' || flags.includes('--require-cohort-readiness'),
-  requireApprovedCriteria: mode === '--generate' || flags.includes('--require-approved-criteria') });
+  requireApprovedCriteria: mode === '--generate' || flags.includes('--require-approved-criteria'),
+  requireBusinessOutcome: mode === '--generate' || flags.includes('--require-business-outcome') });

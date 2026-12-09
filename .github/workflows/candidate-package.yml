@@ -102,7 +102,7 @@ jobs:
             --require-signed-cbom --require-short-renewal --require-artifact-impact --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-monitoring-policy-change
           node test/control/verify-reload-drill.mjs rehearsal/process-reload-drill.json "$GITHUB_SHA" --require-ca-impact --require-workflow-outcome
           node test/control/verify-pinned-consumer.mjs rehearsal/pinned-consumer-reload.json "$GITHUB_SHA" --require-timing-expiry
-          node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA" --require-cohort-readiness --require-approved-criteria
+          node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA" --require-cohort-readiness --require-approved-criteria --require-business-outcome
           node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition
           node test/control/verify-graph-source-refresh.mjs rehearsal/graph-source-refresh.json "$GITHUB_SHA" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission --require-ingestion-bundles
           node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-qualification rehearsal/graph-source-qualification/verification.json rehearsal/graph-source-qualification/qualification.json
@@ -301,7 +301,7 @@ jobs:
               node test/control/verify-reload-drill.mjs /proof/installed-process-reload-drill.json "$1" --require-ca-impact --require-workflow-outcome
               node test/control/verify-pinned-consumer.mjs /proof/pinned-consumer-reload.json "$1" --require-timing-expiry
               node test/control/verify-pinned-consumer.mjs /proof/installed-pinned-consumer-reload.json "$1" --require-timing-expiry
-              node test/control/negotiated-transition.mjs --verify /proof/negotiated-transition.json "$1" --require-cohort-readiness --require-approved-criteria
+              node test/control/negotiated-transition.mjs --verify /proof/negotiated-transition.json "$1" --require-cohort-readiness --require-approved-criteria --require-business-outcome
               node test/control/verify-federated-refresh.mjs /proof/federated-verifier-refresh.json "$1" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition
               node test/control/verify-federated-refresh.mjs /proof/installed-federated-verifier-refresh.json "$1" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition
               node test/control/verify-graph-source-refresh.mjs /proof/graph-source-refresh.json "$1" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission --require-ingestion-bundles

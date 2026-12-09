@@ -5,6 +5,7 @@ import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { transitionVerifierProfile, normalizeTransitionSelections, sshTransitionExclusions } from './trust-transitions.mjs';
+import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 const approvalKind = 'trust-transition-approval';
@@ -13,8 +14,11 @@ const date = time => new Date(time).toISOString();
 const isoTime = value => Number.isFinite(Date.parse(value)) && value === date(Date.parse(value));
 
 function validateReadinessCriteria(criteria, purpose, selections) {
-  requireShape(criteria, ['schemaVersion', 'purpose', 'acceptedSelections', 'minimumAdoptionPercent', 'minimumAttemptsPerCohort']);
-  assert.equal(criteria.schemaVersion, 1, 'Unsupported transition criteria version');
+  const requiresOutcome = criteria?.schemaVersion === 2;
+  requireShape(criteria, ['schemaVersion', 'purpose', 'acceptedSelections', 'minimumAdoptionPercent', 'minimumAttemptsPerCohort',
+    ...(requiresOutcome ? ['requireApplicationOutcome'] : [])]);
+  assert.ok(criteria.schemaVersion === 1 || requiresOutcome, 'Unsupported transition criteria version');
+  if (requiresOutcome) assert.equal(criteria.requireApplicationOutcome, true, 'Version 2 criteria require signed application outcomes');
   assert.equal(criteria.purpose, purpose, 'Transition criteria specify another cryptographic purpose');
   const successors = [...selections.successor, ...selections.hybrid];
   assert.ok(Array.isArray(criteria.acceptedSelections) && criteria.acceptedSelections.length > 0 &&
@@ -27,10 +31,23 @@ function validateReadinessCriteria(criteria, purpose, selections) {
     'Choose a positive minimum attempt count');
 }
 
-function reviewReadiness(report, health, criteria, assessedAt) {
+function assessApplicationOutcome(cohort, acceptedSamples, paths, health, scope, lowerBound, assessedAt) {
+  if (!health.requiredOutcomes?.[cohort.path]) return 'not-enrolled';
+  const check = paths.get(cohort.path).find(item => (item.vantage ?? null) === cohort.vantage);
+  const probe = check?.evidence && hash(check.evidence);
+  if (!probe || !acceptedSamples.some(sample => sample.observationSha256 === probe)) return 'unverified';
+  const { outcome } = check;
+  if (!outcome?.evidence || outcome.observedAt < lowerBound || outcome.observedAt > assessedAt ||
+      outcome.receivedAt > assessedAt || outcome.expiresAt <= assessedAt) return 'unverified';
+  const { payload } = openSignedEnvelope(outcome.evidence, 'workflow-outcome', scope.trust.evidenceKeys);
+  return payload.result;
+}
+
+function reviewReadiness(report, health, criteria, assessedAt, scope) {
   validateReadinessCriteria(criteria, report.purpose, report.selections);
 
   const accepted = new Set(criteria.acceptedSelections);
+  const paths = criteria.requireApplicationOutcome && new Map(health.paths.map(item => [item.path.id, pathChecks(item)]));
   const freshnessCutoff = Date.parse(assessedAt) - report.maxAgeSeconds * 1000;
   const adoption = (successes, attempts) => ({
     attempts, successfulAcceptedAttempts: successes,
@@ -42,8 +59,9 @@ function reviewReadiness(report, health, criteria, assessedAt) {
     const attempts = cohort.samples.length;
     const measures = adoption(successes.length, attempts);
     const current = cohort.samples.some(sample => Date.parse(sample.at) > freshnessCutoff);
-    const currentAccepted = successes.some(sample => Date.parse(sample.at) > freshnessCutoff &&
+    const acceptedSamples = successes.filter(sample => Date.parse(sample.at) > freshnessCutoff &&
       (sample.verifierAt === undefined || Date.parse(sample.verifierAt) > freshnessCutoff));
+    const currentAccepted = acceptedSamples.length > 0;
     const reasons = [];
     if (!cohort.available) reasons.push('no-observations');
     if (cohort.coverage === 'truncated') reasons.push('truncated');
@@ -51,7 +69,11 @@ function reviewReadiness(report, health, criteria, assessedAt) {
     if (current && !currentAccepted) reasons.push('no-current-accepted-selection');
     if (attempts < criteria.minimumAttemptsPerCohort) reasons.push('insufficient-attempts');
     if (attempts && !measures.meetsTarget) reasons.push('below-adoption-target');
-    return { path: cohort.path, observer: cohort.vantage, ...measures, currentAccepted, reasons };
+    const applicationOutcome = paths &&
+      assessApplicationOutcome(cohort, acceptedSamples, paths, health, scope, report.lowerBound, assessedAt);
+    if (applicationOutcome && applicationOutcome !== 'passed') reasons.push('application-outcome-' + applicationOutcome);
+    return { path: cohort.path, observer: cohort.vantage, ...measures, currentAccepted,
+      ...(applicationOutcome && { applicationOutcome }), reasons };
   });
   const reasons = report.from === report.lowerBound ? [] : ['window-predates-monitoring'];
   const aggregate = adoption(cohorts.reduce((sum, item) => sum + item.successfulAcceptedAttempts, 0), report.totals.attempts);
@@ -127,7 +149,7 @@ export function verifyTransitionCoverage(transition, workflowHealth, scope, now 
     observerCoverage: report.cohorts.map(({ path, vantage, available, counts, coverage, freshness }) =>
       ({ path, observer: vantage, available, counts, coverage, freshness })),
     evidenceSha256: { transition: hash(transition), workflowHealth: hash(workflowHealth) },
-    ...(criteria !== undefined && { readiness: reviewReadiness(report, health, criteria, assessAtWindowEnd ? report.to : health.at) }),
+    ...(criteria !== undefined && { readiness: reviewReadiness(report, health, criteria, assessAtWindowEnd ? report.to : health.at, scope) }),
   };
 }
 
