@@ -123,6 +123,7 @@ export function verifyIncidentMetrics(document, scope, now = Date.now(), { asOf,
     mitigationRecordedAt: mitigation?.at ?? null,
     mitigationRecordedBy: mitigation?.actor ?? null,
     openingCutoffVerified: verified.openingCutoffVerified,
+    ...(verified.openingTransportConfirmations && { openingTransportConfirmations: verified.openingTransportConfirmations }),
     ...(recoveredAt && Object.hasOwn(verified, 'recoveryProbeTimingVerified') &&
       { recoveryProbeTimingVerified: verified.recoveryProbeTimingVerified }),
     observedAt: cutoff?.since ?? null, observedBasis,

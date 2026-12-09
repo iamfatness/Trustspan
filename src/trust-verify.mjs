@@ -12,7 +12,7 @@ import { openSignedEnvelope } from './operator-evidence.mjs';
 import { replay, verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { hash, requireShape, sha256, validateApproval } from './release-state.mjs';
 import { pathChecks, summaryState, validateHttpsEndpointPin, validateRetiredCaControls, validateVantages, verifiedRetirement,
-  verifyHttpsEndpointPin, verifyLdapsAnchorEnrollment } from './trust-vantages.mjs';
+  verifyHttpsEndpointPin, verifyLdapsAnchorEnrollment, workflowProbeState } from './trust-vantages.mjs';
 import { matchOutcomeRule, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { evaluateDecision, matchDecisionRule, summarizeDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { verifyTransition } from './trust-transitions.mjs';
@@ -36,7 +36,7 @@ import { adcsClient, verifyAdcsAction } from './trust-adcs-actions.mjs';
 import { verifyWindowsFleetReport } from './trust-windows-fleet.mjs';
 import { verifyWindowsDnsReport } from './trust-windows-dns.mjs';
 import { iisDeploymentClient, verifyIisDeployment } from './trust-iis-deployment.mjs';
-import { validateEffectiveCaa, validateZoneAudit } from './trust-dns.mjs';
+import { validateDnsPolicy, validateEffectiveCaa, validateZoneAudit } from './trust-dns.mjs';
 import { validateTlsAnchorObservation } from './trust-bundles.mjs';
 import { ldapsOperation } from './trust-ldaps.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
@@ -182,11 +182,55 @@ function verifyOutcome(item, path, probe, rule, scope, expected) {
   if (item.status === 'healthy') assert.equal(outcome.status, 'passed', 'A required application assertion did not pass');
 }
 
+function verifyPrecedingTransportProbe(priorTransportFailure, payload, location, scope, expected, reservedSigners) {
+  requireShape(priorTransportFailure, ['evidence', 'receivedAt',
+    ...(Object.hasOwn(priorTransportFailure, 'dnsEnrollment') ? ['dnsEnrollment'] : [])]);
+  const { evidence, receivedAt, dnsEnrollment } = priorTransportFailure;
+  const { payload: prior, signer: priorSigner } = openSignedEnvelope(evidence, 'workflow-check', scope.trust.evidenceKeys);
+  for (const field of ['targetSha256', 'workflow', 'version', 'path', 'policy', 'lane', 'vantage']) {
+    assert.equal(prior[field], payload[field], 'Transport confirmation probe is outside the same workflow path and observer');
+  }
+  assert.ok(!reservedSigners.has(priorSigner),
+    'An outcome or verifier key signed the preceding workflow probe');
+  verifyHttpsEndpointPin(prior, priorSigner, location);
+  verifyLdapsAnchorEnrollment(prior, priorSigner, location);
+  if (location) {
+    assert.equal(priorSigner, location.signer, 'Preceding probe signer differs from the location enrollment');
+    if (location.endpoint) assert.deepEqual(prior.endpoint, location.endpoint, 'Preceding probe endpoint differs from the enrollment');
+  }
+  if (prior.endpoint?.operation === sshOperation) {
+    assert.equal(location?.endpoint?.operation, sshOperation, 'SSH evidence requires an enrolled endpoint');
+    validateSshObservation(prior);
+  }
+  const priorAt = Date.parse(prior.observedAt);
+  assert.ok(Number.isFinite(priorAt) && prior.observedAt === new Date(priorAt).toISOString() &&
+    prior.observedAt >= expected.since && prior.observedAt < payload.observedAt,
+  'Transport confirmation requires an earlier failed probe from the same monitoring session');
+  if (prior.operationSha256 && payload.operationSha256) {
+    assert.notEqual(prior.operationSha256, payload.operationSha256, 'Transport confirmation requires separate operations');
+  }
+  if (dnsEnrollment) {
+    requireShape(dnsEnrollment, ['workflow', 'path', 'config', 'updatedAt']);
+    assert.equal(dnsEnrollment.workflow, payload.workflow);
+    assert.equal(dnsEnrollment.path, payload.path);
+    validateDnsPolicy(dnsEnrollment.config);
+    assert.ok(Number.isFinite(Date.parse(dnsEnrollment.updatedAt)), 'Invalid DNS enrollment timestamp');
+  }
+  const at = Date.parse(expected.at);
+  assert.ok([prior, payload].every(probe => workflowProbeState(probe, at, expected.maxAgeSeconds, dnsEnrollment) === 'broken'),
+    'Transport confirmation requires two fresh failed probes');
+  if (receivedAt !== null) verifyReceiptTime('Preceding probe', prior.observedAt, receivedAt, expected.at, true);
+  return { priorObservedAt: prior.observedAt, priorReceivedAt: receivedAt, priorProbeSha256: hash(evidence) };
+}
+
 function verifyPaths(paths, scope, expected) {
   const cutoff = Object.hasOwn(expected, 'probeReceiptCutoff');
   if (cutoff) assert.equal(expected.probeReceiptCutoff, true, 'Invalid workflow probe receipt policy');
   let probeReceiptTimesVerified = 0;
   let probeReceiptTimeUnknown = 0;
+  const hasTransportConfirmation = Object.hasOwn(expected, 'transportFailureConfirmation');
+  if (hasTransportConfirmation) assert.equal(expected.transportFailureConfirmation, true, 'Invalid incident transport confirmation policy');
+  const transportConfirmations = [];
   assert.ok(paths.length && new Set(paths.map(item => item.path.id)).size === paths.length,
     'Export must contain distinct required paths');
   const vantages = expected.requiredLocations ? validateVantages(expected.requiredLocations, paths.map(item => item.path), scope.trust.evidenceKeys) : {};
@@ -194,6 +238,7 @@ function verifyPaths(paths, scope, expected) {
     scope.trust.evidenceKeys, vantages) : {};
   const decisions = expected.requiredDecisions ? validateDecisionRequirements(expected.requiredDecisions, paths.map(item => item.path),
     scope.trust.evidenceKeys, vantages, outcomes) : {};
+  const reservedProbeSigners = new Set([...Object.values(outcomes), ...Object.values(decisions)].map(rule => rule.signer));
   if (Object.hasOwn(expected, 'requiredTelemetry')) {
     const reserved = new Set([...Object.values(vantages).flat().map(item => item.signer),
       ...Object.values(decisions).map(item => item.signer), ...Object.values(outcomes).map(item => item.signer)]);
@@ -204,6 +249,7 @@ function verifyPaths(paths, scope, expected) {
     const hasReceiptTime = Object.hasOwn(item, 'probeReceivedAt');
     if (cutoff) assert.ok(hasReceiptTime, 'Workflow coverage omitted a probe receipt time');
     if (!item.evidence) {
+      assert.equal(item.priorTransportFailure, undefined, 'Transport confirmation requires a current probe');
       if (hasReceiptTime) assert.equal(item.probeReceivedAt, null, 'A missing probe cannot have a receipt time');
       assert.equal(item.status, 'unverified');
       verifyOutcome(item, path, null, outcomes[path.id], scope, expected);
@@ -261,6 +307,14 @@ function verifyPaths(paths, scope, expected) {
       'Probe was outside the evidence window');
     verifyOutcome(item, path, payload, outcomes[path.id], scope, expected);
     verifyDecisions(item, payload, decisions[path.id], scope, expected);
+    if (Object.hasOwn(item, 'priorTransportFailure') && hasTransportConfirmation) {
+      const { priorTransportFailure } = item;
+      assert.equal(item.status, 'broken', 'Transport confirmation requires a broken current observation');
+      const preceding = verifyPrecedingTransportProbe(priorTransportFailure, payload, location, scope, expected, reservedProbeSigners);
+      transportConfirmations.push({ path: path.id, observer: location?.id ?? null, ...preceding,
+        confirmedObservedAt: payload.observedAt, confirmedReceivedAt: item.probeReceivedAt ?? null,
+        receiptTimingVerified: preceding.priorReceivedAt !== null && typeof item.probeReceivedAt === 'string' });
+    }
     if (item.status === 'healthy') {
       assert.ok(Date.parse(expected.at) - Date.parse(payload.observedAt) < expected.maxAgeSeconds * 1000,
         'Passing evidence had expired');
@@ -295,7 +349,10 @@ function verifyPaths(paths, scope, expected) {
     if (cutoff) assert.equal(item.probeReceivedAt, item.locations.find(check => check.status === item.status).probeReceivedAt,
       'Path summary receipt time differs from its observer');
   }
-  return cutoff ? { probeReceiptTimesVerified, probeReceiptTimeUnknown } : null;
+  return cutoff || hasTransportConfirmation ? {
+    ...(cutoff && { probeReceiptTimesVerified, probeReceiptTimeUnknown }),
+    ...(hasTransportConfirmation && { transportConfirmations }),
+  } : null;
 }
 
 export function verifyTrustExport(document, kind, scope, waveScopes = new Map(), now = Date.now()) {
@@ -541,6 +598,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     }
     let previous = '';
     let openingCutoffVerified = false;
+    let openingTransportConfirmations;
     let recoveryProbeTiming;
     const affectedPairs = new Map();
     const tracksIncidentScope = payload.events.filter(event => event.open).every(event => Array.isArray(event.affected));
@@ -557,7 +615,10 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
           recoveryProbeTimingVerified: timing.probeReceiptTimesVerified > 0 && timing.probeReceiptTimeUnknown === 0 };
         if (event.open && Array.isArray(event.affected) && (index === 0 || tracksIncidentScope)) {
           verifyIncidentFailureCutoffs(event, check, affectedPairs);
-          if (index === 0) openingCutoffVerified = true;
+          if (index === 0) {
+            openingCutoffVerified = true;
+            openingTransportConfirmations = timing?.transportConfirmations;
+          }
         }
       }
       const eventPairs = new Set();
@@ -591,6 +652,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     return { kind, workflow: payload.workflow, incident: payload.id, status: closed ? 'recovered' : 'open',
       recoveryVerified: closed && Boolean(payload.checks.at(-1)), openingCutoffVerified, actions: payload.actions.length,
       ...(openingOwners.length && { openingOwners }),
+      ...(openingTransportConfirmations && { openingTransportConfirmations }),
       ...(responseAssignments.length && { responseAssignments }),
       ...recoveryProbeTiming,
       missingEvidenceEvents: payload.checks.filter(item => !item).length, at: payload.at };

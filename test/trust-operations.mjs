@@ -340,7 +340,8 @@ const omitted = openSignedEnvelope(locatedRehearsal, 'workflow-rehearsal', [coor
 omitted.paths.find(item => item.path.id === payment.id).locations.pop();
 assert.throws(() => verifyTrustExport(seal(omitted, coordinator.privateKey), 'workflow-rehearsal', locationScope, new Map(), now + 6),
   /every required observer location/);
-report(payment.id, 8, { ...westCheck, failed: true });
+report(payment.id, 8, { ...westCheck, failed: true, received: 9 });
+assert.equal(healthAt(9).incident, null);
 report(payment.id, 10, { ...westCheck, failed: true });
 assert.deepEqual(healthAt(11).health.paths.find(item => item.path.id === payment.id).locations.map(check => check.status), ['healthy', 'broken']);
 assert.equal(healthAt(11).incident.findings[0].vantage, 'west-client');
@@ -357,6 +358,26 @@ const finalReceipt = located.exportIncident(target, 'checkout', firstRecovery.id
 const verifiedReceipt = verifyTrustExport(finalReceipt, 'trust-incident', locationScope, new Map(), now + 19);
 assert.equal(verifiedReceipt.recoveryVerified, true);
 assert.equal(verifiedReceipt.recoveryProbeTimingVerified, true);
+assert.equal(verifiedReceipt.openingTransportConfirmations.length, 1);
+const [westConfirmation] = verifiedReceipt.openingTransportConfirmations;
+assert.equal(westConfirmation.observer, 'west-client');
+assert.equal(westConfirmation.priorObservedAt, time(8));
+assert.equal(westConfirmation.priorReceivedAt, time(9));
+assert.equal(westConfirmation.confirmedObservedAt, time(10));
+assert.equal(westConfirmation.confirmedReceivedAt, time(10));
+assert.equal(westConfirmation.receiptTimingVerified, true);
+const { payload: unconfirmed } = openSignedEnvelope(finalReceipt, 'trust-incident', [coordinator.publicKey]);
+const openingWest = unconfirmed.checks[0].paths.find(item => item.path.id === payment.id).locations.find(check => check.vantage === 'west-client');
+const verifyOpening = () => verifyTrustExport(seal(unconfirmed, coordinator.privateKey), 'trust-incident', locationScope, new Map(), now + 19);
+const originalProof = openingWest.priorTransportFailure;
+delete openingWest.priorTransportFailure;
+assert.throws(verifyOpening, /lacks its preceding signed failure/);
+openingWest.priorTransportFailure = { ...originalProof, evidence: openingWest.evidence };
+assert.throws(verifyOpening, /requires an earlier failed probe/);
+openingWest.priorTransportFailure = { ...originalProof, receivedAt: time(11) };
+assert.throws(verifyOpening, /Preceding probe receipt is outside the workflow evidence cutoff/);
+openingWest.priorTransportFailure = { ...originalProof, receivedAt: null };
+assert.equal(verifyOpening().openingTransportConfirmations[0].receiptTimingVerified, false);
 const { payload: alteredReceipt } = openSignedEnvelope(finalReceipt, 'trust-incident', [coordinator.publicKey]);
 const closedCheckpoint = alteredReceipt.checks.at(-1);
 const recoveredWest = closedCheckpoint.paths.find(item => item.path.id === payment.id).locations.find(check => check.vantage === 'west-client');
