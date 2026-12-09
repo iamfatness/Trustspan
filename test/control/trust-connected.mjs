@@ -2267,10 +2267,11 @@ try {
     files('pilot-baseline.json', baselineHealth), files('pilot-pending.json', waitingForOrder),
     pilotIncidentFile, files('pilot-graph.json', dependencyGraph),
     files('pilot-pending-graph.json', pendingGraph)];
-  const fullReviewArgs = [...pilotReviewArgs, '--authorization', authorizationFile, ...preflightArgs,
+  const reviewArgs = [...pilotReviewArgs, '--authorization', authorizationFile, ...preflightArgs,
     '--incident-window', files('pilot-incident-window.json', pilotWindow)];
   const baselineGraphArgs = ['--baseline-graph', files('baseline-graph.json', baselineGraph)];
-  const pilotReview = JSON.parse(execFileSync(process.execPath, [...fullReviewArgs, ...baselineGraphArgs], { encoding: 'utf8' }));
+  const fullReviewArgs = [...reviewArgs, ...baselineGraphArgs];
+  const pilotReview = JSON.parse(execFileSync(process.execPath, fullReviewArgs, { encoding: 'utf8' }));
   assert.equal(pilotReview.connectorReview.captureVerified, true);
   assert.equal(pilotReview.connectorOriginsVerified, true);
   assert.deepEqual(pilotReview.partnerRelationship, { ...partnerRelationship, status: 'missing',
@@ -2280,7 +2281,7 @@ try {
     return graph.edges.flatMap(edge => edge.sources).find(source => source.kind === 'manual' && source.reference);
   }
   const liveEnrollmentFile = files('live-enrollment-scope-test.json', liveEnrollment);
-  const liveReviewArgs = fullReviewArgs.map(file => file === enrollmentFile ? liveEnrollmentFile : file);
+  const liveReviewArgs = reviewArgs.map(file => file === enrollmentFile ? liveEnrollmentFile : file);
   liveReviewArgs.push('--require-live-evidence');
   const pendingIncidentArgs = ['--pending-incident', files('pending-incident.json', pendingIncident)];
   for (const [args, error] of [
@@ -2303,7 +2304,7 @@ try {
   assert.equal(implicitLiveReview.stdout, '');
   for (const [args, expected] of [
     [pilotReviewArgs, /requires --authorization and both connector reports/],
-    [[...fullReviewArgs, ...baselineGraphArgs], /requires a signed live-customer enrollment/],
+    [fullReviewArgs, /requires a signed live-customer enrollment/],
   ]) {
     const strictReview = spawnSync(process.execPath, [...args, '--require-live-evidence'], { encoding: 'utf8' });
     assert.equal(strictReview.status, 2);
@@ -2672,11 +2673,12 @@ try {
   assert.deepEqual(bundleReview.partnerRelationship, pilotReview.partnerRelationship);
   if (coordinatorBuild) {
     assert.deepEqual(bundleReview.verifiedExportBuilds,
-      ['cbom', 'certificate-impact', 'incident', 'incident-window', 'pending-dependencies', 'recovery-dependencies']);
+      ['baseline-dependencies', 'cbom', 'certificate-impact', 'incident', 'incident-window', 'pending-dependencies', 'recovery-dependencies']);
     const otherBuild = { ...coordinatorBuild, sourceRevision: '9'.repeat(40) };
     for (const [field, kind, exportName] of [
       ['recovery', 'trust-incident', 'incident'],
       ['incidentWindow', 'workflow-incident-window', 'incident-window'],
+      ['baselineGraph', 'trust-graph-impact', 'baseline-dependencies'],
       ['pendingGraph', 'trust-graph-impact', 'pending-dependencies'],
       ['graph', 'trust-graph-impact', 'recovery-dependencies'],
       ['consumerImpact', 'trust-graph-impact', 'certificate-impact'],
