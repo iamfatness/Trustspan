@@ -118,6 +118,15 @@ export function assertPilotIncidentResponse({ openingNotice, recoveryNotice, ack
   assert.ok(mitigationRecordedAt && mitigationRecordedBy, 'Pilot response verification requires a recorded mitigation before recovery');
 }
 
+export function verifyRetainedIncidentResponse(pending, recovered) {
+  assert.deepEqual(recovered.events.slice(0, pending.events.length), pending.events,
+    'Recovery changed the signed pending incident timeline');
+  assert.deepEqual(recovered.checks.slice(0, pending.checks.length), pending.checks,
+    'Recovery changed the signed pending incident checkpoints');
+  const actions = new Set(recovered.actions.map(hash));
+  assert.ok(pending.actions.every(action => actions.has(hash(action))), 'Recovery omitted a signed pending incident response action');
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
     const { values, positionals: [report, verification, ...extra] } = parseArgs({ allowPositionals: true,

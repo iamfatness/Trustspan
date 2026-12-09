@@ -116,6 +116,7 @@ if (mode === 'enroll') {
   const pending = await request('health-export');
   assert.deepEqual(verifyTrustExport(pending, 'workflow-health', scope).incident, { id: payload.id, open: true });
   write('workflow-pending.json', pending);
+  write('workflow-pending-incident.json', await exportIncident(payload.id));
   await request('outcome', signWorkflowOutcome({ ...binding, operationSha256, eventSha256: hash({ operationSha256, source: 'checkout-ledger' }),
     observedAt: new Date().toISOString(), assertion: 'order-recorded', source: 'checkout-ledger', provenance: 'application',
     result: 'passed' }, application));

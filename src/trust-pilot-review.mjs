@@ -9,7 +9,7 @@ import { hash, identifier, releaseId, requireShape, sha256 } from './release-sta
 import { workflowCbomEvidenceKind } from './trust-cbom.mjs';
 import { verifyCbomCoverage, verifyWorkflowCbomEvidence } from './trust-cbom-coverage.mjs';
 import { reviewPilotConnectors, verifyPilotConnectorEntry } from './trust-discovery.mjs';
-import { assertPilotIncidentResponse, verifyIncidentMetrics } from './trust-incident-metrics.mjs';
+import { assertPilotIncidentResponse, verifyIncidentMetrics, verifyRetainedIncidentResponse } from './trust-incident-metrics.mjs';
 import { incidentWindowKind } from './trust-incident-window.mjs';
 import { incidentDestinationFingerprint, validateIncidentDestination } from './trust-notification-status.mjs';
 import { validateOutcomeRequirements } from './trust-outcomes.mjs';
@@ -710,12 +710,7 @@ export function verifyPilotReview(plan, {
         coordinatorBuild: approval?.coordinatorBuild }, scope, now);
     assert.ok(stillOpen.at <= recovered.outcome.observedAt && stillOpen.at <= closure.at,
       'Capture the pending incident response before the order acknowledgment and recovery');
-    assert.deepEqual(incident.events.slice(0, stillOpen.events.length), stillOpen.events,
-      'Recovery changed the signed pending incident timeline');
-    assert.deepEqual(incident.checks.slice(0, stillOpen.checks.length), stillOpen.checks,
-      'Recovery changed the signed pending incident checkpoints');
-    const actions = new Set(incident.actions.map(hash));
-    assert.ok(stillOpen.actions.every(action => actions.has(hash(action))), 'Recovery omitted a signed pending incident response action');
+    verifyRetainedIncidentResponse(stillOpen, incident);
     if (openingReceipts) {
       const retained = new Set(destinationDeliveries.opening.map(hash));
       assert.ok(openingReceipts.every(receipt => retained.has(hash(receipt))), 'Recovery omitted a signed opening delivery receipt');

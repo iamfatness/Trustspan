@@ -7,7 +7,7 @@ import { evidenceKeyId, openSignedEnvelope } from '../../src/operator-evidence.m
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash, requireShape, sha256 } from '../../src/release-state.mjs';
 import { verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
-import { assertPilotIncidentResponse, verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
+import { assertPilotIncidentResponse, verifyIncidentMetrics, verifyRetainedIncidentResponse } from '../../src/trust-incident-metrics.mjs';
 import { incidentBackupRouteId } from '../../src/trust-notification-status.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import routing from '../../fixtures/staging-incident-routing.v1.json' with { type: 'json' };
@@ -149,11 +149,34 @@ function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = fa
     assert.ok(confirmed[0].acceptedAt <= assignment.at && assignment.at <= accepted.acceptedAt && accepted.acceptedAt <= pending.at);
     handoffEvidence = { group: assignment.group.id, assignment: accepted, recovery: prove(notices[1]) };
   }
+  let pendingResponse;
+  if (drill.pendingIncident) {
+    const openMetrics = verifyIncidentMetrics(drill.pendingIncident, scope);
+    assertPilotIncidentResponse(openMetrics, { pending: true });
+    const { payload: open } = openSignedEnvelope(drill.pendingIncident, 'trust-incident', [scope.coordinator]);
+    assert.equal(open.id, incident.id);
+    assert.equal(open.workflow, pending.workflow);
+    assert.deepEqual(open.coordinatorBuild, pending.coordinatorBuild);
+    assert.ok(open.events.at(-1).open && pending.at <= open.at && open.at <= recovered.outcome.observedAt,
+      'Capture the signed response while the order is still pending');
+    const openingDelivery = report => report.deliveries.find(item => item.kind === notices[0]);
+    const deliveryId = confirmed[0].deliveryId;
+    const openingReceipt = openingDelivery(open)?.acceptedDestinations?.find(item => item.deliveryId === deliveryId);
+    const retainedReceipt = openingDelivery(incident)?.acceptedDestinations?.find(item => item.deliveryId === deliveryId);
+    assert.ok(openingReceipt, 'Pending response is missing the independently verified opening delivery');
+    assert.deepEqual(retainedReceipt, openingReceipt, 'Recovery changed the pending opening receipt');
+    if (handoff) assert.deepEqual(openMetrics.responseAssignments, metrics.responseAssignments,
+      'The assigned team must accept the handoff before the order acknowledgment');
+    verifyRetainedIncidentResponse(open, incident);
+    pendingResponse = { at: open.at, acknowledgedAt: openMetrics.acknowledgedAt, mitigationRecordedAt: openMetrics.mitigationRecordedAt,
+      openingDeliveryId: deliveryId, evidenceSha256: openMetrics.evidenceSha256 };
+  }
   return { workflow: incident.workflow, recoveryVerified: true, recoveryVerifiedAt: metrics.verifiedRecoveryAt,
     incident: incident.id, receiverPod, receipts: confirmed,
     ...(group !== 'checkout-support' && { openedAt: incident.events[0].at, path: affected.path.id, version: pending.version,
       policy: pending.policy, monitoringSince: pending.since }),
     operation: affected.operationSha256, build: pending.coordinatorBuild, cutoffNoticeTimingVerified: true,
+    ...(pendingResponse && { pendingResponse }),
     ...(backup && { retryIdVerified: true, rejections: rejections.length }),
     ...(handoffEvidence && { handoff: handoffEvidence }) };
 }
@@ -200,7 +223,7 @@ function verifyOwnershipChange(change, primary, fallback, scope, receiver, sourc
 function verify(packet, sourceRevision, flag) {
   assert.match(sourceRevision, /^[a-f0-9]{40}$/);
   assert.equal(packet.sourceRevision, sourceRevision);
-  assert.ok([1, 2, 3].includes(packet.schemaVersion));
+  assert.ok([1, 2, 3, 4].includes(packet.schemaVersion));
   const handoff = packet.schemaVersion >= 2;
   assert.ok(['owned-staging', 'fixture'].includes(packet.evidenceClass));
   if (flag || handoff) assert.ok(packet.fallback, 'Installed routing evidence must include the fallback drill');
@@ -215,6 +238,10 @@ function verify(packet, sourceRevision, flag) {
   }
   if (packet.schemaVersion >= 3 || flag === '--require-cbom-evidence') {
     assert.ok(packet.cbomEvidence, 'Installed staging evidence requires a bound workflow CBOM capture');
+  }
+  if (packet.schemaVersion >= 4 || flag === '--require-pending-response') {
+    assert.ok(packet.pendingIncident && packet.fallback?.pendingIncident && packet.ownershipChange?.pendingIncident,
+      'Installed routing evidence requires a signed pending response for each drill');
   }
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
@@ -314,7 +341,8 @@ async function captureConfirmedNotice(directory, requested, flag) {
 
 const [mode, file, source, flag, ...extra] = process.argv.slice(2);
 const flags = { wait: ['--backup', '--successor'], assemble: ['--fixture'],
-  verify: ['--require-fallback', '--require-ownership-change', '--require-handoff', '--require-incident-window', '--require-cbom-evidence'] };
+  verify: ['--require-fallback', '--require-ownership-change', '--require-handoff', '--require-incident-window',
+    '--require-cbom-evidence', '--require-pending-response'] };
 assert.ok(Object.hasOwn(flags, mode) && file && source && !extra.length && (!flag || flags[mode].includes(flag)),
   'Usage: node test/control/staging-incident-routing.mjs wait|assemble|verify input notice-kind-or-source-commit [mode flag]');
 if (mode === 'wait') {
@@ -335,15 +363,16 @@ if (mode === 'wait') {
     const incident = read(join(directory, 'workflow-recovered.json'));
     const { payload } = openSignedEnvelope(incident, 'trust-incident', [coordinator]);
     const collect = type => records.filter(record => record.kind === type && record.incident === payload.id).map(record => record.document);
-    return { incident, pending: read(join(directory, 'workflow-pending.json')), receipts: collect(acceptance), rejections: collect(rejection) };
+    return { incident, pending: read(join(directory, 'workflow-pending.json')),
+      pendingIncident: read(join(directory, 'workflow-pending-incident.json')), receipts: collect(acceptance), rejections: collect(rejection) };
   }
-  const packet = { schemaVersion: flag ? 2 : 3, evidenceClass: flag ? 'fixture' : 'owned-staging', sourceRevision: source, verification,
+  const packet = { schemaVersion: flag ? 2 : 4, evidenceClass: flag ? 'fixture' : 'owned-staging', sourceRevision: source, verification,
     receiverPublicKey, ...readCase(join(file, 'routing-primary')), fallback: readCase(join(file, 'routing-fallback')),
     incidentWindow: read(join(file, 'workflow-incident-window.json')),
     ...(!flag && { cbomEvidence: read(join(file, 'workflow-cbom-evidence.json')) }),
     ownershipChange: { ...readCase(file), refreshed: read(join(file, 'workflow-new-owner.json')),
       observations: records.filter(record => record.kind === ownership).map(record => record.document) } };
-  verify(packet, source, '--require-incident-window');
+  verify(packet, source, '--require-pending-response');
   console.log(JSON.stringify(packet));
 } else {
   console.log(JSON.stringify(verify(read(file === '-' ? 0 : file), source, flag)));
