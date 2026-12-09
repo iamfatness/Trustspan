@@ -563,7 +563,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           }
         }
         if (report.coverageWorkflows?.length) {
-          node(output, 'h4', report.coverageProtocol === 'ssh' ? 'Unknown SSH coverage' : 'Unknown TLS coverage');
+          const hasConsumerGaps = report.coverageWorkflows.some(item => item.gaps.some(gap => gap.consumer));
+          node(output, 'h4', hasConsumerGaps ? 'Unknown trust coverage' :
+            report.coverageProtocol === 'ssh' ? 'Unknown SSH coverage' : 'Unknown TLS coverage');
           for (const item of report.coverageWorkflows) {
             const group = node(output, 'details', '', 'trust-draft');
             node(group, 'summary', item.name);
@@ -573,7 +575,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
               const name = item.nodes.find(candidate => candidate.id === gap.node)?.name ?? 'Path ' + gap.path.slice(0, 12);
               const row = node(list, 'li', '', 'trust-path');
               node(row, 'strong', name + ' · ' + (gap.vantage ?? 'Default observer'));
-              node(row, 'p', gap.reason, 'meta');
+              node(row, 'p', [gap.reason, gap.owner?.name && 'Support group ' + gap.owner.name].filter(Boolean).join(' · '), 'meta');
             }
           }
         }

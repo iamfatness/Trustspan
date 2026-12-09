@@ -296,7 +296,7 @@ node test/control/verify-cohort-reload.mjs pinned-cohort-reload.json "$(cat SOUR
 node test/control/verify-cohort-reload.mjs unknown-predecessor-reload.json "$(cat SOURCE_COMMIT)"
 ```
 
-The second fixture also enrolls an external consumer without a declared predecessor or current runtime receipts. Both peers verify replacement and signed application recovery. The review keeps the external support group visible and holds on its Unknown exposure and replacement. The signed reverse-impact report also retains the consumer’s coverage gap when its application probe passes and when the queried certificate has zero confirmed consumers. [Consumer reload acceptance](must-have-features.md#p1--planned-cryptographic-change)
+The second fixture also enrolls an external consumer without a declared predecessor or current runtime receipts. Both peers verify replacement and signed application recovery. The review keeps the external support group visible and holds on its Unknown exposure and replacement. The signed reverse-impact report also retains the consumer’s coverage gap when its application probe passes and when the queried certificate has zero confirmed consumers. The target-wide graph also keeps the separately enrolled Returns workflow in Unknown trust coverage when its trust-store evidence is missing and the selected certificate is absent from that workflow’s graph. [Consumer reload acceptance](must-have-features.md#p1--planned-cryptographic-change)
 
 ### Verify manual pin refresh on the installed coordinator
 

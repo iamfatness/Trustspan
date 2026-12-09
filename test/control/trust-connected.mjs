@@ -2487,7 +2487,7 @@ try {
   function editGraphImpact(document, edit) {
     const { payload } = openSignedEnvelope(document, 'trust-graph-impact', [verifying.coordinator]);
     edit(payload.graph, payload.input, payload);
-    const { revision, at, name, configuration, evidenceSources, documents, ...projection } = payload.graph;
+    const { revision, at, name, configuration, evidenceSources, documents, consumerCoverageEvidence, ...projection } = payload.graph;
     payload.graph.revision = payload.input.revision = hash(projection);
     payload.result = traverseGraph(payload.graph, payload.input);
     return seal(payload, coordinator.privateKey);

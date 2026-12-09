@@ -250,7 +250,7 @@ try {
   memberEdge.to = member.id;
   memberEdge.id = hash({ from: memberEdge.from, to: memberEdge.to, relation: memberEdge.relation });
   memberEdge.sources = memberEdge.sources.filter(source => source.kind === 'consumer');
-  const { revision, at, name, configuration, evidenceSources, documents, ...projection } = forgedGraph.graph;
+  const { revision, at, name, configuration, evidenceSources, documents, consumerCoverageEvidence, ...projection } = forgedGraph.graph;
   forgedGraph.input.subject = member.id;
   forgedGraph.input.revision = forgedGraph.graph.revision = hash(projection);
   forgedGraph.result = traverseGraph(forgedGraph.graph, forgedGraph.input);

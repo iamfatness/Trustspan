@@ -7,7 +7,7 @@ import { validateTlsAnchorObservation } from './trust-bundles.mjs';
 import { hasHttpsEndpointPin, pathChecks, validateVantages, verifyHttpsEndpointPin, verifyLdapsAnchorEnrollment } from './trust-vantages.mjs';
 import { ldapsOperation } from './trust-ldaps.mjs';
 import { evaluateDecision, matchDecisionRule, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
-import { matchConsumer, validateConsumerEvidence } from './trust-consumers.mjs';
+import { matchConsumer, unknownConsumerImpact, validateConsumerEvidence, verifyConsumerReport } from './trust-consumers.mjs';
 import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
 import { sshKeyExchangeName, sshKeyExchangePurpose, sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { verifyPeerAssociation } from './trust-telemetry.mjs';
@@ -232,7 +232,48 @@ function tlsCoverageGaps(edges, httpsLocations, ldapsLocations, readProbe) {
 
 const tlsPurposeFields = { 'key-establishment': 'keyExchange', 'certificate-signature': 'signatureOid', 'cipher-suite': 'cipher' };
 
-function targetCoverageSubject(node, graph) {
+function graphConsumerSubject(node, graph) {
+  if (node.kind === 'certificate') return { kind: 'certificate', id: node.ref };
+  if (node.kind === 'bundle' || (node.kind === 'credential' && graph.edges.some(edge => edge.to === node.id &&
+    edge.relation === 'contains' && edge.sources.some(source => source.kind === 'consumer')))) {
+    return { kind: 'consumer-digest', id: node.ref };
+  }
+  return null;
+}
+
+function graphConsumerReport(graph, scope) {
+  const reference = graph.consumerCoverageSha256;
+  if (reference === undefined) {
+    assert.equal(graph.consumerCoverageEvidence, undefined, 'Consumer coverage requires a graph commitment');
+    return null;
+  }
+  const { payload } = openSignedEnvelope(graph.consumerCoverageEvidence, 'trust-consumer-report', [scope.coordinator]);
+  verifyConsumerReport(payload, scope);
+  for (const field of ['targetSha256', 'workflow', 'version', 'policy', 'at', 'maxAgeSeconds']) {
+    assert.equal(payload[field], graph[field], 'Consumer coverage differs from the signed graph ' + field);
+  }
+  assert.equal(payload.since, graph.monitoringSince, 'Consumer coverage belongs to another monitoring session');
+  assert.equal(hash(payload.consumers), reference, 'Consumer coverage differs from the graph revision');
+  return payload;
+}
+
+function graphConsumerGaps(graph, subject, report) {
+  if (!subject || !report) return [];
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  return report.consumers.flatMap(row => {
+    const consumer = unknownConsumerImpact(row, report, subject);
+    if (!consumer) return [];
+    const store = nodeId(added('trust-store', graph.workflow + ':' + consumer.id, consumer.id));
+    const edge = graph.edges.find(item => item.to === store && item.relation === 'loads-from' &&
+      item.sources.some(source => source.name === 'consumer-enrollment'));
+    const owner = nodes.get(edge?.from)?.owner ?? graph.owner;
+    return [{ node: nodes.has(store) ? store : null, path: consumer.path, vantage: consumer.observer, consumer,
+      owner, reason: 'Consumer trust material is Unknown' }];
+  });
+}
+
+function targetCoverageSubject(node, graph, includeConsumers) {
+  const consumer = includeConsumers && graphConsumerSubject(node, graph);
   if (node.kind === 'certificate') {
     const bundles = new Set(graph.nodes.filter(item => item.kind === 'bundle').map(item => item.id));
     const isCa = graph.edges.some(edge => edge.to === node.id && edge.sources.some(source => {
@@ -240,9 +281,9 @@ function targetCoverageSubject(node, graph) {
       if (edge.relation === 'issued-by') return source.kind === 'mtls';
       return edge.relation === 'contains' && bundles.has(edge.from) && ['consumer', 'consumer-declaration'].includes(source.kind);
     }));
-    return isCa ? { purpose: 'trust-anchor' } : null;
+    return isCa || consumer ? { ...(isCa && { purpose: 'trust-anchor' }), ...(consumer && { consumer }) } : null;
   }
-  if (node.kind !== 'algorithm') return null;
+  if (node.kind !== 'algorithm') return consumer ? { consumer } : null;
   const [purpose, family, parameter] = node.ref.split(':');
   if (purpose === sshKeyExchangePurpose && typeof family === 'string' && sshKeyExchangeName.test(family) && parameter === undefined) {
     return { purpose };
@@ -259,6 +300,8 @@ function tlsSelectionKnown(transport, subject) {
 
 function targetCoverageGaps(graph, subject, scope) {
   if (!subject) return [];
+  const consumerGaps = subject.consumer ? graphConsumerGaps(graph, subject.consumer, graphConsumerReport(graph, scope)) : [];
+  if (!subject.purpose) return consumerGaps;
   const ssh = subject.purpose === sshKeyExchangePurpose;
   const missing = ssh ? 'No current verified SSH host observation' : 'No current accepted TLS observation';
   const unknownSelection = ssh ? 'The signed probe did not identify the SSH key exchange' : subject.purpose === 'trust-anchor' ?
@@ -298,7 +341,7 @@ function targetCoverageGaps(graph, subject, scope) {
   }
   return [...paths.values()].flatMap(locations => [...locations.values()]
     .filter(gap => gap.reason !== null)
-    .map(gap => ({ ...gap, reason: gap.reason ?? missing })));
+    .map(gap => ({ ...gap, reason: gap.reason ?? missing }))).concat(consumerGaps);
 }
 
 function coverageRecord(graph, action) {
@@ -560,6 +603,7 @@ export class TrustGraph {
     }
     const consumerState = workflow.consumers ? this.trust.consumers.assess(workflow, scope, workflow.policy, 'live', now,
       workflow.monitoringSince ?? '', {}, true) : [];
+    const hasConsumerCoverage = consumerState.length && workflow.policy && workflow.monitoringSince;
     for (const consumer of consumerState) {
       const { rule, stages } = consumer;
       const item = paths.get(rule.path);
@@ -708,11 +752,13 @@ export class TrustGraph {
       gaps: [...gaps.filter(gap => !gap.node || nodeIds.has(gap.node)), ...algorithms, ...anchors,
         ...delegatedIdentityGaps(delegatedEnrollments, selected), ...graphNodes.filter(node => node.ownershipIssue).map(ownershipGap)],
       tlsAlgorithmGaps: algorithms, tlsTrustAnchorGaps: anchors,
+      ...(hasConsumerCoverage && { consumerCoverageSha256: hash(consumerState) }),
       truncated: selected.length !== edges.size || peers.some(source => source.truncated) };
     const revision = hash(published);
     const retained = new Set([...sources.flatMap(source => [source.receipt, source.completeReceipt]),
       ...selected.flatMap(edge => edge.sources.flatMap(source => [source.reference, source.probe]))]);
     return { ...published, revision, at: context.at, name: workflow.name, configuration: config,
+      ...(includeEvidence && hasConsumerCoverage && { consumerCoverageEvidence: this.trust.consumerReport(target, id, now).evidence }),
       ...(includeEvidence && { evidenceSources: sources, documents: Object.fromEntries([...proof].filter(([id]) => retained.has(id))) }) };
   }
 
@@ -726,7 +772,8 @@ export class TrustGraph {
     const result = traverseGraph(graph, input);
     if (input.scope === 'target') {
       assert.equal(input.direction, 'consumers', 'Target-wide graph queries trace consumers');
-      const subject = targetCoverageSubject(result.subject, graph);
+      const includeConsumers = state.workflows.some(workflow => workflow.policy && workflow.consumers?.length);
+      const subject = targetCoverageSubject(result.subject, graph, includeConsumers);
       const records = [{ graph, input, result }];
       const coverageCandidates = [];
       let candidateEdges = 0;
@@ -776,7 +823,8 @@ export class TrustGraph {
       const queryMeasurement = { elapsedMicros: Math.round((performance.now() - started) * 1000),
         ...queryGraphSize(included.map(record => record.graph), scanned) };
       const payload = { schemaVersion: 1, kind: 'trust-target-graph-impact', targetSha256: graph.targetSha256, at: graph.at, input,
-        scanned, truncated, records, queryMeasurement, ...(subject && { coverageRecords }) };
+        scanned, truncated, records, queryMeasurement, ...(subject && { coverageRecords }),
+        ...(subject?.consumer && { includeConsumerCoverage: true }) };
       return { revision: graph.revision, scanned, truncated, queryMeasurement, workflows: records.map(({ graph, result }) => ({
         ...result, name: graph.name, nodes: graph.nodes, edges: graph.edges, revision: graph.revision,
       })), ...(subject && { coverageWorkflows }), ...(subject?.purpose === sshKeyExchangePurpose && { coverageProtocol: 'ssh' }),
@@ -787,7 +835,11 @@ export class TrustGraph {
     const coordinatorBuild = this.trust.coordinatorBuild;
     const evidence = seal({ schemaVersion: 1, kind: 'trust-graph-impact', graph, input, result, at: graph.at, queryMeasurement,
       ...(coordinatorBuild && { coordinatorBuild }) }, scope.privateKey);
-    return { ...result, revision: graph.revision, queryMeasurement, evidence };
+    const subject = input.direction === 'consumers' && graphConsumerSubject(result.subject, graph);
+    const coverage = subject ? graphConsumerGaps(graph, subject, graphConsumerReport(graph, scope)) : [];
+    return { ...result, revision: graph.revision, queryMeasurement, evidence,
+      ...(coverage.length && { coverageWorkflows: [{ workflow: graph.workflow, name: graph.name,
+        revision: graph.revision, owner: graph.owner, nodes: graph.nodes, gaps: coverage }] }) };
   }
 }
 
@@ -809,8 +861,11 @@ export function verifyTargetGraphImpact(payload, scope) {
   const tlsGaps = [];
   const ownershipGaps = [];
   const coverageWorkflows = [];
-  const subject = Object.hasOwn(payload, 'coverageRecords') ? targetCoverageSubject(payload.records[0].result.subject, payload.records[0].graph) : null;
-  if (Object.hasOwn(payload, 'coverageRecords')) assert.ok(subject, 'Coverage-only records require a TLS algorithm, CA, or SSH key exchange query');
+  const subject = Object.hasOwn(payload, 'coverageRecords') ? targetCoverageSubject(payload.records[0].result.subject,
+    payload.records[0].graph, payload.includeConsumerCoverage === true) : null;
+  if (Object.hasOwn(payload, 'includeConsumerCoverage')) assert.ok(payload.includeConsumerCoverage === true && subject?.consumer,
+    'Consumer coverage requires a supported trust material query');
+  if (Object.hasOwn(payload, 'coverageRecords')) assert.ok(subject, 'Coverage-only records require a supported trust query');
   function verifyRecord(item) {
     assert.ok(!workflows.has(item.graph.workflow), 'The graph report repeats a workflow');
     workflows.add(item.graph.workflow);
@@ -861,7 +916,7 @@ function sourceStatus(latest, deadline, now) {
 export function verifyGraphImpact(payload, scope) {
   if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
   const { graph, input, result } = payload;
-  const { revision, at, name, configuration, evidenceSources, documents, ...projection } = graph;
+  const { revision, at, name, configuration, evidenceSources, documents, consumerCoverageEvidence, ...projection } = graph;
   assert.equal(graph.targetSha256, scope.selected.targetSha256);
   assert.equal(graph.at, payload.at);
   assert.equal(hash(projection), revision);
@@ -1332,6 +1387,9 @@ export function verifyGraphImpact(payload, scope) {
       'Graph omitted a declared relationship');
   }
   assert.deepEqual(result, traverseGraph(graph, input), 'Graph traversal differs from the signed dependency snapshot');
+  const consumerReport = graphConsumerReport(graph, scope);
+  const consumerGaps = input.direction === 'consumers' ?
+    graphConsumerGaps(graph, graphConsumerSubject(result.subject, graph), consumerReport) : [];
   verifyQueryMeasurement(payload.queryMeasurement, [graph], 1);
   const matchesByConfidence = { confirmed: 0, potential: 0, unknown: 0 };
   for (const match of result.matches) matchesByConfidence[match.confidence]++;
@@ -1352,6 +1410,7 @@ export function verifyGraphImpact(payload, scope) {
     ...(graph.tlsAlgorithmGaps && { tlsAlgorithmGaps: graph.tlsAlgorithmGaps }),
     ...(graph.tlsTrustAnchorGaps && { tlsTrustAnchorGaps: graph.tlsTrustAnchorGaps }),
     ...(ownershipGaps.length && { ownershipGaps }),
+    ...(consumerGaps.length && { consumerCoverageGaps: consumerGaps }),
     ...(staleDiscovery && { discoveryCoverage: graph.discoveryHealth.coverage }),
     ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }) };
 }

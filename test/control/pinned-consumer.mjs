@@ -14,6 +14,7 @@ import { hash } from '../../src/release-state.mjs';
 import { runtimeConsumerEvents } from '../../src/trust-consumer-collector.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { impactReport } from '../../src/trust-impact.mjs';
+import { TrustGraph } from '../../src/trust-graph.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
@@ -169,6 +170,7 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
   assert.equal(states[2].consumerProgress.find(row => row.id === 'settlement-pin').after.applicationOutcome.proof.operationSha256,
     order.operationSha256);
   let unknownOnlyImpact;
+  let graphImpact;
   if (unknownPredecessor) {
     const unresolved = states[2].consumerProgress.find(row => row.id === 'external-pin');
     assert.equal(unresolved.previousImpact, 'unknown');
@@ -191,9 +193,39 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
     const alone = verifyTrustExport(unknownOnlyImpact, 'trust-impact', scope);
     assert.equal(alone.workflows, 0);
     assert.equal(alone.unknownConsumerCoverage, 1);
+    const returnsEntry = { id: 'entry:returns', name: 'Returns client' };
+    const support = { id: 'returns-team', name: 'Returns support' };
+    const returns = { id: 'returns-service', name: 'Returns service', ci: { id: 'returns-ci', support, owner: support } };
+    const returnsPath = { id: hash({ from: returnsEntry.id, to: returns.id }), from: returnsEntry, to: returns, sources: ['configured-entry'] };
+    const returnsWorkflow = { id: 'returns', name: 'Returns', entry: returns, edges: [returnsPath] };
+    const view = topology.map(target);
+    const workflows = [...view.workflows, returnsWorkflow];
+    const discovered = trust.discover(target, { workflows, unmatched: [] }, clock);
+    const { version } = trust.confirm(target, returnsWorkflow.id, 'fixture-operator', { snapshot: hash(discovered),
+      requiredPaths: [returnsPath.id], successCriterion: 'Return recorded', maxAgeSeconds: 120,
+      consumers: [{ id: 'returns-pin', path: returnsPath.id, vantage: null, store: 'certificate-pin', refresh: 'manual',
+        issuer: null, distribution: null, runtime: null }] }, clock);
+    trust.monitor(target, returnsWorkflow.id, 'fixture-operator', { version, policy }, clock);
+    const typed = new TrustGraph(trust, { map: () => ({ ...view, workflows }) });
+    const snapshot = typed.view(target, workflowId, clock);
+    assert.equal(typed.view(target, workflowId, clock + 1, true).revision, snapshot.revision);
+    const certificate = snapshot.nodes.find(node => node.kind === 'certificate' && node.ref === replacement.fingerprint);
+    const query = { revision: snapshot.revision, subject: certificate.id, direction: 'consumers', action: 'revoke' };
+    const local = typed.report(target, workflowId, query, clock);
+    assert.equal(verifyTrustExport(local.evidence, 'trust-graph-impact', scope).consumerCoverageGaps[0].consumer.id, 'external-pin');
+    graphImpact = typed.report(target, workflowId, { ...query, scope: 'target' }, clock).evidence;
+    const targetReview = verifyTrustExport(graphImpact, 'trust-target-graph-impact', scope);
+    assert.equal(targetReview.matched, 1);
+    const returnsGap = targetReview.coverageWorkflows.find(item => item.workflow === 'returns').gaps[0];
+    assert.equal(returnsGap.consumer.id, 'returns-pin');
+    assert.equal(returnsGap.owner.id, 'returns-team');
+    const { payload: changed } = openSignedEnvelope(graphImpact, 'trust-target-graph-impact', [scope.coordinator]);
+    changed.coverageRecords[0].graph.consumerCoverageEvidence = changed.records[0].graph.consumerCoverageEvidence;
+    assert.throws(() => verifyTrustExport(seal(changed, scope.privateKey), 'trust-target-graph-impact', scope),
+      /Consumer coverage differs from the signed graph workflow/);
   }
   savePacket('pinned-consumer-cohort-reload', { plan, awaitingReload, failed, pending, completed, differentOrder, expiredHealth,
-    ...(unknownPredecessor && { unknownConsumer: 'external-pin', unknownOnlyImpact }) });
+    ...(unknownPredecessor && { unknownConsumer: 'external-pin', unknownOnlyImpact, graphImpact }) });
   console.log(unknownPredecessor ? 'Held with Unknown exposure for an enrolled consumer after its peers verified replacement.' :
     'Verified signed checkout outcomes for both replacement consumers and held on another order.');
 }
