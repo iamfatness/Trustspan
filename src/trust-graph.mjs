@@ -197,13 +197,18 @@ export function probeAlgorithms(transport) {
     .filter(([, name]) => name).map(([purpose, name]) => added('algorithm', purpose + ':' + name, name + ' · ' + purpose));
 }
 
-function tlsAlgorithmGaps(edges, httpsLocations, readProbe) {
-  const gaps = [];
+function tlsCoverageGaps(edges, httpsLocations, ldapsLocations, readProbe) {
+  const algorithms = [];
+  const anchors = [];
   for (const edge of edges) {
     if (edge.relation !== 'calls') continue;
     for (const source of edge.sources) {
       if (source.kind !== 'probe' || source.status !== 'observed') continue;
       const { transport } = readProbe(source.reference);
+      if (!transport?.trustAnchorSha256 && (transport || httpsLocations[source.path] || ldapsLocations[source.path])) {
+        anchors.push({ node: edge.to, source: 'TLS trust anchor', path: source.path, vantage: source.vantage,
+          evidenceSha256: source.reference, reason: 'The accepted TLS observation did not identify the CA' });
+      }
       if (!transport && !httpsLocations[source.path]) continue;
       const { keyExchange, signatureOid, publicKeyAlgorithm, rsaBits } = transport ?? {};
       const missing = [
@@ -212,11 +217,11 @@ function tlsAlgorithmGaps(edges, httpsLocations, readProbe) {
         !publicKeyAlgorithm && 'server public key algorithm',
         ['rsa', 'rsa-pss'].includes(publicKeyAlgorithm) && !rsaBits && 'RSA modulus size',
       ].filter(Boolean);
-      if (missing.length) gaps.push({ node: edge.to, source: 'TLS algorithms', path: source.path, vantage: source.vantage,
+      if (missing.length) algorithms.push({ node: edge.to, source: 'TLS algorithms', path: source.path, vantage: source.vantage,
         evidenceSha256: source.reference, reason: 'Unknown ' + missing.join(', ') });
     }
   }
-  return gaps;
+  return { algorithms, anchors };
 }
 
 const tlsPurposeFields = { 'key-establishment': 'keyExchange', 'certificate-signature': 'signatureOid', 'cipher-suite': 'cipher' };
@@ -654,7 +659,7 @@ export class TrustGraph {
       .filter(([, locations]) => hasHttpsEndpointPin(locations[0]?.endpoint)));
     const ldapsLocations = Object.fromEntries(Object.entries(workflow.vantages ?? {})
       .filter(([, locations]) => locations[0]?.endpoint?.operation === ldapsOperation));
-    const algorithmGaps = tlsAlgorithmGaps(selected, httpsLocations, reference => clientObservations.get(reference));
+    const { algorithms, anchors } = tlsCoverageGaps(selected, httpsLocations, ldapsLocations, reference => clientObservations.get(reference));
     const published = { targetSha256: context.targetSha256, workflow: id, version: workflow.version, policy: context.policy, root: rootId,
       maxAgeSeconds: workflow.maxAgeSeconds, monitoringSince: workflow.monitoringSince ?? null,
       ...(Object.keys(httpsLocations).length && { requiredHttpsLocations: httpsLocations }),
@@ -666,8 +671,8 @@ export class TrustGraph {
       owner: draft?.entry.ci?.support ?? workflow.entry.ci.support,
       nodes: [...nodes.values()].filter(node => nodeIds.has(node.id)).sort((a, b) => a.id.localeCompare(b.id)),
       edges: selected, sources: sources.map(({ receipt, completeReceipt, ...state }) => state),
-      gaps: [...gaps.filter(gap => !gap.node || nodeIds.has(gap.node)), ...algorithmGaps,
-        ...delegatedIdentityGaps(delegatedEnrollments, selected)], tlsAlgorithmGaps: algorithmGaps,
+      gaps: [...gaps.filter(gap => !gap.node || nodeIds.has(gap.node)), ...algorithms, ...anchors,
+        ...delegatedIdentityGaps(delegatedEnrollments, selected)], tlsAlgorithmGaps: algorithms, tlsTrustAnchorGaps: anchors,
       truncated: selected.length !== edges.size || peers.some(source => source.truncated) };
     const revision = hash(published);
     const retained = new Set([...sources.flatMap(source => [source.receipt, source.completeReceipt]),
@@ -1202,10 +1207,14 @@ export function verifyGraphImpact(payload, scope) {
   }
   assert.deepEqual(graph.gaps.filter(gap => gap.source === 'delegated-identities'), delegatedIdentityGaps(delegatedEnrollments, graph.edges),
     'Delegated identity gaps differ from the signed verifier observations');
-  if (Object.hasOwn(graph, 'tlsAlgorithmGaps')) {
-    const expected = tlsAlgorithmGaps(graph.edges, httpsLocations, readProbe);
-    assert.deepEqual(graph.tlsAlgorithmGaps, expected, 'TLS algorithm gaps differ from signed client observations');
-    assert.deepEqual(graph.gaps.filter(gap => gap.source === 'TLS algorithms'), expected, 'TLS algorithm gaps are missing from the graph');
+  const hasAlgorithmCoverage = Object.hasOwn(graph, 'tlsAlgorithmGaps');
+  const hasAnchorCoverage = Object.hasOwn(graph, 'tlsTrustAnchorGaps');
+  if (hasAlgorithmCoverage || hasAnchorCoverage) {
+    const { algorithms, anchors } = tlsCoverageGaps(graph.edges, httpsLocations, ldapsLocations, readProbe);
+    if (hasAlgorithmCoverage) {
+      assert.deepEqual(graph.tlsAlgorithmGaps, algorithms, 'TLS algorithm gaps differ from signed client observations');
+      assert.deepEqual(graph.gaps.filter(gap => gap.source === 'TLS algorithms'), algorithms, 'TLS algorithm gaps are missing from the graph');
+    }
     if (!graph.truncated) {
       const checked = new Set();
       for (const edge of graph.edges) {
@@ -1217,12 +1226,20 @@ export function verifyGraphImpact(payload, scope) {
           const to = { kind: 'service', ref: source.toRef };
           const explains = id => reported.get(id)?.some(item => item.kind === 'probe' && item.reference === source.reference);
           assert.ok(explains(edgeId({ from, to, relation: 'calls' })), 'Graph omitted the path of a signed client observation');
+          if (hasAnchorCoverage && event.transport?.trustAnchorSha256) {
+            const anchor = { kind: 'certificate', ref: event.transport.trustAnchorSha256 };
+            assert.ok(explains(edgeId({ from, to: anchor, relation: 'trusts' })), 'Graph omitted a signed TLS trust anchor');
+          }
           for (const algorithm of probeAlgorithms(event.transport)) {
             assert.ok(explains(edgeId({ from: to, to: algorithm, relation: 'uses-algorithm' })),
               'Graph omitted a signed TLS algorithm observation');
           }
         }
       }
+    }
+    if (hasAnchorCoverage) {
+      assert.deepEqual(graph.tlsTrustAnchorGaps, anchors, 'TLS trust anchor gaps differ from signed client observations');
+      assert.deepEqual(graph.gaps.filter(gap => gap.source === 'TLS trust anchor'), anchors, 'TLS trust anchor gaps are missing from the graph');
     }
   }
   if (!graph.truncated) {
@@ -1265,6 +1282,7 @@ export function verifyGraphImpact(payload, scope) {
   return { kind: payload.kind, workflow: graph.workflow, revision, direction: input.direction, affected: result.matches.length,
     rootAffected: result.rootAffected, matchesByConfidence, workflowDependency, observedAlternatives, truncated: result.truncated, at,
     ...(graph.tlsAlgorithmGaps && { tlsAlgorithmGaps: graph.tlsAlgorithmGaps }),
+    ...(graph.tlsTrustAnchorGaps && { tlsTrustAnchorGaps: graph.tlsTrustAnchorGaps }),
     ...(staleDiscovery && { discoveryCoverage: graph.discoveryHealth.coverage }),
     ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }) };
 }

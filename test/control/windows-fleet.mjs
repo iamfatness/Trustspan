@@ -393,9 +393,9 @@ try {
     const graphPayload = openSignedEnvelope(graphEvidence, 'trust-graph-impact', [scope.coordinator]).payload;
     const edge = graphPayload.graph.edges.find(item => item.to === subject.id && item.relation === 'trusts');
     assert.ok(edge.sources.some(source => source.status === 'observed' && source.fromRef === entry.id && source.vantage === 'west'));
+    const graphRevision = ({ revision, at, name, configuration, evidenceSources, documents, ...projection }) => hash(projection);
     delete graphPayload.graph.requiredLdapsLocations;
-    const { revision: originalRevision, at: graphAt, name, configuration, evidenceSources, documents, ...projection } = graphPayload.graph;
-    graphPayload.graph.revision = graphPayload.input.revision = hash(projection);
+    graphPayload.graph.revision = graphPayload.input.revision = graphRevision(graphPayload.graph);
     assert.throws(() => verifyTrustExport(seal(graphPayload, scope.privateKey), 'trust-graph-impact', scope), /enrolled LDAPS observer/);
     const impact = impactReport(trust, topology, target, { kind: 'certificate', id: anchor.sha256 }, at).evidence;
     assert.equal(verifyTrustExport(impact, 'trust-impact', scope).observed, 2);
@@ -460,10 +460,25 @@ try {
     gap.value = 'observed';
     assert.throws(() => verifyCbomCoverage(signCbom(altered, scope, unpinnedInventory.mtlsReceipts, undefined, binding), unpinnedHealth, scope),
       /Invalid CBOM TLS trust anchor coverage/);
+    const unpinnedView = graph.view(target, workflow.id, unpinnedAt);
+    const unpinnedGraph = graph.report(target, workflow.id, { revision: unpinnedView.revision, subject: subject.id,
+      direction: 'consumers', action: 'revoke' }, unpinnedAt).evidence;
+    const unpinnedGraphReview = verifyTrustExport(unpinnedGraph, 'trust-graph-impact', scope);
+    assert.deepEqual(unpinnedGraphReview.tlsTrustAnchorGaps.map(gap => gap.vantage), ['east']);
+    const alteredGraph = openSignedEnvelope(unpinnedGraph, 'trust-graph-impact', [scope.coordinator]).payload;
+    alteredGraph.graph.tlsTrustAnchorGaps = [];
+    alteredGraph.graph.revision = alteredGraph.input.revision = graphRevision(alteredGraph.graph);
+    assert.throws(() => verifyTrustExport(seal(alteredGraph, scope.privateKey), 'trust-graph-impact', scope),
+      /TLS trust anchor gaps differ from signed client observations/);
+    const omitted = openSignedEnvelope(unpinnedGraph, 'trust-graph-impact', [scope.coordinator]).payload;
+    omitted.graph.edges = omitted.graph.edges.filter(item => item.id !== edge.id);
+    omitted.graph.revision = omitted.input.revision = graphRevision(omitted.graph);
+    assert.throws(() => verifyTrustExport(seal(omitted, scope.privateKey), 'trust-graph-impact', scope), /Graph omitted a signed TLS trust anchor/);
     if (process.env.TRUSTSPAN_LDAPS_WORKFLOW_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_LDAPS_WORKFLOW_EVIDENCE, JSON.stringify({
       source: 'Disposable LDAP response fixture using actual TLS, two signed client locations and a pinned endpoint',
       evidenceClass: 'fixture', sourceRevision: process.env.GITHUB_SHA ?? null,
-      verification, missing, trustBroken, operationFailed, recovered, graph: graphEvidence, impact, cbom, transition, unpinnedHealth, unpinnedCbom,
+      verification, missing, trustBroken, operationFailed, recovered, graph: graphEvidence, impact, cbom, transition,
+      unpinnedHealth, unpinnedCbom, unpinnedGraph,
     }, null, 2) + '\n');
   } finally {
     await new Promise(resolve => directoryServer.close(resolve));
