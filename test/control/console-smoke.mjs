@@ -2044,21 +2044,27 @@ try {
   const tlsGraph = await fetch(graphUrl, { headers: { authorization: 'Bearer ' + roles.operator } }).then(response => response.json());
   const tlsSubject = { kind: 'algorithm', ref: 'server-public-key:rsa:2048', name: 'rsa:2048 · server-public-key',
     id: hash({ kind: 'algorithm', ref: 'server-public-key:rsa:2048' }) };
+  const sshSubject = { kind: 'algorithm', ref: 'ssh-key-establishment:curve25519-sha256', name: 'curve25519-sha256 · ssh-key-establishment',
+    id: hash({ kind: 'algorithm', ref: 'ssh-key-establishment:curve25519-sha256' }) };
   const gateway = tlsGraph.nodes.find(node => node.ref === entry.id);
   const returnsGateway = { id: hash('browser returns gateway'), name: 'Partner returns gateway' };
   const coveragePath = hash('browser returns path');
   const tlsFixture = '**/graph?workflow=checkout';
   const tlsResults = '**/graph-impact?workflow=checkout';
-  await page.route(tlsFixture, route => route.fulfill({ json: { ...tlsGraph, nodes: [...tlsGraph.nodes, tlsSubject] } }));
+  await page.route(tlsFixture, route => route.fulfill({ json: { ...tlsGraph, nodes: [...tlsGraph.nodes, tlsSubject, sshSubject] } }));
   await page.route(tlsResults, async route => {
-    assert.equal(route.request().postDataJSON().subject, tlsSubject.id);
-    assert.equal(route.request().postDataJSON().scope, 'target');
-    return route.fulfill({ json: { scanned: 2, workflows: [{ name: 'Checkout', subject: tlsSubject, direction: 'consumers',
+    const { subject, scope } = route.request().postDataJSON();
+    assert.ok([tlsSubject.id, sshSubject.id].includes(subject));
+    assert.equal(scope, 'target');
+    const ssh = subject === sshSubject.id;
+    return route.fulfill({ json: { scanned: 2, ...(ssh && { coverageProtocol: 'ssh' }),
+      workflows: [{ name: 'Checkout', subject: ssh ? sshSubject : tlsSubject, direction: 'consumers',
       nodes: tlsGraph.nodes, edges: tlsGraph.edges, gaps: [], alternatives: [], rootAffected: true,
       matches: [{ node: gateway, owner: tlsGraph.owner, ownerSource: 'workflow', route: [], confidence: 'confirmed' }] }],
     coverageWorkflows: [{ workflow: 'returns', name: 'Returns and partner refunds', owner: { name: 'Returns support' },
       nodes: [returnsGateway], gaps: [{ node: returnsGateway.id, path: coveragePath, vantage: 'west-client',
-        reason: 'No current accepted TLS observation' }] }], evidence: JSON.parse(readFileSync(await targetRecord.path(), 'utf8')) } });
+        reason: ssh ? 'No current verified SSH host observation' : 'No current accepted TLS observation' }] }],
+    evidence: JSON.parse(readFileSync(await targetRecord.path(), 'utf8')) } });
   });
   await page.getByRole('button', { name: 'Reload graph' }).click();
   await page.getByLabel('Start at', { exact: true }).selectOption(tlsSubject.id);
@@ -2081,6 +2087,14 @@ try {
     });
   }
   await page.getByLabel('Trace', { exact: true }).selectOption('dependencies');
+  assert.equal(await unknownTls.count(), 0);
+  await page.getByLabel('Start at', { exact: true }).selectOption(sshSubject.id);
+  await page.getByLabel('Trace', { exact: true }).selectOption('consumers');
+  await page.getByLabel('Search scope', { exact: true }).selectOption('target');
+  await page.getByRole('button', { name: 'Trace trust relationships' }).click();
+  await page.getByRole('heading', { name: 'Unknown SSH coverage' }).waitFor();
+  await returnsCoverage.press('Enter');
+  await page.getByText('No current verified SSH host observation', { exact: true }).waitFor();
   assert.equal(await unknownTls.count(), 0);
   await page.unroute(tlsFixture);
   await page.unroute(tlsResults);

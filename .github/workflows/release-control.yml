@@ -55,6 +55,10 @@ jobs:
             (.delivery.recipientGroupsConfirmed | length) == 1'
           jq -c '.targetUserCaImpact' "$TRUSTSPAN_SSH_HOST_CA_EVIDENCE" > "$RUNNER_TEMP/ssh-impact.json"
           node src/trust-verify.mjs trust-target-graph-impact "$RUNNER_TEMP/ssh-impact.json" "$RUNNER_TEMP/ssh-verification.json"
+          for state in missing unattributed different rejected matching; do
+            jq -ec --arg state "$state" '.targetExchangeImpact[$state]' "$TRUSTSPAN_SSH_HOST_CA_EVIDENCE" > "$RUNNER_TEMP/ssh-exchange-impact.json"
+            node src/trust-verify.mjs trust-target-graph-impact "$RUNNER_TEMP/ssh-exchange-impact.json" "$RUNNER_TEMP/ssh-verification.json"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-ssh-workflow

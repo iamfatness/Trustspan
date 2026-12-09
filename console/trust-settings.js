@@ -563,7 +563,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           }
         }
         if (report.coverageWorkflows?.length) {
-          node(output, 'h4', 'Unknown TLS coverage');
+          node(output, 'h4', report.coverageProtocol === 'ssh' ? 'Unknown SSH coverage' : 'Unknown TLS coverage');
           for (const item of report.coverageWorkflows) {
             const group = node(output, 'details', '', 'trust-draft');
             node(group, 'summary', item.name);
