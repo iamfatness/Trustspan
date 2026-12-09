@@ -13,9 +13,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { inventoryStatement } from '../../src/release-inventory.mjs';
 import { observeAdmission, signArtifactManifest } from '../../src/release-artifacts.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
-import { digest, evidenceKeyId, measurement, nonce, seal, target } from '../../src/operator-evidence.mjs';
+import { digest, evidenceKeyId, measurement, nonce, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { signDecision } from '../../src/trust-decisions.mjs';
+import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { dnsChangeApproval } from '../../src/trust-dns-actions.mjs';
 import { dnsPolicy } from '../../src/trust-dns.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
@@ -3592,8 +3593,15 @@ try {
     action: previousVerifier.action, purpose: 'operation', observedAt, eventSha256: hash('console unavailable event'), result: 'unverified',
     reason: 'source-unavailable', credentialSha256: hash('console unknown credential'), issuerSha256: null, audienceSha256: null,
     tokenSignatureAlgorithm: null }, verifierObserver.privateKey);
+  await wait(5);
   const recordedUnavailable = await send('operator', 'verifier', unavailableReceipt);
   assert.equal(recordedUnavailable.status, 200, await recordedUnavailable.text());
+  const outcomeRequirement = federationSetup.outcomes[edges[0].id];
+  const delayedOutcome = signWorkflowOutcome({ ...unavailableBinding, source: outcomeRequirement.source,
+    assertion: outcomeRequirement.assertion, provenance: outcomeRequirement.provenance, observedAt,
+    eventSha256: hash('console application receipt'), result: 'unverified' }, outcomeObserver.privateKey);
+  const recordedOutcome = await send('operator', 'outcome', delayedOutcome);
+  assert.equal(recordedOutcome.status, 200, await recordedOutcome.text());
   const transitionTopology = await fetch(base + topologyAPI, { headers: { authorization: 'Bearer ' + roles.operator } })
     .then(response => response.json());
   const dnsConfig = transitionTopology.corrections.find(item => item.kind === 'dns' && item.value.path === edges[0].id).value.config;
@@ -3608,6 +3616,21 @@ try {
   const timedProbe = federationCheck(unavailableBinding);
   const observedUnavailable = await send('operator', 'check', timedProbe);
   assert.equal(observedUnavailable.status, 200, await observedUnavailable.text());
+  await openView(page, 'Trust health');
+  await page.getByText(/^Application outcome received · /u).waitFor();
+  await page.getByText('Verifier decision · unverified · checkout-verifier', { exact: true }).click();
+  await page.getByText(/^Verifier decision received · /u).waitFor({ state: 'visible' });
+  const timedHealthDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download live workflow evidence' }).first().click();
+  const timedHealth = JSON.parse(readFileSync(await (await timedHealthDownload).path(), 'utf8'));
+  const timedHealthScope = verificationScope(verification);
+  verifyTrustExport(timedHealth, 'workflow-health', timedHealthScope);
+  const timedHealthPayload = openSignedEnvelope(timedHealth, 'workflow-health', [timedHealthScope.coordinator]).payload;
+  const timedCheck = timedHealthPayload.paths.find(path => path.path.id === edges[0].id).locations.find(check => check.vantage === 'east-client');
+  assert.equal(timedCheck.outcome.observedAt, observedAt);
+  assert.equal(timedCheck.decisions[0].observedAt, observedAt);
+  assert.ok(timedCheck.outcome.receivedAt > observedAt && timedCheck.decisions[0].receivedAt > observedAt);
+  await openView(page, 'Trust setup');
   await wait(5);
   assert.equal((await send('operator', 'check', federationCheck({ ...unavailableBinding, operationSha256: hash('console missing verifier') }))).status, 200);
   await settingsView.selectOption('transitions');
