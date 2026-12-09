@@ -9,6 +9,7 @@ import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
 import { cbomReference, inventoryCbom, signCbom } from '../src/trust-cbom.mjs';
 import { verifyCbomCoverage } from '../src/trust-cbom-coverage.mjs';
+import { signDecision } from '../src/trust-decisions.mjs';
 import { createFederatedAccessVerifier } from '../src/trust-federated-access.mjs';
 import { verifyFederatedCache } from '../src/trust-federated-cache.mjs';
 import { federatedVerifierRef, TrustGraph } from '../src/trust-graph.mjs';
@@ -93,7 +94,7 @@ try {
     outcomes: { [path.id]: outcome, [controlPath.id]: outcome } }, now);
   const policy = hash('checkout policy');
   trust.monitor(target, target, 'operator', { version, policy }, now);
-  const returnsRule = { ...rule, source: 'returns-gateway', retiredCredentialSha256: null };
+  const returnsRule = { ...rule, source: 'returns-gateway' };
   const returnsObserver = { id: 'returns-west', signer: evidenceKeyId(probe.publicKey) };
   const returnsVersion = trust.confirm(target, 'returns', 'operator', { snapshot: hash(trust.snapshot(target)), requiredPaths: [returnsPath.id],
     maxAgeSeconds: 60, successCriterion: 'Return accepted', decisions: { [returnsPath.id]: returnsRule },
@@ -112,6 +113,23 @@ try {
   assert.deepEqual(initialIssuerReview.workflowDependencies.map(item => item.confidence), ['unknown', 'unknown']);
   assert.deepEqual(initialIssuerReview.coverageWorkflows.map(item => item.gaps[0].path), [path.id, returnsPath.id]);
   assert.ok(initialIssuerReview.coverageWorkflows.every(item => item.gaps[0].evidenceSha256 === null));
+  const retirementReport = (queryScope = 'target') => {
+    const graph = trust.graph.view(target, target, clock);
+    const subject = graph.nodes.find(node => node.kind === 'credential' && node.ref === retiredCredentialSha256);
+    assert.ok(subject, 'The enrolled retired credential should be searchable before an operation');
+    return trust.graph.report(target, target, { subject: subject.id, action: 'revoke', direction: 'consumers',
+      scope: queryScope, revision: graph.revision }, clock).evidence;
+  };
+  const configuredRetirement = retirementReport();
+  const configuredRetirementReview = verifyTrustExport(configuredRetirement, 'trust-target-graph-impact', scope, new Map(), clock);
+  assert.equal(configuredRetirementReview.matched, 2);
+  const configuredChecks = configuredRetirementReview.retirementControls[0].checks;
+  assert.deepEqual(configuredChecks.map(check => [check.path, check.status, check.evidenceSha256]), [[path.id, 'unknown', null]]);
+  const [returnsCheck] = configuredRetirementReview.retirementControls.find(workflow => workflow.workflow === 'returns').checks;
+  assert.equal(returnsCheck.path, returnsPath.id);
+  assert.equal(returnsCheck.vantage, returnsObserver.id);
+  assert.equal(returnsCheck.owner.id, returnsOwner.id);
+  assert.equal(returnsCheck.status, 'unknown');
   const transitionEnd = now + 200;
   const transitionFrom = new Date(now).toISOString();
   const transitionTo = new Date(transitionEnd).toISOString();
@@ -313,11 +331,33 @@ try {
   acknowledge('restored-payment', enrollment);
   assert.ok(health().incident.open);
   const awaitingRetirement = snapshot();
+  const waitingRetiredCredential = retirementReport();
+  const waitingRetiredReview = verifyTrustExport(waitingRetiredCredential, 'trust-target-graph-impact', scope, new Map(), clock);
+  assert.equal(waitingRetiredReview.retirementControls[0].checks[0].status, 'unknown');
   await negativeControl('restored-payment');
   const recovered = health().incident;
   assert.equal(recovered.open, false);
   const report = trust.exportIncident(target, target, recovered.id, clock);
   const recoveredHealth = snapshot();
+  const rejectedRetiredCredential = retirementReport();
+  const rejectedRetiredReview = verifyTrustExport(rejectedRetiredCredential, 'trust-target-graph-impact', scope, new Map(), clock);
+  const [retiredRejection] = rejectedRetiredReview.retirementControls[0].checks;
+  assert.equal(retiredRejection.status, 'rejected');
+  assert.equal(rejectedRetiredReview.retirementControls.find(workflow => workflow.workflow === 'returns').checks[0].status, 'unknown');
+  const closure = health().health.paths.find(item => item.path.id === path.id);
+  assert.equal(retiredRejection.evidenceSha256, hash(closure.decisions.find(record => record.purpose === 'retirement').evidence));
+  assert.equal(retiredRejection.probeSha256, hash(closure.evidence));
+  const forgedRetirement = openSignedEnvelope(retirementReport('workflow'), 'trust-graph-impact', [coordinator.publicKey]).payload;
+  const wrongOperation = forgedRetirement.graph.edges.flatMap(edge => edge.sources).find(source => source.kind === 'probe' && source.path === controlPath.id);
+  const forgedControl = forgedRetirement.graph.edges.flatMap(edge => edge.sources).find(source => source.kind === 'retired-credential-check');
+  forgedControl.probe = wrongOperation.reference;
+  const {
+    revision: retiredRevision, at: retiredAt, name: retiredName, configuration: retiredConfig, evidenceSources: retiredSources,
+    documents: retiredDocuments, ...retiredProjection
+  } = forgedRetirement.graph;
+  forgedRetirement.graph.revision = forgedRetirement.input.revision = hash(retiredProjection);
+  assert.throws(() => verifyTrustExport(seal(forgedRetirement, coordinator.privateKey), 'trust-graph-impact', scope, new Map(), clock),
+    /Credential control differs from its probe operationSha256/);
   const recoveredCbom = inventory();
   assert.equal(operationDecision(verifyCbomCoverage(recoveredCbom, recoveredHealth, scope, clock), path.id).tokenSignatureAlgorithm, 'ES256');
   assert.equal(verifyTrustExport(report, 'trust-incident', scope, new Map(), clock).recoveryVerified, true);
@@ -365,7 +405,7 @@ try {
   invalidTransition.cohorts.find(cohort => cohort.path === controlPath.id).samples.find(sample => sample.selection === 'rs256').selection = 'es256';
   assert.throws(() => verifyTrustExport(seal(invalidTransition, coordinator.privateKey), 'trust-transition', scope, new Map(), clock),
     /Transition selection differs from the signed verifier receipt/);
-  const settlementRule = { ...returnsRule, source: 'settlement-gateway', issuerSha256: null };
+  const settlementRule = { ...controlRule, source: 'settlement-gateway', issuerSha256: null };
   const settlementVersion = trust.confirm(target, 'settlement', 'operator', { snapshot: hash(trust.snapshot(target)),
     requiredPaths: [settlementPath.id], maxAgeSeconds: 60, successCriterion: 'Settlement accepted',
     decisions: { [settlementPath.id]: settlementRule } }, clock).version;
@@ -390,6 +430,19 @@ try {
   const settlementIssuer = issuerReport(controlIssuer);
   assert.ok(verifyTrustExport(settlementIssuer.evidence, 'trust-target-graph-impact', scope, new Map(), clock)
     .workflowDependencies.some(item => item.workflow === 'settlement' && item.confidence === 'confirmed'));
+  await submit(next, 'retirement-policy-violation', 200);
+  ++clock;
+  const failedControl = signDecision({ ...enrollment, source: rule.source, profile: rule.profile, action: rule.action,
+    operationSha256: hash('retirement-policy-violation'), eventSha256: hash('fixture unexpected predecessor acceptance'),
+    observedAt: date(), purpose: 'retirement', result: 'accepted', reason: 'authorized',
+    credentialSha256: retiredCredentialSha256, issuerSha256: rule.issuerSha256, audienceSha256: rule.audienceSha256 }, gateway.privateKey);
+  trust.observeDecision(target, target, failedControl, clock);
+  const acceptedRetiredCredential = retirementReport();
+  const acceptedRetiredReview = verifyTrustExport(acceptedRetiredCredential, 'trust-target-graph-impact', scope, new Map(), clock);
+  const [retiredAcceptance] = acceptedRetiredReview.retirementControls[0].checks;
+  assert.equal(retiredAcceptance.status, 'still-accepted');
+  assert.equal(retiredAcceptance.evidenceSha256, hash(failedControl));
+  assert.ok(health().incident.open);
   if (process.env.TRUSTSPAN_FEDERATED_ACCESS_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_FEDERATED_ACCESS_EVIDENCE,
     JSON.stringify({ source: 'Local access token issuer and loopback checkout gateway', verification, verifiedAt: date(), report }, null, 2) + '\n');
   if (process.env.TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE) {
@@ -407,6 +460,9 @@ try {
       issuerImpact: { configured: initialIssuer.evidence, stale: staleIssuer.evidence, control: controlIssuerImpact.evidence,
         awaitingOutcome: awaitingIssuer.evidence, confirmed: resolvedIssuer.evidence, returnsPath: returnsPath.id, returnsObserver: returnsObserver.id,
         unpinned: unpinnedIssuer.evidence, differentiated: differentiatedIssuer.evidence, settlement: settlementIssuer.evidence },
+      retiredCredentialImpact: { configured: configuredRetirement, waiting: waitingRetiredCredential,
+        rejected: rejectedRetiredCredential, stillAccepted: acceptedRetiredCredential, stillAcceptedHealth: snapshot(),
+        returnsPath: returnsPath.id, returnsObserver: returnsObserver.id },
       staleCbom, recoveredCbom, recoveredHealth, signatureTransition: transition.evidence, signatureTransitionApproval, signatureTransitionHealth,
     }, coordinator.privateKey);
     writeFileSync(process.env.TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');
@@ -418,6 +474,8 @@ try {
   const expiredAlternate = expiredSignatureReview.coverageWorkflows.find(item => item.workflow === 'returns').gaps[0];
   assert.equal(expiredAlternate.evidenceSha256, hash(returnsDecision.evidence));
   assert.equal(expiredAlternate.reason, 'No current accepted token signature observation');
+  const expiredRetirement = verifyTrustExport(retirementReport(), 'trust-target-graph-impact', scope, new Map(), clock);
+  assert.equal(expiredRetirement.retirementControls[0].checks[0].status, 'unknown');
   console.log('Verified a stale federated verifier, scoped CBOM and algorithm impact, a healthy control, and signed order recovery.');
 } finally {
   if (service) await new Promise(resolve => service.close(resolve));
