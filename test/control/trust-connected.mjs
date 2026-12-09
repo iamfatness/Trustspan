@@ -1865,18 +1865,22 @@ try {
     return payload.deliveries.some(delivery => delivery.kind === 'trust-incident-recovered' && delivery.deliveredAt) ? report : null;
   });
   assert.equal(verifyTrustExport(partnerRecovery, 'trust-incident', verifying).recoveryVerified, true);
-  const { payload: awaitingRecoveryNotice } = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]);
-  const queuedRecovery = awaitingRecoveryNotice.deliveries.find(delivery => delivery.kind === 'trust-incident-recovered');
-  queuedRecovery.attempts = 0;
-  queuedRecovery.deliveredAt = null;
-  delete queuedRecovery.confirmedAt;
-  delete queuedRecovery.acceptedDestinations;
-  delete queuedRecovery.routeStates;
+  function withoutDeliveryAcceptance(document, kind) {
+    const { payload } = openSignedEnvelope(document, 'trust-incident', [verifying.coordinator]);
+    const queued = payload.deliveries.find(delivery => delivery.kind === kind);
+    queued.attempts = 0;
+    queued.deliveredAt = null;
+    delete queued.confirmedAt;
+    delete queued.acceptedDestinations;
+    delete queued.routeStates;
+    return seal(payload, coordinator.privateKey);
+  }
+  const awaitingRecoveryNotice = withoutDeliveryAcceptance(partnerRecovery, 'trust-incident-recovered');
   await assert.rejects(capturePilot('complete', { origin: base, token: reviewerAccess, enrollment: pilotEnrollment, authorization,
     preflights: pilotPreflights }, verifying, { prior: pendingCapture, fetcher: async url => {
     assert.equal(url.pathname, runtimePath + '/incident-export', 'Wait for delivery before collecting recovery evidence');
     assert.equal(url.searchParams.get('id'), incidentIdForPartner);
-    return Response.json(seal(awaitingRecoveryNotice, coordinator.privateKey));
+    return Response.json(awaitingRecoveryNotice);
   } }), /Wait for an approved destination to accept the recovery notice/);
   const recoveredRuntimeOperation = await reviewRuntimeOperation();
   assert.equal(recoveredRuntimeOperation.eventSha256, pendingRuntimeOperation.eventSha256);
@@ -2409,12 +2413,11 @@ try {
   assert.equal(pilotReview.pendingCoverage.workflowRevision, partnerWorkflow.version);
   assert.equal(pilotReview.pendingCoverage.missingEvidencePairs, 1);
   assert.deepEqual(pilotReview.incidentMetrics, measures);
-  const incidentWithoutOpeningNotice = seal({ ...recoveredPartner, deliveries: recoveredPartner.deliveries
-    .filter(delivery => delivery.kind !== 'trust-incident-opened') }, coordinator.privateKey);
+  const incidentWithoutOpeningNotice = withoutDeliveryAcceptance(partnerRecovery, 'trust-incident-opened');
   const reviewWithoutOpeningNotice = verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, recovery: incidentWithoutOpeningNotice }, verifying);
   assert.throws(() => verifyPilotReview(liveEnrollment, { ...liveReviewInputs, recovery: incidentWithoutOpeningNotice }, verifying),
     /requires a confirmed opening notice/);
-  assert.equal(reviewWithoutOpeningNotice.incidentMetrics.openingNotice, 'not-recorded');
+  assert.equal(reviewWithoutOpeningNotice.incidentMetrics.openingNotice, 'unconfirmed');
   assert.equal(reviewWithoutOpeningNotice.responseOperatorsVerified, true);
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.routingMs, null);
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.recoveryNotice, 'confirmed');
@@ -2424,8 +2427,7 @@ try {
   assert.deepEqual(responseReview, pilotReview);
   for (const [name, incident, diagnostic] of [
     ['opening', incidentWithoutOpeningNotice, /requires a confirmed opening notice/],
-    ['recovery', seal({ ...recoveredPartner, deliveries: recoveredPartner.deliveries
-      .filter(delivery => delivery.kind !== 'trust-incident-recovered') }, coordinator.privateKey), /requires a confirmed recovery notice/],
+    ['recovery', withoutDeliveryAcceptance(partnerRecovery, 'trust-incident-recovered'), /requires a confirmed recovery notice/],
     ...['acknowledged', 'mitigation'].map(type => [type, seal({ ...recoveredPartner,
       actions: recoveredPartner.actions.filter(action => action.type !== type),
     }, coordinator.privateKey), type === 'acknowledged' ? /requires a recorded acknowledgment/ : /requires a recorded mitigation/]),
