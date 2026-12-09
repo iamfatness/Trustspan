@@ -1687,6 +1687,48 @@ try {
   const signer = key => digest(createPublicKey(key).export({ type: 'spki', format: 'der' }));
   await page.getByLabel('Location and signing key digest, one pair per line').filter({ visible: true }).fill(
     'east-client=' + signer(observer.publicKey) + '\nwest-client=' + signer(partnerObserver.publicKey));
+  const httpsEndpoint = page.getByLabel('HTTPS endpoint for Checkout gateway', { exact: true });
+  const httpsObservers = page.getByText('Observer locations for Checkout gateway', { exact: true }).locator('..');
+  const beforeHttpsViewport = page.viewportSize();
+  await httpsEndpoint.fill('http://checkout.corp.example/orders');
+  await page.getByRole('button', { name: 'Confirm required paths' }).click();
+  await page.getByText('Enter an HTTPS URL without credentials or a fragment.', { exact: true }).waitFor();
+  const checkoutUrl = 'https://checkout.corp.example:8443/orders?mode=check';
+  await httpsEndpoint.fill(checkoutUrl);
+  const oldHttpsField = await httpsEndpoint.elementHandle();
+  const confirmPaths = () => page.waitForResponse(response => response.url().endsWith('/checkout/confirm') &&
+    response.request().method() === 'POST');
+  const savedHttps = confirmPaths();
+  await page.getByRole('button', { name: 'Confirm required paths' }).click();
+  const savedHttpsResponse = await savedHttps;
+  assert.equal(savedHttpsResponse.status(), 200);
+  assert.ok(!savedHttpsResponse.request().postData().includes(checkoutUrl), 'The request path and query are represented only by a digest');
+  const httpsPin = { hostname: 'checkout.corp.example', port: 8443, requestTargetSha256: digest('/orders?mode=check') };
+  assert.deepEqual((await savedHttpsResponse.json()).vantages[edges[0].id].map(location => location.endpoint), [httpsPin, httpsPin]);
+  await page.waitForFunction(element => !element.isConnected, oldHttpsField);
+  await page.locator('summary').getByText('Checkout', { exact: true }).click();
+  const keepEndpoint = page.getByRole('checkbox', { name: 'Keep enrolled HTTPS endpoint' }).filter({ visible: true });
+  await keepEndpoint.waitFor();
+  assert.equal(await keepEndpoint.isChecked(), true);
+  const keptHttps = confirmPaths();
+  const previousKeep = await keepEndpoint.elementHandle();
+  await page.getByRole('button', { name: 'Confirm required paths' }).click();
+  assert.deepEqual((await (await keptHttps).json()).vantages[edges[0].id][0].endpoint, httpsPin);
+  await page.waitForFunction(element => !element.isConnected, previousKeep);
+  await page.locator('summary').getByText('Checkout', { exact: true }).click();
+  await keepEndpoint.waitFor();
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.ok(await httpsObservers.evaluate(element => element.scrollWidth <= element.clientWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+      await httpsObservers.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-https-endpoint-' + width + '.png') });
+    }
+  }
+  await page.setViewportSize(beforeHttpsViewport);
+  await keepEndpoint.focus();
+  await page.keyboard.press('Space');
+  assert.equal(await keepEndpoint.isChecked(), false);
   const ldapsEndpoint = page.getByLabel('LDAPS endpoint for Checkout gateway', { exact: true });
   await ldapsEndpoint.fill('ldaps://dc.corp.example:3269');
   const oldLdapsField = await ldapsEndpoint.elementHandle();

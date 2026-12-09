@@ -1500,9 +1500,26 @@ function paintDraft(parent, row, draft) {
       list.placeholder = 'location=observer-key-digest';
       list.value = (confirmed?.vantages?.[edge.id] ?? []).map(observer => observer.id + '=' + observer.signer).join('\n');
       const endpoint = confirmed?.vantages?.[edge.id]?.[0]?.endpoint;
+      const enrolledHttps = endpoint?.requestTargetSha256 ? endpoint : null;
+      const https = field(locations, 'HTTPS endpoint for ' + edge.to.name, 'url', '');
+      https.placeholder = 'https://checkout.example/order-check';
+      https.required = false;
+      https.autocomplete = 'off';
+      https.addEventListener('input', () => https.setCustomValidity(''));
+      let keepHttps;
+      if (enrolledHttps) {
+        const hostname = enrolledHttps.hostname.includes(':') ? '[' + enrolledHttps.hostname + ']' : enrolledHttps.hostname;
+        put(locations, 'p', 'Enrolled HTTPS endpoint · ' + hostname + ':' + enrolledHttps.port +
+          ' · Request target ' + shortFingerprint(enrolledHttps.requestTargetSha256), 'meta');
+        const label = put(locations, 'label', '', 'trust-field');
+        keepHttps = put(label, 'input', '');
+        keepHttps.type = 'checkbox';
+        keepHttps.checked = true;
+        label.append(document.createTextNode(' Keep enrolled HTTPS endpoint'));
+      }
       const sshEnrolled = endpoint?.operation === 'ssh-user-certificate';
       const ldaps = field(locations, 'LDAPS endpoint for ' + edge.to.name, 'text',
-        endpoint && !sshEnrolled ? 'ldaps://' + endpoint.hostname + ':' + endpoint.port : '');
+        endpoint?.operation === 'ldaps-root-dse' ? 'ldaps://' + endpoint.hostname + ':' + endpoint.port : '');
       ldaps.placeholder = 'ldaps://dc.corp.example:636';
       const ssh = field(locations, 'SSH endpoint for ' + edge.to.name, 'text', sshEnrolled ? 'ssh://' + endpoint.hostname + ':' + endpoint.port : '');
       ssh.placeholder = 'ssh://gateway.corp.example:22';
@@ -1547,7 +1564,7 @@ function paintDraft(parent, row, draft) {
       verifier.open = Boolean(decision);
       const consumers = consumerFields(item, edge, (confirmed?.consumers ?? []).filter(rule => rule.path === edge.id));
       const telemetry = telemetryFields(item, edge, (confirmed?.telemetry ?? []).filter(rule => rule.path === edge.id));
-      required.push({ check, id: edge.id, list, ldaps, ssh, hostKey, hostCa, userCa, assertion, source, signer, provenance,
+      required.push({ check, id: edge.id, list, https, enrolledHttps, keepHttps, ldaps, ssh, hostKey, hostCa, userCa, assertion, source, signer, provenance,
         profile, action, verifierSource, verifierKey, issuer, audience, retired, consumers, telemetry });
     }
     name.append(document.createTextNode(edge.from.name + ' → ' + edge.to.name));
@@ -1565,13 +1582,15 @@ function paintDraft(parent, row, draft) {
   freshness.max = '86400';
   trustAction(form, 'Confirm required paths', async credential => {
     const included = required.filter(item => item.check.checked);
-    if (included.some(item => (item.ldaps.value.trim() || item.ssh.value.trim()) && !item.list.value.trim())) {
+    if (included.some(item => (item.https.value.trim() || item.keepHttps?.checked || item.ldaps.value.trim() || item.ssh.value.trim()) &&
+      !item.list.value.trim())) {
       throw new Error('Add at least one observer location for the endpoint.');
     }
-    const vantages = Object.fromEntries(included.filter(item => item.list.value.trim()).map(item => {
+    const vantages = Object.fromEntries(await Promise.all(included.filter(item => item.list.value.trim()).map(async item => {
+      const web = item.https.value.trim();
       const directory = item.ldaps.value.trim();
       const shell = item.ssh.value.trim();
-      if (directory && shell) throw new Error('Use a separate required path for each endpoint.');
+      if ([web, directory, shell].filter(Boolean).length > 1) throw new Error('Use a separate required path for each endpoint.');
       const hostKey = sshFingerprint(item.hostKey.value);
       const hostCa = sshFingerprint(item.hostCa.value);
       const userCa = sshFingerprint(item.userCa.value);
@@ -1582,16 +1601,17 @@ function paintDraft(parent, row, draft) {
         !['', '/'].includes(url.pathname))) {
         throw new Error('Use a URL with only a hostname and optional port.');
       }
-      const endpoint = url && { hostname: url.hostname.toLowerCase(), port: Number(url.port || (shell ? 22 : 636)),
+      const endpoint = url ? { hostname: url.hostname.toLowerCase(), port: Number(url.port || (shell ? 22 : 636)),
         operation: shell ? 'ssh-user-certificate' : 'ldaps-root-dse',
-        ...(shell && { ...(hostCa ? { hostCaSha256: hostCa } : { hostKeySha256: hostKey }), userCaSha256: userCa }) };
+        ...(shell && { ...(hostCa ? { hostCaSha256: hostCa } : { hostKeySha256: hostKey }), userCaSha256: userCa }) } :
+        web ? await httpsObserverEndpoint(item.https, item.enrolledHttps?.operation) : item.keepHttps?.checked ? item.enrolledHttps : null;
       const locations = item.list.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
         const [id, signer, ...extra] = line.split('=');
         if (!id || !signer || extra.length) throw new Error('Enter each observer as a location followed by = and its signing key digest.');
         return { id: id.trim(), signer: signer.trim(), ...(endpoint && { endpoint }) };
       });
       return [item.id, locations];
-    }));
+    })));
     const outcomes = Object.fromEntries(included.filter(item => [item.assertion, item.source, item.signer].some(field => field.value.trim()))
       .map(item => [item.id, { assertion: item.assertion.value.trim(), source: item.source.value.trim(),
         signer: item.signer.value.trim(), provenance: item.provenance.value }]));
@@ -1606,6 +1626,22 @@ function paintDraft(parent, row, draft) {
         consumers: (await Promise.all(included.map(item => item.consumers()))).flat(),
         telemetry: included.flatMap(item => item.telemetry()) }, workflowRoute);
   });
+}
+
+async function httpsObserverEndpoint(input, operation) {
+  let url;
+  try { url = new URL(input.value.trim()); } catch {}
+  if (!url || url.protocol !== 'https:' || url.username || url.password || url.hash) {
+    const message = 'Enter an HTTPS URL without credentials or a fragment.';
+    input.setCustomValidity(message);
+    input.reportValidity();
+    throw new Error(message);
+  }
+  if (!crypto.subtle) throw new Error('Open the console over HTTPS or loopback to enroll an HTTPS endpoint.');
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(url.pathname + url.search));
+  return { hostname: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port || 443),
+    requestTargetSha256: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join(''),
+    ...(operation && { operation }) };
 }
 
 function sshFingerprint(input) {

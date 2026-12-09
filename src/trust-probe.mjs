@@ -55,7 +55,8 @@ function tlsOptions(config) {
   return {
     minVersion: 'TLSv1.2',
     ...(ca && { ca }),
-    ...(pinned && { allowPartialTrustChain: true, rejectUnauthorized: true }),
+    ...(pinned && { allowPartialTrustChain: true }),
+    ...((pinned || config.bindEndpoint) && { rejectUnauthorized: true }),
     ...(config.crlFile && { crl: readFileSync(config.crlFile) }),
     ...(config.clientCertFile && { cert: readFileSync(config.clientCertFile), key: readFileSync(config.clientKeyFile) }),
   };
@@ -274,8 +275,10 @@ export async function runTrustProbe(config, dependencies) {
   assert.ok(!config.correlateOutcome || !config.operationSha256, 'Use a generated or a supplied operation reference');
   const operationSha256 = config.correlateOutcome ? randomBytes(32).toString('hex') : config.operationSha256;
   assert.ok(['live', 'rehearsal'].includes(config.lane), 'Choose the check lane');
+  assert.ok(config.bindEndpoint === undefined || typeof config.bindEndpoint === 'boolean', 'Choose whether to bind the HTTPS endpoint');
   if ([sshOperation, ldapsOperation].includes(config.operation)) {
     assert.ok(!Object.hasOwn(config, 'trustAnchorSha256'), 'Use TLS anchor evidence on an HTTPS workflow probe');
+    assert.ok(!config.bindEndpoint, 'Use HTTPS endpoint binding on an HTTPS workflow probe');
   }
   if (config.operation === sshOperation) {
     assert.ok(operationSha256 === undefined && !config.dns && !config.retiredChallenge,
@@ -316,6 +319,7 @@ export async function runTrustProbe(config, dependencies) {
   return seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: config.targetSha256, workflow: config.workflow,
     version: config.version, path: config.path, policy: config.policy, lane: config.lane, observedAt: new Date().toISOString(),
     ...result, endpoint: { hostname: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port || '443'),
+      ...(config.bindEndpoint && { requestTargetSha256: createHash('sha256').update(url.pathname + url.search).digest('hex') }),
       ...(config.operation && { operation: config.operation }) }, ...(retirement && { retirement }), ...(dns && { dns }),
     ...(config.vantage && { vantage: config.vantage }), ...(operationSha256 && { operationSha256 }) }, readFileSync(config.signingKeyFile));
 }

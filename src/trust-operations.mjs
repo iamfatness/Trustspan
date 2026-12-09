@@ -3,7 +3,8 @@ import { isIP } from 'node:net';
 import { matchesDnsPolicy, validateEffectiveCaa, validateZoneAudit } from './trust-dns.mjs';
 import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { checkStream, pathChecks, summaryState, validateVantages } from './trust-vantages.mjs';
+import { checkStream, hasHttpsEndpointPin, pathChecks, summaryState, validateHttpsEndpointPin, validateVantages,
+  verifyHttpsEndpointPin } from './trust-vantages.mjs';
 import { matchOutcomeRule, TrustOutcomes, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { matchDecisionRule, summarizeDecisions, TrustDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { matchConsumer, TrustConsumers, validateConsumerEvidence, validateConsumerRules } from './trust-consumers.mjs';
@@ -231,7 +232,8 @@ export class TrustOperations {
       paths, this.scope(target).trust.evidenceKeys, vantages, outcomes);
       if (Object.keys(decisions).length) record.decisions = decisions;
       for (const [path, locations] of Object.entries(vantages)) {
-        assert.ok(!locations[0].endpoint || (!outcomes[path] && !decisions[path]),
+        const endpoint = locations[0].endpoint;
+        assert.ok(!endpoint || hasHttpsEndpointPin(endpoint) || (!outcomes[path] && !decisions[path]),
           'Use a separate workflow path for correlated application or verifier checks');
       }
       const consumers = validateConsumerRules(Object.hasOwn(input, 'consumers') ? prepareConsumerBundles(input.consumers, prior?.consumers ?? []) :
@@ -273,7 +275,8 @@ export class TrustOperations {
       ...(Object.hasOwn(payload, 'vantage') ? ['vantage'] : []), ...(Object.hasOwn(payload, 'operationSha256') ? ['operationSha256'] : []),
       ...(Object.hasOwn(payload, 'endpoint') ? ['endpoint'] : []), ...(Object.hasOwn(payload, 'ssh') ? ['ssh'] : [])]);
     const ssh = payload.endpoint?.operation === sshOperation;
-    if (Object.hasOwn(payload, 'endpoint')) {
+    if (hasHttpsEndpointPin(payload.endpoint)) validateHttpsEndpointPin(payload.endpoint);
+    else if (Object.hasOwn(payload, 'endpoint')) {
       const { endpoint } = payload;
       requireShape(endpoint, ['hostname', 'port', ...(Object.hasOwn(endpoint, 'operation') ? ['operation'] : []),
         ...(ssh ? [Object.hasOwn(endpoint, 'hostCaSha256') ? 'hostCaSha256' : 'hostKeySha256', 'userCaSha256'] : [])]);
@@ -361,10 +364,11 @@ export class TrustOperations {
     assert.ok(workflow.paths.some(path => path.id === payload.path), 'Observation is outside required paths');
     const required = workflow.vantages?.[payload.path];
     if (ssh) assert.ok(required?.[0]?.endpoint?.operation === sshOperation, 'Enroll the SSH endpoint and fingerprints before submitting SSH checks');
+    const observer = required?.find(item => item.id === payload.vantage && item.signer === signer);
+    verifyHttpsEndpointPin(payload, signer, observer ?? required?.[0]);
     if (required) {
-      const observer = required.find(item => item.id === payload.vantage && item.signer === signer);
       assert.ok(observer, 'The check must be signed by the enrolled observer for this path and location');
-      if (observer.endpoint) assert.deepEqual(payload.endpoint, observer.endpoint, ssh ? 'The check must use the enrolled SSH endpoint' :
+      if (observer.endpoint && !hasHttpsEndpointPin(observer.endpoint)) assert.deepEqual(payload.endpoint, observer.endpoint, ssh ? 'The check must use the enrolled SSH endpoint' :
         observer.endpoint.operation === sshOperation ? 'The check must use the enrolled SSH endpoint' : 'The check must use the enrolled LDAPS endpoint');
     } else assert.ok(!Object.hasOwn(payload, 'vantage'), 'This path has no enrolled observer locations');
     const sources = Object.values(workflow.outcomes ?? {});
