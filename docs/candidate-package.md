@@ -24,7 +24,7 @@ The coordinator uses one writer and a Recreate rollout. Plan for a brief interru
 | --- | --- | --- |
 | [Checked-in evidence JSON](../site/evidence/) other than `https-pilot-v1.json`, and both [public demo JSON reports](../site/demo/) | Fixture | Local or CI-controlled workloads, identity providers, simulated provider APIs, and synthetic business outcomes. Real protocol handshakes inside these runs retain the fixture classification. |
 | `https-pilot-v1.json` | Owned staging | Requests to the project-controlled HTTPS test hostname. The upstream connection behind Cloudflare remains unknown. [HTTPS pilot report](../site/evidence/https-pilot-v1.json) |
-| `trustspan-release-evidence.zip` | Mixed | The numbered release-control histories use owned Kubernetes staging. The partner outage, delegated action, emergency rotation, artifact recovery, Linux process reload, negotiated TLS transition, federated verifier refresh, and graph source refresh reports use fixtures. |
+| `trustspan-release-evidence.zip` | Mixed | The numbered release-control histories use owned Kubernetes staging. The partner outage, delegated action, emergency rotation, artifact recovery, Linux process reload, negotiated TLS transition, federated verifier refresh, and graph source refresh reports use fixtures. The packaged SSH, LDAPS, and target-wide CA cases are also fixtures. |
 | `trustspan-rsa-evidence.zip` | Owned staging | Gateway workload and client observations from two independently provisioned Kubernetes clusters. |
 | Enterprise estate, notification and restore acceptance results | Fixture | Synthetic workloads and local receiver or browser tests. [Release acceptance record](next-major-release-plan.md#enterprise-operator-release-acceptance) |
 | Customer and tenant validation | Pending | The controlled pilot uses fixtures. External qualification requires a customer-owned target, scoped connector access and a workflow owner. |
@@ -195,6 +195,16 @@ node test/control/staging-incident-routing.mjs verify /path/to/staging-incident-
 ```
 
 The current verifier also matches the installed coordinator's signed incident window to all three opening and recovery records. For archived packets, use `--require-handoff`, `--require-ownership-change`, or `--require-fallback` according to the drills present. Omit the flag for primary-only archives.
+
+## Verify packaged SSH, LDAPS and CA evidence
+
+Newer candidates bundle `ssh-workflow.json`, `ssh-host-ca.json`, `ldaps-workflow.json`, and `target-ca-coverage.json` in `trustspan-release-evidence.zip`. After checking the package digests, use the extracted CLI to verify the fixture labels, source revision, and signed reports. The candidate workflow runs the same verifier with networking disabled during build and after extraction.
+
+~~~sh
+node test/control/verify-trust-impact-fixtures.mjs ../evidence "$(cat SOURCE_COMMIT)"
+~~~
+
+Use the directory where you extracted `trustspan-release-evidence.zip` in place of `../evidence`. The verifier checks SSH key exchange and advisory evidence, LDAPS recovery and trust-anchor coverage, and the matching and Unknown workflows in each target-wide impact query. [Validation matrix](trust-observability-support.md)
 
 ## Verify target-wide CA impact
 

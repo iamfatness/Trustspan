@@ -337,7 +337,7 @@ try {
   changed.paths[0].locations[0].ssh.userTrust = 'rejected';
   assert.throws(() => report({ report: seal(changed, coordinator.privateKey) }), /SSH evidence differs/);
   if (process.env.TRUSTSPAN_SSH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_SSH_EVIDENCE, JSON.stringify({
-    evidenceClass: 'fixture',
+    evidenceClass: 'fixture', sourceRevision: process.env.GITHUB_SHA ?? null,
     source: real ? 'Disposable OpenSSH user certificate authentication' : 'OpenSSH keys with simulated client diagnostics',
     verification, declared, hostRejected, userRejected, recovered,
     sshTransition: { report: sshTransition.evidence, health: sshHealth },
