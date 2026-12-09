@@ -21,10 +21,15 @@ export function discoveryCoverage({ refreshSeconds, snapshotAt, success, lastRes
   return { status: 'current', reason: null };
 }
 
+export function currentDiscoveryCoverage(health) {
+  return ['current', 'partial'].includes(health?.coverage?.status);
+}
+
 export function verifyDiscoveryHealth(payload, scope) {
   requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'at', 'refreshSeconds', 'snapshotAt',
     'success', 'failure', 'lastAttempt', 'lastResult', 'coverage',
     ...(Object.hasOwn(payload, 'configurationRevision') ? ['configurationRevision'] : []),
+    ...(Object.hasOwn(payload, 'configurationSha256') ? ['configurationSha256'] : []),
     ...(Object.hasOwn(payload, 'credentialsUnavailable') ? ['credentialsUnavailable'] : []),
     ...(Object.hasOwn(payload, 'coordinatorBuild') ? ['coordinatorBuild'] : [])]);
   const { at, refreshSeconds, snapshotAt, success, failure, lastAttempt, lastResult, coverage } = payload;
@@ -37,6 +42,10 @@ export function verifyDiscoveryHealth(payload, scope) {
   if (Object.hasOwn(payload, 'configurationRevision')) {
     assert.match(payload.configurationRevision, sha256);
     assert.notEqual(refreshSeconds, null, 'An integration revision requires an enrolled connection');
+  }
+  if (Object.hasOwn(payload, 'configurationSha256')) {
+    assert.match(payload.configurationSha256, sha256);
+    assert.notEqual(refreshSeconds, null, 'A discovery configuration digest requires an enrolled connection');
   }
   if (Object.hasOwn(payload, 'credentialsUnavailable')) {
     assert.ok(payload.credentialsUnavailable === true && refreshSeconds !== null, 'Credential availability requires an enrolled connection');

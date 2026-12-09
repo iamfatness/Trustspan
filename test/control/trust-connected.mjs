@@ -1475,6 +1475,7 @@ try {
     evidenceClass: partnerScenario.evidenceClass,
     requireCurrentOwnership: true,
     requireReviewedPaths: true,
+    requireDiscoveryCheckpoints: true,
     workflowOwner: ciId('order operations'),
     responseOperators: ['operator'],
     authorizationSha256: hash(partnerScenario),
@@ -1650,6 +1651,7 @@ try {
   assert.equal(baselineReview.stage, 'baseline');
   assert.equal(baselineReview.checkpointSha256, hash(baselineCapture));
   assert.equal(baselineReview.baseline.dependencies.connectorOriginsMatched, true);
+  assert.deepEqual(baselineReview.baseline.dependencies.discovery.coverage, { status: 'current', reason: null });
   assert.equal(baselineReview.currentOwnershipVerified, true);
   assert.equal(baselineReview.baseline.dependencies.pathReview.status, 'reviewed');
   assert.throws(() => runPilotCheckpointReview('pending', baselineCaptureFile));
@@ -1796,6 +1798,8 @@ try {
   assert.equal(pendingCapture.enrollmentSha256, hash(pilotEnrollment));
   const captureInput = { origin: base, token: reviewerAccess, enrollment: pilotEnrollment, authorization, preflights: pilotPreflights };
   const invalidPendingGraphs = [
+    [graph => { graph.discoveryHealth.configurationSha256 = hash('different configuration on the same origins'); },
+      /Connector discovery configuration changed after the approved baseline/],
     [graph => { graph.connectorOriginSha256.dynatrace = hash('another Dynatrace tenant'); },
       /Signed pilot graph connector origins differ from the reviewed preflights/],
     [graph => { graph.nodes.find(node => node.kind === 'service' && node.ref === partnerPath.to.id).owner.id = ciId('wrong support group'); },
@@ -1819,6 +1823,23 @@ try {
       fetcher: () => assert.fail('The saved invalid graph must stop capture before any coordinator request'),
     }), error);
   }
+  unavailableCmdb = true;
+  try {
+    assert.equal((await setup('discover', 'operator', {})).status, 202);
+    await until('ServiceNow failure during the pending order', async () => {
+      const view = await api('');
+      return view.discovery.coverage.status === 'stale' && view.discovery.coverage.reason === 'refresh-failed';
+    });
+    await assert.rejects(capturePilot('pending', captureInput, verifying, { prior: baselineCapture }),
+      /Refresh unverified connector discovery before capturing current pilot ownership/);
+  } finally {
+    unavailableCmdb = false;
+  }
+  assert.equal((await setup('discover', 'operator', {})).status, 202);
+  await until('current connector snapshot with sampled traces after ServiceNow recovers', async () => {
+    const view = await api('');
+    return view.discovery.coverage.status === 'partial' && view.discovery.coverage.reason === 'sampled';
+  });
   const { payload: openIncident } = openSignedEnvelope(pendingIncident, 'trust-incident', [verifying.coordinator]);
   const pendingReview = runPilotCheckpointReview('pending', pendingCaptureFile);
   assert.equal(pendingReview.checkpointSha256, hash(pendingCapture));
@@ -2074,7 +2095,8 @@ try {
       'pending-dependencies', 'pending-incident', 'recovery-dependencies']);
   }
   const pilotReviewer = key();
-  const receiptRequirements = { requireNoticeSequence: true, sourceCommit: expectedRevision ?? null, requireReviewedPaths: true };
+  const receiptRequirements = { requireNoticeSequence: true, sourceCommit: expectedRevision ?? null,
+    requireReviewedPaths: true, requireDiscoveryCheckpoints: true };
   const reviewReceipt = signPilotReviewReceipt(automatedBundle, verifying, pilotReviewer.privateKey, receiptRequirements);
   const handoffReviewReceipt = signPilotReviewReceipt(handoffBundle, verifying, pilotReviewer.privateKey, receiptRequirements);
   const verifyReceipt = (document, bundle, scope = verifying, reviewerKey = pilotReviewer.publicKey, requirements = receiptRequirements) =>
@@ -2145,7 +2167,7 @@ try {
   const pilotWindow = await partnerApi('incident-window?' + new URLSearchParams({
     from: openHealth(baselineHealth).at, to: measures.verifiedRecoveryAt,
   }));
-  const pilotSnapshots = { baseline: baselineHealth, pending: waitingForOrder, recovery: partnerRecovery,
+  const pilotSnapshots = { baseline: baselineHealth, baselineGraph, pending: waitingForOrder, recovery: partnerRecovery,
     graph: dependencyGraph, pendingGraph, incidentWindow: pilotWindow, preflights: pilotPreflights };
   const { payload: { enrollment: approvedPlan, evidenceClass, workflowOwner, authorizationSha256, approvedAt } } =
     openSignedEnvelope(pilotEnrollment, 'trust-pilot-enrollment', verifying.trust.approvalKeys);
@@ -2165,7 +2187,8 @@ try {
       fetcher: () => assert.fail('The live capture must require all saved checkpoints before requesting recovery'),
     }), error);
   }
-  const { responseOperators, requireCurrentOwnership: previousOwnershipRequirement, ...legacyLivePlan } = livePlan;
+  const { responseOperators, requireCurrentOwnership: previousOwnershipRequirement,
+    requireDiscoveryCheckpoints: previousDiscoveryRequirement, ...legacyLivePlan } = livePlan;
   assert.throws(() => approvePilotEnrollment(legacyLivePlan, approver.privateKey, verifying, Date.parse(approvedAt)),
     /requires approved response operators/);
   assert.throws(() => approvePilotEnrollment({ ...livePlan, responseOperators: ['operator', 'operator'] },
@@ -2246,7 +2269,8 @@ try {
     files('pilot-pending-graph.json', pendingGraph)];
   const fullReviewArgs = [...pilotReviewArgs, '--authorization', authorizationFile, ...preflightArgs,
     '--incident-window', files('pilot-incident-window.json', pilotWindow)];
-  const pilotReview = JSON.parse(execFileSync(process.execPath, fullReviewArgs, { encoding: 'utf8' }));
+  const baselineGraphArgs = ['--baseline-graph', files('baseline-graph.json', baselineGraph)];
+  const pilotReview = JSON.parse(execFileSync(process.execPath, [...fullReviewArgs, ...baselineGraphArgs], { encoding: 'utf8' }));
   assert.equal(pilotReview.connectorReview.captureVerified, true);
   assert.equal(pilotReview.connectorOriginsVerified, true);
   assert.deepEqual(pilotReview.partnerRelationship, { ...partnerRelationship, status: 'missing',
@@ -2258,7 +2282,6 @@ try {
   const liveEnrollmentFile = files('live-enrollment-scope-test.json', liveEnrollment);
   const liveReviewArgs = fullReviewArgs.map(file => file === enrollmentFile ? liveEnrollmentFile : file);
   liveReviewArgs.push('--require-live-evidence');
-  const baselineGraphArgs = ['--baseline-graph', files('baseline-graph.json', baselineGraph)];
   const pendingIncidentArgs = ['--pending-incident', files('pending-incident.json', pendingIncident)];
   for (const [args, error] of [
     [pendingIncidentArgs, /Live pilot verification requires the signed baseline dependency graph/],
@@ -2280,7 +2303,7 @@ try {
   assert.equal(implicitLiveReview.stdout, '');
   for (const [args, expected] of [
     [pilotReviewArgs, /requires --authorization and both connector reports/],
-    [fullReviewArgs, /requires a signed live-customer enrollment/],
+    [[...fullReviewArgs, ...baselineGraphArgs], /requires a signed live-customer enrollment/],
   ]) {
     const strictReview = spawnSync(process.execPath, [...args, '--require-live-evidence'], { encoding: 'utf8' });
     assert.equal(strictReview.status, 2);
@@ -2801,6 +2824,23 @@ try {
     assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, [key]: changed } }, verifying),
       /Signed pilot graph connector origins differ from the reviewed preflights/);
   }
+  const discoveryStages = [bundleReview.dependencyQueries.baseline.discovery, bundleReview.dependencyQueries.pending.discovery,
+    bundleReview.dependencyQueries.recovery.discovery, bundleReview.certificateImpact.discovery];
+  assert.ok(discoveryStages.every(stage => stage.configurationSha256 === discoveryStages[0].configurationSha256));
+  assert.deepEqual(discoveryStages[1].coverage, { status: 'partial', reason: 'sampled' });
+  assert.ok(discoveryStages[0].snapshotAt < discoveryStages[1].snapshotAt);
+  for (const key of ['baselineGraph', 'pendingGraph', 'graph', 'consumerImpact']) {
+    const document = editGraphImpact(bundle.evidence[key], graph => { delete graph.discoveryHealth; });
+    assert.ok(verifyTrustExport(document, 'trust-graph-impact', verifying));
+    assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, [key]: document } }, verifying),
+      /signed current connector discovery checkpoint/);
+  }
+  const driftedDiscovery = editGraphImpact(bundle.evidence.pendingGraph, graph => {
+    graph.discoveryHealth.configurationSha256 = hash('another connector configuration on the same origins');
+  });
+  assert.ok(verifyTrustExport(driftedDiscovery, 'trust-graph-impact', verifying));
+  assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, pendingGraph: driftedDiscovery } }, verifying),
+    /Connector discovery configuration changed after the approved baseline/);
   const pendingWithoutOrigins = editGraphImpact(pendingGraph, graph => { delete graph.connectorOriginSha256; });
   assert.throws(() => verifyPilotReview(liveEnrollment, { ...liveReviewInputs, pendingGraph: pendingWithoutOrigins }, verifying),
     /signed pilot graph is missing connector origin digests/);
@@ -2817,7 +2857,8 @@ try {
     });
   }
   const currentRelationship = { ...liveReviewInputs, preflights: observedPreflights,
-    graph: addCmdbPartner(dependencyGraph, partnerRelationship), pendingGraph: addCmdbPartner(pendingGraph, partnerRelationship) };
+    graph: addCmdbPartner(dependencyGraph, partnerRelationship), pendingGraph: addCmdbPartner(pendingGraph, partnerRelationship),
+    baselineGraph: addCmdbPartner(baselineGraph, partnerRelationship) };
   assert.deepEqual(verifyPilotReview(observedEnrollment, currentRelationship, verifying).partnerRelationship,
     { ...partnerRelationship, status: 'observed', provenance: 'servicenow' });
   assert.throws(() => verifyPilotReview(observedEnrollment, { ...currentRelationship,
@@ -2988,13 +3029,15 @@ try {
         evidenceClass: partnerScenario.evidenceClass, manifestSha256: hash(partnerScenario),
         sourceRevision: process.env.GITHUB_SHA ?? null, workflowRevision: partnerWorkflow.version,
         evidenceSha256: hash({ baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
-          pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights, partnerConsumerImpact, pilotIncidentWindow: pilotWindow }) }, coordinator.privateKey),
+          pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights, partnerConsumerImpact,
+          pilotIncidentWindow: pilotWindow, pilotBaselineGraph: baselineGraph }) }, coordinator.privateKey),
       verification, manifest: { workflow: partnerWorkflowId, version: partnerWorkflow.version, policy: partnerPolicy,
         paths: { gateway: gatewayPath.id, partner: partnerPath.id, control: controlPath.id, internal: internalPath.id },
         internalVantage, supportGroup: partnerOwner,
         outcome: partnerOutcome.assertion, verify: 'node src/trust-verify.mjs <kind> <report.json> <verification.json>' },
       baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
-      pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights, partnerConsumerImpact, pilotIncidentWindow: pilotWindow,
+      pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights, partnerConsumerImpact,
+      pilotIncidentWindow: pilotWindow, pilotBaselineGraph: baselineGraph,
     }, null, 2) + '\n');
   }
 

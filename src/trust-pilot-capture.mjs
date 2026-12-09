@@ -7,7 +7,7 @@ import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, requireShape, sha256 } from './release-state.mjs';
 import { verifyWorkflowCbomEvidence } from './trust-cbom-coverage.mjs';
-import { createPilotReviewBundle, pilotDestinationReceipts, pilotPathCheck, pilotWorkflowRoute,
+import { assertPilotDiscoveryContinuity, createPilotReviewBundle, pilotDestinationReceipts, pilotPathCheck, pilotWorkflowRoute,
   verifyPilotBaselineGraph, verifyPilotCheckpointOwnership, verifyPilotConnectorPaths, verifyPilotControlCheckpoint, verifyPilotEnrollment,
   verifyPilotGraphEndpoints, verifyPilotPendingGraph, verifyPilotPendingIncident } from './trust-pilot-review.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
@@ -73,6 +73,7 @@ function captureChecks(reviewed, scope) {
   function verifyPendingCaptureGraph(query, initial, health, baselineDependencies) {
     if (coordinatorBuild) assert.deepEqual(query.coordinatorBuild, coordinatorBuild, 'Graph differs from the approved coordinator build');
     const dependencies = verifyPilotPendingGraph(query, initial, health, reviewed, approvedOrder?.to);
+    assertPilotDiscoveryContinuity(baselineDependencies?.discovery, dependencies.dependencies.discovery);
     if (enrollment.manualDependency && baselineDependencies) {
       assert.equal(dependencies.declarationSha256, baselineDependencies.declarationSha256,
         'The same signed partner declaration must cover the pending order and baseline');

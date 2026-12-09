@@ -11,7 +11,7 @@ import { matchConsumer, unknownConsumerImpact, validateConsumerEvidence, verifyC
 import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
 import { sshKeyExchangeName, sshKeyExchangePurpose, sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { verifyPeerAssociation } from './trust-telemetry.mjs';
-import { discoveryHealthKind, verifyDiscoveryHealth } from './trust-discovery-health.mjs';
+import { currentDiscoveryCoverage, discoveryHealthKind, verifyDiscoveryHealth } from './trust-discovery-health.mjs';
 import { reviewedWorkflowPaths } from './trust-topology.mjs';
 import { validateCurrentOwnership } from './trust-discovery.mjs';
 import graphSourceSchema from './trust-graph-source.v1.schema.json' with { type: 'json' };
@@ -132,8 +132,8 @@ function verifyReviewedGraphPathStates(graph) {
   assert.deepEqual(states, reviewedGraphPathStates(Object.fromEntries(details), graph), 'Reviewed graph path states differ from signed graph coverage');
 }
 
-const discoveryIsUnverified = health => Boolean(health?.snapshotAt &&
-  ['stale', 'unknown', 'unconfigured'].includes(health.coverage.status));
+const discoveryIsUnverified = health => Boolean(health && (health.refreshSeconds !== null || health.snapshotAt) &&
+  !currentDiscoveryCoverage(health));
 const discoveryGap = root => ({ node: root, source: 'discovery', reason: 'The retained connector topology is unverified' });
 const ownershipGapReasons = {
   'ambiguous-ci': 'Multiple ServiceNow CIs match this service. Routing uses the workflow support group.',
@@ -1052,7 +1052,7 @@ export class TrustGraph {
       ...(Object.keys(retirementEnrollments).length && { retirementEnrollments }),
       ...(topology.connectorOriginSha256 && { connectorOriginSha256: topology.connectorOriginSha256 }),
       ...(traceCoverage && { traceCoverage }),
-      ...(staleDiscovery && { discoveryHealth }),
+      ...((staleDiscovery || currentDiscoveryCoverage(discoveryHealth)) && { discoveryHealth }),
       owner: draft?.entry.ci?.support ?? workflow.entry.ci.support,
       nodes: graphNodes, edges: selected, sources: sources.map(({ receipt, completeReceipt, ...state }) => state),
       gaps: [...gaps.filter(gap => !gap.node || nodeIds.has(gap.node)), ...algorithms, ...anchors,
@@ -1367,8 +1367,13 @@ export function verifyGraphImpact(payload, scope) {
   if (graph.discoveryHealth) {
     verifyDiscoveryHealth({ ...graph.discoveryHealth, schemaVersion: 1, kind: discoveryHealthKind,
       targetSha256: graph.targetSha256, at }, scope);
-    assert.ok(staleDiscovery, 'Retained discovery health must describe the unverified topology');
-    assert.ok(graph.gaps.some(gap => hash(gap) === hash(discoveryGap(graph.root))), 'Retained discovery gap is missing');
+    if (currentDiscoveryCoverage(graph.discoveryHealth)) {
+      const { snapshotAt, success } = graph.discoveryHealth;
+      assert.deepEqual(graph.traceCoverage ?? null, success.traceGap ? { status: 'unknown', reason: success.traceGap, at: snapshotAt } : null,
+        'Graph trace coverage differs from the recorded connector refresh');
+    } else assert.ok(staleDiscovery, 'Retained discovery health must describe the graph topology');
+    assert.equal(graph.gaps.some(gap => hash(gap) === hash(discoveryGap(graph.root))), staleDiscovery,
+      'Graph discovery gap differs from the retained connector coverage');
   }
   assert.ok(Number.isSafeInteger(graph.maxAgeSeconds) && graph.maxAgeSeconds >= 60 && graph.maxAgeSeconds <= 86400);
   if (graph.policy !== null) {
@@ -1965,7 +1970,7 @@ export function verifyGraphImpact(payload, scope) {
       { issuerCoverageGaps: federationCoverage } : { audienceCoverageGaps: federationCoverage })),
     ...(bindings.length && { federation: [{ workflow: graph.workflow, name, bindings }] }),
     ...(retirementChecks.length && { retirementControls: [{ workflow: graph.workflow, name, checks: retirementChecks }] }),
-    ...(staleDiscovery && { discoveryCoverage: graph.discoveryHealth.coverage }),
+    ...(graph.discoveryHealth && { discoveryCoverage: graph.discoveryHealth.coverage }),
     ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }),
     ...(coordinatorBuild && { coordinatorBuild }) };
 }

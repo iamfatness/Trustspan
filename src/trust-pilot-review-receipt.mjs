@@ -13,7 +13,9 @@ const defaults = { requireLiveEvidence: false, requireNoticeSequence: false, sou
 
 function validateRequirements(requirements) {
   const scopeRequirement = Object.hasOwn(requirements, 'requireReviewedPaths') ? ['requireReviewedPaths'] : [];
-  requireShape(requirements, ['requireLiveEvidence', 'requireNoticeSequence', 'sourceCommit', ...scopeRequirement]);
+  const discoveryRequirement = Object.hasOwn(requirements, 'requireDiscoveryCheckpoints') ? ['requireDiscoveryCheckpoints'] : [];
+  requireShape(requirements, ['requireLiveEvidence', 'requireNoticeSequence', 'sourceCommit', ...scopeRequirement, ...discoveryRequirement]);
+  if (discoveryRequirement.length) assert.equal(typeof requirements.requireDiscoveryCheckpoints, 'boolean');
   if (scopeRequirement.length) assert.equal(typeof requirements.requireReviewedPaths, 'boolean');
   assert.equal(typeof requirements.requireLiveEvidence, 'boolean');
   assert.equal(typeof requirements.requireNoticeSequence, 'boolean');
@@ -27,6 +29,11 @@ function receiptFor(bundle, scope, key, requirements, signedAt) {
     'The pilot reviewer requires a separate signing key');
   const review = verifyPilotReviewBundle(bundle, scope, requirements.requireLiveEvidence, Date.parse(signedAt));
   if (requirements.requireReviewedPaths) assertReviewedPilotPaths(review.pathReview);
+  if (requirements.requireDiscoveryCheckpoints) {
+    const { baseline, pending, recovery } = review.dependencyQueries;
+    assert.ok(baseline?.discovery && pending?.discovery && recovery.discovery && review.certificateImpact?.discovery,
+      'Pilot review requires verified connector discovery at every graph checkpoint');
+  }
   assert.ok(review.recoveryVerifiedAt <= signedAt && review.cbomCoverage.at <= signedAt && review.certificateImpact.at <= signedAt,
     'The reviewer receipt must follow the completed pilot evidence');
   if (requirements.requireNoticeSequence) assert.equal(review.noticeSequenceVerified, true,
@@ -62,6 +69,8 @@ export function verifyPilotReviewReceipt(document, bundle, scope, reviewerPublic
   if (expected.requireLiveEvidence) assert.equal(requirements.requireLiveEvidence, true, 'The receipt did not require live-customer evidence');
   if (expected.requireNoticeSequence) assert.equal(requirements.requireNoticeSequence, true, 'The receipt did not require signed notice sequencing');
   if (expected.requireReviewedPaths) assert.equal(requirements.requireReviewedPaths, true, 'The receipt did not require reviewed workflow paths');
+  if (expected.requireDiscoveryCheckpoints) assert.equal(requirements.requireDiscoveryCheckpoints, true,
+    'The receipt did not require connector discovery checkpoints');
   if (expected.sourceCommit !== null) assert.equal(requirements.sourceCommit, expected.sourceCommit,
     'The receipt did not require the expected coordinator source commit');
   const { payload: replayed, review } = receiptFor(bundle, scope, key, requirements, payload.signedAt);
@@ -73,20 +82,21 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   try {
     const { positionals, values } = parseArgs({ allowPositionals: true, options: {
       'require-live-evidence': { type: 'boolean' }, 'require-notice-sequence': { type: 'boolean' },
-      'require-reviewed-paths': { type: 'boolean' }, 'source-commit': { type: 'string' },
+      'require-reviewed-paths': { type: 'boolean' }, 'require-discovery-checkpoints': { type: 'boolean' }, 'source-commit': { type: 'string' },
     } });
     const [mode, ...files] = positionals;
     assert.ok((mode === 'sign' && files.length === 3) || (mode === 'verify' && files.length === 4),
       'Usage: node src/trust-pilot-review-receipt.mjs sign bundle.json verification.json reviewer-private.pem [requirements]\n' +
       '       node src/trust-pilot-review-receipt.mjs verify bundle.json verification.json receipt.json reviewer-public.pem [requirements]\n' +
-      'Requirements: --require-live-evidence --require-notice-sequence --require-reviewed-paths --source-commit COMMIT');
+      'Requirements: --require-live-evidence --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit COMMIT');
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
     const [bundleFile, verificationFile, receiptOrKey, publicKey] = files;
     const bundle = read(bundleFile);
     const scope = verificationScope(read(verificationFile));
     const requirements = { requireLiveEvidence: values['require-live-evidence'] ?? false,
       requireNoticeSequence: values['require-notice-sequence'] ?? false, sourceCommit: values['source-commit'] ?? null,
-      ...(values['require-reviewed-paths'] && { requireReviewedPaths: true }) };
+      ...(values['require-reviewed-paths'] && { requireReviewedPaths: true }),
+      ...(values['require-discovery-checkpoints'] && { requireDiscoveryCheckpoints: true }) };
     const result = mode === 'sign'
       ? signPilotReviewReceipt(bundle, scope, readFileSync(receiptOrKey, 'utf8'), requirements)
       : verifyPilotReviewReceipt(read(receiptOrKey), bundle, scope, readFileSync(publicKey, 'utf8'), requirements);
