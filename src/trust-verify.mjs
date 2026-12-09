@@ -26,7 +26,7 @@ import { verifyCbom } from './trust-cbom.mjs';
 import { consumerAssociation, consumerOutcomeBlocker, unknownConsumerImpact, verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
 import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest, rotationExposures,
   rolloutProbeReceiptHoldReason, verifyRotationAuthorization, waveEvidenceHoldReason } from './trust-emergency.mjs';
-import { completionConsumerOutcomeHold, completionHoldId, completionReceiptHold, measureWaveHold, measureWavePaths,
+import { completionConsumerOutcomeHold, completionHoldId, completionReceiptHold, completionTransitionHold, measureWaveHold, measureWavePaths,
   unresolvedWaveConsumers } from './trust-wave-hold.mjs';
 import { validateTelemetryRules, verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
 import { graphSourceReceiptKind, verifyGraphImpact, verifyGraphSourceReceipt, verifyTargetGraphImpact } from './trust-graph.mjs';
@@ -1302,10 +1302,12 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       assert.ok(verifiedAt.has(entry.release), 'Recorded completion hold is outside the attempted wave set');
       const { wave } = historicalWaves.get(entry.release);
       assert.equal(entry.proposalSha256, wave.proposalSha256, 'Recorded completion hold belongs to a different proposal');
-      verifyWaveProof(entry.proof, wave, entry.at, 'live', verifiedAt.get(entry.release));
+      const transitionReason = verifyWaveProof(entry.proof, wave, entry.at, 'live', verifiedAt.get(entry.release));
       const scopeForTarget = target => waveScopes.get(target);
       const hold = completionReceiptHold([entry.proof], scopeForTarget) ??
-        (requireConsumerOutcomes && completionConsumerOutcomeHold([entry.proof], scopeForTarget));
+        (requireConsumerOutcomes ? completionConsumerOutcomeHold([entry.proof], scopeForTarget) : null) ??
+        (transitionReason && compliantRotationLive(entry.proof, wave.workflowBinding) &&
+          { criterion: 'latest-transition', reason: transitionReason });
       assert.ok(hold && hold.reason === entry.reason && hold.criterion === entry.criterion,
         'Recorded completion hold differs from signed live evidence');
       const id = completionHoldId(entry);
@@ -1327,11 +1329,20 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     if (receiptHold) {
       assert.equal(payload.status, 'held', 'Completion requires eligible probe and consumer receipt times');
       assert.equal(payload.blockedReason, receiptHold.reason, 'Completion receipt hold differs from signed live evidence');
-    } else if (requireConsumerOutcomes) {
-      const outcomeHold = completionConsumerOutcomeHold(proofs, scopeForTarget);
-      if (outcomeHold) {
-        assert.ok(['held', 'awaiting-final-evidence'].includes(payload.status), 'Completion requires matching signed consumer outcomes');
-        assert.equal(payload.blockedReason, outcomeHold.reason, 'Completion outcome hold differs from signed live evidence');
+      return;
+    }
+    const outcomeHold = requireConsumerOutcomes && completionConsumerOutcomeHold(proofs, scopeForTarget);
+    if (outcomeHold) {
+      assert.ok(['held', 'awaiting-final-evidence'].includes(payload.status), 'Completion requires matching signed consumer outcomes');
+      assert.equal(payload.blockedReason, outcomeHold.reason, 'Completion outcome hold differs from signed live evidence');
+      return;
+    }
+    if (requireLatestTransition && proofs.length === payload.waves.length &&
+        proofs.every((proof, index) => compliantRotationLive(proof, payload.waves[index].workflowBinding))) {
+      const transitionHold = completionTransitionHold(proofs, scopeForTarget, payload.actor);
+      if (transitionHold) {
+        assert.equal(payload.status, 'held', 'Completion requires the approved latest transition');
+        assert.equal(payload.blockedReason, transitionHold.reason, 'Completion transition hold differs from signed live evidence');
       }
     }
   }
