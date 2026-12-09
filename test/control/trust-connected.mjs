@@ -1363,6 +1363,7 @@ try {
   const pilotPlan = {
     evidenceClass: partnerScenario.evidenceClass,
     workflowOwner: ciId('order operations'),
+    responseOperators: ['operator'],
     authorizationSha256: hash(partnerScenario),
     destinations,
     approvedOrder,
@@ -1420,6 +1421,7 @@ try {
   assert.equal(enrollmentReview.enrollmentSha256, hash(pilotEnrollment));
   assert.deepEqual(enrollmentReview.approvedDestinations, destinations);
   assert.deepEqual(enrollmentReview.approvedOrder, approvedOrder);
+  assert.deepEqual(enrollmentReview.approvedResponseOperators, pilotPlan.responseOperators);
   assert.equal(enrollmentReview.connectorReview.ingressCorrelation, 'matched');
   assert.equal(enrollmentReview.connectorReview.traceCoverage, 'unknown');
   assert.deepEqual(enrollmentReview.connectorReview.partnerRelationship, { ...partnerRelationship, status: 'missing' });
@@ -1592,15 +1594,21 @@ try {
   const { payload: openIncident } = openSignedEnvelope(pendingIncident, 'trust-incident', [verifying.coordinator]);
   assert.ok(openIncident.events.at(-1).open);
   for (const [action, message] of [['acknowledged', 'acknowledgment'], ['mitigation', 'mitigation']]) {
-    const incomplete = seal({ ...openIncident, actions: openIncident.actions.filter(item => item.type !== action) }, coordinator.privateKey);
-    await assert.rejects(capturePilot('pending', { origin: base, token: reviewerAccess, enrollment: pilotEnrollment,
-      authorization, preflights: pilotPreflights }, verifying, { prior: baselineCapture, fetcher: async url => {
-      if (url.pathname.endsWith('/health-export')) return Response.json(waitingForOrder);
-      if (url.pathname.endsWith('/graph')) return Response.json(waitingGraph);
-      if (url.pathname.endsWith('/graph-impact')) return Response.json({ evidence: pendingGraph });
-      assert.ok(url.pathname.endsWith('/incident-export'));
-      return Response.json(incomplete);
-    } }), new RegExp('requires a recorded ' + message + ' before recovery'));
+    for (const [actions, error] of [
+      [openIncident.actions.filter(item => item.type !== action), 'requires a recorded ' + message + ' before recovery'],
+      [openIncident.actions.map(item => item.type === action ? { ...item, actor: 'another-operator' } : item),
+        message + ' was recorded by an unapproved operator'],
+    ]) {
+      const incident = seal({ ...openIncident, actions }, coordinator.privateKey);
+      await assert.rejects(capturePilot('pending', { origin: base, token: reviewerAccess, enrollment: pilotEnrollment,
+        authorization, preflights: pilotPreflights }, verifying, { prior: baselineCapture, fetcher: async url => {
+        if (url.pathname.endsWith('/health-export')) return Response.json(waitingForOrder);
+        if (url.pathname.endsWith('/graph')) return Response.json(waitingGraph);
+        if (url.pathname.endsWith('/graph-impact')) return Response.json({ evidence: pendingGraph });
+        assert.ok(url.pathname.endsWith('/incident-export'));
+        return Response.json(incident);
+      } }), new RegExp(error));
+    }
   }
   await assert.rejects(runCapture('complete', pendingCaptureFile), /Wait for verified recovery/);
   const observedAt = new Date().toISOString();
@@ -1707,6 +1715,9 @@ try {
   assert.throws(() => verifyPilotReviewBundle({ ...automatedBundle, evidence: { ...automatedBundle.evidence,
     baselineGraph: automatedBundle.evidence.pendingGraph } }, verifying), /complete baseline dependency graph captured.*before the pilot failure/);
   assert.equal(automatedReview.pendingResponseVerified, true);
+  assert.equal(automatedReview.pendingResponse.responseOperatorsVerified, true);
+  assert.equal(automatedReview.responseOperatorsVerified, true);
+  assert.deepEqual(automatedReview.approvedResponseOperators, pilotPlan.responseOperators);
   assert.equal(automatedReview.evidenceSha256.pendingIncident, hash(pendingIncident));
   assert.equal(automatedReview.pendingResponse.acknowledgedAt, measures.acknowledgedAt);
   assert.equal(automatedReview.pendingResponse.mitigationRecordedAt, measures.mitigationRecordedAt);
@@ -1755,6 +1766,18 @@ try {
     preflightSha256: { dynatrace: hash(pilotPreflights.dynatrace), serviceNow: hash(pilotPreflights.serviceNow) } };
   const liveEnrollment = approvePilotEnrollment(livePlan, approver.privateKey, verifying, Date.parse(approvedAt));
   const liveReviewInputs = { ...pilotSnapshots, authorization, preflights: pilotPreflights };
+  const { responseOperators, ...legacyLivePlan } = livePlan;
+  assert.throws(() => approvePilotEnrollment(legacyLivePlan, approver.privateKey, verifying, Date.parse(approvedAt)),
+    /requires approved response operators/);
+  assert.throws(() => approvePilotEnrollment({ ...livePlan, responseOperators: ['operator', 'operator'] },
+    approver.privateKey, verifying, Date.parse(approvedAt)), /distinct coordinator principal IDs/);
+  const legacyLiveApproval = seal({ ...legacyLivePlan, schemaVersion: 1, kind: 'trust-pilot-enrollment', approvedAt }, approver.privateKey);
+  assert.equal(verifyPilotReview(legacyLiveApproval, liveReviewInputs, verifying).responseOperatorsVerified, false);
+  assert.equal(verifyPilotReview(liveEnrollment, liveReviewInputs, verifying).responseOperatorsVerified, true);
+  const otherResponseOperators = approvePilotEnrollment({ ...livePlan, responseOperators: ['another-operator'] },
+    approver.privateKey, verifying, Date.parse(approvedAt));
+  assert.throws(() => verifyPilotReview(otherResponseOperators, liveReviewInputs, verifying),
+    /acknowledgment was recorded by an unapproved operator/);
   const { partnerRelationship: unusedRelationship, ...planWithoutRelationship } = livePlan;
   assert.throws(() => approvePilotEnrollment(planWithoutRelationship, approver.privateKey, verifying, Date.parse(approvedAt)),
     /requires a reviewed ServiceNow partner relationship/);
@@ -2036,6 +2059,7 @@ try {
   assert.throws(() => verifyPilotReview(liveEnrollment, { ...liveReviewInputs, recovery: incidentWithoutOpeningNotice }, verifying),
     /requires a confirmed opening notice/);
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.openingNotice, 'not-recorded');
+  assert.equal(reviewWithoutOpeningNotice.responseOperatorsVerified, true);
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.routingMs, null);
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.recoveryNotice, 'confirmed');
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.recoveryMs, pilotReview.incidentMetrics.recoveryMs);
