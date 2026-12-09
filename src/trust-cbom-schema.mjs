@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import Ajv from 'ajv';
-import addFormats from 'ajv-formats';
-import addInternationalFormats from 'ajv-formats-draft2019';
+import { createRequire } from 'node:module';
 
+const require = createRequire(import.meta.url);
 let validate;
 
 export function assertCycloneDxSchema(bom) {
   if (!validate) {
+    const Ajv = require('ajv');
+    const addFormats = require('ajv-formats');
+    const addInternationalFormats = require('ajv-formats-draft2019');
     const read = name => JSON.parse(readFileSync(new URL('./cyclonedx-1.6/' + name, import.meta.url), 'utf8'));
     const ajv = new Ajv({ strict: false });
     addFormats(ajv);

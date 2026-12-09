@@ -2338,6 +2338,9 @@ try {
   else wrongStaleCoverage.bom.dependencies.push({ ref: staleRef, dependsOn: [tlsRef] });
   assert.throws(() => verifyCbomCoverage(seal(wrongStaleCoverage, coordinator.privateKey), missingObserver, verifying),
     /CBOM claims a TLS protocol without a current observation/);
+  await partnerApi('check', await probeGateway());
+  await (await submitOrder(controlPath, 'control-partner'))();
+  await (await submitOrder(partnerPath, 'replacement-partner'))();
   await partnerApi('check', await probeInternal());
   const freshPostRecoveryHealth = await partnerApi('health-export');
   assert.equal(verifyHealth(freshPostRecoveryHealth).status, 'healthy');
