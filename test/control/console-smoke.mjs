@@ -3464,6 +3464,7 @@ try {
     assert.equal((await response.json()).disposition, 'applied');
   };
   await refreshAdapterCall(adapterVersion.version);
+  await page.unroute('**/api/v1/trust-workflows');
   await openView(page, 'Trust health');
   await page.locator('summary').getByText('Checkout', { exact: true }).click();
   const reviewPath = page.getByRole('checkbox', { name: 'Review as optional · Checkout gateway → Settlement archive' });
