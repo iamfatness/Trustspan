@@ -685,12 +685,94 @@ assert.equal(reopenedSource.start, at(firstFederationAfterOutage));
 assert.equal(reopenedSource.coverageEvidence.gap, null);
 assert.equal(coverageRow(replayRuntimeWindow(reopenedWindow), 'federation-east').status, 'within-threshold');
 
+const routingDb = new DatabaseSync(':memory:');
+const routingTrust = new TrustOperations(routingDb, new Map([[target, scope]]));
+const routingSince = start + 51_000;
+const routingDraft = graph.workflows[0];
+const routingDiscovery = routingTrust.discover(target, { workflows: [routingDraft], unmatched: [] }, routingSince);
+const routingWorkflow = routingTrust.confirm(target, 'checkout', 'operator', { ...input, snapshot: hash(routingDiscovery),
+  telemetry: [rules.find(rule => rule.source === 'token-east')] }, routingSince);
+routingTrust.monitor(target, routingWorkflow.id, 'operator', { version: routingWorkflow.version, policy }, routingSince);
+const routingBinding = { ...config('token'), version: routingWorkflow.version };
+const routeEventAt = new Date(routingSince + 4).toISOString();
+const routingCompromise = { ...compromise, at: routeEventAt, id: hash('queued compromise before ownership changes') };
+const routingAnomaly = item('queue a runtime failure before ownership changes', { at: routeEventAt, algorithm: 'rs256' });
+const queueRuntimeBatch = (events, now) => routingTrust.observeTelemetry(target, routingWorkflow.id,
+  signTelemetry(telemetryBatch(routingBinding, events, 'normalized', new Date(now).toISOString()), adapter.privateKey), now);
+queueRuntimeBatch([routingAnomaly, routingCompromise], routingSince + 4);
+const ownerDestination = 'https://notify.fixture.invalid/owner';
+const newOwnerDestination = 'https://notify.fixture.invalid/new-owner';
+const auditDestination = 'https://notify.fixture.invalid/archive';
+const dispatches = [];
+const inspectDispatch = rejectOwner => async (url, options) => {
+  dispatches.push({ url: url.href, recipients: JSON.parse(options.body).recipients, id: options.headers['idempotency-key'] });
+  return new Response(null, { status: rejectOwner && url.href === ownerDestination ? 503 : 204 });
+};
+await routingTrust.deliver(target, { routes: [
+  { id: 'owner-route', type: 'webhook', group: group.id, url: ownerDestination },
+  { id: 'audit-route', type: 'webhook', url: auditDestination },
+] }, inspectDispatch(true), routingSince + 5);
+const routingBefore = routingTrust.runtimeReport(target, routingWorkflow.id, routingSince + 5, { includeWindowReceipts: true });
+assert.equal(dispatches.length, 4);
+assert.ok(dispatches.every(item => item.recipients[0] === group.id));
+
+const replacementOwner = { id: 'commerce-response', name: 'Commerce response' };
+const reassignedEntry = { ...entry, ci: { ...entry.ci, support: replacementOwner } };
+routingTrust.discover(target, { workflows: [{ ...routingDraft, entry: reassignedEntry,
+  edges: routingDraft.edges.map(edge => ({ ...edge, to: reassignedEntry })) }], unmatched: [] }, routingSince + 6);
+assert.equal(routingTrust.workflow(target, 'checkout').version, routingWorkflow.version);
+const retryAt = routingSince + 30_005;
+const replacementRoutes = { routes: [
+  { id: 'previous-owner', type: 'webhook', group: group.id, url: ownerDestination },
+  { id: 'owner-route', type: 'webhook', group: replacementOwner.id, url: newOwnerDestination },
+  { id: 'audit-route', type: 'webhook', url: auditDestination },
+] };
+await routingTrust.deliver(target, replacementRoutes, inspectDispatch(false), retryAt);
+assert.equal(dispatches.length, 6);
+assert.ok(dispatches.slice(4).every(item => item.url === newOwnerDestination && item.recipients[0] === replacementOwner.id));
+assert.equal(new Set(dispatches.filter(item => item.url === auditDestination).map(item => item.id)).size, 2);
+const routingAfter = routingTrust.runtimeReport(target, routingWorkflow.id, retryAt, { includeWindowReceipts: true });
+const routedReview = verifyTrustExport(routingAfter.evidence, 'trust-runtime-report', scope).notificationRouting;
+assert.deepEqual(routedReview.notices.map(row => row.kind).sort(), ['trust-runtime-anomaly', 'trust-runtime-compromise-reported']);
+for (const notice of routedReview.notices) {
+  assert.equal(notice.queuedSupportGroup, group.id);
+  assert.equal(notice.deliveries.length, 2);
+  assert.equal(notice.deliveries.find(item => item.group === null).owner.id, group.id);
+  assert.equal(notice.deliveries.find(item => item.group === replacementOwner.id).owner.id, replacementOwner.id);
+}
+const substitutedRoute = openSignedEnvelope(routingAfter.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
+substitutedRoute.notificationRouting.notices[0].deliveries.find(delivery => delivery.group === replacementOwner.id).group = group.id;
+assert.throws(() => verifyTrustExport(seal(substitutedRoute, coordinator.privateKey), 'trust-runtime-report', scope),
+  /Runtime delivery differs from the dispatch support group/);
+
+const obsolete = { ...routingCompromise, id: hash('runtime notice queued under the prior policy'), at: new Date(retryAt + 1).toISOString() };
+queueRuntimeBatch([obsolete], retryAt + 1);
+const unavailableBatch = telemetryBatch(routingBinding, [], 'normalized', new Date(retryAt + 2).toISOString(), 'unavailable');
+routingTrust.observeTelemetry(target, routingWorkflow.id, signTelemetry(unavailableBatch, adapter.privateKey), retryAt + 2);
+const replacementPolicy = hash('changed live policy');
+routingTrust.monitor(target, routingWorkflow.id, 'operator', { version: routingWorkflow.version, policy: replacementPolicy }, retryAt + 3);
+await routingTrust.deliver(target, replacementRoutes, inspectDispatch(false), retryAt + 4);
+const held = routingDb.prepare("SELECT document FROM trust_notifications WHERE json_extract(document,'$.deliveryHold.reason')=?")
+  .all('runtime-workflow-scope-changed').map(row => JSON.parse(row.document));
+assert.deepEqual(held.map(row => row.kind).sort(), ['trust-runtime-compromise-reported', 'trust-runtime-coverage-gap']);
+assert.ok(held.every(row => row.runtime.policy === policy));
+assert.equal(dispatches.length, 6);
+
+const replacementBatch = telemetryBatch({ ...routingBinding, policy: replacementPolicy },
+  [{ ...routingAnomaly, id: hash('current policy anomaly'), at: new Date(retryAt + 5).toISOString() }], 'normalized', new Date(retryAt + 5).toISOString());
+routingTrust.observeTelemetry(target, routingWorkflow.id, signTelemetry(replacementBatch, adapter.privateKey), retryAt + 5);
+await routingTrust.deliver(target, replacementRoutes, inspectDispatch(false), retryAt + 6);
+await routingTrust.deliver(target, replacementRoutes, inspectDispatch(false), retryAt + 7);
+assert.equal(dispatches.length, 8, 'Held alerts from a previous policy do not block current delivery');
+routingDb.close();
+
 if (process.env.TRUSTSPAN_COMPROMISE_EVIDENCE) {
   const sourceRevision = process.env.GITHUB_SHA;
   assert.match(sourceRevision, /^[a-f0-9]{40}$/);
   const evidence = seal({ schemaVersion: 1, kind: 'runtime-compromise-fixture', evidenceClass: 'fixture', sourceRevision,
     anomaly: report.evidence, compromise: reported.evidence, health: compromiseHealth,
     outage: sourceOutage.evidence, resumed: resumed.evidence,
+    notificationRouting: { before: routingBefore.evidence, after: routingAfter.evidence },
     operationCutoffs: { beforeProbe: beforeProbeReceipt.evidence, afterProbe: afterProbeReceipt.evidence,
       afterVerifier: afterVerifierReceipt.evidence, afterOutcome: afterOutcomeReceipt.evidence, unknownProbe: unknownProbeReceipt.evidence },
     windowBoundaries: { beforeWindowResume: beforeWindowResume.evidence, atWindowResume: atWindowResume.evidence,

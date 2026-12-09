@@ -7,8 +7,8 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
 assert.ok(file && flags.every(flag => ['--require-window-replay', '--require-operation-correlation', '--require-heartbeat-replay',
-  '--require-window-boundaries', '--require-operation-receipt-timing'].includes(flag)),
-  'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit [--require-window-replay] [--require-operation-correlation] [--require-heartbeat-replay] [--require-window-boundaries] [--require-operation-receipt-timing]');
+  '--require-window-boundaries', '--require-operation-receipt-timing', '--require-runtime-routing'].includes(flag)),
+  'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit [--require-window-replay] [--require-operation-correlation] [--require-heartbeat-replay] [--require-window-boundaries] [--require-operation-receipt-timing] [--require-runtime-routing]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -32,6 +32,7 @@ const requireOperationCorrelation = flags.includes('--require-operation-correlat
 const requireHeartbeatReplay = flags.includes('--require-heartbeat-replay');
 const requireWindowBoundaries = flags.includes('--require-window-boundaries');
 const requireOperationReceiptTiming = flags.includes('--require-operation-receipt-timing');
+const requireRuntimeRouting = flags.includes('--require-runtime-routing');
 if (requireHeartbeatReplay) {
   const { result: outage, report: during } = runtime(payload.outage);
   const { result: resume, report: resumed } = runtime(payload.resumed);
@@ -114,6 +115,33 @@ if (requireOperationReceiptTiming) {
     assert.equal(gap[field], finalLink[field]);
   }
 }
+if (requireRuntimeRouting) {
+  assert.ok(payload.notificationRouting, 'Missing signed runtime notification routing fixtures');
+  const beforeRoute = runtime(payload.notificationRouting.before);
+  const afterRoute = runtime(payload.notificationRouting.after);
+  assert.ok(beforeRoute.report.at < afterRoute.report.at);
+  for (const field of ['workflow', 'version', 'policy', 'since']) assert.equal(afterRoute.report[field], beforeRoute.report[field]);
+  const first = beforeRoute.result.notificationRouting;
+  const last = afterRoute.result.notificationRouting;
+  assert.ok(!first.truncated && !last.truncated && first.notices.length === 2 && last.notices.length === 2);
+  assert.deepEqual(last.notices.map(item => item.kind).sort(), ['trust-runtime-anomaly', 'trust-runtime-compromise-reported']);
+  for (const notice of last.notices) {
+    const queued = first.notices.find(item => item.id === notice.id);
+    assert.ok(queued);
+    for (const field of ['source', 'path', 'observer', 'queuedAt', 'queuedSupportGroup']) assert.equal(notice[field], queued[field]);
+    assert.equal(queued.deliveries.length, 1);
+    const [initial] = queued.deliveries;
+    assert.equal(initial.group, null);
+    assert.equal(initial.owner.id, notice.queuedSupportGroup);
+    assert.equal(notice.deliveries.length, 2);
+    assert.deepEqual(notice.deliveries.find(item => item.group === null), initial);
+    const ownerDelivery = notice.deliveries.find(item => item.group !== null);
+    assert.equal(ownerDelivery.ownerSource, 'path');
+    assert.notEqual(ownerDelivery.group, notice.queuedSupportGroup);
+    assert.equal(ownerDelivery.group, ownerDelivery.owner.id);
+    assert.ok(ownerDelivery.attemptedAt > beforeRoute.report.at);
+  }
+}
 if (requireWindowReplay) {
   assert.equal(anomaly.windowCoverage?.length, 5);
   assert.ok(anomaly.windowCoverage.every(row => row.status === 'receipt-verified'));
@@ -165,4 +193,5 @@ console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevisio
   ...(requireOperationCorrelation && { verifiedOperationLinks: anomaly.operationLinks.length }),
   ...(requireHeartbeatReplay && { sourceOutageAndResumptionVerified: true }),
   ...(requireWindowBoundaries && { carryInOutageVerified: true, futureObservationCutoffVerified: true }),
-  ...(requireOperationReceiptTiming && { operationReceiptCutoffsVerified: true }) }));
+  ...(requireOperationReceiptTiming && { operationReceiptCutoffsVerified: true }),
+  ...(requireRuntimeRouting && { runtimeOwnershipChangeVerified: true }) }));
