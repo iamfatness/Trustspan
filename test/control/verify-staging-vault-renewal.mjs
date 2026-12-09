@@ -16,8 +16,10 @@ export function verifyStagingVaultRenewal(packet, revision) {
   const hasProgress = Object.hasOwn(packet, 'progress');
   const hasReminder = Object.hasOwn(packet, 'reminder');
   const hasNative = Object.hasOwn(packet, 'nativeDeployment');
+  const hasApache = Object.hasOwn(packet, 'apacheDeployment');
   requireShape(packet, ['verification', 'issuer', 'authority', 'attestation', 'issued', 'pending', 'completion', 'recoveredHealth',
-    ...(hasProgress ? ['progress'] : []), ...(hasReminder ? ['reminder'] : []), ...(hasNative ? ['nativeDeployment'] : [])]);
+    ...(hasProgress ? ['progress'] : []), ...(hasReminder ? ['reminder'] : []),
+    ...(hasNative ? ['nativeDeployment'] : []), ...(hasApache ? ['apacheDeployment'] : [])]);
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'owned-staging');
   const authority = createPublicKey(packet.authority);
@@ -34,7 +36,8 @@ export function verifyStagingVaultRenewal(packet, revision) {
   requireShape(stage, ['schemaVersion', 'kind', 'evidenceClass', 'sourceRevision', 'vaultVersion', 'mount', 'actionRole', 'limitedSchedule',
     'issuedSha256', 'pendingSha256', 'completionSha256', 'healthSha256', 'checkedAt', ...(hasProgress ? ['progressSha256'] : []),
     ...(multiObserver ? ['requiredObservers'] : []), ...(hasRestart ? ['vaultInventory'] : []),
-    ...(hasReminder ? ['reminderSha256'] : []), ...(hasNative ? ['nativeDeploymentSha256'] : [])]);
+    ...(hasReminder ? ['reminderSha256'] : []), ...(hasNative ? ['nativeDeploymentSha256'] : []),
+    ...(hasApache ? ['apacheDeploymentSha256'] : [])]);
   assert.equal(stage.evidenceClass, 'owned-staging');
   assert.equal(stage.sourceRevision, revision);
   assert.match(stage.vaultVersion, /^\d+\.\d+\.\d+$/);
@@ -256,13 +259,16 @@ export function verifyStagingVaultRenewal(packet, revision) {
     assert.equal(event.id, hash({ scope: scope.selected.targetSha256, job: verified.jobId, workflow: health.workflow,
       kind: renewalAdvanceReminder, recipients: event.recipients, ...(event.routingSha256 && { routingSha256: event.routingSha256 }) }));
   }
-  if (hasNative) {
-    assert.equal(stage.nativeDeploymentSha256, hash(packet.nativeDeployment));
-    requireShape(packet.nativeDeployment, ['binding', 'nginxVersion', 'held', 'rollback', 'installed']);
-    const { binding, nginxVersion, held, rollback, installed } = packet.nativeDeployment;
-    assert.match(nginxVersion, /^\d+\.\d+\.\d+$/);
+  for (const [field, adapter] of [['nativeDeployment', 'nginx'], ['apacheDeployment', 'apache']]) {
+    if (!Object.hasOwn(packet, field)) continue;
+    const version = adapter + 'Version';
+    const listener = packet[field];
+    assert.equal(stage[field + 'Sha256'], hash(listener));
+    requireShape(listener, ['binding', version, 'held', 'rollback', 'installed']);
+    const { binding, held, rollback, installed } = listener;
+    assert.match(listener[version], /^\d+\.\d+\.\d+$/);
     assert.deepEqual(binding.verification, packet.verification);
-    assert.equal(binding.deployment.adapter, 'nginx');
+    assert.equal(binding.deployment.adapter, adapter);
     assert.equal(binding.deployment.hostname, 'checkout.trustspan.test');
     const heldReview = verifyRenewalDeployment(binding, packet.issued, held, undefined, Date.parse(stage.checkedAt));
     assert.equal(heldReview.status, 'held');
@@ -298,14 +304,16 @@ export function verifyStagingVaultRenewal(packet, revision) {
     ...(hasProgress && { signedProgressVerified: true }), ...(probeReceiptsVerified && { probeReceiptsVerified }),
     ...(multiObserver && { verifiedObservers: observers, heldOnOlderLeaf: true, heldOnMissingObserverOutcome: true }),
     ...(hasRestart && { restartReplayVerified: true }), ...(hasReminder && { advanceReminderVerified: true }),
-    ...(hasNative && { nativeDeploymentVerified: true, nginxVersion: packet.nativeDeployment.nginxVersion }) };
+    ...(hasNative && { nativeDeploymentVerified: true, nginxVersion: packet.nativeDeployment.nginxVersion }),
+    ...(hasApache && { apacheDeploymentVerified: true, apacheVersion: packet.apacheDeployment.apacheVersion }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [file, revision, ...flags] = process.argv.slice(2);
-  assert.ok(flags.every(flag => ['--require-advance-reminder', '--require-native-deployment'].includes(flag)));
+  assert.ok(flags.every(flag => ['--require-advance-reminder', '--require-native-deployment', '--require-apache-deployment'].includes(flag)));
   const result = verifyStagingVaultRenewal(JSON.parse(readFileSync(file, 'utf8')), revision);
   if (flags.includes('--require-advance-reminder')) assert.ok(result.advanceReminderVerified, 'Missing verified renewal schedule reminder');
-  if (flags.includes('--require-native-deployment')) assert.ok(result.nativeDeploymentVerified, 'Missing verified native renewal deployment');
+  if (flags.includes('--require-native-deployment')) assert.ok(result.nativeDeploymentVerified, 'Missing verified NGINX renewal deployment');
+  if (flags.includes('--require-apache-deployment')) assert.ok(result.apacheDeploymentVerified, 'Missing verified Apache renewal deployment');
   console.log(JSON.stringify(result));
 }

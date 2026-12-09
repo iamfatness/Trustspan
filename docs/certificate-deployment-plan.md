@@ -10,7 +10,7 @@ RC 24 already supplies AD CS enrollment and renewal, scoped Vault replacement is
 
 ## Delivery sequence
 
-Trustspan-owned staging verified a Vault renewal through native NGINX deployment. Both observers saw the exact renewed leaf while the checkout lookup still failed. A separately approved rollback restored the lookup, and a later deployment verified the renewed leaf and checkout together. The [signed candidate replay](candidate-package.md#verify-a-shorter-certificate-lifetime) checks the certificate lineage and both observers using the [offline issuer handoff](nginx-certificate-deployment.md#verify-the-issuer-handoff).
+Trustspan-owned staging verified a Vault renewal through native NGINX and Apache deployment. Both observers saw the exact renewed leaf while the checkout lookup still failed. A separately approved rollback restored the lookup, and a later deployment verified the renewed leaf and checkout together. The [signed candidate replay](candidate-package.md#verify-a-shorter-certificate-lifetime) checks the certificate lineage and both observers using the [offline issuer handoff](nginx-certificate-deployment.md#verify-the-issuer-handoff).
 
 Sequence by evidence gates. The first candidate slice uses an existing PKI issuer so we can verify deployment and recovery while the CertCentral ordering work proceeds. Work on later adapters can begin once the coordinator contract is stable. A release may include an adapter at fixture or owned-staging status if the supported scope is clearly identified.
 
