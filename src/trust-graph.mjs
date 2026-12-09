@@ -5,7 +5,7 @@ import { verifyReleaseExport } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { validateTlsAnchorObservation } from './trust-bundles.mjs';
 import { hasHttpsEndpointPin, pathChecks, validateVantages, verifyHttpsEndpointPin } from './trust-vantages.mjs';
-import { evaluateDecision, matchDecisionRule, validateDecision } from './trust-decisions.mjs';
+import { evaluateDecision, matchDecisionRule, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { matchConsumer, validateConsumerEvidence } from './trust-consumers.mjs';
 import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
@@ -157,6 +157,35 @@ export function signGraphSnapshot(event, key) {
 
 function added(kind, ref, name) {
   return { kind, ref, name };
+}
+
+export function delegatedVerifierRef(source, path) {
+  return source + ':delegated:' + path;
+}
+
+function delegatedVerifier(path, source) {
+  return added('verifier', delegatedVerifierRef(source, path), source + ' · delegated identity');
+}
+
+function delegatedIdentityEdges(verifier, { actorSha256, principalSha256 }) {
+  if (!actorSha256) return [];
+  return [
+    { from: verifier, to: added('workload', actorSha256, 'Delegated agent'), relation: 'authenticates-with' },
+    { from: verifier, to: added('service-account', principalSha256, 'Represented principal'), relation: 'trusts' },
+  ];
+}
+
+function delegatedIdentityGaps(enrollments, edges) {
+  const verifiers = edges.filter(edge => edge.relation === 'verifies-with');
+  const included = new Set(verifiers.map(edge => edge.to));
+  const observed = new Set(verifiers.flatMap(edge => edge.sources.filter(source => source.kind === 'verifier' && source.status === 'observed' &&
+    edge.to === nodeId(delegatedVerifier(source.path, source.name))).map(source => source.path)));
+  return Object.keys(enrollments).sort().flatMap(path => {
+    const { rule } = enrollments[path];
+    const node = nodeId(delegatedVerifier(path, rule.source));
+    return rule.actorSha256 && included.has(node) && !observed.has(path) ?
+      [{ node, source: 'delegated-identities', path, reason: 'No current accepted delegated identity observation' }] : [];
+  });
 }
 
 export function probeAlgorithms(transport) {
@@ -370,6 +399,7 @@ export class TrustGraph {
     const edges = new Map();
     const proof = new Map();
     const clientObservations = new Map();
+    const delegatedEnrollments = {};
     const gaps = [];
     function node(value, owner = null) {
       const id = nodeId(value);
@@ -418,6 +448,16 @@ export class TrustGraph {
     for (const item of workflow.health.paths) {
       const { path, owner } = item;
       const destination = service(paths.get(path.id).to);
+      const rule = workflow.decisions?.[path.id];
+      const delegated = rule?.profile === 'delegated-action';
+      const verifier = rule && added('verifier', rule.source, rule.source);
+      const identityVerifier = delegated ? delegatedVerifier(path.id, rule.source) : null;
+      if (delegated) {
+        delegatedEnrollments[path.id] = { fromRef: path.from.id, toRef: path.to.id, confirmedAt: workflow.confirmedAt, rule };
+        const enrollment = { name: rule.source, kind: 'delegated-enrollment', path: path.id, at: workflow.confirmedAt };
+        attach({ from: destination, to: identityVerifier, relation: 'verifies-with' }, { ...enrollment, status: 'declared' }, [owner, owner]);
+        for (const edge of delegatedIdentityEdges(identityVerifier, rule)) attach(edge, { ...enrollment, status: 'unknown' });
+      }
       for (const check of pathChecks(item)) {
         const current = Date.parse(check.expiresAt) > now;
         const status = current && check.trust === 'accepted' ? 'observed' : 'unknown';
@@ -450,9 +490,7 @@ export class TrustGraph {
               vantage: location.id, reason: 'Current SSH user certificate acceptance is unverified' });
           }
         }
-        const rule = workflow.decisions?.[path.id];
         if (!rule) continue;
-        const verifier = added('verifier', rule.source, rule.source);
         attach({ from: destination, to: verifier, relation: 'verifies-with' },
           { name: 'configured-verifier', kind: 'rule', status: 'declared', at: workflow.confirmedAt }, [owner]);
         const federatedSignature = check.decisions?.find(record => record.purpose === 'operation')?.decision?.tokenSignatureAlgorithm;
@@ -475,11 +513,9 @@ export class TrustGraph {
             attach({ from: verifier, to: added('algorithm', 'token-signature:' + name, name + ' · token signature'), relation: 'uses-algorithm' },
               provenance, [], record.evidence);
           }
-          if (event.actorSha256 && event.principalSha256) {
-            const actor = added('workload', event.actorSha256, 'Delegated actor');
-            attach({ from: verifier, to: actor, relation: 'authenticates-with' }, provenance, [], record.evidence);
-            attach({ from: actor, to: added('service-account', event.principalSha256, 'Represented principal'), relation: 'acts-as' },
-              provenance, [], record.evidence);
+          if (identityVerifier) {
+            attach({ from: destination, to: identityVerifier, relation: 'verifies-with' }, provenance, [owner, owner], record.evidence);
+            for (const edge of delegatedIdentityEdges(identityVerifier, event)) attach(edge, provenance, [], record.evidence);
           }
         }
       }
@@ -618,13 +654,15 @@ export class TrustGraph {
     const published = { targetSha256: context.targetSha256, workflow: id, version: workflow.version, policy: context.policy, root: rootId,
       maxAgeSeconds: workflow.maxAgeSeconds, monitoringSince: workflow.monitoringSince ?? null,
       ...(Object.keys(httpsLocations).length && { requiredHttpsLocations: httpsLocations }),
+      ...(Object.keys(delegatedEnrollments).length && { delegatedEnrollments }),
       ...(topology.connectorOriginSha256 && { connectorOriginSha256: topology.connectorOriginSha256 }),
       ...(traceCoverage && { traceCoverage }),
       ...(staleDiscovery && { discoveryHealth }),
       owner: draft?.entry.ci?.support ?? workflow.entry.ci.support,
       nodes: [...nodes.values()].filter(node => nodeIds.has(node.id)).sort((a, b) => a.id.localeCompare(b.id)),
       edges: selected, sources: sources.map(({ receipt, completeReceipt, ...state }) => state),
-      gaps: [...gaps.filter(gap => !gap.node || nodeIds.has(gap.node)), ...algorithmGaps], tlsAlgorithmGaps: algorithmGaps,
+      gaps: [...gaps.filter(gap => !gap.node || nodeIds.has(gap.node)), ...algorithmGaps,
+        ...delegatedIdentityGaps(delegatedEnrollments, selected)], tlsAlgorithmGaps: algorithmGaps,
       truncated: selected.length !== edges.size || peers.some(source => source.truncated) };
     const revision = hash(published);
     const retained = new Set([...sources.flatMap(source => [source.receipt, source.completeReceipt]),
@@ -788,6 +826,21 @@ export function verifyGraphImpact(payload, scope) {
   validateVantages(httpsLocations, httpsPaths.map(id => ({ id })), scope.trust.evidenceKeys);
   assert.ok(Object.values(httpsLocations).flat().every(location => hasHttpsEndpointPin(location.endpoint)),
     'Graph HTTPS enrollments must pin the request target');
+  const delegatedEnrollments = graph.delegatedEnrollments ?? {};
+  assert.ok(typeof delegatedEnrollments === 'object' && !Array.isArray(delegatedEnrollments), 'Invalid delegated graph enrollments');
+  const delegatedPaths = Object.entries(delegatedEnrollments);
+  assert.ok(delegatedPaths.length <= 100);
+  for (const [path, enrollment] of delegatedPaths) {
+    requireShape(enrollment, ['fromRef', 'toRef', 'confirmedAt', 'rule']);
+    const { fromRef, toRef, confirmedAt, rule } = enrollment;
+    assert.match(fromRef, refPattern);
+    assert.match(toRef, refPattern);
+    assert.equal(path, hash({ from: fromRef, to: toRef }));
+    assert.ok(validTime(confirmedAt) && confirmedAt <= at);
+    assert.equal(rule.profile, 'delegated-action');
+  }
+  validateDecisionRequirements(Object.fromEntries(delegatedPaths.map(([path, { rule }]) => [path, rule])),
+    delegatedPaths.map(([id]) => ({ id })), scope.trust.evidenceKeys);
   if (Object.hasOwn(graph, 'connectorOriginSha256')) {
     requireShape(graph.connectorOriginSha256, ['dynatrace', 'serviceNow']);
     assert.match(graph.connectorOriginSha256.dynatrace, sha256);
@@ -898,6 +951,7 @@ export function verifyGraphImpact(payload, scope) {
     assert.equal(status, sourceStatus(latest, completeAt === null ? null : Date.parse(completeAt) + rule.maxAgeSeconds * 1000, now));
     sourceStates.set(source.id, source);
   }
+  const reported = new Map(graph.edges.map(edge => [edge.id, edge.sources]));
   for (const edge of graph.edges) {
     const from = nodes.get(edge.from);
     const to = nodes.get(edge.to);
@@ -979,21 +1033,61 @@ export function verifyGraphImpact(payload, scope) {
         matchDecisionRule(event, signer, source.rule);
         const probe = readProbe(source.probe);
         for (const field of ['operationSha256', 'path', 'policy', 'vantage', 'lane']) assert.equal(event[field], probe[field]);
+        assert.equal(source.path, event.path);
+        assert.equal(source.name, event.source);
         assert.equal(source.at, event.observedAt);
         assert.equal(event.purpose, 'operation');
         assert.equal(source.status, probeCurrent(probe) && evaluateDecision(source.rule, event, now, graph.maxAgeSeconds) === 'accepted' ? 'observed' : 'unknown');
-        if (edge.relation === 'acts-as') assert.ok(from.kind === 'workload' && from.ref === event.actorSha256 &&
+        const enrollment = delegatedEnrollments[event.path];
+        const identityVerifier = enrollment && delegatedVerifier(event.path, event.source);
+        if (enrollment) {
+          assert.deepEqual(source.rule, enrollment.rule, 'Delegated receipt differs from the enrolled verifier rule');
+          assert.equal(source.toRef, enrollment.toRef);
+          assert.ok(event.observedAt >= graph.monitoringSince && event.observedAt <= graph.at,
+            'Delegated receipt falls outside the graph observation window');
+        }
+        if (edge.relation === 'acts-as') assert.ok(!enrollment && from.kind === 'workload' && from.ref === event.actorSha256 &&
           to.kind === 'service-account' && to.ref === event.principalSha256);
         else if (edge.relation === 'verifies-with') {
-          assert.ok(from.kind === 'service' && to.kind === 'verifier' && to.ref === event.source && from.ref === source.toRef);
+          assert.ok(from.kind === 'service' && to.kind === 'verifier' &&
+            (to.ref === event.source || to.ref === identityVerifier?.ref) && from.ref === source.toRef);
           assert.ok(graph.edges.some(call => call.to === from.id && call.sources.some(origin => origin.reference === source.probe && origin.path === event.path)) ||
             graph.truncated);
+          if (to.ref === identityVerifier?.ref && !graph.truncated) {
+            for (const dependency of delegatedIdentityEdges(identityVerifier, event)) {
+              assert.ok(reported.get(edgeId(dependency))?.some(item => item.kind === 'verifier' && item.reference === source.reference),
+                'Graph omitted a signed delegated identity');
+            }
+          }
+        } else if (from.ref === identityVerifier?.ref) {
+          assert.ok(delegatedIdentityEdges(identityVerifier, event).some(item => edge.id === edgeId(item)),
+            'Delegated relationship differs from the signed receipt');
+          const binding = { from: added('service', enrollment.toRef), to: identityVerifier, relation: 'verifies-with' };
+          assert.ok(graph.truncated || reported.get(edgeId(binding))?.some(item => item.kind === 'verifier' && item.reference === source.reference),
+            'Signed delegated identity is detached from its workflow path');
         } else {
           assert.ok(from.kind === 'verifier' && from.ref === event.source);
           const expected = { trusts: ['credential', event.credentialSha256], 'federates-with': ['issuer', event.issuerSha256],
-            'authenticates-with': ['workload', event.actorSha256],
+            ...(!enrollment && { 'authenticates-with': ['workload', event.actorSha256] }),
             ...(event.tokenSignatureAlgorithm && { 'uses-algorithm': ['algorithm', 'token-signature:' + event.tokenSignatureAlgorithm] }) };
           assert.deepEqual([to.kind, to.ref], expected[edge.relation]);
+        }
+      } else if (source.kind === 'delegated-enrollment') {
+        requireShape(source, ['name', 'kind', 'path', 'at', 'status', 'reference']);
+        const enrollment = delegatedEnrollments[source.path];
+        assert.ok(enrollment, 'Delegated relationship has no path enrollment');
+        const { rule, confirmedAt, toRef } = enrollment;
+        assert.equal(source.name, rule.source);
+        assert.equal(source.at, confirmedAt);
+        assert.equal(source.reference, null);
+        const verifier = delegatedVerifier(source.path, rule.source);
+        if (edge.relation === 'verifies-with') {
+          assert.equal(source.status, 'declared');
+          assert.ok(from.kind === 'service' && from.ref === toRef && to.id === nodeId(verifier));
+        } else {
+          assert.equal(source.status, 'unknown');
+          assert.ok(delegatedIdentityEdges(verifier, rule).some(item => edge.id === edgeId(item)),
+            'Delegated relationship differs from the enrolled identity');
         }
       } else if (source.kind === 'consumer') {
         const { payload: event, signer } = readProof(source.reference, 'workflow-consumer');
@@ -1092,7 +1186,8 @@ export function verifyGraphImpact(payload, scope) {
       }
     }
   }
-  const reported = new Map(graph.edges.map(edge => [edge.id, edge.sources]));
+  assert.deepEqual(graph.gaps.filter(gap => gap.source === 'delegated-identities'), delegatedIdentityGaps(delegatedEnrollments, graph.edges),
+    'Delegated identity gaps differ from the signed verifier observations');
   if (Object.hasOwn(graph, 'tlsAlgorithmGaps')) {
     const expected = tlsAlgorithmGaps(graph.edges, httpsLocations, readProbe);
     assert.deepEqual(graph.tlsAlgorithmGaps, expected, 'TLS algorithm gaps differ from signed client observations');
@@ -1117,6 +1212,16 @@ export function verifyGraphImpact(payload, scope) {
     }
   }
   if (!graph.truncated) {
+    for (const [path, { fromRef, toRef, rule }] of delegatedPaths) {
+      const from = added('service', fromRef);
+      const destination = added('service', toRef);
+      assert.ok(reported.has(edgeId({ from, to: destination, relation: 'calls' })), 'Delegated enrollment path is missing');
+      const verifier = delegatedVerifier(path, rule.source);
+      for (const edge of [{ from: destination, to: verifier, relation: 'verifies-with' }, ...delegatedIdentityEdges(verifier, rule)]) {
+        assert.ok(reported.get(edgeId(edge))?.some(source => source.kind === 'delegated-enrollment' && source.path === path),
+          'Graph omitted an enrolled delegated relationship');
+      }
+    }
     for (const state of sourceStates.values()) {
       const receipts = [state.completeReceipt, ...(state.status === 'partial' ? [state.receipt] : [])].filter(Boolean);
       for (const receipt of new Set(receipts)) {

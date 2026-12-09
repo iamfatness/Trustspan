@@ -98,7 +98,7 @@ jobs:
           node test/control/verify-rsa-matrix.mjs rsa "$GITHUB_SHA"
           npm ci --ignore-scripts --omit=dev
           node test/control/verify-partner-outage.mjs rehearsal/partner-order-outage.json "$GITHUB_SHA" --require-authorized-pilot-order --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-workflow-cbom --require-bound-cbom --require-bound-https-endpoints
-          node test/control/verify-delegated-action.mjs rehearsal/delegated-agent-action.json "$GITHUB_SHA" --require-verifier-receipts --require-delegated-scope
+          node test/control/verify-delegated-action.mjs rehearsal/delegated-agent-action.json "$GITHUB_SHA" --require-verifier-receipts --require-delegated-scope --require-identity-impact
           npm ci --ignore-scripts --omit=dev --prefix "$RUNNER_TEMP/cli"
           node "$RUNNER_TEMP/cli/test/control/verify-recovery-scenarios.mjs" rehearsal "$GITHUB_SHA" \
             --require-signed-cbom --require-short-renewal --require-artifact-impact --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-monitoring-policy-change --require-ca-retirement-controls
@@ -225,8 +225,8 @@ jobs:
             node test/trust-operations.mjs
             TRUSTSPAN_PORTFOLIO_EVIDENCE="$RUNNER_TEMP/evidence/installed-workflow-portfolio" node test/trust-portfolio.mjs
             node test/trust-setup.mjs
-            node test/control/verify-delegated-action.mjs "$RUNNER_TEMP/installed-delegated-agent-action.json" "$GITHUB_SHA" --require-verifier-receipts --require-delegated-scope
-            node test/control/verify-delegated-action.mjs "$RUNNER_TEMP/evidence/delegated-agent-action.json" "$GITHUB_SHA" --require-verifier-receipts --require-delegated-scope
+            node test/control/verify-delegated-action.mjs "$RUNNER_TEMP/installed-delegated-agent-action.json" "$GITHUB_SHA" --require-verifier-receipts --require-delegated-scope --require-identity-impact
+            node test/control/verify-delegated-action.mjs "$RUNNER_TEMP/evidence/delegated-agent-action.json" "$GITHUB_SHA" --require-verifier-receipts --require-delegated-scope --require-identity-impact
             mkdir -p "$RUNNER_TEMP/evidence/installed-recovery-scenarios"
             TRUSTSPAN_ARTIFACT_EVIDENCE="$RUNNER_TEMP/evidence/installed-recovery-scenarios/artifact-recovery.json" node test/control/artifact-admission.mjs
             TRUSTSPAN_ROTATION_EVIDENCE="$RUNNER_TEMP/evidence/installed-recovery-scenarios/emergency-rotation.json" node test/control/emergency-rotation.mjs
@@ -310,7 +310,7 @@ jobs:
               node src/trust-retention.mjs compare --verification /proof/workflow-footprint/verification.json \
                 --earlier /proof/workflow-footprint/earlier-checkout.json --later /proof/workflow-footprint/later-checkout.json \
                 --earlier-snapshot /proof/workflow-footprint/earlier.sqlite --later-snapshot /proof/workflow-footprint/later.sqlite
-              node test/control/verify-delegated-action.mjs /proof/delegated-agent-action.json "$1" --require-verifier-receipts --require-delegated-scope
+              node test/control/verify-delegated-action.mjs /proof/delegated-agent-action.json "$1" --require-verifier-receipts --require-delegated-scope --require-identity-impact
               node test/control/verify-reload-drill.mjs /proof/process-reload-drill.json "$1" --require-ca-impact --require-workflow-outcome
               node test/control/verify-reload-drill.mjs /proof/installed-process-reload-drill.json "$1" --require-ca-impact --require-workflow-outcome
               node test/control/verify-pinned-consumer.mjs /proof/pinned-consumer-reload.json "$1" --require-timing-expiry

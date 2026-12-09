@@ -3,13 +3,14 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
-import { hash, sha256 } from '../../src/release-state.mjs';
+import { hash, requireShape, sha256 } from '../../src/release-state.mjs';
 import { cbomReference } from '../../src/trust-cbom.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
+import { delegatedVerifierRef } from '../../src/trust-graph.mjs';
 import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
-export function verifyDelegatedAction(report, expectedSource, requireReceipts = false, requireScope = false) {
+export function verifyDelegatedAction(report, expectedSource, requireReceipts = false, requireScope = false, requireIdentityImpact = false) {
   assert.equal(report.schemaVersion, 1);
   assert.equal(report.scenario, 'delegated-agent-action');
   if (expectedSource !== undefined) assert.equal(report.sourceRevision, expectedSource);
@@ -18,6 +19,7 @@ export function verifyDelegatedAction(report, expectedSource, requireReceipts = 
   const { manifest } = report;
   const hasScopeEvidence = Object.hasOwn(report, 'outOfScopeAcceptance');
   if (requireScope) assert.ok(hasScopeEvidence, 'Missing signed delegated scope evidence');
+  if (requireIdentityImpact) assert.ok(report.identityImpact, 'Missing signed delegated identity impact');
   for (const digest of [manifest.affected, manifest.control, manifest.baselineVersion, manifest.version, manifest.retired]) assert.match(digest, sha256);
   assert.notEqual(manifest.affected, manifest.control);
   assert.notEqual(manifest.baselineVersion, manifest.version);
@@ -161,16 +163,48 @@ export function verifyDelegatedAction(report, expectedSource, requireReceipts = 
       decision.credentialRef === ref(controlGrant) && decision.runtimeUse));
     credentialInventoryVerified = true;
   }
+  let identityImpactVerified;
+  if (report.identityImpact) {
+    assert.ok(hasScopeEvidence, 'Identity impact requires the out-of-scope workflow checkpoint');
+    requireShape(report.identityImpact, ['principalWhileUnverified', 'recoveredPrincipal', 'recoveredAgent']);
+    const outOfScope = signed(report.outOfScopeAcceptance, 'workflow-health');
+    for (const [name, kind, ref, confidence, checkpoint] of [
+      ['principalWhileUnverified', 'service-account', manifest.principalSha256, 'unknown', outOfScope],
+      ['recoveredPrincipal', 'service-account', manifest.principalSha256, 'confirmed', final],
+      ['recoveredAgent', 'workload', manifest.actorSha256, 'confirmed', final],
+    ]) {
+      const document = report.identityImpact[name];
+      verifyTrustExport(document, 'trust-graph-impact', scope);
+      const { graph, input, result } = signed(document, 'trust-graph-impact');
+      assert.equal(graph.workflow, manifest.workflow);
+      assert.equal(graph.version, manifest.version);
+      assert.equal(graph.policy, manifest.policy);
+      assert.equal(input.direction, 'consumers');
+      assert.equal(input.action, 'revoke');
+      assert.deepEqual({ kind: result.subject.kind, ref: result.subject.ref }, { kind, ref });
+      const rule = checkpoint.requiredDecisions[manifest.affected];
+      assert.deepEqual(graph.delegatedEnrollments[manifest.affected].rule, rule);
+      const verifier = delegatedVerifierRef(rule.source, manifest.affected);
+      const match = result.matches.find(item => item.node.kind === 'verifier' && item.node.ref === verifier);
+      assert.equal(match?.confidence, confidence);
+      assert.deepEqual(match.owner, check(checkpoint, manifest.affected).owner);
+      assert.equal(graph.gaps.some(gap => gap.source === 'delegated-identities' && gap.path === manifest.affected), confidence === 'unknown');
+      assert.ok(confidence === 'unknown' ? graph.at >= outOfScope.at && graph.at <= awaiting.at : graph.at >= incident.events.at(-1).at);
+    }
+    identityImpactVerified = true;
+  }
   return { workflow: manifest.workflow, controlStayedHealthy: true, retiredGrantRejected: true, recoveryVerified: true,
     ...(hasScopeEvidence && { delegatedScopeVerified: true }),
+    ...(identityImpactVerified && { identityImpactVerified }),
     ...(credentialTransitionVerified && { credentialTransitionVerified }),
     ...(credentialInventoryVerified && { credentialInventoryVerified }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [report, source, ...flags] = process.argv.slice(2);
-  assert.ok(report && flags.every(flag => ['--require-verifier-receipts', '--require-delegated-scope'].includes(flag)),
-    'Usage: node test/control/verify-delegated-action.mjs report.json [source-commit] [--require-verifier-receipts] [--require-delegated-scope]');
+  assert.ok(report && flags.every(flag => ['--require-verifier-receipts', '--require-delegated-scope', '--require-identity-impact'].includes(flag)),
+    'Usage: node test/control/verify-delegated-action.mjs report.json [source-commit] [--require-verifier-receipts] ' +
+      '[--require-delegated-scope] [--require-identity-impact]');
   console.log(JSON.stringify(verifyDelegatedAction(JSON.parse(readFileSync(report, 'utf8')), source,
-    flags.includes('--require-verifier-receipts'), flags.includes('--require-delegated-scope'))));
+    flags.includes('--require-verifier-receipts'), flags.includes('--require-delegated-scope'), flags.includes('--require-identity-impact'))));
 }

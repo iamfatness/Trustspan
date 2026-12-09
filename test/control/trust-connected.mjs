@@ -1171,6 +1171,17 @@ try {
   const outOfScope = verifyTrustExport(delegationOutOfScope, 'workflow-health', verifying);
   assert.equal(outOfScope.status, 'policy-violation');
   assert.deepEqual(outOfScope.incident, { id: deniedWorkflow.incident.id, open: true });
+  const identityImpact = async (kind, ref) => {
+    const view = await (await setup('graph?workflow=checkout', 'operator')).json();
+    const subject = view.nodes.find(node => node.kind === kind && node.ref === ref);
+    assert.ok(subject, 'The enrolled identity must remain visible when verifier evidence changes');
+    const response = await setup('graph-impact?workflow=checkout', 'operator', {
+      revision: view.revision, subject: subject.id, direction: 'consumers', action: 'revoke',
+    });
+    assert.equal(response.status, 200);
+    return (await response.json()).evidence;
+  };
+  const principalWhileUnverified = await identityImpact('service-account', delegation.principalSha256);
   await delay(5);
   const successorGrant = seal({ ...checkoutGrant, credentialSha256: hash('fixture-successor-grant') }, grantIssuer.privateKey);
   const restoredAction = await delegate(successorGrant);
@@ -1187,6 +1198,8 @@ try {
     card.attachments[0].content.body[0].text.includes('trust-incident-recovered')));
   const delegationIncident = await api('/checkout/incident-export?id=' + deniedWorkflow.incident.id);
   assert.equal(verifyTrustExport(delegationIncident, 'trust-incident', verifying).recoveryVerified, true);
+  const recoveredPrincipal = await identityImpact('service-account', delegation.principalSha256);
+  const recoveredAgent = await identityImpact('workload', delegation.actorSha256);
   const grantImpact = await impact('credential', restoredAction.events[0].credentialSha256);
   assert.equal(verifyTrustExport(grantImpact.evidence, 'trust-impact', verifying).observed, 1);
   const retiredImpact = await impact('credential', retiredGrantDigest);
@@ -1253,6 +1266,7 @@ try {
         verifier: 'node test/control/verify-delegated-action.mjs report.json [source-commit]' },
       baseline: delegationBaseline, denied: delegationDenied, outOfScopeAcceptance: delegationOutOfScope,
       awaitingRetiredCheck: delegationAwaitingRetiredCheck,
+      identityImpact: { principalWhileUnverified, recoveredPrincipal, recoveredAgent },
       recovered: delegationIncident, credentialImpact: grantImpact.evidence, retiredImpact: retiredImpact.evidence, transition: transition.evidence,
       transitionWorkflowHealth,
       credentialCbom, credentialCbomHealth,
