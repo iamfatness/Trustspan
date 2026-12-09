@@ -3,7 +3,7 @@ import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { checkStream, hasHttpsEndpointPin, validateHttpsEndpointPin, verifyHttpsEndpointPin } from './trust-vantages.mjs';
 import { evaluateDecision, matchDecisionRule, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
-import { sshOperation } from './trust-ssh.mjs';
+import { sshKeyExchangeName, sshKeyExchangePurpose, sshOperation, validateSshEndpointPin, validateSshObservation } from './trust-ssh.mjs';
 
 const date = value => new Date(value).toISOString();
 const isoTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) && date(Date.parse(value)) === value;
@@ -12,7 +12,8 @@ const valuePattern = /^[a-z0-9.:_+-]{1,201}$/;
 const profiles = { 'delegated-credential': 'delegated-action', 'webhook-credential': 'signed-webhook',
   'federation-credential': 'federated-session', 'artifact-verifier-credential': 'artifact-signature' };
 const tokenSignaturePurpose = 'federation-token-signature';
-const purposes = ['tls-key-establishment', 'tls-certificate-signature', 'tls-server-public-key', tokenSignaturePurpose, ...Object.keys(profiles)];
+const purposes = ['tls-key-establishment', 'tls-certificate-signature', 'tls-server-public-key', sshKeyExchangePurpose,
+  tokenSignaturePurpose, ...Object.keys(profiles)];
 const sampleLimit = 1500;
 const receiptLimit = 250;
 
@@ -24,8 +25,13 @@ function verifierSelection(purpose, event) {
   return value?.toLowerCase() ?? null;
 }
 
-export function sshTransitionExclusions(paths, locations) {
+export function sshTransitionPaths(paths, locations) {
   return paths.filter(({ id }) => locations?.[id]?.[0]?.endpoint?.operation === sshOperation).map(({ id }) => id).sort();
+}
+
+function selectionPattern(purpose) {
+  if (purpose === sshKeyExchangePurpose) return sshKeyExchangeName;
+  return Object.hasOwn(profiles, purpose) ? sha256 : valuePattern;
 }
 
 export function normalizeTransitionSelections(input, purpose) {
@@ -36,7 +42,7 @@ export function normalizeTransitionSelections(input, purpose) {
     const values = input[bucket].map(value => {
       assert.ok(typeof value === 'string', 'A transition selection must be text');
       const id = value.trim().toLowerCase();
-      assert.match(id, Object.hasOwn(profiles, purpose) ? sha256 : valuePattern, 'Invalid transition selection');
+      assert.match(id, selectionPattern(purpose), 'Invalid transition selection');
       return id;
     });
     return [bucket, [...new Set(values)].sort()];
@@ -46,7 +52,8 @@ export function normalizeTransitionSelections(input, purpose) {
   return dictionary;
 }
 
-function tlsSelection(check, purpose) {
+function transportSelection(check, purpose) {
+  if (purpose === sshKeyExchangePurpose) return check.ssh?.keyExchange ?? null;
   const tls = check.transport;
   if (!tls) return null;
   if (purpose === 'tls-key-establishment') return tls.keyExchange;
@@ -54,7 +61,7 @@ function tlsSelection(check, purpose) {
   return tls.publicKeyAlgorithm ? [tls.publicKeyAlgorithm, tls.rsaBits ?? tls.curve].filter(Boolean).join(':') : null;
 }
 
-function tlsResult(check, selection) {
+function transportResult(check, selection) {
   if (selection && check.trust === 'accepted') return 'succeeded';
   return ['rejected', 'disallowed'].includes(check.trust) ? 'failed' : 'inconclusive';
 }
@@ -103,16 +110,19 @@ export function transitionReport(trust, target, input, now = Date.now()) {
   const choices = normalizeTransitionSelections(input.selections, input.purpose);
   const scope = trust.scope(target);
   const profile = transitionVerifierProfile(input.purpose);
+  const sshOnly = input.purpose === sshKeyExchangePurpose;
   const { includeReceipts = false } = input;
   assert.ok(typeof includeReceipts === 'boolean', 'Choose whether to include signed receipts');
-  const excludedSshPaths = profile ? [] : sshTransitionExclusions(workflow.paths, workflow.vantages);
-  const excluded = new Set(excludedSshPaths);
-  const cohorts = workflow.paths.filter(path => profile ? workflow.decisions?.[path.id]?.profile === profile : !excluded.has(path.id)).flatMap(path =>
+  const sshPaths = profile ? [] : sshTransitionPaths(workflow.paths, workflow.vantages);
+  const sshScope = new Set(sshPaths);
+  const cohorts = workflow.paths.filter(path => profile ? workflow.decisions?.[path.id]?.profile === profile :
+    sshScope.has(path.id) === sshOnly).flatMap(path =>
     (workflow.vantages?.[path.id] ?? [null]).map(location => ({ path: path.id, from: path.from.name, to: path.to.name,
       vantage: location?.id ?? null, available: 0, latest: null, samples: [],
       ...(includeReceipts && { observerKey: location?.signer ?? null,
-        ...(hasHttpsEndpointPin(location?.endpoint) && { httpsEndpoint: location.endpoint }) }) })));
-  assert.ok(cohorts.length || excludedSshPaths.length, 'No required paths are enrolled for this cryptographic purpose');
+        ...(hasHttpsEndpointPin(location?.endpoint) && { httpsEndpoint: location.endpoint }),
+        ...(sshOnly && { sshEndpoint: location.endpoint }) }) })));
+  assert.ok(cohorts.length || (!sshOnly && sshPaths.length), 'No required paths are enrolled for this cryptographic purpose');
   const probeReceipts = {};
   const verifierReceipts = {};
   if (cohorts.length) {
@@ -130,8 +140,8 @@ export function transitionReport(trust, target, input, now = Date.now()) {
       const { payload: check } = openSignedEnvelope(evidence, 'workflow-check', scope.trust.evidenceKeys);
       const rule = workflow.decisions?.[check.path];
       const verifier = profile ? trust.decisions.operationInWindow(check, rule, scope.trust.evidenceKeys, lowerBound, to) : null;
-      const selection = profile ? verifierSelection(input.purpose, verifier?.payload) : tlsSelection(check, input.purpose);
-      const result = profile ? credentialResult(rule, verifier?.payload, workflow.maxAgeSeconds) : tlsResult(check, selection);
+      const selection = profile ? verifierSelection(input.purpose, verifier?.payload) : transportSelection(check, input.purpose);
+      const result = profile ? credentialResult(rule, verifier?.payload, workflow.maxAgeSeconds) : transportResult(check, selection);
       const observationSha256 = hash(evidence);
       const verifierSha256 = verifier ? hash(verifier.evidence) : null;
       if (includeReceipts) probeReceipts[observationSha256] = evidence;
@@ -143,7 +153,7 @@ export function transitionReport(trust, target, input, now = Date.now()) {
   const report = { workflow: { id: workflow.id, name: workflow.name, version: workflow.version }, environment: scope.selected.environment,
     audience: 'signed-probe-attempts', purpose: input.purpose, lane: input.lane, policy, from, to, lowerBound, selections: choices,
     maxAgeSeconds: workflow.maxAgeSeconds, cohorts: cohorts.map(cohort => ({ ...cohort, ...summarize(cohort, choices, to, workflow.maxAgeSeconds) })),
-    ...(!profile && { excludedSshPaths }),
+    ...(!profile && (sshOnly ? { sshPaths } : { excludedSshPaths: sshPaths })),
     totals: counts(cohorts.flatMap(item => item.samples), choices) };
   const decisionRules = profile && Object.fromEntries(Object.entries(workflow.decisions).filter(([, rule]) => rule.profile === profile));
   return { ...report, evidence: seal({ schemaVersion: 1, kind: 'trust-transition', targetSha256: scope.selected.targetSha256,
@@ -165,6 +175,10 @@ function verifyProbeReceipt(report, cohort, sample, scope, receipts) {
   assert.equal(payload.path, cohort.path);
   assert.equal(payload.vantage ?? null, cohort.vantage);
   assert.equal(payload.observedAt, sample.at);
+  if (report.purpose === sshKeyExchangePurpose) {
+    assert.deepEqual(payload.endpoint, cohort.sshEndpoint, 'Transition probe uses a different SSH endpoint');
+    validateSshObservation(payload);
+  }
   const rule = report.decisionRules?.[cohort.path];
   if (rule) {
     assert.ok(!receipts.verifierKeys.has(signer), 'A verifier key cannot sign credential transition probes');
@@ -191,9 +205,15 @@ function verifyProbeReceipt(report, cohort, sample, scope, receipts) {
     assert.equal(sample.result, credentialResult(rule, decision, report.maxAgeSeconds), 'Transition result differs from the signed verifier receipt');
     return;
   }
-  const selection = tlsSelection(payload, report.purpose);
+  const selection = transportSelection(payload, report.purpose);
   assert.equal(sample.selection, selection?.toLowerCase() ?? null, 'Transition selection differs from the signed probe receipt');
-  assert.equal(sample.result, tlsResult(payload, selection), 'Transition result differs from the signed probe receipt');
+  assert.equal(sample.result, transportResult(payload, selection), 'Transition result differs from the signed probe receipt');
+}
+
+function validateSshPathList(paths) {
+  assert.ok(Array.isArray(paths) && paths.length <= 100 && paths.every(value => typeof value === 'string' && sha256.test(value)),
+    'Invalid SSH transition path list');
+  assert.deepEqual(paths, [...new Set(paths)].sort(), 'Duplicate or unsorted SSH transition paths');
 }
 
 export function verifyTransition(report, scope) {
@@ -221,11 +241,15 @@ export function verifyTransition(report, scope) {
     assert.ok(report.probeReceipts && typeof report.probeReceipts === 'object' && !Array.isArray(report.probeReceipts) &&
       Object.keys(report.probeReceipts).length <= receiptLimit, 'Invalid transition probe receipts');
   }
-  const { excludedSshPaths } = report;
+  const { excludedSshPaths, sshPaths } = report;
+  const sshOnly = report.purpose === sshKeyExchangePurpose;
+  if (sshOnly) {
+    validateSshPathList(sshPaths);
+    assert.ok(sshPaths.length, 'SSH transition requires an enrolled SSH path');
+  } else assert.equal(sshPaths, undefined, 'SSH enrollment paths require an SSH key establishment report');
   if (excludedSshPaths !== undefined) {
-    assert.ok(!profile && Array.isArray(excludedSshPaths) && excludedSshPaths.length <= 100 &&
-      excludedSshPaths.every(value => typeof value === 'string' && sha256.test(value)), 'Invalid SSH transition exclusions');
-    assert.deepEqual(excludedSshPaths, [...new Set(excludedSshPaths)].sort(), 'Duplicate or unsorted SSH transition exclusions');
+    assert.ok(!profile && !sshOnly, 'SSH transition exclusions apply to TLS reports');
+    validateSshPathList(excludedSshPaths);
   }
   const excluded = new Set(excludedSshPaths);
   assert.ok((report.cohorts.length > 0 || excluded.size) && report.cohorts.length <= 1200);
@@ -241,6 +265,11 @@ export function verifyTransition(report, scope) {
   for (const cohort of report.cohorts) {
     assert.match(cohort.path, sha256);
     assert.ok(!excluded.has(cohort.path), 'Transition report includes an excluded SSH path');
+    if (sshOnly && includesReceipts) {
+      assert.ok(cohort.vantage !== null && cohort.sshEndpoint && !Object.hasOwn(cohort, 'httpsEndpoint'),
+        'SSH transition requires an enrolled SSH observer endpoint');
+      validateSshEndpointPin(cohort.sshEndpoint);
+    } else assert.equal(cohort.sshEndpoint, undefined, 'SSH endpoint evidence requires signed SSH transition receipts');
     if (cohort.vantage !== null) assert.match(cohort.vantage, identifier);
     if (Object.hasOwn(cohort, 'httpsEndpoint')) {
       assert.ok(includesReceipts && cohort.vantage !== null, 'An HTTPS endpoint requires signed observer receipts');
@@ -260,7 +289,7 @@ export function verifyTransition(report, scope) {
       distinctSamples.add(sample.observationSha256);
       assert.ok(isoTime(sample.at) && sample.at > report.from && sample.at >= report.lowerBound && sample.at <= cohort.latest &&
         ['succeeded', 'failed', 'inconclusive'].includes(sample.result));
-      if (sample.selection !== null) assert.match(sample.selection, Object.hasOwn(profiles, report.purpose) ? sha256 : valuePattern);
+      if (sample.selection !== null) assert.match(sample.selection, selectionPattern(report.purpose));
       if (Object.hasOwn(sample, 'verifierSha256')) {
         assert.ok(profile && isoTime(sample.verifierAt) && sample.verifierAt >= report.lowerBound && sample.verifierAt <= report.to);
         assert.match(sample.verifierSha256, sha256);
@@ -273,6 +302,8 @@ export function verifyTransition(report, scope) {
       summarize(cohort, report.selections, report.to, report.maxAgeSeconds), 'Transition cohort totals or freshness differ from the sample manifest');
   }
   assert.equal(distinct.size, report.cohorts.length, 'Transition repeats a cohort');
+  if (sshOnly) assert.deepEqual([...new Set(report.cohorts.map(cohort => cohort.path))].sort(), sshPaths,
+    'Transition cohorts differ from the signed SSH path list');
   assert.ok(distinctSamples.size <= sampleLimit);
   if (includesReceipts) assert.equal(Object.keys(report.probeReceipts).length, distinctSamples.size, 'Unused transition probe receipts');
   if (includesDecisions) assert.equal(Object.keys(report.verifierReceipts).length, receipts.decisions.size, 'Unused transition verifier receipts');
@@ -281,6 +312,7 @@ export function verifyTransition(report, scope) {
     cohorts: report.cohorts.length, stale: report.cohorts.filter(item => item.freshness === 'stale').length,
     truncated: report.cohorts.some(item => item.coverage === 'truncated'), at: report.at,
     ...(excludedSshPaths !== undefined && { excludedSshPaths }),
+    ...(sshOnly && { sshPaths }),
     ...(includesReceipts && { probeReceiptsVerified: distinctSamples.size }),
     ...(includesDecisions && { verifierReceiptsVerified: receipts.decisions.size }) };
 }

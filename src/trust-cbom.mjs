@@ -4,7 +4,7 @@ import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { seal } from './operator-evidence.mjs';
 import { hash, sha256 } from './release-state.mjs';
 import { pathChecks } from './trust-vantages.mjs';
-import { sshOperation } from './trust-ssh.mjs';
+import { sshKeyExchangePurpose, sshOperation } from './trust-ssh.mjs';
 import { consumerBundles } from './trust-consumers.mjs';
 import { assertCycloneDxSchema } from './trust-cbom-schema.mjs';
 
@@ -87,6 +87,7 @@ export function cbomSshComponents(scope, endpoint, observation, observedAt) {
   const protocol = ref('ssh-protocol', '2.0');
   assets.push(asset('SSH 2.0', protocol, { assetType: 'protocol', protocolProperties: { type: 'ssh', version: '2.0' } }));
   uses.push(...[protocol, hostRef, algorithmRef].filter(Boolean));
+  if (observation.keyExchange) uses.push(algorithm(sshKeyExchangePurpose, observation.keyExchange, {}));
   if (observation.hostCertificate) {
     const certificate = observation.hostCertificate;
     const subjectRef = ref('ssh-host-key', certificate.publicKeyFingerprint);

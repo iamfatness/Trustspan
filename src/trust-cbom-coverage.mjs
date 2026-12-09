@@ -51,7 +51,7 @@ function verifySshCoverage({ scope, endpoint, observation, observedAt, propertie
   assert.deepEqual([...sshUses].sort(), [...projection.uses].sort(), 'CBOM SSH runtime dependencies differ from signed health');
   for (const component of projection.assets) verifySshAsset(scope, component, components);
   return { hostTrust: observation?.hostTrust ?? 'unverified', userTrust: observation?.userTrust ?? 'unverified',
-    ...(observation && { observedAt }) };
+    ...(observation && { observedAt }), ...(observation?.keyExchange && { keyExchange: observation.keyExchange }) };
 }
 
 function verifyCredentialCoverage({ scope, rule, decisions, millis, freshnessSeconds, currentProbe, properties, used, components, tokenSignatures }) {

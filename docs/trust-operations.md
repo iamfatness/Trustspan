@@ -844,6 +844,8 @@ For a live cohort coverage review, capture [signed workflow health](#rehearse-pr
 
 TLS transition reports record enrolled SSH paths in `excludedSshPaths`. The coverage command checks those exclusions against signed workflow health. TLS paths without observations remain visible. An SSH-only workflow returns `not-applicable` for TLS readiness and exits with status 1 when readiness criteria are supplied. Signed workflow health still reports the state of the SSH paths. [TO-15 acceptance](trust-observability-spec.md#functional-requirements) · [Planned cryptographic change](must-have-features.md#p1--planned-cryptographic-change)
 
+Choose **SSH key establishment** for workflows enrolled with the SSH certificate probe. Enter the observed OpenSSH key-exchange names, such as `curve25519-sha256` and `mlkem768x25519-sha256`, in the applicable selection buckets. The signed probe records the initial exchange after the enrolled host has been verified and the client receives the new keys. Probes without a recorded exchange keep the selection Unknown. A verified exchange can coexist with a rejected user certificate, which remains visible in signed workflow health. Offline review compares the SSH cohort, observer key and exact endpoint with the workflow enrollment. The workflow CBOM includes the currently verified exchange, and the trust graph can trace its algorithm to the affected service and support group. [OpenSSH post-quantum key agreement](https://www.openssh.org/pq.html)
+
 ```sh
 node src/trust-transition-coverage.mjs transition.json workflow-health.json verification.json
 ```

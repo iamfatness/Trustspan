@@ -4,7 +4,8 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { transitionVerifierProfile, normalizeTransitionSelections, sshTransitionExclusions } from './trust-transitions.mjs';
+import { transitionVerifierProfile, normalizeTransitionSelections, sshTransitionPaths } from './trust-transitions.mjs';
+import { sshKeyExchangePurpose } from './trust-ssh.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
@@ -122,24 +123,28 @@ export function verifyTransitionCoverage(transition, workflowHealth, scope, now 
 
   const pair = (path, observer) => JSON.stringify([path, observer]);
   const profile = transitionVerifierProfile(report.purpose);
-  const { excludedSshPaths } = report;
-  if (excludedSshPaths !== undefined) {
-    assert.deepEqual(excludedSshPaths, sshTransitionExclusions(health.paths.map(item => item.path), health.requiredLocations),
-      'Transition SSH exclusions differ from the signed workflow');
+  const sshOnly = report.purpose === sshKeyExchangePurpose;
+  const signedSshPaths = sshOnly ? report.sshPaths : report.excludedSshPaths;
+  if (signedSshPaths !== undefined) {
+    assert.deepEqual(signedSshPaths, sshTransitionPaths(health.paths.map(item => item.path), health.requiredLocations),
+      sshOnly ? 'Transition SSH paths differ from the signed workflow' : 'Transition SSH exclusions differ from the signed workflow');
   }
-  const excluded = new Set(excludedSshPaths);
-  const paths = health.paths.filter(({ path }) => profile ? health.requiredDecisions?.[path.id]?.profile === profile : !excluded.has(path.id));
+  const sshScope = new Set(signedSshPaths);
+  const paths = health.paths.filter(({ path }) => profile ? health.requiredDecisions?.[path.id]?.profile === profile :
+    sshScope.has(path.id) === sshOnly);
   if (profile) {
     const rules = Object.fromEntries(paths.map(({ path }) => [path.id, health.requiredDecisions[path.id]]));
     assert.deepEqual(report.decisionRules, rules, 'Transition verifier rules differ from the signed workflow');
   }
   const enrolled = new Map(paths.flatMap(({ path }) => (health.requiredLocations?.[path.id] ?? [null])
-    .map(location => [pair(path.id, location?.id ?? null), location?.signer ?? null])));
+    .map(location => [pair(path.id, location?.id ?? null), location])));
   assert.equal(report.cohorts.length, enrolled.size, 'Transition report must include every enrolled path and observer');
   for (const cohort of report.cohorts) {
     const key = pair(cohort.path, cohort.vantage);
     assert.ok(enrolled.has(key), 'Transition cohort is outside the signed workflow');
-    assert.equal(cohort.observerKey, enrolled.get(key), 'Transition observer key differs from the signed workflow');
+    const location = enrolled.get(key);
+    assert.equal(cohort.observerKey, location?.signer ?? null, 'Transition observer key differs from the signed workflow');
+    if (sshOnly) assert.deepEqual(cohort.sshEndpoint, location.endpoint, 'Transition SSH endpoint differs from the signed workflow');
   }
 
   return {
