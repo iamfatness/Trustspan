@@ -137,6 +137,7 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
     'The previous digest is still observed after reload');
 
   let workflowOutcome;
+  let workflowOutcomeHold;
   let health;
   if (Object.hasOwn(evidence, 'workflowHealth')) {
     health = open(evidence.workflowHealth, 'workflow-health');
@@ -150,10 +151,14 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
   const afterContext = { ...after, at: newImpact.at };
   const assessedAt = health?.at > newImpact.at ? health.at : newImpact.at;
   const assessmentContext = { ...after, at: assessedAt };
+  const requireReceiptTiming = health?.probeReceiptCutoff === true;
   if (health && !cohortOutcomes) {
-    const result = consumerOutcome(current, health, assessmentContext, scope);
-    assert.ok(result.status === 'passed', result.reason);
-    workflowOutcome = result.proof;
+    const result = consumerOutcome(current, health, assessmentContext, scope, { requireReceiptTiming });
+    if (result.receiptHold) workflowOutcomeHold = result;
+    else {
+      assert.ok(result.status === 'passed', result.reason);
+      workflowOutcome = result.proof;
+    }
   }
   const afterById = new Map(after.consumers.map(row => [row.rule.id, row]));
   const location = (path, observer) => JSON.stringify([path, observer ?? null]);
@@ -171,7 +176,7 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
     if (cohortOutcomes) {
       checkpoint.applicationOutcome = checkpoint.status !== 'replacement-verified' ?
         { status: 'unverified', reason: 'The replacement needs current load and use evidence' } :
-        health.requiredOutcomes?.[path] ? consumerOutcome(currentRow, health, assessmentContext, scope) :
+        health.requiredOutcomes?.[path] ? consumerOutcome(currentRow, health, assessmentContext, scope, { requireReceiptTiming }) :
           { status: 'not-enrolled', reason: 'The consumer path has no enrolled application outcome' };
     }
     return [{ id, path, observer: vantage, store, refresh,
@@ -180,7 +185,7 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
       before: runtimeCheckpoint(row, beforeContext, kind, plan.previousDigest, plan.replacementDigest),
       after: checkpoint }];
   });
-  const ready = consumerProgress.every(row => row.after.status === 'replacement-verified' &&
+  const ready = !workflowOutcomeHold && consumerProgress.every(row => row.after.status === 'replacement-verified' &&
     (!cohortOutcomes || row.after.applicationOutcome.status === 'passed'));
   const timing = consumerProgress.find(row => row.id === plan.consumer).after.replacementTiming;
   return { targetSha256: scope.selected.targetSha256, environment: scope.selected.environment,
@@ -188,7 +193,8 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
     path: current.rule.path, observer: current.rule.vantage, freshnessSeconds: after.maxAgeSeconds,
     previousDigest: plan.previousDigest, replacementDigest: plan.replacementDigest,
     distributionMs: timing.distributionMs, reloadMs: timing.reloadMs, firstUseMs: timing.firstUseMs,
-    assessedAt, ...(workflowOutcome && { workflowOutcome }),
+    assessedAt, ...(health && { requireReceiptTiming }), ...(workflowOutcome && { workflowOutcome }),
+    ...(workflowOutcomeHold && { workflowOutcomeHold }),
     impactRevision: { before: oldImpact.revision, after: newImpact.revision },
     consumerProgress,
     consumerReadiness: ready ? 'verified' : 'held',
@@ -213,7 +219,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       ...(health && { workflowHealth: read(health) }),
     }, verificationScope(read(verification)));
     console.log(JSON.stringify(result));
-    if (reviewPlan.schemaVersion === 2 && result.consumerReadiness === 'held') process.exitCode = 1;
+    if (result.consumerReadiness === 'held' && (reviewPlan.schemaVersion === 2 || result.workflowOutcomeHold)) process.exitCode = 1;
   } catch (error) {
     console.error(error.message.split('\n')[0]);
     process.exitCode = 2;

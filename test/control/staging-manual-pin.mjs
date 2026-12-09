@@ -25,7 +25,7 @@ const responseBody = 'Checkout acknowledged';
 const stamp = () => new Date().toISOString();
 const readJSON = file => JSON.parse(readFileSync(file, 'utf8'));
 
-function verify(packet, revision) {
+function verify(packet, revision, requireReceiptTiming) {
   requireShape(packet, ['verification', 'session', 'plan', 'before', 'beforeImpact', 'waiting', 'earlyProbe', 'differentLeaf', 'recovered']);
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
@@ -59,10 +59,19 @@ function verify(packet, revision) {
   assert.equal(wrong.check.identitySha256, packet.plan.previousDigest);
   assert.match(wrong.row.after.applicationOutcome.reason, /different certificate from the exercised pin/);
   assert.equal(recovered.check.identitySha256, packet.plan.replacementDigest);
-  assert.equal(recovered.row.after.applicationOutcome.proof.operationSha256, recovered.check.operationSha256);
+  const proof = recovered.row.after.applicationOutcome.proof;
+  assert.equal(proof.operationSha256, recovered.check.operationSha256);
+  const probeReceiptVerified = recovered.review.requireReceiptTiming;
+  if (requireReceiptTiming) assert.equal(probeReceiptVerified, true, 'The installed manual pin drill requires recorded workflow receipts');
+  if (probeReceiptVerified) {
+    assert.equal(proof.probeReceivedAt, recovered.check.probeReceivedAt);
+    assert.equal(proof.applicationReceivedAt, recovered.check.outcome.receivedAt);
+    assert.ok(proof.probeReceivedAt && proof.applicationReceivedAt);
+  }
   return { evidenceClass: 'owned-staging', sourceRevision: revision, workflow: workflowId, consumer: recovered.row.id,
     supportGroup: recovered.row.supportGroup, timing: recovered.row.after.replacementTiming,
-    heldBeforeManualLoad: true, rejectedEarlyProbe: true, rejectedDifferentLeaf: true, readiness: recovered.review.consumerReadiness };
+    heldBeforeManualLoad: true, rejectedEarlyProbe: true, rejectedDifferentLeaf: true, readiness: recovered.review.consumerReadiness,
+    ...(probeReceiptVerified && { probeReceiptVerified }) };
 }
 
 async function capture(state) {
@@ -215,8 +224,10 @@ async function capture(state) {
   }
 }
 
-const [mode, value, revision, ...extra] = process.argv.slice(2);
-assert.ok(['capture', 'verify'].includes(mode) && value && !extra.length,
-  'Usage: node test/control/staging-manual-pin.mjs capture|verify state-directory-or-packet source-commit');
+const [mode, value, revision, flag, ...extra] = process.argv.slice(2);
+const requireReceiptTiming = flag === '--require-reload-receipts';
+assert.ok(['capture', 'verify'].includes(mode) && value && !extra.length &&
+  (!flag || (mode === 'verify' && requireReceiptTiming)),
+'Usage: node test/control/staging-manual-pin.mjs capture state-directory source-commit | verify packet source-commit [--require-reload-receipts]');
 assert.match(revision, gitCommit);
-console.log(JSON.stringify(mode === 'capture' ? await capture(value) : verify(readJSON(value), revision)));
+console.log(JSON.stringify(mode === 'capture' ? await capture(value) : verify(readJSON(value), revision, requireReceiptTiming)));

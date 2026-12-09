@@ -19,6 +19,7 @@ import { TrustOperations } from '../../src/trust-operations.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { pathChecks } from '../../src/trust-vantages.mjs';
 
 const unknownPredecessor = process.argv.includes('--unknown-predecessor');
 const cohortOutcomes = unknownPredecessor || process.argv.includes('--cohort-outcomes');
@@ -155,6 +156,20 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
   const pending = snapshot();
   acknowledge(order, 'passed');
   const completed = health();
+  const { payload: completedHealth } = openSignedEnvelope(completed, 'workflow-health', [scope.coordinator]);
+  const settlementProbeCheck = pathChecks(completedHealth.paths.find(item => item.path.id === order.path))
+    .find(check => check.operationSha256 === order.operationSha256);
+  assert.equal(db.prepare('UPDATE trust_checks SET received_at=NULL WHERE scope=? AND workflow=? AND version=? AND path=? AND observed_at=?')
+    .run(targetSha256, workflowId, order.version, order.path, settlementProbeCheck.observedAt).changes, 1);
+  const unknownReceipt = health();
+  const heldOnReceipt = verifyReloadReview(plan, { ...pending, workflowHealth: unknownReceipt }, scope);
+  const settlementReceiptHold = heldOnReceipt.consumerProgress.find(row => row.id === 'settlement-pin');
+  assert.equal(heldOnReceipt.consumerReadiness, 'held');
+  assert.equal(settlementReceiptHold.after.status, 'replacement-verified');
+  assert.equal(settlementReceiptHold.after.applicationOutcome.status, 'unverified');
+  assert.equal(settlementReceiptHold.after.applicationOutcome.receiptHold.code, 'probe-receipt-time-unknown');
+  assert.equal(settlementReceiptHold.after.applicationOutcome.receiptHold.probeReceivedAt, null);
+  assert.equal(heldOnReceipt.consumerProgress.find(row => row.id === 'application-pin').after.applicationOutcome.status, 'passed');
   const expiresAt = clock + 120_000;
   const expiredHealth = trust.healthReport(target, workflowId, expiresAt);
   const expired = verifyReloadReview(plan, { ...pending, workflowHealth: expiredHealth }, scope, expiresAt);
@@ -169,6 +184,33 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
     ['failed', 'unverified', 'passed', 'unverified']);
   assert.equal(states[2].consumerProgress.find(row => row.id === 'settlement-pin').after.applicationOutcome.proof.operationSha256,
     order.operationSha256);
+  const loadedAt = Date.parse(settlementReceiptHold.after.replacementTiming.loadedAt);
+  const predatesLoad = new Date(loadedAt - 1).toISOString();
+  for (const [field, code] of [['probe', 'probe-receipt-outside-window'], ['application', 'application-receipt-outside-window']]) {
+    const projection = structuredClone(completedHealth);
+    const required = projection.paths.find(item => item.path.id === order.path);
+    const check = pathChecks(required).find(item => item.operationSha256 === order.operationSha256);
+    if (field === 'probe') {
+      check.probeReceivedAt = predatesLoad;
+      if (required.locations) required.probeReceivedAt = required.locations.find(item => item.status === required.status).probeReceivedAt;
+    } else {
+      check.outcome.receivedAt = predatesLoad;
+    }
+    const reviewed = verifyReloadReview(plan, { ...pending, workflowHealth: seal(projection, scope.privateKey) }, scope);
+    assert.equal(reviewed.consumerReadiness, 'held');
+    assert.equal(reviewed.consumerProgress.find(row => row.id === 'settlement-pin').after.applicationOutcome.receiptHold.code, code);
+  }
+  const retriedOrder = await checkedOrder(1, 'new-settlement-order');
+  acknowledge(retriedOrder, 'passed');
+  const receiptRecovery = snapshot();
+  const freshProof = verifyReloadReview(plan, receiptRecovery, scope);
+  assert.equal(freshProof.consumerReadiness, unknownPredecessor ? 'held' : 'verified');
+  const recoveryOutcome = freshProof.consumerProgress.find(row => row.id === 'settlement-pin').after.applicationOutcome;
+  assert.equal(recoveryOutcome.status, 'passed');
+  assert.equal(recoveryOutcome.proof.operationSha256, retriedOrder.operationSha256);
+  assert.ok(recoveryOutcome.proof.probeReceivedAt && recoveryOutcome.proof.applicationReceivedAt);
+  assert.equal(verifyReloadReview(plan, { ...pending, workflowHealth: unknownReceipt }, scope).consumerReadiness, 'held');
+
   let unknownOnlyImpact;
   let graphImpact;
   if (unknownPredecessor) {
@@ -224,7 +266,7 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
     assert.throws(() => verifyTrustExport(seal(changed, scope.privateKey), 'trust-target-graph-impact', scope),
       /Consumer coverage differs from the signed graph workflow/);
   }
-  savePacket('pinned-consumer-cohort-reload', { plan, awaitingReload, failed, pending, completed, differentOrder, expiredHealth,
+  savePacket('pinned-consumer-cohort-reload', { plan, awaitingReload, failed, pending, completed, differentOrder, expiredHealth, unknownReceipt, receiptRecovery,
     ...(unknownPredecessor && { unknownConsumer: 'external-pin', unknownOnlyImpact, graphImpact }) });
   console.log(unknownPredecessor ? 'Held with Unknown exposure for an enrolled consumer after its peers verified replacement.' :
     'Verified signed checkout outcomes for both replacement consumers and held on another order.');
