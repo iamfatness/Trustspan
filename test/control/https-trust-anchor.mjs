@@ -352,6 +352,36 @@ async function generate(revision) {
     const health = trust.healthReport(targetId, workflow, now);
     const { bom, mtlsReceipts } = inventoryCbom(trust, topology, targetId, now, undefined, [], true, { workflowId: workflow });
     const inventory = signCbom(bom, scope, mtlsReceipts, undefined, { workflowHealthSha256: hash(health) });
+    const liveCheck = opened(health, 'workflow-health', scope).paths[0].locations[0];
+    const currentCoverage = verifyCbomCoverage(inventory, health, scope);
+    assert.deepEqual(currentCoverage.pairs[0].probeReceipt, { timing: 'known', probeSha256: hash(liveDocument),
+      observedAt: liveCheck.observedAt, receivedAt: liveCheck.probeReceivedAt });
+    const wrongReceipt = structuredClone(bom);
+    const receiptProperty = wrongReceipt.services[0].properties.find(item => item.name === 'trustspan:workflow-probe-receipt');
+    const receipt = JSON.parse(receiptProperty.value);
+    receipt.receivedAt = new Date(Date.parse(receipt.observedAt) - 1).toISOString();
+    receiptProperty.value = JSON.stringify(receipt);
+    assert.throws(() => verifyCbomCoverage(signCbom(wrongReceipt, scope, mtlsReceipts, undefined,
+      { workflowHealthSha256: hash(health) }), health, scope), /CBOM probe receipt differs from signed workflow health/);
+    const wrongPathStatus = structuredClone(bom);
+    wrongPathStatus.services[0].properties.find(item => item.name === 'trustspan:path-status').value = 'broken';
+    assert.throws(() => verifyCbomCoverage(signCbom(wrongPathStatus, scope, mtlsReceipts, undefined,
+      { workflowHealthSha256: hash(health) }), health, scope), /CBOM path status differs from bound workflow health/);
+    const updateReceipt = db.prepare('UPDATE trust_checks SET received_at=? WHERE document=?');
+    assert.equal(updateReceipt.run(null, JSON.stringify(liveDocument)).changes, 1);
+    try {
+      const legacyHealth = trust.healthReport(targetId, workflow, now);
+      assert.equal(verify(legacyHealth, 'workflow-health', scope).status, 'healthy');
+      const legacyBom = inventoryCbom(trust, topology, targetId, now, undefined, [], true, { workflowId: workflow });
+      const legacyInventory = signCbom(legacyBom.bom, scope, legacyBom.mtlsReceipts, undefined, { workflowHealthSha256: hash(legacyHealth) });
+      const legacyCoverage = verifyCbomCoverage(legacyInventory, legacyHealth, scope);
+      assert.equal(legacyCoverage.pairs[0].tlsCoverage, 'unknown');
+      assert.equal(legacyCoverage.pairs[0].tlsTrustAnchorCoverage, 'unknown');
+      assert.equal(legacyCoverage.pairs[0].probeReceipt.timing, 'unknown');
+      assert.equal(legacyCoverage.unknownProbeReceiptPairs, 1);
+    } finally {
+      updateReceipt.run(liveCheck.probeReceivedAt, JSON.stringify(liveDocument));
+    }
     const { payload: invalid } = openSignedEnvelope(liveDocument, 'workflow-check', [observerKey]);
     invalid.trust = 'disallowed';
     assert.throws(() => trust.observe(targetId, workflow, seal(invalid, observer.privateKey), now), /accepted HTTPS observation/);

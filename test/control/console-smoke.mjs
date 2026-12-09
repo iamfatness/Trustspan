@@ -3685,6 +3685,15 @@ try {
   const timedImpactReview = verifyTrustExport(timedImpact, 'trust-graph-impact', verificationScope(verification));
   assert.equal(timedImpactReview.workflowDependency.confidence, 'unknown');
   assert.equal(timedImpactReview.probeReceiptTimingGaps[0].evidenceSha256, hash(missingVerifierProbe));
+  await settingsView.selectOption('cbom');
+  await page.getByText('Probe receipt time is Unknown.', { exact: true }).waitFor();
+  await openView(page, 'Trust health');
+  const untimedCbomDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download workflow CBOM evidence' }).first().click();
+  const untimedCbom = JSON.parse(readFileSync(await (await untimedCbomDownload).path(), 'utf8'));
+  const untimedCoverage = verifyWorkflowCbomEvidence(untimedCbom, verificationScope(verification));
+  assert.equal(untimedCoverage.unknownProbeReceiptPairs, 1);
+  assert.equal(untimedCoverage.pairs.find(item => item.probeReceipt.probeSha256 === hash(missingVerifierProbe)).tlsCoverage, 'unknown');
 
   console.log('Chrome verified optional adapter path review and removal, trust and source enrollment, advisory review, owner notification, graph queries, audience enrollment, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
 } finally {

@@ -401,6 +401,17 @@ try {
     /Credential control differs from its probe operationSha256/);
   const recoveredCbom = inventory();
   assert.equal(operationDecision(verifyCbomCoverage(recoveredCbom, recoveredHealth, scope, clock), path.id).tokenSignatureAlgorithm, 'ES256');
+  const recoveryProbe = openSignedEnvelope(recoveredHealth, 'workflow-health', [scope.coordinator]).payload.paths
+    .find(item => item.path.id === path.id);
+  const updateReceipt = db.prepare('UPDATE trust_checks SET received_at=? WHERE scope=? AND workflow=? AND version=? AND path=? AND observed_at=?');
+  const probeRecord = [scope.selected.targetSha256, target, enrollment.version, path.id, recoveryProbe.observedAt];
+  assert.equal(updateReceipt.run(null, ...probeRecord).changes, 1);
+  const migratedCoverage = verifyCbomCoverage(inventory(), snapshot(), scope, clock);
+  assert.equal(migratedCoverage.pairs.find(item => item.path === path.id).probeReceipt.timing, 'unknown');
+  const untimedSignature = operationDecision(migratedCoverage, path.id);
+  assert.equal(untimedSignature.tokenSignatureCoverage, 'unknown');
+  assert.equal(untimedSignature.runtimeUse, false);
+  assert.equal(updateReceipt.run(recoveryProbe.probeReceivedAt, ...probeRecord).changes, 1);
   assert.equal(verifyTrustExport(report, 'trust-incident', scope, new Map(), clock).recoveryVerified, true);
   const recoveredGraph = trust.graph.view(target, target, clock);
   const signatureEdge = recoveredGraph.edges.find(edge => edge.from === affectedVerifier.id && edge.to === tokenSignature.id);

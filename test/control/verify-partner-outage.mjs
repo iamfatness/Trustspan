@@ -366,9 +366,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     '--require-pilot-bundle', '--require-approved-destinations', '--require-pilot-ci-ownership', '--require-authorized-pilot-order',
     '--require-coordinator-build', '--require-pilot-incident-window', '--require-control-outcome', '--require-preflight-capture',
     '--require-connector-origins', '--require-partner-relationship', '--require-pilot-export-builds', '--require-workflow-cbom', '--require-bound-cbom',
-    '--require-bound-https-endpoints', '--require-probe-receipt-timing', '--require-transport-confirmation'];
+    '--require-bound-https-endpoints', '--require-probe-receipt-timing', '--require-transport-confirmation', '--require-cbom-probe-receipts'];
   assert.ok(report && flags.every(flag => ['--require-binding', '--require-graph', ...pilotFlags].includes(flag)),
-    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window] [--require-control-outcome] [--require-preflight-capture] [--require-connector-origins] [--require-partner-relationship] [--require-pilot-export-builds] [--require-workflow-cbom] [--require-bound-cbom] [--require-bound-https-endpoints] [--require-probe-receipt-timing] [--require-transport-confirmation]');
+    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window] [--require-control-outcome] [--require-preflight-capture] [--require-connector-origins] [--require-partner-relationship] [--require-pilot-export-builds] [--require-workflow-cbom] [--require-bound-cbom] [--require-bound-https-endpoints] [--require-probe-receipt-timing] [--require-transport-confirmation] [--require-cbom-probe-receipts]');
   const evidence = JSON.parse(readFileSync(report, 'utf8'));
   const requirePilotEvidence = flags.some(flag => pilotFlags.includes(flag));
   if (flags.includes('--require-graph') || requirePilotEvidence) {
@@ -399,8 +399,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const requireCiOwnership = requireApprovedOrder || flags.includes('--require-pilot-ci-ownership');
   const requireDestinations = requireCiOwnership || flags.includes('--require-approved-destinations');
   const requireTransportConfirmation = flags.includes('--require-transport-confirmation');
+  const requireCbomProbeReceipts = flags.includes('--require-cbom-probe-receipts');
   const requireBundle = requireDestinations || flags.includes('--require-pilot-bundle') ||
-    flags.includes('--require-probe-receipt-timing') || requireTransportConfirmation;
+    flags.includes('--require-probe-receipt-timing') || requireTransportConfirmation || requireCbomProbeReceipts;
   const requireResponse = requireBundle || flags.includes('--require-incident-response');
   const requireEnrollment = requireResponse || flags.includes('--require-signed-enrollment');
   if (flags.includes('--require-pending-graph') || requireEnrollment) {
@@ -443,6 +444,15 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       assert.equal(bundleReview.openingFailure?.transportConfirmation?.receiptTimingVerified, true,
         'Pilot transport incident must verify both opening probes and their receipt times');
       result.transportConfirmationVerified = true;
+    }
+    if (requireCbomProbeReceipts) {
+      const { pairs, workflowHealthBound } = bundleReview.cbomCoverage;
+      assert.ok(workflowHealthBound && pairs.every(pair => pair.probeReceipt), 'Pilot CBOM requires receipt coverage bound to workflow health');
+      const { path, observer, probeSha256, probeReceivedAt } = bundleReview.certificateImpact;
+      assert.ok(pairs.some(pair => pair.path === path && pair.observer === observer &&
+        pair.probeReceipt.timing === 'known' && pair.probeReceipt.probeSha256 === probeSha256 &&
+        pair.probeReceipt.receivedAt === probeReceivedAt), 'Pilot fixture reverse impact must match the CBOM partner probe receipt');
+      result.cbomProbeReceiptsVerified = true;
     }
     if (requirePreflightCapture) assert.equal(bundleReview.connectorReview.captureVerified, true);
     if (requireConnectorOrigins) assert.equal(bundleReview.connectorOriginsVerified, true);

@@ -4,9 +4,9 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { hash, requireShape } from './release-state.mjs';
-import { cbomDelegatedIdentity, cbomReference, cbomSshComponents, cbomTlsComponents, cbomVerifierComponents, cbomWorkflowReference,
+import { cbomDelegatedIdentity, cbomProbeReceipt, cbomReference, cbomSshComponents, cbomTlsComponents, cbomVerifierComponents, cbomWorkflowReference,
   cbomWorkflowScope, delegatedIdentityProfile, delegatedIdentityProperty, isSshHostKeyRef, tlsAnchorCoverageProfile,
-  workflowCbomEvidenceKind } from './trust-cbom.mjs';
+  workflowCbomEvidenceKind, workflowProbeReceiptProfile, workflowProbeReceiptProperty } from './trust-cbom.mjs';
 import { evaluateDecision } from './trust-decisions.mjs';
 import { sshOperation } from './trust-ssh.mjs';
 import { verifyCbomPeerBatches } from './trust-telemetry.mjs';
@@ -198,6 +198,8 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
   const tokenSignatures = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === 'token-signature');
   const delegatedIdentities = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === delegatedIdentityProfile);
   const anchorCoverage = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === tlsAnchorCoverageProfile);
+  const probeReceiptCoverage = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === workflowProbeReceiptProfile);
+  if (probeReceiptCoverage) assert.equal(snapshot.probeReceiptCutoff, true, 'CBOM probe receipt coverage requires signed workflow health with receipt timing');
   const pairs = snapshot.paths.flatMap(item => pathChecks(item).map(check => {
     const binding = { workflow: snapshot.workflow, path: item.path.id, ...(check.vantage && { vantage: check.vantage }) };
     const pathRef = ref('path', binding);
@@ -208,8 +210,18 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
     assert.equal(property('workflow-revision'), snapshot.version, 'CBOM workflow revision differs from signed health');
     assert.equal(property('observer'), check.vantage ? ref('observer', binding) : 'default', 'CBOM observer differs from signed health');
     assert.equal(property('freshness-seconds'), String(freshnessSeconds), 'CBOM freshness differs from signed health');
+    if (workflowHealthSha256 !== undefined) {
+      assert.deepEqual(service.properties.filter(item => item.name === 'trustspan:path-status').map(item => item.value),
+        [check.status], 'CBOM path status differs from bound workflow health');
+    }
+    const probeReceipt = probeReceiptCoverage ? cbomProbeReceipt(check) : null;
+    if (probeReceipt) {
+      assert.deepEqual(JSON.parse(observedProperties.get(workflowProbeReceiptProperty)), probeReceipt,
+        'CBOM probe receipt differs from signed workflow health');
+    }
 
-    const sameObservation = check.evidence && Date.parse(check.expiresAt) > millis;
+    const sameObservation = check.evidence && (!probeReceipt || probeReceipt.timing === 'known') &&
+      Date.parse(check.observedAt) + freshnessSeconds * 1000 > millis;
     const transport = sameObservation ? check.transport : null;
     const endpoint = snapshot.requiredLocations?.[binding.path]?.find(item => item.id === check.vantage)?.endpoint;
     const ssh = endpoint?.operation === sshOperation;
@@ -274,6 +286,7 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
     }
     return { path: binding.path, observer: check.vantage ?? null, supportGroup: item.owner?.id ?? null,
       ownerSource: item.ownerSource ?? null, tlsCoverage, tlsTrustAnchorCoverage,
+      ...(probeReceipt && { probeReceipt }),
       ...(mtls && { mtls }),
       ...(sshCoverage && { ssh: sshCoverage }),
       ...(verifiers.length && { verifiers }),
@@ -289,6 +302,7 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
     ...(workflowHealthSha256 !== undefined && { workflowHealthBound: true }),
     observedPairs: pairs.filter(pair => pair.tlsCoverage === 'observed').length,
     unknownPairs: pairs.filter(pair => pair.tlsCoverage === 'unknown').length,
+    ...(probeReceiptCoverage && { unknownProbeReceiptPairs: pairs.filter(pair => pair.probeReceipt.timing === 'unknown').length }),
     observedTrustAnchorPairs: pairs.filter(pair => pair.tlsTrustAnchorCoverage === 'observed').length,
     unknownTrustAnchorPairs: pairs.filter(pair => pair.tlsTrustAnchorCoverage === 'unknown').length, pairs,
     ...(sshPairs.length && { sshRequiredPairs: sshPairs.length, sshHostVerifiedPairs: sshPairs.filter(pair => pair.ssh.hostTrust === 'verified').length,

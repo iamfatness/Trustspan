@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { seal } from './operator-evidence.mjs';
-import { hash, sha256 } from './release-state.mjs';
+import { hash, requireShape, sha256 } from './release-state.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { sshKeyExchangePurpose, sshOperation } from './trust-ssh.mjs';
 import { consumerBundles } from './trust-consumers.mjs';
@@ -14,6 +14,8 @@ const workflowScopeProperty = 'trustspan:workflow-scope';
 const declaredAssetsProperty = 'trustspan:workflow-declared-assets';
 export const tlsAnchorCoverageProfile = 'tls-trust-anchor-coverage';
 export const tlsAnchorCoverageProperty = 'trustspan:' + tlsAnchorCoverageProfile;
+export const workflowProbeReceiptProfile = 'workflow-probe-receipt';
+export const workflowProbeReceiptProperty = 'trustspan:' + workflowProbeReceiptProfile;
 export const delegatedIdentityProfile = 'delegated-identity';
 export const delegatedIdentityProperty = 'trustspan:' + delegatedIdentityProfile;
 const asset = (name, reference, cryptoProperties, properties = []) =>
@@ -145,6 +147,16 @@ export function cbomVerifierComponents(scope, verifiers, currentProbe, tokenSign
   return { properties, assets, uses, algorithmUses, decisions };
 }
 
+export function cbomProbeReceipt(check) {
+  if (!check.evidence) return { timing: 'missing' };
+  return {
+    timing: check.probeReceivedAt ? 'known' : 'unknown',
+    probeSha256: hash(check.evidence),
+    observedAt: check.observedAt,
+    ...(check.probeReceivedAt && { receivedAt: check.probeReceivedAt }),
+  };
+}
+
 export function cbomDelegatedIdentity(scope, rule, record, currentProbe) {
   if (rule?.profile !== 'delegated-action' || !rule.actorSha256) return null;
   const references = identity => ({
@@ -243,7 +255,8 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
     const bundleContext = { at: new Date(now).toISOString(), since: workflow.monitoringSince, maxAgeSeconds: workflow.maxAgeSeconds };
     const checks = workflow.health.paths.flatMap(item => pathChecks(item).map(check => ({ ...check, path: item.path })));
     for (const check of checks) {
-      const fresh = Date.parse(check.expiresAt) > now;
+      const probeReceipt = cbomProbeReceipt(check);
+      const fresh = probeReceipt.timing === 'known' && Date.parse(check.expiresAt) > now;
       const transport = fresh ? check.transport : null;
       const enrollment = workflow.vantages?.[check.path.id]?.find(item => item.id === check.vantage)?.endpoint;
       const ssh = enrollment?.operation === sshOperation ? {
@@ -264,7 +277,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       const bundles = (workflow.consumerState ?? []).filter(({ rule }) =>
         rule.path === check.path.id && rule.vantage === (check.vantage ?? null)).flatMap(row => consumerBundles(row, bundleContext));
       const row = { workflow: workflow.name, from: check.path.from.name, to: check.path.to.name,
-        status: check.status, observedAt: check.observedAt, transport, verifiers, ...(ssh && { ssh }),
+        status: check.status, observedAt: check.observedAt, probeReceipt, transport, verifiers, ...(ssh && { ssh }),
         ...(delegatedIdentity && { delegatedIdentity }),
         ...(peerEvidence.length && { peerEvidence: peerEvidence.map(({ batches, ...source }) => source) }),
         ...(bundles.length && { bundles }),
@@ -279,6 +292,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
         property('observer', check.vantage ? ref('observer', { workflow: workflow.id, path: check.path.id, vantage: check.vantage }) : 'default'),
         property('freshness-seconds', workflow.maxAgeSeconds),
         property('path-status', check.status),
+        property(workflowProbeReceiptProfile, JSON.stringify(probeReceipt)),
         property('tls-coverage', transport ? 'observed' : ssh ? 'not-applicable' : 'unknown'),
         property(tlsAnchorCoverageProfile, ssh ? 'not-applicable' : transport?.trustAnchorSha256 ? 'observed' : 'unknown'),
         ...(delegatedIdentity ? [property(delegatedIdentityProfile, JSON.stringify(delegatedIdentity))] : []),
@@ -415,6 +429,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
     metadata: { timestamp: new Date(now).toISOString(), properties: [
       property('profile', 'tls-x509'), property('profile', tlsAnchorCoverageProfile),
       property('profile', 'signed-verifier'), property('profile', 'signed-artifact-release'), property('target', scope),
+      property('profile', workflowProbeReceiptProfile),
       ...(scoped ? [{ name: workflowScopeProperty, value: workflowScope }] : []),
       ...(tokenSignatures ? [property('profile', 'token-signature')] : []),
       ...(rows.some(row => row.delegatedIdentity) ? [property('profile', delegatedIdentityProfile)] : []),
@@ -474,6 +489,30 @@ export function verifyCbom(payload, scope) {
     'CBOM delegated identity profile differs from the included paths');
   const states = bom.services.map(service => service.properties.find(item => item.name === 'trustspan:tls-coverage')?.value);
   assert.ok(states.every(state => ['observed', 'unknown', 'not-applicable'].includes(state)), 'Missing TLS coverage classification');
+  const receiptProfiles = bom.metadata.properties.filter(item => item.name === 'trustspan:profile' && item.value === workflowProbeReceiptProfile);
+  assert.ok(receiptProfiles.length <= 1, 'Duplicate CBOM workflow probe receipt profile');
+  for (const [index, service] of bom.services.entries()) {
+    const receipts = service.properties.filter(item => item.name === workflowProbeReceiptProperty);
+    assert.equal(receipts.length, receiptProfiles.length, 'CBOM workflow probe receipt differs from the inventory profile');
+    if (!receipts.length) continue;
+    const receipt = JSON.parse(receipts[0].value);
+    const { timing, observedAt, receivedAt, probeSha256 } = receipt;
+    assert.ok(['known', 'unknown', 'missing'].includes(timing), 'Invalid CBOM workflow probe receipt timing');
+    requireShape(receipt, ['timing', ...(timing !== 'missing' ? ['probeSha256', 'observedAt'] : []),
+      ...(timing === 'known' ? ['receivedAt'] : [])]);
+    if (timing !== 'missing') {
+      assert.match(probeSha256, sha256);
+      const observed = Date.parse(observedAt);
+      assert.ok(Number.isFinite(observed) && observedAt === new Date(observed).toISOString() && observedAt <= payload.at,
+        'CBOM workflow probe observation is outside the capture cutoff');
+      if (timing === 'known') {
+        const received = Date.parse(receivedAt);
+        assert.ok(Number.isFinite(received) && receivedAt === new Date(received).toISOString() &&
+          receivedAt <= payload.at && observed <= received + 5000, 'CBOM workflow probe receipt is outside the capture cutoff');
+      }
+    }
+    assert.ok(states[index] !== 'observed' || timing === 'known', 'CBOM claims TLS coverage without a known probe receipt time');
+  }
   const anchorProfiles = bom.metadata.properties.filter(item => item.name === 'trustspan:profile' && item.value === tlsAnchorCoverageProfile);
   assert.ok(anchorProfiles.length <= 1, 'Duplicate CBOM TLS trust anchor coverage profile');
   for (const [index, service] of bom.services.entries()) {

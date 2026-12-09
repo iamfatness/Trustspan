@@ -217,15 +217,16 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       ' SSH host checks verified · ' + coverage.sshUserVerified + ' user certificates accepted', 'meta');
     if (coverage.verifierRequired) node(block, 'p',
       `${coverage.verifierObserved} of ${coverage.verifierRequired} required verifier decisions have current signed evidence`, 'meta');
-    for (const { workflow, from, to, vantage, transport, verifiers, ssh, peerEvidence = [], bundles = [] } of rows) {
+    for (const { workflow, from, to, vantage, probeReceipt, transport, verifiers, ssh, peerEvidence = [], bundles = [] } of rows) {
       const path = node(paths, 'li', '', 'trust-path');
       node(path, 'strong', [workflow, from + ' → ' + to, vantage].filter(Boolean).join(' · '));
+      if (probeReceipt?.timing === 'unknown') node(path, 'p', 'Probe receipt time is Unknown.', 'meta');
       if (ssh) {
         node(path, 'p', (ssh.hostAuthority ? 'SSH host certificate' : 'SSH host key') + ' · ' + words(ssh.hostTrust) +
           ' · User certificate · ' + words(ssh.userTrust), 'meta');
         if (ssh.hostKey) node(path, 'p', 'Pinned key · ' + ssh.hostKey.algorithm + ' · ' + ssh.hostKey.bits + ' bits', 'meta');
       } else if (!transport) {
-        node(path, 'p', 'Current TLS client probe metadata is unavailable.', 'meta');
+        if (probeReceipt?.timing !== 'unknown') node(path, 'p', 'Current TLS client probe metadata is unavailable.', 'meta');
       } else {
         node(path, 'p', [transport.protocol, transport.cipher, transport.keyExchange ? 'Key establishment · ' + transport.keyExchange :
           'Key establishment unverified'].filter(Boolean).join(' · '), 'meta');
