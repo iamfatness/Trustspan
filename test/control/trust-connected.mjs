@@ -1507,6 +1507,8 @@ try {
     const runtimeReport = await read(reviewerAccess, correlationPath);
     const verified = verifyTrustExport(runtimeReport.evidence, 'trust-runtime-report', verifying);
     assert.deepEqual(verified.windowCoverage, [{ source: 'partner-events', status: 'receipt-verified', receipts: 1 }]);
+    assert.deepEqual(verified.heartbeatCoverage, [{ source: 'partner-events', status: 'receipt-verified', receipts: 1 }]);
+    assert.deepEqual(verified.coordinatorBuild, coordinatorBuild);
     assert.equal(verified.operationLinks.length, 1);
     const [link] = verified.operationLinks;
     assert.equal(link.operationSha256, approvedOrder.operationSha256);

@@ -311,6 +311,14 @@ The current artifact drill also checks reverse impact from the rollback and repl
 node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(cat /path/to/SOURCE_COMMIT)" --require-signed-cbom --require-artifact-impact --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch
 ```
 
+## Verify runtime coverage offline
+
+The installed-package runtime fixture contains signed telemetry before a collector outage and after the first heartbeat resumes. The offline reviewer recalculates missed intervals from collector-signed receipts, including heartbeats with zero events. The fixture retains partial coverage after a collector resumes and keeps signed source compromise reports distinct from statistical anomalies. [Runtime source enrollment and export](trust-operations.md#monitor-runtime-telemetry)
+
+~~~sh
+node test/control/verify-runtime-compromise.mjs installed-runtime-compromise.json "$(cat SOURCE_COMMIT)" --require-window-replay --require-operation-correlation --require-heartbeat-replay
+~~~
+
 ## Verify advisory routing offline
 
 The `advisory-routing` directory contains **fixture** evidence for an actionable algorithm recommendation. It records a hold when the responsible group changes, a new notice delivered to the current group, a hold when signed evidence expires, and delivery after fresh matching evidence arrives. The candidate install runner repeats the fixture and verifies both sets of signed records without networking.

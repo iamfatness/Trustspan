@@ -6,8 +6,8 @@ import { sha256 } from '../../src/release-state.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
-assert.ok(file && flags.every(flag => ['--require-window-replay', '--require-operation-correlation'].includes(flag)),
-  'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit [--require-window-replay] [--require-operation-correlation]');
+assert.ok(file && flags.every(flag => ['--require-window-replay', '--require-operation-correlation', '--require-heartbeat-replay'].includes(flag)),
+  'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit [--require-window-replay] [--require-operation-correlation] [--require-heartbeat-replay]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -28,6 +28,25 @@ assert.deepEqual(anomaly.sourceCompromises, []);
 assert.equal(observed.sourceCompromises.length, 1);
 const requireWindowReplay = flags.includes('--require-window-replay');
 const requireOperationCorrelation = flags.includes('--require-operation-correlation');
+const requireHeartbeatReplay = flags.includes('--require-heartbeat-replay');
+if (requireHeartbeatReplay) {
+  const { result: outage, report: during } = runtime(payload.outage);
+  const { result: resume, report: resumed } = runtime(payload.resumed);
+  const tls = report => report.sources.find(row => row.rule.source === 'tls-east');
+  assert.ok(before.at < during.at && during.at < resumed.at && resumed.at < after.at);
+  for (const report of [during, resumed]) {
+    for (const field of ['workflow', 'version', 'policy', 'since']) assert.equal(report[field], before[field]);
+  }
+  assert.equal(tls(during).status, 'stale');
+  assert.equal(tls(resumed).status, 'partial');
+  assert.deepEqual(tls(resumed).coverageEvidence.gap, {
+    previousAt: tls(during).lastHeartbeat,
+    nextAt: tls(resumed).lastHeartbeat,
+  });
+  assert.equal(outage.heartbeatCoverage.find(row => row.source === 'tls-east').status, 'receipt-verified');
+  const restored = resume.heartbeatCoverage.find(row => row.source === 'tls-east');
+  assert.ok(restored.status === 'receipt-verified' && restored.receipts >= 4);
+}
 if (requireWindowReplay) {
   assert.equal(anomaly.windowCoverage?.length, 5);
   assert.ok(anomaly.windowCoverage.every(row => row.status === 'receipt-verified'));
@@ -76,4 +95,5 @@ if (requireOperationCorrelation) {
 console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevision, workflow: after.workflow,
   sourceCompromiseVerified: true, independentAnomalyVerified: true, workflowHealth: health.status,
   ...(requireWindowReplay && { replayedAnomalySources: anomaly.windowCoverage.length }),
-  ...(requireOperationCorrelation && { verifiedOperationLinks: anomaly.operationLinks.length }) }));
+  ...(requireOperationCorrelation && { verifiedOperationLinks: anomaly.operationLinks.length }),
+  ...(requireHeartbeatReplay && { sourceOutageAndResumptionVerified: true }) }));

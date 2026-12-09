@@ -1836,7 +1836,11 @@ try {
   await runtimeDetails.getByRole('listitem').getByText(/failed · handshake rejected/).waitFor();
   const runtimeDownload = page.waitForEvent('download');
   await runtimeDetails.getByRole('button', { name: 'Download signed runtime report' }).click();
-  assert.equal((await runtimeDownload).suggestedFilename(), 'checkout-runtime.json');
+  const runtimeFile = await runtimeDownload;
+  assert.equal(runtimeFile.suggestedFilename(), 'checkout-runtime.json');
+  const runtimeReport = JSON.parse(readFileSync(await runtimeFile.path(), 'utf8'));
+  const runtimeReview = verifyTrustExport(runtimeReport, 'trust-runtime-report', verificationScope(verification));
+  assert.ok(runtimeReview.heartbeatCoverage.some(row => row.source === 'edge-listener' && row.status === 'receipt-verified'));
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 980 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
