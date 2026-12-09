@@ -2539,6 +2539,7 @@ try {
   assert.equal(reviewWithImpact.evidenceSha256.consumerImpact, hash(partnerConsumerImpact));
   const partnerHealthProbe = currentCheck(missingObserver, partnerPath).evidence;
   assert.equal(reviewWithImpact.certificateImpact.probeSha256, hash(partnerHealthProbe));
+  assert.equal(reviewWithImpact.certificateImpact.probeReceivedAt, currentCheck(missingObserver, partnerPath).probeReceivedAt);
   assert.throws(() => verifyPilotReview(pilotEnrollment, {
     ...pilotSnapshots, cbomEvidence: { inventory: signedCbom, health: missingObserver }, consumerImpact: dependencyGraph,
   }, verifying), /reverse impact query/);
@@ -2762,16 +2763,24 @@ try {
   });
   assert.ok(verifyTrustExport(earlierSession, 'trust-graph-impact', verifying).rootAffected);
   assert.throws(() => reviewReverseImpact(earlierSession), /Reverse impact belongs to another monitoring session/);
+  const changedReceiptTime = editReverseImpact(graph => {
+    const reference = hash(partnerHealthProbe);
+    const receivedAt = graph.workflowEvidenceReceiptTimes[reference];
+    graph.workflowEvidenceReceiptTimes[reference] = new Date(Date.parse(receivedAt) + 1).toISOString();
+  });
+  assert.throws(() => reviewReverseImpact(changedReceiptTime), /Reverse impact and workflow health disagree on the partner probe receipt time/);
   const laterProbe = (key) => editReverseImpact((graph, input) => {
     const certificate = graph.edges.find(edge => edge.to === input.subject && edge.sources.some(source => source.path === partnerPath.id));
     const source = certificate.sources.find(source => source.reference === hash(partnerHealthProbe));
     const previous = source.reference;
     const { payload } = openSignedEnvelope(graph.documents[previous], 'workflow-check', verifying.trust.evidenceKeys);
-    payload.observedAt = new Date(Date.parse(payload.observedAt) + 1).toISOString();
+    payload.observedAt = new Date(Date.parse(openHealth(missingObserver).at) + 1).toISOString();
     assert.ok(payload.observedAt <= graph.at);
     const receipt = seal(payload, key);
     const reference = hash(receipt);
     graph.documents[reference] = receipt;
+    graph.workflowEvidenceReceiptTimes[reference] = payload.observedAt;
+    delete graph.workflowEvidenceReceiptTimes[previous];
     for (const edge of graph.edges) {
       for (const linked of edge.sources) {
         if (linked.kind === 'probe' && linked.reference === previous) {

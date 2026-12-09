@@ -3632,7 +3632,8 @@ try {
   assert.ok(timedCheck.outcome.receivedAt > observedAt && timedCheck.decisions[0].receivedAt > observedAt);
   await openView(page, 'Trust setup');
   await wait(5);
-  assert.equal((await send('operator', 'check', federationCheck({ ...unavailableBinding, operationSha256: hash('console missing verifier') }))).status, 200);
+  const missingVerifierProbe = federationCheck({ ...unavailableBinding, operationSha256: hash('console missing verifier') });
+  assert.equal((await send('operator', 'check', missingVerifierProbe)).status, 200);
   await settingsView.selectOption('transitions');
   await page.getByLabel('Cryptographic purpose').selectOption('federation-token-signature');
   await page.getByRole('checkbox', { name: 'Include signed receipts' }).check();
@@ -3662,6 +3663,28 @@ try {
   assert.equal(legacyTransition.probeReceiptTimeUnknown, 1);
   assert.equal(legacyTransition.totals.attempts, 1);
   assert.deepEqual(legacyTransition.verifierOutcomes, { 'missing-decision': 1 });
+
+  const legacyImpactFixture = new DatabaseSync(join(dir, 'test.sqlite'));
+  try {
+    const migrated = legacyImpactFixture.prepare('UPDATE trust_checks SET received_at=NULL WHERE scope=? AND workflow=? AND version=? AND document=?')
+      .run(selected.targetSha256, 'checkout', federationSetup.version, JSON.stringify(missingVerifierProbe));
+    assert.equal(migrated.changes, 1);
+  } finally {
+    legacyImpactFixture.close();
+  }
+  await settingsView.selectOption('graph');
+  await page.getByText(/Probe receipt time is Unknown/u).first().waitFor({ state: 'attached' });
+  const certificate = hash({ kind: 'certificate', ref: hash('test federation gateway') });
+  await page.getByLabel('Start at', { exact: true }).selectOption(certificate);
+  await page.getByLabel('Trace', { exact: true }).selectOption('consumers');
+  await page.getByRole('button', { name: 'Trace trust relationships' }).click();
+  await page.getByRole('heading', { name: 'Affected consumers' }).waitFor();
+  const timedImpactDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed graph report' }).click();
+  const timedImpact = JSON.parse(readFileSync(await (await timedImpactDownload).path(), 'utf8'));
+  const timedImpactReview = verifyTrustExport(timedImpact, 'trust-graph-impact', verificationScope(verification));
+  assert.equal(timedImpactReview.workflowDependency.confidence, 'unknown');
+  assert.equal(timedImpactReview.probeReceiptTimingGaps[0].evidenceSha256, hash(missingVerifierProbe));
 
   console.log('Chrome verified optional adapter path review and removal, trust and source enrollment, advisory review, owner notification, graph queries, audience enrollment, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
 } finally {

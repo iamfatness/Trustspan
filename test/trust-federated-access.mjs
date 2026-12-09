@@ -407,6 +407,15 @@ try {
   assert.ok(signatureEdge?.sources.some(source => source.kind === 'verifier' && source.status === 'observed'));
   const recoveredSignatureImpact = trust.graph.report(target, target, { ...query, revision: recoveredGraph.revision }, clock).evidence;
   assert.ok(verifyTrustExport(recoveredSignatureImpact, 'trust-graph-impact', scope, new Map(), clock).rootAffected);
+  const { payload: lateDecisionGraph } = openSignedEnvelope(recoveredSignatureImpact, 'trust-graph-impact', [scope.coordinator]);
+  const verifierSource = signatureEdge.sources.find(source => source.kind === 'verifier');
+  assert.ok(lateDecisionGraph.graph.workflowEvidenceReceiptTimes[verifierSource.reference] <= lateDecisionGraph.at);
+  lateDecisionGraph.graph.workflowEvidenceReceiptTimes[verifierSource.reference] = new Date(clock + 1).toISOString();
+  const { revision: originalGraphRevision, at: originalGraphAt, name: originalGraphName, configuration: originalGraphConfig,
+    evidenceSources: originalGraphSources, documents: originalGraphProofs, ...lateDecisionProjection } = lateDecisionGraph.graph;
+  lateDecisionGraph.graph.revision = lateDecisionGraph.input.revision = hash(lateDecisionProjection);
+  assert.throws(() => verifyTrustExport(seal(lateDecisionGraph, coordinator.privateKey), 'trust-graph-impact', scope, new Map(), clock),
+    /Workflow evidence receipt is outside the graph cutoff/);
   const returnsBinding = { ...enrollment, workflow: 'returns', version: returnsVersion, path: returnsPath.id, vantage: returnsObserver.id };
   const returnsVerifier = makeVerifier(returnsBinding, returnsRule, createLocalJWKSet({ keys: [legacyKey.jwk] }), 'RS256');
   const returnsDecision = await returnsVerifier('Bearer ' + await issue(legacyKey), hash('fixture-return'), 'operation');

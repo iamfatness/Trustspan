@@ -323,10 +323,14 @@ assert.throws(() => verifyGraphSourceLifecycle({ ...lifecycle, baseline: unrelat
 assert.throws(() => verifyGraphSourceLifecycle({ ...lifecycle, expired: restored.evidence }, scope),
   /Capture baseline, expiry, and refresh in order/);
 const incompleteAt = start + 185_000;
-const partialTlsProbe = seal({ ...observation, observedAt: new Date(incompleteAt).toISOString(),
+const partialTlsObservedAt = new Date(incompleteAt - 5).toISOString();
+const partialTlsProbe = seal({ ...observation, observedAt: partialTlsObservedAt,
   transport: { ...observation.transport, signatureOid: null, rsaBits: null, keyExchange: null } }, observer.privateKey);
 trust.observe(target, workflow.id, partialTlsProbe, incompleteAt);
+const beforeReceipt = graph.view(target, workflow.id, incompleteAt - 1);
+assert.ok(!Object.hasOwn(beforeReceipt.workflowEvidenceReceiptTimes, hash(partialTlsProbe)));
 const incomplete = graph.view(target, workflow.id, incompleteAt);
+assert.equal(incomplete.workflowEvidenceReceiptTimes[hash(partialTlsProbe)], new Date(incompleteAt).toISOString());
 const knownRsa = incomplete.nodes.find(node => node.ref === 'server-public-key:rsa');
 const incompleteQuery = graph.report(target, workflow.id, { revision: incomplete.revision, subject: knownRsa.id,
   direction: 'consumers', action: 'change-policy', scope: 'target' }, incompleteAt);
@@ -348,6 +352,28 @@ function editGraphQuery(document, edit) {
 }
 const partialTlsQuery = graph.report(target, workflow.id, { revision: incomplete.revision, subject: knownRsa.id,
   direction: 'consumers', action: 'change-policy' }, incompleteAt);
+const lateReceipt = editGraphQuery(partialTlsQuery.evidence, edited => {
+  edited.workflowEvidenceReceiptTimes[hash(partialTlsProbe)] = new Date(incompleteAt + 1).toISOString();
+});
+assert.throws(() => verifyTrustExport(lateReceipt, 'trust-graph-impact', scope, new Map(), incompleteAt),
+  /Workflow evidence receipt is outside the graph cutoff/);
+const omittedReceipt = editGraphQuery(partialTlsQuery.evidence, edited => {
+  delete edited.workflowEvidenceReceiptTimes[hash(partialTlsProbe)];
+});
+assert.throws(() => verifyTrustExport(omittedReceipt, 'trust-graph-impact', scope, new Map(), incompleteAt),
+  /Graph omitted workflow evidence receipt timing/);
+const changeReceipt = db.prepare('UPDATE trust_checks SET received_at=? WHERE document=?');
+assert.equal(changeReceipt.run(null, JSON.stringify(partialTlsProbe)).changes, 1);
+const legacy = graph.view(target, workflow.id, incompleteAt);
+assert.equal(legacy.workflowEvidenceReceiptTimes[hash(partialTlsProbe)], null);
+const legacyImpact = graph.report(target, workflow.id, { revision: legacy.revision, subject: knownRsa.id,
+  direction: 'consumers', action: 'change-policy', scope: 'target' }, incompleteAt);
+const legacyReview = verifyTrustExport(legacyImpact.evidence, 'trust-target-graph-impact', scope, new Map(), incompleteAt);
+assert.equal(legacyReview.workflowDependencies[0].confidence, 'unknown');
+assert.equal(legacyReview.probeReceiptTimingGaps[0].evidenceSha256, hash(partialTlsProbe));
+assert.ok(legacyReview.coverageWorkflows[0].gaps.some(gap => gap.reason === 'Probe receipt time is Unknown'));
+assert.equal(changeReceipt.run(new Date(incompleteAt).toISOString(), JSON.stringify(partialTlsProbe)).changes, 1);
+
 const omittedGap = editGraphQuery(partialTlsQuery.evidence, edited => {
   edited.tlsAlgorithmGaps = [];
   edited.gaps = edited.gaps.filter(gap => gap.source !== 'TLS algorithms');
