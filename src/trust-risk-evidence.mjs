@@ -44,7 +44,7 @@ function reviewDispatches(delivery, { advisory, decision, health, recipients, ex
       for (const field of ['workflow', 'version', 'policy', 'since']) {
         assert.equal(dispatch[field], health[field], 'Advisory dispatch changed the approved workflow scope');
       }
-      const current = advisoryChecks(dispatch.paths, advisory.selectors, Date.parse(dispatch.at), dispatch.maxAgeSeconds);
+      const current = advisoryChecks(dispatch.paths, advisory.selectors, Date.parse(dispatch.at), dispatch.maxAgeSeconds, dispatch.requiredLocations);
       assert.ok(current.recipients.length && riskNotificationId(scope.selected.targetSha256, decision.revision,
         dispatch.workflow, dispatch.version, dispatch.policy, dispatch.since, current.recipients) === decision.id,
       'Advisory dispatch requires a fresh match for the approved support groups');
@@ -86,7 +86,7 @@ export function verifyRiskNotification(document, scope, now = Date.now()) {
   assert.equal(health.successCriterion, recommendation.operation);
   assert.equal(recommendation.action, advisory.action);
   assert.deepEqual(recommendation.verification, advisory.verification);
-  const { checks, recipients } = advisoryChecks(health.paths, advisory.selectors, Date.parse(health.at), health.maxAgeSeconds);
+  const { checks, recipients } = advisoryChecks(health.paths, advisory.selectors, Date.parse(health.at), health.maxAgeSeconds, health.requiredLocations);
   assert.ok(recipients.length, 'No responsible team has a current signed match');
   assert.deepEqual(recommendation.checks, checks, 'Recommendation checks differ from the signed workflow');
   assert.deepEqual(recommendation.recipients, recipients, 'Notification recipients differ from the signed workflow');
@@ -111,7 +111,8 @@ export function verifyRiskNotification(document, scope, now = Date.now()) {
       assert.equal(current.at, at);
       const sameSession = current.version === health.version && current.policy === health.policy && current.since === health.since;
       if (sameSession) {
-        const { recipients: currentRecipients } = advisoryChecks(current.paths, advisory.selectors, Date.parse(at), current.maxAgeSeconds);
+        const { recipients: currentRecipients } = advisoryChecks(current.paths, advisory.selectors, Date.parse(at), current.maxAgeSeconds,
+          current.requiredLocations);
         const currentId = riskNotificationId(payload.targetSha256, record.revision, current.workflow, current.version,
           current.policy, current.since, currentRecipients);
         assert.ok(currentRecipients.length === 0 ? reason === 'fresh-match-required' :

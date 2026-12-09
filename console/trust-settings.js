@@ -122,6 +122,13 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     notice.setAttribute('role', 'status');
     const output = node(block, 'div');
     let latest = 0;
+    function notificationDownload(parent, notificationId) {
+      const form = node(parent, 'form', '', 'trust-form');
+      perform(form, 'Download signed notification evidence', async () => {
+        const evidence = await api('risk-advisories?' + new URLSearchParams({ notification: notificationId }));
+        downloadTrustRecord('risk-notification-' + notificationId.slice(0, 12), evidence);
+      }, { pending: 'Preparing evidence…', success: 'Evidence downloaded.' });
+    }
     async function load(offset = 0) {
       const version = ++latest;
       notice.textContent = 'Evaluating signed observations…';
@@ -160,13 +167,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           for (const declaration of row.declarations) node(evidence, 'p', [declaration.from, words(declaration.purpose),
             declaration.algorithm, declaration.parameter, 'Declared dependency'].filter(Boolean).join(' · '), 'meta');
           if (row.notification) node(result, 'p', 'Owner notification · ' + row.notification, 'meta');
-          if (row.notificationEvidence) {
-            const form = node(result, 'form', '', 'trust-form');
-            perform(form, 'Download signed notification evidence', async () => {
-              const evidence = await api('risk-advisories?' + new URLSearchParams({ notification: row.notificationId }));
-              downloadTrustRecord('risk-notification-' + row.notificationId.slice(0, 12), evidence);
-            }, { pending: 'Preparing evidence…', success: 'Evidence downloaded.' });
-          }
+          if (row.notificationEvidence) notificationDownload(result, row.notificationId);
           if (data.notify && row.canNotify && !row.notification) {
             const form = node(result, 'form', '', 'trust-form');
             perform(form, 'Notify responsible team', async () => {
@@ -183,6 +184,18 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             const button = node(pages, 'button', label, 'plain');
             button.type = 'button';
             button.addEventListener('click', () => void load(position));
+          }
+        }
+        if (report.priorNotifications?.length) {
+          const history = node(output, 'details', '', 'trust-draft');
+          history.open = report.total === 0;
+          node(history, 'summary', 'Earlier notifications');
+          const items = node(history, 'ul', '', 'trust-paths');
+          for (const row of report.priorNotifications) {
+            const item = node(items, 'li', '', 'trust-path');
+            node(item, 'h3', row.name ?? row.workflow);
+            node(item, 'p', [row.notification, row.holdReason && words(row.holdReason), row.at].filter(Boolean).join(' · '), 'meta');
+            if (row.notificationEvidence) notificationDownload(item, row.notificationId);
           }
         }
       } catch (error) {

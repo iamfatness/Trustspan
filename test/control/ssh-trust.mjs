@@ -14,6 +14,8 @@ import { hash } from '../../src/release-state.mjs';
 import { cbomReference, inventoryCbom, signCbom } from '../../src/trust-cbom.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
+import { RiskRecommendations } from '../../src/trust-risk.mjs';
+import { verifyRiskNotification } from '../../src/trust-risk-evidence.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { readSshCaOutcome, readSshOutcome, sshEndpoint, sshKeyExchangePurpose, sshOperation } from '../../src/trust-ssh.mjs';
 import { TrustTopology } from '../../src/trust-topology.mjs';
@@ -109,6 +111,7 @@ try {
   const topology = new TrustTopology(trust, () => null);
   trust.topology = topology;
   const graph = new TrustGraph(trust, topology);
+  const risk = new RiskRecommendations(trust, graph);
   const workflow = 'access';
   const owner = { id: 'platform', name: 'Private fixture owner' };
   const from = { id: 'entry:access', name: 'Automation observer' };
@@ -188,6 +191,18 @@ try {
   assert.ok(!hostRejected.cbom.dependencies.length);
   sshCoverage(hostRejected, 'rejected', 'unverified');
   const rejectedHostKey = trace(workflow, endpoint.hostKeySha256, 'unknown');
+  const reviewExchange = (id, algorithm, parameters = []) => risk.review(target, 'operator', {
+    id, title: 'Fixture SSH exchange migration', source: 'https://security.example.invalid/ssh-migration',
+    publishedOn: '2026-01-01', disposition: 'actionable', urgency: 'planned',
+    rationale: 'Verify SSH exchange selection on the automation access workflow.',
+    selectors: [{ purpose: sshKeyExchangePurpose, algorithm, parameters }],
+    action: 'Review the observed exchange and rehearse the approved change.',
+    verification: ['Repeat the signed SSH check and verify certificate authentication.'],
+  });
+  const legacyAdvisory = reviewExchange('legacy-ssh-exchange', legacyKex.toUpperCase());
+  const legacyUnknown = risk.report(target, legacyAdvisory.advisory.id).results[0];
+  assert.equal(legacyUnknown.checks[0].state, 'coverage-gap');
+  assert.equal(legacyUnknown.canNotify, false);
 
   if (real) writeFileSync(file('principals'), 'other-principal\n');
   const denied = await observation('rejectedUser');
@@ -198,6 +213,9 @@ try {
   assert.equal(deniedCheck.ssh.keyExchange, legacyKex, daemonOutput);
   assert.equal(coverage(userRejected).pairs[0].ssh.keyExchange, legacyKex);
   trace(workflow, sshKeyExchangePurpose + ':' + legacyKex, 'confirmed', { kind: 'algorithm' });
+  const notify = record => risk.notify(target, 'operator', { advisory: record.advisory.id, revision: record.revision, workflow });
+  const legacyNotice = notify(legacyAdvisory);
+  assert.equal(legacyNotice.recommendation.checks[0].detail, legacyKex);
   assert.equal(userRejected.cbom.dependencies[0].dependsOn.some(ref => ref.includes('ssh-user-certificate')), false);
   sshCoverage(userRejected, 'verified', 'rejected');
   const rejectedUserCa = trace(workflow, endpoint.userCaSha256, 'unknown');
@@ -232,6 +250,36 @@ try {
   assert.equal(coverage(recovered).pairs[0].ssh.keyExchange, hybridKex);
   const recoveredExchange = trace(workflow, sshKeyExchangePurpose + ':' + hybridKex, 'confirmed', { kind: 'algorithm' });
   trace(workflow, recoveredCheck.ssh.userCertificate.fingerprint, 'confirmed');
+  const [hybridFamily, hybridParameter] = hybridKex.startsWith('mlkem') ? ['ML-KEM', '768'] : ['SNTRUP', '761'];
+  const exactAdvisory = reviewExchange('named-hybrid-ssh-exchange', hybridKex.toUpperCase());
+  assert.equal(risk.report(target, exactAdvisory.advisory.id).results[0].checks[0].detail, hybridKex);
+  const hybridAdvisory = reviewExchange('hybrid-ssh-exchange', hybridFamily, [hybridParameter]);
+  const hybridNotice = notify(hybridAdvisory);
+  const sentRisk = [];
+  await trust.deliver(target, { routes: [{ id: 'platform-on-call', type: 'webhook', group: owner.id,
+    url: 'https://notify.example.invalid/platform' }] }, async (url, options) => {
+    assert.equal(url.pathname, '/platform');
+    const event = JSON.parse(options.body);
+    if (event.kind === 'trust-risk-recommendation') sentRisk.push(event.id);
+    return new Response(null, { status: 204 });
+  });
+  assert.deepEqual(sentRisk, [hybridNotice.id]);
+  const heldAdvisory = risk.notificationEvidence(target, legacyNotice.id);
+  const deliveredAdvisory = risk.notificationEvidence(target, hybridNotice.id);
+  const heldReview = verifyRiskNotification(heldAdvisory, scope);
+  assert.equal(heldReview.status, 'held');
+  assert.equal(heldReview.delivery.hold.reason, 'fresh-match-required');
+  assert.equal(heldReview.workflowHealth, 'broken');
+  const legacyAfterChange = risk.report(target, legacyAdvisory.advisory.id);
+  assert.equal(legacyAfterChange.total, 0);
+  assert.deepEqual(legacyAfterChange.priorNotifications.map(row => [row.notificationId, row.workflow, row.notification, row.holdReason,
+    row.notificationEvidence]), [[legacyNotice.id, workflow, 'Held', 'fresh-match-required', true]]);
+  const deliveredReview = verifyRiskNotification(deliveredAdvisory, scope);
+  assert.equal(deliveredReview.status, 'delivered');
+  assert.equal(deliveredReview.matches[0].detail, hybridKex);
+  assert.equal(deliveredReview.matches[0].parameter, hybridParameter);
+  assert.deepEqual(deliveredReview.delivery.recipientGroupsConfirmed, [owner.id]);
+  assert.equal(deliveredReview.delivery.dispatches[0].matches[0].evidenceSha256, hash(accepted));
   const sshWindow = { workflow, purpose: sshKeyExchangePurpose, lane: 'live', policy, to: null, includeReceipts: true,
     selections: { legacy: [legacyKex], successor: [], hybrid: [hybridKex] } };
   const sshTransition = transitionReport(trust, target, { ...sshWindow, from: trust.workflow(target, workflow).monitoringSince });
@@ -293,6 +341,7 @@ try {
     source: real ? 'Disposable OpenSSH user certificate authentication' : 'OpenSSH keys with simulated client diagnostics',
     verification, declared, hostRejected, userRejected, recovered,
     sshTransition: { report: sshTransition.evidence, health: sshHealth },
+    sshAdvisory: { held: heldAdvisory, delivered: deliveredAdvisory },
     tlsTransition: { report: sshOnlyTransition.evidence, health: transitionHealth, criteria: tlsCriteria },
     graphImpact: { declaredUserCa: declaredUserCa.evidence, rejectedHostKey: rejectedHostKey.evidence, rejectedUserCa: rejectedUserCa.evidence,
       verifiedHostWithDeniedUser: verifiedHostWithDeniedUser.evidence, recoveredUserCa: recoveredUserCa.evidence,
