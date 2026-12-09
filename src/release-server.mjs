@@ -108,6 +108,7 @@ const topology = new TrustTopology(trust, target => getInventory(store.db, targe
 trust.topology = topology;
 const rollouts = new TrustRollouts(store, trust);
 store.checkWorkflowPromotion = (state, now, record) => rollouts.assertPromotion(state, now, record);
+store.recordWorkflowDispatchHold = (state, now, error) => rollouts.recordDispatchHold(state, now, error);
 store.checkWorkflowWithdrawal = state => rollouts.assertWithdrawal(state);
 store.checkArtifactWorkflow = (target, binding) => trust.assertArtifactWorkflow(target, binding);
 const integrations = loadTrustIntegrations(process.env.TRUSTSPAN_INTEGRATIONS_CONFIG, targets);
