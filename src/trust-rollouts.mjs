@@ -202,11 +202,11 @@ export class TrustRollouts {
     });
   }
 
-  workflow(plan) {
+  workflow(plan, now) {
     assert.equal(this.trust.scope(plan.target).selected.targetSha256, plan.scope, 'Workflow enrollment changed since rollout was planned');
     const workflow = this.trust.workflow(plan.target, plan.workflowId);
     assert.equal(workflow.version, plan.version, 'Workflow changed since rollout was planned');
-    assert.equal(this.trust.newPaths(plan.target, workflow).length, 0, 'Review newly discovered paths before advancing the rollout');
+    assert.equal(this.trust.newPaths(plan.target, workflow, now).length, 0, 'Review newly discovered paths before advancing the rollout');
     assert.ok(!this.trust.topology?.hasHiddenRequiredPath(plan.target, workflow), 'Review the hidden required path before advancing the rollout');
     return workflow;
   }
@@ -216,7 +216,7 @@ export class TrustRollouts {
     const binding = wave.rotation ?? wave.workflowBinding ?? { targetSha256: plan.scope, version: plan.version, policy: plan.policy,
       consumerTargets: plan.consumerTargets ?? {} };
     const scope = this.trust.scope(target);
-    const workflow = this.workflow({ ...plan, target, scope: binding.targetSha256, version: binding.version });
+    const workflow = this.workflow({ ...plan, target, scope: binding.targetSha256, version: binding.version }, now);
     if (lane === 'live') {
       assert.equal(workflow.policy, binding.policy, 'Rollout held: enable the candidate live policy in ' + target);
       if (workflow.monitoringSince > since) since = workflow.monitoringSince;
@@ -405,7 +405,7 @@ export class TrustRollouts {
       return;
     }
     assert.equal(plan.waves.length, 1, 'Rollout held: plan independently approved releases with current enrollment for each target');
-    const workflow = this.workflow(plan);
+    const workflow = this.workflow(plan, now);
     const since = (plan.recoveries ?? []).reduce((latest, item) => item.recoveredAt > latest ? item.recoveredAt : latest, plan.since);
     const lane = 'rehearsal';
     const evidence = this.trust.evaluate(plan.target, workflow, plan.policy, now, since, lane);

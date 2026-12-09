@@ -200,7 +200,8 @@ export class TrustOperations {
     requireShape(input, ['snapshot', 'requiredPaths', 'successCriterion', 'maxAgeSeconds',
       ...(Object.hasOwn(input, 'vantages') ? ['vantages'] : []), ...(Object.hasOwn(input, 'outcomes') ? ['outcomes'] : []),
       ...(Object.hasOwn(input, 'decisions') ? ['decisions'] : []), ...(Object.hasOwn(input, 'consumers') ? ['consumers'] : []),
-      ...(Object.hasOwn(input, 'telemetry') ? ['telemetry'] : [])]);
+      ...(Object.hasOwn(input, 'telemetry') ? ['telemetry'] : []),
+      ...(Object.hasOwn(input, 'graphPathReview') ? ['graphPathReview'] : [])]);
     assert.match(id, identifier);
     assert.match(input.snapshot, sha256);
     assert.ok(typeof input.successCriterion === 'string' && input.successCriterion.trim() && input.successCriterion.length <= 240,
@@ -220,12 +221,28 @@ export class TrustOperations {
         return edge;
       });
       assert.ok(paths.some(path => path.from.id === 'entry:' + id), 'Include the workflow entry path');
-      const record = { id, name: draft.name, entry: draft.entry, ...(draft.synthetic && { synthetic: draft.synthetic }),
-        paths, reviewedPaths: draft.edges.map(edge => edge.id),
-        maxAgeSeconds: input.maxAgeSeconds,
-        successCriterion: input.successCriterion.trim(), confirmedBy: actor, confirmedAt: date(now) };
       const prior = parsed(this.db.prepare('SELECT document FROM trust_workflows WHERE scope=? AND id=?')
         .get(this.scope(target).selected.targetSha256, id));
+      const graphReview = prior && this.graph?.pathReview(target, prior, draft, now);
+      const reviewedGraphPaths = new Set(prior?.reviewedGraphPaths ?? []);
+      if (Object.hasOwn(input, 'graphPathReview')) {
+        const requested = input.graphPathReview;
+        requireShape(requested, ['revision', 'paths']);
+        assert.match(requested.revision, sha256);
+        assert.ok(Array.isArray(requested.paths) && requested.paths.length && new Set(requested.paths).size === requested.paths.length,
+          'Select distinct graph paths to review');
+        assert.equal(graphReview?.revision, requested.revision, 'Graph paths changed; reload before confirming');
+        const available = new Set(graphReview.paths.filter(path => path.reviewable).map(path => path.id));
+        for (const path of requested.paths) {
+          assert.ok(available.has(path), 'Review only graph paths that have current evidence or a declaration');
+          reviewedGraphPaths.add(path);
+        }
+      }
+      const record = { id, name: draft.name, entry: draft.entry, ...(draft.synthetic && { synthetic: draft.synthetic }),
+        paths, reviewedPaths: [...new Set([...draft.edges.map(edge => edge.id), ...reviewedGraphPaths])].sort(),
+        ...(reviewedGraphPaths.size && { reviewedGraphPaths: [...reviewedGraphPaths].sort() }),
+        maxAgeSeconds: input.maxAgeSeconds,
+        successCriterion: input.successCriterion.trim(), confirmedBy: actor, confirmedAt: date(now) };
       const vantages = Object.hasOwn(input, 'vantages') ? validateVantages(input.vantages, paths, this.scope(target).trust.evidenceKeys) :
         Object.fromEntries(paths.filter(path => prior?.vantages?.[path.id]).map(path => [path.id, prior.vantages[path.id]]));
       if (Object.keys(vantages).length) record.vantages = vantages;
@@ -264,7 +281,11 @@ export class TrustOperations {
         record.monitoringSince = record.version ? prior.monitoringSince : date(now);
         record.monitoringEnabledBy = prior.monitoringEnabledBy;
       }
-      if (!record.version) record.version = hash({ definition: versionOf(record), confirmedAt: record.confirmedAt, prior: prior?.version ?? null });
+      if (!record.version) {
+        assert.ok(!this.#unreviewedPaths(record, null, graphReview).length,
+          'Review remaining graph paths before changing the workflow revision');
+        record.version = hash({ definition: versionOf(record), confirmedAt: record.confirmedAt, prior: prior?.version ?? null });
+      }
       this.db.prepare('INSERT INTO trust_workflows VALUES (?,?,?) ON CONFLICT(scope,id) DO UPDATE SET document=excluded.document')
         .run(this.scope(target).selected.targetSha256, id, JSON.stringify(record));
       this.updateIncident(target, record, now);
@@ -1006,24 +1027,32 @@ export class TrustOperations {
       .all(this.scope(target).selected.targetSha256).map(parsed);
   }
 
-  newPaths(target, workflow) {
+  newPaths(target, workflow, now = Date.now()) {
     const draft = this.snapshot(target)?.workflows.find(item => item.id === workflow.id);
+    return this.#unreviewedPaths(workflow, draft, this.graph?.pathReview(target, workflow, draft, now));
+  }
+
+  #unreviewedPaths(workflow, draft, graphReview) {
     const reviewed = new Set(reviewedWorkflowPaths(workflow));
-    return (draft?.edges ?? []).filter(edge => !reviewed.has(edge.id));
+    return [...(draft?.edges ?? []), ...(graphReview?.paths ?? [])].filter(edge => !reviewed.has(edge.id));
   }
 
   view(target, now = Date.now(), workflowId = null) {
     const scope = this.scope(target);
     const snapshot = this.snapshot(target);
     const enrolled = workflowId === null ? this.list(target) : [this.workflow(target, workflowId)];
-    const workflows = enrolled.map(workflow => ({
-      ...workflow, unreviewedPaths: this.newPaths(target, workflow).length,
-      health: this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince),
-      ...(workflow.telemetry && { runtimeStatus: this.telemetry.summary(workflow, scope, workflow.policy, 'live', now, workflow.monitoringSince) }),
-      ...(workflow.consumers && { consumerState: this.consumers.assess(workflow, scope, workflow.policy, 'live', now, workflow.monitoringSince ?? '') }),
-      incident: parsed(this.db.prepare('SELECT document FROM trust_incidents WHERE scope=? AND workflow=?')
-        .get(this.scope(target).selected.targetSha256, workflow.id)),
-    }));
+    const workflows = enrolled.map(workflow => {
+      const draft = snapshot?.workflows.find(item => item.id === workflow.id);
+      const graphPathReview = this.graph?.pathReview(target, workflow, draft, now);
+      return { ...workflow, unreviewedPaths: this.#unreviewedPaths(workflow, draft, graphPathReview).length,
+        ...(graphPathReview && { graphPathReview }),
+        health: this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince),
+        ...(workflow.telemetry && { runtimeStatus: this.telemetry.summary(workflow, scope, workflow.policy, 'live', now, workflow.monitoringSince) }),
+        ...(workflow.consumers && { consumerState: this.consumers.assess(workflow, scope, workflow.policy, 'live', now, workflow.monitoringSince ?? '') }),
+        incident: parsed(this.db.prepare('SELECT document FROM trust_incidents WHERE scope=? AND workflow=?')
+          .get(scope.selected.targetSha256, workflow.id)),
+      };
+    });
     return { snapshot, snapshotHash: snapshot ? hash(snapshot) : null, workflows };
   }
 

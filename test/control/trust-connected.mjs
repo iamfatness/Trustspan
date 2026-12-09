@@ -16,7 +16,7 @@ import { hash } from '../../src/release-state.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { signAdcsInventory } from '../../src/trust-adcs.mjs';
 import { signDecision } from '../../src/trust-decisions.mjs';
-import { traverseGraph } from '../../src/trust-graph.mjs';
+import { graphPathReviewGaps, traverseGraph } from '../../src/trust-graph.mjs';
 import { verifyGraphSourceIngestion, verifyGraphSourceQualification, verifyGraphSourceSubmission } from '../../src/trust-graph-source-review.mjs';
 import { signTelemetry } from '../../src/trust-telemetry.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
@@ -3234,6 +3234,72 @@ try {
     }
   }
 
+  const archive = { kind: 'service', ref: 'SERVICE-adapter-archive', name: 'Adapter receipt archive' };
+  const archiveCall = { from: { kind: 'service', ref: partnerPath.to.id, name: partnerPath.to.name }, to: archive, relation: 'calls' };
+  const archivePath = hash({ from: archiveCall.from.ref, to: archive.ref });
+  const ingestArchivePath = async (version, coverage) => {
+    const submission = signAdapterSnapshot({ ...qualificationSnapshot, version, observedAt: new Date().toISOString(), coverage, edges: [archiveCall] });
+    const result = await read(collectorAccess, adapterEndpoint, submission);
+    assert.equal(verifyGraphSourceIngestion({ ...result, submission }, verifying).disposition, 'applied');
+  };
+  const operatorWorkflow = async () => (await api('')).workflows.find(item => item.id === partnerWorkflowId);
+  const queryArchiveScope = async () => {
+    const view = await read(reviewerAccess, graphRoute + '/graph' + graphQuery);
+    const { evidence } = await read(reviewerAccess, graphRoute + '/graph-impact' + graphQuery, {
+      revision: view.revision, subject: view.root, direction: 'dependencies', action: 'rotate',
+    });
+    verifyTrustExport(evidence, 'trust-graph-impact', verifying);
+    const { payload } = openSignedEnvelope(evidence, 'trust-graph-impact', [verifying.coordinator]);
+    return { evidence, graph: payload.graph, gaps: graphPathReviewGaps(payload.graph) };
+  };
+
+  await ingestArchivePath(reconfirmed.version, 'partial');
+  const partialScope = (await operatorWorkflow()).graphPathReview;
+  assert.deepEqual(partialScope.paths[0].sources, [{ id: adapterSource.id, status: 'partial' }]);
+  assert.equal(partialScope.paths[0].reviewable, false);
+  const adapterReviewInput = revision => ({ ...currentScope, graphPathReview: { revision, paths: [archivePath] } });
+  await assert.rejects(partnerApi('confirm', adapterReviewInput(partialScope.revision)), /Review only graph paths that have current evidence/);
+  await ingestArchivePath(reconfirmed.version, 'complete');
+  const outstanding = await operatorWorkflow();
+  assert.equal(outstanding.unreviewedPaths, 1);
+  assert.equal(outstanding.graphPathReview.paths[0].id, archivePath);
+  assert.equal(outstanding.graphPathReview.paths[0].reviewable, true);
+  await assert.rejects(partnerApi('confirm', adapterReviewInput(partialScope.revision)), /Graph paths changed; reload before confirming/);
+  await assert.rejects(partnerApi('confirm', { ...currentScope, successCriterion: 'Confirm a revised outcome' }),
+    /Review remaining graph paths before changing the workflow revision/);
+  const adapterPending = await queryArchiveScope();
+  assert.equal(adapterPending.gaps[0].path, archivePath);
+  assert.equal(adapterPending.gaps[0].ownerSource, 'workflow-fallback');
+  assert.equal(adapterPending.gaps[0].status, 'unknown');
+  assert.equal((await request(reviewerAccess, root + '/' + partnerWorkflowId + '/confirm',
+    adapterReviewInput(outstanding.graphPathReview.revision))).status, 403);
+
+  const adapterConfirmed = await partnerApi('confirm', adapterReviewInput(outstanding.graphPathReview.revision));
+  assert.notEqual(adapterConfirmed.version, reconfirmed.version);
+  assert.deepEqual(adapterConfirmed.reviewedGraphPaths, [archivePath]);
+  assert.deepEqual(adapterConfirmed.paths.map(path => path.id), reconfirmed.paths.map(path => path.id));
+  const adapterUnrefreshed = await queryArchiveScope();
+  assert.equal(adapterUnrefreshed.graph.sources.find(source => source.id === adapterSource.id).status, 'missing');
+  assert.equal(adapterUnrefreshed.graph.workflowPathReview.reviewed.includes(archivePath), true);
+  await ingestArchivePath(adapterConfirmed.version, 'complete');
+  assert.equal((await operatorWorkflow()).unreviewedPaths, 0);
+  const adapterAccepted = await queryArchiveScope();
+  assert.equal(adapterAccepted.graph.sources.find(source => source.id === adapterSource.id).status, 'current');
+  assert.equal(adapterAccepted.gaps.length, 0);
+  assert.ok(adapterAccepted.graph.workflowPathReview.reviewed.includes(archivePath));
+  assert.ok(!adapterAccepted.graph.workflowPathReview.required.includes(archivePath));
+  const adapterHealth = await partnerApi('health-export');
+  verifyHealth(adapterHealth);
+  assert.equal(openHealth(adapterHealth).reviewedPathsSha256, hash(adapterAccepted.graph.workflowPathReview.reviewed));
+  assert.equal((await partnerApi('confirm', currentScope)).version, adapterConfirmed.version);
+
+  if (process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE) {
+    const directory = process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE;
+    for (const [name, document] of Object.entries({ 'adapter-path-pending': adapterPending.evidence,
+      'adapter-path-unrefreshed': adapterUnrefreshed.evidence, 'adapter-path-reviewed': adapterAccepted.evidence, 'adapter-path-health': adapterHealth })) {
+      writeFileSync(join(directory, name + '.json'), JSON.stringify(document) + '\n');
+    }
+  }
   assert.deepEqual(fixtureErrors, []);
   if (process.env.TRUSTSPAN_CONNECTED_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_CONNECTED_EVIDENCE, JSON.stringify({
