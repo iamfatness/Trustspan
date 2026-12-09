@@ -129,6 +129,27 @@ try {
   await current.refresh('north');
   assert.equal(current.status('north').coverage.status, 'current');
   assert.equal(current.status('north').failure.at, failed.failure.at, 'Recovery preserves the most recent failure time');
+  const collection = Promise.withResolvers();
+  const calls = [];
+  current = discoveryWorker(new TrustOperations(healthDb, workflowTargets), () => workflowTargets.keys(),
+    () => settings, () => true, async enrollment => {
+      calls.push(enrollment);
+      if (calls.length === 1) await collection.promise;
+      return { topology: [], spans: [], cmdb: [], relationships: [] };
+    });
+  const initial = settings;
+  const first = current.refresh('north');
+  await setImmediate();
+  current.reconfigure('north');
+  settings = { ...initial, revision: 'updated credentials' };
+  current.reconfigure('north');
+  assert.deepEqual(calls, [initial], 'Explicit requests cannot start a second collection while the first is in flight');
+  collection.resolve();
+  assert.equal(await first, null, 'Superseded discovery results cannot replace the snapshot');
+  await setImmediate();
+  assert.deepEqual(calls, [initial, settings], 'Overlapping refresh requests coalesce into one collection using the latest settings');
+  assert.equal(current.status('north').coverage.status, 'current');
+  assert.equal(current.status('north').refreshing, false);
 } finally {
   healthDb.close();
   rmSync(directory, { recursive: true, force: true });

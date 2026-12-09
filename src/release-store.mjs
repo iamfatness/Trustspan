@@ -128,7 +128,7 @@ export class ReleaseStore {
     this.db.close();
   }
 
-  read(id, targets) {
+  read(id, targets, options) {
     const scopeFilter = targets === undefined ? '' : ' AND ' + visibleTargets;
     const params = targets === undefined ? [id] : [id, JSON.stringify(targets)];
     const rows = this.db.prepare('SELECT verification, checkpoint, document FROM releases JOIN events ON releases.id=events.release_id' +
@@ -136,7 +136,7 @@ export class ReleaseStore {
     if (!rows.length) return null;
     const scope = verificationScope(JSON.parse(rows[0].verification));
     const documents = rows.map(row => JSON.parse(row.document));
-    return { ...replay(documents, scope), documents, scope, checkpoint: JSON.parse(rows[0].checkpoint) };
+    return { ...replay(documents, scope, options), documents, scope, checkpoint: JSON.parse(rows[0].checkpoint) };
   }
 
   list(targets) {
@@ -144,6 +144,27 @@ export class ReleaseStore {
     const params = targets === undefined ? [] : [JSON.stringify(targets)];
     return this.db.prepare('SELECT id FROM releases' + scopeFilter + ' ORDER BY rowid DESC')
       .all(...params).map(({ id }) => summary(this.read(id).state));
+  }
+
+  incidentArtifactHistory(target, workflow) {
+    const current = this.targets.get(target);
+    if (!current?.artifactPolicy) return null;
+    const limit = 32;
+    const rows = this.db.prepare("SELECT id FROM releases WHERE target=? AND json_type(verification,'$.artifactPolicy')='object'" +
+      ' ORDER BY rowid DESC LIMIT ?').all(target, limit + 1);
+    const configuration = hash(current.verification);
+    let truncated = rows.length > limit;
+    const releases = [];
+    for (const { id } of rows.slice(0, limit)) {
+      const history = this.read(id, undefined, { includeArtifactDeployments: true });
+      if (history.state.artifact?.workflow.id !== workflow) continue;
+      if (hash(history.scope.verification) !== configuration) {
+        truncated = true;
+        continue;
+      }
+      releases.push(history);
+    }
+    return { releases, truncated };
   }
 
   artifactInventory(target, now = Date.now(), { includeEvidence = false } = {}) {

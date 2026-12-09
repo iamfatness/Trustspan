@@ -1659,8 +1659,9 @@ try {
   async function refreshExtraPartnerPath(present) {
     extraPartnerPath = present;
     assert.equal((await setup('discover', 'operator', {})).status, 202);
-    await until('refresh the late receipt archive dependency', async () => {
+    await until(present ? 'discover the late receipt archive dependency' : 'remove the late receipt archive dependency', async () => {
       const state = await api('');
+      if (!state.discovery.refreshing && state.discovery.error) throw new Error(state.discovery.error);
       const row = state.workflows.find(workflow => workflow.id === partnerWorkflowId);
       const draft = state.snapshot?.workflows.find(workflow => workflow.id === partnerWorkflowId);
       const branchPresent = Boolean(draft?.edges.some(edge => edge.to.id === 'SERVICE-late-partner-receipt'));

@@ -13,6 +13,8 @@ import { runtimeCorrelationByteLimit } from './trust-runtime-correlation.mjs';
 import { runtimeAlerts, TrustTelemetry, validateTelemetry, validateTelemetryRules } from './trust-telemetry.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { incidentSignals, TrustIncidentRelationships } from './trust-incident-relationships.mjs';
+import { incidentArtifactDeployments, incidentDeploymentBytes, incidentDeploymentContext, incidentDeploymentLimit,
+  incidentDeploymentWindow } from './trust-incident-deployments.mjs';
 import { incidentBackupRouteId, incidentDestinationFingerprint, isIncidentNotice, isIncidentReceiptNotice, notificationIncidentLink,
   parseReceiverReceipt, receiverReceiptContext, TrustNotificationStatus, verifyReceiverReceipt } from './trust-notification-status.mjs';
 import { assignedTeamAcceptance, assignmentNotice, incidentResponseRequest, incidentSupportGroup } from './trust-incident-assignment.mjs';
@@ -56,10 +58,11 @@ export function readIncidentCheckpoints(db, scope, events) {
 export class TrustOperations {
   #dueNotifications;
 
-  constructor(db, targets, coordinatorBuild) {
+  constructor(db, targets, coordinatorBuild, releaseStore) {
     this.db = db;
     this.targets = targets;
     this.coordinatorBuild = coordinatorBuild;
+    this.releaseStore = releaseStore;
     this.outcomes = new TrustOutcomes(db);
     this.decisions = new TrustDecisions(db);
     this.consumers = new TrustConsumers(db);
@@ -891,7 +894,8 @@ export class TrustOperations {
     const assignment = report.actions.findLast(action => action.type === 'reassigned') ?? null;
     const assignmentEvent = assignment && report.events.find(event => hash(event) === assignment.incidentStateSha256);
     const accepted = assignmentEvent ? this.notificationStatus.acceptedForEvent(hash(assignmentNotice(target, assignmentEvent, assignment))) : [];
-    return { ...report, response: {
+    const deployment = this.#incidentDeployments(target, id, report, now);
+    return { ...report, ...(deployment && { deploymentContext: deployment.context }), response: {
       successCriterion: stored?.successCriterion ?? workflow.successCriterion,
       currentWorkflowState: health?.state ?? 'unverified', requirements, otherRequirements,
       relationships: latest.open ? this.relationships.related(scope, incidentId) : { matches: [], more: false },
@@ -1021,6 +1025,36 @@ export class TrustOperations {
       .run(JSON.stringify({ ...current, recipients, assignee: group }), scope, event.workflow);
   }
 
+  #incidentDeployments(target, workflow, incident, now, checks) {
+    const history = this.releaseStore?.incidentArtifactHistory(target, workflow);
+    if (!history) return null;
+    const scope = this.scope(target);
+    const details = { ...incident, workflow,
+      checks: checks ?? readIncidentCheckpoints(this.db, scope.selected.targetSha256, incident.events) };
+    const window = incidentDeploymentWindow(details);
+    if (!window) return null;
+    const records = [];
+    const releases = [];
+    let bytes = 2;
+    let { truncated } = history;
+    for (const { state, artifactDeployments, documents, checkpoint } of history.releases) {
+      const changes = incidentArtifactDeployments(state, artifactDeployments, details, window, scope.trust.maxObservationAgeSeconds);
+      if (!changes.length) continue;
+      const { payload } = openSignedEnvelope(checkpoint, 'release-checkpoint', [scope.coordinator]);
+      const document = { schemaVersion: 1, events: documents, checkpoint };
+      const size = Buffer.byteLength(JSON.stringify(document)) + Number(releases.length > 0);
+      if (payload.exportedAt > date(now) || releases.length === incidentDeploymentLimit || bytes + size > incidentDeploymentBytes) {
+        truncated = true;
+        continue;
+      }
+      releases.push(document);
+      records.push(...changes);
+      bytes += size;
+    }
+    if (!records.length && !truncated) return null;
+    return { context: incidentDeploymentContext(window, records, truncated), evidence: { releases, truncated } };
+  }
+
   exportIncident(target, workflow, id, now = Date.now()) {
     const scope = this.scope(target);
     const incident = this.incident(target, workflow, id);
@@ -1029,9 +1063,11 @@ export class TrustOperations {
       const routeStates = isIncidentReceiptNotice(delivery.kind) ? this.notificationStatus.forEvent(delivery.id, { includeDeliveryId: true }) : [];
       return { ...delivery, ...(acceptedDestinations.length && { acceptedDestinations }), ...(routeStates.length && { routeStates }) };
     });
+    const checks = readIncidentCheckpoints(this.db, scope.selected.targetSha256, incident.events);
+    const deployment = this.#incidentDeployments(target, workflow, incident, now, checks);
     return seal({ schemaVersion: 1, kind: 'trust-incident', targetSha256: scope.selected.targetSha256, workflow,
       at: date(now), ...incident, deliveries, ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }),
-      checks: readIncidentCheckpoints(this.db, scope.selected.targetSha256, incident.events) }, scope.privateKey);
+      ...(deployment && { deploymentEvidence: deployment.evidence }), checks }, scope.privateKey);
   }
 
   tick(target, now = Date.now()) {

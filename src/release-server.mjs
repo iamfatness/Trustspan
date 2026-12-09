@@ -103,7 +103,7 @@ assert.equal(Boolean(certFile), Boolean(keyFile), 'Supply both TLS credential fi
 assert.ok(host === '127.0.0.1' || (oidc && certFile), 'Container ingress requires an OIDC configuration and TLS');
 const store = new ReleaseStore(dbPath, targets);
 store.db.exec(inventorySchema);
-const trust = new TrustOperations(store.db, targets, readCoordinatorBuild());
+const trust = new TrustOperations(store.db, targets, readCoordinatorBuild(), store);
 const topology = new TrustTopology(trust, target => getInventory(store.db, targets.get(target)));
 trust.topology = topology;
 const rollouts = new TrustRollouts(store, trust);

@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { replay, verificationScope, verifyReleaseExport } from './release-journal.mjs';
+import { verifyIncidentDeploymentContext } from './trust-incident-deployments.mjs';
 import { hash, requireShape, sha256, validateApproval } from './release-state.mjs';
 import { pathChecks, summaryState, validateHttpsEndpointPin, validateRetiredCaControls, validateVantages, verifiedRetirement,
   verifyHttpsEndpointPin, verifyLdapsAnchorEnrollment, workflowProbeState } from './trust-vantages.mjs';
@@ -656,12 +657,15 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     }
     const openingOwners = verifyOpeningOwnership(payload.events[0], payload.checks[0]);
     const responseAssignments = verifyIncidentActions(payload, scope);
+    const deploymentContext = Object.hasOwn(payload, 'deploymentEvidence')
+      ? verifyIncidentDeploymentContext(payload.deploymentEvidence, payload, scope, now) : undefined;
     const closed = !payload.events.at(-1).open;
     return { kind, workflow: payload.workflow, incident: payload.id, status: closed ? 'recovered' : 'open',
       recoveryVerified: closed && Boolean(payload.checks.at(-1)), openingCutoffVerified, actions: payload.actions.length,
       ...(openingOwners.length && { openingOwners }),
       ...(openingTransportConfirmations && { openingTransportConfirmations }),
       ...(responseAssignments.length && { responseAssignments }),
+      ...(deploymentContext && { deploymentContext }),
       ...recoveryProbeTiming,
       missingEvidenceEvents: payload.checks.filter(item => !item).length, at: payload.at };
   }
