@@ -215,8 +215,12 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
   assert.ok(recovered.recoveryVerified && recovered.incident === waiting.incident.id && recovered.workflow === enrollment.workflow,
     'Wait for verified recovery of the recorded pilot incident');
   const { payload: incident } = openSignedEnvelope(recovery, 'trust-incident', [scope.coordinator]);
-  if (approvedDestinations) assert.ok(pilotDestinationReceipts(incident, approvedDestinations, enrollment.supportGroup).recovery.length,
-    'Wait for an approved destination to accept the recovery notice');
+  if (approvedDestinations) {
+    const deliveries = pilotDestinationReceipts(incident, approvedDestinations, enrollment.supportGroup);
+    assert.ok(deliveries.recovery.length, 'Wait for an approved destination to accept the recovery notice');
+    if (approvedDestinations.handoff) assert.ok(deliveries.handoffRecovery.length,
+      'Wait for the approved assigned team to accept the recovery notice');
+  }
   const closure = incident.events.at(-1);
   const cbomEvidence = await request(settings + '/cbom?' + new URLSearchParams({ workflow: enrollment.workflow, format: 'evidence' }),
     'signed post-recovery workflow CBOM');

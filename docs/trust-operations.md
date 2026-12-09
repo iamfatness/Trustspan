@@ -1343,6 +1343,8 @@ node src/trust-pilot-review.mjs destination-fingerprint destination.json
 
 Copy only the resulting `endpointSha256` into the plan. The fingerprint covers the exact endpoint, including its path and query. Keep endpoint credentials in the integration configuration and obtain a new approval and baseline if the approved endpoint changes. Signed incident exports record the named routes that accepted opening and recovery notices, their response group, and their endpoint fingerprints.
 
+For a pilot that exercises reassignment, add `destinations.handoff` before signing the plan. Set its `group` to the new enrolled support group ID and `destination` to that group's named webhook with its own `endpointSha256` and a distinct enrolled `receiptSigner`. List the operator in `responseOperators`. Capture the pending incident after that receiver signs its acceptance and before the test order is acknowledged. Completion verifies the original opening and recovery routes, the unchanged handoff receipt, and the assigned team's separately signed recovery acceptance. [Partner-order operator steps](partner-order-pilot.md#capture-the-incident-in-order)
+
 ```sh
 node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approver.pem \
   --authorization pilot-authorization.pdf --dynatrace dynatrace-result.json \
