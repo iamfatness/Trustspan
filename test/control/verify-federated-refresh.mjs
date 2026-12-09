@@ -10,7 +10,7 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
 const supportedFlags = ['--require-cache-evidence', '--require-signature-impact', '--require-signature-cbom', '--require-signature-transition',
-  '--require-target-signature-coverage'];
+  '--require-target-signature-coverage', '--require-federated-issuer-impact'];
 assert.ok(file && flags.every(flag => supportedFlags.includes(flag)),
   'Usage: node test/control/verify-federated-refresh.mjs evidence.json source-commit ' + supportedFlags.map(flag => '[' + flag + ']').join(' '));
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
@@ -196,7 +196,8 @@ if (targetSignature) {
     source.status === 'observed' && source.path === gap.path && source.vantage === gap.vantage)));
   const original = signed(targetSignature.stale, 'trust-target-graph-impact').coverageRecords[0].graph;
   assert.equal(graph.version, original.version);
-  assert.deepEqual(graph.tokenSignatureEnrollments, original.tokenSignatureEnrollments);
+  assert.deepEqual(graph.federatedEnrollments ?? graph.tokenSignatureEnrollments,
+    original.federatedEnrollments ?? original.tokenSignatureEnrollments);
 }
 const includesSignatureTransition = Boolean(fixture.signatureTransition || fixture.signatureTransitionApproval || fixture.signatureTransitionHealth);
 if (flags.includes('--require-signature-transition')) assert.ok(includesSignatureTransition, 'Missing signed token signature transition');
@@ -215,10 +216,75 @@ if (includesSignatureTransition) {
   assert.equal(review.readiness.status, 'hold');
   assert.deepEqual(review.readiness.cohorts.find(cohort => cohort.path === control).reasons, ['below-adoption-target']);
 }
+const issuerImpact = fixture.issuerImpact;
+if (flags.includes('--require-federated-issuer-impact')) assert.ok(issuerImpact, 'Missing target-wide federated issuer impact');
+if (issuerImpact) {
+  const configuredIssuer = baseline.requiredDecisions[affected].issuerSha256;
+  const healthyIssuer = baseline.requiredDecisions[control].issuerSha256;
+  assert.notEqual(configuredIssuer, healthyIssuer);
+  assert.equal(baseline.requiredDecisions[affected].source, baseline.requiredDecisions[control].source);
+  for (const { document, issuer, expectedPaths, confidence, time } of [
+    { document: issuerImpact.configured, issuer: configuredIssuer, expectedPaths: [affected, issuerImpact.returnsPath], confidence: ['unknown', 'unknown'] },
+    { document: issuerImpact.stale, issuer: configuredIssuer, expectedPaths: [affected, issuerImpact.returnsPath], confidence: ['unknown', 'unknown'], time: stale.at },
+    { document: issuerImpact.control, issuer: healthyIssuer, expectedPaths: [], confidence: ['confirmed'], time: stale.at },
+    { document: issuerImpact.awaitingOutcome, issuer: configuredIssuer, expectedPaths: [issuerImpact.returnsPath], confidence: ['confirmed', 'unknown'], time: awaitingOutcome.at },
+    { document: issuerImpact.confirmed, issuer: configuredIssuer, expectedPaths: [], confidence: ['confirmed', 'confirmed'] },
+  ]) {
+    const review = verifyTrustExport(document, 'trust-target-graph-impact', scope);
+    const { records } = signed(document, 'trust-target-graph-impact');
+    assert.equal(review.coverageProtocol, 'federated-issuer');
+    assert.equal(review.scanned, 2);
+    assert.equal(review.truncated, false);
+    if (time) assert.equal(review.at, time);
+    assert.equal(records[0].result.subject.ref, issuer);
+    assert.deepEqual(review.workflowDependencies.map(item => item.confidence), confidence);
+    const gaps = review.coverageWorkflows.flatMap(workflow => workflow.gaps);
+    assert.deepEqual(gaps.map(gap => gap.path), expectedPaths);
+    for (const gap of gaps) {
+      if (gap.path === issuerImpact.returnsPath) {
+        assert.equal(gap.owner.id, 'returns-operations');
+        assert.equal(gap.vantage, issuerImpact.returnsObserver);
+        assert.equal(gap.evidenceSha256, null);
+      } else assert.equal(gap.evidenceSha256, document === issuerImpact.stale ? hash(failed.decisions[0].evidence) : null);
+    }
+    const observed = records[0].graph.edges.filter(edge => edge.to === records[0].result.subject.id)
+      .flatMap(edge => edge.sources.filter(source => source.kind === 'verifier' && source.status === 'observed'));
+    if (document === issuerImpact.control) {
+      assert.deepEqual(observed.map(source => source.path), [control]);
+      assert.equal(observed[0].reference, hash(during.decisions[0].evidence));
+    } else if (document === issuerImpact.awaitingOutcome) {
+      assert.deepEqual(observed.map(source => source.path), [affected]);
+      assert.equal(observed[0].reference, hash(waiting.decisions[0].evidence));
+      assert.equal(waiting.outcome.status, 'missing');
+      assert.ok(awaitingOutcome.incident.open);
+    }
+  }
+  const unpinned = verifyTrustExport(issuerImpact.unpinned, 'trust-target-graph-impact', scope);
+  const differentiated = verifyTrustExport(issuerImpact.differentiated, 'trust-target-graph-impact', scope);
+  const settlement = verifyTrustExport(issuerImpact.settlement, 'trust-target-graph-impact', scope);
+  for (const review of [unpinned, differentiated, settlement]) {
+    assert.equal(review.scanned, 3);
+    assert.equal(review.matched, 2);
+    assert.equal(review.truncated, false);
+  }
+  assert.deepEqual(unpinned.coverageWorkflows.map(item => item.workflow), ['settlement']);
+  assert.deepEqual(differentiated.coverageWorkflows, []);
+  const [unknownSource] = signed(issuerImpact.unpinned, 'trust-target-graph-impact').coverageRecords;
+  const [acceptedSource] = signed(issuerImpact.settlement, 'trust-target-graph-impact').records.filter(record => record.graph.workflow === 'settlement');
+  assert.equal(acceptedSource.graph.version, unknownSource.graph.version);
+  assert.deepEqual(acceptedSource.graph.federatedEnrollments, unknownSource.graph.federatedEnrollments);
+  const [gap] = unpinned.coverageWorkflows[0].gaps;
+  assert.equal(unknownSource.graph.federatedEnrollments[gap.path].rule.issuerSha256, null);
+  assert.equal(acceptedSource.result.subject.ref, healthyIssuer);
+  const binding = acceptedSource.graph.edges.find(edge => edge.to === acceptedSource.result.subject.id);
+  assert.ok(binding.sources.some(source => source.kind === 'verifier' && source.path === gap.path && source.status === 'observed'));
+  assert.ok(settlement.workflowDependencies.some(item => item.workflow === 'settlement' && item.confidence === 'confirmed'));
+}
 console.log(JSON.stringify({ workflow: fixture.workflow, evidenceClass: fixture.evidenceClass, staleVerifierVerified: true,
   healthyControlVerified: true, businessRecoveryVerified: true, predecessorRejectionVerified: true,
   ...(includesCacheEvidence && { verifierCacheReceiptsVerified: 2 }),
   ...(includesSignatureImpact && { tokenSignatureImpactVerified: true }),
   ...(targetSignature && { targetSignatureCoverageVerified: true }),
+  ...(issuerImpact && { federatedIssuerImpactVerified: true }),
   ...(includesSignatureCbom && { tokenSignatureCbomVerified: true }),
   ...(includesSignatureTransition && { tokenSignatureTransitionVerified: true }) }));
