@@ -2290,9 +2290,24 @@ try {
   decisionAfter.expiresAt = new Date(Date.parse(pendingAfter) + pendingPayload.maxAgeSeconds * 1000).toISOString();
   decisionAfter.evidence = seal(decisionAfter.decision, verifier.privateKey);
   const futureVerifierHealth = seal(futureVerifier, coordinator.privateKey);
-  assert.equal(verifyHealth(futureVerifierHealth).status, 'unverified');
+  assert.throws(() => verifyHealth(futureVerifierHealth), /Verifier decision was outside the evidence window/);
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, pending: futureVerifierHealth }, verifying),
-    /accepted verifier observation must fall between incident opening and the pending checkpoint/);
+    /Verifier decision was outside the evidence window/);
+  const skewedVerifier = structuredClone(pendingPayload);
+  const skewedDecision = observation(skewedVerifier, partnerPath).decisions[0];
+  skewedDecision.receivedAt = new Date(Date.parse(skewedDecision.observedAt) - 5001).toISOString();
+  assert.throws(() => verifyHealth(seal(skewedVerifier, coordinator.privateKey)), /Verifier decision receipt is outside the workflow evidence cutoff/);
+  const lateAcknowledgment = structuredClone(pendingPayload);
+  const lateOutcome = observation(lateAcknowledgment, controlPath).outcome;
+  lateOutcome.receivedAt = pendingAfter;
+  assert.throws(() => verifyHealth(seal(lateAcknowledgment, coordinator.privateKey)), /Application outcome receipt is outside the workflow evidence cutoff/);
+  const futureAcknowledgment = structuredClone(pendingPayload);
+  const futureOutcome = observation(futureAcknowledgment, controlPath).outcome;
+  const { payload: signedControlOutcome } = openSignedEnvelope(futureOutcome.evidence, 'workflow-outcome', verifying.trust.evidenceKeys);
+  futureOutcome.observedAt = pendingAfter;
+  futureOutcome.expiresAt = new Date(Date.parse(pendingAfter) + pendingPayload.maxAgeSeconds * 1000).toISOString();
+  futureOutcome.evidence = seal({ ...signedControlOutcome, observedAt: pendingAfter }, application.privateKey);
+  assert.throws(() => verifyHealth(seal(futureAcknowledgment, coordinator.privateKey)), /Application outcome was outside the evidence window/);
   const futureTransport = structuredClone(pendingPayload);
   const probeAfter = observation(futureTransport, partnerPath);
   const { payload: signedProbe } = openSignedEnvelope(probeAfter.evidence, 'workflow-check', verifying.trust.evidenceKeys);

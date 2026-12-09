@@ -96,6 +96,23 @@ function verifyRenewalScheduleWindow(schedule) {
     'Renewal escalation differs from the scheduled window');
 }
 
+function verifyReceiptTime(subject, observedAt, receivedAt, at, strict) {
+  const received = Date.parse(receivedAt);
+  const validReceipt = Number.isFinite(received) && receivedAt <= at;
+  if (!strict) {
+    assert.ok(validReceipt, subject + ' receipt is outside the evidence window');
+    return;
+  }
+  assert.ok(validReceipt && receivedAt === new Date(received).toISOString() && Date.parse(observedAt) <= received + 5000,
+    subject + ' receipt is outside the workflow evidence cutoff');
+}
+
+function verifyWorkflowObservation(subject, observedAt, receivedAt, expected, strict) {
+  assert.ok(observedAt >= expected.since && Date.parse(observedAt) <= Date.parse(expected.at) + (strict ? 0 : 5000),
+    subject + ' was outside the evidence window');
+  verifyReceiptTime(subject, observedAt, receivedAt, expected.at, strict);
+}
+
 function verifyDecisions(item, probe, rule, scope, expected) {
   if (!rule) {
     assert.equal(item.decisions, undefined, 'Unexpected verifier evidence without a signed requirement');
@@ -107,6 +124,10 @@ function verifyDecisions(item, probe, rule, scope, expected) {
     if (!record.evidence) {
       assert.equal(record.status, 'missing');
       assert.equal(record.decision, null);
+      if (Object.hasOwn(item, 'probeReceivedAt')) {
+        assert.equal(record.observedAt, null, 'A missing verifier decision cannot have an observation time');
+        assert.equal(record.receivedAt, null, 'A missing verifier decision cannot have a receipt time');
+      }
       continue;
     }
     const { payload, signer } = openSignedEnvelope(record.evidence, 'workflow-verifier', scope.trust.evidenceKeys);
@@ -120,9 +141,7 @@ function verifyDecisions(item, probe, rule, scope, expected) {
     }
     assert.equal(record.observedAt, payload.observedAt);
     assert.equal(hash(record.decision), hash(payload), 'Verifier projection differs from the signed decision');
-    assert.ok(payload.observedAt >= expected.since && Date.parse(payload.observedAt) <= Date.parse(expected.at) + 5000,
-      'Verifier decision was outside the evidence window');
-    assert.ok(Number.isFinite(Date.parse(record.receivedAt)) && record.receivedAt <= expected.at, 'Verifier decision receipt is outside the evidence window');
+    verifyWorkflowObservation('Verifier decision', payload.observedAt, record.receivedAt, expected, Object.hasOwn(item, 'probeReceivedAt'));
     assert.equal(record.expiresAt, new Date(Date.parse(payload.observedAt) + expected.maxAgeSeconds * 1000).toISOString());
     assert.equal(record.status, evaluateDecision(rule, payload, Date.parse(expected.at), expected.maxAgeSeconds));
   }
@@ -140,6 +159,9 @@ function verifyOutcome(item, path, probe, rule, scope, expected) {
   if (!outcome.evidence) {
     assert.equal(outcome.status, 'missing');
     assert.equal(outcome.observedAt, null);
+    if (Object.hasOwn(item, 'probeReceivedAt')) {
+      assert.equal(outcome.receivedAt, null, 'A missing application outcome cannot have a receipt time');
+    }
     assert.notEqual(item.status, 'healthy', 'A required application outcome is missing');
     return;
   }
@@ -153,9 +175,7 @@ function verifyOutcome(item, path, probe, rule, scope, expected) {
   }
   assert.equal(payload.path, path.id);
   assert.equal(outcome.observedAt, payload.observedAt);
-  assert.ok(payload.observedAt >= expected.since && Date.parse(payload.observedAt) <= Date.parse(expected.at) + 5000,
-    'Application outcome was outside the evidence window');
-  assert.ok(Number.isFinite(Date.parse(outcome.receivedAt)) && outcome.receivedAt <= expected.at, 'Application outcome receipt is outside the evidence window');
+  verifyWorkflowObservation('Application outcome', payload.observedAt, outcome.receivedAt, expected, Object.hasOwn(item, 'probeReceivedAt'));
   const expiresAt = new Date(Date.parse(payload.observedAt) + expected.maxAgeSeconds * 1000).toISOString();
   assert.equal(outcome.expiresAt, expiresAt, 'Application outcome freshness deadline differs from the workflow policy');
   assert.equal(outcome.status, expiresAt <= expected.at ? 'stale' : payload.result);
@@ -215,10 +235,7 @@ function verifyPaths(paths, scope, expected) {
       assert.ok(payload.observedAt <= expected.at, 'Probe observation is after the workflow evidence cutoff');
       if (item.probeReceivedAt === null) probeReceiptTimeUnknown++;
       else {
-        const received = Date.parse(item.probeReceivedAt);
-        assert.ok(Number.isFinite(received) && item.probeReceivedAt === new Date(received).toISOString() &&
-          item.probeReceivedAt <= expected.at && Date.parse(payload.observedAt) <= received + 5000,
-        'Probe receipt is outside the workflow evidence cutoff');
+        verifyReceiptTime('Probe', payload.observedAt, item.probeReceivedAt, expected.at, true);
         probeReceiptTimesVerified++;
       }
     }

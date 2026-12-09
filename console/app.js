@@ -1980,9 +1980,9 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
     }, false);
   }
   const paths = put(article, 'ul', '', 'trust-paths');
-  const paintProbeTiming = (parent, observedAt, receivedAt) => {
+  const paintReceiptTiming = (parent, source, observedAt, receivedAt) => {
     if (observedAt && receivedAt !== undefined && receivedAt !== observedAt) put(parent, 'p',
-      receivedAt ? 'Probe received · ' + new Date(receivedAt).toLocaleString() : 'Probe receipt time · Unknown', 'meta');
+      receivedAt ? source + ' received · ' + new Date(receivedAt).toLocaleString() : source + ' receipt time · Unknown', 'meta');
   };
   for (const { path, status, observedAt, probeReceivedAt, owner, ownerSource, detail, detailSource, dns, locations, outcome, decisions } of workflow.health.paths) {
     const item = put(paths, 'li', '', 'trust-path');
@@ -1992,13 +1992,14 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
     statusNode.dataset.health = status;
     put(item, 'p', owner.name + (ownerSource === 'workflow-fallback' ? ' (workflow support)' : '') +
       (observedAt ? ' · ' + new Date(observedAt).toLocaleString() : ' · No current check'), 'meta');
-    if (!locations) paintProbeTiming(item, observedAt, probeReceivedAt);
+    if (!locations) paintReceiptTiming(item, 'Probe', observedAt, probeReceivedAt);
     if (detail && !['application', 'verifier'].includes(detailSource)) put(item, 'p', detail, 'meta');
     for (const consumer of workflow.consumerState ?? []) if (consumer.rule.path === path.id) paintConsumer(item, consumer);
     const paintOutcome = (parent, outcome) => {
       if (!outcome) return;
       put(parent, 'p', [outcome.provenance === 'synthetic' ? 'Synthetic outcome' : 'Application outcome', label(outcome.status),
         outcome.assertion, outcome.source, outcome.observedAt && new Date(outcome.observedAt).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+      paintReceiptTiming(parent, 'Application outcome', outcome.observedAt, outcome.receivedAt);
     };
     const paintEffectiveCaa = (parent, audit) => {
       if (!audit) return;
@@ -2020,6 +2021,7 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
           continue;
         }
         put(details, 'p', [label(decision.profile), decision.action, label(decision.reason), new Date(record.observedAt).toLocaleString()].join(' · '), 'meta');
+        paintReceiptTiming(details, title, record.observedAt, record.receivedAt);
         for (const [label, reference] of [['Credential', decision.credentialSha256], ['Agent', decision.actorSha256],
           ['Customer', decision.principalSha256], ['Artifact', decision.artifactSha256]]) {
           if (!reference) continue;
@@ -2036,7 +2038,7 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
         const freshness = check.observedAt ? 'Last check ' + new Date(check.observedAt).toLocaleString() : 'Awaiting first check';
         const expiry = check.expiresAt ? 'Freshness deadline ' + new Date(check.expiresAt).toLocaleString() : null;
         const location = put(list, 'li', [check.vantage, healthLabels[check.status], freshness, expiry].filter(Boolean).join(' · '), 'meta');
-        paintProbeTiming(location, check.observedAt, check.probeReceivedAt);
+        paintReceiptTiming(location, 'Probe', check.observedAt, check.probeReceivedAt);
         paintOutcome(location, check.outcome);
         paintDecisions(location, check.decisions);
         paintEffectiveCaa(location, check.dns?.effectiveCaa);
