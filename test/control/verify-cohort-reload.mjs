@@ -83,8 +83,10 @@ if (payload.unknownOnlyImpact) {
   assert.equal(coverage.unknownConsumerCoverage, 1);
   assert.equal(verifyTrustExport(pending.afterImpact, 'trust-impact', scope).unknownConsumerCoverage, 1);
 }
+let targetGraphBuild;
 if (payload.graphImpact) {
   const coverage = verifyTrustExport(payload.graphImpact, 'trust-target-graph-impact', scope);
+  targetGraphBuild = coverage.coordinatorBuild;
   assert.equal(coverage.matched, 1);
   const gap = coverage.coverageWorkflows.find(row => row.workflow === 'returns').gaps[0];
   assert.equal(gap.consumer.id, 'returns-pin');
@@ -98,4 +100,5 @@ console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevisio
   ...(hasReceiptHold && { heldOnUnknownProbeReceipt: true, freshOrderReceiptVerified: true }),
   ...(unknownConsumer && { heldForUnknownConsumer: unknownConsumer }),
   ...(payload.unknownOnlyImpact && { unknownImpactCoverageVerified: true }),
-  ...(payload.graphImpact && { unmatchedWorkflowCoverageVerified: true }) }));
+  ...(payload.graphImpact && { unmatchedWorkflowCoverageVerified: true }),
+  ...(targetGraphBuild && { targetGraphBuild }) }));
