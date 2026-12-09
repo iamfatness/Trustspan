@@ -3,6 +3,7 @@ import { gzipSync } from 'node:zlib';
 import { transitionReadinessFixture } from './transition-readiness.mjs';
 import { manualReloadRehearsal } from './manual-reload-rehearsal.mjs';
 import { vaultRenewalRehearsal } from './vault-renewal-rehearsal.mjs';
+import { plannedRolloutRehearsal } from './planned-rollout-rehearsal.mjs';
 
 const files = {
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -63,6 +64,7 @@ const files = {
   '/evidence/vault-initial-issuance.json': ['evidence/vault-initial-issuance.json', 'application/json; charset=utf-8'],
   '/evidence/delegated-agent-action.json': ['evidence/delegated-agent-action.json', 'application/json; charset=utf-8'],
   '/evidence/emergency-rotation.json': ['evidence/emergency-rotation.json', 'application/json; charset=utf-8'],
+  '/evidence/planned-rollout-review.json': ['evidence/planned-rollout-review.json', 'application/json; charset=utf-8'],
   '/evidence/artifact-recovery.json': ['evidence/artifact-recovery.json', 'application/json; charset=utf-8'],
   '/evidence/windows-fleet-checkout.json': ['evidence/windows-fleet-checkout.json', 'application/json; charset=utf-8'],
   '/evidence/windows-dns-checkout.json': ['evidence/windows-dns-checkout.json', 'application/json; charset=utf-8'],
@@ -108,6 +110,7 @@ for (const [route, evidenceRoute, replay] of [
   ['/demo/transition-readiness.json', '/evidence/tls-transition-order-readiness.json', transitionReadinessFixture],
   ['/demo/manual-reload.json', '/evidence/staging-manual-pin.json', manualReloadRehearsal],
   ['/demo/vault-renewal.json', '/evidence/staging-vault-renewal.json', vaultRenewalRehearsal],
+  ['/demo/planned-rollout.json', '/evidence/planned-rollout-review.json', plannedRolloutRehearsal],
 ]) {
   const evidence = readFileSync(new URL(files[evidenceRoute][0], import.meta.url), 'utf8');
   const summary = replay(JSON.parse(evidence));
