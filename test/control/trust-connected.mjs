@@ -2179,14 +2179,18 @@ try {
     ...pilotSnapshots, cbomEvidence: { inventory: baselineCbom, health: baselineHealth },
   }, verifying), /requires signed workflow health captured at or after recovery/);
   const affectedCertificate = coverage.pairs.find(pair => pair.path === partnerPath.id).certificateSha256;
-  const graphForConsumers = await (await setup('graph?workflow=' + partnerWorkflowId, 'operator')).json();
-  const certificateNode = graphForConsumers.nodes.find(node => node.kind === 'certificate' && node.ref === affectedCertificate);
-  assert.ok(certificateNode);
-  const consumerResponse = await setup('graph-impact?workflow=' + partnerWorkflowId, 'operator', {
-    revision: graphForConsumers.revision, subject: certificateNode.id, direction: 'consumers', action: 'rotate',
+  const partnerConsumerImpact = await until('signed consumer query for the current graph', async () => {
+    const graphForConsumers = await (await setup('graph?workflow=' + partnerWorkflowId, 'operator')).json();
+    const certificateNode = graphForConsumers.nodes.find(node => node.kind === 'certificate' && node.ref === affectedCertificate);
+    assert.ok(certificateNode);
+    const consumerResponse = await setup('graph-impact?workflow=' + partnerWorkflowId, 'operator', {
+      revision: graphForConsumers.revision, subject: certificateNode.id, direction: 'consumers', action: 'rotate',
+    });
+    const reply = await consumerResponse.json();
+    if (consumerResponse.status === 409 && reply.error === 'The graph changed; reload the current revision') return null;
+    assert.equal(consumerResponse.status, 200, reply.error);
+    return reply.evidence;
   });
-  assert.equal(consumerResponse.status, 200);
-  const { evidence: partnerConsumerImpact } = await consumerResponse.json();
   const impactFile = files('pilot-consumer-impact.json', partnerConsumerImpact);
   const reviewWithImpact = JSON.parse(execFileSync(process.execPath,
     [...cbomReviewArgs, '--consumer-impact', impactFile], { encoding: 'utf8' }));
