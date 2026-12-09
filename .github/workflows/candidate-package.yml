@@ -145,6 +145,10 @@ jobs:
               rehearsal/pilot-capture/checkpoints.json "rehearsal/pilot-capture/$stage.json" \
               | jq -e --arg revision "$GITHUB_SHA" '.evidenceClass == "fixture" and .coordinatorBuild.sourceRevision == $revision and .currentOwnershipVerified'
           done
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-capture.mjs" verify-reapproval \
+            rehearsal/pilot-capture/checkpoints.json rehearsal/pilot-capture/baseline.json \
+            rehearsal/pilot-capture/replacement-checkpoints.json rehearsal/pilot-capture/replacement-baseline.json \
+            | jq -e '.evidenceClass == "fixture" and .changes[0].replacementRole == "optional"'
           sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review.mjs" verify-bundle \
             rehearsal/pilot-capture/bundle.json rehearsal/pilot-capture/verification.json \
             --require-baseline-graph --require-pending-response --require-reviewed-paths --source-commit "$GITHUB_SHA" \
@@ -361,6 +365,8 @@ jobs:
                 for stage in baseline pending; do
                   node src/trust-pilot-capture.mjs "verify-$stage" "/proof/$capture/checkpoints.json" "/proof/$capture/$stage.json"
                 done
+                node src/trust-pilot-capture.mjs verify-reapproval "/proof/$capture/checkpoints.json" "/proof/$capture/baseline.json" \
+                  "/proof/$capture/replacement-checkpoints.json" "/proof/$capture/replacement-baseline.json"
                 if reason=$(node src/trust-pilot-capture.mjs verify-baseline "/proof/$capture/checkpoints.json" "/proof/$capture/baseline-ownership-drift.json" 2>&1); then
                   echo "Changed ServiceNow ownership unexpectedly passed baseline review"
                   exit 1

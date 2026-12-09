@@ -252,7 +252,7 @@ export class TrustOperations {
       const telemetry = validateTelemetryRules(Object.hasOwn(input, 'telemetry') ? input.telemetry :
         (prior?.telemetry ?? []).filter(rule => paths.some(path => path.id === rule.path)), paths, this.scope(target).trust.evidenceKeys, vantages, reserved);
       if (telemetry.length) record.telemetry = telemetry;
-      const versionOf = value => hash({ id, paths: value.paths.map(path => path.id).sort(),
+      const versionOf = value => hash({ id, paths: value.paths.map(path => path.id).sort(), reviewedPaths: reviewedWorkflowPaths(value),
         successCriterion: value.successCriterion, maxAgeSeconds: value.maxAgeSeconds, ci: value.entry.ci.id,
         ...(value.synthetic && { synthetic: value.synthetic }),
         ...(value.vantages && { vantages: value.vantages }), ...(value.outcomes && { outcomes: value.outcomes }),

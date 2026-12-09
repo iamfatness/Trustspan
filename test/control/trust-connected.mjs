@@ -1565,9 +1565,10 @@ try {
   const partnerApi = (action, input) => api('/' + partnerWorkflowId + '/' + action, input);
   await partnerApi('monitor', { version: partnerWorkflow.version, policy: partnerPolicy });
   const internalKey = files('internal-observer.pem', internalObserver.privateKey);
+  let activePartnerVersion = partnerWorkflow.version;
   const partnerProbe = (path, extra = {}) => {
     const { url, location } = pilotObservers.get(path.id);
-    return runTrustProbe({ workflow: partnerWorkflowId, version: partnerWorkflow.version, targetSha256: selected.targetSha256,
+    return runTrustProbe({ workflow: partnerWorkflowId, version: activePartnerVersion, targetSha256: selected.targetSha256,
       path: path.id, policy: partnerPolicy, lane: 'live', url, vantage: location.id, bindEndpoint: true,
       expectedStatus: 200, expectedBodySha256, disallowedIdentities: [], caFile: trusted.cert,
       signingKeyFile: path === internalPath ? internalKey : signingKeyFile, ...extra });
@@ -1584,7 +1585,7 @@ try {
     const observed = await partnerApi('check', await partnerProbe(path, { operationSha256 }));
     assert.equal(observed.trust, 'accepted');
     assert.equal(observed.operation, 'passed');
-    const shared = { targetSha256: selected.targetSha256, workflow: partnerWorkflowId, version: partnerWorkflow.version,
+    const shared = { targetSha256: selected.targetSha256, workflow: partnerWorkflowId, version: activePartnerVersion,
       path: path.id, policy: partnerPolicy, lane: 'live', vantage: pilotObservers.get(path.id).location.id, operationSha256 };
     assert.ok(attempt.decision, 'The HTTPS order never reached the enrolled verifier');
     await partnerApi('verifier', signDecision({ ...shared, ...attempt.decision, profile: partnerDecision.profile,
@@ -3169,6 +3170,70 @@ try {
       writeFileSync(join(directory, name + '.json'), JSON.stringify(doc) + '\n');
     }
   }
+  await refreshExtraPartnerPath(true);
+  const currentScope = { snapshot: (await api('')).snapshotHash,
+    requiredPaths: partnerWorkflow.paths.map(path => path.id), successCriterion: partnerWorkflow.successCriterion,
+    maxAgeSeconds: partnerWorkflow.maxAgeSeconds };
+  const reconfirmed = await partnerApi('confirm', currentScope);
+  assert.notEqual(reconfirmed.version, partnerWorkflow.version);
+  assert.equal((await partnerApi('confirm', currentScope)).version, reconfirmed.version);
+  assert.ok(reconfirmed.reviewedPaths.includes(latePath.path));
+  assert.ok(!reconfirmed.paths.some(path => path.id === latePath.path));
+  assert.equal(verifyHealth(await partnerApi('health-export')).status, 'unverified');
+  await assert.rejects(runCapture('baseline'), /Workflow health differs from the approved pilot version/);
+
+  activePartnerVersion = reconfirmed.version;
+  await partnerApi('check', await probeInternal());
+  await partnerApi('check', await probeGateway());
+  await (await submitOrder(controlPath, 'control-partner'))();
+  await (await submitOrder(partnerPath, 'replacement-partner'))();
+  const previousCheckpointSha256 = hash(baselineCapture);
+  const replacementAuthorization = canonicalJSON({ ...partnerScenario, approvedRevision: reconfirmed.version, previousCheckpointSha256 });
+  const replacementPlan = { ...pilotPlan, authorizationSha256: digest(replacementAuthorization),
+    replacesBaselineSha256: previousCheckpointSha256, enrollment: { ...pilotPlan.enrollment, version: reconfirmed.version } };
+  const replacementEnrollment = approvePilotEnrollment(replacementPlan, approver.privateKey, verifying);
+  const replacementConfig = { schemaVersion: 1, verification: pilotVerification,
+    enrollment: files('replacement-enrollment.json', replacementEnrollment),
+    authorization: files('replacement-authorization.bin', replacementAuthorization), dynatrace: dynatraceArgs[1], serviceNow: preflightArgs.at(-1) };
+  const replacementReviewFile = files('replacement-checkpoints.json', replacementConfig);
+  const replacementCapture = await capturePilot('baseline', { origin: base, token: reviewerAccess, enrollment: replacementEnrollment,
+    authorization: replacementAuthorization, preflights: pilotPreflights }, verifying);
+  const replacementCaptureFile = files('replacement-baseline.json', replacementCapture);
+  const reapprovalCommand = ['src/trust-pilot-capture.mjs', 'verify-reapproval', reviewConfig, baselineCaptureFile];
+  const reapprovalArgs = [...reapprovalCommand, replacementReviewFile, replacementCaptureFile];
+  const reapproval = JSON.parse(execFileSync(process.execPath, reapprovalArgs, { encoding: 'utf8' }));
+  assert.equal(reapproval.evidenceClass, 'fixture');
+  assert.equal(reapproval.previous.workflowRevision, partnerWorkflow.version);
+  assert.equal(reapproval.replacement.workflowRevision, reconfirmed.version);
+  assert.deepEqual(reapproval.changes, [{ path: latePath.path, previousRole: null, replacementRole: 'optional',
+    from: latePath.from, to: latePath.to }]);
+  const unrelatedApproval = approvePilotEnrollment({ ...replacementPlan, replacesBaselineSha256: hash('unrelated-baseline') },
+    approver.privateKey, verifying);
+  const unrelatedConfig = files('unrelated-replacement-config.json', { ...replacementConfig, enrollment: files('unrelated.json', unrelatedApproval) });
+  const unrelatedCapture = files('unrelated-baseline.json', { ...replacementCapture, enrollmentSha256: hash(unrelatedApproval) });
+  for (const [args, message] of [
+    [[...reapprovalCommand, unrelatedConfig, unrelatedCapture], /does not name the supplied previous baseline/],
+    [[...reapprovalCommand, replacementReviewFile, baselineCaptureFile], /belongs to another signed pilot approval/],
+    [[...reapprovalArgs, '--require-live-evidence'], /requires a signed live-customer enrollment/],
+  ]) {
+    const rejected = spawnSync(process.execPath, args, { encoding: 'utf8' });
+    assert.equal(rejected.status, 2);
+    assert.match(rejected.stderr, message);
+    assert.equal(rejected.stdout, '');
+  }
+  if (process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE) {
+    const directory = process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE;
+    for (const [filename, content] of Object.entries({
+      'replacement-baseline.json': replacementCapture,
+      'replacement-enrollment.json': replacementEnrollment,
+      'replacement-authorization.bin': replacementAuthorization,
+      'replacement-checkpoints.json': { schemaVersion: 1, verification: 'verification.json', enrollment: 'replacement-enrollment.json',
+        authorization: 'replacement-authorization.bin', dynatrace: 'dynatrace.json', serviceNow: 'servicenow.json' },
+    })) {
+      writeFileSync(join(directory, filename), typeof content === 'string' ? content : JSON.stringify(content) + '\n');
+    }
+  }
+
   assert.deepEqual(fixtureErrors, []);
   if (process.env.TRUSTSPAN_CONNECTED_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_CONNECTED_EVIDENCE, JSON.stringify({

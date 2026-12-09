@@ -88,6 +88,18 @@ For console locations and individual exports, use the [capture steps](trust-oper
 
 For a transport rejection, the coordinator waits for a second consecutive failed check before it opens the incident. Use a fresh reference for the first check and the approved failure reference for the confirming check.
 
+### Reapprove changed workflow scope
+
+Keep the previous baseline and its review inputs. If discovery finds a new dependency, review the directed path with the accountable owner. Reconfirm the workflow with the required paths selected. Changing which paths were reviewed or required produces a new workflow revision, even when a new path is optional. Review any required observer or application checks that changed, and collect fresh signed checks for the new revision before taking its baseline.
+
+Use the previous `verify-baseline` report's `checkpointSha256` as `replacesBaselineSha256` in the replacement pilot plan. Update the plan to the new revision, review its authorization and connector results, sign it, and save a new baseline. Use the same independently trusted verification file in both review configs. The reviewer runs the following command offline.
+
+~~~sh
+node src/trust-pilot-capture.mjs verify-reapproval previous-review-config.json previous-baseline.json replacement-review-config.json replacement-baseline.json --require-live-evidence
+~~~
+
+The report verifies both approvals, their signed baseline scopes, and the replacement approval's reference to the exact prior checkpoint. It lists newly reviewed paths, paths removed from review, and changes between required and optional. It includes both revisions, monitoring start times, and accountable owner references. Run the remaining pilot checkpoints against the replacement approval. [P0 acceptance](must-have-features.md#p0--first-partner-order-pilot) · [Workflow evidence specification](trust-observability-spec.md#functional-requirements)
+
 ## Hand off the offline review
 
 From the same enrolled workflow, export the signed incident window from the baseline capture through the verified recovery timestamp. Use the target-scoped read token and trusted verification file.
