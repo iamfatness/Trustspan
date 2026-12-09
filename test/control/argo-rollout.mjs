@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, readFileSync } from 'node:fs';
+import { request } from 'node:https';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -9,6 +10,7 @@ import { readArgoApplication, reconcileArgo } from '../../src/release-argo.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { approvalRequest, gitCommit, hash, requireShape, sha256 } from '../../src/release-state.mjs';
 import { ReleaseStore } from '../../src/release-store.mjs';
+import { GROUP } from '../../src/tls-observation.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
@@ -21,6 +23,25 @@ const appTarget = ['stage-east', 'stage-west'];
 const iso = () => new Date().toISOString();
 const privateKey = (directory, name) => readFileSync(join(directory, name + '.key'), 'utf8');
 const open = (document, kind, keys) => openSignedEnvelope(document, kind, keys).payload;
+
+function ledgerRequest(port, ca, order, method) {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port, servername: 'proxy.trustspan.test', path: '/checkout/' + order, method,
+      minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3', ecdhCurve: GROUP, ca, agent: false, signal: AbortSignal.timeout(5000),
+    }, async res => {
+      try {
+        let body = '';
+        for await (const chunk of res) {
+          body += chunk;
+          assert.ok(body.length <= 1024, 'Unexpected checkout response size');
+        }
+        resolve({ status: res.statusCode, body });
+      } catch (error) { reject(error); }
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
 
 export function verifyOwnedArgoRollout(packet, source) {
   assert.match(source, gitCommit);
@@ -90,6 +111,11 @@ export function verifyOwnedArgoRollout(packet, source) {
     assert.equal(applied.phase, 'Succeeded');
     assert.equal(applied.resultGit, acquired.observedGit);
     assert.equal(applied.candidateDeployments, baseline.candidateDeployments + 1);
+    const [checkout] = completed.proof.waveLive[index].evidence.paths;
+    const outcome = open(checkout.outcome.evidence, 'workflow-outcome', scope.trust.evidenceKeys);
+    assert.equal(outcome.operationSha256, checkout.operationSha256);
+    assert.equal(outcome.eventSha256, hash({ order: checkout.operationSha256, status: 'recorded' }),
+      'The live checkout outcome must commit to the recorded order receipt');
     if (index === 1) {
       for (const [document, checkpoint, at] of [[packet.observations.manualHold, 'manual-hold', manual.proof.at],
         [packet.observations.dispatchHold, 'dispatch-hold', blocked.proof.at]]) {
@@ -163,36 +189,48 @@ export async function runOwnedArgoRollout({ location, source, observeGateway, ba
       phase: app.status.operationState?.phase ?? null, resultGit: app.status.operationState?.syncResult?.revision ?? null,
       candidateDeployments: (app.status.history ?? []).filter(row => row.revision === candidateGit).length }, ctx.observer));
 
-  function signReceipts(ctx, lane, policy, measurement, { use = null, publish = false } = {}) {
+  async function signReceipts(ctx, lane, policy, measurement, port, { use = null, publish = false } = {}) {
     const evidence = open(measurement, 'observation', ctx.scope.trust.evidenceKeys);
     assert.equal(evidence.verdict, 'pass');
     const operationSha256 = hash({ measurement: hash(measurement), operation: nonce() });
-    const observedAt = iso();
     const channel = { targetSha256: ctx.scope.selected.targetSha256, workflow: workflowId, version: ctx.workflow.version,
-      path: ctx.path, lane, policy, observedAt };
-    const stage = (name, number, signer) => trust.observeConsumer(ctx.id, workflowId,
-      signConsumerEvidence({ ...channel, consumer: 'checkout-ca-bundle', stage: name, digest: number, stateAt: observedAt,
+      path: ctx.path, lane, policy };
+    const stage = (name, number, signer, observedAt = iso()) => trust.observeConsumer(ctx.id, workflowId,
+      signConsumerEvidence({ ...channel, observedAt, consumer: 'checkout-ca-bundle', stage: name, digest: number, stateAt: observedAt,
         vantage: null, validUntil: null, ...(name === 'exercised' && { operationSha256 }) }, ctx.roles[signer].privateKey));
     if (publish) {
       stage('issued', ctx.replacement, 'issuer');
       stage('distributed', ctx.replacement, 'distribution');
     }
+    let material;
     if (use) {
       const pin = join(ctx.directory, 'rollout-' + lane + '.pem');
       copyFileSync(join(ctx.directory, 'pki/root-' + use + '.pem'), pin);
-      const material = digest(readFileSync(pin));
+      material = digest(readFileSync(pin));
       stage('loaded', material, 'runtime');
-      stage('exercised', material, 'runtime');
     }
-    trust.observe(ctx.id, workflowId, seal({ ...channel, schemaVersion: 1, kind: 'workflow-check',
+    const ca = readFileSync(join(ctx.directory, 'pki/gateway.pem'));
+    assert.equal((await ledgerRequest(port, ca, operationSha256, 'GET')).status, 404, 'The new order must be absent from the ledger');
+    assert.equal((await ledgerRequest(port, ca, operationSha256, 'POST')).status, 204, 'The gateway must deliver the staged order');
+    const observedAt = iso();
+    if (material) stage('exercised', material, 'runtime', observedAt);
+    trust.observe(ctx.id, workflowId, seal({ ...channel, observedAt, schemaVersion: 1, kind: 'workflow-check',
       identitySha256: evidence.observedRevision, trust: 'accepted', operation: 'passed', operationSha256,
-      detail: 'Staging gateway workload passed the signed observer checks' }, ctx.observer));
-    trust.observeOutcome(ctx.id, workflowId, signWorkflowOutcome({ ...channel, assertion: 'checkout-acknowledged',
+      detail: 'Staging gateway accepted the order through the observed workload' }, ctx.observer));
+    const recorded = await ledgerRequest(port, ca, operationSha256, 'GET');
+    assert.equal(recorded.status, 200);
+    const receipt = JSON.parse(recorded.body);
+    assert.deepEqual(receipt, { order: operationSha256, status: 'recorded' });
+    trust.observeOutcome(ctx.id, workflowId, signWorkflowOutcome({ ...channel, observedAt: iso(), assertion: 'checkout-acknowledged',
       source: 'staging-checkout-ledger', provenance: 'application', operationSha256,
-      eventSha256: hash({ operationSha256, measurement: hash(measurement) }), result: 'passed' }, ctx.roles.application.privateKey));
+      eventSha256: hash(receipt), result: 'passed' }, ctx.roles.application.privateKey));
   }
 
-  async function deploy(ctx) {
+  const checkout = (ctx, lane, options) => observeGateway(ctx.id, lane === 'live' ? 'gateway' : 'preview-candidate',
+    'candidate', lane === 'live' ? 'deployment' : 'promotion', false,
+    (measurement, port) => signReceipts(ctx, lane, ctx.policy, measurement, port, options));
+
+  async function deploy(ctx, options) {
     const state = store.pending().find(row => row.releaseId === ctx.release);
     assert.ok(state, 'Expected a queued Argo deployment');
     const deadline = Date.now() + 90_000;
@@ -203,11 +241,12 @@ export async function runOwnedArgoRollout({ location, source, observeGateway, ba
     }
     assert.ok(receipt && receipt.outcome === 'applied', 'Argo did not apply the approved revision');
     append(ctx, 'receipt', receipt, 'deployment-worker');
-    const measurement = await observeGateway(ctx.id, 'gateway', 'candidate', 'deployment');
-    assert.equal(append(ctx, 'observe', { observation: measurement }).status, 'monitoring');
-    assert.equal(append(ctx, 'complete', {}).status, 'verified');
-    trust.monitor(ctx.id, workflowId, operator.id, { version: ctx.workflow.version, policy: ctx.policy });
-    return measurement;
+    await observeGateway(ctx.id, 'gateway', 'candidate', 'deployment', false, async (measurement, port) => {
+      assert.equal(append(ctx, 'observe', { observation: measurement }).status, 'monitoring');
+      assert.equal(append(ctx, 'complete', {}).status, 'verified');
+      trust.monitor(ctx.id, workflowId, operator.id, { version: ctx.workflow.version, policy: ctx.policy });
+      await signReceipts(ctx, 'live', ctx.policy, measurement, port, options);
+    });
   }
 
   try {
@@ -227,39 +266,36 @@ export async function runOwnedArgoRollout({ location, source, observeGateway, ba
         outcomes: { [ctx.path]: { assertion: 'checkout-acknowledged', source: 'staging-checkout-ledger',
           provenance: 'application', signer: evidenceKeyId(ctx.roles.application.publicKey) } } });
       trust.monitor(ctx.id, workflowId, operator.id, { version: ctx.workflow.version, policy: ctx.oldPolicy });
-      const baseline = await observeGateway(ctx.id, 'gateway', 'baseline', 'baseline');
+      const baseline = await observeGateway(ctx.id, 'gateway', 'baseline', 'baseline', false,
+        (measurement, port) => signReceipts(ctx, 'live', ctx.oldPolicy, measurement, port));
       const candidate = await observeGateway(ctx.id, 'preview-candidate', 'candidate', 'promotion');
-      signReceipts(ctx, 'live', ctx.oldPolicy, baseline);
       const expectedRevision = open(candidate, 'observation', ctx.scope.trust.evidenceKeys).expectedRevision;
       ctx.release = append(ctx, 'propose', { baseline, candidate, baselineGit, candidateGit, expectedRevision, sourceCommit: source }).releaseId;
       append(ctx, 'approve', { baselineApproval: seal(approvalFor(baseline, ctx.scope.selected, ctx.scope.trust, Date.now()), ctx.reviewer),
         approval: seal(approvalRequest(store.read(ctx.release).state, iso()), ctx.reviewer) }, ctx.id + '-approver');
-      ctx.rehearsal = candidate;
     }
     const plan = rollouts.create(east.id, workflowId, operator, { version: east.workflow.version, policy: east.policy, since: iso(),
       waves: contexts.map(ctx => ctx.release), retiredIdentity: null, requireConsumerOutcomes: true,
       waveConsumerTargets: Object.fromEntries(contexts.map(ctx => [ctx.id, { 'checkout-ca-bundle': ctx.replacement }])) });
-    for (const ctx of contexts) signReceipts(ctx, 'rehearsal', ctx.policy, ctx.rehearsal, { use: 'b', publish: true });
+    for (const ctx of contexts) await checkout(ctx, 'rehearsal', { use: 'b', publish: true });
     append(east, 'promote', {});
-    const eastLive = await deploy(east);
+    await deploy(east, { use: 'a', publish: true });
     observations.applied.push(await snapshot(east, 'applied'));
-    signReceipts(east, 'live', east.policy, eastLive, { use: 'a', publish: true });
     assert.throws(() => append(west, 'promote', {}), /stage-east needs current live replacement evidence/);
     const manualHold = rollouts.export(plan.id, operator);
     observations.manualHold = await snapshot(west, 'manual-hold');
 
-    signReceipts(east, 'live', east.policy, await observeGateway(east.id, 'gateway', 'candidate', 'deployment'), { use: 'b' });
+    await checkout(east, 'live', { use: 'b' });
     append(west, 'promote', {});
     const queued = store.pending().find(row => row.releaseId === west.release);
     assert.ok(queued);
-    signReceipts(west, 'rehearsal', west.policy, await observeGateway(west.id, 'preview-candidate', 'candidate', 'promotion'));
+    await checkout(west, 'rehearsal');
     await assert.rejects(reconcile(west, queued), /different operation/);
     const dispatchHold = rollouts.export(plan.id, operator);
     observations.dispatchHold = await snapshot(west, 'dispatch-hold');
-    signReceipts(west, 'rehearsal', west.policy, await observeGateway(west.id, 'preview-candidate', 'candidate', 'promotion'), { use: 'b' });
-    const westLive = await deploy(west);
+    await checkout(west, 'rehearsal', { use: 'b' });
+    await deploy(west, { use: 'b', publish: true });
     observations.applied.push(await snapshot(west, 'applied'));
-    signReceipts(west, 'live', west.policy, westLive, { use: 'b', publish: true });
     assert.equal(rollouts.complete(plan.id, operator).status, 'complete');
     const completed = rollouts.export(plan.id, operator);
     const packet = { schemaVersion: 1, evidenceClass: 'owned-staging', sourceRevision: source,

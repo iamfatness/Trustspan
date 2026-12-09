@@ -120,7 +120,7 @@ async function collect(target, policy, phase, revision, adapter, args, workloadG
 const propose = (target, proposal, idem) => request(target, 'operator', '', { target, proposal }, idem);
 const revisionFor = (target, name) => readFileSync(stored(target, name + '.rev'), 'utf8').trim();
 
-async function gatewayObserve(target, workload, variant, phase, omit = false) {
+async function gatewayObserve(target, workload, variant, phase, omit = false, onObserved) {
   let forwardTarget = 'deployment/' + workload;
   if (mode === 'rollout') {
     const pod = await until('the staged gateway pod for ' + variant, async () => {
@@ -173,11 +173,13 @@ async function gatewayObserve(target, workload, variant, phase, omit = false) {
       assert.equal(app.status?.sync?.revision, git(variant), 'The observed live Git revision differs');
     }
     const policy = strict ? 'policies/operator-rsa-retirement.v1.json' : 'policies/operator-gateway.v1.json';
-    return await collect(target, policy, phase, revisionFor(target, variant), 'src/operator-envoy.mjs',
+    const observation = await collect(target, policy, phase, revisionFor(target, variant), 'src/operator-envoy.mjs',
       ['--endpoint', 'https://127.0.0.1:' + gatewayPort + '/fixture', '--admin', admin, '--gateway-ca',
         stored(target, 'pki/gateway.pem'), '--log-program', 'kubectl', '--log-arg=--context', '--log-arg=' + context,
-        '--log-arg=-n', '--log-arg=' + target, '--log-arg=logs', '--log-arg=--tail=300', '--log-arg=deployment/' + workload,
+        '--log-arg=-n', '--log-arg=' + target, '--log-arg=logs', '--log-arg=--tail=300', '--log-arg=' + forwardTarget,
         ...(omit ? ['--omit-upstream'] : []), ...(strict ? ['--rsa-retirement'] : [])], strict ? git(variant) : undefined);
+    if (onObserved) await onObserved(observation, Number(gatewayPort));
+    return observation;
   } finally {
     await stop(forward);
     forward = null;

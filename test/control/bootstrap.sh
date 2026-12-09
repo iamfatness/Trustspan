@@ -79,6 +79,12 @@ EOF
 
 roles=(a b)
 variants=(baseline:a:a stale:b:a candidate:b:b)
+checkout_args=()
+checkout_container_arg=''
+if [[ "$mode" == rollout ]]; then
+  checkout_args=(--checkout-ledger)
+  checkout_container_arg=', --checkout-ledger'
+fi
 if [[ "$mode" == rsa ]]; then
   roles+=(c)
   variants=(baseline:a:a affected:rsa:a stale:b:a candidate:b:b recovery:c:b)
@@ -121,7 +127,7 @@ spec:
         - name: origin
           image: trustspan-release-origin:v06
           imagePullPolicy: Never
-          args: [operator-origin, --listen, ":8443", --cert, "/fixture/origin-$credential.pem", --key, "/fixture/origin-$credential.key"]
+          args: [operator-origin, --listen, ":8443", --cert, "/fixture/origin-$credential.pem", --key, "/fixture/origin-$credential.key"$checkout_container_arg]
           readinessProbe: { tcpSocket: { port: 8443 }, periodSeconds: 1 }
           volumeMounts:
             - { name: pki, mountPath: /fixture, readOnly: true }
@@ -142,7 +148,7 @@ EOF
   fi
   for profile in "${variants[@]}"; do
     IFS=: read -r stage origin ca <<< "$profile"
-    "$fixture" operator-template --origin "origin-$origin" --ca "$dir/pki/root-$ca.pem" > "$dir/$stage.json"
+    "$fixture" operator-template --origin "origin-$origin" --ca "$dir/pki/root-$ca.pem" "${checkout_args[@]}" > "$dir/$stage.json"
     "$fixture" operator-template --origin "origin-$origin" --ca "$dir/pki/root-$ca.pem" --revision > "$dir/$stage.rev"
   done
   if [[ "$mode" != rollout ]]; then

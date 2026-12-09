@@ -437,7 +437,7 @@ node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(c
 
 ### Verify a workflow rollout against real Argo CD
 
-The dedicated release-control rollout job exports `argo-rollout.json` in the `trustspan-staged-argo-rollout` artifact. A separate job verifies it with networking disabled. The drill uses two disposable checkout destinations and starts each from its baseline Git revision. It checks that the second remains on its baseline while the first still reports the previous manual bundle. A later dispatch attempt holds when the checkout acknowledgment refers to a different order. Both destinations deploy the approved Git revision after their required checks pass.
+The dedicated release-control rollout job exports `argo-rollout.json` in the `trustspan-staged-argo-rollout` artifact. A separate job verifies it with networking disabled. The drill uses two disposable checkout destinations and starts each from its baseline Git revision. It checks that the second remains on its baseline while the first still reports the previous manual bundle. The checkout client submits each order over the observed gateway and reads the order back from the staged ledger. A later dispatch attempt holds when the ledger acknowledgment refers to a different order from the recorded consumer use. Both destinations deploy the approved Git revision after their required checks pass. Offline verification binds each live signed application acknowledgment to the recorded order.
 
 ```sh
 node test/control/argo-rollout.mjs verify argo-rollout.json "$SOURCE_COMMIT"
