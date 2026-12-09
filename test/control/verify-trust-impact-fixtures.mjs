@@ -75,7 +75,7 @@ function verifyLdaps({ data, scope, verify }) {
   return { hybrid: transition.totals.hybrid, unknownAnchorObservers: unpinned.unknownTrustAnchorPairs };
 }
 
-function verifyCaImpact({ data, verify }) {
+function verifyCaImpact({ data, verify }, requireLeaf = false) {
   const impact = key => verify(data[key], 'trust-target-graph-impact');
   const missing = impact('missingCa');
   const unknown = impact('unknownCa');
@@ -92,18 +92,47 @@ function verifyCaImpact({ data, verify }) {
   assert.equal(matching.affectedWorkflows, 2);
   assert.deepEqual(different.coverageWorkflows, []);
   assert.deepEqual(matching.coverageWorkflows, []);
-  return { confirmedWithMatchingCa: matching.affectedWorkflows, unknown: missing.coverageWorkflows[0].workflow };
+  const ca = { confirmedWithMatchingCa: matching.affectedWorkflows, unknown: missing.coverageWorkflows[0].workflow };
+  if (!data.missingLeaf && !requireLeaf) return ca;
+  assert.ok(['missingLeaf', 'missingLdapsLeaf', 'unknownLeafReceipt', 'differentLeaf', 'matchingLeaf', 'workflowLeaf'].every(key => data[key]),
+    'Missing signed TLS server certificate coverage fixtures');
+  const missingLeaf = impact('missingLeaf');
+  const missingLdapsLeaf = impact('missingLdapsLeaf');
+  const unknownLeaf = impact('unknownLeafReceipt');
+  for (const report of [missingLeaf, missingLdapsLeaf, unknownLeaf]) {
+    assert.equal(report.workflowDependencies[0].workflow, 'checkout');
+    const returns = report.coverageWorkflows[0];
+    assert.equal(returns.workflow, 'returns');
+    assert.equal(returns.gaps[0].vantage, 'west-client');
+    assert.equal(returns.gaps[0].ownerSource, 'path');
+    assert.ok(returns.gaps[0].owner.id);
+  }
+  assert.equal(unknownLeaf.coverageWorkflows[0].gaps[0].reason, 'Probe receipt time is Unknown');
+  assert.ok(unknownLeaf.coverageWorkflows[0].gaps[0].evidenceSha256);
+  const differentLeaf = impact('differentLeaf');
+  const matchingLeaf = impact('matchingLeaf');
+  assert.equal(differentLeaf.affectedWorkflows, 1);
+  assert.equal(matchingLeaf.affectedWorkflows, 2);
+  assert.deepEqual(differentLeaf.coverageWorkflows, []);
+  assert.deepEqual(matchingLeaf.coverageWorkflows, []);
+  const workflowLeaf = verify(data.workflowLeaf, 'trust-graph-impact');
+  assert.equal(workflowLeaf.workflow, 'returns');
+  assert.ok(workflowLeaf.rootAffected);
+  assert.equal(workflowLeaf.tlsCertificateCoverageGaps[0].vantage, 'west-client');
+  assert.notEqual(workflowLeaf.tlsCertificateCoverageGaps[0].owner.id, workflowLeaf.workflowDependency.owner.id);
+  return { ...ca, confirmedWithMatchingLeaf: matchingLeaf.affectedWorkflows, scopedLeafUnknown: workflowLeaf.tlsCertificateCoverageGaps[0].vantage };
 }
 
 try {
-  const [directory, revision, ...extra] = process.argv.slice(2);
-  assert.ok(directory && /^[a-f0-9]{40}$/.test(revision) && !extra.length,
-    'Usage: node test/control/verify-trust-impact-fixtures.mjs <evidence-directory> <source-commit>');
+  const [directory, revision, requirement, ...extra] = process.argv.slice(2);
+  assert.ok(directory && /^[a-f0-9]{40}$/.test(revision) && !extra.length &&
+    (requirement === undefined || requirement === '--require-tls-certificate-coverage'),
+    'Usage: node test/control/verify-trust-impact-fixtures.mjs <evidence-directory> <source-commit> [--require-tls-certificate-coverage]');
   const read = name => readFixture(directory, name, revision);
   const ssh = verifySsh(read('ssh-workflow'), false);
   const sshTarget = verifySsh(read('ssh-host-ca'), true);
   const ldaps = verifyLdaps(read('ldaps-workflow'));
-  const caTarget = verifyCaImpact(read('target-ca-coverage'));
+  const caTarget = verifyCaImpact(read('target-ca-coverage'), Boolean(requirement));
   console.log(JSON.stringify({ evidenceClass: 'fixture', sourceRevision: revision, ssh, sshTarget, ldaps, caTarget }));
 } catch (error) {
   console.error(error.message);

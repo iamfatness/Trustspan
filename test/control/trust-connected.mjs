@@ -2671,6 +2671,11 @@ try {
   assert.equal(reviewWithImpact.certificateImpact.path, partnerPath.id);
   assert.ok(reviewWithImpact.certificateImpact.matches.some(match => match.owner?.id === partnerOwner));
   assert.ok(reviewWithImpact.certificateImpact.gaps.some(gap => gap.vantage === internalVantage));
+  const internalCertificateGap = reviewWithImpact.certificateImpact.tlsCertificateCoverageGaps.find(gap => gap.vantage === internalVantage);
+  assert.equal(internalCertificateGap.path, internalPath.id);
+  assert.equal(internalCertificateGap.owner.id, internalPath.to.ci.support.id);
+  assert.equal(internalCertificateGap.reason, 'No current accepted TLS observation');
+  assert.ok(internalCertificateGap.evidenceSha256);
   assert.equal(reviewWithImpact.evidenceSha256.consumerImpact, hash(partnerConsumerImpact));
   const partnerHealthProbe = currentCheck(missingObserver, partnerPath).evidence;
   assert.equal(reviewWithImpact.certificateImpact.probeSha256, hash(partnerHealthProbe));
