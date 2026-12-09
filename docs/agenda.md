@@ -68,7 +68,7 @@ The current partner order fixture adds a signed enrollment to the earlier contro
 
 Visitors can work the partner acknowledgment, federated signing-key retirement, and delegated agent grant recovery cases on the public site. Each case links to its signed fixture. [Partner recovery](https://trustspan.app/demo/dashboard/#partner) · [Signing-key recovery](https://trustspan.app/demo/dashboard/#federation) · [Agent grant recovery](https://trustspan.app/demo/dashboard/#delegated-agent)
 
-The trust coverage view traces the checkout graph in both directions and shows how partial, expired, and refreshed source snapshots change path confidence. Its reload case compares issuance, distribution, effective load, use, and loss of collector coverage. [Explore trust coverage](https://trustspan.app/demo/dashboard/#coverage)
+The trust coverage view traces the checkout graph in both directions and shows how partial, expired, and refreshed source snapshots change path confidence. Its reload case compares issuance, distribution, effective load, use, and loss of collector coverage. The signed partner-order panel verifies the fixture review and shows the handoff, the same-order acknowledgment, and the internal observation that remains Unknown. [Explore trust coverage](https://trustspan.app/demo/dashboard/#coverage) · [Replay the fixture offline](candidate-package.md#replay-the-public-partner-order-review-fixture)
 
 The directed-graph fixture verifies forward and reverse impact through a queue and federation boundary. It also verifies the confidence changes after a source refresh, partial report, and expiry while the external partner remains Unknown. [Offline graph source refresh](candidate-package.md#verify-a-graph-source-refresh)
 

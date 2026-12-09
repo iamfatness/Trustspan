@@ -16,6 +16,8 @@ import { verifyDelegatedAction } from './control/verify-delegated-action.mjs';
 import { verifyMonitoringArchive } from './control/verify-monitoring-archive.mjs';
 import { scenarios, scenarioStatus } from '../site/demo/workspace-data.mjs';
 import { verifyDeployment } from '../src/trust-certificate-deployment.mjs';
+import { verifyPilotReviewReceipt } from '../src/trust-pilot-review-receipt.mjs';
+import { verifyPartnerFixture } from '../site/demo/partner-review.mjs';
 
 const { default: site } = await import(pathToFileURL(process.argv[2]).href);
 const get = path => site.fetch(new Request('https://trustspan.app' + path));
@@ -106,6 +108,33 @@ for (const filename of readdirSync(evidenceDirectory).filter(name => name.endsWi
   assert.equal(response.headers.get('content-type'), 'application/json; charset=utf-8', route);
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), readFileSync(new URL(filename, evidenceDirectory)), route);
 }
+assert.match(html, /href="\/evidence\/partner-order-review\.json" download/);
+const partnerReview = await get('/evidence/partner-order-review.json').json();
+const fixtureSource = '0312b3316f0653b4a48f6f69be7c133bba63a07e';
+const replay = verifyPilotReviewReceipt(partnerReview.receipt, partnerReview.bundle, verificationScope(partnerReview.verification),
+  partnerReview.reviewerPublicKey, { requireNoticeSequence: true, sourceCommit: fixtureSource });
+assert.deepEqual(await verifyPartnerFixture(partnerReview), replay.review);
+assert.equal(replay.evidenceClass, 'fixture');
+assert.equal(replay.review.pendingOrder.acknowledgment, 'missing');
+assert.equal(replay.review.pendingTraceCoverage.status, 'unknown');
+assert.equal(replay.review.approvedRouting.handoffRecovery.status, 'confirmed');
+assert.deepEqual(replay.review.noticeSequence, { opening: 1, pendingThrough: 2, recovery: 3 });
+assert.equal(replay.review.controlCoverage.applicationOutcomeVerified, true);
+assert.equal(replay.review.internalObserverGap.status, 'stale');
+assert.equal(replay.review.cbomCoverage.unknownPairs, 1);
+assert.equal(replay.review.dependencyQueries.recovery.paths.internal.confidence, 'potential');
+for (const field of ['review', 'bundle', 'verification']) {
+  await assert.rejects(verifyPartnerFixture({ ...partnerReview, [field]: { ...partnerReview[field], changed: true } }),
+    /Fixture files differ from the signed review/);
+}
+const signature = partnerReview.receipt.signature.replace(/^./, first => first === 'A' ? 'B' : 'A');
+await assert.rejects(verifyPartnerFixture({ ...partnerReview, receipt: { ...partnerReview.receipt, signature } }),
+  /Invalid fixture review signature/);
+const reviewDashboard = await get('/demo/dashboard/').text();
+assert.match(reviewDashboard, /id="partner-review-load"/);
+assert.match(reviewDashboard, /href="\/evidence\/partner-order-review\.json" download/);
+assert.equal(get('/demo/partner-review.mjs').status, 200);
+
 assert.match(html, /href="\/evidence\/partner-order-outage\.json"/);
 const partnerOutageResponse = get('/evidence/partner-order-outage.json');
 assert.equal(partnerOutageResponse.status, 200);
