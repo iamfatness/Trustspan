@@ -362,6 +362,26 @@ try {
   const snapshot = () => inspect(caWorkflow);
   const caDeclared = snapshot();
   trace(caWorkflow, caEndpoint.hostCaSha256, 'unknown');
+  function targetExchange(now = Date.now()) {
+    const view = graph.view(target, workflow, now);
+    const result = graph.report(target, workflow, { revision: view.revision, subject: recoveredExchange.subject.id,
+      scope: 'target', direction: 'consumers', action: 'change-policy' }, now);
+    const verified = verifyTrustExport(result.evidence, 'trust-target-graph-impact', scope, new Map(), now);
+    assert.equal(verified.coverageProtocol, 'ssh');
+    return { result, verified };
+  }
+  const missingExchange = targetExchange();
+  const [missingObserver] = missingExchange.verified.coverageWorkflows;
+  assert.equal(missingExchange.verified.affectedWorkflows, 1);
+  assert.equal(missingObserver.workflow, caWorkflow);
+  assert.deepEqual(missingObserver.owner, owner);
+  assert.deepEqual(missingObserver.gaps, [{ node: hash({ kind: 'service', ref: to.id }), path: caPath.id, vantage,
+    at: null, evidenceSha256: null, reason: 'No current verified SSH host observation' }]);
+  assert.deepEqual(missingExchange.result.coverageWorkflows[0].gaps, missingObserver.gaps);
+  const removedCoverage = openSignedEnvelope(missingExchange.result.evidence, 'trust-target-graph-impact', [scope.coordinator]).payload;
+  removedCoverage.coverageRecords = [];
+  assert.throws(() => verifyTrustExport(seal(removedCoverage, coordinator.privateKey), 'trust-target-graph-impact', scope),
+    /Query measurement differs from the signed graph scope/);
   const fp = value => Buffer.from(value, 'hex').toString('base64').replace(/=+$/, '');
   const clientLog = (serial, authority = caEndpoint.hostCaSha256) => 'debug1: Server host certificate: ssh-ed25519-cert-v01@openssh.com SHA256:' +
     fp(endpoint.hostKeySha256) + ', serial ' + serial + ' ID "private-host-certificate-id" CA ssh-ed25519 SHA256:' +
@@ -371,15 +391,32 @@ try {
   const authLog = 'Authenticated to 127.0.0.1 ([127.0.0.1]:2222) using "publickey".\n';
   assert.deepEqual(readSshCaOutcome(clientLog(2, publicPin('wrong-host-ca.pub')) + authLog, caEndpoint.hostCaSha256, caEndpoint.hostname),
     ['rejected', 'unverified', null]);
-  const caProbe = async (variant, diagnostic) => {
-    await startDaemon(variant);
+  const caProbe = async (variant, diagnostic, { kex, fixture = false } = {}) => {
+    await startDaemon(variant, kex);
     await delay(5);
     const document = await runTrustProbe({ ...config, ...caEndpoint, hostKeySha256: undefined, hostPublicKeyFile: undefined,
       hostCaPublicKeyFile: file('host-ca.pub'), workflow: caWorkflow, version: caVersion, path: caPath.id, policy: caPolicy },
-    real ? undefined : { sshConnection: () => readSshCaOutcome(diagnostic, caEndpoint.hostCaSha256, caEndpoint.hostname) });
+    real && !fixture ? undefined : { sshConnection: () => {
+      const outcome = readSshCaOutcome(diagnostic, caEndpoint.hostCaSha256, caEndpoint.hostname);
+      return [...outcome, outcome[0] === 'verified' ? kex : undefined];
+    } });
     return trust.observe(target, caWorkflow, document);
   };
-  const initial = await caProbe('initial', clientLog(1) + authLog);
+  const withoutExchange = await caProbe('initial', clientLog(1) + authLog, { fixture: true });
+  assert.equal(withoutExchange.ssh.hostTrust, 'verified');
+  assert.equal(withoutExchange.ssh.keyExchange, undefined);
+  const unattributedExchange = targetExchange();
+  assert.equal(unattributedExchange.verified.coverageWorkflows[0].gaps[0].reason, 'The signed probe did not identify the SSH key exchange');
+  assert.match(unattributedExchange.verified.coverageWorkflows[0].gaps[0].evidenceSha256, /^[a-f0-9]{64}$/);
+  if (real) writeFileSync(file('principals'), 'other-principal\n');
+  const legacyDenied = await caProbe('initial', clientLog(1) + 'fixture@127.0.0.1: Permission denied (publickey).\n', { kex: legacyKex });
+  assert.equal(legacyDenied.ssh.userTrust, 'rejected', daemonOutput);
+  assert.equal(legacyDenied.ssh.keyExchange, legacyKex, daemonOutput);
+  const differentExchange = targetExchange();
+  assert.equal(differentExchange.verified.affectedWorkflows, 1);
+  assert.deepEqual(differentExchange.verified.coverageWorkflows, []);
+  if (real) writeFileSync(file('principals'), 'fixture-observer\n');
+  const initial = await caProbe('initial', clientLog(1) + authLog, { kex: legacyKex });
   assert.equal(initial.operation, 'passed', daemonOutput);
   assert.equal(initial.ssh.hostCertificate.serial, '1');
   const caBaseline = snapshot();
@@ -387,6 +424,9 @@ try {
   const wrongCa = await caProbe('wrong-ca', clientLog(2, publicPin('wrong-host-ca.pub')) + 'Host key verification failed.\n');
   assert.equal(wrongCa.trust, 'rejected', daemonOutput);
   const caRejected = snapshot();
+  const rejectedExchange = targetExchange();
+  assert.equal(rejectedExchange.verified.coverageWorkflows[0].gaps[0].reason, 'No current verified SSH host observation');
+  assert.match(rejectedExchange.verified.coverageWorkflows[0].gaps[0].evidenceSha256, /^[a-f0-9]{64}$/);
   const rejectedHostCa = trace(caWorkflow, caEndpoint.hostCaSha256, 'unknown');
   assert.ok(!graph.view(target, caWorkflow).nodes.some(node => node.ref === publicPin('wrong-host-ca.pub')));
   const wrongName = await caProbe('wrong-name', clientLog(3) + 'Certificate invalid: name is not a listed principal\nHost key verification failed.\n');
@@ -398,9 +438,22 @@ try {
   const bare = await caProbe(null, 'Unable to negotiate with 127.0.0.1 port 2222: no matching host key type found. Their offer: ssh-ed25519\n');
   assert.equal(bare.trust, 'rejected', daemonOutput);
   const rawRejected = snapshot();
-  const renewal = await caProbe('renewed', clientLog(5) + authLog);
+  const renewal = await caProbe('renewed', clientLog(5) + authLog, { kex: hybridKex });
   assert.equal(renewal.operation, 'passed', daemonOutput);
   assert.equal(renewal.ssh.hostCertificate.serial, '5');
+  const matchingExchange = targetExchange();
+  assert.equal(matchingExchange.verified.affectedWorkflows, 2);
+  assert.deepEqual(matchingExchange.verified.coverageWorkflows, []);
+  const staleExchange = targetExchange(Date.now() + 60_001);
+  assert.equal(staleExchange.verified.coverageWorkflows.length, 2);
+  const wrongEndpoint = openSignedEnvelope(matchingExchange.result.evidence, 'trust-target-graph-impact', [scope.coordinator]).payload;
+  const caRecord = wrongEndpoint.records.find(item => item.graph.workflow === caWorkflow);
+  caRecord.graph.requiredSshLocations[caPath.id][0].endpoint.port++;
+  const { revision: old, at: capturedAt, name: displayName, configuration: configProof, evidenceSources: sources,
+    documents: receipts, ...graphProjection } = caRecord.graph;
+  caRecord.graph.revision = caRecord.input.revision = hash(graphProjection);
+  assert.throws(() => verifyTrustExport(seal(wrongEndpoint, coordinator.privateKey), 'trust-target-graph-impact', scope),
+    /enrolled SSH graph endpoint|SSH dependency differs from the graph enrollment/);
   assert.equal(renewal.identitySha256, initial.identitySha256, 'Host certificate renewal retains the subject key');
   const caRecovered = snapshot();
   const recoveredHostCa = trace(caWorkflow, caEndpoint.hostCaSha256, 'confirmed');
@@ -433,7 +486,9 @@ try {
     source: real ? 'Disposable OpenSSH host and user certificate authentication' : 'OpenSSH certificates with simulated client diagnostics',
     verification, declared: caDeclared, baseline: caBaseline, caRejected, principalRejected, expiryRejected, rawRejected, recovered: caRecovered,
     graphImpact: { baselineHostCa: baselineHostCa.evidence, rejectedHostCa: rejectedHostCa.evidence, recoveredHostCa: recoveredHostCa.evidence },
-    targetUserCaImpact: reverse.evidence,
+    targetUserCaImpact: reverse.evidence, sourceRevision: process.env.GITHUB_SHA ?? null,
+    targetExchangeImpact: { missing: missingExchange.result.evidence, unattributed: unattributedExchange.result.evidence,
+      different: differentExchange.result.evidence, rejected: rejectedExchange.result.evidence, matching: matchingExchange.result.evidence },
   }, null, 2) + '\n');
   console.log(real ? 'Verified isolated OpenSSH host and certificate authentication without a shell.' :
     'Verified signed SSH evidence, distinct configured and observed CBOM relationships, and offline replay.');
