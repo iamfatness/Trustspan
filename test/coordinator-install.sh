@@ -230,10 +230,10 @@ if [[ -n "${TRUSTSPAN_ROUTING_EVIDENCE:-}" ]]; then
   }
   routing_drill
   mkdir -p "$state/routing-primary"
-  cp "$state/workflow-pending.json" "$state/workflow-recovered.json" "$state/routing-primary/"
+  cp "$state/workflow-pending.json" "$state/workflow-pending-incident.json" "$state/workflow-recovered.json" "$state/routing-primary/"
   routing_drill --backup
   mkdir -p "$state/routing-fallback"
-  cp "$state/workflow-pending.json" "$state/workflow-recovered.json" "$state/routing-fallback/"
+  cp "$state/workflow-pending.json" "$state/workflow-pending-incident.json" "$state/workflow-recovered.json" "$state/routing-fallback/"
   NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs refresh-owner "$state" 28788
   routing_drill --successor
   NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs incident-window "$state" 28788
