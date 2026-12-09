@@ -27,7 +27,7 @@ import { consumerAssociation, consumerOutcomeBlocker, unknownConsumerImpact, ver
 import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest, rotationExposures,
   rolloutProbeReceiptHoldReason, verifyRotationAuthorization, waveEvidenceHoldReason } from './trust-emergency.mjs';
 import { completionConsumerOutcomeHold, completionHoldId, completionReceiptHold, completionTransitionHold, measureWaveHold, measureWavePaths,
-  unresolvedWaveConsumers } from './trust-wave-hold.mjs';
+  matchesCompletionHoldReason, unresolvedWaveConsumers } from './trust-wave-hold.mjs';
 import { validateTelemetryRules, verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
 import { graphSourceReceiptKind, verifyGraphImpact, verifyGraphSourceReceipt, verifyTargetGraphImpact } from './trust-graph.mjs';
 import { azureVersionClients, issuerClientState, issuerImpactCheck, issuerRenewalReceiptBlocker, verifiedIssuerRenewalCheck,
@@ -953,8 +953,12 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     verifyPaths(evidence.paths, enrolled, context);
     assert.equal(evidence.state, summaryState(evidence.paths), 'Wave workflow state disagrees with path evidence');
     if (!baseline && Object.keys(binding.consumerTargets).length) {
+      if (Object.hasOwn(proof, 'firstUseOrder')) assert.equal(proof.firstUseOrder, 'state-time', 'Unsupported first-use ordering');
       verifyConsumerProof(consumerProof, binding.consumerTargets, evidence.paths, enrolled, context);
-    } else assert.equal(consumerProof, null);
+    } else {
+      assert.equal(consumerProof, null);
+      assert.ok(!Object.hasOwn(proof, 'firstUseOrder'), 'First-use evidence requires enrolled replacement consumers');
+    }
     if (requireLatestTransition && lane === 'live' && !baseline) return rolloutTransitionBlocker(proof, enrolled, payload.actor);
     assert.ok(!Object.hasOwn(proof, 'transition'), 'Transition evidence requires an enrolled live rollout gate');
     return null;
@@ -1343,7 +1347,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     const outcomeHold = requireConsumerOutcomes && completionConsumerOutcomeHold(proofs, scopeForTarget);
     if (outcomeHold) {
       assert.ok(['held', 'awaiting-final-evidence'].includes(payload.status), 'Completion requires matching signed consumer outcomes');
-      assert.equal(payload.blockedReason, outcomeHold.reason, 'Completion outcome hold differs from signed live evidence');
+      assert.ok(matchesCompletionHoldReason(payload, outcomeHold), 'Completion outcome hold differs from signed live evidence');
       return;
     }
     if (requireLatestTransition && proofs.length === payload.waves.length &&

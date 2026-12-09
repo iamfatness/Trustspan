@@ -838,6 +838,12 @@ try {
   const forgedCompletion = openSignedEnvelope(unrelatedOperation, 'trust-rollout', [east.scope.coordinator]).payload;
   const legacyHold = seal({ ...forgedCompletion, status: 'awaiting-final-evidence' }, east.scope.privateKey);
   assert.deepEqual(verifyTrustExport(legacyHold, 'trust-rollout', east.scope, scopes, now).hold, wrongOrder.hold);
+  const legacyReason = forgedCompletion.blockedReason.replace(/^Rollout held: /, '');
+  const legacyCompletion = { ...forgedCompletion, status: 'awaiting-final-evidence', blockedReason: legacyReason };
+  delete legacyCompletion.completionHolds;
+  delete legacyCompletion.completionReceiptScan;
+  const archivedHold = seal(legacyCompletion, east.scope.privateKey);
+  assert.deepEqual(verifyTrustExport(archivedHold, 'trust-rollout', east.scope, scopes, now).hold, { ...wrongOrder.hold, reason: legacyReason });
   const forgedReason = seal({ ...forgedCompletion, blockedReason: 'The replacement is still loading' }, east.scope.privateKey);
   assert.throws(() => verifyTrustExport(forgedReason, 'trust-rollout', east.scope, scopes, now),
     /Completion outcome hold differs from signed live evidence/);
@@ -871,6 +877,14 @@ try {
   assert.equal(historicalHold.hold.reason, oldReason);
   assert.equal(historicalHold.completionHoldHistory.at(-1).reason, oldReason);
   checkout(west, 'live', { outcomeReceiptDelayMs: 500 });
+  const beforeFirstUseReceipt = rollouts.export(planned.id, operator, now);
+  const { payload: beforeUse } = openSignedEnvelope(beforeFirstUseReceipt, 'trust-rollout', [east.scope.coordinator]);
+  const [consumerBefore] = beforeUse.waveLive[1].consumerProof;
+  const earlierUseAt = consumerBefore.stages.loaded.event.stateAt;
+  const delayedUse = signConsumerEvidence({ ...consumerBefore.stages.exercised.event,
+    stateAt: earlierUseAt, observedAt: earlierUseAt, operationSha256: hash('earlier order under the same load') }, west.runtime.privateKey);
+  now += 7;
+  trust.observeConsumer(west.id, 'checkout', delayedUse, now);
   assert.equal(rollouts.complete(planned.id, operator, now).status, 'complete');
   const plannedCompletion = rollouts.export(planned.id, operator, now);
   const verified = verifyTrustExport(plannedCompletion, 'trust-rollout', east.scope, scopes, now);
@@ -897,6 +911,16 @@ try {
   exercise.receivedAt = at(1);
   assert.throws(() => verifyTrustExport(seal(invalidStageReceipt, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
     /Consumer receipt is outside the signed evidence window/);
+  const invalidFirstUse = openSignedEnvelope(plannedCompletion, 'trust-rollout', [east.scope.coordinator]).payload;
+  const consumerAfter = invalidFirstUse.waveLive[1].consumerProof[0];
+  assert.equal(consumerAfter.firstUse.event.stateAt, earlierUseAt);
+  assert.deepEqual(consumerAfter.stages.exercised, consumerBefore.stages.exercised);
+  consumerAfter.firstUse.receivedAt = at(1);
+  assert.throws(() => verifyTrustExport(seal(invalidFirstUse, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
+    /Consumer receipt is outside the signed evidence window/);
+  delete consumerAfter.firstUse;
+  assert.throws(() => verifyTrustExport(seal(invalidFirstUse, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
+    /Supply the first-use projection/);
   const missingReceiptPolicy = openSignedEnvelope(plannedCompletion, 'trust-rollout', [east.scope.coordinator]).payload;
   const missingPolicyProof = openSignedEnvelope(missingReceiptPolicy.promotionDecisions[1], 'trust-wave-decision', [east.scope.coordinator]).payload;
   delete missingPolicyProof.shadow.evidence.consumerReceiptTimingRequired;
@@ -920,7 +944,7 @@ try {
     /different deployment operation/);
   rotation.consumerReceiptTiming.planned = plannedReceiptTiming;
   rotation.plannedRollout = { evidenceClass: 'fixture', destinationHold, consumerHold, dispatchHold, expiredApproval, completionHold,
-    unrelatedOperation, completed: plannedCompletion };
+    unrelatedOperation, beforeFirstUseReceipt, completed: plannedCompletion };
   const footprintDir = mkdtempSync(join(tmpdir(), 'trustspan-rollout-footprint-'));
   try {
     const snapshot = join(footprintDir, 'rollout.sqlite');
@@ -947,7 +971,7 @@ try {
   verifyEmergencyRotation(rotation, source, { requireSignedCbom: true, requireScopedWaves: true,
     requireDispatchEvidence: true, requireQueuedWithdrawal: true, requireEmergencyDispatch: true, requireCaRetirementControls: true,
     requireLatestTransitionRollout: true, requireRecordedDispatchHolds: true, requireRolloutProbeReceipts: true, requireConsumerReceiptChronology: true,
-    requireRetirementReceiptTiming: true, requireRecordedCompletionHolds: true });
+    requireRetirementReceiptTiming: true, requireRecordedCompletionHolds: true, requireRolloutFirstUse: true });
   const { completionHolds, ...withoutCompletionHolds } = openSignedEnvelope(rotation.completed,
     'trust-rollout', [east.scope.coordinator]).payload;
   assert.ok(completionHolds.length);
