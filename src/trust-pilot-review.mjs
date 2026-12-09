@@ -749,8 +749,15 @@ export function verifyPilotReview(plan, {
       assert.ok(failure.observedAt >= initial.at && failure.observedAt >= approvedOrder.from &&
         failure.observedAt <= opening.at && failure.observedAt <= approvedOrder.to,
         'The incident-opening probe is outside the approved failure interval');
+      const transportConfirmation = incidentMetrics.openingTransportConfirmations?.find(proof =>
+        proof.path === paths.partner.path && proof.observer === paths.partner.observer);
+      if (transportConfirmation) {
+        assert.ok(transportConfirmation.priorObservedAt >= initial.at && transportConfirmation.priorObservedAt >= approvedOrder.from,
+          'The preceding transport failure is outside the approved failure interval');
+        if (live) assert.ok(transportConfirmation.receiptTimingVerified, 'Live pilot transport confirmation requires known probe receipt times');
+      }
       openingFailure = { path: paths.partner.path, observer: paths.partner.observer, operationSha256: failure.operationSha256,
-        observedAt: failure.observedAt, probeSha256: hash(failure.evidence) };
+        observedAt: failure.observedAt, probeSha256: hash(failure.evidence), ...(transportConfirmation && { transportConfirmation }) };
     }
   }
 
@@ -773,7 +780,8 @@ export function verifyPilotReview(plan, {
   if (baselineGraph) {
     const baselineExport = signed(baselineGraph, 'trust-graph-impact');
     verifyExportBuild('baseline-dependencies', baselineExport);
-    const firstFailureAt = [affectedPartner.since, opening.at, openingFailure?.observedAt].filter(Boolean).sort()[0];
+    const firstFailureAt = [affectedPartner.since, opening.at, openingFailure?.observedAt,
+      openingFailure?.transportConfirmation?.priorObservedAt].filter(Boolean).sort()[0];
     const baselineDependencies = verifyPilotBaselineGraph(baselineExport, initial,
       { enrollment, connectorReview, evidenceClass, coordinatorBuild: approval?.coordinatorBuild, requireCurrentOwnership, requireReviewedPaths },
       firstFailureAt);

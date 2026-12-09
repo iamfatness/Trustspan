@@ -2234,6 +2234,8 @@ try {
   assert.deepEqual(pilotReview.approvedOrder, approvedOrder);
   assert.equal(pilotReview.openingFailure.operationSha256, approvedOrder.failureOperationSha256);
   assert.equal(pilotReview.openingFailure.probeSha256, hash(failureReceipt));
+  assert.equal(pilotReview.openingFailure.transportConfirmation.priorProbeSha256, hash(firstRejection));
+  assert.equal(pilotReview.openingFailure.transportConfirmation.receiptTimingVerified, true);
   const pilotIncident = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]).payload;
   assert.ok(pilotIncident.checks.length > 2);
   assert.equal(pilotReview.controlCoverage.path, controlPath.id);

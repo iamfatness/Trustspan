@@ -26,6 +26,10 @@ export function verifyIncidentFailureCutoffs(event, checkpoint, previous) {
     const check = checks.get(key);
     assert.ok(check && check.status === finding.status && ['unverified', 'broken', 'policy-violation'].includes(check.status),
       'Incident finding differs from its signed path or observer checkpoint');
+    if (checkpoint.transportFailureConfirmation === true && check.status === 'broken' &&
+        check.outcome?.status !== 'failed' && !(check.decisions ?? []).some(decision => decision.status === 'denied')) {
+      assert.ok(check.priorTransportFailure, 'Transport incident finding lacks its preceding signed failure');
+    }
     const cutoff = incidentFindingCutoff(check);
     const time = Date.parse(cutoff);
     assert.ok(Number.isFinite(time) && new Date(time).toISOString() === cutoff && time <= Date.parse(event.at),

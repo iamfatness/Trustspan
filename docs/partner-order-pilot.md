@@ -86,7 +86,7 @@ The report includes the evidence class, exact checkpoint digest, workflow revisi
 
 For console locations and individual exports, use the [capture steps](trust-operations.md#capture-the-partner-order-pilot). The internal observer gap belongs in the post-recovery graph. Keep the required internal observation fresh until the incident actually closes.
 
-For a transport rejection, the coordinator waits for a second consecutive failed check before it opens the incident. Use a fresh reference for the first check and the approved failure reference for the confirming check.
+For a transport rejection, the coordinator waits for a second consecutive failed check before it opens the incident. Use a fresh reference for the first check and the approved failure reference for the confirming check. The signed incident retains both failures. Offline review checks the earlier probe against the same policy, path, observer, and approved window and reports whether both coordinator receipt times were verified.
 
 ### Reapprove changed workflow scope
 

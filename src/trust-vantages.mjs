@@ -4,6 +4,7 @@ import { evidenceKeyId } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { ldapsOperation, validateLdapsEndpoint } from './trust-ldaps.mjs';
 import { sshOperation, validateSshEndpointPin } from './trust-ssh.mjs';
+import { matchesDnsPolicy } from './trust-dns.mjs';
 
 export function httpsProbeUrl(value) {
   const url = new URL(value);
@@ -85,6 +86,14 @@ export function checkStream(policy, lane, location) {
 
 export function pathChecks(item) {
   return item.locations ?? [item];
+}
+
+export function workflowProbeState(probe, now, maxAgeSeconds, dnsEnrollment) {
+  if (!probe || now - Date.parse(probe.observedAt) >= maxAgeSeconds * 1000) return 'unverified';
+  if (dnsEnrollment && !matchesDnsPolicy(dnsEnrollment, probe)) return 'unverified';
+  if (probe.trust === 'disallowed' || probe.retirement?.outcome === 'accepted' || probe.dns?.status === 'mismatch') return 'policy-violation';
+  if (probe.trust === 'rejected' || probe.operation === 'failed' || probe.dns?.status === 'missing') return 'broken';
+  return probe.trust === 'accepted' && probe.operation === 'passed' ? 'healthy' : 'unverified';
 }
 
 export function summaryState(items) {

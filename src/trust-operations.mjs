@@ -4,7 +4,7 @@ import { matchesDnsPolicy, validateEffectiveCaa, validateZoneAudit } from './tru
 import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { checkStream, hasHttpsEndpointPin, pathChecks, summaryState, validateHttpsEndpointPin, validateVantages,
-  verifyHttpsEndpointPin, verifyLdapsAnchorEnrollment } from './trust-vantages.mjs';
+  verifyHttpsEndpointPin, verifyLdapsAnchorEnrollment, workflowProbeState } from './trust-vantages.mjs';
 import { matchOutcomeRule, TrustOutcomes, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { delegatedIdentityMismatch, matchDecisionRule, summarizeDecisions, TrustDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { matchConsumer, TrustConsumers, validateConsumerEvidence, validateConsumerRules } from './trust-consumers.mjs';
@@ -668,7 +668,7 @@ export class TrustOperations {
     });
   }
 
-  evaluate(target, workflow, policy, now = Date.now(), since = '', lane = 'live') {
+  evaluate(target, workflow, policy, now = Date.now(), since = '', lane = 'live', { retainTransportConfirmation = false } = {}) {
     const scope = this.scope(target);
     const at = date(now);
     const snapshot = this.snapshot(target);
@@ -680,14 +680,7 @@ export class TrustOperations {
       const enrollment = this.topology?.dnsEnrollment(target, workflow.id, path.id);
       const outcomeRule = workflow.outcomes?.[path.id];
       const decisionRule = workflow.decisions?.[path.id];
-      function state(item) {
-        if (!item || now - Date.parse(item.observedAt) >= workflow.maxAgeSeconds * 1000) return 'unverified';
-        if (enrollment && !matchesDnsPolicy(enrollment, item)) return 'unverified';
-        if (item.trust === 'disallowed' || item.retirement?.outcome === 'accepted' || item.dns?.status === 'mismatch') return 'policy-violation';
-        if (item.trust === 'rejected' || item.operation === 'failed' || item.dns?.status === 'missing') return 'broken';
-        if (item.trust === 'accepted' && item.operation === 'passed') return 'healthy';
-        return 'unverified';
-      }
+      const state = item => workflowProbeState(item, now, workflow.maxAgeSeconds, enrollment);
       const assess = location => {
         const observations = policy ? check.all(scope.selected.targetSha256, workflow.id, workflow.version, path.id,
           checkStream(policy, lane, location?.id), since, at, at).map(row => {
@@ -702,6 +695,8 @@ export class TrustOperations {
         const verifierStatus = decisions ? summarizeDecisions(decisions) : 'healthy';
         const status = summaryState([{ status: transportStatus }, ...(outcome ? [{ status: outcomeStatus }] : []), { status: verifierStatus }]);
         const failedDecision = decisions?.find(item => item.status === 'policy-violation' || item.status === 'denied');
+        const transportConfirmed = transportStatus === 'broken' && state(previous) === 'broken';
+        const immediateFailure = status === 'policy-violation' || Boolean(failedDecision) || outcome?.status === 'failed';
         const policyViolation = failedDecision?.status === 'policy-violation';
         const verifierDetail = failedDecision ? 'Verifier ' + (policyViolation ? 'policy violation' : 'denied') +
           ' · ' + failedDecision.decision.source + ' · ' + failedDecision.decision.action + ' · ' +
@@ -710,8 +705,11 @@ export class TrustOperations {
           (outcome.status === 'failed' ? 'Application assertion failed: ' : 'Application outcome unverified: ') + outcome.assertion : null;
         const deadline = Date.parse(latest?.observedAt ?? since) + workflow.maxAgeSeconds * 1000;
         return { ...(location && { vantage: location.id }), status,
-          confirmedFailure: status === 'policy-violation' || Boolean(failedDecision) || outcome?.status === 'failed' ||
-            (status === 'broken' && state(previous) === 'broken'),
+          confirmedFailure: immediateFailure || transportConfirmed,
+          ...(retainTransportConfirmation && transportConfirmed && !immediateFailure && {
+            priorTransportFailure: { evidence: previous.document, receivedAt: previous.receivedAt,
+              ...(enrollment && { dnsEnrollment: enrollment }) },
+          }),
           expiresAt: Number.isFinite(deadline) ? date(deadline) : null,
           observedAt: latest?.observedAt ?? null, probeReceivedAt: latest?.receivedAt ?? null,
           identitySha256: latest?.identitySha256 ?? null, trust: latest?.trust ?? null,
@@ -741,7 +739,8 @@ export class TrustOperations {
   updateIncident(target, workflow, now) {
     if (!workflow.policy) return;
     const scope = this.scope(target).selected.targetSha256;
-    const health = this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince);
+    const health = this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince, 'live',
+      { retainTransportConfirmation: true });
     const prior = parsed(this.db.prepare('SELECT document FROM trust_incidents WHERE scope=? AND workflow=?').get(scope, workflow.id));
     const pairs = health.paths.flatMap(path => pathChecks(path).map(check => ({ ...check, path: path.path, owner: path.owner })));
     const findings = pairs.filter(check => check.confirmedFailure ||
@@ -778,6 +777,7 @@ export class TrustOperations {
       version: workflow.version, policy: workflow.policy, since: workflow.monitoringSince, maxAgeSeconds: workflow.maxAgeSeconds,
       ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }),
       successCriterion: workflow.successCriterion, ...health,
+      ...(incident.open && { transportFailureConfirmation: true }),
     }));
     if (sameFindings) return;
     const message = { kind: incident.open ? prior?.open ? 'trust-incident-updated' : 'trust-incident-opened' : 'trust-incident-recovered',
