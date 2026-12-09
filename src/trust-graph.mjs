@@ -226,13 +226,23 @@ function tlsCoverageGaps(edges, httpsLocations, ldapsLocations, readProbe) {
 
 const tlsPurposeFields = { 'key-establishment': 'keyExchange', 'certificate-signature': 'signatureOid', 'cipher-suite': 'cipher' };
 
-function tlsSubject(node) {
+function targetTlsSubject(node, graph) {
+  if (node.kind === 'certificate') {
+    const bundles = new Set(graph.nodes.filter(item => item.kind === 'bundle').map(item => item.id));
+    const isCa = graph.edges.some(edge => edge.to === node.id && edge.sources.some(source => {
+      if (edge.relation === 'trusts') return source.kind === 'probe';
+      if (edge.relation === 'issued-by') return source.kind === 'mtls';
+      return edge.relation === 'contains' && bundles.has(edge.from) && ['consumer', 'consumer-declaration'].includes(source.kind);
+    }));
+    return isCa ? { purpose: 'trust-anchor' } : null;
+  }
   if (node.kind !== 'algorithm') return null;
   const [purpose, family, parameter] = node.ref.split(':');
   return purpose === 'server-public-key' || Object.hasOwn(tlsPurposeFields, purpose) ? { purpose, family, parameter } : null;
 }
 
 function tlsSelectionKnown(transport, subject) {
+  if (subject.purpose === 'trust-anchor') return Boolean(transport?.trustAnchorSha256);
   if (subject.purpose !== 'server-public-key') return Boolean(transport?.[tlsPurposeFields[subject.purpose]]);
   const family = transport?.publicKeyAlgorithm;
   return Boolean(family && (!subject.parameter || subject.family !== family || transport.rsaBits || transport.curve));
@@ -246,7 +256,9 @@ function targetTlsGaps(graph, subject, scope) {
     if (!paths.has(path)) paths.set(path, new Map());
     return paths.get(path);
   };
-  for (const [path, locations] of Object.entries(graph.requiredHttpsLocations ?? {})) {
+  const locationsByPath = subject.purpose === 'trust-anchor' ? { ...graph.requiredHttpsLocations, ...graph.requiredLdapsLocations } :
+    graph.requiredHttpsLocations ?? {};
+  for (const [path, locations] of Object.entries(locationsByPath)) {
     for (const { id } of locations) byObserver(path).set(id, { node: null, path, vantage: id, at: null, evidenceSha256: null });
   }
   for (const edge of graph.edges) {
@@ -263,7 +275,8 @@ function targetTlsGaps(graph, subject, scope) {
       const { payload } = openSignedEnvelope(graph.documents[source.reference], 'workflow-check', scope.trust.evidenceKeys);
       if (!payload.transport && !existing) continue;
       const reason = source.status !== 'observed' ? 'No current accepted TLS observation' :
-        tlsSelectionKnown(payload.transport, subject) ? null : 'The signed probe did not identify the selected TLS algorithm';
+        tlsSelectionKnown(payload.transport, subject) ? null : subject.purpose === 'trust-anchor' ?
+          'The signed probe did not identify the TLS trust anchor' : 'The signed probe did not identify the selected TLS algorithm';
       byObserver(path).set(source.vantage, { node: to.id, path, vantage: source.vantage, at: source.at,
         evidenceSha256: source.reference, reason });
     }
@@ -691,7 +704,7 @@ export class TrustGraph {
     const result = traverseGraph(graph, input);
     if (input.scope === 'target') {
       assert.equal(input.direction, 'consumers', 'Target-wide graph queries trace consumers');
-      const subject = tlsSubject(result.subject);
+      const subject = targetTlsSubject(result.subject, graph);
       const records = [{ graph, input, result }];
       const coverageCandidates = [];
       let candidateEdges = 0;
@@ -772,8 +785,8 @@ export function verifyTargetGraphImpact(payload, scope) {
   const observedAlternatives = [];
   const tlsGaps = [];
   const coverageWorkflows = [];
-  const subject = Object.hasOwn(payload, 'coverageRecords') ? tlsSubject(payload.records[0].result.subject) : null;
-  if (Object.hasOwn(payload, 'coverageRecords')) assert.ok(subject, 'Coverage-only records require a TLS algorithm query');
+  const subject = Object.hasOwn(payload, 'coverageRecords') ? targetTlsSubject(payload.records[0].result.subject, payload.records[0].graph) : null;
+  if (Object.hasOwn(payload, 'coverageRecords')) assert.ok(subject, 'Coverage-only records require a TLS algorithm or CA query');
   function verifyRecord(item) {
     assert.ok(!workflows.has(item.graph.workflow), 'The graph report repeats a workflow');
     workflows.add(item.graph.workflow);
@@ -801,7 +814,7 @@ export function verifyTargetGraphImpact(payload, scope) {
     assert.deepEqual(item.input, { revision: item.graph.revision, subject: item.graph.root, direction: 'dependencies', action: payload.input.action });
     verifyRecord(item);
     assert.ok(!item.graph.nodes.some(node => node.id === payload.input.subject) && recordCoverage(item.graph),
-      'Coverage-only workflow must have an unresolved observation and no matching algorithm node');
+      'Coverage-only workflow must have an unresolved observation and no matching dependency node');
   }
   verifyQueryMeasurement(payload.queryMeasurement, included.map(record => record.graph), payload.scanned);
   return { kind: payload.kind, scanned: payload.scanned, matched: payload.records.length, affectedWorkflows: workflowDependencies.length,

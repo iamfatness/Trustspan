@@ -234,6 +234,13 @@ try {
   assert.deepEqual([consumerMatch(beforeCaGraph, entry).confidence, consumerMatch(beforeCaGraph, entry).owner.id], ['confirmed', group.id]);
   assert.deepEqual([consumerMatch(beforeCaGraph, partner).confidence, consumerMatch(beforeCaGraph, partner).owner.id], ['unknown', externalGroup.id]);
   assert.equal(verifyTrustExport(beforeCaGraph.evidence, 'trust-graph-impact', scope).rootAffected, true);
+  const targetCaAt = Date.now();
+  const caView = dependencies.view(target, binding.workflow, targetCaAt);
+  const targetCa = dependencies.report(target, binding.workflow, { revision: caView.revision, subject: beforeCaGraph.subject.id,
+    direction: 'consumers', action: 'revoke', scope: 'target' }, targetCaAt);
+  const targetCaReview = verifyTrustExport(targetCa.evidence, 'trust-target-graph-impact', scope);
+  assert.equal(targetCaReview.affectedWorkflows, 1);
+  assert.ok(Array.isArray(targetCaReview.coverageWorkflows));
   const forgedGraph = openSignedEnvelope(beforeCaGraph.evidence, 'trust-graph-impact', [coordinator.publicKey]).payload;
   const memberEdge = forgedGraph.graph.edges.find(edge => edge.to === beforeCaGraph.subject.id &&
     edge.sources.some(source => source.kind === 'consumer'));

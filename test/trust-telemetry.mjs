@@ -406,6 +406,11 @@ function tracePeer(fingerprint, now, hops) {
 tracePeer(certificateSha256, start + 30_032, 1);
 const issuerGraph = tracePeer(verifiedIssuerSha256, start + 30_032, 2);
 assert.ok(issuerGraph.gaps.some(gap => gap.source === 'tls-east' && gap.reason.includes('partial')));
+const issuerTarget = dependencies.report(target, workflow.id, { revision: issuerGraph.revision, subject: issuerGraph.subject.id,
+  direction: 'consumers', action: 'revoke', scope: 'target' }, start + 30_032);
+const issuerTargetReview = verifyTrustExport(issuerTarget.evidence, 'trust-target-graph-impact', scope);
+assert.equal(issuerTargetReview.affectedWorkflows, 1);
+assert.ok(Array.isArray(issuerTargetReview.coverageWorkflows));
 assert.ok(!dependencies.view(target, workflow.id, start + 30_032).nodes.some(node => node.ref === rehearsalCertificate));
 const expiredGraph = dependencies.view(target, workflow.id, start + 60_032);
 assert.ok(!expiredGraph.nodes.some(node => [certificateSha256, verifiedIssuerSha256].includes(node.ref)));

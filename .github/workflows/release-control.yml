@@ -121,6 +121,7 @@ jobs:
       - name: Reproduce and verify graph source refresh
         env:
           TRUSTSPAN_GRAPH_SOURCE_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/graph-source-refresh.json
+          TRUSTSPAN_GRAPH_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/target-ca-coverage.json
           TRUSTSPAN_ALTERNATIVE_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/graph-alternative.json
           TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/graph-source-lifecycle
         run: |
