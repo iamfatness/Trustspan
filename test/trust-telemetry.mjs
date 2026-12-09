@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { evidenceKeyId, openSignedEnvelope, seal, target as enrolledTarget } from '../src/operator-evidence.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
@@ -185,19 +187,38 @@ for (const row of legacy.sources) {
 }
 assert.equal(verifyTrustExport(seal(legacy, coordinator.privateKey), 'trust-runtime-report', scope).sourcesWithReceipts, undefined);
 assert.equal(trust.view(target, start + 14).workflows[0].health.state, 'healthy', 'Passive anomalies are separate from verified workflow outcomes');
-ingest('tls', [], 15, 'unavailable');
-const unavailable = trust.runtimeReport(target, workflow.id, start + 16);
-const unavailableTls = unavailable.sources.find(row => row.rule.profile === 'tls');
-assert.equal(unavailableTls.status, 'unavailable');
-assert.equal(unavailableTls.lastHeartbeat, at(15));
-assert.equal(unavailableTls.coverageEvidence.incomplete, null, 'The latest incomplete receipt is included once');
-assert.equal(verifyTrustExport(unavailable.evidence, 'trust-runtime-report', scope).sourcesWithReceipts, 5);
-ingest('tls', [], 17);
-const partial = trust.runtimeReport(target, workflow.id, start + 17);
-const partialTls = partial.sources.find(row => row.rule.profile === 'tls');
-assert.equal(partialTls.status, 'partial');
-assert.deepEqual(partialTls.coverageEvidence.incomplete, unavailableTls.coverageEvidence.latest);
-assert.equal(verifyTrustExport(partial.evidence, 'trust-runtime-report', scope).sourcesWithReceipts, 5);
+const inputDirectory = mkdtempSync(join(tmpdir(), 'trustspan-runtime-source-'));
+const fileSource = { type: 'file', filename: join(inputDirectory, 'telemetry.json'), format: 'normalized', coverage: 'complete' };
+try {
+  const missing = await readTelemetrySource(fileSource);
+  const unavailableInput = { rows: [], coverage: 'unavailable' };
+  assert.deepEqual(missing, unavailableInput);
+  ingest('tls', missing.rows, 15, missing.coverage);
+  const unavailable = trust.runtimeReport(target, workflow.id, start + 16);
+  const unavailableTls = unavailable.sources.find(row => row.rule.profile === 'tls');
+  assert.equal(unavailableTls.status, 'unavailable');
+  assert.equal(unavailableTls.lastHeartbeat, at(15));
+  assert.equal(unavailableTls.coverageEvidence.incomplete, null, 'The latest incomplete receipt is included once');
+  assert.equal(verifyTrustExport(unavailable.evidence, 'trust-runtime-report', scope).sourcesWithReceipts, 5);
+
+  for (const contents of ['[', '{}']) {
+    writeFileSync(fileSource.filename, contents);
+    assert.deepEqual(await readTelemetrySource(fileSource), unavailableInput);
+  }
+  truncateSync(fileSource.filename, 8 * 1024 * 1024 + 1);
+  assert.deepEqual(await readTelemetrySource(fileSource), unavailableInput);
+  writeFileSync(fileSource.filename, '[]');
+  const restored = await readTelemetrySource(fileSource);
+  assert.deepEqual(restored, { rows: [], coverage: 'complete' });
+  ingest('tls', restored.rows, 17, restored.coverage);
+  const partial = trust.runtimeReport(target, workflow.id, start + 17);
+  const partialTls = partial.sources.find(row => row.rule.profile === 'tls');
+  assert.equal(partialTls.status, 'partial');
+  assert.deepEqual(partialTls.coverageEvidence.incomplete, unavailableTls.coverageEvidence.latest);
+  assert.equal(verifyTrustExport(partial.evidence, 'trust-runtime-report', scope).sourcesWithReceipts, 5);
+} finally {
+  rmSync(inputDirectory, { recursive: true, force: true });
+}
 trust.tick(target, start + 30_020);
 const sourceOutage = trust.runtimeReport(target, workflow.id, start + 30_020, { includeWindowReceipts: true });
 const expiredToken = sourceOutage.sources.find(row => row.rule.profile === 'token');

@@ -6,6 +6,7 @@ import { queryGrail } from './trust-discovery.mjs';
 import { signTelemetry } from './trust-telemetry.mjs';
 
 const maximum = 250;
+const maximumFileBytes = 8 * 1024 * 1024;
 const envName = /^[A-Z][A-Z0-9_]{1,100}$/;
 
 function token(name, env) {
@@ -65,8 +66,17 @@ export async function readTelemetrySource(config, { fetcher = fetch, env = proce
   }
   assert.equal(config.type, 'file', 'Choose a Grail query or file source');
   requireShape(config, ['type', 'filename', 'format', 'coverage']);
-  assert.ok(statSync(config.filename).size <= 8 * 1024 * 1024, 'Telemetry input exceeds the collector size limit');
-  return { rows: JSON.parse(readFileSync(config.filename, 'utf8')), coverage: config.coverage };
+  assert.ok(typeof config.filename === 'string' && config.filename.trim(), 'Specify a telemetry input filename');
+  assert.ok(['complete', 'partial', 'unavailable'].includes(config.coverage), 'Invalid file coverage');
+  try {
+    const file = statSync(config.filename);
+    assert.ok(file.isFile() && file.size <= maximumFileBytes, 'Invalid telemetry input file');
+    const rows = JSON.parse(readFileSync(config.filename, 'utf8'));
+    assert.ok(Array.isArray(rows), 'Telemetry input must contain an array');
+    return { rows, coverage: config.coverage };
+  } catch {
+    return { rows: [], coverage: 'unavailable' };
+  }
 }
 
 async function main() {

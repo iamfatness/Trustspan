@@ -958,6 +958,8 @@ For Grail, filter the scoped log bucket, listener or service and timeframe befor
 
 Use the `normalized` format for verifier, artifact, federation and webhook adapters. Each event provides a hashed `id`, UTC `at`, `outcome`, profile-specific `reason`, nullable `algorithm`, nullable `lifetimeSeconds`, and nullable `operationSha256`. Keep event IDs stable across retries and scoped to the workflow revision, source and lane. Use only opaque digests and normalized fields. Applications can use the existing operation reference to join the event to the probe, verifier and application evidence.
 
+An unreadable local telemetry file, a file larger than 8 MiB, or input that cannot be decoded as a JSON array produces a signed unavailable heartbeat. A readable empty array can report complete coverage when configured as complete. The next valid batch resumes collection, and the signed runtime report retains the affected window as incomplete while the outage is still within scope. [Runtime telemetry acceptance](trust-observability-spec.md#functional-requirements)
+
 ~~~powershell
 node src/trust-telemetry-collector.mjs telemetry-config.json
 node src/trust-verify.mjs trust-runtime-report checkout-runtime.json verification.json
