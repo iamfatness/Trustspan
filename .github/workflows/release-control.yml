@@ -89,7 +89,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/recovery-scenarios"
           node test/trust-federated-access.mjs
-          node test/control/verify-federated-refresh.mjs "$TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE" "$GITHUB_SHA" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition
+          node test/control/verify-federated-refresh.mjs "$TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE" "$GITHUB_SHA" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-gateway-telemetry
       - name: Verify scoped mTLS inventory and impact from a disposable Envoy listener
         env:
           TRUSTSPAN_MTLS_EVIDENCE: ${{ runner.temp }}/envoy-mtls.json

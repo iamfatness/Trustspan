@@ -11,7 +11,7 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
 const supportedFlags = ['--require-cache-evidence', '--require-signature-impact', '--require-signature-cbom', '--require-signature-transition',
   '--require-target-signature-coverage', '--require-federated-issuer-impact', '--require-retired-credential-impact',
-  '--require-federated-audience-impact', '--require-verifier-transition-outcomes'];
+  '--require-federated-audience-impact', '--require-verifier-transition-outcomes', '--require-gateway-telemetry'];
 assert.ok(file && flags.every(flag => supportedFlags.includes(flag)),
   'Usage: node test/control/verify-federated-refresh.mjs evidence.json source-commit ' + supportedFlags.map(flag => '[' + flag + ']').join(' '));
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
@@ -418,8 +418,46 @@ if (verifierTransitionOutcomes) {
     } else assert.ok(effect.verifierReceivedAt < historicalCutoff);
   }
 }
+const gatewayTelemetry = fixture.runtimeTelemetry;
+if (flags.includes('--require-gateway-telemetry')) assert.ok(gatewayTelemetry, 'Missing signed gateway telemetry');
+if (gatewayTelemetry) {
+  const { baseline: current, stale: unavailable, source } = gatewayTelemetry;
+  function verifyGatewaySnapshot(document, checkpoint) {
+    const summary = verifyTrustExport(document, 'trust-runtime-report', scope);
+    const report = signed(document, 'trust-runtime-report');
+    assert.equal(report.workflow, fixture.workflow);
+    assert.equal(report.version, fixture.version);
+    assert.equal(report.policy, fixture.policy);
+    assert.equal(report.at, checkpoint.at);
+    const row = report.sources.find(item => item.rule.source === source);
+    assert.equal(row.rule.path, affected);
+    assert.equal(row.rule.profile, 'federation');
+    assert.equal(summary.windowCoverage.find(item => item.source === source).status, 'receipt-verified');
+    return { row, links: summary.operationLinks };
+  }
+  const normal = verifyGatewaySnapshot(current, baseline);
+  const priorOperation = before.operationSha256;
+  const drift = normal.row.recent.find(item => item.event.operationSha256 === priorOperation);
+  assert.equal(normal.row.status, 'degraded');
+  assert.deepEqual(normal.row.counts, { passed: 0, failed: 1, unknown: 0 });
+  assert.equal(drift.reason, 'unexpected-lifetime');
+  assert.equal(drift.event.algorithm, 'es256');
+  assert.ok(drift.event.lifetimeSeconds > normal.row.rule.maxLifetimeSeconds);
+  assert.equal(drift.event.outcome, 'passed');
+  const completed = normal.links.find(item => item.operationSha256 === priorOperation);
+  assert.equal(completed.verifierResult, 'accepted');
+  assert.equal(completed.outcomeResult, 'passed');
+  const outage = verifyGatewaySnapshot(unavailable, stale);
+  const missing = outage.row.recent.find(item => item.event.operationSha256 === failed.operationSha256);
+  assert.deepEqual([missing.event.outcome, missing.event.algorithm, missing.event.lifetimeSeconds], ['unknown', null, null]);
+  const failedLink = outage.links.find(item => item.operationSha256 === failed.operationSha256);
+  assert.equal(failedLink.verifierResult, null);
+  assert.equal(failedLink.outcomeResult, 'failed');
+  assert.equal(failed.decisions[0].decision.operationSha256, failedLink.operationSha256);
+}
 console.log(JSON.stringify({ workflow: fixture.workflow, evidenceClass: fixture.evidenceClass, staleVerifierVerified: true,
   healthyControlVerified: true, businessRecoveryVerified: true, predecessorRejectionVerified: true,
+  ...(gatewayTelemetry && { gatewayTelemetryVerified: true }),
   ...(includesCacheEvidence && { verifierCacheReceiptsVerified: 2 }),
   ...(includesSignatureImpact && { tokenSignatureImpactVerified: true }),
   ...(targetSignature && { targetSignatureCoverageVerified: true }),

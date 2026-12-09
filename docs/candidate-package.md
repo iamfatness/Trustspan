@@ -379,8 +379,10 @@ The verifier transition drill counts a rejected signature, a missing receipt, an
 
 The retired credential query retains the configured checkout and returns paths while their control results are Unknown. Checkout remains Unknown after the successor is accepted and the order is acknowledged. A signed rejection on that same operation verifies the checkout control while the returns observer stays Unknown. A separate fixture operation passes the application assertion and still raises a policy violation after its verifier accepts the retired credential. Offline review binds both control results to their probes.
 
+The signed gateway telemetry also verifies a token lifetime above the enrolled runtime limit while the gateway authorizes the request and the application accepts the order. When the verifier loses the successor key, the later report shows the attempt as Unknown without a verified algorithm or lifetime.
+
 ```sh
-node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact --require-federated-audience-impact --require-verifier-transition-outcomes
+node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact --require-federated-audience-impact --require-verifier-transition-outcomes --require-gateway-telemetry
 ```
 
 ### Verify the installed HTTPS issuer refresh

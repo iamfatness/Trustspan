@@ -12,7 +12,7 @@ const failures = {
   tls: ['handshake-rejected', 'trust-rejected'],
   token: ['invalid-signature', 'issuer-denied', 'audience-denied', 'expired', 'revoked', 'policy-denied'],
   artifact: ['invalid-signature', 'signer-denied', 'provenance-rejected', 'digest-mismatch'],
-  federation: ['invalid-signature', 'issuer-denied', 'audience-denied', 'expired', 'policy-denied'],
+  federation: ['invalid-signature', 'issuer-denied', 'audience-denied', 'expired', 'policy-denied', 'retired-credential'],
   webhook: ['invalid-signature', 'signer-denied', 'expired', 'replay-denied', 'policy-denied'],
 };
 const compromiseResult = 'compromise-reported';
