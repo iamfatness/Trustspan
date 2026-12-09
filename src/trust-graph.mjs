@@ -323,6 +323,40 @@ function tlsCoverageGaps(edges, httpsLocations, ldapsLocations, readProbe) {
 }
 
 const tlsPurposeFields = { 'key-establishment': 'keyExchange', 'certificate-signature': 'signatureOid', 'cipher-suite': 'cipher' };
+const tokenSignaturePurpose = 'token-signature';
+
+function tokenSignatureGaps(graph, scope) {
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  const nodesByRef = new Map(graph.nodes.filter(node => node.kind === 'service').map(node => [node.ref, node]));
+  const receipts = new Map();
+  for (const edge of graph.edges) {
+    if (edge.relation !== 'verifies-with') continue;
+    for (const source of edge.sources) {
+      if (source.kind === 'verifier' && source.rule.profile === 'federated-session') {
+        const key = hash({ path: source.path, vantage: source.vantage });
+        assert.ok(!receipts.has(key), 'Token signature coverage repeats a verifier observation');
+        receipts.set(key, source);
+      }
+    }
+  }
+  return Object.entries(graph.tokenSignatureEnrollments ?? {}).flatMap(([path, enrollment]) => {
+    const service = nodesByRef.get(enrollment.toRef);
+    const verifier = nodeId(added('verifier', enrollment.rule.source));
+    const observers = enrollment.locations?.map(location => location.id) ?? [null];
+    return observers.flatMap(vantage => {
+      const source = receipts.get(hash({ path, vantage }));
+      if (source?.status === 'observed') {
+        const { payload } = openSignedEnvelope(graph.documents[source.reference], 'workflow-verifier', scope.trust.evidenceKeys);
+        if (payload.tokenSignatureAlgorithm) return [];
+      }
+      return [{ node: nodes.has(verifier) ? verifier : service?.id ?? null,
+        path, vantage, owner: service?.owner ?? graph.owner, verifier: enrollment.rule.source,
+        at: source?.at ?? null, evidenceSha256: source?.reference ?? null,
+        reason: source?.status === 'observed' ? 'The signed verifier decision did not identify the token signing algorithm' :
+          'No current accepted token signature observation' }];
+    });
+  });
+}
 
 function graphConsumerSubject(node, graph) {
   if (node.kind === 'certificate') return { kind: 'certificate', id: node.ref };
@@ -377,6 +411,7 @@ function targetCoverageSubject(node, graph, includeConsumers) {
   }
   if (node.kind !== 'algorithm') return consumer ? { consumer } : null;
   const [purpose, family, parameter] = node.ref.split(':');
+  if (purpose === tokenSignaturePurpose && ['ES256', 'RS256'].includes(family) && parameter === undefined) return { purpose };
   if (purpose === sshKeyExchangePurpose && typeof family === 'string' && sshKeyExchangeName.test(family) && parameter === undefined) {
     return { purpose };
   }
@@ -392,6 +427,7 @@ function tlsSelectionKnown(transport, subject) {
 
 function targetCoverageGaps(graph, subject, scope) {
   if (!subject) return [];
+  if (subject.purpose === tokenSignaturePurpose) return tokenSignatureGaps(graph, scope);
   const consumerGaps = subject.consumer ? graphConsumerGaps(graph, subject.consumer, graphConsumerReport(graph, scope)) : [];
   if (!subject.purpose) return consumerGaps;
   const ssh = subject.purpose === sshKeyExchangePurpose;
@@ -621,6 +657,7 @@ export class TrustGraph {
     const proof = new Map();
     const clientObservations = new Map();
     const delegatedEnrollments = {};
+    const tokenSignatureEnrollments = {};
     const gaps = [];
     const unresolvedOwners = new Map(workflow.health.paths.filter(item => item.ownerSource === 'workflow-fallback' &&
       Object.hasOwn(ownershipGapReasons, item.ownershipIssue)).map(item => [item.path.to.id, item.ownershipIssue]));
@@ -678,6 +715,10 @@ export class TrustGraph {
       const delegated = rule?.profile === 'delegated-action';
       const verifier = rule && added('verifier', rule.source, rule.source);
       const identityVerifier = delegated ? delegatedVerifier(path.id, rule.source) : null;
+      if (rule?.profile === 'federated-session') {
+        tokenSignatureEnrollments[path.id] = { fromRef: path.from.id, toRef: path.to.id, rule,
+          locations: workflow.vantages?.[path.id] ?? null };
+      }
       if (delegated) {
         delegatedEnrollments[path.id] = { fromRef: path.from.id, toRef: path.to.id, confirmedAt: workflow.confirmedAt, rule };
         const enrollment = { name: rule.source, kind: 'delegated-enrollment', path: path.id, at: workflow.confirmedAt };
@@ -719,8 +760,9 @@ export class TrustGraph {
         if (!rule) continue;
         attach({ from: destination, to: verifier, relation: 'verifies-with' },
           { name: 'configured-verifier', kind: 'rule', status: 'declared', at: workflow.confirmedAt }, [owner]);
-        const federatedSignature = check.decisions?.find(record => record.purpose === 'operation')?.decision?.tokenSignatureAlgorithm;
-        if (rule.profile === 'federated-session' && !federatedSignature) {
+        const operationDecision = check.decisions?.find(record => record.purpose === 'operation');
+        if (rule.profile === 'federated-session' && (!current || operationDecision?.status !== 'accepted' ||
+          !operationDecision.decision?.tokenSignatureAlgorithm)) {
           gaps.push({ node: node(verifier), source: rule.source, vantage: check.vantage ?? null,
             reason: 'Token signing algorithm is unverified' });
         }
@@ -886,6 +928,7 @@ export class TrustGraph {
       ...(Object.keys(ldapsLocations).length && { requiredLdapsLocations: ldapsLocations }),
       ...(Object.keys(sshEnrollments).length && { requiredSshLocations: sshEnrollments }),
       ...(Object.keys(delegatedEnrollments).length && { delegatedEnrollments }),
+      ...(Object.keys(tokenSignatureEnrollments).length && { tokenSignatureEnrollments }),
       ...(topology.connectorOriginSha256 && { connectorOriginSha256: topology.connectorOriginSha256 }),
       ...(traceCoverage && { traceCoverage }),
       ...(staleDiscovery && { discoveryHealth }),
@@ -974,6 +1017,7 @@ export class TrustGraph {
       return { revision: graph.revision, scanned, truncated, queryMeasurement, workflows: records.map(({ graph, result }) => ({
         ...result, name: graph.name, nodes: graph.nodes, edges: graph.edges, revision: graph.revision,
       })), ...(subject && { coverageWorkflows }), ...(subject?.purpose === sshKeyExchangePurpose && { coverageProtocol: 'ssh' }),
+      ...(subject?.purpose === tokenSignaturePurpose && { coverageProtocol: tokenSignaturePurpose }),
       evidence: seal(payload, scope.privateKey) };
     }
     assert.ok(input.scope === undefined || input.scope === 'workflow', 'Choose a graph search scope');
@@ -1049,6 +1093,7 @@ export function verifyTargetGraphImpact(payload, scope) {
     ...(tlsGaps.length && { tlsAlgorithmGaps: tlsGaps }),
     ...(subject && { coverageWorkflows }),
     ...(subject?.purpose === sshKeyExchangePurpose && { coverageProtocol: 'ssh' }),
+    ...(subject?.purpose === tokenSignaturePurpose && { coverageProtocol: tokenSignaturePurpose }),
     truncated: payload.truncated, at: payload.at, ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }) };
 }
 
@@ -1106,6 +1151,23 @@ export function verifyGraphImpact(payload, scope) {
   }
   validateDecisionRequirements(Object.fromEntries(delegatedPaths.map(([path, { rule }]) => [path, rule])),
     delegatedPaths.map(([id]) => ({ id })), scope.trust.evidenceKeys);
+  const tokenSignatureEnrollments = graph.tokenSignatureEnrollments ?? {};
+  assert.ok(typeof tokenSignatureEnrollments === 'object' && !Array.isArray(tokenSignatureEnrollments), 'Invalid token signature enrollments');
+  const tokenSignaturePaths = Object.entries(tokenSignatureEnrollments);
+  assert.ok(tokenSignaturePaths.length <= 100);
+  for (const [path, enrollment] of tokenSignaturePaths) {
+    requireShape(enrollment, ['fromRef', 'toRef', 'rule', 'locations']);
+    assert.match(enrollment.fromRef, refPattern);
+    assert.match(enrollment.toRef, refPattern);
+    assert.equal(path, hash({ from: enrollment.fromRef, to: enrollment.toRef }));
+    assert.ok(graph.workflowPathReview?.required.includes(path), 'Token signature coverage is outside required paths');
+    assert.equal(enrollment.rule.profile, 'federated-session');
+  }
+  const tokenPaths = tokenSignaturePaths.map(([id]) => ({ id }));
+  const tokenLocations = validateVantages(Object.fromEntries(tokenSignaturePaths.filter(([, { locations }]) => locations !== null)
+    .map(([path, { locations }]) => [path, locations])), tokenPaths, scope.trust.evidenceKeys);
+  validateDecisionRequirements(Object.fromEntries(tokenSignaturePaths.map(([path, { rule }]) => [path, rule])),
+    tokenPaths, scope.trust.evidenceKeys, tokenLocations);
   if (Object.hasOwn(graph, 'connectorOriginSha256')) {
     requireShape(graph.connectorOriginSha256, ['dynatrace', 'serviceNow']);
     assert.match(graph.connectorOriginSha256.dynatrace, sha256);
@@ -1327,6 +1389,28 @@ export function verifyGraphImpact(payload, scope) {
         assert.equal(source.at, event.observedAt);
         assert.equal(event.purpose, 'operation');
         assert.equal(source.status, probeCurrent(probe) && evaluateDecision(source.rule, event, now, graph.maxAgeSeconds) === 'accepted' ? 'observed' : 'unknown');
+        if (graph.tokenSignatureEnrollments && event.profile === 'federated-session') {
+          const enrollment = tokenSignatureEnrollments[event.path];
+          assert.ok(enrollment, 'Token signature receipt is outside the enrolled path');
+          assert.deepEqual(source.rule, enrollment.rule, 'Token signature receipt differs from the enrolled verifier rule');
+          assert.equal(source.toRef, enrollment.toRef);
+          assert.equal(source.vantage, event.vantage ?? null);
+          assert.ok(event.observedAt >= graph.monitoringSince && event.observedAt <= graph.at,
+            'Token signature receipt falls outside the graph observation window');
+          const location = tokenLocations[event.path]?.find(item => item.id === event.vantage);
+          if (enrollment.locations !== null) {
+            assert.ok(location && readProof(source.probe, 'workflow-check').signer === location.signer,
+              'Use the enrolled token signature observer');
+            assert.deepEqual(probe.endpoint, location.endpoint);
+          } else assert.equal(event.vantage, undefined, 'Use the default token signature observer');
+          const verifier = added('verifier', event.source);
+          if (!graph.truncated && edge.relation === 'verifies-with' && event.tokenSignatureAlgorithm) {
+            const algorithm = added('algorithm', tokenSignaturePurpose + ':' + event.tokenSignatureAlgorithm);
+            assert.ok(reported.get(edgeId({ from: verifier, to: algorithm, relation: 'uses-algorithm' }))
+              ?.some(item => item.kind === 'verifier' && item.reference === source.reference),
+            'Graph omitted the signed token signing algorithm');
+          }
+        }
         const enrollment = delegatedEnrollments[event.path];
         const identityVerifier = enrollment && delegatedVerifier(event.path, event.source);
         if (enrollment) {
@@ -1519,6 +1603,15 @@ export function verifyGraphImpact(payload, scope) {
     }
   }
   if (!graph.truncated) {
+    for (const [, { fromRef, toRef, rule }] of tokenSignaturePaths) {
+      const from = added('service', fromRef);
+      const destination = added('service', toRef);
+      const verifier = added('verifier', rule.source);
+      assert.ok(reported.has(edgeId({ from, to: destination, relation: 'calls' })), 'Token signature enrollment path is missing');
+      assert.ok(reported.get(edgeId({ from: destination, to: verifier, relation: 'verifies-with' }))
+        ?.some(item => item.kind === 'rule' && item.name === 'configured-verifier'),
+      'Token signature enrollment is missing its configured verifier');
+    }
     for (const [path, { fromRef, toRef, rule }] of delegatedPaths) {
       const from = added('service', fromRef);
       const destination = added('service', toRef);

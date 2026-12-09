@@ -565,7 +565,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         if (report.coverageWorkflows?.length) {
           const hasConsumerGaps = report.coverageWorkflows.some(item => item.gaps.some(gap => gap.consumer));
           node(output, 'h4', hasConsumerGaps ? 'Unknown trust coverage' :
-            report.coverageProtocol === 'ssh' ? 'Unknown SSH coverage' : 'Unknown TLS coverage');
+            report.coverageProtocol === 'token-signature' ? 'Unknown token signature coverage' :
+              report.coverageProtocol === 'ssh' ? 'Unknown SSH coverage' : 'Unknown TLS coverage');
           for (const item of report.coverageWorkflows) {
             const group = node(output, 'details', '', 'trust-draft');
             node(group, 'summary', item.name);
