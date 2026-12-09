@@ -52,7 +52,7 @@ export function completionReceiptHold(proofs, scopeForTarget) {
     if (reason) return { proof, reason, criterion: 'probe-receipt-timing' };
   }
   for (const proof of proofs) {
-    if (!proof.evidence.consumerReceiptTimingRequired) continue;
+    if (!proof.evidence?.consumerReceiptTimingRequired) continue;
     const reason = consumerOutcomeBlocker(proof, scopeForTarget(proof.target), { receiptOnly: true });
     if (reason) return { proof, reason: proof.target + ' · ' + reason, criterion: 'consumer-outcome' };
   }
