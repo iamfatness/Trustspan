@@ -13,6 +13,8 @@ import { verifyCbomPeerBatches } from './trust-telemetry.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
+const tlsAlgorithmPurposes = new Set(['certificate-signature', 'server-public-key', 'key-establishment']);
+
 function verifySshAsset(scope, expected, components) {
   const actual = components.get(expected['bom-ref']);
   const attributes = expected.cryptoProperties.relatedCryptoMaterialProperties;
@@ -268,6 +270,8 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
       delegatedIdentity ? [delegatedIdentity] : [], 'CBOM delegated identity differs from the signed enrollment or receipt');
     const tlsUses = uses.filter(reference => reference.startsWith('urn:trustspan:tls:') ||
       components.get(reference)?.cryptoProperties?.protocolProperties?.type === 'tls');
+    const tlsAlgorithms = uses.filter(reference => components.get(reference)?.properties?.some(item =>
+      item.name === 'trustspan:use' && tlsAlgorithmPurposes.has(item.value))).sort();
     if (transport) {
       assert.equal(property('source'), 'signed-live-client-check', 'CBOM TLS source does not identify the signed probe');
       assert.equal(property('observed-at'), check.observedAt, 'CBOM TLS timestamp differs from signed health');
@@ -276,6 +280,8 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
       assert.ok(expectedRefs.every(reference => uses.includes(reference) && components.has(reference)),
         'CBOM path is missing cryptographic assets from the signed TLS probe');
       assert.deepEqual(tlsUses, [tls['bom-ref']], 'CBOM path has unexpected TLS protocol dependencies');
+      assert.deepEqual(tlsAlgorithms, assets.filter(asset => asset.cryptoProperties.assetType === 'algorithm').map(asset => asset['bom-ref']).sort(),
+        'CBOM path has unexpected TLS algorithm dependencies');
       for (const asset of assets) {
         assert.deepEqual(components.get(asset['bom-ref']), asset, 'CBOM TLS component details differ from the signed probe');
       }
@@ -289,6 +295,7 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
     } else {
       assert.ok(!property('source') && !property('observed-at'), 'CBOM claims TLS provenance without a current observation');
       assert.equal(tlsUses.length, 0, 'CBOM claims a TLS protocol without a current observation');
+      assert.equal(tlsAlgorithms.length, 0, 'CBOM claims TLS algorithms without a current observation');
     }
     return { path: binding.path, observer: check.vantage ?? null, supportGroup: item.owner?.id ?? null,
       ownerSource: item.ownerSource ?? null, tlsCoverage, tlsTrustAnchorCoverage,
