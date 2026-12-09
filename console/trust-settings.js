@@ -495,7 +495,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const nodes = new Map(graph.nodes.map(item => [item.id, item]));
       const edges = new Map(graph.edges.map(item => [item.id, item]));
       const label = item => item.name + ' · ' + words(item.kind) +
-        (['certificate', 'credential', 'artifact', 'bundle'].includes(item.kind) ? ' · ' + item.ref.slice(0, 12) + '…' : '');
+        (['certificate', 'credential', 'artifact', 'bundle', 'issuer'].includes(item.kind) ? ' · ' + item.ref.slice(0, 12) + '…' : '');
       node(content, 'p', graph.edges.length + ' relationships · ' + graph.gaps.length + ' coverage gaps' +
         (graph.truncated ? ' · Graph exceeds the relationship limit' : ''), 'meta');
       const form = node(content, 'form', '', 'trust-form');
@@ -564,9 +564,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         }
         if (report.coverageWorkflows?.length) {
           const hasConsumerGaps = report.coverageWorkflows.some(item => item.gaps.some(gap => gap.consumer));
-          node(output, 'h4', hasConsumerGaps ? 'Unknown trust coverage' :
-            report.coverageProtocol === 'token-signature' ? 'Unknown token signature coverage' :
-              report.coverageProtocol === 'ssh' ? 'Unknown SSH coverage' : 'Unknown TLS coverage');
+          const coverageTitles = { 'federated-issuer': 'Unknown issuer coverage', 'token-signature': 'Unknown token signature coverage',
+            ssh: 'Unknown SSH coverage' };
+          node(output, 'h4', hasConsumerGaps ? 'Unknown trust coverage' : coverageTitles[report.coverageProtocol] ?? 'Unknown TLS coverage');
           for (const item of report.coverageWorkflows) {
             const group = node(output, 'details', '', 'trust-draft');
             node(group, 'summary', item.name);

@@ -11,7 +11,7 @@ import { cbomReference, inventoryCbom, signCbom } from '../src/trust-cbom.mjs';
 import { verifyCbomCoverage } from '../src/trust-cbom-coverage.mjs';
 import { createFederatedAccessVerifier } from '../src/trust-federated-access.mjs';
 import { verifyFederatedCache } from '../src/trust-federated-cache.mjs';
-import { TrustGraph } from '../src/trust-graph.mjs';
+import { federatedVerifierRef, TrustGraph } from '../src/trust-graph.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { TrustTopology } from '../src/trust-topology.mjs';
 import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
@@ -37,6 +37,7 @@ const [retiredCredentialSha256, successorCredentialSha256, controlCredentialSha2
 const currentKeySet = createLocalJWKSet({ keys: [retired.jwk, next.jwk] });
 let gatewayKeySet = currentKeySet;
 const issuer = 'https://idp.example/oidc';
+const controlIssuer = 'https://control-idp.example/oidc';
 const audience = 'urn:checkout';
 const target = 'checkout';
 const manifest = { schemaVersion: 1, targetId: target, environment: 'stage', topology: 'operator-runner', profile: 'gateway-tls',
@@ -75,23 +76,42 @@ try {
     ci: { id: 'returns-ci', owner: returnsOwner, support: returnsOwner } };
   const returnsPath = { id: hash({ from: returnsEntry.id, to: returnsService.id }), from: returnsEntry,
     to: returnsService, sources: ['configured-entry'] };
+  const settlementEntry = { id: 'entry:settlement', name: 'Settlement' };
+  const settlementService = { id: 'settlement-service', name: 'Settlement service',
+    ci: { id: 'settlement-ci', owner, support: owner } };
+  const settlementPath = { id: hash({ from: settlementEntry.id, to: settlementService.id }), from: settlementEntry,
+    to: settlementService, sources: ['configured-entry'] };
   trust.discover(target, { workflows: [{ id: 'checkout', name: 'Checkout', entry: to, edges: [path, controlPath] },
-    { id: 'returns', name: 'Returns', entry: returnsService, edges: [returnsPath] }], unmatched: [] }, now);
+    { id: 'returns', name: 'Returns', entry: returnsService, edges: [returnsPath] },
+    { id: 'settlement', name: 'Settlement', entry: settlementService, edges: [settlementPath] }], unmatched: [] }, now);
   const rule = { profile: 'federated-session', action: 'submit-order', source: 'payments-gateway', signer: evidenceKeyId(gateway.publicKey),
     issuerSha256: hash(issuer), audienceSha256: hash(audience), retiredCredentialSha256 };
-  const controlRule = { ...rule, source: 'control-gateway', retiredCredentialSha256: null };
+  const controlRule = { ...rule, issuerSha256: hash(controlIssuer), retiredCredentialSha256: null };
   const outcome = { assertion: 'order-recorded', source: 'order-ledger', signer: evidenceKeyId(application.publicKey), provenance: 'application' };
   const { version } = trust.confirm(target, 'checkout', 'operator', { snapshot: hash(trust.snapshot(target)), requiredPaths: [path.id, controlPath.id],
     maxAgeSeconds: 60, successCriterion: 'Order accepted', decisions: { [path.id]: rule, [controlPath.id]: controlRule },
     outcomes: { [path.id]: outcome, [controlPath.id]: outcome } }, now);
   const policy = hash('checkout policy');
   trust.monitor(target, target, 'operator', { version, policy }, now);
-  const returnsRule = { ...controlRule, source: 'returns-gateway' };
+  const returnsRule = { ...rule, source: 'returns-gateway', retiredCredentialSha256: null };
   const returnsObserver = { id: 'returns-west', signer: evidenceKeyId(probe.publicKey) };
   const returnsVersion = trust.confirm(target, 'returns', 'operator', { snapshot: hash(trust.snapshot(target)), requiredPaths: [returnsPath.id],
     maxAgeSeconds: 60, successCriterion: 'Return accepted', decisions: { [returnsPath.id]: returnsRule },
     vantages: { [returnsPath.id]: [returnsObserver] } }, now).version;
   trust.monitor(target, 'returns', 'operator', { version: returnsVersion, policy }, now);
+  const issuerReport = (selectedIssuer, queryScope = 'target') => {
+    const graph = trust.graph.view(target, target, clock);
+    const subject = graph.nodes.find(node => node.kind === 'issuer' && node.ref === hash(selectedIssuer));
+    assert.ok(subject, 'The configured issuer should be available before any accepted operation');
+    return trust.graph.report(target, target, { subject: subject.id, action: 'revoke', direction: 'consumers',
+      scope: queryScope, revision: graph.revision }, clock);
+  };
+  const initialIssuer = issuerReport(issuer);
+  const initialIssuerReview = verifyTrustExport(initialIssuer.evidence, 'trust-target-graph-impact', scope, new Map(), clock);
+  assert.equal(initialIssuerReview.coverageProtocol, 'federated-issuer');
+  assert.deepEqual(initialIssuerReview.workflowDependencies.map(item => item.confidence), ['unknown', 'unknown']);
+  assert.deepEqual(initialIssuerReview.coverageWorkflows.map(item => item.gaps[0].path), [path.id, returnsPath.id]);
+  assert.ok(initialIssuerReview.coverageWorkflows.every(item => item.gaps[0].evidenceSha256 === null));
   const transitionEnd = now + 200;
   const transitionFrom = new Date(now).toISOString();
   const transitionTo = new Date(transitionEnd).toISOString();
@@ -103,15 +123,15 @@ try {
   }, scope, approver.privateKey, now);
   const enrollment = { targetSha256: scope.selected.targetSha256, workflow: target, version, policy, path: path.id, lane: 'live' };
   const controlEnrollment = { ...enrollment, path: controlPath.id };
-  const makeVerifier = (binding, config, keySet, algorithm = 'ES256') =>
-    createFederatedAccessVerifier({ oidc: { issuer, audience, jwksURL: 'https://idp.example/keys', algorithm },
+  const makeVerifier = (binding, config, keySet, algorithm = 'ES256', issuerUrl = issuer) =>
+    createFederatedAccessVerifier({ oidc: { issuer: issuerUrl, audience, jwksURL: new URL('/keys', issuerUrl).href, algorithm },
       binding: { ...binding, source: config.source, action: config.action }, requiredScopes: ['orders:submit'],
       maxLifetimeSeconds: 600, retiredCredentialSha256: config.retiredCredentialSha256 }, gateway.privateKey, { keySet, now: () => ++clock });
   const gatewayResolver = (...args) => gatewayKeySet(...args);
   gatewayResolver.jwks = () => gatewayKeySet.jwks();
   const verifier = makeVerifier(enrollment, rule, gatewayResolver);
-  const controlVerifier = makeVerifier(controlEnrollment, controlRule, createLocalJWKSet({ keys: [controlKey.jwk] }));
-  const legacyVerifier = makeVerifier(controlEnrollment, controlRule, createLocalJWKSet({ keys: [legacyKey.jwk] }), 'RS256');
+  const controlVerifier = makeVerifier(controlEnrollment, controlRule, createLocalJWKSet({ keys: [controlKey.jwk] }), 'ES256', controlIssuer);
+  const legacyVerifier = makeVerifier(controlEnrollment, controlRule, createLocalJWKSet({ keys: [legacyKey.jwk] }), 'RS256', controlIssuer);
   const verdict = async (token, operation, purpose) => {
     const result = await verifier('Bearer ' + token, hash(operation), purpose);
     const { payload } = openSignedEnvelope(result.evidence, 'workflow-verifier', [gateway.publicKey]);
@@ -179,7 +199,7 @@ try {
     const binding = control ? controlEnrollment : enrollment;
     const route = legacy ? '/legacy-control' : control ? '/control' : '/checkout';
     const response = await fetch('http://127.0.0.1:' + service.address().port + route, { method: 'POST', headers: {
-      authorization: 'Bearer ' + await issue(key), 'x-trustspan-operation': hash(operation),
+      authorization: 'Bearer ' + await issue(key, { iss: control ? controlIssuer : issuer }), 'x-trustspan-operation': hash(operation),
     } });
     assert.equal(response.status, expectedStatus);
     observe(operation, response, await response.text(), binding);
@@ -221,7 +241,7 @@ try {
   assert.ok(staleGraph.gaps.some(gap => gap.source === rule.source && gap.reason === 'Token signing algorithm is unverified'));
   const tokenSignature = staleGraph.nodes.find(node => node.kind === 'algorithm' && node.ref === 'token-signature:ES256');
   assert.ok(tokenSignature, 'The working control continues to expose the verified signature algorithm');
-  const affectedVerifier = staleGraph.nodes.find(node => node.kind === 'verifier' && node.ref === rule.source);
+  const affectedVerifier = staleGraph.nodes.find(node => node.kind === 'verifier' && node.ref === federatedVerifierRef(rule.source, path.id));
   assert.ok(!staleGraph.edges.some(edge => edge.from === affectedVerifier.id && edge.to === tokenSignature.id));
   const query = { subject: tokenSignature.id, action: 'rotate', direction: 'consumers', revision: staleGraph.revision };
   const staleSignatureImpact = trust.graph.report(target, target, query, clock).evidence;
@@ -246,11 +266,32 @@ try {
   const forgedTargetSignature = openSignedEnvelope(staleTargetSignature.evidence, 'trust-target-graph-impact', [coordinator.publicKey]).payload;
   assert.equal(forgedTargetSignature.coverageRecords.length, 1);
   const forged = forgedTargetSignature.coverageRecords[0];
-  forged.graph.tokenSignatureEnrollments = {};
+  forged.graph.federatedEnrollments = {};
   const { revision: oldRevision, at: graphAt, name: graphName, configuration, evidenceSources, documents, ...projection } = forged.graph;
   forged.graph.revision = forged.input.revision = hash(projection);
   assert.throws(() => verifyTrustExport(seal(forgedTargetSignature, coordinator.privateKey), 'trust-target-graph-impact', scope, new Map(), clock),
-    /Coverage-only workflow must have an unresolved observation/);
+    /Configured issuer relationship has no federation enrollment/);
+  const staleIssuer = issuerReport(issuer);
+  const staleIssuerReview = verifyTrustExport(staleIssuer.evidence, 'trust-target-graph-impact', scope, new Map(), clock);
+  assert.deepEqual(staleIssuerReview.workflowDependencies.map(item => item.confidence), ['unknown', 'unknown']);
+  assert.deepEqual(staleIssuerReview.coverageWorkflows.map(item => item.gaps[0].path), [path.id, returnsPath.id]);
+  const checkoutIssuer = issuerReport(issuer, 'workflow');
+  const checkoutIssuerReview = verifyTrustExport(checkoutIssuer.evidence, 'trust-graph-impact', scope, new Map(), clock);
+  assert.equal(checkoutIssuerReview.issuerCoverageGaps[0].evidenceSha256, checkoutSignatureGap.evidenceSha256);
+  const forgedIssuerImpact = openSignedEnvelope(checkoutIssuer.evidence, 'trust-graph-impact', [coordinator.publicKey]).payload;
+  const forgedIssuerEdge = forgedIssuerImpact.graph.edges.find(edge => edge.to === forgedIssuerImpact.input.subject &&
+    edge.sources.some(source => source.kind === 'federated-enrollment'));
+  forgedIssuerEdge.sources.find(source => source.kind === 'federated-enrollment').path = controlPath.id;
+  const { revision: issuerRevision, at: issuerAt, name: issuerName, configuration: issuerConfig,
+    evidenceSources: issuerSources, documents: issuerDocuments, ...issuerProjection } = forgedIssuerImpact.graph;
+  forgedIssuerImpact.graph.revision = forgedIssuerImpact.input.revision = hash(issuerProjection);
+  assert.throws(() => verifyTrustExport(seal(forgedIssuerImpact, coordinator.privateKey), 'trust-graph-impact', scope, new Map(), clock),
+    /Issuer relationship differs from its enrolled verifier path/);
+  const controlIssuerImpact = issuerReport(controlIssuer);
+  const controlIssuerReview = verifyTrustExport(controlIssuerImpact.evidence, 'trust-target-graph-impact', scope, new Map(), clock);
+  assert.deepEqual(controlIssuerReview.workflowDependencies.map(item => item.confidence), ['confirmed']);
+  assert.deepEqual(controlIssuerReview.coverageWorkflows, []);
+  assert.ok(!controlIssuerImpact.workflows[0].matches.some(item => item.node.id === affectedVerifier.id));
   const staleCache = verifyFederatedCache(staleCacheEvidence, stale, scope, clock);
   assert.deepEqual(staleCache.credentials, [retiredCredentialSha256]);
   const badSigner = seal(openSignedEnvelope(staleCacheEvidence, 'workflow-federated-cache', [gateway.publicKey]).payload, probe.privateKey);
@@ -265,6 +306,10 @@ try {
   assert.deepEqual(refreshedCache.credentials, [retiredCredentialSha256, successorCredentialSha256].sort());
   assert.throws(() => verifyFederatedCache(refreshedCacheEvidence, stale, scope, clock), /outside the signed health checkpoint/);
   assert.ok(health().incident.open);
+  const awaitingIssuer = issuerReport(issuer);
+  const awaitingIssuerReview = verifyTrustExport(awaitingIssuer.evidence, 'trust-target-graph-impact', scope, new Map(), clock);
+  assert.deepEqual(awaitingIssuerReview.workflowDependencies.map(item => item.confidence), ['confirmed', 'unknown']);
+  assert.deepEqual(awaitingIssuerReview.coverageWorkflows.map(item => item.workflow), ['returns']);
   acknowledge('restored-payment', enrollment);
   assert.ok(health().incident.open);
   const awaitingRetirement = snapshot();
@@ -295,6 +340,10 @@ try {
   const differentSignature = returnsGraph.nodes.find(node => node.kind === 'algorithm' && node.ref === 'token-signature:RS256');
   const returnsImpact = trust.graph.report(target, 'returns', { ...query, revision: returnsGraph.revision, subject: differentSignature.id }, clock);
   assert.ok(verifyTrustExport(returnsImpact.evidence, 'trust-graph-impact', scope, new Map(), clock).rootAffected);
+  const resolvedIssuer = issuerReport(issuer);
+  const resolvedIssuerReview = verifyTrustExport(resolvedIssuer.evidence, 'trust-target-graph-impact', scope, new Map(), clock);
+  assert.deepEqual(resolvedIssuerReview.workflowDependencies.map(item => item.confidence), ['confirmed', 'confirmed']);
+  assert.deepEqual(resolvedIssuerReview.coverageWorkflows, []);
   await submit(next, 'second-successor-payment', 200);
   await negativeControl('second-successor-payment');
   await submit(legacyKey, 'legacy-algorithm-control', 200, { control: true, legacy: true });
@@ -316,6 +365,31 @@ try {
   invalidTransition.cohorts.find(cohort => cohort.path === controlPath.id).samples.find(sample => sample.selection === 'rs256').selection = 'es256';
   assert.throws(() => verifyTrustExport(seal(invalidTransition, coordinator.privateKey), 'trust-transition', scope, new Map(), clock),
     /Transition selection differs from the signed verifier receipt/);
+  const settlementRule = { ...returnsRule, source: 'settlement-gateway', issuerSha256: null };
+  const settlementVersion = trust.confirm(target, 'settlement', 'operator', { snapshot: hash(trust.snapshot(target)),
+    requiredPaths: [settlementPath.id], maxAgeSeconds: 60, successCriterion: 'Settlement accepted',
+    decisions: { [settlementPath.id]: settlementRule } }, clock).version;
+  trust.monitor(target, 'settlement', 'operator', { version: settlementVersion, policy }, clock);
+  const unpinnedIssuer = issuerReport(issuer);
+  const unpinnedIssuerReview = verifyTrustExport(unpinnedIssuer.evidence, 'trust-target-graph-impact', scope, new Map(), clock);
+  assert.equal(unpinnedIssuerReview.scanned, 3);
+  assert.equal(unpinnedIssuerReview.matched, 2);
+  assert.deepEqual(unpinnedIssuerReview.coverageWorkflows.map(item => item.workflow), ['settlement']);
+  assert.equal(unpinnedIssuerReview.coverageWorkflows[0].gaps[0].path, settlementPath.id);
+  const settlementBinding = { ...enrollment, workflow: 'settlement', version: settlementVersion, path: settlementPath.id };
+  const settlementVerifier = makeVerifier(settlementBinding, settlementRule, createLocalJWKSet({ keys: [controlKey.jwk] }), 'ES256', controlIssuer);
+  const settlementDecision = await settlementVerifier('Bearer ' + await issue(controlKey, { iss: controlIssuer }), hash('fixture-settlement'), 'operation');
+  assert.ok(settlementDecision.authorized);
+  trust.observeDecision(target, 'settlement', settlementDecision.evidence, clock);
+  observe('fixture-settlement', { ok: true }, 'Order accepted', settlementBinding);
+  const differentiatedIssuer = issuerReport(issuer);
+  const differentiatedReview = verifyTrustExport(differentiatedIssuer.evidence, 'trust-target-graph-impact', scope, new Map(), clock);
+  assert.equal(differentiatedReview.scanned, 3);
+  assert.equal(differentiatedReview.matched, 2);
+  assert.deepEqual(differentiatedReview.coverageWorkflows, []);
+  const settlementIssuer = issuerReport(controlIssuer);
+  assert.ok(verifyTrustExport(settlementIssuer.evidence, 'trust-target-graph-impact', scope, new Map(), clock)
+    .workflowDependencies.some(item => item.workflow === 'settlement' && item.confidence === 'confirmed'));
   if (process.env.TRUSTSPAN_FEDERATED_ACCESS_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_FEDERATED_ACCESS_EVIDENCE,
     JSON.stringify({ source: 'Local access token issuer and loopback checkout gateway', verification, verifiedAt: date(), report }, null, 2) + '\n');
   if (process.env.TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE) {
@@ -330,6 +404,9 @@ try {
       baseline, stale, awaitingOutcome, awaitingRetirement, recovered: report, staleSignatureImpact, recoveredSignatureImpact,
       targetSignatureImpact: { stale: staleTargetSignature.evidence, resolved: resolvedTargetSignature.evidence,
         alternate: returnsImpact.evidence, alternatePath: returnsPath.id, alternateObserver: returnsObserver.id },
+      issuerImpact: { configured: initialIssuer.evidence, stale: staleIssuer.evidence, control: controlIssuerImpact.evidence,
+        awaitingOutcome: awaitingIssuer.evidence, confirmed: resolvedIssuer.evidence, returnsPath: returnsPath.id, returnsObserver: returnsObserver.id,
+        unpinned: unpinnedIssuer.evidence, differentiated: differentiatedIssuer.evidence, settlement: settlementIssuer.evidence },
       staleCbom, recoveredCbom, recoveredHealth, signatureTransition: transition.evidence, signatureTransitionApproval, signatureTransitionHealth,
     }, coordinator.privateKey);
     writeFileSync(process.env.TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');

@@ -343,8 +343,10 @@ The signed fixture `federated-verifier-refresh.json` records a checkout blocked 
 
 The target-wide ES256 query also records Unknown coverage for the failed checkout path and an enrolled returns workflow with no verifier receipt. Offline review confirms the returns observer and its support group. After the returns verifier records RS256 for that observer and checkout resumes ES256, the reviewer can verify both resolved gaps and the separate RS256 dependency.
 
+The issuer query traces both configured consumers before any operations run. At failure the checkout issuer stays Unknown while a healthy path with the same verifier source name confirms only its own issuer. After the checkout verifier accepts the expected issuer, its signed impact is confirmed while the business incident stays open. The reviewer checks the isolated control path, the returns owner and observer, and the independently signed order recovery.
+
 ```sh
-node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage
+node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact
 ```
 
 ### Verify the installed HTTPS issuer refresh
