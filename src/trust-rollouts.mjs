@@ -496,6 +496,16 @@ export class TrustRollouts {
         status = 'held';
       }
     }
+    if (next > 0 && (plan.emergency || (includeEvidence && plan.waves[0].workflowBinding && plan.retiredIdentity !== null))) {
+      try {
+        const precedingLive = plan.waves.slice(0, next).map((wave, index) =>
+          this.#waveProof(plan, wave, 'live', histories[index].timeline.at(-1).at, now, includeEvidence));
+        if (plan.emergency) rotationLive = precedingLive;
+        else waveLive = precedingLive;
+      } catch (error) {
+        if (error.code !== 'ERR_ASSERTION') throw error;
+      }
+    }
     const result = { ...plan, waves, status, blockedReason, retired, ...(monitoringSince && { monitoringSince }),
       ...(pendingDispatch && { queuedWithdrawal: { release: waves[next].id, operationId: histories[next].state.intent.operationId } }), ...(consumerReadiness && { consumerReadiness }),
       ...(rotationLive && { rotationLive }), ...(waveLive && includeEvidence && { waveLive }) };
@@ -505,14 +515,6 @@ export class TrustRollouts {
       result.orderApproved = Boolean(approved);
       if (includeEvidence) result.orderAuthorization = approved;
       result.usedExceptions = this.#usedExceptions(plan);
-      if (next > 0) {
-        try {
-          result.rotationLive = plan.waves.slice(0, next).map((wave, index) =>
-            this.#waveProof(plan, wave, 'live', histories[index].timeline.at(-1).at, now, includeEvidence));
-        } catch (error) {
-          if (error.code !== 'ERR_ASSERTION') throw error;
-        }
-      }
       if (next !== -1 && waves[next].status === 'approved' && approved) {
         try {
           const { shadow } = this.#rotationGate(plan, next, now, includeEvidence);

@@ -416,12 +416,12 @@ node test/control/verify-staging-vault-renewal.mjs staging-vault-renewal.json "$
 
 The drill also restarts the coordinator while the second acknowledgment is pending, using the same SQLite database and key configuration. The restarted coordinator retains the job, the exact issuer result and the application hold. Retrying the same action leaves the Vault serial inventory unchanged. Offline review compares the retained client checks and verifies that issuance added exactly one serial and the retry added none. [Scheduled renewal exit criteria](certificate-deployment-plan.md#delivery-sequence)
 
-## Measure emergency retirement offline
+## Measure planned and emergency retirement offline
 
-Use the signed rollout export and the trusted verification configuration for each target. Pass the coordinator that signed the rollout first.
+Use the signed rollout export with per-target workflow bindings and the trusted verification configuration for each target. Pass the coordinator that signed the rollout first.
 
 ```sh
 node src/trust-retirement-metrics.mjs rollout.json primary-verification.json other-target-verification.json
 ```
 
-The output records the independent order receipt, promotion, candidate monitoring, and release verification times when available. It reports elapsed time from candidate monitoring and from the start of the eligible evidence window. That window begins after both candidate monitoring and release verification are in place. Both measures end at the latest required path or consumer observation present in a passing proof. The output also records when the coordinator assembled the proof and identifies path and observer pairs and consumers that still lack verified retirement. A held target may have all its path checks verified while a consumer still needs a reload.
+The output identifies the rollout mode and records the independent emergency order receipt and CA control approval times when applicable. It also records dispatch, promotion, candidate monitoring, and release verification times. A planned rollout can show the signed live evidence from a deployed wave while a later wave is still held. It reports elapsed time from candidate monitoring and from the start of the eligible evidence window. That window begins after both candidate monitoring and release verification are in place. Both measures end at the latest required path or consumer observation present in a passing proof. The output also records when the coordinator assembled the proof and identifies path and observer pairs and consumers that still lack verified retirement. A held target may have all its path checks verified while a consumer still needs a reload.

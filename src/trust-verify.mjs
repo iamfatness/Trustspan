@@ -994,14 +994,17 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   }
   if (scopedWaves) {
     if (payload.waveLive) {
-      assert.equal(payload.waveLive.length, released.length);
+      const pending = released.findIndex(release => release.status !== 'verified');
+      assert.equal(payload.waveLive.length, pending < 0 ? released.length : pending,
+        'Planned live evidence must cover the deployed wave prefix');
       for (const [index, proof] of payload.waveLive.entries()) {
         assert.equal(released[index].status, 'verified');
         verifyWaveProof(proof, payload.waves[index], payload.at, 'live', released[index].timeline.at(-1).at);
       }
     }
     if (payload.status === 'verified') {
-      assert.ok(payload.waveLive?.every((proof, index) => compliantRotationLive(proof, payload.waves[index].workflowBinding)),
+      assert.ok(payload.waveLive?.length === released.length &&
+        payload.waveLive.every((proof, index) => compliantRotationLive(proof, payload.waves[index].workflowBinding)),
         'Completion requires current verified live evidence in every wave target');
       payload.waveLive.forEach(verifyConsumerOutcomes);
     }
