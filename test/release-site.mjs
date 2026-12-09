@@ -423,6 +423,10 @@ for (const [review, gate, lane] of [[rolloutQueued, 'dispatch', 'rehearsal'], [r
 assert.equal(rolloutComplete.retired, true);
 assert.equal(rolloutComplete.waveTargetsVerified, 2);
 assert.deepEqual(rolloutComplete.dispatchHoldHistory[0], rolloutQueued.dispatchHoldHistory[0]);
+assert.equal(rolloutComplete.completionHoldHistory.length, 2);
+assert.deepEqual(rolloutComplete.completionHoldHistory[0], rolloutWrongOrder.completionHoldHistory[0]);
+assert.equal(rolloutComplete.completionHoldHistory[0].proofSha256, rolloutWrongOrder.hold.proofSha256);
+assert.equal(rolloutComplete.completionHoldHistory[1].unresolvedConsumers[0].receiptHold.code, 'probe-receipt-outside-window');
 const vaultScenario = scenarios.find(scenario => scenario.id === 'vault-initial');
 assert.match(dashboardHtml, /href="#vault-initial">Request a certificate from Vault/);
 assert.equal(scenarioStatus(vaultScenario, { 'vault-initial': 3 }).status, 'Signed · serial read-back pending');

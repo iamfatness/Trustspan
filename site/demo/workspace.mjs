@@ -565,7 +565,14 @@ plannedRollout.addEventListener('toggle', () => {
         facts.push(['Rollout status', 'Retirement verified'],
           ['Verified targets', review.waveTargetsVerified], ['Signed dispatch records', review.waveDispatchesVerified]);
       }
-      facts.push(['Recorded dispatch holds', review.dispatchHoldHistory?.length ?? 0], ['Evidence cutoff', review.at]);
+      facts.push(['Recorded dispatch holds', review.dispatchHoldHistory?.length ?? 0],
+        ['Recorded completion holds', review.completionHoldHistory?.length ?? 0]);
+      if (!hold) {
+        for (const recorded of review.completionHoldHistory ?? []) {
+          facts.push(['Earlier completion hold', recorded.reason], ['Requested by', recorded.actor], ['Attempt cutoff', recorded.at]);
+        }
+      }
+      facts.push(['Evidence cutoff', review.at]);
       factList(byId('planned-rollout-facts'), facts);
     };
     checkpoint.addEventListener('change', render);

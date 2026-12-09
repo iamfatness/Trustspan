@@ -6,10 +6,10 @@ import { replay, verificationScope } from '../src/release-journal.mjs';
 import { requireShape } from '../src/release-state.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
 
-const sourceRevision = '7125e20879c7252a1768adc5ecf71a3ad1b6db7c';
+const sourceRevision = 'e7d29181735aa300d42f33eceac8c036d21bffd6';
 const targets = ['rotation-east', 'rotation-west'];
-const signers = ['9407504cd231b5316ec14d82075e1f90a72c585de0d92d1948fa55dfc01421f4',
-  'b41ee0ec2aba9f1c441e233dcb99b0a2c1a2f158e5cb3bd2f36dafd5ab2ee84f'];
+const signers = ['7ded779c22ac80d48fb725abe4a4da95b8cc8f388c2d0431f75a6c57e58f078a',
+  '447afe30c91c09c2f5cd48a4f0a48d6030253d6b6635ebb754ec407999f820d1'];
 
 export function plannedRolloutRehearsal(packet) {
   requireShape(packet, ['schemaVersion', 'evidenceClass', 'sourceRevision', 'verification', 'checkpoints']);
@@ -47,6 +47,13 @@ export function plannedRolloutRehearsal(packet) {
   assert.equal(completed.retired, true);
   assert.equal(completed.waveTargetsVerified, targets.length);
   assert.deepEqual(completed.dispatchHoldHistory[0], queued.dispatchHoldHistory[0]);
+  assert.equal(wrongOrder.completionHoldHistory.length, 1);
+  assert.equal(completed.completionHoldHistory.length, 2);
+  const [wrongOrderHold, earlyReceiptHold] = completed.completionHoldHistory;
+  assert.deepEqual(wrongOrderHold, wrongOrder.completionHoldHistory[0]);
+  assert.equal(wrongOrderHold.proofSha256, wrongOrder.hold.proofSha256);
+  assert.ok(wrongOrder.at < earlyReceiptHold.at && earlyReceiptHold.at < completed.at);
+  assert.ok(earlyReceiptHold.unresolvedConsumers.some(consumer => consumer.receiptHold?.code === 'probe-receipt-outside-window'));
   return { sourceRevision, evidenceClass: packet.evidenceClass, checkpoints };
 }
 

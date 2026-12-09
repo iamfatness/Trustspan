@@ -901,7 +901,12 @@ try {
   verifyEmergencyRotation(rotation, source, { requireSignedCbom: true, requireScopedWaves: true,
     requireDispatchEvidence: true, requireQueuedWithdrawal: true, requireEmergencyDispatch: true, requireCaRetirementControls: true,
     requireLatestTransitionRollout: true, requireRecordedDispatchHolds: true, requireRolloutProbeReceipts: true, requireConsumerReceiptChronology: true,
-    requireRetirementReceiptTiming: true });
+    requireRetirementReceiptTiming: true, requireRecordedCompletionHolds: true });
+  const { completionHolds, ...withoutCompletionHolds } = openSignedEnvelope(rotation.completed,
+    'trust-rollout', [east.scope.coordinator]).payload;
+  assert.ok(completionHolds.length);
+  assert.throws(() => verifyEmergencyRotation({ ...rotation, completed: seal(withoutCompletionHolds, east.scope.privateKey) },
+    source, { requireRecordedCompletionHolds: true }), /Retain every distinct completion attempt after recovery/);
   if (process.env.TRUSTSPAN_ROTATION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ROTATION_EVIDENCE, JSON.stringify(rotation, null, 2) + '\n');
   console.log('Emergency and planned rotation verified destination gates, signed dispatch rechecks, post-cutover checks, and offline retirement.');
 } finally {
