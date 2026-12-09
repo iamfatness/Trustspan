@@ -89,7 +89,8 @@ Verify the Phase 1 incident from the five captures, signed incident window, sign
 
 ```sh
 node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json \
-  --require-live-evidence --incident-window pilot-incident-window.json --authorization pilot-authorization.pdf \
+  --require-live-evidence --baseline-graph baseline-graph.json --pending-incident pending-incident.json \
+  --incident-window pilot-incident-window.json --authorization pilot-authorization.pdf \
   --dynatrace dynatrace-result.json --servicenow servicenow-result.json > pilot-review.json
 ```
 

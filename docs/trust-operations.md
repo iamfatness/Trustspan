@@ -1347,8 +1347,8 @@ Use the approved customer-owned staging target and dedicated test order. The wor
 
 | Checkpoint | Operator check | Export |
 | --- | --- | --- |
-| Baseline | After approval and before the controlled failure, confirm fresh coverage of the enrolled route and a healthy control. | Select **Download live workflow evidence** and save it as `baseline.json`. |
-| Pending order | Confirm that the incident remains open after the partner verifier accepts the test order. The application acknowledgment must still be missing and the control healthy. Refresh discovery to capture the incomplete trace coverage. | Save the live workflow evidence as `pending.json`. In **Directed trust graph**, select the pilot workflow and its entry service, trace **Dependencies**, and use **Download signed graph report** to save `pending-graph.json`. Capture both before the order is acknowledged. |
+| Baseline | After approval and before the controlled failure, confirm fresh coverage of the enrolled route and a healthy control. | Save the **Download live workflow evidence** export as `baseline.json`. Trace **Dependencies** from the workflow entry and save **Download signed graph report** as `baseline-graph.json` before the failure. |
+| Pending order | Confirm that the incident remains open after the partner verifier accepts the test order. The application acknowledgment must still be missing and the control healthy. Refresh discovery to capture the incomplete trace coverage. | Save the live workflow evidence as `pending.json`. In **Directed trust graph**, select the pilot workflow and its entry service, trace **Dependencies**, and use **Download signed graph report** to save `pending-graph.json`. After the opening notice is confirmed and the operator records acknowledgment and mitigation, save **Download signed incident** as `pending-incident.json`. Capture all three while the order is still awaiting application acknowledgment. |
 | Recovered order | Confirm that the signed application acknowledgment for the same order closed the incident. Keep the agreed internal observer gap visible in the graph. | Use **Download signed incident** to save `incident.json`. Repeat the dependency trace from the same entry and save the signed graph as `graph.json`. |
 
 ### Verify the partner-order pilot offline
@@ -1369,11 +1369,12 @@ When the approval includes preflight digests, supplying both result files verifi
 
 With `--authorization`, a changed file stops approval or verification. A matching file adds `authorizationRecordVerified: true` to the verified review. The review output includes the digest and verification result. Leave the flag out when the review only has the signed authorization digest.
 
-For the customer pilot, use the current verifier with `--require-live-evidence`. This requires the signed customer enrollment, exact authorization, both preflight reports with matching ingress and ownership ready, the signed incident window from baseline through recovery, confirmed opening and recovery notices, and an acknowledgment and mitigation recorded before recovery. [Capture the incident window](partner-order-pilot.md#hand-off-the-offline-review) Use `--require-incident-response` on a completed fixture or owned-staging packet to verify the same response requirements under its enrolled evidence class.
+For the customer pilot, use `--require-live-evidence` with the signed baseline dependency graph and open incident response. The reviewer also verifies the signed customer enrollment, exact authorization, both preflight reports, the signed incident window from baseline through recovery, and the confirmed notices and operator response. [Capture the incident window](partner-order-pilot.md#hand-off-the-offline-review) Use `--require-incident-response` on a completed fixture or owned-staging packet to verify the same response requirements under its enrolled evidence class.
 
 ```sh
 node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json \
-  --require-live-evidence --incident-window pilot-incident-window.json --authorization pilot-authorization.pdf \
+  --require-live-evidence --baseline-graph baseline-graph.json --pending-incident pending-incident.json \
+  --incident-window pilot-incident-window.json --authorization pilot-authorization.pdf \
   --dynatrace dynatrace-result.json --servicenow servicenow-result.json
 ```
 

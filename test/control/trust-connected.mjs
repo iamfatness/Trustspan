@@ -1914,7 +1914,25 @@ try {
     const { payload: { graph } } = openSignedEnvelope(document, 'trust-graph-impact', [verifying.coordinator]);
     return graph.edges.flatMap(edge => edge.sources).find(source => source.kind === 'manual' && source.reference);
   }
-  const implicitLiveArgs = pilotReviewArgs.map(file => file === enrollmentFile ? files('live-enrollment-scope-test.json', liveEnrollment) : file);
+  const liveEnrollmentFile = files('live-enrollment-scope-test.json', liveEnrollment);
+  const liveReviewArgs = fullReviewArgs.map(file => file === enrollmentFile ? liveEnrollmentFile : file);
+  liveReviewArgs.push('--require-live-evidence');
+  const baselineGraphArgs = ['--baseline-graph', files('baseline-graph.json', baselineGraph)];
+  const pendingIncidentArgs = ['--pending-incident', files('pending-incident.json', pendingIncident)];
+  for (const [args, error] of [
+    [pendingIncidentArgs, /Live pilot verification requires the signed baseline dependency graph/],
+    [baselineGraphArgs, /Live pilot verification requires the signed pending incident response/],
+  ]) {
+    const result = spawnSync(process.execPath, [...liveReviewArgs, ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, error);
+    assert.equal(result.stdout, '');
+  }
+  const strictLiveReview = JSON.parse(execFileSync(process.execPath, [...liveReviewArgs, ...baselineGraphArgs, ...pendingIncidentArgs],
+    { encoding: 'utf8' }));
+  assert.equal(strictLiveReview.baselineGraphVerified, true);
+  assert.equal(strictLiveReview.pendingResponseVerified, true);
+  const implicitLiveArgs = pilotReviewArgs.map(file => file === enrollmentFile ? liveEnrollmentFile : file);
   const implicitLiveReview = spawnSync(process.execPath, implicitLiveArgs, { encoding: 'utf8' });
   assert.equal(implicitLiveReview.status, 2);
   assert.match(implicitLiveReview.stderr, /requires the reviewed authorization and both connector reports/);
@@ -2361,8 +2379,8 @@ try {
   assert.equal(completeLiveReview.baselineGraphVerified, true);
   assert.equal(completeLiveReview.pendingResponseVerified, true);
   for (const [field, error] of [
-    ['baselineGraph', /The live pilot bundle requires the signed baseline dependency graph/],
-    ['pendingIncident', /The live pilot bundle requires the signed pending incident response/],
+    ['baselineGraph', /Live pilot verification requires the signed baseline dependency graph/],
+    ['pendingIncident', /Live pilot verification requires the signed pending incident response/],
   ]) {
     const evidence = { ...completeLiveBundle.evidence };
     delete evidence[field];
