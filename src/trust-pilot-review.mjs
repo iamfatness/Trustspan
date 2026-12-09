@@ -321,6 +321,17 @@ export function assertPilotApprovedDestinations(review) {
   assert.ok(review.destinationDeliveries.recovery.length, 'An approved destination must accept the recovery notice');
 }
 
+function measureApprovedNotice(event, receipts) {
+  const measure = backup => {
+    const receipt = receipts.find(item => item.backup === backup);
+    return receipt ? {
+      status: 'confirmed', acceptedAt: receipt.acceptedAt, elapsedMs: Date.parse(receipt.acceptedAt) - Date.parse(event.at),
+      deliveryId: receipt.deliveryId,
+    } : { status: 'unknown', acceptedAt: null, elapsedMs: null, deliveryId: null };
+  };
+  return { noticeAt: event.at, primary: measure(false), backup: measure(true) };
+}
+
 export function verifyPilotReview(plan, {
   baseline, pending, recovery, graph: dependencyGraph, pendingGraph, authorization, preflights, cbomEvidence, consumerImpact, incidentWindow,
 }, scope, now = Date.now()) {
@@ -612,11 +623,14 @@ export function verifyPilotReview(plan, {
       matches: result.matches, alternatives: result.alternatives, gaps: result.gaps, truncated: impactGraph.truncated || result.truncated };
   }
 
+  const destinationDeliveries = approval?.destinations && pilotDestinationReceipts(incident, approval.destinations, enrollment.supportGroup);
   const review = { targetSha256: enrollment.targetSha256, environment: scope.selected.environment, workflow: enrollment.workflow,
     evidenceClass: approval?.evidenceClass ?? null,
     ...(approval && paths.partner.httpsObserver && { httpsEndpointsVerified: true }),
-    ...(approval?.destinations && { approvedDestinations: approval.destinations,
-      destinationDeliveries: pilotDestinationReceipts(incident, approval.destinations, enrollment.supportGroup) }),
+    ...(destinationDeliveries && { approvedDestinations: approval.destinations, destinationDeliveries, approvedRouting: {
+      opening: measureApprovedNotice(opening, destinationDeliveries.opening),
+      recovery: measureApprovedNotice(closure, destinationDeliveries.recovery),
+    } }),
     ...(approval && { workflowOwner: approval.workflowOwner, authorizationSha256: approval.authorizationSha256,
       approvedAt: approval.approvedAt, approver: approval.approver }),
     ...(approvedOrder && { approvedOrder, approvedOrderVerified: true }),

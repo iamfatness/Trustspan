@@ -25,8 +25,9 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyWorkflowPortfolio } from '../../src/trust-portfolio.mjs';
 import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
+import { capturePilot } from '../../src/trust-pilot-capture.mjs';
 import { approvePilotEnrollment, assertPilotApprovedDestinations, verifyPilotReview, verifyPilotReviewBundle } from '../../src/trust-pilot-review.mjs';
-import { incidentDestinationFingerprint } from '../../src/trust-notification-status.mjs';
+import { incidentBackupRouteId, incidentDestinationFingerprint } from '../../src/trust-notification-status.mjs';
 import { verifyCbomCoverage, verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { cbomReference } from '../../src/trust-cbom.mjs';
 import { signWindowsStores } from '../../src/trust-windows-store.mjs';
@@ -1576,6 +1577,14 @@ try {
     return payload.deliveries.some(delivery => delivery.kind === 'trust-incident-recovered' && delivery.deliveredAt) ? report : null;
   });
   assert.equal(verifyTrustExport(partnerRecovery, 'trust-incident', verifying).recoveryVerified, true);
+  const { payload: awaitingRecoveryNotice } = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]);
+  awaitingRecoveryNotice.deliveries = awaitingRecoveryNotice.deliveries.filter(delivery => delivery.kind !== 'trust-incident-recovered');
+  await assert.rejects(capturePilot('complete', { origin: base, token: reviewerAccess, enrollment: pilotEnrollment, authorization,
+    preflights: pilotPreflights }, verifying, { prior: pendingCapture, fetcher: async url => {
+    assert.equal(url.pathname, runtimePath + '/incident-export', 'Wait for delivery before collecting recovery evidence');
+    assert.equal(url.searchParams.get('id'), incidentIdForPartner);
+    return Response.json(seal(awaitingRecoveryNotice, coordinator.privateKey));
+  } }), /Wait for an approved destination to accept the recovery notice/);
   const recoveredRuntimeOperation = await reviewRuntimeOperation();
   assert.equal(recoveredRuntimeOperation.eventSha256, pendingRuntimeOperation.eventSha256);
   assert.equal(recoveredRuntimeOperation.probeReceiptSha256, pendingRuntimeOperation.probeReceiptSha256);
@@ -2107,13 +2116,38 @@ try {
   }
   assert.equal(bundleReview.incidentWindow.evidenceSha256, hash(pilotWindow));
   assertPilotApprovedDestinations(bundleReview);
+  const unknownDelivery = { status: 'unknown', acceptedAt: null, elapsedMs: null, deliveryId: null };
   for (const kind of ['opening', 'recovery']) {
     assert.equal(bundleReview.destinationDeliveries[kind].length, 1);
-    const { route, type, endpointSha256, group, backup } = bundleReview.destinationDeliveries[kind][0];
+    const { route, type, endpointSha256, group, backup, acceptedAt, deliveryId } = bundleReview.destinationDeliveries[kind][0];
     assert.deepEqual({ route, type, endpointSha256 }, destinations.primary);
     assert.equal(group, partnerOwner);
     assert.equal(backup, false);
+    const noticeAt = (kind === 'opening' ? recoveredPartner.events[0] : recoveredPartner.events.at(-1)).at;
+    assert.deepEqual(bundleReview.approvedRouting[kind], { noticeAt,
+      primary: { status: 'confirmed', acceptedAt, elapsedMs: Date.parse(acceptedAt) - Date.parse(noticeAt), deliveryId },
+      backup: unknownDelivery });
   }
+  const backupDestination = { route: 'pilot-backup', type: 'webhook', endpointSha256: incidentDestinationFingerprint(origin + '/route/pilot-backup') };
+  const withBackup = approvePilotEnrollment({ ...pilotPlan, preflightSha256: enrollmentReview.connectorReview.preflightSha256,
+    destinations: { ...destinations, backup: backupDestination } }, approver.privateKey, verifying, Date.parse(enrollmentReview.approvedAt));
+  const { payload: backupOnlyRecovery } = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]);
+  const backupNotice = backupOnlyRecovery.deliveries.find(delivery => delivery.kind === 'trust-incident-recovered');
+  const [primaryReceipt] = backupNotice.acceptedDestinations;
+  const backupDeliveryId = hash({ event: backupNotice.id, destination: incidentBackupRouteId(backupDestination.type, backupDestination.route) });
+  backupNotice.acceptedDestinations = [{ ...primaryReceipt, ...backupDestination, deliveryId: backupDeliveryId, group: null, backup: true }];
+  backupNotice.routeStates = backupNotice.routeStates.map(route => route.deliveryId === primaryReceipt.deliveryId ?
+    { ...route, deliveryId: backupDeliveryId, kind: backupDestination.type, name: backupDestination.route } : route);
+  backupNotice.backup = { route: backupDestination.route, type: backupDestination.type, deliveryId: backupDeliveryId, reason: 'primary-unavailable' };
+  const backupBundle = { ...bundle, enrollment: withBackup,
+    evidence: { ...bundle.evidence, recovery: seal(backupOnlyRecovery, coordinator.privateKey) } };
+  const backupReview = verifyPilotReviewBundle(backupBundle, verifying);
+  assert.equal(backupReview.completeBundleVerified, true);
+  assert.deepEqual(backupReview.approvedRouting.opening, bundleReview.approvedRouting.opening);
+  assert.deepEqual(backupReview.approvedRouting.recovery, { noticeAt: bundleReview.approvedRouting.recovery.noticeAt,
+    primary: unknownDelivery, backup: { ...bundleReview.approvedRouting.recovery.primary, deliveryId: backupDeliveryId } });
+  assert.throws(() => verifyPilotReviewBundle({ ...backupBundle, enrollment: bundle.enrollment }, verifying),
+    /approved destination must accept the recovery notice/);
   assert.ok(!JSON.stringify(recoveredPartner).includes(partnerDestination), 'Destination secrets must be excluded from signed incident evidence');
   const wrongDestination = approvePilotEnrollment({ ...pilotPlan, preflightSha256: enrollmentReview.connectorReview.preflightSha256,
     destinations: { primary: { ...destinations.primary, endpointSha256: incidentDestinationFingerprint(origin + '/teams?sig=other') } } },
