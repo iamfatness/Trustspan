@@ -113,8 +113,8 @@ jobs:
             --require-signed-cbom --require-short-renewal --require-renewal-routing --require-renewal-probe-receipts --require-artifact-impact --require-artifact-incident-context --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-monitoring-policy-change --require-ca-retirement-controls --require-latest-transition-rollout --require-recorded-dispatch-holds --require-rollout-probe-receipts --require-consumer-receipt-chronology --require-retirement-receipt-timing --require-recorded-completion-holds
           node test/control/verify-reload-drill.mjs rehearsal/process-reload-drill.json "$GITHUB_SHA" --require-ca-impact --require-workflow-outcome --require-reload-receipts
           node test/control/verify-pinned-consumer.mjs rehearsal/pinned-consumer-reload.json "$GITHUB_SHA" --require-timing-expiry
-          node test/control/verify-cohort-reload.mjs rehearsal/pinned-cohort-reload.json "$GITHUB_SHA" --require-reload-receipts
-          node test/control/verify-cohort-reload.mjs rehearsal/unknown-predecessor-reload.json "$GITHUB_SHA" --require-reload-receipts
+          node test/control/verify-cohort-reload.mjs rehearsal/pinned-cohort-reload.json "$GITHUB_SHA" --require-reload-receipts --require-first-use-order
+          node test/control/verify-cohort-reload.mjs rehearsal/unknown-predecessor-reload.json "$GITHUB_SHA" --require-reload-receipts --require-first-use-order
           node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA" --require-cohort-readiness --require-approved-criteria --require-business-outcome --require-probe-receipt-cutoff
           node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact --require-federated-audience-impact --require-verifier-transition-outcomes
           node "$RUNNER_TEMP/cli/test/control/verify-graph-alternative.mjs" rehearsal/graph-alternative.json "$GITHUB_SHA" --require-receipt-holds
@@ -471,10 +471,10 @@ jobs:
               node test/control/verify-reload-drill.mjs /proof/installed-process-reload-drill.json "$1" --require-ca-impact --require-workflow-outcome --require-reload-receipts
               node test/control/verify-pinned-consumer.mjs /proof/pinned-consumer-reload.json "$1" --require-timing-expiry
               node test/control/verify-pinned-consumer.mjs /proof/installed-pinned-consumer-reload.json "$1" --require-timing-expiry
-              node test/control/verify-cohort-reload.mjs /proof/pinned-cohort-reload.json "$1" --require-reload-receipts
-              node test/control/verify-cohort-reload.mjs /proof/installed-pinned-cohort-reload.json "$1" --require-reload-receipts
-              node test/control/verify-cohort-reload.mjs /proof/unknown-predecessor-reload.json "$1" --require-reload-receipts
-              node test/control/verify-cohort-reload.mjs /proof/installed-unknown-predecessor-reload.json "$1" --require-reload-receipts
+              node test/control/verify-cohort-reload.mjs /proof/pinned-cohort-reload.json "$1" --require-reload-receipts --require-first-use-order
+              node test/control/verify-cohort-reload.mjs /proof/installed-pinned-cohort-reload.json "$1" --require-reload-receipts --require-first-use-order
+              node test/control/verify-cohort-reload.mjs /proof/unknown-predecessor-reload.json "$1" --require-reload-receipts --require-first-use-order
+              node test/control/verify-cohort-reload.mjs /proof/installed-unknown-predecessor-reload.json "$1" --require-reload-receipts --require-first-use-order
               node test/control/negotiated-transition.mjs --verify /proof/negotiated-transition.json "$1" --require-cohort-readiness --require-approved-criteria --require-business-outcome --require-probe-receipt-cutoff
               node test/control/staging-transition-outcome.mjs verify /proof/staging-transition-outcome.json "$1" --require-latest-selection
               node test/control/staging-federation-refresh.mjs verify /proof/staging-federation-refresh.json "$1"

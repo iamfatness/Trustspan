@@ -594,6 +594,7 @@ export class TrustOperations {
     assert.ok(policy && since, 'Enable live monitoring before exporting consumer state');
     const report = { schemaVersion: 1, kind: 'trust-consumer-report', targetSha256: scope.selected.targetSha256, workflow: id,
       version: workflow.version, policy, since, at: date(now), lane: 'live', maxAgeSeconds: workflow.maxAgeSeconds,
+      ...(includeFirstUse && { firstUseOrder: 'state-time' }),
       ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }),
       paths: workflow.paths.map(path => path.id), requiredLocations: workflow.vantages ?? {},
       requiredOutcomes: workflow.outcomes ?? {}, requiredDecisions: workflow.decisions ?? {},

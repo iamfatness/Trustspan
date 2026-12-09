@@ -120,9 +120,9 @@ jobs:
           node test/control/pinned-consumer.mjs
           node test/control/verify-pinned-consumer.mjs "$TRUSTSPAN_PINNED_RELOAD_EVIDENCE" "$GITHUB_SHA" --require-timing-expiry
           TRUSTSPAN_PINNED_RELOAD_EVIDENCE="$RUNNER_TEMP/recovery-scenarios/pinned-cohort-reload.json" node test/control/pinned-consumer.mjs --cohort-outcomes
-          node test/control/verify-cohort-reload.mjs "$RUNNER_TEMP/recovery-scenarios/pinned-cohort-reload.json" "$GITHUB_SHA" --require-reload-receipts
+          node test/control/verify-cohort-reload.mjs "$RUNNER_TEMP/recovery-scenarios/pinned-cohort-reload.json" "$GITHUB_SHA" --require-reload-receipts --require-first-use-order
           TRUSTSPAN_PINNED_RELOAD_EVIDENCE="$RUNNER_TEMP/recovery-scenarios/unknown-predecessor-reload.json" node test/control/pinned-consumer.mjs --unknown-predecessor
-          node test/control/verify-cohort-reload.mjs "$RUNNER_TEMP/recovery-scenarios/unknown-predecessor-reload.json" "$GITHUB_SHA" --require-reload-receipts
+          node test/control/verify-cohort-reload.mjs "$RUNNER_TEMP/recovery-scenarios/unknown-predecessor-reload.json" "$GITHUB_SHA" --require-reload-receipts --require-first-use-order
           node test/control/negotiated-transition.mjs --generate "$RUNNER_TEMP/recovery-scenarios/negotiated-transition.json" "$GITHUB_SHA"
       - name: Reproduce and verify graph source refresh
         env:
