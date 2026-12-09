@@ -435,16 +435,24 @@ const missingCa = certificateImpact(checkoutCa, targetAt);
 const missingCaReview = verifyTargetTls(missingCa);
 assert.equal(missingCaReview.matched, 1);
 assert.equal(missingCaReview.affectedWorkflows, 1);
-const missingCertificate = { ...unobservedReturns, gaps: [{ ...unobservedReturns.gaps[0], owner, ownerSource: 'path' }] };
-assert.deepEqual(missingCaReview.coverageWorkflows, [missingCertificate]);
-assert.deepEqual(missingCa.coverageWorkflows[0].gaps, missingCertificate.gaps);
+const missingCertificate = role => ({ ...unobservedReturns, gaps: [{ ...unobservedReturns.gaps[0], owner, ownerSource: 'path',
+  certificateRole: role }] });
+const anchorRole = 'trust-anchor';
+const leafRole = 'tls-server-certificate';
+assert.deepEqual(missingCaReview.coverageWorkflows, [missingCertificate(anchorRole)]);
+assert.deepEqual(missingCa.coverageWorkflows[0].gaps, missingCertificate(anchorRole).gaps);
 const checkoutLeaf = observation.identitySha256;
 const missingLeaf = certificateImpact(checkoutLeaf, targetAt);
 const missingLeafReview = verifyTargetTls(missingLeaf);
 assert.equal(missingLeafReview.affectedWorkflows, 1);
-assert.deepEqual(missingLeafReview.coverageWorkflows, [missingCertificate]);
-assert.deepEqual(missingLeaf.coverageWorkflows[0].gaps, missingCertificate.gaps);
+assert.deepEqual(missingLeafReview.coverageWorkflows, [missingCertificate(leafRole)]);
+assert.deepEqual(missingLeaf.coverageWorkflows[0].gaps, missingCertificate(leafRole).gaps);
 const oldCaPayload = openSignedEnvelope(missingCa.evidence, 'trust-target-graph-impact', [scope.coordinator]).payload;
+delete oldCaPayload.tlsCertificateRoles;
+const { certificateRole, ...previousCaGap } = missingCertificate(anchorRole).gaps[0];
+assert.equal(certificateRole, anchorRole);
+assert.deepEqual(verifyTargetTls({ evidence: seal(oldCaPayload, coordinator.privateKey) }).coverageWorkflows,
+  [{ ...unobservedReturns, gaps: [previousCaGap] }]);
 delete oldCaPayload.includeTlsCertificateCoverage;
 assert.deepEqual(verifyTargetTls({ evidence: seal(oldCaPayload, coordinator.privateKey) }).coverageWorkflows, [unobservedReturns]);
 const removedCaCoverage = openSignedEnvelope(missingCa.evidence, 'trust-target-graph-impact', [scope.coordinator]).payload;
@@ -515,9 +523,8 @@ const directoryEnrollment = trust.confirm(target, second.id, 'operator', { snaps
 trust.monitor(target, second.id, 'operator', { version: directoryEnrollment.version, policy }, targetAt + 6);
 const missingLdapsCa = certificateImpact(checkoutCa, targetAt + 6);
 const missingLdapsLeaf = certificateImpact(checkoutLeaf, targetAt + 6);
-for (const report of [missingLdapsCa, missingLdapsLeaf]) {
-  assert.deepEqual(verifyTargetTls(report).coverageWorkflows[0].gaps, missingCertificate.gaps);
-}
+assert.deepEqual(verifyTargetTls(missingLdapsCa).coverageWorkflows[0].gaps, missingCertificate(anchorRole).gaps);
+assert.deepEqual(verifyTargetTls(missingLdapsLeaf).coverageWorkflows[0].gaps, missingCertificate(leafRole).gaps);
 
 const returnsProcessorOwner = { id: 'returns-processor', name: 'Returns processor support' };
 const returnsProcessor = { id: 'returns-processor', name: 'Returns processor',
@@ -538,14 +545,69 @@ trust.observe(target, second.id, seal({ ...returnsProbe, version: twoObservers.v
 }, federation.privateKey), targetAt + 8);
 const workflowLeaf = certificateImpact(checkoutLeaf, targetAt + 8, second.id, 'workflow');
 const workflowCa = certificateImpact(checkoutCa, targetAt + 8, second.id, 'workflow');
-for (const report of [workflowLeaf, workflowCa]) {
+for (const [report, role] of [[workflowLeaf, leafRole], [workflowCa, anchorRole]]) {
   const verified = verifyTrustExport(report.evidence, 'trust-graph-impact', scope);
   assert.equal(verified.rootAffected, true);
   assert.deepEqual(verified.workflowDependency.owner, owner);
-  assert.deepEqual(verified.tlsCertificateCoverageGaps, [{ ...missingCertificate.gaps[0],
+  assert.deepEqual(verified.tlsCertificateCoverageGaps, [{ ...missingCertificate(role).gaps[0],
     node: hash({ kind: 'service', ref: returnsProcessor.id }), path: processingPath.id, owner: returnsProcessorOwner }]);
   assert.deepEqual(report.coverageWorkflows[0].gaps, verified.tlsCertificateCoverageGaps);
 }
+
+const bothRoles = [anchorRole, leafRole];
+const westProbe = { ...returnsProbe, version: twoObservers.version, path: processingPath.id };
+trust.observe(target, second.id, seal({ ...westProbe, observedAt: at(188_009) }, observer.privateKey), targetAt + 9);
+// Checkout uses the certificate as a CA. The East client for Returns sees it as an endpoint identity.
+trust.observe(target, second.id, seal({ ...westProbe, vantage: 'east-client', observedAt: at(188_010),
+  identitySha256: checkoutCa, transport: { ...westProbe.transport, trustAnchorSha256: alternateCa },
+}, federation.privateKey), targetAt + 10);
+const crossRole = certificateImpact(checkoutCa, targetAt + 10);
+const crossRoleFromLeaf = certificateImpact(checkoutCa, targetAt + 10, second.id);
+for (const report of [crossRole, crossRoleFromLeaf]) {
+  const summary = verifyTargetTls(report);
+  assert.equal(summary.affectedWorkflows, 2);
+  assert.deepEqual(summary.tlsCertificateRoles, bothRoles);
+  const [gap] = summary.coverageWorkflows.find(item => item.workflow === second.id).gaps;
+  assert.equal(gap.vantage, 'west-client');
+  assert.equal(gap.certificateRole, anchorRole);
+  assert.deepEqual(gap.owner, returnsProcessorOwner);
+  assert.equal(gap.reason, 'The signed probe did not identify the TLS trust anchor');
+  assert.deepEqual(report.coverageWorkflows.map(item => item.gaps), summary.coverageWorkflows.map(item => item.gaps));
+}
+const invalidRoles = openSignedEnvelope(crossRole.evidence, 'trust-target-graph-impact', [scope.coordinator]).payload;
+invalidRoles.tlsCertificateRoles = [anchorRole];
+assert.throws(() => verifyTargetTls({ evidence: seal(invalidRoles, coordinator.privateKey) }),
+  /TLS certificate roles differ from the signed graph dependencies/);
+
+trust.observe(target, second.id, seal({ ...westProbe, observedAt: at(188_011), identitySha256: checkoutCa,
+  transport: { ...westProbe.transport, trustAnchorSha256: checkoutCa },
+}, observer.privateKey), targetAt + 11);
+const sameWorkflowRoles = certificateImpact(checkoutCa, targetAt + 11, second.id, 'workflow');
+const sameWorkflowReview = verifyTrustExport(sameWorkflowRoles.evidence, 'trust-graph-impact', scope);
+assert.deepEqual(sameWorkflowReview.tlsCertificateRoles, bothRoles);
+assert.deepEqual(sameWorkflowReview.tlsCertificateCoverageGaps, []);
+assert.equal(verifyTargetTls(certificateImpact(checkoutCa, targetAt + 11)).coverageWorkflows.length, 0);
+
+// Re-enrolling a third observer without a probe leaves both roles Unknown on that path.
+const pendingObserver = trust.confirm(target, second.id, 'operator', { snapshot: hash(trust.snapshot(target)),
+  requiredPaths: [returnsPath.id, processingPath.id], successCriterion: 'Accept the return request from each observer', maxAgeSeconds: 180,
+  vantages: { [processingPath.id]: [...twoObservers.vantages[processingPath.id],
+    { id: 'north-client', signer: evidenceKeyId(inventory.publicKey), endpoint: returnsEndpoint }] },
+}, targetAt + 12);
+trust.monitor(target, second.id, 'operator', { version: pendingObserver.version, policy }, targetAt + 12);
+trust.observe(target, second.id, seal({ ...westProbe, version: pendingObserver.version, observedAt: at(188_013), identitySha256: checkoutCa,
+  transport: { ...westProbe.transport, trustAnchorSha256: checkoutCa },
+}, observer.privateKey), targetAt + 13);
+const unknownBothRoles = certificateImpact(checkoutCa, targetAt + 13, second.id, 'workflow');
+const unknownBothReview = verifyTrustExport(unknownBothRoles.evidence, 'trust-graph-impact', scope);
+const northGaps = unknownBothReview.tlsCertificateCoverageGaps.filter(gap => gap.vantage === 'north-client');
+assert.deepEqual(northGaps.map(gap => gap.certificateRole), bothRoles);
+assert.ok(northGaps.every(gap => gap.owner.id === returnsProcessorOwner.id));
+const previousRolePayload = openSignedEnvelope(unknownBothRoles.evidence, 'trust-graph-impact', [scope.coordinator]).payload;
+delete previousRolePayload.tlsCertificateRoles;
+const previousRoleReview = verifyTrustExport(seal(previousRolePayload, coordinator.privateKey), 'trust-graph-impact', scope);
+assert.deepEqual(previousRoleReview.tlsCertificateCoverageGaps.filter(gap => gap.vantage === 'north-client'),
+  northGaps.filter(gap => gap.certificateRole === anchorRole).map(({ certificateRole, ...gap }) => gap));
 
 const delegated = 'delegated-checkout';
 const delegatedEntry = { id: 'entry:' + delegated, name: 'Delegated checkout' };
@@ -745,6 +807,8 @@ if (process.env.TRUSTSPAN_GRAPH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_GR
   matchingCa: matchingCa.evidence, missingLdapsCa: missingLdapsCa.evidence,
   missingLeaf: missingLeaf.evidence, missingLdapsLeaf: missingLdapsLeaf.evidence, differentLeaf: differentLeaf.evidence,
   matchingLeaf: matchingLeaf.evidence, unknownLeafReceipt: unknownLeafReceipt.evidence, workflowLeaf: workflowLeaf.evidence,
+  crossRole: crossRole.evidence, crossRoleFromLeaf: crossRoleFromLeaf.evidence,
+  sameWorkflowRoles: sameWorkflowRoles.evidence, unknownBothRoles: unknownBothRoles.evidence,
 }, null, 2) + '\n');
 db.close();
 console.log('Verified typed trust relationships, scoped authorities, cycle-safe impact, alternative keys, external coverage gaps, distinct TLS algorithm uses, and source refresh.');

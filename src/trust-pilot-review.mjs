@@ -974,6 +974,7 @@ export function verifyPilotReview(plan, {
       observer: paths.partner.observer, certificateSha256: result.subject.ref, action: input.action,
       probeSha256: partnerProbe.reference, ...(probeReceivedAt !== undefined && { probeReceivedAt }),
       ...(impactRoute.discovery && { discovery: impactRoute.discovery }),
+      ...(verifiedImpact.tlsCertificateRoles && { tlsCertificateRoles: verifiedImpact.tlsCertificateRoles }),
       ...(verifiedImpact.tlsCertificateCoverageGaps && { tlsCertificateCoverageGaps: verifiedImpact.tlsCertificateCoverageGaps }),
       matches: result.matches, alternatives: result.alternatives, gaps: result.gaps, truncated: impactGraph.truncated || result.truncated };
   }

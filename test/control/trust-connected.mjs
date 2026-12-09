@@ -2669,10 +2669,12 @@ try {
     [...cbomReviewArgs, '--consumer-impact', impactFile], { encoding: 'utf8' }));
   assert.equal(reviewWithImpact.certificateImpact.certificateSha256, affectedCertificate);
   assert.equal(reviewWithImpact.certificateImpact.path, partnerPath.id);
+  assert.deepEqual(reviewWithImpact.certificateImpact.tlsCertificateRoles, ['tls-server-certificate']);
   assert.ok(reviewWithImpact.certificateImpact.matches.some(match => match.owner?.id === partnerOwner));
   assert.ok(reviewWithImpact.certificateImpact.gaps.some(gap => gap.vantage === internalVantage));
   const internalCertificateGap = reviewWithImpact.certificateImpact.tlsCertificateCoverageGaps.find(gap => gap.vantage === internalVantage);
   assert.equal(internalCertificateGap.path, internalPath.id);
+  assert.equal(internalCertificateGap.certificateRole, 'tls-server-certificate');
   assert.equal(internalCertificateGap.owner.id, internalPath.to.ci.support.id);
   assert.equal(internalCertificateGap.reason, 'No current accepted TLS observation');
   assert.ok(internalCertificateGap.evidenceSha256);
