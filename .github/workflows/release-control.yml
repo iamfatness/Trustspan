@@ -331,10 +331,38 @@ jobs:
           name: trustspan-release-rehearsals
           path: rehearsal/
           if-no-files-found: error
+  staged-rollout:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: staging/https-gate/go.mod
+          cache: false
+      - name: Provision both Argo CD targets and exercise the workflow rollout gate
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          go install sigs.k8s.io/kind@v0.33.0
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          bash test/control/bootstrap.sh "$RUNNER_TEMP/trustspan-release" rollout
+          bash test/control/clean-runner.sh build "$RUNNER_TEMP/trustspan-release"
+          bash test/control/clean-runner.sh 1 "$RUNNER_TEMP/trustspan-release" rollout-proof rollout
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staged-argo-rollout
+          path: rollout-proof/argo-rollout.json
+          if-no-files-found: error
   independent-verification:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
-    needs: [control, staging]
+    needs: [control, staging, staged-rollout]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -346,4 +374,11 @@ jobs:
         with:
           name: trustspan-release-rehearsals
           path: rehearsal
-      - run: node test/control/verify-matrix.mjs rehearsal "$GITHUB_SHA"
+      - uses: actions/download-artifact@v4
+        with:
+          name: trustspan-staged-argo-rollout
+          path: rollout-proof
+      - run: npm ci --ignore-scripts --omit=dev
+      - run: |
+          node test/control/verify-matrix.mjs rehearsal "$GITHUB_SHA"
+          sudo unshare --net -- "$(command -v node)" test/control/argo-rollout.mjs verify rollout-proof/argo-rollout.json "$GITHUB_SHA"

@@ -438,6 +438,16 @@ The current artifact drill also checks reverse impact from the rollback and repl
 node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(cat /path/to/SOURCE_COMMIT)" --require-signed-cbom --require-artifact-impact --require-artifact-incident-context --require-artifact-runtime --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-ca-retirement-controls --require-rollout-probe-receipts
 ```
 
+### Verify a workflow rollout against real Argo CD
+
+The dedicated release-control rollout job exports `argo-rollout.json` in the `trustspan-staged-argo-rollout` artifact. A separate job verifies it with networking disabled. The drill uses two disposable checkout destinations and starts each from its baseline Git revision. It checks that the second remains on its baseline while the first still reports the previous manual bundle. The checkout client submits each order over the observed gateway and reads the order back from the staged ledger. A later dispatch attempt holds when the ledger acknowledgment refers to a different order from the recorded consumer use. Both destinations deploy the approved Git revision after their required checks pass. Offline verification binds each live signed application acknowledgment to the recorded order.
+
+```sh
+node test/control/argo-rollout.mjs verify argo-rollout.json "$SOURCE_COMMIT"
+```
+
+Set `SOURCE_COMMIT` to the full revision recorded by the workflow run. The offline reviewer matches the actual Argo Application revisions, operation IDs, and deployment counts to the signed release journal and the workflow holds. The Kubernetes and Argo operations are real. The manual consumer receipts and checkout ledger use controlled staging inputs. The report preserves the Argo sync state after deployment. A successful rollout receipt and live gateway check establish the applied revision even while resource pruning is pending. [Controlled rollout requirements](must-have-features.md#p1--planned-cryptographic-change) · [Qualification gaps](trust-observability-gap-analysis.md)
+
 ## Verify an alternate trust path offline
 
 The graph alternative fixture binds an independent approval to the affected checkout, the graph edge for the replacement key, the enrolled observer, and one order. The signed rehearsal verifies use of the replacement, rejection of the retired key, and acknowledgment of that order. A different passing order, an unrelated key, missing acknowledgment, and an expired graph each hold the review. Missing probe receipt times hold both the selected observer and an independent required control observer. A fresh approved order clears the receipt hold with its own signed probe and application outcome. An external consumer remains Unknown. [Operator procedure](trust-operations.md#verify-a-rehearsal-with-an-alternate-trust-path)

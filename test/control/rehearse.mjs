@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { digest, nonce, readJson } from '../../src/operator-evidence.mjs';
 import { gitCommit, hash } from '../../src/release-state.mjs';
+import { runOwnedArgoRollout } from './argo-rollout.mjs';
 
 const run = promisify(execFile);
 const [root, destination, ordinal, mode = 'all', selectedTarget] = process.argv.slice(2);
@@ -17,7 +18,7 @@ assert.match(sourceCommit, gitCommit);
 const location = resolve(root);
 const output = resolve(destination);
 mkdirSync(output, { recursive: true });
-const context = 'kind-trustspan-release';
+const context = process.env.TRUSTSPAN_CONTEXT ?? 'kind-trustspan-release';
 const service = 'http://127.0.0.1:' + (process.env.TRUSTSPAN_PORT ?? '8788');
 const reports = [];
 const payload = document => JSON.parse(Buffer.from(document.payload, 'base64url'));
@@ -119,15 +120,65 @@ async function collect(target, policy, phase, revision, adapter, args, workloadG
 const propose = (target, proposal, idem) => request(target, 'operator', '', { target, proposal }, idem);
 const revisionFor = (target, name) => readFileSync(stored(target, name + '.rev'), 'utf8').trim();
 
-async function gatewayObserve(target, workload, variant, phase, omit = false) {
-  await kubectl('-n', target, 'rollout', 'status', 'deployment/' + workload, '--timeout=70s');
-  forward = child('kubectl', ['--context', context, '-n', target, 'port-forward', 'deployment/' + workload,
-    '28444:8444', '29901:9901']);
+async function gatewayObserve(target, workload, variant, phase, omit = false, onObserved) {
+  let forwardTarget = 'deployment/' + workload;
+  if (mode === 'rollout') {
+    const pod = await until('the staged gateway pod for ' + variant, async () => {
+      try {
+        const { stdout } = await kubectl('--request-timeout=8s', '-n', target, 'get', 'pods', '-l', 'app=' + workload, '-o', 'json');
+        return JSON.parse(stdout).items.find(item => !item.metadata.deletionTimestamp &&
+          item.spec.volumes.some(volume => volume.configMap?.name === workload + '-' + variant) &&
+          item.status.conditions?.some(condition => condition.type === 'Ready' && condition.status === 'True'));
+      } catch (error) {
+        if (error.killed || /timeout|deadline exceeded|connection reset by peer/i.test(error.stderr ?? '')) return false;
+        throw error;
+      }
+    }, 120_000);
+    forwardTarget = 'pod/' + pod.metadata.name;
+  } else {
+    await kubectl('-n', target, 'rollout', 'status', 'deployment/' + workload, '--timeout=70s');
+  }
+  const forwardArgs = ['--context', context, '-n', target, 'port-forward', forwardTarget];
+  let gatewayPort = 28444;
+  let adminPort = 29901;
+  let forwarded = '';
+  let diagnostic = '';
+  async function startRolloutForward() {
+    forwarded = '';
+    diagnostic = '';
+    forward = spawn('kubectl', [...forwardArgs, '--address', '127.0.0.1', ':8444', ':9901'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    forward.on('error', error => { diagnostic = error.message; });
+    forward.stdout.on('data', chunk => { forwarded += chunk; });
+    forward.stderr.on('data', chunk => { diagnostic = (diagnostic + chunk).slice(-1200); });
+    await until('the allocated gateway and admin ports', () => {
+      if (forward.exitCode !== null || forward.signalCode) throw new Error('Gateway port-forward ended: ' + diagnostic.trim());
+      gatewayPort = forwarded.match(/Forwarding from 127\.0\.0\.1:(\d+) -> 8444\b/)?.[1];
+      adminPort = forwarded.match(/Forwarding from 127\.0\.0\.1:(\d+) -> 9901\b/)?.[1];
+      return gatewayPort && adminPort;
+    }, 30_000);
+  }
+  async function withGateway(request) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await request(Number(gatewayPort));
+      } catch (error) {
+        const disconnected = forward.exitCode !== null || forward.signalCode ||
+          ['ECONNREFUSED', 'ECONNRESET', 'EPIPE'].includes(error.code);
+        if (attempt === 2 || !disconnected) throw error;
+        await stop(forward);
+        await startRolloutForward();
+      }
+    }
+  }
   try {
+    if (mode === 'rollout') await startRolloutForward();
+    else forward = child('kubectl', [...forwardArgs, '28444:8444', '29901:9901']);
+    const admin = 'http://127.0.0.1:' + adminPort + '/';
     await until('the loopback gateway observer port', async () => {
-      const res = await fetch('http://127.0.0.1:29901/ready', { signal: AbortSignal.timeout(1200) }).catch(() => null);
+      if (mode === 'rollout' && (forward.exitCode !== null || forward.signalCode)) throw new Error('Gateway port-forward ended: ' + diagnostic.trim());
+      const res = await fetch(admin + 'ready', { signal: AbortSignal.timeout(1200) }).catch(() => null);
       return res?.ok;
-    }, 10000);
+    }, mode === 'rollout' ? 30_000 : 10_000);
     const strict = mode === 'rsa';
     if (strict && workload === 'gateway') {
       const app = await application(target);
@@ -135,11 +186,13 @@ async function gatewayObserve(target, workload, variant, phase, omit = false) {
       assert.equal(app.status?.sync?.revision, git(variant), 'The observed live Git revision differs');
     }
     const policy = strict ? 'policies/operator-rsa-retirement.v1.json' : 'policies/operator-gateway.v1.json';
-    return await collect(target, policy, phase, revisionFor(target, variant), 'src/operator-envoy.mjs',
-      ['--endpoint', 'https://127.0.0.1:28444/fixture', '--admin', 'http://127.0.0.1:29901/', '--gateway-ca',
+    const observation = await collect(target, policy, phase, revisionFor(target, variant), 'src/operator-envoy.mjs',
+      ['--endpoint', 'https://127.0.0.1:' + gatewayPort + '/fixture', '--admin', admin, '--gateway-ca',
         stored(target, 'pki/gateway.pem'), '--log-program', 'kubectl', '--log-arg=--context', '--log-arg=' + context,
-        '--log-arg=-n', '--log-arg=' + target, '--log-arg=logs', '--log-arg=--tail=300', '--log-arg=deployment/' + workload,
+        '--log-arg=-n', '--log-arg=' + target, '--log-arg=logs', '--log-arg=--tail=300', '--log-arg=' + forwardTarget,
         ...(omit ? ['--omit-upstream'] : []), ...(strict ? ['--rsa-retirement'] : [])], strict ? git(variant) : undefined);
+    if (onObserved) await onObserved(observation, withGateway);
+    return observation;
   } finally {
     await stop(forward);
     forward = null;
@@ -389,7 +442,7 @@ async function native(target, policy, rejected) {
   }
 }
 
-try {
+async function rehearseReleaseControl() {
   await startCoordinator();
   if (mode === 'all') {
     const target = 'stage-east';
@@ -427,6 +480,17 @@ try {
     java: java?.stderr.split('\n')[0] ?? null, argoCD: '3.5.8',
     kubernetes: JSON.parse(await version('kubectl', ['--context', context, 'version', '-o', 'json'])).serverVersion.gitVersion };
   writeFileSync(join(output, 'matrix.json'), JSON.stringify({ ordinal: Number(ordinal), sourceCommit, reports, continuity, runtime }, null, 2) + '\n');
+}
+
+try {
+  if (mode === 'rollout') {
+    const packet = await runOwnedArgoRollout({ location, source: sourceCommit, observeGateway: gatewayObserve,
+      baselineGit: git('baseline'), candidateGit: git('candidate') });
+    writeFileSync(join(output, 'argo-rollout.json'), JSON.stringify(packet, null, 2) + '\n');
+    console.log('Owned staging verified a manual consumer hold, a held Argo dispatch, and the two-wave rollout.');
+  } else {
+    await rehearseReleaseControl();
+  }
 } finally {
   await stop(forward);
   await stop(coordinator);
