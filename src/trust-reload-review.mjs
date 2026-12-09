@@ -43,6 +43,15 @@ function runtimeCheckpoint(row, context, kind, previousDigest, replacementDigest
     ...(previous && { declaredPrevious: previous.declared }) };
 }
 
+function comparableRuntime(row, context, kind) {
+  const direct = kind === 'consumer-digest' || row.rule.store === 'certificate-pin';
+  return ['loaded', 'exercised'].every(stage => {
+    const { event } = row.stages[stage];
+    return currentConsumerStage(row, stage, context) && event.digest &&
+      (direct || event.bundleMembers || event.digest === row.rule.declaredBundle?.digest);
+  });
+}
+
 export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
   const cohortOutcomes = plan?.schemaVersion === 2;
   requireShape(plan, ['schemaVersion', 'workflow', 'version', 'policy', 'consumer', 'previousDigest', 'replacementDigest',
@@ -159,23 +168,27 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
   const location = (path, observer) => JSON.stringify([path, observer ?? null]);
   const supportGroups = new Map([...oldImpact.matches, ...newImpact.matches].map(match =>
     [location(match.path.id, match.vantage), match.owner?.id ?? null]));
-  const consumerProgress = before.consumers.filter(row =>
-    consumerAssociation(row, plan.previousDigest, beforeContext, kind) ||
-    consumerAssociation(afterById.get(row.rule.id), plan.previousDigest, afterContext, kind))
-    .map(row => {
-      const { id, path, vantage, store, refresh } = row.rule;
-      const currentRow = afterById.get(id);
-      const checkpoint = runtimeCheckpoint(currentRow, assessmentContext, kind, plan.previousDigest, plan.replacementDigest);
-      if (cohortOutcomes) {
-        checkpoint.applicationOutcome = checkpoint.status !== 'replacement-verified' ?
-          { status: 'unverified', reason: 'The replacement needs current load and use evidence' } :
-          health.requiredOutcomes?.[path] ? consumerOutcome(currentRow, health, assessmentContext, scope) :
-            { status: 'not-enrolled', reason: 'The consumer path has no enrolled application outcome' };
-      }
-      return { id, path, observer: vantage, store, refresh, supportGroup: supportGroups.get(location(path, vantage)) ?? null,
-        before: runtimeCheckpoint(row, beforeContext, kind, plan.previousDigest, plan.replacementDigest),
-        after: checkpoint };
-    });
+  const healthOwners = new Map(health?.paths.map(({ path, owner }) => [path.id, owner?.id ?? null]) ?? []);
+  const consumerProgress = before.consumers.flatMap(row => {
+    const { id, path, vantage, store, refresh } = row.rule;
+    const currentRow = afterById.get(id);
+    const linked = consumerAssociation(row, plan.previousDigest, beforeContext, kind) ||
+      consumerAssociation(currentRow, plan.previousDigest, afterContext, kind);
+    if (!linked && (kind === 'consumer-digest' && store === 'certificate-pin' ||
+        comparableRuntime(row, beforeContext, kind) && comparableRuntime(currentRow, assessmentContext, kind))) return [];
+    const checkpoint = runtimeCheckpoint(currentRow, assessmentContext, kind, plan.previousDigest, plan.replacementDigest);
+    if (cohortOutcomes) {
+      checkpoint.applicationOutcome = checkpoint.status !== 'replacement-verified' ?
+        { status: 'unverified', reason: 'The replacement needs current load and use evidence' } :
+        health.requiredOutcomes?.[path] ? consumerOutcome(currentRow, health, assessmentContext, scope) :
+          { status: 'not-enrolled', reason: 'The consumer path has no enrolled application outcome' };
+    }
+    return [{ id, path, observer: vantage, store, refresh,
+      supportGroup: supportGroups.get(location(path, vantage)) ?? healthOwners.get(path) ?? null,
+      ...(!linked && { previousImpact: 'unknown' }),
+      before: runtimeCheckpoint(row, beforeContext, kind, plan.previousDigest, plan.replacementDigest),
+      after: checkpoint }];
+  });
   const ready = consumerProgress.every(row => row.after.status === 'replacement-verified' &&
     (!cohortOutcomes || row.after.applicationOutcome.status === 'passed'));
   const timing = consumerProgress.find(row => row.id === plan.consumer).after.replacementTiming;

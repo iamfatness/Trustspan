@@ -18,7 +18,8 @@ import { TrustOperations } from '../../src/trust-operations.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
 
-const cohortOutcomes = process.argv.includes('--cohort-outcomes');
+const unknownPredecessor = process.argv.includes('--unknown-predecessor');
+const cohortOutcomes = unknownPredecessor || process.argv.includes('--cohort-outcomes');
 const directory = mkdtempSync(join(tmpdir(), 'trustspan-pinned-consumer-'));
 const db = new DatabaseSync(':memory:');
 const servers = [];
@@ -133,7 +134,8 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
   const stillLoaded = verifyReloadReview(plan, awaitingReload, scope);
   assert.equal(stillLoaded.consumerReadiness, 'held');
   assert.equal(stillLoaded.reloadMs, null);
-  assert.ok(stillLoaded.consumerProgress.every(row => row.after.status === 'previous-material-observed'));
+  assert.ok(stillLoaded.consumerProgress.filter(row => row.id !== 'external-pin')
+    .every(row => row.after.status === 'previous-material-observed'));
   clients.forEach(client => client.reload(replacement.fingerprint));
   acknowledge(await checkedOrder(0, 'storefront-order'), 'passed');
   const first = await checkedOrder(1, 'failed-settlement-order');
@@ -152,13 +154,21 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
   const differentOrder = health();
   const states = [failed, pending, { ...pending, workflowHealth: completed }, { ...pending, workflowHealth: differentOrder }]
     .map(evidence => verifyReloadReview(plan, evidence, scope));
-  assert.deepEqual(states.map(state => state.consumerReadiness), ['held', 'held', 'verified', 'held']);
+  assert.deepEqual(states.map(state => state.consumerReadiness), ['held', 'held', unknownPredecessor ? 'held' : 'verified', 'held']);
   assert.deepEqual(states.map(state => state.consumerProgress.find(row => row.id === 'settlement-pin').after.applicationOutcome.status),
     ['failed', 'unverified', 'passed', 'unverified']);
   assert.equal(states[2].consumerProgress.find(row => row.id === 'settlement-pin').after.applicationOutcome.proof.operationSha256,
     order.operationSha256);
-  savePacket('pinned-consumer-cohort-reload', { plan, awaitingReload, failed, pending, completed, differentOrder, expiredHealth });
-  console.log('Verified signed checkout outcomes for both replacement consumers and held on another order.');
+  if (unknownPredecessor) {
+    const unresolved = states[2].consumerProgress.find(row => row.id === 'external-pin');
+    assert.equal(unresolved.previousImpact, 'unknown');
+    assert.equal(unresolved.after.status, 'runtime-unknown');
+    assert.equal(unresolved.supportGroup, 'external');
+  }
+  savePacket('pinned-consumer-cohort-reload', { plan, awaitingReload, failed, pending, completed, differentOrder, expiredHealth,
+    ...(unknownPredecessor && { unknownConsumer: 'external-pin' }) });
+  console.log(unknownPredecessor ? 'Held with Unknown exposure for an enrolled consumer after its peers verified replacement.' :
+    'Verified signed checkout outcomes for both replacement consumers and held on another order.');
 }
 
 try {
@@ -171,15 +181,17 @@ try {
     ci: { id, owner: { id, name }, support: { id, name } } });
   const pinned = downstream('settlement', 'Settlement support');
   const external = downstream('external', 'External partner support');
-  const paths = [[edge, entry, 'configured-entry'], [entry, pinned, 'manual'], ...(!cohortOutcomes ? [[entry, external, 'manual']] : [])]
+  const paths = [[edge, entry, 'configured-entry'], [entry, pinned, 'manual'], ...(!cohortOutcomes || unknownPredecessor ? [[entry, external, 'manual']] : [])]
     .map(([from, to, source]) => ({ id: hash({ from: from.id, to: to.id }), from, to, sources: [source] }));
-  const tracked = (id, path, runtime) => ({ id, path, vantage: null, store: 'certificate-pin', refresh: 'manual',
-    declaredDigest: previous.fingerprint, issuer: runtime ? evidenceKeyId(issuer.publicKey) : null,
+  const tracked = (id, path, runtime, declaredDigest = previous.fingerprint) => ({ id, path, vantage: null,
+    store: 'certificate-pin', refresh: 'manual', ...(declaredDigest && { declaredDigest }),
+    issuer: runtime ? evidenceKeyId(issuer.publicKey) : null,
     distribution: runtime ? evidenceKeyId(distribution.publicKey) : null, runtime: runtime ? evidenceKeyId(runtime.publicKey) : null });
   const consumers = [
     tracked('application-pin', paths[0].id, storefront),
     tracked('settlement-pin', paths[1].id, settlement),
-    ...(!cohortOutcomes ? [tracked('external-pin', paths[2].id, null)] : []),
+    ...(!cohortOutcomes || unknownPredecessor ? [tracked('external-pin', paths[2].id, null,
+      unknownPredecessor ? null : previous.fingerprint)] : []),
   ];
   const discovery = trust.discover(target, { workflows: [{ id: workflowId, name: 'Checkout', entry, edges: paths }], unmatched: [] }, clock);
   const workflow = trust.confirm(target, workflowId, 'fixture-operator', { snapshot: hash(discovery),

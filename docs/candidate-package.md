@@ -293,7 +293,10 @@ The candidate also carries `pinned-cohort-reload.json`. Readiness holds before l
 
 ```sh
 node test/control/verify-cohort-reload.mjs pinned-cohort-reload.json "$(cat SOURCE_COMMIT)"
+node test/control/verify-cohort-reload.mjs unknown-predecessor-reload.json "$(cat SOURCE_COMMIT)"
 ```
+
+The second fixture also enrolls an external consumer without a declared predecessor or current runtime receipts. Both peers verify replacement and signed application recovery. The review keeps the external support group visible and holds on its Unknown exposure and replacement. [Consumer reload acceptance](must-have-features.md#p1--planned-cryptographic-change)
 
 ### Verify manual pin refresh on the installed coordinator
 
