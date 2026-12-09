@@ -6,6 +6,7 @@ import { hash, sha256 } from './release-state.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { sshOperation } from './trust-ssh.mjs';
 import { consumerBundles } from './trust-consumers.mjs';
+import { assertCycloneDxSchema } from './trust-cbom-schema.mjs';
 
 const property = (name, value) => ({ name: 'trustspan:' + name, value: String(value) });
 const conclusiveVerifier = new Set(['accepted', 'denied', 'rejected', 'policy-violation']);
@@ -386,11 +387,10 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
     verifierObserved: verifierChecks.filter(item => conclusiveVerifier.has(item.status)).length,
     releaseRecords: artifactReleases.length, releaseHistoryTruncated: artifactInventory.truncated,
     managedKeySources: reportedManagedKeys.length, managedKeySourcesCurrent: reportedManagedKeys.filter(source => source.coverage === 'current').length };
-  return { coverage, rows, artifactReleases, ...(includePeerReceipts && { mtlsReceipts }),
-    bom: { $schema: 'https://cyclonedx.org/schema/bom-1.6.schema.json', bomFormat: 'CycloneDX',
+  const bom = { $schema: 'https://cyclonedx.org/schema/bom-1.6.schema.json', bomFormat: 'CycloneDX',
     specVersion: '1.6', serialNumber: 'urn:uuid:' + randomUUID(), version: 1,
-    metadata: { timestamp: new Date(now).toISOString(), properties: [property('profile', 'tls-x509'), property('profile', 'signed-verifier'),
-      property('profile', 'signed-artifact-release'), property('target', scope),
+    metadata: { timestamp: new Date(now).toISOString(), properties: [
+      property('profile', 'tls-x509'), property('profile', 'signed-verifier'), property('profile', 'signed-artifact-release'), property('target', scope),
       ...(scoped ? [{ name: workflowScopeProperty, value: workflowScope }] : []),
       ...(tokenSignatures ? [property('profile', 'token-signature')] : []),
       ...(coverage.sshRequired ? [property('profile', 'ssh-access'), property('ssh-required-paths', coverage.sshRequired),
@@ -400,8 +400,11 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       property('observed-verifier-decisions', coverage.verifierObserved), property('artifact-release-records', coverage.releaseRecords),
       property('artifact-release-history-truncated', coverage.releaseHistoryTruncated),
       property('managed-key-sources', coverage.managedKeySources),
-      property('current-managed-key-sources', coverage.managedKeySourcesCurrent)] },
-    components: [...components.values()], services, dependencies: [...dependencies].map(([ref, values]) => ({ ref, dependsOn: [...values] })) } };
+      property('current-managed-key-sources', coverage.managedKeySourcesCurrent),
+    ] },
+    components: [...components.values()], services, dependencies: [...dependencies].map(([ref, values]) => ({ ref, dependsOn: [...values] })) };
+  assertCycloneDxSchema(bom);
+  return { coverage, rows, artifactReleases, ...(includePeerReceipts && { mtlsReceipts }), bom };
 }
 
 export function signCbom(bom, scope, mtlsReceipts, coordinatorBuild, { workflowHealthSha256 } = {}) {
@@ -419,6 +422,7 @@ export function verifyCbom(payload, scope) {
   assert.equal(payload.environment, scope.selected.environment);
   assert.equal(bom.bomFormat, 'CycloneDX');
   assert.equal(bom.specVersion, '1.6');
+  assertCycloneDxSchema(bom);
   assert.equal(bom.metadata.timestamp, payload.at);
   const metadata = new Map(bom.metadata.properties.map(({ name, value }) => [name, value]));
   assert.equal(metadata.get('trustspan:target'), payload.targetSha256);
