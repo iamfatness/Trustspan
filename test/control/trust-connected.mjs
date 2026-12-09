@@ -113,6 +113,7 @@ const controlGrant = seal({ ...checkoutGrant, credentialSha256: hash('fixture-co
 const retiredGrantDigest = hash('fixture-original-grant');
 const revokedGrants = new Set();
 let paymentsSupport = 'payments operations';
+let ambiguousPaymentsCi = false;
 let rejectPaymentsNotice = false;
 const receipts = [];
 const routedReceipts = [];
@@ -257,7 +258,7 @@ try {
           [{ parent: reference('payments'), child: reference('settlement'), type: reference('depends') },
             { parent: reference('order-gateway'), child: reference('control-partner'), type: reference('depends') }] :
           [ci('checkout', 'SERVICE-checkout', 'checkout operations'),
-            ci('payments', 'SERVICE-payments', paymentsSupport), ci('settlement', '', 'settlement operations'),
+            ci('payments', 'SERVICE-payments', paymentsSupport), ci('settlement', ambiguousPaymentsCi ? 'SERVICE-payments' : '', 'settlement operations'),
             ci('order-gateway', partnerIngress, 'order operations'), ci('trading-partner', 'SERVICE-partner', 'partner on-call'),
             ci('control-partner', 'SERVICE-control-partner', 'control on-call'), ci('order-intake', 'SERVICE-order-intake', 'order operations')];
         return send({ result: records });
@@ -529,6 +530,31 @@ try {
     return view.snapshot.unmatched.some(item => item.id === 'SERVICE-payments' && item.reason === 'missing-owner-or-support') &&
       path?.ownerSource === 'workflow-fallback' && path.owner.id === ciId('checkout operations');
   });
+  async function paymentsDependency() {
+    return until('signed payments dependency query', async () => {
+      const graph = await (await setup('graph?workflow=checkout', 'operator')).json();
+      const response = await setup('graph-impact?workflow=checkout', 'operator', {
+        revision: graph.revision, subject: graph.root, direction: 'dependencies', action: 'rotate',
+      });
+      if (response.status === 409) return null;
+      assert.equal(response.status, 200);
+      const { evidence } = await response.json();
+      const reviewed = verifyTrustExport(evidence, 'trust-graph-impact', evidenceScope);
+      const { payload } = openSignedEnvelope(evidence, 'trust-graph-impact', [evidenceScope.coordinator]);
+      const payment = payload.result.matches.find(match => match.node.kind === 'service' && match.node.ref === payments.to.id);
+      assert.ok(payment);
+      return { payment, gaps: reviewed.ownershipGaps ?? [] };
+    });
+  }
+  async function verifyPaymentsFallback(reason) {
+    const { payment, gaps } = await paymentsDependency();
+    assert.equal(payment.node.owner, null);
+    assert.equal(payment.node.ownershipIssue, reason);
+    assert.equal(payment.ownerSource, 'workflow');
+    assert.equal(payment.owner.id, ciId('checkout operations'));
+    assert.ok(gaps.some(gap => gap.node === payment.node.id && gap.source === 'ServiceNow ownership'));
+  }
+  await verifyPaymentsFallback('missing-owner-or-support');
   for (let i = 0; i < 2; i++) {
     await delay(5);
     await postProbe(payments.id, { url: badOrigin });
@@ -685,11 +711,25 @@ try {
   assert.deepEqual(fallbackOwners.map(item => [item.path, item.group.id, item.source]),
     [[payments.id, ciId('checkout operations'), 'workflow-fallback']]);
   paymentsSupport = 'payments on-call';
+  ambiguousPaymentsCi = true;
+  await api('/discover', {});
+  await until('ambiguous ServiceNow ownership', async () => {
+    const view = await api('');
+    const payment = view.workflows[0].health.paths.find(item => item.path.id === payments.id);
+    return payment?.ownershipIssue === 'ambiguous-ci' && payment.ownerSource === 'workflow-fallback';
+  });
+  await verifyPaymentsFallback('ambiguous-ci');
+  ambiguousPaymentsCi = false;
   await api('/discover', {});
   await until('restored payments support group', async () => {
     const view = await api('');
     return view.workflows[0].health.paths.find(item => item.path.id === payments.id)?.owner?.name === paymentsSupport;
   });
+  const restoredPayments = await paymentsDependency();
+  assert.equal(restoredPayments.payment.ownerSource, 'node');
+  assert.equal(restoredPayments.payment.owner.id, ciId(paymentsSupport));
+  assert.equal(restoredPayments.payment.node.ownershipIssue, undefined);
+  assert.ok(!restoredPayments.gaps.some(gap => gap.node === restoredPayments.payment.node.id));
   rejectPaymentsNotice = true;
   for (let attempt = 0; attempt < 2; attempt++) {
     await delay(5);
