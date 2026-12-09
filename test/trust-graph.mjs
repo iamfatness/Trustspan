@@ -373,15 +373,25 @@ const returnsWithTls = trust.confirm(target, second.id, 'operator', { snapshot: 
   requiredPaths: [returnsPath.id], successCriterion: 'Accept the return request', maxAgeSeconds: 180,
   vantages: { [returnsPath.id]: [{ id: 'west-client', signer: evidenceKeyId(observer.publicKey), endpoint: returnsEndpoint }] } }, targetAt);
 trust.monitor(target, second.id, 'operator', { version: returnsWithTls.version, policy }, targetAt);
-trust.observe(target, workflow.id, seal({ ...observation, observedAt: new Date(targetAt).toISOString() }, observer.privateKey), targetAt);
+const checkoutCa = hash('Checkout trust anchor');
+const alternateCa = hash('Independent returns trust anchor');
+trust.observe(target, workflow.id, seal({ ...observation, observedAt: at(188_000),
+  endpoint: { hostname: 'checkout.example.test', port: 443 }, transport: { ...observation.transport, trustAnchorSha256: checkoutCa },
+}, observer.privateKey), targetAt);
 function targetRsa(at) {
   const graphView = graph.view(target, workflow.id, at);
   const rsa = graphView.nodes.find(node => node.ref === 'server-public-key:rsa:2048');
   return graph.report(target, workflow.id, { revision: graphView.revision, subject: rsa.id,
     direction: 'consumers', action: 'change-policy', scope: 'target' }, at);
 }
+function targetCertificate(ref, now) {
+  const view = graph.view(target, workflow.id, now);
+  const certificate = view.nodes.find(node => node.kind === 'certificate' && node.ref === ref);
+  return graph.report(target, workflow.id, { revision: view.revision, subject: certificate.id,
+    direction: 'consumers', action: 'revoke', scope: 'target' }, now);
+}
 const missingTls = targetRsa(targetAt);
-const verifyTargetTls = report => verifyTrustExport(report.evidence, 'trust-target-graph-impact', scope);
+const verifyTargetTls = (report, now = Date.now()) => verifyTrustExport(report.evidence, 'trust-target-graph-impact', scope, new Map(), now);
 const verifiedMissingTls = verifyTargetTls(missingTls);
 assert.equal(verifiedMissingTls.scanned, 2);
 assert.equal(verifiedMissingTls.matched, 1);
@@ -393,6 +403,17 @@ assert.deepEqual(unobservedReturns.owner, owner);
 assert.deepEqual(unobservedReturns.gaps, [{ node: hash({ kind: 'service', ref: returns.id }), path: returnsPath.id,
   vantage: 'west-client', at: null, evidenceSha256: null, reason: 'No current accepted TLS observation' }]);
 assert.deepEqual(missingTls.coverageWorkflows[0].gaps, unobservedReturns.gaps);
+const missingCa = targetCertificate(checkoutCa, targetAt);
+const missingCaReview = verifyTargetTls(missingCa);
+assert.equal(missingCaReview.matched, 1);
+assert.equal(missingCaReview.affectedWorkflows, 1);
+assert.deepEqual(missingCaReview.coverageWorkflows, [unobservedReturns]);
+assert.deepEqual(missingCa.coverageWorkflows[0].gaps, unobservedReturns.gaps);
+assert.equal(verifyTargetTls(targetCertificate(observation.identitySha256, targetAt)).coverageWorkflows, undefined);
+const removedCaCoverage = openSignedEnvelope(missingCa.evidence, 'trust-target-graph-impact', [scope.coordinator]).payload;
+removedCaCoverage.coverageRecords = [];
+assert.throws(() => verifyTrustExport(seal(removedCaCoverage, coordinator.privateKey), 'trust-target-graph-impact', scope),
+  /Query measurement differs from the signed graph scope/);
 const coverageRemoved = openSignedEnvelope(missingTls.evidence, 'trust-target-graph-impact', [scope.coordinator]).payload;
 coverageRemoved.coverageRecords = [];
 assert.throws(() => verifyTrustExport(seal(coverageRemoved, coordinator.privateKey), 'trust-target-graph-impact', scope),
@@ -410,6 +431,33 @@ trust.observe(target, second.id, seal({ ...returnsProbe, observedAt: at(188_002)
 const observedDifferentTls = targetRsa(targetAt + 2);
 assert.deepEqual(verifyTargetTls(observedDifferentTls).coverageWorkflows, []);
 assert.equal(verifyTargetTls(observedDifferentTls).affectedWorkflows, 1);
+const unknownCa = targetCertificate(checkoutCa, targetAt + 2);
+const [unattributedReturns] = verifyTargetTls(unknownCa).coverageWorkflows;
+assert.equal(unattributedReturns.workflow, second.id);
+assert.equal(unattributedReturns.gaps[0].reason, 'The signed probe did not identify the TLS trust anchor');
+assert.equal(unattributedReturns.gaps[0].at, at(188_002));
+const returnedCa = (ca, offset) => trust.observe(target, second.id, seal({ ...returnsProbe,
+  observedAt: at(offset), transport: { ...returnsProbe.transport, trustAnchorSha256: ca },
+}, observer.privateKey), start + offset);
+returnedCa(alternateCa, 188_003);
+const differentCa = targetCertificate(checkoutCa, targetAt + 3);
+assert.deepEqual(verifyTargetTls(differentCa).coverageWorkflows, []);
+const expiredCa = targetCertificate(checkoutCa, targetAt + 180_004);
+const expiredReturns = verifyTargetTls(expiredCa, targetAt + 180_004).coverageWorkflows.find(item => item.workflow === second.id);
+assert.equal(expiredReturns.gaps[0].reason, 'No current accepted TLS observation');
+assert.equal(expiredReturns.gaps[0].at, at(188_003));
+returnedCa(checkoutCa, 188_004);
+const matchingCa = targetCertificate(checkoutCa, targetAt + 4);
+assert.deepEqual(verifyTargetTls(matchingCa).coverageWorkflows, []);
+assert.equal(verifyTargetTls(matchingCa).affectedWorkflows, 2);
+const returnsDirectory = { hostname: 'directory.returns.example.test', port: 3269, operation: 'ldaps-root-dse' };
+const directoryEnrollment = trust.confirm(target, second.id, 'operator', { snapshot: hash(trust.snapshot(target)),
+  requiredPaths: [returnsPath.id], successCriterion: 'Read the directory root DSE', maxAgeSeconds: 180,
+  vantages: { [returnsPath.id]: [{ id: 'west-client', signer: evidenceKeyId(observer.publicKey), endpoint: returnsDirectory }] },
+}, targetAt + 5);
+trust.monitor(target, second.id, 'operator', { version: directoryEnrollment.version, policy }, targetAt + 5);
+const missingLdapsCa = targetCertificate(checkoutCa, targetAt + 5);
+assert.deepEqual(verifyTargetTls(missingLdapsCa).coverageWorkflows[0].gaps, unobservedReturns.gaps);
 
 const delegated = 'delegated-checkout';
 const delegatedEntry = { id: 'entry:' + delegated, name: 'Delegated checkout' };
@@ -496,9 +544,12 @@ if (process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE) {
 }
 if (process.env.TRUSTSPAN_GRAPH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_GRAPH_EVIDENCE, JSON.stringify({
   scope: 'Synthetic checkout service, queue, workload identity, federation verifier and partner graph',
-  verification, study: study.evidence, acrossWorkflows: targetStudy.evidence, partialSource: after.evidence,
+  evidenceClass: 'fixture', sourceRevision: process.env.GITHUB_SHA ?? null, verification,
+  study: study.evidence, acrossWorkflows: targetStudy.evidence, partialSource: after.evidence,
   algorithmQueries, incompleteTls: incompleteQuery.evidence,
   missingTls: missingTls.evidence, unknownRsaSize: unknownRsaSize.evidence, observedDifferentTls: observedDifferentTls.evidence,
+  missingCa: missingCa.evidence, unknownCa: unknownCa.evidence, differentCa: differentCa.evidence,
+  matchingCa: matchingCa.evidence, missingLdapsCa: missingLdapsCa.evidence,
 }, null, 2) + '\n');
 db.close();
 console.log('Verified typed trust relationships, scoped authorities, cycle-safe impact, alternative keys, external coverage gaps, distinct TLS algorithm uses, and source refresh.');
