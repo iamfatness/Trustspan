@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, releaseId, requireShape, sha256, validateApproval } from './release-state.mjs';
-import { verifiedRetirement } from './trust-vantages.mjs';
+import { pathChecks, validateRetiredCaControls, verifiedRetirement } from './trust-vantages.mjs';
 import { consumerOutcomeBlocker, consumerTargets } from './trust-consumers.mjs';
-import { compliantRotationLive, exceptionRequest, orderRequest, RotationApprovals, rotationExposures, verifyRotationAuthorization } from './trust-emergency.mjs';
+import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest, RotationApprovals, rotationExposures,
+  verifyRotationAuthorization } from './trust-emergency.mjs';
 
 const parsed = row => row ? JSON.parse(row.document) : null;
 
@@ -32,16 +33,19 @@ export class TrustRollouts {
 
   create(target, workflowId, principal, input, now = Date.now()) {
     requireShape(input, ['version', 'policy', 'since', 'waves', 'retiredIdentity',
-      ...['consumerTargets', 'waveConsumerTargets', 'emergency', 'requireConsumerOutcomes'].filter(field => Object.hasOwn(input, field))]);
+      ...['consumerTargets', 'waveConsumerTargets', 'waveRetiredCaControls', 'emergency', 'requireConsumerOutcomes']
+        .filter(field => Object.hasOwn(input, field))]);
     assert.match(input.policy, sha256);
     if (input.retiredIdentity !== null) assert.match(input.retiredIdentity, sha256);
     const start = Date.parse(input.since);
     assert.ok(Number.isFinite(start) && new Date(start).toISOString() === input.since && start <= now, 'Invalid rehearsal start time');
     assert.ok(Array.isArray(input.waves) && input.waves.length > 0 && input.waves.length <= 20 &&
       input.waves.every(id => releaseId.test(id)) && new Set(input.waves).size === input.waves.length, 'Provide distinct release IDs in wave order');
-    const { requireConsumerOutcomes } = input;
+    const { requireConsumerOutcomes, waveRetiredCaControls } = input;
     assert.ok(requireConsumerOutcomes === undefined || requireConsumerOutcomes === true, 'Consumer outcomes must be explicitly required');
-    const scopedWaves = (input.waves.length > 1 || requireConsumerOutcomes) && input.emergency === undefined;
+    assert.ok(waveRetiredCaControls === undefined || (waveRetiredCaControls && typeof waveRetiredCaControls === 'object' &&
+      !Array.isArray(waveRetiredCaControls) && input.retiredIdentity !== null), 'CA retirement controls require per-wave approvals and a retired CA');
+    const scopedWaves = (input.waves.length > 1 || requireConsumerOutcomes || waveRetiredCaControls) && input.emergency === undefined;
     assert.ok(input.waveConsumerTargets === undefined || (input.waves.length > 1 && scopedWaves && input.consumerTargets === undefined),
       'Choose per-target replacement digests for a planned multi-target rollout');
     return this.trust.transaction(() => {
@@ -99,6 +103,16 @@ export class TrustRollouts {
             retiredIdentity: input.retiredIdentity, consumerTargets: replacements };
         }
         const binding = rotation ?? workflowBinding;
+        if (waveRetiredCaControls) {
+          const retiredCaControls = waveRetiredCaControls[history.state.target];
+          const controls = validateRetiredCaControls(retiredCaControls, binding.retiredIdentity);
+          const enrolled = this.trust.workflow(history.state.target, workflowId);
+          const pairs = enrolled.paths.flatMap(path => (enrolled.vantages?.[path.id] ?? [null]).map(observer =>
+            JSON.stringify([path.id, observer?.id ?? null])));
+          assert.ok(controls.size === pairs.length && pairs.every(pair => controls.has(pair)),
+            'Approve CA retirement controls for every required path and observer in ' + history.state.target);
+          binding.retiredCaControls = retiredCaControls;
+        }
         if (requireConsumerOutcomes) {
           const enrolled = this.trust.workflow(history.state.target, workflowId);
           assert.ok(Object.keys(binding.consumerTargets).length && enrolled.consumers.every(rule =>
@@ -111,6 +125,7 @@ export class TrustRollouts {
       });
       assert.equal(new Set(waves.map(wave => wave.target)).size, waves.length, 'Use one release per enrolled target');
       if (input.waveConsumerTargets !== undefined) requireShape(input.waveConsumerTargets, waves.map(wave => wave.target));
+      if (waveRetiredCaControls) requireShape(waveRetiredCaControls, waves.map(wave => wave.target));
       const plan = { id, scope: hashOfScope, target, workflowId, version: input.version,
         policy: input.policy, since: input.since, retiredIdentity: input.retiredIdentity, waves,
         ...(targets && { consumerTargets: targets }),
@@ -231,24 +246,32 @@ export class TrustRollouts {
   }
 
   #destinationGate(plan, position, now, capture) {
+    const wave = plan.waves[position];
+    const binding = wave.rotation ?? wave.workflowBinding;
+    let approvedCaControl;
+    if (binding.retiredCaControls) {
+      const at = new Date(now).toISOString();
+      const request = caControlRequest(plan, wave);
+      approvedCaControl = this.rotationApprovals.current(request, at);
+      assert.ok(approvedCaControl, 'Rollout held: an independent, current CA control approval is required for ' + wave.target);
+      verifyRotationAuthorization(approvedCaControl, request, this.trust.scope(plan.target), at);
+    }
     const preceding = plan.waves.slice(0, position).map(wave => {
       const history = this.store.read(wave.id);
       assert.equal(history.state.status, 'verified', 'Rollout held: complete or recover the preceding wave');
-      const retired = (wave.rotation ?? wave.workflowBinding).retiredIdentity;
+      const binding = wave.rotation ?? wave.workflowBinding;
       const proof = this.#waveProof(plan, wave, 'live', history.timeline.at(-1).at, now, capture);
-      assert.ok(compliantRotationLive(proof, retired), 'Rollout held: ' + wave.target +
-        (retired === null ? ' needs current live replacement evidence' : ' needs current live replacement and retired-identity rejection'));
+      assert.ok(compliantRotationLive(proof, binding), 'Rollout held: ' + wave.target +
+        (binding.retiredIdentity === null ? ' needs current live replacement evidence' : ' needs current live replacement and retired-identity rejection'));
       this.#assertConsumerOutcomes(plan, proof);
       return proof;
     });
-    const wave = plan.waves[position];
     const since = (plan.recoveries ?? []).filter(item => item.position === position)
       .reduce((latest, item) => item.recoveredAt > latest ? item.recoveredAt : latest, plan.since);
     const shadow = this.#waveProof(plan, wave, 'rehearsal', since, now, capture);
     assert.equal(shadow.evidence.state, 'healthy', 'Rollout held: ' + wave.target + ' needs passing shadow checks on every required path');
     this.#assertConsumerOutcomes(plan, shadow);
-    const retired = (wave.rotation ?? wave.workflowBinding).retiredIdentity;
-    if (retired !== null) assert.ok(verifiedRetirement(shadow.evidence.paths, retired),
+    if (binding.retiredIdentity !== null) assert.ok(verifiedRetirement(shadow.evidence.paths, binding.retiredIdentity, binding.retiredCaControls),
       'Rollout held: ' + wave.target + ' must reject the scoped retired identity in rehearsal');
     const workflow = this.trust.workflow(wave.target, plan.workflowId);
     let baseline = null;
@@ -257,14 +280,22 @@ export class TrustRollouts {
       assert.equal(evidence.state, 'healthy', 'Rollout held: ' + wave.target + ' has unhealthy or unverified live paths');
       baseline = { ...shadow, lane: 'live', policy: workflow.policy, since: workflow.monitoringSince, evidence, consumerProof: null };
     }
-    return { shadow, preceding, baseline };
+    return { shadow, preceding, baseline, ...(approvedCaControl && { approvedCaControl }) };
   }
 
   rotationRequest(id, principal, type, now = Date.now()) {
     const plan = this.read(id, principal);
-    assert.ok(plan.emergency, 'This is a standard rollout');
     const position = plan.waves.findIndex(wave => this.store.read(wave.id).state.status !== 'verified');
-    assert.ok(position >= 0, 'All emergency waves have been deployed');
+    assert.ok(position >= 0, 'All waves have been deployed');
+    if (type === 'ca-control') {
+      const wave = plan.waves[position];
+      const release = this.store.read(wave.id).state;
+      assert.ok(release.status === 'approved' || (release.status === 'deploying' && release.intent?.direction === 'promotion' &&
+        !this.db.prepare('SELECT 1 FROM trust_wave_dispatches WHERE release_id=?').get(wave.id)),
+      'Approve the CA control for the next wave before dispatch');
+      return caControlRequest(plan, wave);
+    }
+    assert.ok(plan.emergency, 'This is a standard rollout');
     if (type === 'order') return orderRequest(plan);
     assert.equal(type, 'exception', 'Choose the emergency request type');
     assert.equal(this.store.read(plan.waves[position].id).state.status, 'approved', 'Only the next approved wave can have an exception');
@@ -275,10 +306,10 @@ export class TrustRollouts {
   authorizeRotation(id, principal, document, now = Date.now()) {
     return this.trust.transaction(() => {
       const plan = this.read(id, principal);
-      assert.ok(plan.emergency && principal.role === 'approver' && principal.id !== plan.actor, 'Independent approver access is required');
+      assert.ok(principal.role === 'approver' && principal.id !== plan.actor, 'Independent approver access is required');
       const scope = this.trust.scope(plan.target);
       const { payload, signer } = openSignedEnvelope(document, 'trust-rotation-authorization', scope.trust.approvalKeys);
-      assert.equal(signer, principal.approvalKeyId, 'Emergency authorization was signed by a different approver');
+      assert.equal(signer, principal.approvalKeyId, 'Rotation authorization was signed by a different approver');
       const request = this.rotationRequest(id, principal, payload.request.type, now);
       const at = new Date(now).toISOString();
       const record = { actor: principal.id, receivedAt: at, document };
@@ -373,6 +404,9 @@ export class TrustRollouts {
     const lane = 'rehearsal';
     const evidence = this.trust.evaluate(plan.target, workflow, plan.policy, now, since, lane);
     assert.equal(evidence.state, 'healthy', 'Rollout held: fresh passing workflow evidence is required for each path');
+    assert.ok(plan.retiredIdentity === null || !evidence.paths.some(item => pathChecks(item).some(check =>
+      check.retirement?.identitySha256 === plan.retiredIdentity && check.retirement.anchorControl)),
+    'Rollout held: typed CA retirement requires approved controls in a scoped wave');
     if (workflow.policy && workflow.policy !== plan.policy) {
       const health = this.trust.evaluate(plan.target, workflow, workflow.policy, now, workflow.monitoringSince);
       assert.equal(health.state, 'healthy', 'Rollout held: the live workflow is unhealthy or unverified');
@@ -435,12 +469,12 @@ export class TrustRollouts {
         if (plan.emergency) {
           rotationLive = plan.waves.map((wave, index) => this.#waveProof(plan, wave, 'live', histories[index].timeline.at(-1).at, now, includeEvidence));
           const blockedOutcome = rotationLive.map(proof => this.#consumerOutcomeBlocker(plan, proof)).find(Boolean);
-          retired = !blockedOutcome && rotationLive.every((proof, index) => compliantRotationLive(proof, plan.waves[index].rotation.retiredIdentity));
+          retired = !blockedOutcome && rotationLive.every((proof, index) => compliantRotationLive(proof, plan.waves[index].rotation));
           if (retired) status = 'verified';
           else blockedReason = blockedOutcome ?? 'Fresh replacement and retired-identity rejection are required in every wave target';
         } else if (plan.waves[0].workflowBinding) {
           waveLive = plan.waves.map((wave, index) => this.#waveProof(plan, wave, 'live', histories[index].timeline.at(-1).at, now, includeEvidence));
-          const blocked = waveLive.find((proof, index) => !compliantRotationLive(proof, plan.waves[index].workflowBinding.retiredIdentity));
+          const blocked = waveLive.find((proof, index) => !compliantRotationLive(proof, plan.waves[index].workflowBinding));
           const blockedOutcome = waveLive.map(proof => this.#consumerOutcomeBlocker(plan, proof)).find(Boolean);
           if (blocked || blockedOutcome) blockedReason = blockedOutcome ?? 'Fresh post-cutover evidence is required in ' + blocked.target;
           else {

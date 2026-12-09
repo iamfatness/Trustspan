@@ -7,12 +7,21 @@ import { verifiedRetirement } from './trust-vantages.mjs';
 
 const time = value => new Date(value).toISOString();
 const validTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) && time(Date.parse(value)) === value;
-const maxMinutes = { order: 1440, exception: 15 };
+const maxMinutes = { order: 1440, exception: 15, 'ca-control': 1440 };
 
 export function orderRequest(plan) {
   return { type: 'order', rollout: plan.id, workflow: plan.workflowId, targetSha256: plan.scope, since: plan.since,
     ...(plan.requireConsumerOutcomes && { requireConsumerOutcomes: true }),
     order: plan.waves.map(wave => ({ target: wave.target, ...wave.rotation })) };
+}
+
+export function caControlRequest(plan, wave) {
+  const binding = wave.rotation ?? wave.workflowBinding;
+  assert.ok(binding?.retiredCaControls, 'This wave has no retirement controls to approve');
+  return { type: 'ca-control', rollout: plan.id, workflow: plan.workflowId, targetSha256: plan.scope,
+    release: wave.id, proposalSha256: wave.proposalSha256,
+    destination: { target: wave.target, targetSha256: binding.targetSha256, version: binding.version, policy: binding.policy,
+      retiredIdentity: binding.retiredIdentity, retiredCaControls: binding.retiredCaControls } };
 }
 
 export function rotationExposures(rows) {
@@ -36,7 +45,7 @@ export function exceptionRequest(plan, wave, proof) {
 }
 
 function authorization(request, reason, approvedAt, expiresAt) {
-  assert.ok(Object.hasOwn(maxMinutes, request.type), 'Choose an emergency order or exception');
+  assert.ok(Object.hasOwn(maxMinutes, request.type), 'Choose a rotation order, exception, or CA control approval');
   assert.match(request.rollout, sha256);
   assert.match(request.targetSha256, sha256);
   assert.match(request.workflow, identifier);
@@ -55,14 +64,16 @@ export function verifyRotationAuthorization(record, expected, scope, at) {
   requireShape(record, ['actor', 'receivedAt', 'document']);
   assert.match(record.actor, identifier);
   const { payload, signer } = openSignedEnvelope(record.document, 'trust-rotation-authorization', scope.trust.approvalKeys);
-  assert.deepEqual(payload, authorization(expected, payload.reason, payload.approvedAt, payload.expiresAt), 'Approval is for different emergency scope or exposure');
+  assert.deepEqual(payload, authorization(expected, payload.reason, payload.approvedAt, payload.expiresAt),
+    expected.type === 'ca-control' ? 'Approval is for a different CA control or release' : 'Approval is for different emergency scope or exposure');
   assert.ok(validTime(record.receivedAt) && payload.approvedAt <= record.receivedAt && record.receivedAt <= at &&
     at < payload.expiresAt, 'Emergency approval expired or was not available at the decision time');
   return { signer, expiresAt: payload.expiresAt, reason: payload.reason };
 }
 
-export function compliantRotationLive(proof, retiredIdentity) {
-  return proof.evidence.state === 'healthy' && (retiredIdentity === null || verifiedRetirement(proof.evidence.paths, retiredIdentity)) &&
+export function compliantRotationLive(proof, { retiredIdentity, retiredCaControls }) {
+  return proof.evidence.state === 'healthy' &&
+    (retiredIdentity === null || verifiedRetirement(proof.evidence.paths, retiredIdentity, retiredCaControls)) &&
     (!proof.consumerProof || proof.consumerProof.every(row => row.status === 'ready'));
 }
 
