@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { isIP } from 'node:net';
 import { evidenceKeyId } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { ldapsEndpoint } from './trust-ldaps.mjs';
+import { ldapsEndpoint, ldapsOperation } from './trust-ldaps.mjs';
 import { sshOperation, validateSshEndpointPin } from './trust-ssh.mjs';
 
 export function httpsProbeUrl(value) {
@@ -36,6 +36,15 @@ export function verifyHttpsEndpointPin(probe, signer, location) {
     'Use the enrolled HTTPS observer and endpoint for the required path');
   validateHttpsEndpointPin(location.endpoint);
   assert.deepEqual(probe.endpoint, location.endpoint, 'Probe must use the enrolled HTTPS endpoint and request target');
+}
+
+export function verifyLdapsAnchorEnrollment(probe, signer, location) {
+  if (probe.endpoint?.operation !== ldapsOperation || !probe.transport?.trustAnchorSha256) return;
+  assert.ok(location?.endpoint?.operation === ldapsOperation && location.id === probe.vantage && location.signer === signer,
+    'Use the enrolled LDAPS observer and endpoint for TLS anchor evidence');
+  const { hostname, port } = location.endpoint;
+  assert.deepEqual(location.endpoint, ldapsEndpoint('ldaps://' + hostname + ':' + port), 'Use the exact enrolled LDAPS endpoint');
+  assert.deepEqual(probe.endpoint, location.endpoint, 'Probe must use the enrolled LDAPS endpoint');
 }
 
 export function validateVantages(value, paths, evidenceKeys) {

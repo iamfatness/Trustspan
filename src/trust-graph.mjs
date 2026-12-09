@@ -4,7 +4,8 @@ import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs
 import { verifyReleaseExport } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { validateTlsAnchorObservation } from './trust-bundles.mjs';
-import { hasHttpsEndpointPin, pathChecks, validateVantages, verifyHttpsEndpointPin } from './trust-vantages.mjs';
+import { hasHttpsEndpointPin, pathChecks, validateVantages, verifyHttpsEndpointPin, verifyLdapsAnchorEnrollment } from './trust-vantages.mjs';
+import { ldapsOperation } from './trust-ldaps.mjs';
 import { evaluateDecision, matchDecisionRule, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { matchConsumer, validateConsumerEvidence } from './trust-consumers.mjs';
 import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
@@ -651,10 +652,13 @@ export class TrustGraph {
     const nodeIds = new Set([rootId, ...selected.flatMap(edge => [edge.from, edge.to])]);
     const httpsLocations = Object.fromEntries(Object.entries(workflow.vantages ?? {})
       .filter(([, locations]) => hasHttpsEndpointPin(locations[0]?.endpoint)));
+    const ldapsLocations = Object.fromEntries(Object.entries(workflow.vantages ?? {})
+      .filter(([, locations]) => locations[0]?.endpoint?.operation === ldapsOperation));
     const algorithmGaps = tlsAlgorithmGaps(selected, httpsLocations, reference => clientObservations.get(reference));
     const published = { targetSha256: context.targetSha256, workflow: id, version: workflow.version, policy: context.policy, root: rootId,
       maxAgeSeconds: workflow.maxAgeSeconds, monitoringSince: workflow.monitoringSince ?? null,
       ...(Object.keys(httpsLocations).length && { requiredHttpsLocations: httpsLocations }),
+      ...(Object.keys(ldapsLocations).length && { requiredLdapsLocations: ldapsLocations }),
       ...(Object.keys(delegatedEnrollments).length && { delegatedEnrollments }),
       ...(topology.connectorOriginSha256 && { connectorOriginSha256: topology.connectorOriginSha256 }),
       ...(traceCoverage && { traceCoverage }),
@@ -827,6 +831,13 @@ export function verifyGraphImpact(payload, scope) {
   validateVantages(httpsLocations, httpsPaths.map(id => ({ id })), scope.trust.evidenceKeys);
   assert.ok(Object.values(httpsLocations).flat().every(location => hasHttpsEndpointPin(location.endpoint)),
     'Graph HTTPS enrollments must pin the request target');
+  const ldapsLocations = graph.requiredLdapsLocations ?? {};
+  const ldapsPaths = Object.keys(ldapsLocations);
+  assert.ok(ldapsPaths.length <= 100 && ldapsPaths.every(path => sha256.test(path) && !Object.hasOwn(httpsLocations, path)),
+    'Invalid graph LDAPS enrollment paths');
+  validateVantages(ldapsLocations, ldapsPaths.map(id => ({ id })), scope.trust.evidenceKeys);
+  assert.ok(Object.values(ldapsLocations).flat().every(location => location.endpoint?.operation === ldapsOperation),
+    'Graph LDAPS enrollments must pin the directory endpoint');
   const delegatedEnrollments = graph.delegatedEnrollments ?? {};
   assert.ok(typeof delegatedEnrollments === 'object' && !Array.isArray(delegatedEnrollments), 'Invalid delegated graph enrollments');
   const delegatedPaths = Object.entries(delegatedEnrollments);
@@ -918,6 +929,8 @@ export function verifyGraphImpact(payload, scope) {
     const location = locations?.find(item => item.id === parsed.payload.vantage);
     verifyHttpsEndpointPin(parsed.payload, parsed.signer, location ?? locations?.[0]);
     validateTlsAnchorObservation(parsed.payload);
+    verifyLdapsAnchorEnrollment(parsed.payload, parsed.signer,
+      ldapsLocations[parsed.payload.path]?.find(item => item.id === parsed.payload.vantage));
     return parsed.payload;
   }
   function probeCurrent(check) {

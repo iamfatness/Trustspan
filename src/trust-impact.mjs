@@ -3,6 +3,7 @@ import { seal } from './operator-evidence.mjs';
 import { hash, requireShape, sha256 } from './release-state.mjs';
 import { hasHttpsEndpointPin, pathChecks } from './trust-vantages.mjs';
 import { consumerAssociation } from './trust-consumers.mjs';
+import { ldapsOperation } from './trust-ldaps.mjs';
 
 const types = ['certificate', 'credential', 'consumer-digest', 'dns', 'service'];
 
@@ -168,12 +169,14 @@ export function assessImpact(map, confirmed, input, now = Date.now(), runtime = 
         const observed = direct && chain.fromEntry;
         const confidence = observed ? 'observed' : runtimeAssociations.length && chain.fromEntry ? 'runtime-observed' :
           consumerAssociations.some(item => item.observed) && chain.fromEntry ? 'consumer-observed' : 'potential';
-        const httpsLocation = observed && hasHttpsEndpointPin(check.endpoint) &&
-          workflow.vantages?.[edge.id]?.find(location => location.id === check.vantage);
+        const location = observed && workflow?.vantages?.[edge.id]?.find(item => item.id === check.vantage);
+        const httpsLocation = hasHttpsEndpointPin(location?.endpoint) ? location : null;
+        const ldapsLocation = trustAnchor && location?.endpoint?.operation === ldapsOperation ? location : null;
         matches.push({ path: edgeRecord(edge), chain, basis: associations, ...vantage, confidence,
           status: check?.status ?? 'unmonitored', owner: observation?.owner ?? edge.to.ci?.support ?? null,
           observedAt: check?.observedAt ?? null, evidence: observed ? evidence : null,
           ...(httpsLocation && { httpsLocation }),
+          ...(ldapsLocation && { ldapsLocation }),
           ...(observed && trustAnchor && { certificateRole: 'trust-anchor' }),
           ...(runtimeAssociations.length && { runtimeAssociations, runtimePolicy: workflow.policy }),
           ...(consumerAssociations.length && { consumerAssociations }),

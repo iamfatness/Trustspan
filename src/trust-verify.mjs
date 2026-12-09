@@ -11,7 +11,7 @@ import { openSignedEnvelope } from './operator-evidence.mjs';
 import { replay, verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { hash, requireShape, sha256, validateApproval } from './release-state.mjs';
 import { pathChecks, summaryState, validateHttpsEndpointPin, validateRetiredCaControls, validateVantages, verifiedRetirement,
-  verifyHttpsEndpointPin } from './trust-vantages.mjs';
+  verifyHttpsEndpointPin, verifyLdapsAnchorEnrollment } from './trust-vantages.mjs';
 import { matchOutcomeRule, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { evaluateDecision, matchDecisionRule, summarizeDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { verifyTransition } from './trust-transitions.mjs';
@@ -35,6 +35,7 @@ import { verifyWindowsDnsReport } from './trust-windows-dns.mjs';
 import { iisDeploymentClient, verifyIisDeployment } from './trust-iis-deployment.mjs';
 import { validateEffectiveCaa, validateZoneAudit } from './trust-dns.mjs';
 import { validateTlsAnchorObservation } from './trust-bundles.mjs';
+import { ldapsOperation } from './trust-ldaps.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { incidentWindowKind, verifyIncidentWindow } from './trust-incident-window.mjs';
 import { incidentPairKey, verifyIncidentFailureCutoffs } from './trust-incident-scope.mjs';
@@ -209,6 +210,7 @@ function verifyPaths(paths, scope, expected) {
     if (payload.dns?.zoneAudit) validateZoneAudit(payload.dns.zoneAudit, payload.dns.zone, payload.observedAt, payload.dns);
     assert.equal(hash(payload.transport ?? null), hash(item.transport ?? null), 'TLS metadata differs from the signed probe');
     validateTlsAnchorObservation(payload);
+    verifyLdapsAnchorEnrollment(payload, signer, location);
     assert.equal(hash(payload.endpoint ?? null), hash(item.endpoint ?? null),
       location?.endpoint ? 'Enrolled endpoint differs from the signed probe' : 'HTTPS endpoint differs from the signed probe');
     assert.equal(hash(payload.ssh ?? null), hash(item.ssh ?? null), 'SSH evidence differs from the signed probe');
@@ -606,11 +608,16 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
           validateHttpsEndpointPin(match.httpsLocation.endpoint);
         }
         verifyHttpsEndpointPin(check, probeSigner, match.httpsLocation);
+        if (Object.hasOwn(match, 'ldapsLocation')) {
+          assert.ok(hasAnchorRole && check.endpoint?.operation === ldapsOperation, 'LDAPS anchor enrollment requires an LDAPS trust-anchor match');
+          requireShape(match.ldapsLocation, ['id', 'signer', 'endpoint']);
+        }
         assert.equal(check.lane, 'live');
         assert.equal(check.observedAt, match.observedAt);
         assert.ok(Date.parse(check.observedAt) <= Date.parse(payload.at) + 5000);
         if (payload.subject.kind === 'certificate') {
           validateTlsAnchorObservation(check);
+          if (hasAnchorRole) verifyLdapsAnchorEnrollment(check, probeSigner, match.ldapsLocation);
           assert.equal(hasAnchorRole ? check.transport?.trustAnchorSha256 : check.identitySha256, payload.subject.id);
           assert.equal(check.trust, 'accepted');
         }

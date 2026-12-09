@@ -162,6 +162,9 @@ function directoryOperation(endpoint, config, options) {
       trust = identities.some(value => config.disallowedIdentities.includes(value)) ||
         (config.expectedIdentity && identitySha256 !== config.expectedIdentity) ? 'disallowed' : 'accepted';
       if (trust === 'disallowed') return finish('unverified', 'Observed an LDAPS peer identity outside policy');
+      if (config.trustAnchorSha256 && socket.authorized && !socket.isSessionReused()) {
+        transport.trustAnchorSha256 = config.trustAnchorSha256;
+      }
       socket.write(rootDseRequest);
     });
     socket.on('data', chunk => {
@@ -271,10 +274,10 @@ export async function runTrustProbe(config, dependencies) {
   assert.ok(['live', 'rehearsal'].includes(config.lane), 'Choose the check lane');
   assert.ok(config.bindEndpoint === undefined || typeof config.bindEndpoint === 'boolean', 'Choose whether to bind the HTTPS endpoint');
   if ([sshOperation, ldapsOperation].includes(config.operation)) {
-    assert.ok(!Object.hasOwn(config, 'trustAnchorSha256'), 'Use TLS anchor evidence on an HTTPS workflow probe');
     assert.ok(!config.bindEndpoint, 'Use HTTPS endpoint binding on an HTTPS workflow probe');
   }
   if (config.operation === sshOperation) {
+    assert.ok(!Object.hasOwn(config, 'trustAnchorSha256'), 'SSH checks do not use a TLS trust anchor');
     assert.ok(operationSha256 === undefined && !config.dns && !config.retiredChallenge,
       'Use SSH authentication on its own workflow path with the enrolled endpoint and host key');
     const endpoint = sshEndpoint(config.url, config.hostKeySha256, config.userCaSha256, config.hostCaSha256);
@@ -285,6 +288,7 @@ export async function runTrustProbe(config, dependencies) {
   }
   const directory = config.operation === ldapsOperation;
   if (directory) {
+    assert.ok(!config.retiredChallenge || !Object.hasOwn(config.retiredChallenge, 'caFile'), 'CA retirement controls require HTTPS');
     assert.ok(config.expectedStatus === undefined && config.expectedBodySha256 === undefined && operationSha256 === undefined,
       'An LDAPS root DSE probe uses the enrolled hostname and directory response');
   } else {

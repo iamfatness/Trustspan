@@ -4,7 +4,7 @@ import { matchesDnsPolicy, validateEffectiveCaa, validateZoneAudit } from './tru
 import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { checkStream, hasHttpsEndpointPin, pathChecks, summaryState, validateHttpsEndpointPin, validateVantages,
-  verifyHttpsEndpointPin } from './trust-vantages.mjs';
+  verifyHttpsEndpointPin, verifyLdapsAnchorEnrollment } from './trust-vantages.mjs';
 import { matchOutcomeRule, TrustOutcomes, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { delegatedIdentityMismatch, matchDecisionRule, summarizeDecisions, TrustDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { matchConsumer, TrustConsumers, validateConsumerEvidence, validateConsumerRules } from './trust-consumers.mjs';
@@ -368,6 +368,7 @@ export class TrustOperations {
     if (ssh) assert.ok(required?.[0]?.endpoint?.operation === sshOperation, 'Enroll the SSH endpoint and fingerprints before submitting SSH checks');
     const observer = required?.find(item => item.id === payload.vantage && item.signer === signer);
     verifyHttpsEndpointPin(payload, signer, observer ?? required?.[0]);
+    verifyLdapsAnchorEnrollment(payload, signer, observer);
     if (required) {
       assert.ok(observer, 'The check must be signed by the enrolled observer for this path and location');
       if (observer.endpoint && !hasHttpsEndpointPin(observer.endpoint)) assert.deepEqual(payload.endpoint, observer.endpoint, ssh ? 'The check must use the enrolled SSH endpoint' :

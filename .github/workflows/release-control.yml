@@ -184,7 +184,15 @@ jobs:
         env:
           TRUSTSPAN_SHORT_RENEWAL_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/short-certificate-renewal.json
         run: node test/control/issuer-actions.mjs
-      - run: node test/control/windows-fleet.mjs
+      - name: Reproduce LDAPS trust-anchor attribution and directory recovery
+        env:
+          TRUSTSPAN_LDAPS_WORKFLOW_EVIDENCE: ${{ runner.temp }}/ldaps-workflow.json
+        run: node test/control/windows-fleet.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-ldaps-workflow-fixture
+          path: ${{ runner.temp }}/ldaps-workflow.json
+          if-no-files-found: error
       - run: node test/control/managed-keys.mjs
       - run: node test/control/aws-kms.mjs
       - run: node test/control/aws-acm.mjs
