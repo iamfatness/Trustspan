@@ -110,6 +110,7 @@ function observedUse(path, check, match) {
   const references = {
     credential: ['verifier-credential', decision.credentialSha256],
     issuer: ['verifier-issuer', decision.issuerSha256],
+    audience: ['verifier-audience', decision.audienceSha256],
     workload: ['delegated-actor', decision.actorSha256],
     'service-account': ['represented-principal', decision.principalSha256],
     algorithm: ['token-signature', decision.tokenSignatureAlgorithm && 'token-signature:' + decision.tokenSignatureAlgorithm],

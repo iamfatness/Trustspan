@@ -345,10 +345,12 @@ The target-wide ES256 query also records Unknown coverage for the failed checkou
 
 The issuer query traces both configured consumers before any operations run. At failure the checkout issuer stays Unknown while a healthy path with the same verifier source name confirms only its own issuer. After the checkout verifier accepts the expected issuer, its signed impact is confirmed while the business incident stays open. The reviewer checks the isolated control path, the returns owner and observer, and the independently signed order recovery.
 
+The audience query distinguishes configured issuer and audience pairs from verified pairs. Two paths share an audience and use different issuers. The healthy control verifies its own pair during the stale-key failure. Checkout's pair verifies after the matching receipt arrives while the order acknowledgment is pending. A later token rejected for another audience leaves that audience unverified in the signed graph.
+
 The retired credential query retains the configured checkout and returns paths while their control results are Unknown. Checkout remains Unknown after the successor is accepted and the order is acknowledged. A signed rejection on that same operation verifies the checkout control while the returns observer stays Unknown. A separate fixture operation passes the application assertion and still raises a policy violation after its verifier accepts the retired credential. Offline review binds both control results to their probes.
 
 ```sh
-node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact
+node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact --require-federated-audience-impact
 ```
 
 ### Verify the installed HTTPS issuer refresh

@@ -74,10 +74,10 @@ function perform(form, title, handler, { pending = 'Saving…', success = 'Saved
 const authChoices = [['bearer', 'Bearer token'], ['oauth', 'OAuth client credentials']];
 const routeChoices = [['slack', 'Slack webhook'], ['teams', 'Microsoft Teams workflow'], ['webhook', 'Generic webhook']];
 const split = value => value.split(/[,\s]+/).filter(Boolean);
-const graphKinds = ['service', 'gateway', 'queue', 'workload', 'service-account', 'verifier', 'issuer', 'partner',
+const graphKinds = ['service', 'gateway', 'queue', 'workload', 'service-account', 'verifier', 'issuer', 'audience', 'partner',
   'trust-store', 'certificate', 'credential', 'bundle', 'artifact', 'algorithm'];
 const graphRelations = ['calls', 'publishes-to', 'reads-from', 'acts-as', 'delegates-to', 'authenticates-with', 'verifies-with',
-  'federates-with', 'trusts', 'issued-by', 'loads-from', 'contains', 'distributed-to', 'runs', 'uses-algorithm', 'alternative'];
+  'federates-with', 'accepts-audience', 'trusts', 'issued-by', 'loads-from', 'contains', 'distributed-to', 'runs', 'uses-algorithm', 'alternative'];
 const words = value => value.replaceAll('-', ' ');
 
 export function mountTrustSettings(request, downloadTrustRecord) {
@@ -495,7 +495,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const nodes = new Map(graph.nodes.map(item => [item.id, item]));
       const edges = new Map(graph.edges.map(item => [item.id, item]));
       const label = item => item.name + ' · ' + words(item.kind) +
-        (['certificate', 'credential', 'artifact', 'bundle', 'issuer'].includes(item.kind) ? ' · ' + item.ref.slice(0, 12) + '…' : '');
+        (['certificate', 'credential', 'artifact', 'bundle', 'issuer', 'audience'].includes(item.kind) ? ' · ' + item.ref.slice(0, 12) + '…' : '');
       node(content, 'p', graph.edges.length + ' relationships · ' + graph.gaps.length + ' coverage gaps' +
         (graph.truncated ? ' · Graph exceeds the relationship limit' : ''), 'meta');
       const form = node(content, 'form', '', 'trust-form');
@@ -564,7 +564,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         }
         if (report.coverageWorkflows?.length) {
           const hasConsumerGaps = report.coverageWorkflows.some(item => item.gaps.some(gap => gap.consumer));
-          const coverageTitles = { 'federated-issuer': 'Unknown issuer coverage', 'token-signature': 'Unknown token signature coverage',
+          const coverageTitles = { 'federated-issuer': 'Unknown issuer coverage', 'federated-audience': 'Unknown audience coverage',
+            'token-signature': 'Unknown token signature coverage',
             ssh: 'Unknown SSH coverage' };
           node(output, 'h4', hasConsumerGaps ? 'Unknown trust coverage' : coverageTitles[report.coverageProtocol] ?? 'Unknown TLS coverage');
           for (const item of report.coverageWorkflows) {
@@ -591,6 +592,26 @@ export function mountTrustSettings(request, downloadTrustRecord) {
               const row = node(list, 'li', '', 'trust-path');
               node(row, 'strong', check.service + ' · ' + (check.vantage ?? 'Default observer') + ' · ' + statuses[check.status]);
               node(row, 'p', [check.verifier, check.owner?.name, check.at && new Date(check.at).toLocaleString()]
+                .filter(Boolean).join(' · '), 'meta');
+            }
+          }
+        }
+        if (report.federation?.length) {
+          node(output, 'h4', 'Issuer and audience bindings');
+          for (const group of report.federation) {
+            const details = node(output, 'details', '', 'trust-draft');
+            node(details, 'summary', group.name);
+            const list = node(details, 'ul', '', 'trust-paths');
+            for (const binding of group.bindings) {
+              const row = node(list, 'li', '', 'trust-path');
+              node(row, 'strong', binding.verifier + ' · ' + (binding.vantage ?? 'Default observer') +
+                (binding.status === 'verified' ? ' · Verified' : ' · Unknown'));
+              node(row, 'p', binding.servicePath.from + ' → ' + binding.servicePath.to, 'meta');
+              const issuer = binding.issuerSha256 ?? binding.enrolledIssuerSha256;
+              const audience = binding.audienceSha256 ?? binding.enrolledAudienceSha256;
+              const enrolled = binding.status === 'unknown';
+              node(row, 'p', [issuer && (enrolled ? 'Enrolled issuer ' : 'Issuer ') + issuer.slice(0, 12),
+                audience && (enrolled ? 'Enrolled audience ' : 'Audience ') + audience.slice(0, 12), binding.owner?.name]
                 .filter(Boolean).join(' · '), 'meta');
             }
           }

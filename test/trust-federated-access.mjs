@@ -113,6 +113,21 @@ try {
   assert.deepEqual(initialIssuerReview.workflowDependencies.map(item => item.confidence), ['unknown', 'unknown']);
   assert.deepEqual(initialIssuerReview.coverageWorkflows.map(item => item.gaps[0].path), [path.id, returnsPath.id]);
   assert.ok(initialIssuerReview.coverageWorkflows.every(item => item.gaps[0].evidenceSha256 === null));
+  const audienceReport = (selectedAudience = audience, queryScope = 'target') => {
+    const graph = trust.graph.view(target, target, clock);
+    const subject = graph.nodes.find(node => node.kind === 'audience' && node.ref === hash(selectedAudience));
+    assert.ok(subject, 'An enrolled or observed audience should be available in the graph');
+    return trust.graph.report(target, target, { subject: subject.id, action: 'change-policy', direction: 'consumers',
+      scope: queryScope, revision: graph.revision }, clock).evidence;
+  };
+  const initialAudience = audienceReport();
+  const initialAudienceReview = verifyTrustExport(initialAudience, 'trust-target-graph-impact', scope, new Map(), clock);
+  assert.equal(initialAudienceReview.coverageProtocol, 'federated-audience');
+  assert.equal(initialAudienceReview.matched, 2);
+  const enrolledBindings = initialAudienceReview.federation.flatMap(workflow => workflow.bindings);
+  assert.equal(enrolledBindings.length, 3);
+  assert.ok(enrolledBindings.every(binding => binding.status === 'unknown' && binding.enrolledAudienceSha256 === hash(audience)));
+  assert.equal(enrolledBindings.find(binding => binding.path === controlPath.id).enrolledIssuerSha256, hash(controlIssuer));
   const retirementReport = (queryScope = 'target') => {
     const graph = trust.graph.view(target, target, clock);
     const subject = graph.nodes.find(node => node.kind === 'credential' && node.ref === retiredCredentialSha256);
@@ -288,7 +303,7 @@ try {
   const { revision: oldRevision, at: graphAt, name: graphName, configuration, evidenceSources, documents, ...projection } = forged.graph;
   forged.graph.revision = forged.input.revision = hash(projection);
   assert.throws(() => verifyTrustExport(seal(forgedTargetSignature, coordinator.privateKey), 'trust-target-graph-impact', scope, new Map(), clock),
-    /Configured issuer relationship has no federation enrollment/);
+    /Audience evidence requires path-scoped federation enrollment/);
   const staleIssuer = issuerReport(issuer);
   const staleIssuerReview = verifyTrustExport(staleIssuer.evidence, 'trust-target-graph-impact', scope, new Map(), clock);
   assert.deepEqual(staleIssuerReview.workflowDependencies.map(item => item.confidence), ['unknown', 'unknown']);
@@ -304,12 +319,21 @@ try {
     evidenceSources: issuerSources, documents: issuerDocuments, ...issuerProjection } = forgedIssuerImpact.graph;
   forgedIssuerImpact.graph.revision = forgedIssuerImpact.input.revision = hash(issuerProjection);
   assert.throws(() => verifyTrustExport(seal(forgedIssuerImpact, coordinator.privateKey), 'trust-graph-impact', scope, new Map(), clock),
-    /Issuer relationship differs from its enrolled verifier path/);
+    /Issuer or audience relationship differs from its enrolled verifier path/);
   const controlIssuerImpact = issuerReport(controlIssuer);
   const controlIssuerReview = verifyTrustExport(controlIssuerImpact.evidence, 'trust-target-graph-impact', scope, new Map(), clock);
   assert.deepEqual(controlIssuerReview.workflowDependencies.map(item => item.confidence), ['confirmed']);
   assert.deepEqual(controlIssuerReview.coverageWorkflows, []);
   assert.ok(!controlIssuerImpact.workflows[0].matches.some(item => item.node.id === affectedVerifier.id));
+  const staleAudience = audienceReport();
+  const staleAudienceReview = verifyTrustExport(staleAudience, 'trust-target-graph-impact', scope, new Map(), clock);
+  const staleAudienceBindings = staleAudienceReview.federation.flatMap(workflow => workflow.bindings);
+  const [healthyAudience] = staleAudienceBindings.filter(binding => binding.status === 'verified');
+  assert.equal(staleAudienceBindings.filter(binding => binding.status === 'verified').length, 1);
+  assert.equal(healthyAudience.path, controlPath.id);
+  assert.equal(healthyAudience.issuerSha256, hash(controlIssuer));
+  assert.equal(healthyAudience.audienceSha256, hash(audience));
+  assert.equal(staleAudienceBindings.find(binding => binding.path === path.id).issuerSha256, null);
   const staleCache = verifyFederatedCache(staleCacheEvidence, stale, scope, clock);
   assert.deepEqual(staleCache.credentials, [retiredCredentialSha256]);
   const badSigner = seal(openSignedEnvelope(staleCacheEvidence, 'workflow-federated-cache', [gateway.publicKey]).payload, probe.privateKey);
@@ -328,6 +352,13 @@ try {
   const awaitingIssuerReview = verifyTrustExport(awaitingIssuer.evidence, 'trust-target-graph-impact', scope, new Map(), clock);
   assert.deepEqual(awaitingIssuerReview.workflowDependencies.map(item => item.confidence), ['confirmed', 'unknown']);
   assert.deepEqual(awaitingIssuerReview.coverageWorkflows.map(item => item.workflow), ['returns']);
+  const awaitingAudience = audienceReport();
+  const awaitingAudienceReview = verifyTrustExport(awaitingAudience, 'trust-target-graph-impact', scope, new Map(), clock);
+  const acceptedScope = awaitingAudienceReview.federation[0].bindings.find(binding => binding.path === path.id);
+  assert.equal(acceptedScope.status, 'verified');
+  assert.equal(acceptedScope.issuerSha256, hash(issuer));
+  assert.equal(acceptedScope.operationSha256, hash('restored-payment'));
+  assert.ok(health().incident.open);
   acknowledge('restored-payment', enrollment);
   assert.ok(health().incident.open);
   const awaitingRetirement = snapshot();
@@ -430,6 +461,29 @@ try {
   const settlementIssuer = issuerReport(controlIssuer);
   assert.ok(verifyTrustExport(settlementIssuer.evidence, 'trust-target-graph-impact', scope, new Map(), clock)
     .workflowDependencies.some(item => item.workflow === 'settlement' && item.confidence === 'confirmed'));
+  const wrongAudience = 'urn:another-application';
+  const wrongAudienceOperation = 'fixture-wrong-audience';
+  const outside = await verdict(await issue(next, { aud: wrongAudience }), wrongAudienceOperation, 'operation');
+  assert.equal(outside.authorized, false);
+  assert.equal(outside.payload.reason, 'audience-mismatch');
+  trust.observeDecision(target, target, outside.evidence, clock);
+  observe(wrongAudienceOperation, { ok: false }, 'Authorization denied', enrollment);
+  const rejectedAudienceHealth = snapshot();
+  const rejectedAudience = audienceReport(wrongAudience, 'workflow');
+  const rejectedAudienceReview = verifyTrustExport(rejectedAudience, 'trust-graph-impact', scope, new Map(), clock);
+  const [rejectedScope] = rejectedAudienceReview.federation[0].bindings;
+  assert.equal(rejectedScope.status, 'unknown');
+  assert.equal(rejectedScope.issuerSha256, null);
+  assert.equal(rejectedScope.evidenceSha256, hash(outside.evidence));
+  const forgedAudience = openSignedEnvelope(rejectedAudience, 'trust-graph-impact', [coordinator.publicKey]).payload;
+  const attributed = forgedAudience.graph.edges.find(edge => edge.relation === 'accepts-audience' &&
+    edge.to === forgedAudience.input.subject && edge.sources.some(source => source.kind === 'verifier'));
+  attributed.sources.find(source => source.kind === 'verifier').status = 'observed';
+  const { revision: audienceRevision, at: audienceAt, name: audienceName, configuration: audienceConfig,
+    evidenceSources: audienceSources, documents: audienceDocuments, ...audienceProjection } = forgedAudience.graph;
+  forgedAudience.graph.revision = forgedAudience.input.revision = hash(audienceProjection);
+  assert.throws(() => verifyTrustExport(seal(forgedAudience, coordinator.privateKey), 'trust-graph-impact', scope, new Map(), clock),
+    /Verifier coverage differs from the signed decision/);
   await submit(next, 'retirement-policy-violation', 200);
   ++clock;
   const failedControl = signDecision({ ...enrollment, source: rule.source, profile: rule.profile, action: rule.action,
@@ -463,6 +517,8 @@ try {
       retiredCredentialImpact: { configured: configuredRetirement, waiting: waitingRetiredCredential,
         rejected: rejectedRetiredCredential, stillAccepted: acceptedRetiredCredential, stillAcceptedHealth: snapshot(),
         returnsPath: returnsPath.id, returnsObserver: returnsObserver.id },
+      audienceImpact: { configured: initialAudience, stale: staleAudience, awaitingOutcome: awaitingAudience,
+        rejected: rejectedAudience, rejectedHealth: rejectedAudienceHealth, rejectedAudienceSha256: hash(wrongAudience) },
       staleCbom, recoveredCbom, recoveredHealth, signatureTransition: transition.evidence, signatureTransitionApproval, signatureTransitionHealth,
     }, coordinator.privateKey);
     writeFileSync(process.env.TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');

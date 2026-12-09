@@ -10,7 +10,7 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
 const supportedFlags = ['--require-cache-evidence', '--require-signature-impact', '--require-signature-cbom', '--require-signature-transition',
-  '--require-target-signature-coverage', '--require-federated-issuer-impact', '--require-retired-credential-impact'];
+  '--require-target-signature-coverage', '--require-federated-issuer-impact', '--require-retired-credential-impact', '--require-federated-audience-impact'];
 assert.ok(file && flags.every(flag => supportedFlags.includes(flag)),
   'Usage: node test/control/verify-federated-refresh.mjs evidence.json source-commit ' + supportedFlags.map(flag => '[' + flag + ']').join(' '));
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
@@ -318,6 +318,63 @@ if (retiredImpact) {
     assert.equal(returns.checks[0].evidenceSha256, null);
   }
 }
+const audienceImpact = fixture.audienceImpact;
+if (flags.includes('--require-federated-audience-impact')) assert.ok(audienceImpact, 'Missing federated audience impact');
+if (audienceImpact) {
+  const expectedAudience = baseline.requiredDecisions[affected].audienceSha256;
+  const expectedIssuer = baseline.requiredDecisions[affected].issuerSha256;
+  const healthyIssuer = baseline.requiredDecisions[control].issuerSha256;
+  assert.equal(expectedAudience, baseline.requiredDecisions[control].audienceSha256);
+  assert.notEqual(healthyIssuer, expectedIssuer);
+  for (const { document, operations, at } of [
+    { document: audienceImpact.configured, operations: [] },
+    { document: audienceImpact.stale, operations: [during], at: stale.at },
+    { document: audienceImpact.awaitingOutcome, operations: [waiting, during], at: awaitingOutcome.at },
+  ]) {
+    const report = verifyTrustExport(document, 'trust-target-graph-impact', scope);
+    const { records } = signed(document, 'trust-target-graph-impact');
+    assert.equal(report.coverageProtocol, 'federated-audience');
+    assert.equal(report.matched, 2);
+    assert.equal(report.truncated, false);
+    if (at) assert.equal(report.at, at);
+    assert.equal(records[0].result.subject.ref, expectedAudience);
+    const rows = report.federation.flatMap(group => group.bindings);
+    assert.equal(rows.length, 3);
+    assert.ok(rows.every(row => row.enrolledAudienceSha256 === expectedAudience));
+    const verified = rows.filter(row => row.status === 'verified');
+    assert.equal(verified.length, operations.length);
+    for (const operation of operations) {
+      const row = verified.find(item => item.path === operation.path.id);
+      const decision = operation.decisions[0];
+      assert.equal(row.issuerSha256, operation.path.id === control ? healthyIssuer : expectedIssuer);
+      assert.equal(row.audienceSha256, expectedAudience);
+      assert.equal(row.operationSha256, operation.operationSha256);
+      assert.equal(row.evidenceSha256, hash(decision.evidence));
+      assert.equal(row.probeSha256, hash(operation.evidence));
+    }
+    for (const row of rows.filter(item => item.status === 'unknown')) {
+      assert.equal(row.issuerSha256, null);
+      assert.equal(row.audienceSha256, null);
+    }
+  }
+  assert.ok(awaitingOutcome.incident.open && waiting.outcome.status === 'missing');
+  verifyTrustExport(audienceImpact.rejectedHealth, 'workflow-health', scope);
+  const [rejected] = paths(signed(audienceImpact.rejectedHealth, 'workflow-health'));
+  const [denial] = rejected.decisions;
+  assert.equal(denial.status, 'denied');
+  assert.equal(denial.decision.reason, 'audience-mismatch');
+  assert.equal(denial.decision.audienceSha256, audienceImpact.rejectedAudienceSha256);
+  const report = verifyTrustExport(audienceImpact.rejected, 'trust-graph-impact', scope);
+  const { result } = signed(audienceImpact.rejected, 'trust-graph-impact');
+  assert.equal(result.subject.ref, audienceImpact.rejectedAudienceSha256);
+  assert.equal(report.workflowDependency.confidence, 'unknown');
+  const [binding] = report.federation[0].bindings;
+  assert.equal(binding.status, 'unknown');
+  assert.equal(binding.enrolledAudienceSha256, expectedAudience);
+  assert.equal(binding.audienceSha256, null);
+  assert.equal(binding.evidenceSha256, hash(denial.evidence));
+  assert.equal(binding.probeSha256, hash(rejected.evidence));
+}
 console.log(JSON.stringify({ workflow: fixture.workflow, evidenceClass: fixture.evidenceClass, staleVerifierVerified: true,
   healthyControlVerified: true, businessRecoveryVerified: true, predecessorRejectionVerified: true,
   ...(includesCacheEvidence && { verifierCacheReceiptsVerified: 2 }),
@@ -325,5 +382,6 @@ console.log(JSON.stringify({ workflow: fixture.workflow, evidenceClass: fixture.
   ...(targetSignature && { targetSignatureCoverageVerified: true }),
   ...(issuerImpact && { federatedIssuerImpactVerified: true }),
   ...(retiredImpact && { retiredCredentialImpactVerified: true }),
+  ...(audienceImpact && { federatedAudienceImpactVerified: true }),
   ...(includesSignatureCbom && { tokenSignatureCbomVerified: true }),
   ...(includesSignatureTransition && { tokenSignatureTransitionVerified: true }) }));

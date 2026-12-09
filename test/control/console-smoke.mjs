@@ -3543,7 +3543,45 @@ try {
   assert.ok(!removed.reviewedPaths.includes(optionalPathId));
   assert.deepEqual(removed.paths.map(path => path.id), reviewedPath.paths.map(path => path.id));
 
-  console.log('Chrome verified optional adapter path review and removal, trust and source enrollment, advisory review, owner notification, graph queries, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
+  const issuerDigest = hash('console federated issuer');
+  const audienceDigest = hash('console relying party');
+  const { targets: workflowTargets } = await fetch(base + '/api/v1/trust-workflows', { headers: { authorization: 'Bearer ' + roles.operator } })
+    .then(response => response.json());
+  const { snapshotHash } = workflowTargets.find(row => row.target === selected.targetId);
+  const previousVerifier = removed.decisions[edges[0].id];
+  const federationResponse = await send('operator', 'confirm', { snapshot: snapshotHash, requiredPaths: removed.paths.map(path => path.id),
+    maxAgeSeconds: removed.maxAgeSeconds, successCriterion: removed.successCriterion, vantages: removed.vantages,
+    outcomes: removed.outcomes, consumers: removed.consumers, telemetry: removed.telemetry,
+    decisions: { ...removed.decisions, [edges[0].id]: { profile: 'federated-session', action: previousVerifier.action,
+      source: previousVerifier.source, signer: previousVerifier.signer, retiredCredentialSha256: previousVerifier.retiredCredentialSha256,
+      issuerSha256: issuerDigest, audienceSha256: audienceDigest } } });
+  const federationSetup = await federationResponse.json();
+  assert.equal(federationResponse.status, 200, federationSetup.error);
+  await openView(page, 'Trust setup');
+  await settingsView.selectOption('graph');
+  await page.getByLabel('Start at', { exact: true }).selectOption(hash({ kind: 'audience', ref: audienceDigest }));
+  await page.getByLabel('Trace', { exact: true }).selectOption('consumers');
+  await page.getByLabel('Search scope', { exact: true }).selectOption('target');
+  await page.getByRole('button', { name: 'Trace trust relationships' }).click();
+  await page.getByRole('heading', { name: 'Unknown audience coverage' }).waitFor();
+  await page.getByRole('heading', { name: 'Issuer and audience bindings' }).waitFor();
+  const audienceBindings = page.locator('h4:has-text("Issuer and audience bindings") + details');
+  await audienceBindings.locator('summary').click();
+  await audienceBindings.getByText('checkout-verifier · east-client · Unknown', { exact: true }).waitFor();
+  await audienceBindings.getByText('Customer browser → Checkout gateway', { exact: true }).first().waitFor();
+  await audienceBindings.getByText('Enrolled issuer ' + issuerDigest.slice(0, 12) + ' · Enrolled audience ' + audienceDigest.slice(0, 12) + ' · Payments support',
+    { exact: true }).first().waitFor();
+  const audienceDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed graph report' }).click();
+  const audienceReview = verifyTrustExport(JSON.parse(readFileSync(await (await audienceDownload).path(), 'utf8')), 'trust-target-graph-impact',
+    verificationScope(verification));
+  assert.deepEqual(audienceReview.federation[0].bindings.map(binding =>
+    [binding.path, binding.vantage, binding.enrolledIssuerSha256, binding.enrolledAudienceSha256, binding.status]), [
+    [edges[0].id, 'east-client', issuerDigest, audienceDigest, 'unknown'],
+    [edges[0].id, 'west-client', issuerDigest, audienceDigest, 'unknown'],
+  ]);
+
+  console.log('Chrome verified optional adapter path review and removal, trust and source enrollment, advisory review, owner notification, graph queries, audience enrollment, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
 } finally {
   await browser?.close();
   server.kill();
