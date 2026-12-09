@@ -1,6 +1,7 @@
 import { hash } from './release-state.mjs';
 import { consumerOutcome, consumerOutcomeBlocker } from './trust-consumers.mjs';
 import { rolloutProbeReceiptHoldReason, rotationExposures } from './trust-emergency.mjs';
+import { rolloutTransitionBlocker } from './trust-transition-coverage.mjs';
 import { pathChecks, verifiedPathRetirement } from './trust-vantages.mjs';
 
 const latestTime = times => times.filter(Boolean).sort().at(-1) ?? null;
@@ -67,12 +68,21 @@ export function completionConsumerOutcomeHold(proofs, scopeForTarget) {
   return null;
 }
 
+export function completionTransitionHold(proofs, scopeForTarget, actor) {
+  for (const proof of proofs) {
+    const reason = rolloutTransitionBlocker(proof, scopeForTarget(proof.target), actor);
+    if (reason) return { proof, reason, criterion: 'latest-transition' };
+  }
+  return null;
+}
+
 export function completionHoldForRollout(rollout, scopeForTarget) {
   if (!['held', 'awaiting-final-evidence'].includes(rollout.status) ||
       !rollout.waves.every(wave => wave.status === 'verified')) return null;
   const proofs = rollout.rotationLive ?? rollout.waveLive ?? [];
   const hold = completionReceiptHold(proofs, scopeForTarget) ??
-    (rollout.requireConsumerOutcomes && completionConsumerOutcomeHold(proofs, scopeForTarget));
+    (rollout.requireConsumerOutcomes ? completionConsumerOutcomeHold(proofs, scopeForTarget) : null) ??
+    (rollout.requireLatestTransition && completionTransitionHold(proofs, scopeForTarget, rollout.actor));
   return hold?.reason === rollout.blockedReason ? hold : null;
 }
 

@@ -276,11 +276,31 @@ function exerciseLatestTransitionRollout() {
   checkout(west, 'live');
   assert.throws(() => rollouts.complete(plan.id, operator, now), /Fresh post-cutover/);
   const completionHold = rollouts.export(plan.id, operator, now);
-  assert.match(verifyTrustExport(completionHold, 'trust-rollout', east.scope, scopes, now).blockedReason,
-    /rotation-west.*signed transition approval is required/);
-  const westEnd = at(30);
-  update(west, approve(west, at(1), westEnd));
+  const completionReview = verifyTrustExport(completionHold, 'trust-rollout', east.scope, scopes, now);
+  assert.match(completionReview.blockedReason, /rotation-west.*signed transition approval is required/);
+  assert.equal(completionReview.hold.criterion, 'latest-transition');
+  assert.equal(completionReview.hold.gate, 'completion');
+  assert.equal(completionReview.hold.target, west.id);
+  assert.equal(completionReview.completionHoldHistory[0].proofSha256, completionReview.hold.proofSha256);
+  const { payload: activeHold } = openSignedEnvelope(completionHold, 'trust-rollout', [east.scope.coordinator]);
+  assert.throws(() => verifyTrustExport(seal({ ...activeHold, blockedReason: 'Incorrect completion blocker' }, east.scope.privateKey),
+    'trust-rollout', east.scope, scopes, now), /Completion transition hold differs from signed/);
+  const westFrom = at(1);
+  const [westHoldEnd, westEnd] = [30, 60].map(offset => at(offset));
+  const [westRegression, westRestored] = [westHoldEnd, westEnd].map(to => approve(west, westFrom, to));
+  update(west, westRegression);
   now += 2;
+  checkout(west, 'live');
+  checkout(west, 'live');
+  checkout(west, 'live', { group: 'X25519' });
+  now = Date.parse(westHoldEnd) + 1;
+  assert.throws(() => rollouts.complete(plan.id, operator, now), /Fresh post-cutover/);
+  const completionRegression = rollouts.export(plan.id, operator, now);
+  const regressionReview = verifyTrustExport(completionRegression, 'trust-rollout', east.scope, scopes, now);
+  assert.equal(regressionReview.hold.criterion, 'latest-transition');
+  assert.match(regressionReview.hold.reason, /rotation-west.*latest-observation-not-accepted/);
+  assert.equal(regressionReview.completionHoldHistory.length, 2);
+  update(west, westRestored);
   checkout(west, 'live');
   now = Date.parse(westEnd) + 1;
   assert.equal(rollouts.view(rollouts.read(plan.id, operator), false, now).blockedReason, null);
@@ -291,7 +311,14 @@ function exerciseLatestTransitionRollout() {
   assert.equal(done.waveDispatchesVerified, 2);
   assert.deepEqual(done.dispatchHoldHistory, held.dispatchHoldHistory);
   assert.equal(done.dispatchHoldHistory[0].criterion, 'latest-transition');
+  assert.deepEqual(done.completionHoldHistory, regressionReview.completionHoldHistory);
   const { payload: changed } = openSignedEnvelope(completed, 'trust-rollout', [east.scope.coordinator]);
+  const [unapprovedHold, approvedHold] = changed.completionHolds;
+  const { payload: approvedEntry } = openSignedEnvelope(approvedHold, 'trust-rollout-completion-hold', [east.scope.coordinator]);
+  delete approvedEntry.proof.transition;
+  const changedHold = seal(approvedEntry, east.scope.privateKey);
+  assert.throws(() => verifyTrustExport(seal({ ...changed, completionHolds: [unapprovedHold, changedHold] }, east.scope.privateKey),
+    'trust-rollout', east.scope, scopes, now), /Recorded completion hold differs from signed live evidence/);
   const [recorded] = changed.dispatchHolds;
   const { payload: record } = openSignedEnvelope(recorded, 'trust-wave-dispatch-hold', [east.scope.coordinator]);
   const falseOperation = seal({ ...record, operationId: record.operationId + '-changed' }, east.scope.privateKey);
@@ -315,7 +342,7 @@ function exerciseLatestTransitionRollout() {
   changed.waveDispatches[1] = seal(dispatch, east.scope.privateKey);
   assert.throws(() => verifyTrustExport(seal(changed, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
     /signed transition approval is required/);
-  return { evidenceClass: 'fixture', dispatchHold, completionHold, completed };
+  return { evidenceClass: 'fixture', dispatchHold, completionHold, completionRegression, completed };
 }
 
 function verifySingleTargetRollout() {

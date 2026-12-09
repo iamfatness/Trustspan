@@ -461,14 +461,18 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
     }
   }
   if (requireRecordedCompletionHolds) {
-    assert.ok(report.emergencyOutcomeHolds && report.plannedRollout?.unrelatedOperation && report.consumerReceiptTiming,
+    assert.ok(report.emergencyOutcomeHolds && report.plannedRollout?.unrelatedOperation && report.consumerReceiptTiming &&
+      report.latestTransitionRollout?.completionHold && report.latestTransitionRollout.completionRegression,
       'Current package requires signed completion attempts and completed rollouts');
     for (const [finalDocument, attempts] of [
       [report.completed, [report.emergencyOutcomeHolds.missing, report.emergencyOutcomeHolds.failed, report.consumerReceiptTiming.emergency.completion]],
       [report.plannedRollout.completed, [report.plannedRollout.unrelatedOperation, report.consumerReceiptTiming.planned.completion]],
+      [report.latestTransitionRollout.completed, [report.latestTransitionRollout.completionHold, report.latestTransitionRollout.completionRegression]],
     ]) {
       const final = verifiedRollout(finalDocument);
-      assert.ok(final.result.retired, 'The final checkpoint must verify retirement');
+      assert.equal(final.result.status, 'verified', 'The final checkpoint must verify successful completion');
+      assert.ok(final.rollout.requireLatestTransition ? final.result.transitionGateVerified : final.result.retired,
+        'The final checkpoint must verify the rollout gate');
       const history = final.result.completionHoldHistory ?? [];
       assert.equal(history.length, attempts.length, 'Retain every distinct completion attempt after recovery');
       attempts.forEach((attempt, index) => {
