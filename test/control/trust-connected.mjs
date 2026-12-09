@@ -1743,6 +1743,20 @@ try {
   assert.throws(() => verifyPilotReviewBundle({ ...automatedBundle, evidence: { ...automatedBundle.evidence,
     recovery: discardedAction } }, verifying), /Recovery omitted a signed pending incident response action/);
   assert.equal(automatedReview.cbomCoverage.workflowHealthBound, true);
+  const automatedBundleFile = files('captured-pilot-bundle.json', automatedBundle);
+  const automatedReviewArgs = ['src/trust-pilot-review.mjs', 'verify-bundle', automatedBundleFile, pilotVerification,
+    '--require-baseline-graph', '--require-pending-response'];
+  const expectedRevision = coordinatorBuild?.sourceRevision;
+  const differentRevision = expectedRevision === '9'.repeat(40) ? '8'.repeat(40) : '9'.repeat(40);
+  const wrongRevision = spawnSync(process.execPath, [...automatedReviewArgs, '--source-commit', differentRevision], { encoding: 'utf8' });
+  assert.equal(wrongRevision.status, 2);
+  assert.match(wrongRevision.stderr, coordinatorBuild ? /another coordinator source commit/ : /missing a verified coordinator build/);
+  if (expectedRevision) {
+    const reviewed = JSON.parse(execFileSync(process.execPath, [...automatedReviewArgs, '--source-commit', expectedRevision], { encoding: 'utf8' }));
+    assert.equal(reviewed.sourceCommitVerified, true);
+    assert.deepEqual(reviewed.verifiedExportBuilds, ['baseline-dependencies', 'cbom', 'certificate-impact', 'incident', 'incident-window',
+      'pending-dependencies', 'pending-incident', 'recovery-dependencies']);
+  }
   if (process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE) {
     mkdirSync(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE, { recursive: true });
     writeFileSync(join(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE, 'bundle.json'), JSON.stringify(automatedBundle) + '\n');

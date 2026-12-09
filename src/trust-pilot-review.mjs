@@ -838,7 +838,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       authorization: { type: 'string' }, dynatrace: { type: 'string' }, servicenow: { type: 'string' },
       'require-live-evidence': { type: 'boolean' }, cbom: { type: 'string' }, 'cbom-health': { type: 'string' },
       'cbom-evidence': { type: 'string' }, 'baseline-graph': { type: 'string' }, 'require-baseline-graph': { type: 'boolean' },
-      'pending-incident': { type: 'string' }, 'require-pending-response': { type: 'boolean' },
+      'pending-incident': { type: 'string' }, 'require-pending-response': { type: 'boolean' }, 'source-commit': { type: 'string' },
       'consumer-impact': { type: 'string' }, 'incident-window': { type: 'string' }, 'require-incident-response': { type: 'boolean' },
     } });
     const { dynatrace: dynatraceFile, servicenow: serviceNowFile } = values;
@@ -848,10 +848,15 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const requireLive = values['require-live-evidence'];
     const requireBaselineGraph = values['require-baseline-graph'];
     const requirePendingResponse = values['require-pending-response'];
+    const sourceCommit = values['source-commit'];
     const baselineGraphFile = values['baseline-graph'];
     const pendingIncidentFile = values['pending-incident'];
     assert.ok(!(requireBaselineGraph || requirePendingResponse) || args[0] === 'verify-bundle',
       'Use --require-baseline-graph or --require-pending-response when verifying a pilot bundle');
+    if (sourceCommit !== undefined) {
+      assert.equal(args[0], 'verify-bundle', 'Use --source-commit when verifying a pilot bundle');
+      assert.match(sourceCommit, /^[a-f0-9]{40}$/, 'Supply a full lowercase Git source commit');
+    }
     assert.ok(baselineGraphFile === undefined || !['connectors', 'approve', 'enrollment', 'verify-bundle'].includes(args[0]),
       'Supply --baseline-graph with the individual pilot exports');
     assert.ok(pendingIncidentFile === undefined || !['connectors', 'approve', 'enrollment', 'verify-bundle'].includes(args[0]),
@@ -917,12 +922,17 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     } else if (args[0] === 'verify-bundle') {
       const [, bundle, verification, ...extra] = args;
       assert.ok(bundle && verification && !extra.length &&
-        Object.keys(values).every(key => ['require-live-evidence', 'require-baseline-graph', 'require-pending-response'].includes(key)),
-        'Usage: node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.json [--require-live-evidence] [--require-baseline-graph] [--require-pending-response]');
+        Object.keys(values).every(key => ['require-live-evidence', 'require-baseline-graph', 'require-pending-response', 'source-commit'].includes(key)),
+        'Usage: node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.json ' +
+        '[--require-live-evidence] [--require-baseline-graph] [--require-pending-response] [--source-commit COMMIT]');
       const review = verifyPilotReviewBundle(read(bundle), verificationScope(read(verification)), requireLive);
       if (requireBaselineGraph) assert.equal(review.baselineGraphVerified, true, 'The pilot bundle is missing the signed baseline dependency graph');
       if (requirePendingResponse) assert.equal(review.pendingResponseVerified, true, 'The pilot bundle is missing the signed pending incident response');
-      console.log(JSON.stringify(review));
+      if (sourceCommit !== undefined) {
+        assert.equal(review.coordinatorBuildVerified, true, 'The pilot bundle is missing a verified coordinator build');
+        assert.equal(review.coordinatorBuild.sourceRevision, sourceCommit, 'The pilot bundle belongs to another coordinator source commit');
+      }
+      console.log(JSON.stringify({ ...review, ...(sourceCommit !== undefined && { sourceCommitVerified: true }) }));
     } else {
       const createBundle = args[0] === 'create-bundle';
       const [plan, verification, baseline, pending, recovery, graph, pendingGraph, ...extra] = args.slice(createBundle ? 1 : 0);

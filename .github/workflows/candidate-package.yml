@@ -128,8 +128,12 @@ jobs:
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/cross-session-recovered.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/fixtures/verify-risk-routing.mjs" rehearsal/advisory-routing "$GITHUB_SHA" --require-dispatch-evidence
           sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/test/control/verify-trust-impact-fixtures.mjs" rehearsal "$GITHUB_SHA"
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review.mjs" verify-bundle \
+            rehearsal/pilot-capture/bundle.json rehearsal/pilot-capture/verification.json \
+            --require-baseline-graph --require-pending-response --source-commit "$GITHUB_SHA" \
+            | jq -e '.evidenceClass == "fixture" and .sourceCommitVerified and (.verifiedExportBuilds | length == 8)'
           (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json short-certificate-renewal.json process-reload-drill.json pinned-consumer-reload.json pinned-cohort-reload.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json graph-alternative.json https-trust-anchor.json graph-source-qualification graph-source-lifecycle discovery-health workflow-portfolio advisory-routing \
-            ssh-workflow.json ssh-host-ca.json ldaps-workflow.json target-ca-coverage.json)
+            ssh-workflow.json ssh-host-ca.json ldaps-workflow.json target-ca-coverage.json pilot-capture)
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
           printf '%s\n' "$GITHUB_SHA" > dist/SOURCE_COMMIT
           (cd dist && sha256sum SOURCE_COMMIT *.tar.gz *.tgz *.zip *.spdx.json > SHA256SUMS)
@@ -309,7 +313,10 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/rsa-evidence,dst=/rsa,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/installed-partner-outage.json,dst=/installed-partner-outage.json,readonly" \
             --workdir /kit --entrypoint sh "trustspan-coordinator:$RELEASE_VERSION" -ec '
-              node src/trust-pilot-review.mjs verify-bundle /proof/installed-pilot-capture/bundle.json /proof/installed-pilot-capture/verification.json --require-baseline-graph --require-pending-response
+              for capture in pilot-capture installed-pilot-capture; do
+                node src/trust-pilot-review.mjs verify-bundle "/proof/$capture/bundle.json" "/proof/$capture/verification.json" \
+                  --require-baseline-graph --require-pending-response --source-commit "$1"
+              done
               node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-authorized-pilot-order --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-workflow-cbom --require-bound-cbom --require-bound-https-endpoints
               node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-coordinator-build --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-pilot-export-builds --require-workflow-cbom --require-bound-cbom --require-bound-https-endpoints
               node test/control/verify-rsa-matrix.mjs /rsa "$1"
