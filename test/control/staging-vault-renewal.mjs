@@ -17,6 +17,7 @@ import { renewalAdvanceReminder } from '../../src/trust-certificate-renewals.mjs
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
+import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyStagingVaultRenewal } from './verify-staging-vault-renewal.mjs';
 
 const vault = 'https://127.0.0.1:8200';
