@@ -263,6 +263,10 @@ try {
     assert.equal(expiredPrimary.replacementTiming.issuedAt, null);
     assert.equal(expiredPrimary.replacementTiming.distributionMs, null);
     assert.equal(expiredPrimary.replacementTiming.firstUseMs, review.firstUseMs);
+    assert.equal(afterExpiry.assessedAt, new Date(expiry).toISOString());
+    assert.equal(afterExpiry.distributionMs, null);
+    assert.equal(afterExpiry.reloadMs, expiredPrimary.replacementTiming.reloadMs);
+    assert.equal(afterExpiry.firstUseMs, expiredPrimary.replacementTiming.firstUseMs);
     partner.submit(false);
     const unavailable = verifyReloadReview(plan, { before, beforeImpact,
       after: trust.consumerReport(target, workflowId, clock).evidence,

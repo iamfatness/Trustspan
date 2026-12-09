@@ -53,6 +53,10 @@ if (payload.expiryImpact) {
   assert.equal(current.replacementTiming.issuedAt, null);
   assert.equal(current.replacementTiming.distributionMs, null);
   assert.equal(current.replacementTiming.firstUseMs, report.firstUseMs);
+  assert.equal(expiry.assessedAt, impact.at);
+  assert.equal(expiry.distributionMs, null);
+  assert.equal(expiry.reloadMs, current.replacementTiming.reloadMs);
+  assert.equal(expiry.firstUseMs, current.replacementTiming.firstUseMs);
 }
 console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevision: payload.sourceRevision,
   ...(payload.expiryImpact && { timingExpiryVerified: true }), ...report }));

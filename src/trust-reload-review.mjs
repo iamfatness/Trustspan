@@ -87,7 +87,7 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
       'The before and after reports describe different deliveries');
   }
   assert.equal(previous.stages.loaded.event.digest, plan.previousDigest);
-  const { issued, distributed, loaded, exercised } = current.stages;
+  const { loaded, exercised } = current.stages;
   if (!cohortOutcomes) {
     assert.equal(loaded.event.digest, plan.replacementDigest);
     assert.equal(exercised.event.digest, plan.replacementDigest);
@@ -144,18 +144,17 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
       assert.equal(health[field], after[field], 'Workflow health belongs to another reload scope or monitoring session');
     }
     assert.ok(health.at >= after.at, 'Capture signed workflow health after the replacement use checkpoint');
-    if (!cohortOutcomes) {
-      const context = { ...after, at: health.at > newImpact.at ? health.at : newImpact.at };
-      const result = consumerOutcome(current, health, context, scope);
-      assert.ok(result.status === 'passed', result.reason);
-      workflowOutcome = result.proof;
-    }
   }
 
   const beforeContext = { ...before, at: oldImpact.at };
   const afterContext = { ...after, at: newImpact.at };
-  const assessedAt = cohortOutcomes && health.at > newImpact.at ? health.at : newImpact.at;
+  const assessedAt = health?.at > newImpact.at ? health.at : newImpact.at;
   const assessmentContext = { ...after, at: assessedAt };
+  if (health && !cohortOutcomes) {
+    const result = consumerOutcome(current, health, assessmentContext, scope);
+    assert.ok(result.status === 'passed', result.reason);
+    workflowOutcome = result.proof;
+  }
   const afterById = new Map(after.consumers.map(row => [row.rule.id, row]));
   const location = (path, observer) => JSON.stringify([path, observer ?? null]);
   const supportGroups = new Map([...oldImpact.matches, ...newImpact.matches].map(match =>
@@ -179,15 +178,13 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
     });
   const ready = consumerProgress.every(row => row.after.status === 'replacement-verified' &&
     (!cohortOutcomes || row.after.applicationOutcome.status === 'passed'));
-  const lag = (start, end) => Date.parse(end.event.stateAt) - Date.parse(start.event.stateAt);
-  const timing = cohortOutcomes ? consumerProgress.find(row => row.id === plan.consumer).after.replacementTiming :
-    { distributionMs: lag(issued, distributed), reloadMs: lag(distributed, loaded), firstUseMs: lag(loaded, exercised) };
+  const timing = consumerProgress.find(row => row.id === plan.consumer).after.replacementTiming;
   return { targetSha256: scope.selected.targetSha256, environment: scope.selected.environment,
     workflow: plan.workflow, version: plan.version, policy: plan.policy, consumer: plan.consumer,
     path: current.rule.path, observer: current.rule.vantage, freshnessSeconds: after.maxAgeSeconds,
     previousDigest: plan.previousDigest, replacementDigest: plan.replacementDigest,
     distributionMs: timing.distributionMs, reloadMs: timing.reloadMs, firstUseMs: timing.firstUseMs,
-    ...(workflowOutcome && { workflowOutcome }), ...(cohortOutcomes && { assessedAt }),
+    assessedAt, ...(workflowOutcome && { workflowOutcome }),
     impactRevision: { before: oldImpact.revision, after: newImpact.revision },
     consumerProgress,
     consumerReadiness: ready ? 'verified' : 'held',
