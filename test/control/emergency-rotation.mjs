@@ -242,6 +242,14 @@ function exerciseApprovedCaRollout(emergency = false) {
   proof(east, 'live', { leafSha256: hash('other retired leaf at the preceding target') });
   assert.throws(() => submit(west, 'promote', {}), /rotation-east needs current live replacement and retired-identity rejection/);
   const precedingHold = exported();
+  const openHold = openSignedEnvelope(precedingHold, 'trust-rollout', [east.scope.coordinator]).payload;
+  const liveField = emergency ? 'rotationLive' : 'waveLive';
+  assert.equal(openHold[liveField].length, 1, 'A later wave hold must retain the signed live evidence from the preceding wave');
+  assert.equal(openHold[liveField][0].target, east.id);
+  if (!emergency) {
+    const added = seal({ ...openHold, waveLive: [...openHold.waveLive, openHold.waveLive[0]] }, east.scope.privateKey);
+    assert.throws(() => verify(added), /Planned live evidence must cover the deployed wave prefix/);
+  }
   proof(east, 'live');
   submit(west, 'promote', {});
   apply(west);

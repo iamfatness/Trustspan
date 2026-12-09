@@ -240,6 +240,13 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
       assert.ok(cutover.rollout.at < held.rollout.at && held.rollout.at < final.rollout.at);
       assert.equal(held.result.status, 'awaiting-final-evidence');
       const west = held.rollout.waveLive[1];
+      const measurements = verifyRetirementMetrics(unrelatedOperation, first, scopes);
+      assert.equal(measurements.retirementVerified, false);
+      const westMetrics = measurements.waves[1];
+      assert.equal(westMetrics.verifiedPairs, westMetrics.requiredPairs);
+      assert.equal(westMetrics.timeToRetirementEvidenceMs, null);
+      assert.ok(westMetrics.unresolvedConsumers.length && westMetrics.unresolvedConsumers.every(consumer =>
+        consumer.status === 'application-outcome-unverified' && consumer.reason.includes('different operation')));
       assert.equal(west.evidence.state, 'healthy');
       assert.ok(west.consumerProof.length && west.consumerProof.every(row => row.status === 'ready'));
       for (const row of west.consumerProof) {
@@ -280,11 +287,23 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
       assert.equal(check.retirement.outcome, 'rejected');
       assert.equal(check.retirement.anchorControl.leafSha256, approved.leafSha256);
       assert.notEqual(check.retirement.anchorControl.endpointSha256, approved.endpointSha256);
-      if (type === 'emergency') {
-        const held = verifyRetirementMetrics(completionHold, first, scopes);
-        assert.equal(held.waves[1].unresolvedPairs[0].status, 'retirement-unverified');
-        const measured = verifyRetirementMetrics(completion, first, scopes);
-        assert.ok(measured.retirementVerified && measured.waves.every(wave => wave.verifiedPairs === wave.requiredPairs));
+      const held = verifyRetirementMetrics(completionHold, first, scopes);
+      assert.equal(held.mode, type);
+      assert.equal(held.waves[1].unresolvedPairs[0].status, 'retirement-unverified');
+      assert.equal(held.waves[1].timeToRetirementEvidenceMs, null);
+      const measured = verifyRetirementMetrics(completion, first, scopes);
+      assert.ok(measured.retirementVerified && measured.waves.every(wave => wave.verifiedPairs === wave.requiredPairs));
+      for (const wave of measured.waves) {
+        assert.equal(wave.eligibleSince, [wave.monitoringSince, wave.releaseVerifiedAt].sort().at(-1));
+        assert.ok(wave.caControlReceivedAt && wave.caControlReceivedAt <= wave.promotedAt);
+        assert.ok(wave.dispatchCaControlReceivedAt && wave.dispatchCaControlReceivedAt <= wave.dispatchedAt);
+        assert.ok(wave.latestRequiredObservationAt <= wave.verifiedAt && wave.timeToRetirementEvidenceMs >= 0);
+      }
+      if (preceding.rollout.rotationLive || preceding.rollout.waveLive) {
+        const interim = verifyRetirementMetrics(precedingHold, first, scopes);
+        assert.equal(interim.retirementVerified, false);
+        assert.equal(interim.waves[0].unresolvedPairs[0].status, 'retirement-unverified');
+        assert.equal(interim.waves[1].latestRequiredObservationAt, null);
       }
     }
   }
