@@ -230,6 +230,7 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/cli/test,dst=/app/test,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/cli/fixtures,dst=/app/fixtures,readonly" \
             --mount "type=bind,src=$capture,dst=/proof" \
+            -e "GITHUB_SHA=$GITHUB_SHA" \
             -e TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE=/proof/installed-partner-outage.json \
             -e TRUSTSPAN_PILOT_CAPTURE_EVIDENCE=/proof/installed-pilot-capture \
             -e TRUSTSPAN_CONNECTED_PORTFOLIO_EVIDENCE=/proof/connected-portfolio \
