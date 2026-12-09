@@ -1996,6 +1996,8 @@ function paintRuntime(parent, target, workflow) {
     const report = await request(route, credential, undefined, workflowRoute);
     if (credential !== token || view !== 'trust-health') return;
     output.replaceChildren();
+    const eventTime = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'numeric', day: 'numeric',
+      hour: 'numeric', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3 });
     const collectionLabels = { 'grail-access-denied': 'Grail access denied', 'grail-sampled': 'Grail returned sampled results',
       'grail-partial': 'Grail returned incomplete results', 'grail-unavailable': 'Grail query unavailable',
       'grail-authentication-unavailable': 'Grail credential unavailable',
@@ -2014,7 +2016,13 @@ function paintRuntime(parent, target, workflow) {
       if (!cohort.recent.length) put(output, 'p', 'No telemetry results in the decision window.', 'meta');
       const list = put(output, 'ul', '', 'trust-paths');
       for (const item of cohort.recent) {
-        const event = put(list, 'li', [new Date(item.event.at).toLocaleString(), label(item.result), label(item.reason)].join(' · '), 'trust-path');
+        const event = put(list, 'li', [label(item.result), label(item.reason)].join(' · '), 'trust-path');
+        const timing = put(event, 'p', '', 'meta runtime-event-timing');
+        const observed = put(timing, 'span', 'Observed ');
+        put(observed, 'time', eventTime.format(new Date(item.event.at))).dateTime = item.event.at;
+        const received = put(timing, 'span', 'Coordinator receipt ');
+        if (item.batchReceivedAt) put(received, 'time', eventTime.format(new Date(item.batchReceivedAt))).dateTime = item.batchReceivedAt;
+        else received.append('Unknown');
         if (item.correlated) put(event, 'p', [item.correlated.receivedAt?.probe === null ? 'Probe receipt time Unknown' :
           'Probe ' + label(item.correlated.probeResult),
           item.correlated.verifier && 'Verifier ' + label(item.correlated.verifier.policyStatus ?? item.correlated.verifier.result),

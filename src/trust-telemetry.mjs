@@ -255,9 +255,13 @@ export class TrustTelemetry {
       const rate = known ? counts.failed * 100 / known : null;
       const expiresAt = date(Date.parse(last?.observed_at ?? since) + rule.heartbeatSeconds * 1000);
       const status = coverageStatus(at, expiresAt, last?.coverage ?? null, Boolean(tainted || gap || carryIn), known, rate, rule);
-      const recent = detail ? this.db.prepare('SELECT document,result,reason,batch' + outcomesOnly + ' ORDER BY occurred_at DESC,event LIMIT 20')
+      const recent = detail ? this.db.prepare(`SELECT document,result,reason,batch,
+        (SELECT b.received_at FROM trust_runtime_batches b WHERE b.scope=trust_runtime_events.scope
+          AND b.workflow=trust_runtime_events.workflow AND b.source=trust_runtime_events.source
+          AND b.batch=trust_runtime_events.batch) AS batch_received_at
+        ${outcomesOnly} ORDER BY occurred_at DESC,event LIMIT 20`)
         .all(...params).map(row => ({ event: JSON.parse(row.document), result: row.result, reason: row.reason,
-          ...(windowReceipts?.status === 'replayable' && { batchSha256: row.batch }) })) : null;
+          batchReceivedAt: row.batch_received_at, ...(windowReceipts?.status === 'replayable' && { batchSha256: row.batch }) })) : null;
       const coverageEvidence = detail ? {
         latest: last ? JSON.parse(last.document) : null,
         incomplete: tainted && tainted.observed_at !== last.observed_at ? JSON.parse(tainted.document) : null,
@@ -598,9 +602,12 @@ function verifyWindowReceipts(row, report, scope, budget, eventReceipts) {
   assert.deepEqual(row.compromises?.reports.map(item => item.event) ?? [], sourceReports.sort(newest).slice(0, compromiseLimit),
     'Recent compromise reports differ from signed window receipts');
   if (hasTiming) {
-    for (const { event } of recent) {
+    for (const item of recent) {
+      const { event } = item;
       const { receipt, earliestAt } = events.get(event.id);
       assert.ok(receipt && receipt.availableAt === earliestAt, 'Recent runtime event lacks its earliest available batch receipt');
+      if (Object.hasOwn(item, 'batchReceivedAt')) assert.equal(item.batchReceivedAt, receipt.receivedAt,
+        'Displayed runtime receipt time differs from the verified batch');
       eventReceipts.push({ source: rule.source, path: rule.path, observer: rule.vantage, eventSha256: event.id, ...receipt });
     }
   }
@@ -747,6 +754,8 @@ export function verifyRuntimeReport(report, scope) {
     for (const item of row.recent) {
       assert.notEqual(item.event.outcome, compromiseResult, 'A source compromise report is outside anomaly counts');
       assert.ok(validTime(item.event.at) && item.event.at >= row.start && item.event.at <= report.at);
+      assert.ok(item.batchReceivedAt == null || validTime(item.batchReceivedAt) && item.batchReceivedAt <= report.at,
+        'Runtime receipt time is outside the report cutoff');
       assert.deepEqual({ result: item.result, reason: item.reason }, classification(rule, item.event));
     }
     if (row.status === 'within-threshold' || row.status === 'degraded') {

@@ -161,6 +161,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .trust-paths { list-style: none; padding: 0; }
 .trust-path { width: 100%; padding-block: .5rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .trust-path p, .trust-form p, .trust-criterion { margin: .25rem 0; }
+.runtime-event-timing { display: flex; flex-wrap: wrap; gap: .12rem .85rem; }
 .trust-path input { margin-right: .45rem; }
 .rollout-waves { width: min(100%, 33rem); margin: 0; }
 .rollout-waves :is(.trust-path, .trust-path > div) { display: grid; gap: .5rem; }
