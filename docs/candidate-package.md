@@ -411,10 +411,12 @@ The owned-staging run at `8ea61eb` used the built coordinator, OIDC-authenticate
 
 The artifact fixture records a candidate deployment while a denied checkout refers to different bytes. A subsequent signed denial refers to the installed artifact on that same workflow path, and the incident export links the deployment to that decision. The final checkpoint independently verifies recovery. The offline review also retains both the original promotion and rollback for the earlier failed release. [Incident deployment timeline](trust-operations.md#review-deployments-on-an-incident)
 
+A separate settlement operation reaches the HTTPS gateway with an approved publisher manifest and mismatched file bytes. Offline replay verifies the signed digest mismatch, the gateway denial, and the independent application failure for that operation. With the approved bytes restored, it verifies the successful settlement and incident recovery. [Workflow artifact verifier](trust-operations.md#verify-artifacts-used-by-a-workflow)
+
 The current artifact drill also checks reverse impact from the rollback and replacement signing keys and the replacement signature algorithm. It verifies the installed digest against the signed deployment, links the consuming service to its owner, and confirms that expiry changes the dependency to Unknown. [Directed trust graph](trust-operations.md#trace-directed-trust-across-service-boundaries)
 
 ```sh
-node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(cat /path/to/SOURCE_COMMIT)" --require-signed-cbom --require-artifact-impact --require-artifact-incident-context --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-ca-retirement-controls --require-rollout-probe-receipts
+node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(cat /path/to/SOURCE_COMMIT)" --require-signed-cbom --require-artifact-impact --require-artifact-incident-context --require-artifact-runtime --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-ca-retirement-controls --require-rollout-probe-receipts
 ```
 
 ## Verify an alternate trust path offline

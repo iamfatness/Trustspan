@@ -14,10 +14,12 @@ import { verificationScope, verifyReleaseExport } from '../../src/release-journa
 import { hash } from '../../src/release-state.mjs';
 import { ReleaseStore } from '../../src/release-store.mjs';
 import { inventoryCbom, signCbom } from '../../src/trust-cbom.mjs';
+import { createArtifactWorkflowVerifier } from '../../src/trust-artifact-runtime.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { signDecision } from '../../src/trust-decisions.mjs';
 import { TrustGraph } from '../../src/trust-graph.mjs';
+import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { TrustRollouts } from '../../src/trust-rollouts.mjs';
@@ -36,6 +38,8 @@ const successorPublisher = key();
 const retired = key();
 const verifier = key();
 const workflowVerifier = key();
+const artifactTelemetryKey = key();
+const settlementLedger = key();
 const deployer = key();
 const coordinator = key();
 const observer = key();
@@ -50,7 +54,7 @@ const demo = argoConfig({ context: 'artifact-fixture', namespace: 'argocd', appl
 const config = { manifest, mode: 'deploy', deploymentBinding: hash(demo), coordinatorKey: coordinator.publicKey,
   artifactPolicy: { allowedKeys: [publisher.publicKey, successorPublisher.publicKey], retiredKeys: [retired.publicKey], verifierKey: verifier.publicKey,
     deploymentKey: deployer.publicKey }, trust: { schemaVersion: 1, environment: manifest.environment,
-    targetSha256: target(manifest).targetSha256, evidenceKeys: [observer.publicKey, issuingSource.publicKey, distributionSource.publicKey, runtime.publicKey, workflowVerifier.publicKey],
+    targetSha256: target(manifest).targetSha256, evidenceKeys: [observer.publicKey, issuingSource.publicKey, distributionSource.publicKey, runtime.publicKey, workflowVerifier.publicKey, artifactTelemetryKey.publicKey, settlementLedger.publicKey],
     approvalKeys: [reviewer.publicKey],
     maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 90 } };
 const scope = verificationScope(config);
@@ -123,13 +127,23 @@ const cli = (command, pairs, expected = 0) => {
 };
 let server;
 let retiredServer;
+const settlementRoutes = new Map();
 
 try {
   const cert = join(root, 'fixture.pem');
   const certKey = join(root, 'fixture.key');
   execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc', '-days', '1',
     '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-keyout', certKey, '-out', cert], { stdio: 'ignore' });
-  server = createServer({ cert: readFileSync(cert), key: readFileSync(certKey) }, (req, res) => {
+  server = createServer({ cert: readFileSync(cert), key: readFileSync(certKey) }, async (req, res) => {
+    const settle = settlementRoutes.get(req.url);
+    if (settle) {
+      try {
+        if (await settle()) return res.writeHead(200).end('Settlement recorded');
+        return res.writeHead(403).end('Settlement rejected');
+      } catch {
+        return res.writeHead(500).end('Settlement verifier unavailable');
+      }
+    }
     const entry = loaded.get(req.url.slice(1));
     res.end(entry ?? readFileSync(req.url === '/rehearse' ? candidateFile : deploymentFile));
   });
@@ -443,6 +457,76 @@ try {
     service.kill();
     await exited;
   }
+  const settlementEntry = { id: 'entry:settlement', name: 'Settlement customer' };
+  const settlementPath = { ...path, id: hash({ from: settlementEntry.id, to: entry.id }), from: settlementEntry };
+  const settlement = { id: 'settlement', name: 'Settlement', entry, edges: [settlementPath] };
+  const settlementSnapshot = trust.discover(targetId, { workflows: [...snapshot.workflows, settlement] });
+  const sourceId = 'checkout-artifact-runtime';
+  const settlementOutcome = { source: 'settlement-ledger', assertion: 'settlement-recorded', provenance: 'application' };
+  let clock = Date.now();
+  const enrolled = trust.confirm(targetId, settlement.id, principal.id, { snapshot: hash(settlementSnapshot), requiredPaths: [settlementPath.id],
+    maxAgeSeconds: 60, successCriterion: 'Record the settlement', decisions: { [settlementPath.id]: artifactDecision },
+    outcomes: { [settlementPath.id]: { ...settlementOutcome, signer: evidenceKeyId(settlementLedger.publicKey) } },
+    telemetry: [{ source: sourceId, path: settlementPath.id, vantage: null, profile: 'artifact', signer: evidenceKeyId(artifactTelemetryKey.publicKey),
+      heartbeatSeconds: 30, windowSeconds: 60, minSamples: 1, maxFailurePercent: 0, allowedAlgorithms: ['ed25519'], maxLifetimeSeconds: null }],
+  }, clock);
+  trust.monitor(targetId, settlement.id, principal.id, { version: enrolled.version, policy }, clock);
+  const location = { targetSha256: scope.selected.targetSha256, workflow: settlement.id, version: enrolled.version, path: settlementPath.id, policy, lane: 'live' };
+  const artifactBinding = { ...location, source: artifactDecision.source, action: artifactDecision.action };
+  const options = { decisionKey: workflowVerifier.privateKey, telemetrySource: sourceId, telemetryKey: artifactTelemetryKey.privateKey, now: () => clock };
+  assert.throws(() => createArtifactWorkflowVerifier(scope, artifactBinding, { ...options, telemetryKey: workflowVerifier.privateKey }), /separate enrolled/);
+  const verifyArtifact = createArtifactWorkflowVerifier(scope, artifactBinding, options);
+  trust.observeTelemetry(targetId, settlement.id, verifyArtifact.telemetryHeartbeat(), clock);
+  const settlements = new Set();
+  async function settle(operation, product, approvedManifest, commit) {
+    const operationSha256 = hash(operation);
+    const route = '/settlement/' + operationSha256;
+    settlementRoutes.set(route, async () => {
+      clock = Math.max(clock, Date.now());
+      const result = await verifyArtifact({ filename: product, manifest: approvedManifest, commit, operationSha256 });
+      trust.observeDecision(targetId, settlement.id, result.evidence, clock);
+      trust.observeTelemetry(targetId, settlement.id, result.telemetry, clock);
+      if (result.authorized) settlements.add(operationSha256);
+      return result.authorized;
+    });
+    try {
+      const probe = await runTrustProbe({ ...location, operationSha256, url: 'https://localhost:' + server.address().port + route,
+        caFile: cert, signingKeyFile: observerPath, expectedStatus: 200, expectedBodySha256: digest('Settlement recorded'), disallowedIdentities: [] });
+      clock = Math.max(clock + 1, Date.now());
+      trust.observe(targetId, settlement.id, probe, clock);
+    } finally {
+      settlementRoutes.delete(route);
+    }
+    const recorded = settlements.has(operationSha256);
+    trust.observeOutcome(targetId, settlement.id, signWorkflowOutcome({ ...location, ...settlementOutcome, operationSha256,
+      eventSha256: hash({ operationSha256, event: 'settlement-ledger' }), observedAt: new Date(++clock).toISOString(),
+      result: recorded ? 'passed' : 'failed' }, settlementLedger.privateKey), clock);
+    return recorded;
+  }
+  const runtimeReport = () => trust.runtimeReport(targetId, settlement.id, clock, { includeWindowReceipts: true }).evidence;
+  ++clock;
+  assert.equal(await settle('settlement-ready', candidateFile, candidateManifest, candidateGit), true);
+  ++clock;
+  assert.equal(await settle('settlement-mismatch', baselineFile, candidateManifest, candidateGit), false);
+  const failed = trust.healthReport(targetId, settlement.id, clock);
+  const rejectedRuntime = runtimeReport();
+  ++clock;
+  assert.equal(await settle('settlement-recovered', candidateFile, candidateManifest, candidateGit), true);
+  const { incident: settlementIncident } = openSignedEnvelope(failed, 'workflow-health', [scope.coordinator]).payload;
+  const settlementRecovery = trust.exportIncident(targetId, settlement.id, settlementIncident.id);
+  assert.equal(verifyTrustExport(settlementRecovery, 'trust-incident', scope, new Map(), clock).recoveryVerified, true);
+  const artifactRuntime = { rejected: rejectedRuntime, recovered: runtimeReport(), incident: settlementRecovery };
+  const runtimeReview = verifyTrustExport(artifactRuntime.recovered, 'trust-runtime-report', scope, new Map(), clock);
+  const verifiedRejection = runtimeReview.operationLinks.find(link => link.operationSha256 === hash('settlement-mismatch'));
+  const recoveredSettlement = runtimeReview.operationLinks.find(link => link.operationSha256 === hash('settlement-recovered'));
+  assert.deepEqual([verifiedRejection.verifierResult, verifiedRejection.outcomeResult], ['denied', 'failed']);
+  assert.deepEqual([recoveredSettlement.verifierResult, recoveredSettlement.outcomeResult], ['accepted', 'passed']);
+  const retiredOperation = await verifyArtifact({ filename: retiredFile, manifest: JSON.parse(readFileSync(retiredManifest, 'utf8')),
+    commit: deniedGit, operationSha256: hash('retired-settlement-check') });
+  assert.equal(retiredOperation.authorized, false);
+  const retiredObservation = openSignedEnvelope(retiredOperation.telemetry, 'workflow-telemetry', scope.trust.evidenceKeys).payload.events[0];
+  assert.equal(retiredObservation.reason, 'signer-denied');
+
   if (process.env.TRUSTSPAN_ARTIFACT_CBOM) writeFileSync(process.env.TRUSTSPAN_ARTIFACT_CBOM, JSON.stringify(bom, null, 2) + '\n');
   if (process.env.TRUSTSPAN_ARTIFACT_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_ARTIFACT_EVIDENCE, JSON.stringify({ schemaVersion: 2, scenario: 'artifact-recovery', sourceRevision: source,
@@ -456,7 +540,7 @@ try {
       candidateDeploymentIncident, recoveredDeploymentIncident,
       monitoringPolicyChange: { switchedHealth, switchedPolicy, resumedMonitoring },
       inventory: inventoryProof, health: inventoryHealth, rollbackInventory, rollbackHealth,
-      rollbackImpact, replacementImpact, algorithmImpact, expiredImpact }, null, 2) + '\n');
+      rollbackImpact, replacementImpact, algorithmImpact, expiredImpact, artifactRuntime }, null, 2) + '\n');
   }
   console.log('Verified retired signer denial, deployment rollback, replacement, stale consumer hold, manual reload, and offline release and rollout evidence.');
 } finally {
