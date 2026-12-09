@@ -40,6 +40,11 @@ jobs:
           export PATH="$(go env GOPATH)/bin:$PATH"
           bash test/coordinator-install.sh "$RUNNER_TEMP/trustspan-install"
           node test/control/staging-incident-routing.mjs verify "$TRUSTSPAN_ROUTING_EVIDENCE" "$GITHUB_SHA" --require-pending-response
+          node src/trust-graph-source-review.mjs --verify-lifecycle "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/verification.json" \
+            "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/lifecycle.json" --require-incident \
+            | jq -e --arg revision "$GITHUB_SHA" '.qualification.coordinatorBuild.sourceRevision == $revision'
+          node src/trust-verify.mjs trust-graph-impact "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/after-recovery.json" \
+            "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/verification.json" | jq -e '.workflowDependency.confidence == "confirmed"'
           node test/control/staging-advisory-dispatch.mjs verify "$TRUSTSPAN_ADVISORY_EVIDENCE" "$GITHUB_SHA"
           node test/control/staging-identity-rotation.mjs verify "$TRUSTSPAN_IDENTITY_ROTATION_EVIDENCE" "$GITHUB_SHA"
           node test/control/coordinator-upgrade.mjs verify-rollback "$TRUSTSPAN_FAILED_UPGRADE_EVIDENCE" "$GITHUB_SHA"

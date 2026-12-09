@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { evidenceKeyId } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { verifyGraphSourceLifecycle } from '../../src/trust-graph-source-review.mjs';
+import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [state, output] = process.argv.slice(2);
 assert.ok(state && output, 'Supply the owned staging state and public evidence directory');
@@ -35,14 +36,15 @@ const adapterKey = 'graph-adapter-signing.key';
 const adapter = 'fixtures/graph-source-adapter.py';
 const source = { id: 'installed-adapter', kind: 'runtime', signer: evidenceKeyId(createPublicKey(read(adapterKey))), maxAgeSeconds: 60 };
 const initial = await request('reviewer', graphRoute);
-const root = initial.nodes.find(node => node.id === initial.root);
-assert.equal(root.kind, 'service');
+const serviceId = initial.edges.find(edge => edge.from === initial.root && edge.relation === 'calls')?.to;
+const service = initial.nodes.find(node => node.id === serviceId);
+assert.equal(service?.kind, 'service');
 const configuration = await request('operator', graphRoute, { version: binding.version, revision: initial.configuration.revision,
   declared: initial.configuration.declared, sources: [source] });
 const queue = { kind: 'queue', ref: 'installed-adapter-orders', name: 'Installed adapter order queue' };
 const snapshot = { schemaVersion: 1, kind: 'trust-graph-source', targetSha256: binding.targetSha256, workflow: binding.workflow,
   version: binding.version, enrollment: configuration.sources[0].enrollment, source: source.id, coverage: 'complete',
-  edges: [{ from: { kind: root.kind, ref: root.ref, name: root.name }, to: queue, relation: 'publishes-to' }] };
+  edges: [{ from: { kind: service.kind, ref: service.ref, name: service.name }, to: queue, relation: 'publishes-to' }] };
 
 function sign(observedAt) {
   const file = join(state, 'graph-adapter-snapshot.json');
@@ -79,6 +81,8 @@ assert.throws(() => submit(original, 'reviewer'), /HTTP 403/);
 await request('collector', graphRoute, undefined, 403);
 submit(original);
 const baseline = await capture();
+const drill = mode => execFileSync(process.execPath, ['test/control/workflow-upgrade.mjs', mode, state, '28788'], { stdio: 'inherit' });
+drill('open');
 const expiry = Date.parse(observedAt) + source.maxAgeSeconds * 1000;
 await delay(Math.max(0, expiry + 100 - Date.now()));
 const expired = await capture();
@@ -87,19 +91,26 @@ const applied = submit(refresh);
 const duplicate = submit(refresh);
 const older = submit(original);
 const impact = await capture();
-const lifecycle = { schemaVersion: 1, kind: 'graph-source-lifecycle', baseline, expired,
+drill('recover');
+const incident = JSON.parse(read('workflow-recovered.json'));
+const lifecycle = { schemaVersion: 2, kind: 'graph-source-lifecycle', baseline, expired, incident,
   qualification: { schemaVersion: 1, kind: 'graph-source-qualification', evidenceClass: 'owned-staging', applied, duplicate, older, impact } };
 const review = verifyGraphSourceLifecycle(lifecycle, scope);
 assert.equal(review.qualification.coordinatorBuild?.sourceRevision, process.env.GITHUB_SHA);
 assert.equal(review.qualification.query.subject.ref, queue.ref);
 assert.equal(review.recovery.query.matches.length, 1);
-assert.deepEqual(review.recovery.query.matches[0].checkpoints.map(checkpoint => checkpoint.confidence), ['confirmed', 'unknown', 'confirmed']);
+assert.deepEqual(review.recovery.query.matches[0].checkpoints.map(checkpoint => checkpoint.confidence), ['confirmed', 'unknown', 'potential']);
+const afterRecovery = await capture();
+const recoveredGraph = verifyTrustExport(afterRecovery, 'trust-graph-impact', scope);
+assert.equal(recoveredGraph.workflowDependency?.confidence, 'confirmed');
+assert.ok(recoveredGraph.at >= review.incident.recoveredAt);
 assert.ok(review.recovery.query.matches[0].checkpoints[2].owner?.id, 'The restored workflow must have an accountable owner');
+assert.deepEqual(review.incident.outcomes.map(outcome => outcome.path), [binding.path]);
 mkdirSync(output, { recursive: true });
 chmodSync(output, 0o755);
-for (const [name, document] of Object.entries({ verification, lifecycle })) {
+for (const [name, document] of Object.entries({ verification, lifecycle, 'after-recovery': afterRecovery })) {
   const file = join(output, name + '.json');
   writeFileSync(file, JSON.stringify(document) + '\n');
   chmodSync(file, 0o644);
 }
-console.log('Verified the Python adapter, signed source expiry and recovery on the installed HTTPS coordinator.');
+console.log('Verified the Python adapter, signed source expiry, and recovery of the same checkout operation on the installed coordinator.');

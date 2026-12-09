@@ -5,6 +5,7 @@ import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape } from './release-state.mjs';
 import { graphSourceObservationInRange, graphSourceReceiptKind, validateGraphSnapshot } from './trust-graph.mjs';
+import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 function verifySubmissionReceipt(ingestion, scope, now) {
@@ -178,9 +179,49 @@ export function verifyGraphSourceRecovery(sourceId, { baseline, expired, restore
   };
 }
 
+function verifyLifecycleIncident(document, graph, recovery, coordinatorBuild, scope, now) {
+  const reviewed = verifyTrustExport(document, 'trust-incident', scope, new Map(), now);
+  assert.ok(reviewed.openingCutoffVerified && reviewed.recoveryVerified && !reviewed.missingEvidenceEvents,
+    'Supply a complete signed incident with verified opening and recovery');
+  const { payload } = openSignedEnvelope(document, 'trust-incident', [scope.coordinator]);
+  assert.equal(payload.workflow, graph.workflow, 'The incident belongs to another adapter workflow');
+  assert.deepEqual(payload.coordinatorBuild, coordinatorBuild, 'The incident belongs to another coordinator build');
+  assert.ok(payload.checks.every(check => check.version === graph.version && check.policy === graph.policy &&
+    check.since === graph.monitoringSince), 'The incident belongs to another workflow revision, policy, or monitoring session');
+  const opening = payload.events[0];
+  const closure = payload.events.at(-1);
+  const [baseline, expired, restored] = recovery.checkpoints;
+  assert.ok(baseline.at < opening.at && opening.at <= expired.at && restored.at < closure.at,
+    'Capture the source expiry and refresh while the incident is open');
+
+  const routeEdges = new Set(recovery.query.matches.flatMap(match => {
+    const route = match.checkpoints[1].route;
+    return match.sourceEdges.some(id => route.includes(id)) ? route : [];
+  }));
+  const refs = new Map(graph.nodes.map(node => [node.id, node.ref]));
+  const relatedPaths = new Set(graph.edges.filter(edge => edge.relation === 'calls' && routeEdges.has(edge.id))
+    .map(edge => hash({ from: refs.get(edge.from), to: refs.get(edge.to) })));
+  const affected = closure.affected.filter(pair => relatedPaths.has(pair.path));
+  assert.ok(affected.length, 'The expired adapter route must traverse an affected workflow path');
+  const recoveryPaths = payload.checks.at(-1).paths;
+  const outcomes = affected.map(({ path, vantage }) => {
+    const row = recoveryPaths.find(row => row.path.id === path);
+    const check = row && pathChecks(row).find(check => (check.vantage ?? null) === (vantage ?? null));
+    const outcome = check?.outcome;
+    assert.ok(row?.owner?.id && check?.evidence && check.operationSha256 && check.observedAt >= restored.at &&
+      outcome?.evidence && outcome.provenance === 'application' && outcome.status === 'passed' &&
+      outcome.observedAt >= restored.at,
+    'Verify the operation and its signed application outcome after the adapter refresh');
+    return { path, observer: vantage ?? null, supportGroup: row.owner.id, operationSha256: check.operationSha256,
+      probeSha256: hash(check.evidence), outcomeSha256: hash(outcome.evidence) };
+  });
+  return { id: reviewed.incident, openedAt: opening.at, recoveredAt: closure.at, outcomes, evidenceSha256: hash(document) };
+}
+
 export function verifyGraphSourceLifecycle(packet, scope, now = Date.now()) {
-  requireShape(packet, ['schemaVersion', 'kind', 'baseline', 'expired', 'qualification']);
-  assert.equal(packet.schemaVersion, 1, 'Unsupported graph source lifecycle version');
+  assert.ok([1, 2].includes(packet?.schemaVersion), 'Unsupported graph source lifecycle version');
+  const checksIncident = packet.schemaVersion === 2;
+  requireShape(packet, ['schemaVersion', 'kind', 'baseline', 'expired', 'qualification', ...(checksIncident ? ['incident'] : [])]);
   assert.equal(packet.kind, 'graph-source-lifecycle', 'Supply a graph source lifecycle packet');
   const { baseline, expired, qualification } = packet;
   const qualified = verifyGraphSourceQualification(qualification, scope, now);
@@ -197,8 +238,14 @@ export function verifyGraphSourceLifecycle(packet, scope, now = Date.now()) {
     return match?.relationships.some(id => sourceEdges.includes(id));
   });
   assert.ok(matches.length, 'Follow the qualified source relationship through expiry and restoration');
-  return { schemaVersion: 1, kind: 'graph-source-lifecycle-review', lifecycleSha256: hash(packet),
-    qualification: qualified, recovery: { ...recovery, query: { ...recovery.query, matches } } };
+  const matchedRecovery = { ...recovery, query: { ...recovery.query, matches } };
+  const result = { schemaVersion: packet.schemaVersion, kind: 'graph-source-lifecycle-review', lifecycleSha256: hash(packet),
+    qualification: qualified, recovery: matchedRecovery };
+  if (checksIncident) {
+    const { payload: { graph } } = openSignedEnvelope(expired, 'trust-graph-impact', [scope.coordinator]);
+    result.incident = verifyLifecycleIncident(packet.incident, graph, matchedRecovery, qualified.coordinatorBuild, scope, now);
+  }
+  return result;
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
@@ -210,9 +257,11 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
         'Usage: node src/trust-graph-source-review.mjs --verify-submission verification.json graph-report.json submitted.json');
       console.log(JSON.stringify(verifyGraphSourceSubmission(read(expired), read(baseline), verificationScope(read(verification)))));
     } else if (source === '--verify-lifecycle') {
-      assert.ok(verification && baseline && expired === undefined,
-        'Usage: node src/trust-graph-source-review.mjs --verify-lifecycle verification.json lifecycle.json');
-      console.log(JSON.stringify(verifyGraphSourceLifecycle(read(baseline), verificationScope(read(verification)))));
+      assert.ok(verification && baseline && restored === undefined && (expired === undefined || expired === '--require-incident'),
+        'Usage: node src/trust-graph-source-review.mjs --verify-lifecycle verification.json lifecycle.json [--require-incident]');
+      const result = verifyGraphSourceLifecycle(read(baseline), verificationScope(read(verification)));
+      if (expired === '--require-incident') assert.ok(result.incident, 'The lifecycle packet is missing signed workflow incident recovery');
+      console.log(JSON.stringify(result));
     } else if (source === '--verify-qualification') {
       assert.ok(verification && baseline && expired === undefined,
         'Usage: node src/trust-graph-source-review.mjs --verify-qualification verification.json qualification.json');

@@ -794,7 +794,16 @@ jq -n --slurpfile baseline baseline.json --slurpfile expired expired.json --slur
 node src/trust-graph-source-review.mjs --verify-lifecycle verification.json lifecycle.json
 ```
 
-The reviewer can follow one source relationship through all three checkpoints and check that the final query uses the exact refreshed snapshot retained after the retries. The packet hash identifies the reviewed capture. [Must-have features](must-have-features.md) · [Trust Observability plan](trust-observability-plan.md)
+The reviewer can follow one source relationship through all three checkpoints and check that the final query uses the exact refreshed snapshot retained after the retries. The packet hash identifies the reviewed capture.
+
+For the controlled workflow failure, open the incident after capturing the baseline and keep it open while collecting expiry and refresh evidence. Use an adapter relationship whose route crosses an affected workflow path. After the restored query, exercise that path and collect a fresh signed application outcome for the observed operation. Export the recovered incident. Add it to the lifecycle packet and require the incident during offline review.
+
+```sh
+jq --slurpfile incident incident.json '.schemaVersion = 2 | .incident = $incident[0]' lifecycle.json > incident-lifecycle.json
+node src/trust-graph-source-review.mjs --verify-lifecycle verification.json incident-lifecycle.json --require-incident
+```
+
+The output binds the incident, affected paths, support groups, and signed probe and application receipts to the adapter exercise. Record the independently implemented adapter revision and reviewer findings with the packet. [Must-have features](must-have-features.md#p2--enterprise-qualification-and-scale) · [Trust Observability plan](trust-observability-plan.md)
 
 ### Export the cryptographic inventory
 

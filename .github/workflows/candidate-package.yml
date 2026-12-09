@@ -121,6 +121,8 @@ jobs:
           node test/control/verify-graph-source-refresh.mjs rehearsal/graph-source-refresh.json "$GITHUB_SHA" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission --require-ingestion-bundles
           node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-qualification rehearsal/graph-source-qualification/verification.json rehearsal/graph-source-qualification/qualification.json
           node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-lifecycle rehearsal/graph-source-lifecycle/verification.json rehearsal/graph-source-lifecycle/lifecycle.json
+          node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-lifecycle rehearsal/graph-source-lifecycle/verification.json \
+            rehearsal/graph-source-lifecycle/incident-lifecycle.json --require-incident
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/portfolio-input.json --roster rehearsal/workflow-portfolio/reviewer-roster.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/post-cutoff-capture.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/post-cutoff-notices.json --require-earlier-sessions
@@ -471,8 +473,8 @@ jobs:
           docker run --rm --pull never --network none --read-only \
             --mount "type=bind,src=$RUNNER_TEMP/evidence/installed-adapter-lifecycle,dst=/adapter,readonly" \
             --workdir /app --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
-            src/trust-graph-source-review.mjs --verify-lifecycle /adapter/verification.json /adapter/lifecycle.json \
-            | jq -e --arg revision "$GITHUB_SHA" '.qualification.coordinatorBuild.sourceRevision == $revision'
+            src/trust-graph-source-review.mjs --verify-lifecycle /adapter/verification.json /adapter/lifecycle.json --require-incident \
+            | jq -e --arg revision "$GITHUB_SHA" '.qualification.coordinatorBuild.sourceRevision == $revision and (.incident.outcomes | length > 0)'
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-installed-adapter-lifecycle
