@@ -506,12 +506,16 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const heading = node(output, 'h3', results[0].direction === 'consumers' ? 'Affected consumers' : 'Workflow dependencies');
         heading.tabIndex = -1;
         heading.focus();
-        if (report.scanned) node(output, 'p', report.scanned + (report.scanned === 1 ? ' workflow searched · ' : ' workflows searched · ') +
-          results.filter(item => item.rootAffected).length + ' workflow entries reached', 'meta');
+        if (report.scanned) {
+          const reached = results.filter(item => item.rootAffected).length;
+          node(output, 'p', report.scanned + (report.scanned === 1 ? ' workflow searched · ' : ' workflows searched · ') +
+            reached + (reached === 1 ? ' workflow entry reached' : ' workflow entries reached'), 'meta');
+        }
         if (report.truncated) node(output, 'p', 'The search reached a coverage, depth, or result limit.', 'meta');
         for (const item of results) {
           const group = report.workflows ? node(output, 'details', '', 'trust-draft') : output;
-          if (report.workflows) node(group, 'summary', item.name + ' · ' + item.matches.length + ' relationships');
+          if (report.workflows) node(group, 'summary', item.name + ' · ' + item.matches.length +
+            (item.matches.length === 1 ? ' relationship' : ' relationships'));
           const members = item.nodes ? new Map(item.nodes.map(record => [record.id, record])) : nodes;
           const links = item.edges ? new Map(item.edges.map(record => [record.id, record])) : edges;
           if (item.rootAffected) node(group, 'p', 'Reaches the workflow entry.', 'meta');
@@ -541,6 +545,21 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             const gaps = node(group, 'details', '', 'trust-draft');
             node(gaps, 'summary', 'Coverage gaps · ' + item.gaps.length);
             for (const gap of item.gaps) node(gaps, 'p', [members.get(gap.node)?.name, gap.source, gap.reason].filter(Boolean).join(' · '), 'meta');
+          }
+        }
+        if (report.coverageWorkflows?.length) {
+          node(output, 'h4', 'Unknown TLS coverage');
+          for (const item of report.coverageWorkflows) {
+            const group = node(output, 'details', '', 'trust-draft');
+            node(group, 'summary', item.name);
+            if (item.owner?.name) node(group, 'p', 'Workflow support group · ' + item.owner.name, 'meta');
+            const list = node(group, 'ul', '', 'trust-paths');
+            for (const gap of item.gaps) {
+              const name = item.nodes.find(candidate => candidate.id === gap.node)?.name ?? 'Path ' + gap.path.slice(0, 12);
+              const row = node(list, 'li', '', 'trust-path');
+              node(row, 'strong', name + ' · ' + (gap.vantage ?? 'Default observer'));
+              node(row, 'p', gap.reason, 'meta');
+            }
           }
         }
         const download = node(output, 'button', 'Download signed graph report', 'plain');
