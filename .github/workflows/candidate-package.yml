@@ -123,6 +123,9 @@ jobs:
           node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-lifecycle rehearsal/graph-source-lifecycle/verification.json rehearsal/graph-source-lifecycle/lifecycle.json
           node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-lifecycle rehearsal/graph-source-lifecycle/verification.json \
             rehearsal/graph-source-lifecycle/incident-lifecycle.json --require-incident
+          node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-adapter-review rehearsal/graph-source-lifecycle/verification.json \
+            rehearsal/graph-source-lifecycle/incident-lifecycle.json fixture-reviewers "$RUNNER_TEMP/cli/src/trust-graph.mjs" \
+            rehearsal/graph-source-lifecycle/findings.txt rehearsal/graph-source-lifecycle/adapter-review.json
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/portfolio-input.json --roster rehearsal/workflow-portfolio/reviewer-roster.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/post-cutoff-capture.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/post-cutoff-notices.json --require-earlier-sessions
