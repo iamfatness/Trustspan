@@ -80,7 +80,7 @@ function reviewIncidents(documents, coverage, scope, { from, to }, incidentWindo
   assert.ok(Array.isArray(documents), 'Supply incident evidence as an array');
   const ids = new Set();
   return documents.map(document => {
-    const incident = verifyIncidentMetrics(document, scope, now);
+    const incident = verifyIncidentMetrics(document, scope, now, { asOf: to });
     const { payload } = openSignedEnvelope(document, 'trust-incident', [scope.coordinator]);
     assert.equal(incident.workflow, coverage.workflow, 'Incident belongs to another workflow');
     const fromEarlierSession = verifyIncidentScope(payload, coverage, incidentWindow, to);
@@ -100,7 +100,7 @@ function reviewIncidents(documents, coverage, scope, { from, to }, incidentWindo
       verifiedRecoveryAt: recovered ? incident.verifiedRecoveryAt : null,
       openingCutoffVerified: incident.openingCutoffVerified,
       recoveryMs: recovered && incident.openingCutoffVerified ? incident.recoveryMs : null,
-      evidenceSha256: incident.evidenceSha256 };
+      measurements: incident.measurements, evidenceSha256: incident.evidenceSha256 };
   }).sort((a, b) => a.openedAt.localeCompare(b.openedAt) || a.id.localeCompare(b.id));
 }
 
@@ -146,6 +146,24 @@ function reviewWorkflow(entry, window, now) {
       ...(incidentWindow.includesEarlierSessions && { includesEarlierSessions: true }) } }), transition };
 }
 
+function timing(values) {
+  const samples = values.filter(value => value !== null).sort((a, b) => a - b);
+  const mid = Math.floor(samples.length / 2);
+  return { samples: samples.length, medianMs: !samples.length ? null : samples.length % 2 ? samples[mid] :
+    (samples[mid - 1] + samples[mid]) / 2 };
+}
+
+function summarizeNotices(notices) {
+  const recipients = notices.flatMap(notice => notice.recipients);
+  return { records: notices.length, confirmed: notices.filter(notice => notice.status === 'confirmed').length,
+    unconfirmedAtCutoff: notices.filter(notice => notice.status === 'unconfirmed-at-cutoff').length,
+    unknown: notices.filter(notice => ['unknown', 'confirmation-time-unknown'].includes(notice.status)).length,
+    recipientGroupNotices: recipients.length, confirmedRecipientGroupNotices: recipients.filter(row => row.status === 'confirmed').length,
+    noticesWithBackupAcceptance: notices.filter(notice => notice.backupAcceptedAt !== null).length,
+    noticesWithSharedAcceptance: notices.filter(notice => notice.sharedAcceptedAt !== null).length,
+    timing: timing(notices.map(notice => notice.elapsedMs)) };
+}
+
 export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncidentWindows = false, requireCarryIn = false,
   requireEarlierSessions = false, roster } = {}) {
   requireShape(packet, ['schemaVersion', 'evidenceClass', 'from', 'to', 'workflows']);
@@ -173,10 +191,18 @@ export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncid
   const incidents = workflows.flatMap(row => row.incidents ?? []);
   const verifiedIncidents = incidents.filter(incident => incident.recovered);
   const unresolvedInSubmittedEvidence = incidents.length - verifiedIncidents.length;
-  const measuredTimes = verifiedIncidents.map(incident => incident.recoveryMs).filter(value => value !== null).sort((a, b) => a - b);
-  const midpoint = Math.floor(measuredTimes.length / 2);
-  const medianRecoveryMs = !measuredTimes.length ? null : measuredTimes.length % 2 ? measuredTimes[midpoint] :
-    (measuredTimes[midpoint - 1] + measuredTimes[midpoint]) / 2;
+  const recoveryTiming = timing(verifiedIncidents.map(incident => incident.recoveryMs));
+  const windowOpenings = incidents.filter(incident => incident.openedAt >= from);
+  const detections = windowOpenings.flatMap(incident => incident.measurements.detection ?? []);
+  const measurements = {
+    detection: {
+      failure: timing(detections.filter(sample => sample.basis === 'opening-failure-cutoff').map(sample => sample.elapsedMs)),
+      coverageGap: timing(detections.filter(sample => sample.basis === 'coverage-gap-deadline').map(sample => sample.elapsedMs)),
+      unknown: windowOpenings.length - detections.length,
+    },
+    openingNotice: summarizeNotices(windowOpenings.map(incident => incident.measurements.opening)),
+    recoveryNotice: summarizeNotices(verifiedIncidents.map(incident => incident.measurements.recovery)),
+  };
 
   const transitions = workflows.flatMap(row => row.transition ? [row.transition] : []);
   let transition = null;
@@ -208,7 +234,7 @@ export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncid
       ...(earlierSessionWindows > 0 && { fromEarlierSessions: incidents.filter(row => row.fromEarlierSession).length }),
       recoveredWithinWindow: verifiedIncidents.length, unresolvedInSubmittedEvidence,
       unresolvedAtWindowEnd: earlierSessionWindows === workflows.length ? unresolvedInSubmittedEvidence : null,
-      recoveryTimingSamples: measuredTimes.length, medianRecoveryMs },
+      recoveryTimingSamples: recoveryTiming.samples, medianRecoveryMs: recoveryTiming.medianMs, measurements },
     transition, workflows };
 }
 

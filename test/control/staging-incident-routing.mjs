@@ -85,6 +85,17 @@ function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = fa
     verifyReceipt(receipt, delivery, destination.deliveryId, false);
     assert.ok(destination.attemptedAt <= receipt.at && receipt.at <= destination.acceptedAt,
       'Receiver acceptance is outside the coordinator delivery interval');
+    const noticeType = index === 0 ? 'opening' : 'recovery';
+    const asOf = destination.acceptedAt;
+    const atAcceptance = verifyIncidentMetrics(drill.incident, scope, Date.now(), { asOf }).measurements[noticeType];
+    const recipient = atAcceptance.recipients.find(row => row.group === group);
+    assert.equal(backup ? atAcceptance.backupAcceptedAt : recipient.acceptedAt, asOf,
+      'Cutoff-timed destination acceptance differs from the independently verified receiver receipt');
+    if (backup) assert.equal(recipient.status, 'unknown', 'Backup delivery does not establish recipient acceptance');
+    const beforeAcceptance = new Date(Date.parse(asOf) - 1).toISOString();
+    const before = verifyIncidentMetrics(drill.incident, scope, Date.now(), { asOf: beforeAcceptance }).measurements[noticeType];
+    assert.equal((backup ? before?.backupAcceptedAt : before?.recipients.find(row => row.group === group)?.acceptedAt) ?? null, null,
+      'A later receiver acceptance cannot be credited before its cutoff');
     if (backup) {
       assert.equal(delivery.backup?.reason, index === 0 ? 'primary-unavailable' : 'incident-follow-up');
       assert.equal(delivery.attempts, index === 0 ? 2 : 1);
@@ -142,7 +153,8 @@ function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = fa
     incident: incident.id, receiverPod, receipts: confirmed,
     ...(group !== 'checkout-support' && { openedAt: incident.events[0].at, path: affected.path.id, version: pending.version,
       policy: pending.policy, monitoringSince: pending.since }),
-    operation: affected.operationSha256, build: pending.coordinatorBuild, ...(backup && { retryIdVerified: true, rejections: rejections.length }),
+    operation: affected.operationSha256, build: pending.coordinatorBuild, cutoffNoticeTimingVerified: true,
+    ...(backup && { retryIdVerified: true, rejections: rejections.length }),
     ...(handoffEvidence && { handoff: handoffEvidence }) };
 }
 
