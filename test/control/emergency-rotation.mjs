@@ -348,6 +348,9 @@ function exerciseLatestTransitionRollout() {
 function verifySingleTargetRollout() {
   const ctx = east;
   prepareRelease(ctx);
+  const previousPolicy = hash('single wave baseline policy');
+  trust.monitor(ctx.id, 'checkout', operator.id, { version: ctx.workflow.version, policy: previousPolicy }, ++now);
+  checkout({ ...ctx, policy: previousPolicy }, 'live', { correlate: false });
   const single = rollouts.create(ctx.id, 'checkout', operator, { version: ctx.workflow.version, policy: ctx.policy,
     since: at(), waves: [ctx.release], retiredIdentity: null, requireConsumerOutcomes: true,
     consumerTargets: Object.fromEntries(ctx.names.map(name => [name, ctx.replacement])) }, now);
@@ -362,12 +365,19 @@ function verifySingleTargetRollout() {
   checkout(ctx, 'rehearsal');
   submit(ctx, 'promote', {});
   apply(ctx);
+  trust.monitor(ctx.id, 'checkout', operator.id, { version: ctx.workflow.version, policy: ctx.policy }, ++now);
   checkout(ctx, 'live');
   rollouts.complete(single.id, operator, now);
   const document = rollouts.export(single.id, operator, now);
   const verified = verifyTrustExport(document, 'trust-rollout', ctx.scope, new Map([[ctx.id, ctx.scope]]), now);
   assert.equal(verified.waveTargetsVerified, 1);
   assert.equal(verified.waveDispatchesVerified, 1);
+  const { payload } = openSignedEnvelope(document, 'trust-rollout', [ctx.scope.coordinator]);
+  const { payload: dispatch } = openSignedEnvelope(payload.waveDispatches[0], 'trust-wave-dispatch', [ctx.scope.coordinator]);
+  assert.equal(dispatch.baseline.policy, previousPolicy);
+  assert.equal(dispatch.baseline.consumerProof, null);
+  assert.equal(Object.hasOwn(dispatch.baseline, 'firstUseOrder'), false);
+  assert.equal(dispatch.shadow.firstUseOrder, 'state-time');
 }
 
 function exerciseApprovedCaRollout(emergency = false) {
