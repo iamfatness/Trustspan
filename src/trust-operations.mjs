@@ -246,18 +246,16 @@ export class TrustOperations {
           (requested.paths.length || remove.length), 'Select distinct graph paths to review or remove');
         assert.equal(graphReview?.revision, requested.revision, 'Graph paths changed; reload before confirming');
         for (const path of requested.paths) {
-          assert.ok(graphCandidates.get(path)?.reviewable, 'Review only graph paths that have current evidence or a declaration');
+          const candidate = graphCandidates.get(path);
+          assert.ok(candidate?.reviewable, 'Review only graph paths that have current evidence or a declaration');
           reviewedGraphPaths.add(path);
+          graphPathDetails.set(path, candidate.details);
         }
         for (const path of remove) {
           assert.ok(graphCandidates.get(path)?.removable, 'Remove only reviewed optional graph paths with current evidence of absence');
           reviewedGraphPaths.delete(path);
           graphPathDetails.delete(path);
         }
-      }
-      for (const path of reviewedGraphPaths) {
-        const candidate = graphCandidates.get(path);
-        if (candidate?.reviewable && !graphPathDetails.has(path)) graphPathDetails.set(path, candidate.details);
       }
       const record = { id, name: draft.name, entry: draft.entry, ...(draft.synthetic && { synthetic: draft.synthetic }),
         paths, reviewedPaths: [...new Set([...draft.edges.map(edge => edge.id), ...reviewedGraphPaths])].sort(),
@@ -292,6 +290,7 @@ export class TrustOperations {
         (prior?.telemetry ?? []).filter(rule => paths.some(path => path.id === rule.path)), paths, this.scope(target).trust.evidenceKeys, vantages, reserved);
       if (telemetry.length) record.telemetry = telemetry;
       const versionOf = value => hash({ id, paths: value.paths.map(path => path.id).sort(), reviewedPaths: reviewedWorkflowPaths(value),
+        ...(value.reviewedGraphPathDetails && { reviewedGraphPathDetails: value.reviewedGraphPathDetails }),
         successCriterion: value.successCriterion, maxAgeSeconds: value.maxAgeSeconds, ci: value.entry.ci.id,
         ...(value.synthetic && { synthetic: value.synthetic }),
         ...(value.vantages && { vantages: value.vantages }), ...(value.outcomes && { outcomes: value.outcomes }),

@@ -719,7 +719,10 @@ export class TrustGraph {
         .map(({ id, signer }) => ({ id, signer }));
       const details = path.sources.length ? { from: path.from, to: path.to, origins } : prior ?? null;
       const status = details ? reviewedGraphPathStatus(details.origins, path.sources, sources) : 'unknown';
-      return { ...path, details, status, reviewable: status === 'present', removable: path.reviewed && status === 'absent' };
+      const reviewable = status === 'present';
+      const provenanceChanged = path.reviewed && reviewable && hash(details) !== hash(prior ?? null);
+      return { ...path, details, status, reviewable, removable: path.reviewed && status === 'absent',
+        ...(provenanceChanged && { provenanceChanged }) };
     });
     return candidates.length ? { revision: hash({ workflow: workflow.version, paths: candidates }), paths: candidates } : null;
   }

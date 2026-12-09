@@ -150,8 +150,8 @@ function reviewedPaths(capture, coordinator) {
   const { reviewed, required } = graph.workflowPathReview;
   const requiredSet = new Set(required);
   const paths = new Map(reviewed.map(path => [path, { role: requiredSet.has(path) ? 'required' : 'optional' }]));
-  for (const { path, from, to, status } of graph.reviewedGraphPathStates ?? []) {
-    Object.assign(paths.get(path), { from: from.id, to: to.id, coverage: status });
+  for (const { path, status, ...provenance } of graph.reviewedGraphPathStates ?? []) {
+    Object.assign(paths.get(path), { from: provenance.from.id, to: provenance.to.id, coverage: status, provenance });
   }
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
   for (const edge of graph.edges) {
@@ -184,11 +184,15 @@ export function verifyPilotReapproval(previous, replacement, scope, requireLive 
   for (const path of [...new Set([...before.keys(), ...after.keys()])].sort()) {
     const previousRole = before.get(path)?.role ?? null;
     const replacementRole = after.get(path)?.role ?? null;
-    if (previousRole === replacementRole) continue;
+    const previousProvenance = before.get(path)?.provenance ?? null;
+    const replacementProvenance = after.get(path)?.provenance ?? null;
+    const provenanceChanged = previousRole && replacementRole && hash(previousProvenance) !== hash(replacementProvenance);
+    if (previousRole === replacementRole && !provenanceChanged) continue;
     const { from, to } = after.get(path)?.from ? after.get(path) : before.get(path) ?? {};
     const previousCoverage = before.get(path)?.coverage;
     changes.push({ path, previousRole, replacementRole, ...(from && { from, to }),
-      ...(replacementRole === null && previousCoverage && { previousCoverage }) });
+      ...(replacementRole === null && previousCoverage && { previousCoverage }),
+      ...(provenanceChanged && { previousProvenance, replacementProvenance }) });
   }
   assert.ok(changes.length, 'The signed workflow path scopes are identical');
   return { schemaVersion: 1, kind: 'trust-pilot-scope-reapproval', evidenceClass: first.evidenceClass,
