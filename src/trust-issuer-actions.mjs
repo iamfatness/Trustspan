@@ -1973,8 +1973,9 @@ export class IssuerActions {
     const scope = this.trust.scope(target);
     const { proofs: observations, unresolved } = record.status === 'provider-applied' ?
       this.#workflowProof(target, record.proposal, now, record.providerResult.at) : { proofs: [], unresolved: [] };
-    const client = issuerClientState(record, observations, unresolved);
-    const report = { schemaVersion: 1, kind: 'issuer-action-report', at: date(now), ...record, observations, unresolved, client };
+    const report = { schemaVersion: 1, kind: 'issuer-action-report', at: date(now), ...record, observations, unresolved,
+      ...(record.proposal.action === 'renew' && { requireClientReceiptTiming: true }) };
+    report.client = issuerClientState(report, observations, unresolved);
     return { ...report, evidence: seal(report, scope.privateKey) };
   }
 }
@@ -2005,8 +2006,21 @@ function provedIssuerClientUse(check, issuance) {
     !check.decisions?.some(decision => decision.observedAt <= providerResult.at);
 }
 
+export function issuerRenewalReceiptBlocker(check, issuance) {
+  if (!issuance.requireClientReceiptTiming) return null;
+  const inWindow = time => Boolean(time && time >= issuance.providerResult.at && time <= issuance.at);
+  if (!check.probeReceivedAt) return 'probe-receipt-time-unknown';
+  if (!inWindow(check.probeReceivedAt)) return 'probe-receipt-outside-issuance-window';
+  if (check.outcome?.evidence && !inWindow(check.outcome.receivedAt)) return 'application-outcome-receipt-outside-issuance-window';
+  if (check.decisions?.some(decision => decision.evidence && !inWindow(decision.receivedAt))) {
+    return 'verifier-decision-receipt-outside-issuance-window';
+  }
+  return null;
+}
+
 export function verifiedIssuerRenewalCheck(check, issuance) {
-  return provedIssuerClientUse(check, issuance) && check.identitySha256 === issuance.providerResult.fingerprint;
+  return provedIssuerClientUse(check, issuance) && check.identitySha256 === issuance.providerResult.fingerprint &&
+    !issuerRenewalReceiptBlocker(check, issuance);
 }
 
 export function issuerClientState(record, observations, unresolved) {

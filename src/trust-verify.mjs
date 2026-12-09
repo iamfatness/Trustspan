@@ -27,7 +27,7 @@ import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest
 import { measureWaveHold } from './trust-wave-hold.mjs';
 import { validateTelemetryRules, verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
 import { graphSourceReceiptKind, verifyGraphImpact, verifyGraphSourceReceipt, verifyTargetGraphImpact } from './trust-graph.mjs';
-import { azureVersionClients, issuerClientState, issuerImpactCheck, verifiedIssuerRenewalCheck,
+import { azureVersionClients, issuerClientState, issuerImpactCheck, issuerRenewalReceiptBlocker, verifiedIssuerRenewalCheck,
   verifyIssuerApproval } from './trust-issuer-actions.mjs';
 import { verifyCertificateTransparencyReport } from './trust-certificate-transparency.mjs';
 import { keyPreparationSince, managedKeyClient, readyToRetire, retiresKey, verifyManagedKeyAction } from './trust-managed-key-actions.mjs';
@@ -44,7 +44,7 @@ import { incidentWindowKind, verifyIncidentWindow } from './trust-incident-windo
 import { incidentPairKey, verifyIncidentFailureCutoffs } from './trust-incident-scope.mjs';
 import { certificateLifetimeSeconds, renewalEscalation, validateRenewalLifetimeLimit } from './trust-certificate-renewals.mjs';
 
-function renewalTiming({ at, approval, providerResult, proposal, observations }) {
+function renewalTiming({ at, approval, providerResult, proposal, observations, requireClientReceiptTiming }) {
   const issuerConfirmedAt = providerResult.at;
   const issuerConfirmed = Date.parse(issuerConfirmedAt);
   const advanced = Date.parse(at);
@@ -53,7 +53,8 @@ function renewalTiming({ at, approval, providerResult, proposal, observations })
   const probes = checks.map(check => check.observedAt);
   const outcomes = checks.flatMap(check => check.outcome ? [check.outcome.receivedAt] : []);
   const decisions = checks.flatMap(check => (check.decisions ?? []).map(receipt => receipt.receivedAt));
-  const timestamps = [...probes, ...outcomes, ...decisions];
+  const probeReceipts = requireClientReceiptTiming ? checks.map(check => check.probeReceivedAt).sort() : [];
+  const timestamps = [...probes, ...probeReceipts, ...outcomes, ...decisions];
   const withinWindow = time => Date.parse(time) >= issuerConfirmed && Date.parse(time) <= advanced;
   const firstRetainedProbeAt = probes.every(withinWindow) ? [...probes].sort()[0] : null;
   const lastRequiredApplicationReceiptAt = outcomes.every(withinWindow) ? [...outcomes].sort().at(-1) ?? null : null;
@@ -63,6 +64,8 @@ function renewalTiming({ at, approval, providerResult, proposal, observations })
     requiredClientChecks: probes.length, requiredApplicationReceipts: outcomes.length, requiredVerifierReceipts: decisions.length,
     approvalToIssuerConfirmationMs: approvalAccepted <= issuerConfirmed ? issuerConfirmed - approvalAccepted : null,
     issuerToFirstRetainedProbeMs: sinceIssuer(firstRetainedProbeAt),
+    ...(requireClientReceiptTiming && { firstRequiredProbeReceiptAt: probeReceipts[0],
+      lastRequiredProbeReceiptAt: probeReceipts.at(-1), issuerToFirstRequiredProbeReceiptMs: sinceIssuer(probeReceipts[0]) }),
     issuerToLatestRequiredEvidenceMs: sinceIssuer(latestRequiredEvidenceAt), issuerToScheduleAdvancementMs: sinceIssuer(at) };
 }
 
@@ -82,7 +85,7 @@ function renewalClientBlocker(check, probe, issuance) {
   if (check.outcome?.observedAt <= providerResult.at) return 'application-outcome-outside-issuance-window';
   if (check.decisions?.length && (summarizeDecisions(check.decisions) !== 'healthy' ||
       check.decisions.some(decision => decision.observedAt <= providerResult.at))) return 'verifier-decision-unverified';
-  return 'required-check-unverified';
+  return issuerRenewalReceiptBlocker(check, issuance) ?? 'required-check-unverified';
 }
 
 function verifyRenewalScheduleWindow(schedule) {
@@ -420,6 +423,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         const probe = check?.evidence ? openSignedEnvelope(check.evidence, 'workflow-check', scope.trust.evidenceKeys).payload : null;
         return { workflow: item.workflow, path: item.path, observer: item.vantage, supportGroup: item.owner,
           pathStatus: check?.status ?? 'unverified', observedAt: check?.observedAt ?? null,
+          ...(issuance.requireClientReceiptTiming && { probeReceivedAt: check?.probeReceivedAt ?? null }),
           probeSha256: check?.evidence ? hash(check.evidence) : null,
           operationSha256: probe?.operationSha256 ?? null,
           observedIdentitySha256: probe?.identitySha256 ?? null,
@@ -538,6 +542,9 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   }
   if (kind === 'issuer-action-report') {
     verifyIssuerApproval(payload, scope);
+    if (Object.hasOwn(payload, 'requireClientReceiptTiming')) {
+      assert.ok(payload.requireClientReceiptTiming === true && payload.proposal.action === 'renew', 'Invalid issuer client receipt policy');
+    }
     const trackedDigiRetirement = payload.proposal.providerKind === 'digicert' && payload.proposal.replacementIssuedAt;
     if ((payload.proposal.action === 'disable-version' || trackedDigiRetirement ||
         ['aws-acm-public', 'acme', 'google-ca'].includes(payload.proposal.providerKind)) && payload.dispatchedAt) {
@@ -560,6 +567,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     for (const proof of payload.observations) {
       assert.ok(payload.providerResult && proof.since >= payload.providerResult.at && proof.at === payload.at && proof.lane === 'live');
       assert.ok(!seen.has(proof.workflow), 'Issuer evidence repeats a workflow');
+      if (payload.requireClientReceiptTiming) assert.equal(proof.probeReceiptCutoff, true, 'Renewal requires signed probe receipt coverage');
       seen.add(proof.workflow);
       verifyPaths(proof.paths, scope, proof);
     }
