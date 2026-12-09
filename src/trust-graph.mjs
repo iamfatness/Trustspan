@@ -12,6 +12,7 @@ import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
 import { sshKeyExchangeName, sshKeyExchangePurpose, sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { verifyPeerAssociation } from './trust-telemetry.mjs';
 import { discoveryHealthKind, verifyDiscoveryHealth } from './trust-discovery-health.mjs';
+import { reviewedWorkflowPaths } from './trust-topology.mjs';
 import { validateCurrentOwnership } from './trust-discovery.mjs';
 import graphSourceSchema from './trust-graph-source.v1.schema.json' with { type: 'json' };
 
@@ -41,6 +42,48 @@ const traceGapReasons = {
 };
 const traceGap = (root, coverage) => ({ node: root, source: 'dynatrace-traces', reason: traceGapReasons[coverage.reason] });
 const connectorSources = new Set(['trace', 'cmdb', 'topology', 'synthetic']);
+const pathReviewSource = 'workflow-path-review';
+
+export function graphPathReviewGaps(graph) {
+  if (!graph.workflowPathReview) return [];
+  const reviewed = new Set(graph.workflowPathReview.reviewed);
+  const hidden = new Set(graph.workflowPathReview.hiddenRequired);
+  const nodes = new Map(graph.nodes.map(item => [item.id, item]));
+  const gaps = [];
+  for (const edge of graph.edges) {
+    if (edge.relation !== 'calls') continue;
+    const from = nodes.get(edge.from);
+    const to = nodes.get(edge.to);
+    if (from?.kind !== 'service' || to?.kind !== 'service') continue;
+    const path = hash({ from: from.ref, to: to.ref });
+    const isHidden = hidden.delete(path);
+    if (!isHidden && reviewed.has(path)) continue;
+    gaps.push({ node: to.id, edge: edge.id, path, source: pathReviewSource, status: 'unknown',
+      reason: isHidden ? 'A required path is hidden by a topology correction' : 'Discovered path needs workflow review',
+      from: from.ref, to: to.ref, supportGroup: to.owner ?? graph.owner ?? null,
+      ownerSource: to.owner ? 'path' : graph.owner ? 'workflow-fallback' : null });
+  }
+  for (const path of hidden) gaps.push({ node: null, path, source: pathReviewSource, status: 'unknown',
+    reason: 'A required path is hidden by a topology correction' });
+  return gaps;
+}
+
+function verifyWorkflowPathReview(graph) {
+  if (Object.hasOwn(graph, 'workflowPathReview')) {
+    const review = graph.workflowPathReview;
+    requireShape(review, ['required', 'reviewed', 'hiddenRequired']);
+    for (const paths of Object.values(review)) {
+      assert.ok(Array.isArray(paths) && paths.every(path => typeof path === 'string' && sha256.test(path)), 'Invalid workflow path review identifiers');
+      assert.deepEqual(paths, [...new Set(paths)].sort(), 'Workflow path review identifiers must be sorted and unique');
+    }
+    const required = new Set(review.required);
+    const reviewed = new Set(review.reviewed);
+    assert.ok(required.size > 0 && required.size <= 100 && review.required.every(path => reviewed.has(path)) &&
+      review.hiddenRequired.every(path => required.has(path)), 'Invalid required or hidden paths in the workflow review');
+  }
+  assert.deepEqual(graph.gaps.filter(gap => gap.source === pathReviewSource), graphPathReviewGaps(graph),
+    'Workflow path review gaps differ from the signed graph and enrollment');
+}
 const discoveryIsUnverified = health => Boolean(health?.snapshotAt &&
   ['stale', 'unknown', 'unconfigured'].includes(health.coverage.status));
 const discoveryGap = root => ({ node: root, source: 'discovery', reason: 'The retained connector topology is unverified' });
@@ -741,6 +784,10 @@ export class TrustGraph {
     const sshEnrollments = Object.fromEntries(Object.entries(workflow.vantages ?? {})
       .filter(([, locations]) => locations[0]?.endpoint?.operation === sshOperation));
     const { algorithms, anchors } = tlsCoverageGaps(selected, httpsLocations, ldapsLocations, reference => clientObservations.get(reference));
+    const required = new Set(workflow.paths.map(path => path.id));
+    const hiddenRequired = (topology.corrections ?? []).filter(({ kind, value }) => kind === 'path' && value.workflow === id && value.hidden)
+      .map(({ value }) => hash({ from: value.from, to: value.to })).filter(path => required.has(path)).sort();
+    const workflowPathReview = { required: [...required].sort(), reviewed: reviewedWorkflowPaths(workflow), hiddenRequired };
     const published = { targetSha256: context.targetSha256, workflow: id, version: workflow.version, policy: context.policy, root: rootId,
       maxAgeSeconds: workflow.maxAgeSeconds, monitoringSince: workflow.monitoringSince ?? null,
       ...(Object.keys(httpsLocations).length && { requiredHttpsLocations: httpsLocations }),
@@ -754,9 +801,10 @@ export class TrustGraph {
       nodes: graphNodes, edges: selected, sources: sources.map(({ receipt, completeReceipt, ...state }) => state),
       gaps: [...gaps.filter(gap => !gap.node || nodeIds.has(gap.node)), ...algorithms, ...anchors,
         ...delegatedIdentityGaps(delegatedEnrollments, selected), ...graphNodes.filter(node => node.ownershipIssue).map(ownershipGap)],
-      tlsAlgorithmGaps: algorithms, tlsTrustAnchorGaps: anchors,
+      tlsAlgorithmGaps: algorithms, tlsTrustAnchorGaps: anchors, workflowPathReview,
       ...(hasConsumerCoverage && { consumerCoverageSha256: hash(consumerState) }),
       truncated: selected.length !== edges.size || peers.some(source => source.truncated) };
+    published.gaps.push(...graphPathReviewGaps(published));
     const revision = hash(published);
     const retained = new Set([...sources.flatMap(source => [source.receipt, source.completeReceipt]),
       ...selected.flatMap(edge => edge.sources.flatMap(source => [source.reference, source.probe]))]);
@@ -1005,6 +1053,7 @@ export function verifyGraphImpact(payload, scope) {
   });
   assert.deepEqual(graph.gaps.filter(gap => gap.source === 'ServiceNow ownership'), ownershipGaps, 'ServiceNow ownership gaps differ from graph nodes');
   assert.equal(new Set(graph.edges.map(edge => edge.id)).size, graph.edges.length);
+  verifyWorkflowPathReview(graph);
   const opened = new Map();
   function readDeployment(id) {
     const cache = 'artifact-deployment:' + id;

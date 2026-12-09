@@ -19,6 +19,7 @@ import { assignedTeamAcceptance, assignmentNotice, incidentResponseRequest, inci
 import { incidentWindowKind, incidentWindowLimit, validateIncidentWindow } from './trust-incident-window.mjs';
 import { incidentCoverageDeadline, incidentFindingCutoff, incidentPairKey } from './trust-incident-scope.mjs';
 import { riskDeliveryHold } from './trust-risk.mjs';
+import { reviewedWorkflowPaths } from './trust-topology.mjs';
 import { renewalNotificationKinds } from './trust-certificate-renewals.mjs';
 
 const independentNotices = ['trust-risk-recommendation', 'trust-runtime-compromise-reported', ...renewalNotificationKinds]
@@ -1007,7 +1008,7 @@ export class TrustOperations {
 
   newPaths(target, workflow) {
     const draft = this.snapshot(target)?.workflows.find(item => item.id === workflow.id);
-    const reviewed = new Set(workflow.reviewedPaths ?? workflow.paths.map(path => path.id));
+    const reviewed = new Set(reviewedWorkflowPaths(workflow));
     return (draft?.edges ?? []).filter(edge => !reviewed.has(edge.id));
   }
 
@@ -1050,6 +1051,7 @@ export class TrustOperations {
     return seal({ schemaVersion: 1, kind: 'workflow-health', targetSha256: scope.selected.targetSha256,
       workflow: id, version: workflow.version, policy: workflow.policy, since: workflow.monitoringSince, at: date(now),
       maxAgeSeconds: workflow.maxAgeSeconds, successCriterion: workflow.successCriterion,
+      reviewedPathsSha256: hash(reviewedWorkflowPaths(workflow)),
       ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }),
       ...(workflow.telemetry?.length && { requiredTelemetry: workflow.telemetry }),
       incident: incident ? { id: incident.id, open: incident.open } : null,
@@ -1066,6 +1068,7 @@ export class TrustOperations {
     return seal({ schemaVersion: 1, kind: 'workflow-rehearsal', targetSha256: scope.selected.targetSha256,
       workflow: id, version: workflow.version, policy, since, at: date(now),
       maxAgeSeconds: workflow.maxAgeSeconds, successCriterion: workflow.successCriterion,
+      reviewedPathsSha256: hash(reviewedWorkflowPaths(workflow)),
       ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }), ...verdict }, scope.privateKey);
   }
 

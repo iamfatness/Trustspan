@@ -147,7 +147,7 @@ jobs:
           done
           sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review.mjs" verify-bundle \
             rehearsal/pilot-capture/bundle.json rehearsal/pilot-capture/verification.json \
-            --require-baseline-graph --require-pending-response --source-commit "$GITHUB_SHA" \
+            --require-baseline-graph --require-pending-response --require-reviewed-paths --source-commit "$GITHUB_SHA" \
             | jq -e '.evidenceClass == "fixture" and .sourceCommitVerified and (.verifiedExportBuilds | length == 8)'
           sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review.mjs" verify-bundle \
             rehearsal/pilot-capture/approved-handoff-bundle.json rehearsal/pilot-capture/verification.json \
@@ -370,7 +370,16 @@ jobs:
                   *) echo "$reason"; exit 1 ;;
                 esac
                 node src/trust-pilot-review.mjs verify-bundle "/proof/$capture/bundle.json" "/proof/$capture/verification.json" \
-                  --require-baseline-graph --require-pending-response --source-commit "$1"
+                  --require-baseline-graph --require-pending-response --require-reviewed-paths --source-commit "$1"
+                if reason=$(node src/trust-pilot-review.mjs verify-bundle "/proof/$capture/late-path-bundle.json" \
+                  "/proof/$capture/verification.json" --require-reviewed-paths --source-commit "$1" 2>&1); then
+                  echo "Unreviewed dependency unexpectedly passed strict pilot verification"
+                  exit 1
+                fi
+                case "$reason" in
+                  *"Review discovered and hidden required paths before qualifying the pilot"*) ;;
+                  *) echo "$reason"; exit 1 ;;
+                esac
                 node src/trust-pilot-review.mjs verify-bundle "/proof/$capture/approved-handoff-bundle.json" "/proof/$capture/verification.json" \
                   --require-baseline-graph --require-pending-response --source-commit "$1"
               done

@@ -136,7 +136,8 @@ function verifyCheckpoint(stage, prior, { enrollment, authorization, preflights 
     ...(reviewed.requireCurrentOwnership && { currentOwnershipVerified: true }),
     ...(waiting && { pending: { at: waiting.at, incident: waiting.incident.id, applicationOutcome: 'missing',
       ...(reviewed.approvedOrder && { operationSha256: reviewed.approvedOrder.operationSha256 }),
-      response: pendingIncident.response, traceCoverage: pendingDependencies.traceCoverage } }),
+      response: pendingIncident.response, traceCoverage: pendingDependencies.traceCoverage,
+      ...(pendingDependencies.dependencies.pathReview && { pathReview: pendingDependencies.dependencies.pathReview }) } }),
   };
 }
 
