@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createHash, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, sign, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:https';
+import { createServer, request as httpsRequest } from 'node:https';
 import { createServer as createPortReservation } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,7 +18,6 @@ import { signAdcsInventory } from '../../src/trust-adcs.mjs';
 import { signDecision } from '../../src/trust-decisions.mjs';
 import { graphPathReviewGaps, traverseGraph } from '../../src/trust-graph.mjs';
 import { verifyGraphSourceIngestion, verifyGraphSourceQualification, verifyGraphSourceSubmission } from '../../src/trust-graph-source-review.mjs';
-import { signTelemetry } from '../../src/trust-telemetry.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
@@ -32,6 +31,7 @@ import { incidentBackupRouteId, incidentDestinationFingerprint, isIncidentReceip
 import { verifyCbomCoverage, verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { cbomReference } from '../../src/trust-cbom.mjs';
 import { signWindowsStores } from '../../src/trust-windows-store.mjs';
+import { createSignedWebhookVerifier } from '../../src/trust-webhook-verifier.mjs';
 import { pathChecks } from '../../src/trust-vantages.mjs';
 import partnerScenario from '../../fixtures/partner-outage.v3.json' with { type: 'json' };
 
@@ -101,9 +101,12 @@ const delegatedBodySha256 = createHash('sha256').update(delegatedResponse).diges
 const applicationOperations = new Set();
 const partnerWorkflowId = partnerScenario.workflow;
 const partnerAttempts = new Map();
-const partnerGrant = { schemaVersion: 1, kind: 'fixture-partner-grant', action: 'submit-order',
-  issuerSha256: evidenceKeyId(grantIssuer.publicKey), audienceSha256: hash('order-intake') };
-const partnerCredential = id => seal({ ...partnerGrant, credentialSha256: hash(id) }, grantIssuer.privateKey);
+const partnerPublishers = new Map(['original-partner', 'replacement-partner', 'control-partner'].map(id => [id, key()]));
+const partnerIssuer = hash('partner-order-publisher');
+const controlIssuer = hash('control-order-publisher');
+const partnerEndpoint = 'ep_trading_partner';
+const controlEndpoint = 'ep_control_partner';
+const partnerDeliveries = new Set();
 let partnerRevoked = false;
 let acknowledgeOrders = true;
 let sampledPartnerTraces = false;
@@ -166,23 +169,34 @@ try {
       if (url.pathname === '/partner-orders/gateway') return res.end(workflowResponse);
       if (url.pathname === '/partner-orders/internal') {
         const attempt = partnerAttempts.get(req.headers['x-trustspan-operation']);
-        if (attempt?.decision?.result === 'accepted' && acknowledgeOrders) attempt.acknowledged = true;
+        if (attempt?.authorized && acknowledgeOrders) attempt.acknowledged = true;
         return res.end(workflowResponse);
       }
       if (['/partner-orders', '/partner-orders/control'].includes(url.pathname)) {
         const attempt = partnerAttempts.get(req.headers['x-trustspan-operation']);
         assert.ok(attempt, 'Partner order correlation reference was not carried over HTTPS');
-        const { payload } = openSignedEnvelope(attempt.credential, 'fixture-partner-grant', [createPublicKey(grantIssuer.publicKey)]);
-        assert.equal(payload.action, partnerGrant.action);
-        assert.equal(payload.audienceSha256, partnerGrant.audienceSha256);
-        assert.equal(payload.issuerSha256, partnerGrant.issuerSha256);
+        if (req.method === 'GET') {
+          assert.ok(attempt.evidence, 'The HTTPS observation must follow the webhook decision');
+          return res.end(workflowResponse);
+        }
+        assert.equal(req.method, 'POST');
         const control = url.pathname.endsWith('/control');
-        assert.equal(control, payload.credentialSha256 === hash('control-partner'));
-        const denied = partnerRevoked && payload.credentialSha256 === hash('original-partner');
-        attempt.decision = { credentialSha256: payload.credentialSha256, issuerSha256: payload.issuerSha256, audienceSha256: payload.audienceSha256,
-          result: denied ? 'denied' : 'accepted', reason: denied ? 'revoked' : 'authorized' };
-        attempt.acknowledged = !denied && (control || acknowledgeOrders);
-        return res.end(workflowResponse);
+        const permitted = control ? ['control-partner'] : partnerRevoked ? ['replacement-partner'] : ['original-partner', 'replacement-partner'];
+        const webhook = createSignedWebhookVerifier({ binding: attempt.binding, endpointId: control ? controlEndpoint : partnerEndpoint,
+          issuerSha256: control ? controlIssuer : partnerIssuer, maxSkewSeconds: 120, telemetrySource: 'partner-events',
+          activeKeys: permitted.map(id => partnerPublishers.get(id).publicKey),
+          retiredKeys: !control && partnerRevoked ? [partnerPublishers.get('original-partner').publicKey] : [],
+        }, { decisionKey: verifier.privateKey, telemetryKey: telemetrySigner.privateKey,
+          acceptDelivery({ deliverySha256, operationSha256, body: received }) {
+            assert.equal(JSON.parse(received).operationSha256, operationSha256);
+            if (partnerDeliveries.has(deliverySha256)) return 'duplicate';
+            partnerDeliveries.add(deliverySha256);
+            return 'accepted';
+          } });
+        const payload = Buffer.from(await body(req));
+        Object.assign(attempt, await webhook({ headers: req.headers, body: payload, operationSha256: req.headers['x-trustspan-operation'] }));
+        attempt.acknowledged = attempt.authorized && (control || acknowledgeOrders);
+        return res.writeHead(attempt.authorized ? 202 : 403).end();
       }
       if (url.pathname === '/checkout-delegated') {
         const operation = req.headers['x-trustspan-operation'];
@@ -1438,9 +1452,10 @@ try {
   assert.deepEqual([...partnerPath.sources].sort(), ['manual', 'topology']);
   assert.equal(internalPath.from.id, partnerPath.to.id);
   assert.equal(partnerPath.to.ci.support.id, partnerOwner);
-  const partnerDecision = { profile: 'signed-webhook', action: partnerGrant.action, source: 'partner-request-verifier',
-    signer: evidenceKeyId(verifier.publicKey), issuerSha256: partnerGrant.issuerSha256, audienceSha256: partnerGrant.audienceSha256,
+  const partnerDecision = { profile: 'signed-webhook', action: 'submit-order', source: 'partner-request-verifier',
+    signer: evidenceKeyId(verifier.publicKey), issuerSha256: partnerIssuer, audienceSha256: hash(partnerEndpoint),
     retiredCredentialSha256: null };
+  const controlDecision = { ...partnerDecision, issuerSha256: controlIssuer, audienceSha256: hash(controlEndpoint) };
   const partnerOutcome = { assertion: partnerScenario.outcome.assertion, source: partnerScenario.outcome.source, provenance: 'application',
     signer: evidenceKeyId(application.publicKey) };
   const [internalVantage] = partnerScenario.observerLocations.internal;
@@ -1462,7 +1477,7 @@ try {
     requiredPaths: [gatewayPath.id, partnerPath.id, controlPath.id, internalPath.id],
     successCriterion: partnerScenario.outcome.criterion,
     maxAgeSeconds: partnerScenario.maxAgeSeconds, vantages: pilotVantages,
-    decisions: { [partnerPath.id]: partnerDecision, [controlPath.id]: partnerDecision },
+    decisions: { [partnerPath.id]: partnerDecision, [controlPath.id]: controlDecision },
     outcomes: { [partnerPath.id]: partnerOutcome, [controlPath.id]: partnerOutcome },
     telemetry: [{ source: 'partner-events', profile: 'webhook', path: partnerPath.id, vantage: partnerVantage, signer: evidenceKeyId(telemetrySigner.publicKey),
       heartbeatSeconds: 30, windowSeconds: 60, minSamples: 1, maxFailurePercent: 0, allowedAlgorithms: [], maxLifetimeSeconds: null }] });
@@ -1621,17 +1636,35 @@ try {
   const observation = (snapshot, path) => pathChecks(snapshot.paths.find(item => item.path.id === path.id))[0];
   const currentCheck = (report, path) => observation(openHealth(report), path);
   async function submitOrder(path, credentialId, operationSha256 = randomBytes(32).toString('hex')) {
-    const attempt = { credential: partnerCredential(credentialId) };
+    const binding = { targetSha256: selected.targetSha256, workflow: partnerWorkflowId, version: activePartnerVersion,
+      path: path.id, policy: partnerPolicy, lane: 'live', vantage: pilotObservers.get(path.id).location.id };
+    const shared = { ...binding, operationSha256 };
+    const attempt = { binding: { ...binding, source: partnerDecision.source, action: partnerDecision.action } };
     partnerAttempts.set(operationSha256, attempt);
+    const endpoint = path.id === controlPath.id ? controlEndpoint : partnerEndpoint;
+    const id = 'msg_' + operationSha256;
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const payload = Buffer.from(JSON.stringify({ type: 'order.created', operationSha256 }));
+    const signed = createHash('sha256').update(endpoint + '.' + id + '.' + timestamp + '.').update(payload).digest();
+    const signature = sign(null, signed, partnerPublishers.get(credentialId).privateKey).toString('base64');
+    const status = await new Promise((resolve, reject) => {
+      const delivery = httpsRequest(pilotObservers.get(path.id).url, { method: 'POST', ca: readFileSync(trusted.cert),
+        signal: AbortSignal.timeout(10_000), headers: { 'content-type': 'application/json', 'content-length': payload.length,
+          'x-trustspan-operation': operationSha256, 'webhook-id': id, 'webhook-timestamp': timestamp, 'webhook-signature': 'v2a,' + signature },
+      }, response => {
+        response.on('error', reject);
+        response.resume();
+        response.on('end', () => resolve(response.statusCode));
+      });
+      delivery.on('error', reject);
+      delivery.end(payload);
+    });
+    assert.equal(status, partnerRevoked && credentialId === 'original-partner' ? 403 : 202);
     const observed = await partnerApi('check', await partnerProbe(path, { operationSha256 }));
     assert.equal(observed.trust, 'accepted');
     assert.equal(observed.operation, 'passed');
-    const shared = { targetSha256: selected.targetSha256, workflow: partnerWorkflowId, version: activePartnerVersion,
-      path: path.id, policy: partnerPolicy, lane: 'live', vantage: pilotObservers.get(path.id).location.id, operationSha256 };
-    assert.ok(attempt.decision, 'The HTTPS order never reached the enrolled verifier');
-    await partnerApi('verifier', signDecision({ ...shared, ...attempt.decision, profile: partnerDecision.profile,
-      source: partnerDecision.source, action: partnerDecision.action, purpose: 'operation',
-      eventSha256: hash({ operationSha256, kind: 'decision' }), observedAt: new Date().toISOString() }, verifier.privateKey));
+    assert.ok(attempt.evidence, 'The HTTPS order never reached the enrolled verifier');
+    await partnerApi('verifier', attempt.evidence);
     return async (receiptDelayMs = 0) => {
       if (!attempt.acknowledged) await partnerProbe(internalPath, { operationSha256 });
       assert.ok(attempt.acknowledged, 'The fixture order has no business acknowledgment');
@@ -1952,13 +1985,7 @@ try {
   await assert.rejects(runCapture('complete', pendingCaptureFile, '--output', completedCaptureFile), /Wait for verified recovery/);
   assert.equal(existsSync(completedCaptureFile), false);
   assert.deepEqual(JSON.parse(readFileSync(pendingCaptureFile, 'utf8')), pendingCapture);
-  const observedAt = new Date().toISOString();
-  const runtimeTelemetry = signTelemetry({ targetSha256: selected.targetSha256, workflow: partnerWorkflowId, version: partnerWorkflow.version,
-    path: partnerPath.id, vantage: partnerVantage, policy: partnerPolicy, lane: 'live', source: 'partner-events', profile: 'webhook',
-    observedAt, coverage: 'complete', batchSha256: hash({ workflow: partnerWorkflowId, observedAt }),
-    events: [{ id: hash('partner order verifier telemetry'), at: observedAt, outcome: 'passed', reason: 'accepted',
-      algorithm: null, lifetimeSeconds: null, operationSha256: approvedOrder.operationSha256 }],
-  }, telemetrySigner.privateKey);
+  const runtimeTelemetry = partnerAttempts.get(approvedOrder.operationSha256).telemetry;
   const runtimePath = root + '/' + partnerWorkflowId;
   assert.equal((await request(reviewerAccess, runtimePath + '/telemetry', runtimeTelemetry)).status, 403);
   assert.equal((await read(collectorAccess, runtimePath + '/telemetry', runtimeTelemetry)).accepted, 1);
@@ -1976,9 +2003,9 @@ try {
     assert.equal(link.operationSha256, approvedOrder.operationSha256);
     assert.equal(link.probeResult, 'passed');
     assert.equal(link.verifierPolicyStatus, 'accepted');
-    return link;
+    return { link, document: runtimeReport.evidence };
   };
-  const pendingRuntimeOperation = await reviewRuntimeOperation();
+  const { link: pendingRuntimeOperation, document: pendingRuntime } = await reviewRuntimeOperation();
   assert.equal(pendingRuntimeOperation.outcomeResult, 'missing');
   assert.equal(pendingRuntimeOperation.outcomeReceiptSha256, null);
   acknowledgeOrders = true;
@@ -2007,7 +2034,8 @@ try {
     assert.equal(url.searchParams.get('id'), incidentIdForPartner);
     return Response.json(awaitingRecoveryNotice);
   } }), /Wait for an approved destination to accept the recovery notice/);
-  const recoveredRuntimeOperation = await reviewRuntimeOperation();
+  const { link: recoveredRuntimeOperation, document: recoveredRuntime } = await reviewRuntimeOperation();
+  const pilotWebhookRuntime = { pending: pendingRuntime, recovered: recoveredRuntime };
   assert.equal(recoveredRuntimeOperation.eventSha256, pendingRuntimeOperation.eventSha256);
   assert.equal(recoveredRuntimeOperation.probeReceiptSha256, pendingRuntimeOperation.probeReceiptSha256);
   assert.equal(recoveredRuntimeOperation.verifierReceiptSha256, pendingRuntimeOperation.verifierReceiptSha256);
@@ -3193,14 +3221,14 @@ try {
         sourceRevision: process.env.GITHUB_SHA ?? null, workflowRevision: partnerWorkflow.version,
         evidenceSha256: hash({ baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
           pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights, partnerConsumerImpact,
-          pilotIncidentWindow: pilotWindow, pilotBaselineGraph: baselineGraph }) }, coordinator.privateKey),
+          pilotIncidentWindow: pilotWindow, pilotBaselineGraph: baselineGraph, pilotWebhookRuntime }) }, coordinator.privateKey),
       verification, manifest: { workflow: partnerWorkflowId, version: partnerWorkflow.version, policy: partnerPolicy,
         paths: { gateway: gatewayPath.id, partner: partnerPath.id, control: controlPath.id, internal: internalPath.id },
         internalVantage, supportGroup: partnerOwner,
         outcome: partnerOutcome.assertion, verify: 'node src/trust-verify.mjs <kind> <report.json> <verification.json>' },
       baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
       pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights, partnerConsumerImpact,
-      pilotIncidentWindow: pilotWindow, pilotBaselineGraph: baselineGraph,
+      pilotIncidentWindow: pilotWindow, pilotBaselineGraph: baselineGraph, pilotWebhookRuntime,
     }, null, 2) + '\n');
   }
 

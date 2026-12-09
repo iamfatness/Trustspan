@@ -24,6 +24,46 @@ function enrolledScenario(report, scope) {
   return { scenario, binding };
 }
 
+function verifyPilotWebhookRuntime(exports, scope, enrollment, pending, closed, closure, build) {
+  assert.ok(enrollment.approvedOrder && enrollment.paths?.partner, 'Approve the webhook operation before collecting runtime evidence');
+  const { operationSha256, from, to } = enrollment.approvedOrder;
+  const { path, observer } = enrollment.paths.partner;
+  assert.equal(pending.operationSha256, operationSha256);
+  assert.equal(closed.operationSha256, operationSha256);
+  const reviewed = [];
+  for (const [document, checkpoint, expectedOutcome] of [
+    [exports.pending, pending, 'missing'], [exports.recovered, closed, 'passed'],
+  ]) {
+    const proof = verifyTrustExport(document, 'trust-runtime-report', scope);
+    const { payload: report } = openSignedEnvelope(document, 'trust-runtime-report', [scope.coordinator]);
+    assert.equal(report.workflow, enrollment.workflow);
+    assert.equal(report.version, enrollment.version);
+    assert.equal(report.policy, enrollment.policy);
+    if (build) assert.deepEqual(report.coordinatorBuild, build, 'Pilot webhook telemetry differs from the approved coordinator build');
+    const source = report.sources.find(item => item.rule.path === path && item.rule.vantage === observer && item.rule.profile === 'webhook');
+    assert.ok(source, 'Pilot webhook telemetry is missing the approved path and observer');
+    assert.equal(proof.windowCoverage.find(item => item.source === source.rule.source)?.status, 'receipt-verified');
+    const attempt = source.recent.find(item => item.event.operationSha256 === operationSha256);
+    assert.ok(attempt, 'The signed runtime window omits the approved webhook attempt');
+    assert.deepEqual([attempt.event.algorithm, attempt.result, attempt.reason], ['ed25519', 'passed', 'accepted']);
+    assert.equal(attempt.event.id, checkpoint.decisions[0].decision.eventSha256, 'Telemetry and verifier decisions refer to different webhook events');
+    const link = proof.operationLinks.find(item => item.eventSha256 === attempt.event.id);
+    assert.ok(link, 'The approved webhook is missing signed operation correlation');
+    assert.equal(link.probeResult, 'passed');
+    assert.equal(link.verifierResult, 'accepted');
+    assert.equal(link.probeReceiptSha256, hash(checkpoint.evidence));
+    assert.equal(link.verifierReceiptSha256, hash(checkpoint.decisions[0].evidence));
+    assert.equal(link.outcomeResult, expectedOutcome);
+    assert.equal(link.outcomeReceiptSha256, expectedOutcome === 'passed' ? hash(checkpoint.outcome.evidence) : null);
+    assert.ok(from <= attempt.event.at && attempt.event.at <= report.at && report.at <= to,
+      'Webhook telemetry is outside the approved order window');
+    reviewed.push({ at: report.at, since: report.since, event: attempt.event.id });
+  }
+  assert.ok(reviewed[0].at < closure.at && closure.at <= reviewed[1].at, 'Webhook runtime reports must bracket incident recovery');
+  assert.equal(reviewed[0].since, reviewed[1].since);
+  assert.equal(reviewed[0].event, reviewed[1].event);
+}
+
 export function verifyPartnerOutage(report, source, requireBinding = false) {
   assert.equal(report.schemaVersion, 1);
   assert.equal(report.scenario, 'unexpected-partner-trust-break');
@@ -50,7 +90,8 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
         ...(report.pilotEnrollment && { pilotEnrollment: report.pilotEnrollment }),
         ...(report.pilotPreflights && { pilotPreflights: report.pilotPreflights }),
         ...(report.pilotIncidentWindow && { pilotIncidentWindow: report.pilotIncidentWindow }),
-        ...(report.pilotBaselineGraph && { pilotBaselineGraph: report.pilotBaselineGraph }) }),
+        ...(report.pilotBaselineGraph && { pilotBaselineGraph: report.pilotBaselineGraph }),
+        ...(report.pilotWebhookRuntime && { pilotWebhookRuntime: report.pilotWebhookRuntime }) }),
     });
   }
   assert.equal(manifest.workflow, scenario.workflow);
@@ -88,7 +129,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   assert.equal(failed.state, 'broken');
   assert.equal(path(failed, 'partner').trust, 'rejected');
   assert.equal(denied.state, 'broken');
-  assert.equal(path(denied, 'partner').decisions[0].decision.reason, 'revoked');
+  assert.equal(path(denied, 'partner').decisions[0].decision.reason, report.pilotWebhookRuntime ? 'retired-credential' : 'revoked');
   assert.equal(path(denied, 'partner').decisions[0].status, 'denied');
   assert.equal(path(denied, 'partner').outcome.status, 'missing');
   assert.equal(waiting.state, 'unverified');
@@ -357,7 +398,13 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     } else assert.equal(pilot.evidenceClass, null);
     pilotReviewVerified = true;
   }
+  if (report.pilotWebhookRuntime) {
+    const { payload: approval } = openSignedEnvelope(report.pilotEnrollment, 'trust-pilot-enrollment', scope.trust.approvalKeys);
+    verifyPilotWebhookRuntime(report.pilotWebhookRuntime, scope, { ...approval.enrollment, approvedOrder: approval.approvedOrder },
+      transportRestored, restored, recovered.events.at(-1), approval.coordinatorBuild);
+  }
   return { workflow: manifest.workflow, recoveryVerified: true, observerGapVerified: true,
+    ...(report.pilotWebhookRuntime && { nativeWebhookRuntimeVerified: true }),
     ...(report.dependencyGraph && { manualDependencyVerified: true }),
     ...(manualDeclarationReceiptVerified && { manualDeclarationReceiptVerified }),
     ...(report.signedCbom && { cbomCoverageVerified: true }),
@@ -391,9 +438,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     '--require-coordinator-build', '--require-pilot-incident-window', '--require-control-outcome', '--require-preflight-capture',
     '--require-connector-origins', '--require-partner-relationship', '--require-pilot-export-builds', '--require-workflow-cbom', '--require-bound-cbom',
     '--require-bound-https-endpoints', '--require-probe-receipt-timing', '--require-transport-confirmation', '--require-cbom-probe-receipts',
-    '--require-discovery-checkpoints', '--require-order-receipt-window'];
+    '--require-discovery-checkpoints', '--require-order-receipt-window', '--require-native-webhook-receipts'];
   assert.ok(report && flags.every(flag => ['--require-binding', '--require-graph', ...pilotFlags].includes(flag)),
-    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window] [--require-control-outcome] [--require-preflight-capture] [--require-connector-origins] [--require-partner-relationship] [--require-pilot-export-builds] [--require-workflow-cbom] [--require-bound-cbom] [--require-bound-https-endpoints] [--require-probe-receipt-timing] [--require-transport-confirmation] [--require-cbom-probe-receipts] [--require-discovery-checkpoints] [--require-order-receipt-window]');
+    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window] [--require-control-outcome] [--require-preflight-capture] [--require-connector-origins] [--require-partner-relationship] [--require-pilot-export-builds] [--require-workflow-cbom] [--require-bound-cbom] [--require-bound-https-endpoints] [--require-probe-receipt-timing] [--require-transport-confirmation] [--require-cbom-probe-receipts] [--require-discovery-checkpoints] [--require-order-receipt-window] [--require-native-webhook-receipts]');
   const evidence = JSON.parse(readFileSync(report, 'utf8'));
   const requirePilotEvidence = flags.some(flag => pilotFlags.includes(flag));
   if (flags.includes('--require-graph') || requirePilotEvidence) {
@@ -402,6 +449,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   if (requirePilotEvidence) assert.ok(evidence.signedCbom, 'Missing signed CBOM');
   const result = verifyPartnerOutage(evidence, source, flags.length > 0);
   if (flags.includes('--require-discovery-checkpoints')) assert.ok(result.connectorDiscoveryVerified, 'Missing verified connector discovery checkpoints');
+  if (flags.includes('--require-native-webhook-receipts')) assert.ok(result.nativeWebhookRuntimeVerified, 'Missing signed pilot webhook runtime receipts');
   if (flags.includes('--require-order-receipt-window')) assert.ok(result.orderReceiptWindowVerified, 'Missing verified pilot order receipt window');
   if (flags.includes('--require-workflow-cbom')) assert.ok(result.workflowCbomVerified, 'Missing workflow-scoped CBOM');
   if (flags.includes('--require-bound-cbom')) assert.ok(result.boundCbomVerified, 'Missing CBOM bound to the signed workflow health');
