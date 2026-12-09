@@ -12,6 +12,8 @@ const property = (name, value) => ({ name: 'trustspan:' + name, value: String(va
 const conclusiveVerifier = new Set(['accepted', 'denied', 'rejected', 'policy-violation']);
 const workflowScopeProperty = 'trustspan:workflow-scope';
 const declaredAssetsProperty = 'trustspan:workflow-declared-assets';
+export const tlsAnchorCoverageProfile = 'tls-trust-anchor-coverage';
+export const tlsAnchorCoverageProperty = 'trustspan:' + tlsAnchorCoverageProfile;
 export const delegatedIdentityProfile = 'delegated-identity';
 export const delegatedIdentityProperty = 'trustspan:' + delegatedIdentityProfile;
 const asset = (name, reference, cryptoProperties, properties = []) =>
@@ -278,6 +280,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
         property('freshness-seconds', workflow.maxAgeSeconds),
         property('path-status', check.status),
         property('tls-coverage', transport ? 'observed' : ssh ? 'not-applicable' : 'unknown'),
+        property(tlsAnchorCoverageProfile, ssh ? 'not-applicable' : transport?.trustAnchorSha256 ? 'observed' : 'unknown'),
         ...(delegatedIdentity ? [property(delegatedIdentityProfile, JSON.stringify(delegatedIdentity))] : []),
       ] };
       services.push(app);
@@ -410,7 +413,8 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
   const bom = { $schema: 'https://cyclonedx.org/schema/bom-1.6.schema.json', bomFormat: 'CycloneDX',
     specVersion: '1.6', serialNumber: 'urn:uuid:' + randomUUID(), version: 1,
     metadata: { timestamp: new Date(now).toISOString(), properties: [
-      property('profile', 'tls-x509'), property('profile', 'signed-verifier'), property('profile', 'signed-artifact-release'), property('target', scope),
+      property('profile', 'tls-x509'), property('profile', tlsAnchorCoverageProfile),
+      property('profile', 'signed-verifier'), property('profile', 'signed-artifact-release'), property('target', scope),
       ...(scoped ? [{ name: workflowScopeProperty, value: workflowScope }] : []),
       ...(tokenSignatures ? [property('profile', 'token-signature')] : []),
       ...(rows.some(row => row.delegatedIdentity) ? [property('profile', delegatedIdentityProfile)] : []),
@@ -470,6 +474,14 @@ export function verifyCbom(payload, scope) {
     'CBOM delegated identity profile differs from the included paths');
   const states = bom.services.map(service => service.properties.find(item => item.name === 'trustspan:tls-coverage')?.value);
   assert.ok(states.every(state => ['observed', 'unknown', 'not-applicable'].includes(state)), 'Missing TLS coverage classification');
+  const anchorProfiles = bom.metadata.properties.filter(item => item.name === 'trustspan:profile' && item.value === tlsAnchorCoverageProfile);
+  assert.ok(anchorProfiles.length <= 1, 'Duplicate CBOM TLS trust anchor coverage profile');
+  for (const [index, service] of bom.services.entries()) {
+    const projection = service.properties.filter(item => item.name === tlsAnchorCoverageProperty).map(item => item.value);
+    const hasAnchor = service.properties.some(item => item.name === 'trustspan:tls-trust-anchor');
+    const classification = states[index] === 'not-applicable' ? 'not-applicable' : hasAnchor ? 'observed' : 'unknown';
+    assert.deepEqual(projection, anchorProfiles.length ? [classification] : [], 'Invalid CBOM TLS trust anchor coverage');
+  }
   const covered = states.filter(state => state === 'observed').length;
   assert.equal(metadata.get('trustspan:runtime-covered-paths'), String(covered));
   assert.equal(metadata.get('trustspan:unobserved-paths'), String(bom.services.length - covered));

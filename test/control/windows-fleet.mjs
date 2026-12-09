@@ -344,9 +344,9 @@ try {
     const caBundle = write('directory-bundle.pem', read('directory-ca.pem') + read('unrelated-ca.pem'));
     await assert.rejects(probe('east', { caFile: caBundle }), /only the pinned TLS CA/);
     const { trustAnchorSha256, ...unpinnedConfig } = config;
-    const unpinned = await runTrustProbe({ ...unpinnedConfig, caFile: caBundle, signingKeyFile: observerKeys.get('east'), vantage: 'east' },
-      { networkLookup: async () => [{ address: '127.0.0.1' }] });
-    const unpinnedResult = openSignedEnvelope(unpinned, 'workflow-check', scope.trust.evidenceKeys).payload;
+    const probeWithoutAnchorPin = () => runTrustProbe({ ...unpinnedConfig, caFile: caBundle,
+      signingKeyFile: observerKeys.get('east'), vantage: 'east' }, { networkLookup: async () => [{ address: '127.0.0.1' }] });
+    const unpinnedResult = openSignedEnvelope(await probeWithoutAnchorPin(), 'workflow-check', scope.trust.evidenceKeys).payload;
     assert.equal(unpinnedResult.trust, 'accepted');
     assert.equal(unpinnedResult.transport.trustAnchorSha256, undefined);
     await assert.rejects(probe('east', { retiredChallenge: { caFile: caBundle } }), /CA retirement controls require HTTPS/);
@@ -443,10 +443,27 @@ try {
     const timeline = trust.incident(target, workflow.id, incident(recovered).id);
     assert.equal(timeline.events[0].findings[0].supportGroup.id, owner.id);
     assert.deepEqual(timeline.deliveries.map(item => item.kind).sort(), ['trust-incident-opened', 'trust-incident-recovered']);
+    trust.observe(target, workflow.id, await probeWithoutAnchorPin());
+    const unpinnedAt = Date.now();
+    const unpinnedHealth = report(unpinnedAt);
+    const unpinnedInventory = inventoryCbom(trust, topology, target, unpinnedAt, undefined, [], true, { workflowId: workflow.id });
+    const binding = { workflowHealthSha256: hash(unpinnedHealth) };
+    const unpinnedCbom = signCbom(unpinnedInventory.bom, scope, unpinnedInventory.mtlsReceipts, undefined, binding);
+    const reviewed = verifyCbomCoverage(unpinnedCbom, unpinnedHealth, scope);
+    assert.equal(reviewed.observedTrustAnchorPairs, 1);
+    assert.equal(reviewed.unknownTrustAnchorPairs, 1);
+    assert.equal(reviewed.pairs.find(item => item.observer === 'east').tlsCoverage, 'observed');
+    assert.equal(reviewed.pairs.find(item => item.observer === 'east').tlsTrustAnchorCoverage, 'unknown');
+    const altered = structuredClone(unpinnedInventory.bom);
+    const gap = altered.services.flatMap(service => service.properties).find(item =>
+      item.name === 'trustspan:tls-trust-anchor-coverage' && item.value === 'unknown');
+    gap.value = 'observed';
+    assert.throws(() => verifyCbomCoverage(signCbom(altered, scope, unpinnedInventory.mtlsReceipts, undefined, binding), unpinnedHealth, scope),
+      /Invalid CBOM TLS trust anchor coverage/);
     if (process.env.TRUSTSPAN_LDAPS_WORKFLOW_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_LDAPS_WORKFLOW_EVIDENCE, JSON.stringify({
       source: 'Disposable LDAP response fixture using actual TLS, two signed client locations and a pinned endpoint',
       evidenceClass: 'fixture', sourceRevision: process.env.GITHUB_SHA ?? null,
-      verification, missing, trustBroken, operationFailed, recovered, graph: graphEvidence, impact, cbom, transition,
+      verification, missing, trustBroken, operationFailed, recovered, graph: graphEvidence, impact, cbom, transition, unpinnedHealth, unpinnedCbom,
     }, null, 2) + '\n');
   } finally {
     await new Promise(resolve => directoryServer.close(resolve));

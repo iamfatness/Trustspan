@@ -5,7 +5,8 @@ import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { hash, requireShape } from './release-state.mjs';
 import { cbomDelegatedIdentity, cbomReference, cbomSshComponents, cbomTlsComponents, cbomVerifierComponents, cbomWorkflowReference,
-  cbomWorkflowScope, delegatedIdentityProfile, delegatedIdentityProperty, isSshHostKeyRef, workflowCbomEvidenceKind } from './trust-cbom.mjs';
+  cbomWorkflowScope, delegatedIdentityProfile, delegatedIdentityProperty, isSshHostKeyRef, tlsAnchorCoverageProfile,
+  workflowCbomEvidenceKind } from './trust-cbom.mjs';
 import { evaluateDecision } from './trust-decisions.mjs';
 import { sshOperation } from './trust-ssh.mjs';
 import { verifyCbomPeerBatches } from './trust-telemetry.mjs';
@@ -196,6 +197,7 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
   }
   const tokenSignatures = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === 'token-signature');
   const delegatedIdentities = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === delegatedIdentityProfile);
+  const anchorCoverage = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === tlsAnchorCoverageProfile);
   const pairs = snapshot.paths.flatMap(item => pathChecks(item).map(check => {
     const binding = { workflow: snapshot.workflow, path: item.path.id, ...(check.vantage && { vantage: check.vantage }) };
     const pathRef = ref('path', binding);
@@ -215,6 +217,9 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
     assert.equal(property('tls-coverage'), tlsCoverage, 'CBOM TLS coverage differs from signed health');
     const uses = dependencies.get(pathRef) ?? [];
     const anchorSha256 = transport?.trustAnchorSha256;
+    const tlsTrustAnchorCoverage = ssh ? 'not-applicable' : anchorSha256 ? 'observed' : 'unknown';
+    if (anchorCoverage) assert.equal(property(tlsAnchorCoverageProfile), tlsTrustAnchorCoverage,
+      'CBOM TLS trust anchor coverage differs from signed health');
     const anchorRef = anchorSha256 && ref('certificate', anchorSha256);
     const certificateRef = transport && ref('certificate', check.identitySha256);
     assert.deepEqual(service.properties.filter(item => item.name === 'trustspan:tls-trust-anchor').map(item => item.value),
@@ -268,7 +273,7 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
       assert.equal(tlsUses.length, 0, 'CBOM claims a TLS protocol without a current observation');
     }
     return { path: binding.path, observer: check.vantage ?? null, supportGroup: item.owner?.id ?? null,
-      ownerSource: item.ownerSource ?? null, tlsCoverage,
+      ownerSource: item.ownerSource ?? null, tlsCoverage, tlsTrustAnchorCoverage,
       ...(mtls && { mtls }),
       ...(sshCoverage && { ssh: sshCoverage }),
       ...(verifiers.length && { verifiers }),
@@ -283,7 +288,9 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
     ...(workflowScope !== undefined && { workflowScoped: true }),
     ...(workflowHealthSha256 !== undefined && { workflowHealthBound: true }),
     observedPairs: pairs.filter(pair => pair.tlsCoverage === 'observed').length,
-    unknownPairs: pairs.filter(pair => pair.tlsCoverage === 'unknown').length, pairs,
+    unknownPairs: pairs.filter(pair => pair.tlsCoverage === 'unknown').length,
+    observedTrustAnchorPairs: pairs.filter(pair => pair.tlsTrustAnchorCoverage === 'observed').length,
+    unknownTrustAnchorPairs: pairs.filter(pair => pair.tlsTrustAnchorCoverage === 'unknown').length, pairs,
     ...(sshPairs.length && { sshRequiredPairs: sshPairs.length, sshHostVerifiedPairs: sshPairs.filter(pair => pair.ssh.hostTrust === 'verified').length,
       sshUserVerifiedPairs: sshPairs.filter(pair => pair.ssh.userTrust === 'accepted').length }),
     ...(artifactDeployment && { artifactDeployment }),
