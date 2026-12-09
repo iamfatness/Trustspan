@@ -1229,7 +1229,7 @@ Set `config.telemetrySource` to the enrolled `webhook` runtime source. Provide s
 
 Provide `options.acceptDelivery({ deliverySha256, operationSha256, body, observedAt })`. Use a durable inbox with a unique delivery digest and commit the order handoff atomically with the insert. Return `accepted` after committing the new handoff and `duplicate` if the delivery is already recorded. Keep inbox records over the publisher's retry window. If the callback cannot confirm either result, the verifier signs an Unknown result. The receiver chooses the HTTP response for a duplicate. The verifier records it separately from an authorized handoff. A downstream application receipt supplies the business result.
 
-Submit the signed decision and telemetry to the same workflow paths used by the other adapters. Use `telemetryHeartbeat()` when the receiver is idle. To check planned retirement, present the predecessor's valid webhook on the recovery operation with `purpose: 'retirement'`. Sign that control separately from live traffic. The control never calls the inbox. [Offline webhook drill](candidate-package.md#verify-signed-webhook-recovery)
+Submit the signed decision and telemetry to the same workflow paths used by the other adapters. Use `telemetryHeartbeat()` when the receiver is idle. To check planned retirement, present the predecessor's valid webhook on the recovery operation with `purpose: 'retirement'`. A fresh signed predecessor request can prove rejection. An expired control leaves retirement Unknown. The control never calls the inbox. [Offline webhook drill](candidate-package.md#verify-signed-webhook-recovery)
 
 ### Verify artifacts used by a workflow
 

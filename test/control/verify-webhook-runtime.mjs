@@ -82,7 +82,14 @@ const attemptResults = [
 const degraded = verifyRuntime(fixture.degraded, attemptResults);
 assert.equal(degraded.get('before').probeReceiptSha256, hash(baseline.paths[0].evidence));
 const recovered = verifyRuntime(fixture.recovered, [...attemptResults, ['recovered', 'passed', 'accepted', 'ed25519', 'accepted', 'passed']]);
+const unverified = snapshot(fixture.unverifiedRetirement);
+assert.equal(unverified.paths[0].decisions[1].status, 'unverified');
+assert.equal(unverified.paths[0].decisions[1].decision.reason, 'challenge-inconclusive');
+assert.equal(unverified.paths[0].decisions[1].decision.credentialSha256, retiredSigner);
 const pending = snapshot(fixture.pending);
+assert.ok(unverified.at < pending.at);
+assert.deepEqual(unverified.incident, pending.incident);
+assert.equal(unverified.paths[0].operationSha256, pending.paths[0].operationSha256);
 assert.equal(pending.paths[0].decisions[0].status, 'accepted');
 assert.equal(pending.paths[0].decisions[1].status, 'rejected');
 assert.equal(pending.paths[0].outcome.status, 'missing');
@@ -103,4 +110,4 @@ assert.equal(hash(closed.outcome.evidence), link.outcomeReceiptSha256);
 assert.equal(hash(closed.decisions[0].evidence), link.verifierReceiptSha256);
 assert.equal(hash(closed.evidence), link.probeReceiptSha256);
 console.log(JSON.stringify({ evidenceClass: 'fixture', sourceRevision: revision, workflow, webhookRuntimeVerified: true,
-  duplicateDenialVerified: true, retiredPublisherDenialVerified: true, pendingOutcomeVerified: true, recoveryVerified: true }));
+  duplicateDenialVerified: true, expiredRetirementWasUnknown: true, retiredPublisherDenialVerified: true, pendingOutcomeVerified: true, recoveryVerified: true }));

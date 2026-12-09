@@ -73,7 +73,12 @@ export function createSignedWebhookVerifier(config, { decisionKey, telemetryKey,
     if (publisher) {
       const seconds = Number(headers['webhook-timestamp']);
       if (Math.abs(Math.floor(checkedAt / 1000) - seconds) > maxSkewSeconds) {
-        reason = signal = 'expired';
+        if (purpose === 'retirement') {
+          disposition = 'unverified';
+          reason = 'challenge-inconclusive';
+        } else {
+          reason = signal = 'expired';
+        }
       } else if (publisher.retired) {
         reason = 'retired-credential';
         signal = 'signer-denied';

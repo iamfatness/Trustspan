@@ -179,6 +179,9 @@ try {
   assert.ok(incident.open);
 
   const finalOperation = await submit('recovered', 202);
+  await submit('recovered', 403, { id: 'msg_retire_expired', keys: [predecessor], route: '/retirement', skew: -121 });
+  const unverifiedRetirement = health();
+  assert.equal(unpackHealth(unverifiedRetirement).paths[0].decisions[1].status, 'unverified');
   await submit('recovered', 403, { id: 'msg_retire_final', keys: [predecessor], route: '/retirement' });
   const pending = health();
   assert.equal(unpackHealth(pending).incident.open, true);
@@ -193,7 +196,7 @@ try {
   if (process.env.TRUSTSPAN_WEBHOOK_EVIDENCE) {
     const sourceRevision = process.env.GITHUB_SHA ?? 'd'.repeat(40);
     const evidence = seal({ schemaVersion: 1, kind: 'webhook-runtime-recovery', evidenceClass: 'fixture', sourceRevision,
-      workflow, policy, version, path: path.id, telemetrySource, baseline, degraded, pending, recovery, recovered }, coordinator.privateKey);
+      workflow, policy, version, path: path.id, telemetrySource, baseline, degraded, unverifiedRetirement, pending, recovery, recovered }, coordinator.privateKey);
     writeFileSync(process.env.TRUSTSPAN_WEBHOOK_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');
   }
   console.log('Verified HTTPS webhook admission, durable duplicate denial, credential retirement, and signed order recovery.');
