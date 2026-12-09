@@ -70,6 +70,10 @@ function observedUse(path, check, match) {
   const service = ['service', 'gateway'].includes(consumer.kind) && consumer.ref === path.to.id;
   const verifier = consumer.kind === 'verifier' && decision?.source === consumer.ref;
   const issuer = consumer.kind === 'issuer' && decision?.issuerSha256 === consumer.ref;
+  if (consumer.kind === 'service' && consumer.ref === path.from.id && alternative.kind === 'certificate' &&
+      alternative.ref === check.transport?.trustAnchorSha256) {
+    return { role: 'tls-trust-anchor', evidence: check.evidence };
+  }
   if (service && alternative.kind === 'certificate' && alternative.ref === check.identitySha256) {
     return { role: 'server-certificate', evidence: check.evidence };
   }

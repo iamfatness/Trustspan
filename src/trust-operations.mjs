@@ -7,7 +7,7 @@ import { checkStream, pathChecks, summaryState, validateVantages } from './trust
 import { matchOutcomeRule, TrustOutcomes, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { matchDecisionRule, summarizeDecisions, TrustDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { matchConsumer, TrustConsumers, validateConsumerEvidence, validateConsumerRules } from './trust-consumers.mjs';
-import { prepareConsumerBundles } from './trust-bundles.mjs';
+import { prepareConsumerBundles, validateTlsAnchorObservation } from './trust-bundles.mjs';
 import { runtimeCorrelationByteLimit } from './trust-runtime-correlation.mjs';
 import { runtimeAlerts, TrustTelemetry, validateTelemetry, validateTelemetryRules } from './trust-telemetry.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
@@ -290,7 +290,9 @@ export class TrustOperations {
     if (Object.hasOwn(payload, 'operationSha256')) assert.match(payload.operationSha256, sha256);
     if (Object.hasOwn(payload, 'transport')) {
       const transport = payload.transport;
-      requireShape(transport, ['protocol', 'cipher', 'keyExchange', 'publicKeyAlgorithm', 'rsaBits', 'curve', 'signatureOid']);
+      requireShape(transport, ['protocol', 'cipher', 'keyExchange', 'publicKeyAlgorithm', 'rsaBits', 'curve', 'signatureOid',
+        ...(Object.hasOwn(transport, 'trustAnchorSha256') ? ['trustAnchorSha256'] : [])]);
+      validateTlsAnchorObservation(payload);
       assert.ok(['TLSv1.2', 'TLSv1.3'].includes(transport.protocol) && ['accepted', 'disallowed'].includes(payload.trust),
         'Transport metadata requires a completed TLS handshake');
       for (const field of ['cipher', 'keyExchange', 'publicKeyAlgorithm', 'curve']) {

@@ -24,6 +24,15 @@ export function inspectTrustBundle(pem) {
   return { digest: digest(pem), members: [...members].sort() };
 }
 
+export function validateTlsAnchorObservation(check) {
+  if (!check.transport || !Object.hasOwn(check.transport, 'trustAnchorSha256')) return;
+  assert.match(check.transport.trustAnchorSha256, sha256);
+  assert.match(check.identitySha256, sha256);
+  assert.ok(check.trust === 'accepted' && ['TLSv1.2', 'TLSv1.3'].includes(check.transport.protocol) &&
+    check.endpoint && [undefined, 'wsman-identify'].includes(check.endpoint.operation) && !check.ssh,
+  'A TLS trust anchor requires an accepted HTTPS observation');
+}
+
 export function validateBundleMembers(members) {
   assert.ok(Array.isArray(members) && members.length >= 1 && members.length <= maxMembers, 'Invalid certificate bundle membership');
   for (const [index, member] of members.entries()) {

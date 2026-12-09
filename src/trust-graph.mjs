@@ -3,6 +3,7 @@ import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verifyReleaseExport } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
+import { validateTlsAnchorObservation } from './trust-bundles.mjs';
 import { pathChecks, validateVantages } from './trust-vantages.mjs';
 import { evaluateDecision, matchDecisionRule, validateDecision } from './trust-decisions.mjs';
 import { matchConsumer, validateConsumerEvidence } from './trust-consumers.mjs';
@@ -350,6 +351,11 @@ export class TrustGraph {
           vantage: check.vantage ?? null, reason: 'No current accepted client observation' });
         if (check.identitySha256 && !check.ssh) attach({ from: destination, to: added('certificate', check.identitySha256, 'TLS certificate'), relation: 'authenticates-with' },
           origin, [owner], check.evidence);
+        if (check.transport?.trustAnchorSha256) {
+          const caller = paths.get(path.id).from;
+          attach({ from: service(caller), to: added('certificate', check.transport.trustAnchorSha256, 'TLS trust anchor'), relation: 'trusts' },
+            origin, [caller.ci?.support ?? null], check.evidence);
+        }
         for (const algorithm of probeAlgorithms(check.transport)) {
           attach({ from: destination, to: algorithm, relation: 'uses-algorithm' }, origin, [owner], check.evidence);
         }
@@ -706,6 +712,7 @@ export function verifyGraphImpact(payload, scope) {
     assert.equal(parsed.payload.policy, graph.policy);
     assert.equal(parsed.payload.lane, 'live');
     assert.ok(parsed.payload.observedAt >= graph.monitoringSince);
+    validateTlsAnchorObservation(parsed.payload);
     return parsed.payload;
   }
   function probeCurrent(check) {
@@ -765,7 +772,10 @@ export function verifyGraphImpact(payload, scope) {
         assert.equal(event.observedAt, source.at);
         assert.equal(source.status, probeCurrent(event) && event.trust === 'accepted' ? 'observed' : 'unknown');
         if (edge.relation === 'calls') assert.ok(from.kind === 'service' && from.ref === source.fromRef && to.kind === 'service' && to.ref === source.toRef);
-        else {
+        else if (edge.relation === 'trusts') {
+          assert.ok(from.kind === 'service' && from.ref === source.fromRef && to.kind === 'certificate' &&
+            event.transport?.trustAnchorSha256 === to.ref, 'CA dependency differs from the signed client trust anchor');
+        } else {
           assert.ok(from.kind === 'service' && from.ref === source.toRef);
           if (edge.relation === 'authenticates-with') assert.ok(!event.ssh && to.kind === 'certificate' && event.identitySha256 === to.ref);
           else {

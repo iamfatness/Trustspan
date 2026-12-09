@@ -9,6 +9,7 @@ import { seal } from './operator-evidence.mjs';
 import { hash, identifier, sha256 } from './release-state.mjs';
 import { checkWorkflowDns, observedLookup } from './trust-dns.mjs';
 import { ldapsEndpoint, ldapsOperation, rootDseRequest, rootDseResponse } from './trust-ldaps.mjs';
+import { inspectTrustBundle } from './trust-bundles.mjs';
 import { probeSsh, sshEndpoint, sshOperation } from './trust-ssh.mjs';
 
 const authErrors = new Set(['CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'CERT_REVOKED', 'DEPTH_ZERO_SELF_SIGNED_CERT',
@@ -39,9 +40,18 @@ function endpoint(value) {
 
 function tlsOptions(config) {
   assert.equal(Boolean(config.clientCertFile), Boolean(config.clientKeyFile), 'Supply both client certificate and key');
+  const ca = config.caFile && readFileSync(config.caFile);
+  const pinned = Object.hasOwn(config, 'trustAnchorSha256');
+  if (pinned) {
+    assert.match(config.trustAnchorSha256, sha256);
+    assert.ok(ca, 'Supply the pinned TLS CA in caFile');
+    assert.deepEqual(inspectTrustBundle(ca.toString('latin1')).members, [config.trustAnchorSha256],
+      'caFile must contain only the pinned TLS CA');
+  }
   return {
     minVersion: 'TLSv1.2',
-    ...(config.caFile && { ca: readFileSync(config.caFile) }),
+    ...(ca && { ca }),
+    ...(pinned && { allowPartialTrustChain: true, rejectUnauthorized: true }),
     ...(config.crlFile && { crl: readFileSync(config.crlFile) }),
     ...(config.clientCertFile && { cert: readFileSync(config.clientCertFile), key: readFileSync(config.clientKeyFile) }),
   };
@@ -83,6 +93,7 @@ function operation(url, config, options) {
   return new Promise(resolve => {
     let identities = [];
     let transport = null;
+    let verifiedAnchor = null;
     const wsman = config.operation === 'wsman-identify';
     const headers = wsman ? { ...options.headers, 'content-type': 'application/soap+xml;charset=UTF-8',
       'content-length': Buffer.byteLength(identify) } : options.headers;
@@ -102,10 +113,12 @@ function operation(url, config, options) {
         const served = identities[0] ?? null;
         if (!served) return resolve({ trust: 'unknown', operation: 'unverified', identitySha256: null, detail: 'No peer identity observed' });
         const disallowed = identities.some(value => config.disallowedIdentities.includes(value)) ||
+          (verifiedAnchor && config.disallowedIdentities.includes(verifiedAnchor)) ||
           (config.expectedIdentity && !identities.includes(config.expectedIdentity));
         const passed = response.statusCode === config.expectedStatus &&
           (!config.expectedBodySha256 || digest.digest('hex') === config.expectedBodySha256) &&
           (!wsman || identifiesWsMan(Buffer.concat(soap).toString('utf8')));
+        if (transport && !disallowed && verifiedAnchor) transport.trustAnchorSha256 = verifiedAnchor;
         return resolve({ trust: disallowed ? 'disallowed' : 'accepted', operation: passed ? 'passed' : 'failed',
           identitySha256: served, ...(transport && { transport }), detail: disallowed ? 'Observed a peer identity outside policy' :
             (wsman ? 'WS-Management Identify · HTTP ' : 'HTTP ') + response.statusCode + (passed ? ' matched the workflow criterion' : ' failed the workflow criterion') });
@@ -116,6 +129,7 @@ function operation(url, config, options) {
     req.on('socket', socket => socket.once('secureConnect', () => {
       identities = chain(socket);
       transport = transportEvidence(socket);
+      if (socket.authorized && !socket.isSessionReused()) verifiedAnchor = config.trustAnchorSha256;
     }));
     req.on('error', error => {
       const failure = authErrors.has(error.code);
@@ -210,6 +224,9 @@ export async function runTrustProbe(config, dependencies) {
   assert.ok(!config.correlateOutcome || !config.operationSha256, 'Use a generated or a supplied operation reference');
   const operationSha256 = config.correlateOutcome ? randomBytes(32).toString('hex') : config.operationSha256;
   assert.ok(['live', 'rehearsal'].includes(config.lane), 'Choose the check lane');
+  if ([sshOperation, ldapsOperation].includes(config.operation)) {
+    assert.ok(!Object.hasOwn(config, 'trustAnchorSha256'), 'Use TLS anchor evidence on an HTTPS workflow probe');
+  }
   if (config.operation === sshOperation) {
     assert.ok(operationSha256 === undefined && !config.dns && !config.retiredChallenge,
       'Use SSH authentication on its own workflow path with the enrolled endpoint and host key');

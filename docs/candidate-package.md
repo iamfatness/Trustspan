@@ -319,6 +319,12 @@ The graph alternative fixture binds an independent approval to the affected chec
 node test/control/verify-graph-alternative.mjs graph-alternative.json "$(cat SOURCE_COMMIT)"
 ~~~
 
+The HTTPS trust anchor fixture pins an intermediate CA and exercises checkout against a server that sends only the leaf. It verifies the CA fingerprint in the calling service's directed graph, workflow impact and scoped CycloneDX CBOM. The signed rotation review holds until the application acknowledges the exact test order. The CA revocation review remains held because the packet has no scoped CA rejection evidence. This packet is fixture evidence. [HTTPS probe setup](trust-operations.md#record-the-https-trust-anchor)
+
+~~~sh
+node test/control/https-trust-anchor.mjs --verify https-trust-anchor.json "$(cat SOURCE_COMMIT)"
+~~~
+
 ## Verify runtime coverage offline
 
 The installed-package runtime fixture contains signed telemetry before a collector outage and after the first heartbeat resumes. The offline reviewer recalculates missed intervals from collector-signed receipts, including heartbeats with zero events. The fixture retains partial coverage after a collector resumes and keeps signed source compromise reports distinct from statistical anomalies. [Runtime source enrollment and export](trust-operations.md#monitor-runtime-telemetry)
