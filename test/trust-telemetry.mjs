@@ -713,6 +713,7 @@ assert.deepEqual(webhookRow(beforeFutureBatch).counts, { passed: 1, failed: 0, u
 assert.equal(webhookRow(beforeFutureBatch).status, 'within-threshold');
 assert.ok(!webhookRow(beforeFutureBatch).recent.some(row => row.event.id === failure.id));
 const beforeFutureVerified = replayRuntimeWindow(beforeFutureBatch);
+assert.ok(!beforeFutureVerified.runtimeEventReceipts.some(row => row.eventSha256 === failure.id));
 assert.deepEqual(beforeFutureVerified.windowCoverage.find(row => row.source === 'webhook-east'),
   { source: 'webhook-east', status: 'receipt-verified', receipts: 1 });
 trust.tick(target, start + futureObservation);
@@ -721,6 +722,10 @@ assert.deepEqual(webhookRow(afterFutureBatch).counts, { passed: 1, failed: 1, un
 assert.equal(webhookRow(afterFutureBatch).status, 'degraded');
 assert.equal(webhookRow(afterFutureBatch).latestAnomaly.queuedAt, at(futureObservation));
 assert.equal(webhookRow(afterFutureBatch).latestAnomaly.measurement, null);
+const provedEarlyBatch = replayRuntimeWindow(afterFutureBatch).runtimeEventReceipts.find(row => row.eventSha256 === failure.id);
+assert.equal(provedEarlyBatch.batchSha256, earlyBatch.batch);
+assert.equal(provedEarlyBatch.receivedAt, at(futureReceipt));
+assert.equal(provedEarlyBatch.availableAt, at(futureObservation));
 assert.deepEqual(replayRuntimeWindow(afterFutureBatch).windowCoverage.find(row => row.source === 'webhook-east'),
   { source: 'webhook-east', status: 'receipt-verified', receipts: 2 });
 
@@ -736,6 +741,47 @@ assert.ok(replayRuntimeWindow(overlappingCutoff)
   .windowCoverage.some(row => row.source === 'webhook-east' && row.status === 'receipt-verified'));
 assert.equal(webhookRow(windowReport(boundaryBase + 84_000)).counts.failed, 2);
 assert.equal(webhookRow(windowReport(boundaryBase + 83_000)).counts.failed, 1);
+
+const firstReplay = verifyTrustExport(replayed.evidence, 'trust-runtime-report', scope).runtimeEventReceipts.find(item => item.eventSha256 === overlapping.id);
+assert.equal(firstReplay.receivedAt, at(130_010));
+const wrongOccurrence = openSignedEnvelope(replayed.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
+const alternateBatch = Object.keys(webhookRow(wrongOccurrence).windowReceipts.receiptTimes).find(id => id !== firstReplay.batchSha256);
+webhookRow(wrongOccurrence).recent.find(item => item.event.id === overlapping.id).batchSha256 = alternateBatch;
+assert.throws(() => verifyTrustExport(seal(wrongOccurrence, coordinator.privateKey), 'trust-runtime-report', scope),
+  /earliest available batch receipt/);
+
+const delayed = item('Webhook decision delivered to the coordinator after the cutoff', {
+  at: at(boundaryBase + 84_500), outcome: 'failed', reason: 'invalid-signature',
+});
+const delayedObservedAt = boundaryBase + 85_000;
+const delayedReceivedAt = boundaryBase + 89_000;
+observeAtCutoff(delayed, delayedObservedAt, delayedReceivedAt);
+const beforeDelayedBatch = windowReport(delayedReceivedAt - 1);
+const afterDelayedBatch = windowReport(delayedReceivedAt);
+const beforeDelayedReceipts = replayRuntimeWindow(beforeDelayedBatch).runtimeEventReceipts;
+const afterDelayedReceipts = replayRuntimeWindow(afterDelayedBatch).runtimeEventReceipts;
+assert.ok(!beforeDelayedReceipts.some(receipt => receipt.eventSha256 === delayed.id));
+assert.deepEqual(webhookRow(beforeDelayedBatch).counts, { passed: 1, failed: 2, unknown: 0 });
+assert.deepEqual(webhookRow(afterDelayedBatch).counts, { passed: 1, failed: 3, unknown: 0 });
+const delayedReceipt = afterDelayedReceipts.find(receipt => receipt.eventSha256 === delayed.id);
+assert.equal(delayedReceipt.observedAt, at(delayedObservedAt));
+assert.equal(delayedReceipt.receivedAt, at(delayedReceivedAt));
+assert.equal(delayedReceipt.availableAt, delayedReceipt.receivedAt);
+
+const movedReceipt = openSignedEnvelope(afterDelayedBatch.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
+webhookRow(movedReceipt).windowReceipts.receiptTimes[delayedReceipt.batchSha256] = at(delayedReceivedAt + 1);
+assert.throws(() => verifyTrustExport(seal(movedReceipt, coordinator.privateKey), 'trust-runtime-report', scope),
+  /Runtime batch receipt time is missing or outside the verified cutoff/);
+
+const legacyWindow = openSignedEnvelope(afterDelayedBatch.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
+legacyWindow.windowEvidenceVersion = 1;
+for (const row of legacyWindow.sources) {
+  delete row.windowReceipts.receiptTimes;
+  for (const recent of row.recent) delete recent.batchSha256;
+}
+const legacyWindowReview = verifyTrustExport(seal(legacyWindow, coordinator.privateKey), 'trust-runtime-report', scope);
+assert.equal(legacyWindowReview.runtimeEventReceipts, undefined);
+assert.equal(legacyWindowReview.windowCoverage.find(row => row.source === 'webhook-east').status, 'receipt-verified');
 
 const firstFederationAfterOutage = boundaryBase + 100_000;
 ingest('federation', [item('Federation resumes exactly at the window opening', { at: at(firstFederationAfterOutage) })],
@@ -859,6 +905,7 @@ if (process.env.TRUSTSPAN_COMPROMISE_EVIDENCE) {
     notificationRouting: { before: routingBefore.evidence, after: routingAfter.evidence },
     operationCutoffs: { beforeProbe: beforeProbeReceipt.evidence, afterProbe: afterProbeReceipt.evidence,
       afterVerifier: afterVerifierReceipt.evidence, afterOutcome: afterOutcomeReceipt.evidence, unknownProbe: unknownProbeReceipt.evidence },
+    delayedBatchCutoff: { before: beforeDelayedBatch.evidence, after: afterDelayedBatch.evidence, eventSha256: delayed.id },
     windowBoundaries: { beforeWindowResume: beforeWindowResume.evidence, atWindowResume: atWindowResume.evidence,
       beforeFutureBatch: beforeFutureBatch.evidence, afterFutureBatch: afterFutureBatch.evidence, earlyBatch },
   }, coordinator.privateKey);
