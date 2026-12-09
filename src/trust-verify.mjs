@@ -26,7 +26,7 @@ import { verifyCbom } from './trust-cbom.mjs';
 import { consumerAssociation, consumerOutcomeBlocker, unknownConsumerImpact, verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
 import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest, rotationExposures,
   rolloutProbeReceiptHoldReason, verifyRotationAuthorization, waveEvidenceHoldReason } from './trust-emergency.mjs';
-import { completionReceiptHold, measureWaveHold } from './trust-wave-hold.mjs';
+import { completionReceiptHold, measureWaveHold, measureWavePaths, unresolvedWaveConsumers } from './trust-wave-hold.mjs';
 import { validateTelemetryRules, verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
 import { graphSourceReceiptKind, verifyGraphImpact, verifyGraphSourceReceipt, verifyTargetGraphImpact } from './trust-graph.mjs';
 import { azureVersionClients, issuerClientState, issuerImpactCheck, issuerRenewalReceiptBlocker, verifiedIssuerRenewalCheck,
@@ -1266,8 +1266,11 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       const key = hash([entry.operationId, criterion, proof.target]);
       assert.ok(!recorded.has(key), 'The rollout repeats a recorded dispatch hold');
       recorded.add(key);
+      const coverageBinding = baseline ? { retiredIdentity: null, consumerTargets: {} } : binding;
       dispatchHoldHistory.push({ at: entry.at, release: entry.release, target: wave.target, operationId: entry.operationId,
-        affectedTarget: proof.target, criterion, reason });
+        affectedTarget: proof.target, lane, criterion, reason, proofSha256: hash(proof),
+        pairs: measureWavePaths(proof, coverageBinding),
+        unresolvedConsumers: unresolvedWaveConsumers(proof, coverageBinding, requireConsumerOutcomes, waveScopes.get(proof.target)) });
     }
   }
   const dispatchHistory = dispatchHoldHistory.length ? { dispatchHoldHistory } : {};

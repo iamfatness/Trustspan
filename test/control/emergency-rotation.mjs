@@ -719,6 +719,13 @@ try {
   assert.equal(queued.consumerOutcomeHold.release, west.release);
   assert.equal(queued.consumerOutcomeHold.proof.evidence.state, 'healthy');
   const verifiedDispatchHold = verifyTrustExport(dispatchHold, 'trust-rollout', east.scope, scopes, now);
+  assert.deepEqual(rollouts.reviewEvidence(planned.id, operator, now), { evidence: dispatchHold, review: verifiedDispatchHold });
+  assert.throws(() => rollouts.reviewEvidence(planned.id, { ...operator, targets: [east.id] }, now), /Unknown trust rollout/);
+  const recordedDispatchHold = verifiedDispatchHold.dispatchHoldHistory[0];
+  assert.equal(recordedDispatchHold.pairs[0].path, west.path);
+  assert.equal(recordedDispatchHold.pairs[0].supportGroup.id, 'platform');
+  assert.equal(recordedDispatchHold.unresolvedConsumers[0].consumer, west.names[0]);
+  assert.match(recordedDispatchHold.unresolvedConsumers[0].reason, /different operation/);
   assert.equal(verifiedDispatchHold.status, 'held');
   assert.equal(verifiedDispatchHold.consumerOutcomeHoldVerified, true);
   assert.equal(verifiedDispatchHold.dispatchHoldHistory[0].criterion, 'consumer-outcome');
@@ -785,6 +792,7 @@ try {
   assert.equal(rollouts.complete(planned.id, operator, now).status, 'complete');
   const plannedCompletion = rollouts.export(planned.id, operator, now);
   const verified = verifyTrustExport(plannedCompletion, 'trust-rollout', east.scope, scopes, now);
+  assert.deepEqual(rollouts.reviewEvidence(planned.id, operator, now), { evidence: plannedCompletion, review: verified });
   assert.equal(verified.dispatchHoldHistory.length, 2);
   assert.deepEqual(verified.dispatchHoldHistory[0], verifiedDispatchHold.dispatchHoldHistory[0]);
   assert.equal(verified.dispatchHoldHistory[0].operationId, withdrawn.intent.operationId);
