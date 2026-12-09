@@ -393,6 +393,12 @@ The **fixture** packets `webhook-runtime-recovery.json` and `installed-webhook-r
 node test/control/verify-webhook-runtime.mjs /path/to/webhook-runtime-recovery.json "$(cat /path/to/SOURCE_COMMIT)"
 ```
 
+The separate `staging-webhook-runtime-recovery.json` packet uses an **owned staging** Helm coordinator and scoped OIDC credentials. It includes the actual coordinator's signed health, runtime and recovery exports, and the reviewer's signed session. The webhook sender and order inbox are disposable test workloads.
+
+```sh
+node test/control/verify-webhook-runtime.mjs /path/to/staging-webhook-runtime-recovery.json "$(cat /path/to/SOURCE_COMMIT)" --require-owned-staging
+```
+
 ### Verify the installed HTTPS issuer refresh
 
 The `staging-federation-refresh.json` packet comes from an **owned staging** Helm install with a disposable HTTPS issuer and checkout gateway. The gateway first rejects a valid successor token while its cached key set lacks the successor. After the configured cache lifetime, it retrieves the replacement JWKS over HTTPS. The coordinator keeps the incident open after successor acceptance and after the ledger records the order. It closes after the gateway rejects the enrolled predecessor on that same operation. Signed health checkpoints preserve the healthy control path throughout. The collector signs a separate runtime sequence, including the initial lifetime breach during a successful order, Unknown coverage during the cache failure, and a compliant replacement token on the recovered order.

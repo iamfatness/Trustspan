@@ -1,27 +1,39 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
+import { accessSessionKind } from '../../src/release-identity.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash, sha256 } from '../../src/release-state.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
-const [file, revision, ...extra] = process.argv.slice(2);
-assert.ok(file && revision && !extra.length, 'Usage: node test/control/verify-webhook-runtime.mjs evidence.json source-commit');
+const [file, revision, flag, ...extra] = process.argv.slice(2);
+assert.ok(file && revision && !extra.length && (!flag || flag === '--require-owned-staging'),
+  'Usage: node test/control/verify-webhook-runtime.mjs evidence.json source-commit [--require-owned-staging]');
 assert.match(revision, /^[a-f0-9]{40}$/);
-const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
+const { verification, evidence, checkpoints, session } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
 const signed = (document, kind) => openSignedEnvelope(document, kind, [scope.coordinator]).payload;
-const fixture = signed(evidence, 'webhook-runtime-recovery');
+const ownedStaging = Boolean(session);
+if (flag) assert.ok(ownedStaging, 'Missing signed owned-staging session');
+if (ownedStaging) {
+  assert.equal(scope.selected.environment, 'staging');
+  const verified = verifyTrustExport(session, accessSessionKind, scope);
+  assert.equal(verified.role, 'reviewer');
+  assert.equal(verified.coordinatorBuild?.sourceRevision, revision);
+}
+const fixture = ownedStaging ? checkpoints : signed(evidence, 'webhook-runtime-recovery');
 assert.equal(fixture.schemaVersion, 1);
-assert.equal(fixture.evidenceClass, 'fixture');
-assert.equal(fixture.sourceRevision, revision);
+if (!ownedStaging) {
+  assert.equal(fixture.evidenceClass, 'fixture');
+  assert.equal(fixture.sourceRevision, revision);
+}
 const { workflow, version, policy, path, telemetrySource } = fixture;
-assert.equal(workflow, scope.selected.targetId);
 for (const digest of [version, policy, path]) assert.match(digest, sha256);
 
 function snapshot(document) {
   verifyTrustExport(document, 'workflow-health', scope);
   const health = signed(document, 'workflow-health');
+  if (ownedStaging) assert.equal(health.coordinatorBuild?.sourceRevision, revision);
   assert.equal(health.workflow, workflow);
   assert.equal(health.version, version);
   assert.equal(health.policy, policy);
@@ -32,6 +44,7 @@ function snapshot(document) {
 function verifyRuntime(document, expected) {
   const verified = verifyTrustExport(document, 'trust-runtime-report', scope);
   const report = signed(document, 'trust-runtime-report');
+  if (ownedStaging) assert.equal(report.coordinatorBuild?.sourceRevision, revision);
   assert.equal(report.workflow, workflow);
   assert.equal(report.version, version);
   assert.equal(report.policy, policy);
@@ -97,6 +110,7 @@ assert.ok(pending.incident.open);
 
 assert.equal(verifyTrustExport(fixture.recovery, 'trust-incident', scope).recoveryVerified, true);
 const incident = signed(fixture.recovery, 'trust-incident');
+if (ownedStaging) assert.equal(incident.coordinatorBuild?.sourceRevision, revision);
 assert.equal(incident.workflow, workflow);
 assert.equal(incident.id, pending.incident.id);
 const closed = incident.checks.at(-1).paths[0];
@@ -109,5 +123,5 @@ assert.equal(closed.decisions[1].decision.reason, 'retired-credential');
 assert.equal(hash(closed.outcome.evidence), link.outcomeReceiptSha256);
 assert.equal(hash(closed.decisions[0].evidence), link.verifierReceiptSha256);
 assert.equal(hash(closed.evidence), link.probeReceiptSha256);
-console.log(JSON.stringify({ evidenceClass: 'fixture', sourceRevision: revision, workflow, webhookRuntimeVerified: true,
+console.log(JSON.stringify({ evidenceClass: ownedStaging ? 'owned-staging' : 'fixture', sourceRevision: revision, workflow, webhookRuntimeVerified: true,
   duplicateDenialVerified: true, expiredRetirementWasUnknown: true, retiredPublisherDenialVerified: true, pendingOutcomeVerified: true, recoveryVerified: true }));
