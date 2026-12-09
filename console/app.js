@@ -1980,7 +1980,11 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
     }, false);
   }
   const paths = put(article, 'ul', '', 'trust-paths');
-  for (const { path, status, observedAt, owner, ownerSource, detail, detailSource, dns, locations, outcome, decisions } of workflow.health.paths) {
+  const paintProbeTiming = (parent, observedAt, receivedAt) => {
+    if (observedAt && receivedAt !== undefined && receivedAt !== observedAt) put(parent, 'p',
+      receivedAt ? 'Probe received · ' + new Date(receivedAt).toLocaleString() : 'Probe receipt time · Unknown', 'meta');
+  };
+  for (const { path, status, observedAt, probeReceivedAt, owner, ownerSource, detail, detailSource, dns, locations, outcome, decisions } of workflow.health.paths) {
     const item = put(paths, 'li', '', 'trust-path');
     const line = put(item, 'div', '', 'trust-heading');
     put(line, 'strong', path.from.name + ' → ' + path.to.name);
@@ -1988,6 +1992,7 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
     statusNode.dataset.health = status;
     put(item, 'p', owner.name + (ownerSource === 'workflow-fallback' ? ' (workflow support)' : '') +
       (observedAt ? ' · ' + new Date(observedAt).toLocaleString() : ' · No current check'), 'meta');
+    if (!locations) paintProbeTiming(item, observedAt, probeReceivedAt);
     if (detail && !['application', 'verifier'].includes(detailSource)) put(item, 'p', detail, 'meta');
     for (const consumer of workflow.consumerState ?? []) if (consumer.rule.path === path.id) paintConsumer(item, consumer);
     const paintOutcome = (parent, outcome) => {
@@ -2031,6 +2036,7 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
         const freshness = check.observedAt ? 'Last check ' + new Date(check.observedAt).toLocaleString() : 'Awaiting first check';
         const expiry = check.expiresAt ? 'Freshness deadline ' + new Date(check.expiresAt).toLocaleString() : null;
         const location = put(list, 'li', [check.vantage, healthLabels[check.status], freshness, expiry].filter(Boolean).join(' · '), 'meta');
+        paintProbeTiming(location, check.observedAt, check.probeReceivedAt);
         paintOutcome(location, check.outcome);
         paintDecisions(location, check.decisions);
         paintEffectiveCaa(location, check.dns?.effectiveCaa);

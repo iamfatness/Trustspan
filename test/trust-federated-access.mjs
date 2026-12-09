@@ -19,6 +19,7 @@ import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
 import { approveTransitionCriteria, verifyApprovedTransitionCoverage } from '../src/trust-transition-coverage.mjs';
 import { transitionReport } from '../src/trust-transitions.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
+import { verifyWorkflowCoverage } from '../src/trust-workflow-coverage.mjs';
 
 const evidenceKey = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const [probe, gateway, application, coordinator, approver] = Array.from({ length: 5 }, evidenceKey);
@@ -221,12 +222,14 @@ try {
     }
   });
   await new Promise(resolve => service.listen(0, '127.0.0.1', resolve));
-  const acknowledge = (operation, binding) => {
+  const acknowledge = (operation, binding, receiptDelay = 0) => {
     const operationSha256 = hash(operation);
     ++clock;
-    trust.observeOutcome(target, target, signWorkflowOutcome({ ...binding, source: outcome.source, assertion: outcome.assertion,
+    const receipt = signWorkflowOutcome({ ...binding, source: outcome.source, assertion: outcome.assertion,
       provenance: outcome.provenance, operationSha256, eventSha256: hash('ledger:' + operation), observedAt: date(),
-      result: acceptedOrders.has(operationSha256) ? 'passed' : 'failed' }, application.privateKey), clock);
+      result: acceptedOrders.has(operationSha256) ? 'passed' : 'failed' }, application.privateKey);
+    clock += receiptDelay;
+    trust.observeOutcome(target, target, receipt, clock);
   };
   const submit = async (key, operation, expectedStatus, { control = false, legacy = false, withAcknowledgment = true } = {}) => {
     const binding = control ? controlEnrollment : enrollment;
@@ -359,9 +362,16 @@ try {
   assert.equal(acceptedScope.issuerSha256, hash(issuer));
   assert.equal(acceptedScope.operationSha256, hash('restored-payment'));
   assert.ok(health().incident.open);
-  acknowledge('restored-payment', enrollment);
+  const outcomeReceiptDelay = 5;
+  acknowledge('restored-payment', enrollment, outcomeReceiptDelay);
   assert.ok(health().incident.open);
   const awaitingRetirement = snapshot();
+  const priorCutoff = new Date(clock - outcomeReceiptDelay).toISOString();
+  const priorCoverage = verifyWorkflowCoverage(awaitingRetirement, scope, clock, { windowEnd: priorCutoff });
+  const priorOutcome = priorCoverage.pairs.find(pair => pair.path === path.id).receipts.find(receipt => receipt.kind === 'application-outcome');
+  assert.equal(priorOutcome.observedAt, priorCutoff);
+  assert.equal(priorOutcome.receiptTiming, 'after-cutoff');
+  assert.equal(priorOutcome.freshness, 'future');
   const waitingRetiredCredential = retirementReport();
   const waitingRetiredReview = verifyTrustExport(waitingRetiredCredential, 'trust-target-graph-impact', scope, new Map(), clock);
   assert.equal(waitingRetiredReview.retirementControls[0].checks[0].status, 'unknown');

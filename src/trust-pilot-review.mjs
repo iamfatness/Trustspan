@@ -669,6 +669,10 @@ export function verifyPilotReview(plan, {
     ...incident.events.map((event, index) => ({ snapshot: incident.checks[index], at: event.at,
       checkpoint: !event.open ? 'incident-recovered' : index === 0 ? 'incident-opened' : 'incident-updated' })),
   ].sort((left, right) => left.at.localeCompare(right.at));
+  const hasProbeTiming = checkpoints.some(({ snapshot }) => snapshot.probeReceiptCutoff);
+  const probeTimingVerified = hasProbeTiming && checkpoints.every(({ snapshot }) =>
+    snapshot.probeReceiptCutoff === true && snapshot.paths.flatMap(pathChecks).every(check => !check.evidence || typeof check.probeReceivedAt === 'string'));
+  if (live && hasProbeTiming) assert.ok(probeTimingVerified, 'A live pilot checkpoint uses a probe with unknown receipt timing');
   const partial = pilotPathCheck(waiting, paths.partner);
   function verifyControlCheckpoint({ snapshot, at, checkpoint }) {
     verifyBuild(snapshot);
@@ -930,6 +934,7 @@ export function verifyPilotReview(plan, {
       verifier: { observedAt: accepted.observedAt, decisionSha256: hash(accepted.evidence) }, acknowledgment: 'missing' },
     orderAcknowledgedAt: recovered.outcome.observedAt, orderAcknowledgmentSha256: hash(recovered.outcome.evidence),
     recoveryVerifiedAt: closure.at, manualDependencyRecorded: Boolean(manual),
+    ...(hasProbeTiming && { probeTimingVerified }),
     internalObserverGap,
     dependencyQueries,
     controlCoverage: { ...paths.control, checkpoints: controlCheckpoints,
