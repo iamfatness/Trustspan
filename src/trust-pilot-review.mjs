@@ -374,6 +374,7 @@ export function openPilotEnrollment(document, scope) {
     ...(Object.hasOwn(payload, 'requireDiscoveryCheckpoints') ? ['requireDiscoveryCheckpoints'] : []),
     ...(Object.hasOwn(payload, 'requireNoticeSequence') ? ['requireNoticeSequence'] : []),
     ...(Object.hasOwn(payload, 'requireRoutingPreflight') ? ['requireRoutingPreflight'] : []),
+    ...(Object.hasOwn(payload, 'requireOrderReceiptWindow') ? ['requireOrderReceiptWindow'] : []),
     ...(Object.hasOwn(payload, 'replacesBaselineSha256') ? ['replacesBaselineSha256'] : [])]);
   if (Object.hasOwn(payload, 'replacesBaselineSha256')) {
     assert.match(payload.replacesBaselineSha256, sha256, 'Supply the digest of the previously approved baseline checkpoint');
@@ -385,6 +386,8 @@ export function openPilotEnrollment(document, scope) {
   if (Object.hasOwn(payload, 'requireNoticeSequence')) assert.equal(payload.requireNoticeSequence, true, 'Notice sequencing must be required when specified');
   if (Object.hasOwn(payload, 'requireRoutingPreflight')) assert.ok(payload.requireRoutingPreflight === true && payload.destinations,
     'Pilot routing preflight requires approved destinations');
+  if (Object.hasOwn(payload, 'requireOrderReceiptWindow')) assert.ok(payload.requireOrderReceiptWindow === true && payload.approvedOrder,
+    'Pilot receipt timing requires an approved order window');
   if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
   if (Object.hasOwn(payload, 'partnerRelationship')) {
     const { partnerRelationship } = payload;
@@ -477,6 +480,7 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
     ...(Object.hasOwn(plan, 'requireDiscoveryCheckpoints') ? ['requireDiscoveryCheckpoints'] : []),
     ...(Object.hasOwn(plan, 'requireNoticeSequence') ? ['requireNoticeSequence'] : []),
     ...(Object.hasOwn(plan, 'requireRoutingPreflight') ? ['requireRoutingPreflight'] : []),
+    ...(Object.hasOwn(plan, 'requireOrderReceiptWindow') ? ['requireOrderReceiptWindow'] : []),
     ...(Object.hasOwn(plan, 'replacesBaselineSha256') ? ['replacesBaselineSha256'] : [])]);
   if (Object.hasOwn(plan, 'requireCurrentOwnership')) assert.equal(plan.requireCurrentOwnership, true, 'Current ownership must be required when specified');
   if (Object.hasOwn(plan, 'requireReviewedPaths')) assert.equal(plan.requireReviewedPaths, true, 'Path review must be required when specified');
@@ -487,8 +491,9 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
   }
   if (Object.hasOwn(plan, 'requireDiscoveryCheckpoints')) assert.equal(plan.requireDiscoveryCheckpoints, true,
     'Connector discovery checkpoints must be required when specified');
+  if (Object.hasOwn(plan, 'requireOrderReceiptWindow')) assert.equal(plan.requireOrderReceiptWindow, true, 'Pilot receipt timing must be required when specified');
   const document = seal({ ...plan, ...(plan.evidenceClass === 'live-customer' && {
-    requireCurrentOwnership: true, requireReviewedPaths: true, requireDiscoveryCheckpoints: true,
+    requireCurrentOwnership: true, requireReviewedPaths: true, requireDiscoveryCheckpoints: true, requireOrderReceiptWindow: true,
   }),
     schemaVersion: 1, kind: 'trust-pilot-enrollment', approvedAt: new Date(now).toISOString() }, key);
   openPilotEnrollment(document, scope);
@@ -555,14 +560,14 @@ export function verifyPilotEnrollment(document, authorization, preflights, scope
   assertConnectorReadiness(connectorReview);
   const { approver, approvedAt, approvedOrder, authorizationSha256, coordinatorBuild, destinations, evidenceClass, enrollment,
     responseOperators, workflowOwner, requireCurrentOwnership, requireReviewedPaths, requireDiscoveryCheckpoints,
-    requireNoticeSequence, requireRoutingPreflight, replacesBaselineSha256 } = approval;
+    requireNoticeSequence, requireRoutingPreflight, requireOrderReceiptWindow, replacesBaselineSha256 } = approval;
   return { enrollmentVerified: true, evidenceClass, environment: scope.selected.environment, enrollment, workflowOwner,
     approver, approvedAt, authorizationSha256, enrollmentSha256: hash(document), connectorReview,
     ...(destinations && { approvedDestinations: destinations }), ...(approvedOrder && { approvedOrder }),
     ...(responseOperators && { approvedResponseOperators: responseOperators }),
     ...(requireCurrentOwnership && { requireCurrentOwnership }), ...(requireReviewedPaths && { requireReviewedPaths }),
     ...(requireNoticeSequence && { requireNoticeSequence }), ...(requireDiscoveryCheckpoints && { requireDiscoveryCheckpoints }),
-    ...(requireRoutingPreflight && { requireRoutingPreflight }),
+    ...(requireRoutingPreflight && { requireRoutingPreflight }), ...(requireOrderReceiptWindow && { requireOrderReceiptWindow }),
     ...(coordinatorBuild && { coordinatorBuild }), ...(replacesBaselineSha256 && { replacesBaselineSha256 }) };
 }
 
@@ -613,9 +618,36 @@ function verifyResponseOperators({ acknowledgedBy, mitigationRecordedBy }, appro
   return Boolean(acknowledgedBy && mitigationRecordedBy);
 }
 
+function orderReceipt(window, label, observedAt, receivedAt, receiptSha256) {
+  const inWindow = time => typeof time === 'string' && time >= window.from && time <= window.to;
+  assert.ok(receiptSha256 && inWindow(observedAt) && inWindow(receivedAt), label + ' receipt is Unknown or outside the approved order window');
+  return { observedAt, receivedAt, receiptSha256 };
+}
+
+export function verifyPilotOrderReceipts(window, check, phase, pendingAt) {
+  const probe = orderReceipt(window, phase + ' probe', check.observedAt, check.probeReceivedAt, check.evidence && hash(check.evidence));
+  if (phase === 'Opening') return { probe };
+  const accepted = check.decisions?.find(decision => decision.purpose === 'operation' && decision.status === 'accepted');
+  const verifier = orderReceipt(window, phase + ' verifier', accepted?.observedAt, accepted?.receivedAt, accepted?.evidence && hash(accepted.evidence));
+  if (phase === 'Pending') return { probe, verifier };
+  const outcome = check.outcome;
+  const application = orderReceipt(window, 'Recovery application acknowledgment',
+    outcome?.observedAt, outcome?.receivedAt, outcome?.evidence && hash(outcome.evidence));
+  assert.ok(pendingAt <= application.receivedAt, 'The coordinator already had the application acknowledgment at the pending checkpoint');
+  return { probe, verifier, application };
+}
+
+function openingOrderReceipts(window, check, metrics, partner) {
+  const receipts = verifyPilotOrderReceipts(window, check, 'Opening');
+  const preceding = metrics.openingTransportConfirmations?.find(proof => proof.path === partner.path && proof.observer === partner.observer);
+  if (preceding) receipts.precedingProbe = orderReceipt(window, 'Preceding opening probe',
+    preceding.priorObservedAt, preceding.priorReceivedAt, preceding.priorProbeSha256);
+  return receipts;
+}
+
 export function verifyPilotPendingIncident(document,
   { initial, waiting, enrollment, approvedOrder, approvedDestinations, approvedResponseOperators, coordinatorBuild,
-    connectorReview, evidenceClass, requireCurrentOwnership, requireNoticeSequence }, scope,
+    connectorReview, evidenceClass, requireCurrentOwnership, requireNoticeSequence, requireOrderReceiptWindow }, scope,
   now = Date.now()) {
   const metrics = verifyIncidentMetrics(document, scope, now);
   if (requireNoticeSequence) assert.equal(metrics.noticeSequence?.firstRecorded, 1,
@@ -658,11 +690,13 @@ export function verifyPilotPendingIncident(document,
   const openingReceipts = approvedDestinations && pilotDestinationReceipts(incident, approvedDestinations, enrollment.supportGroup).opening;
   if (approvedDestinations) assert.ok(openingReceipts.length, 'An approved destination must accept the opening notice before pending capture');
   const firstFailureAt = pilotFailureCutoff(incident, metrics, partner);
+  const openingTiming = requireOrderReceiptWindow && openingOrderReceipts(approvedOrder, pilotPathCheck(incident.checks[0], partner), metrics, partner);
   return { incident, openingReceipts, firstFailureAt, response: {
     capturedAt: incident.at, acknowledgedAt: metrics.acknowledgedAt, acknowledgedBy: metrics.acknowledgedBy,
     mitigationRecordedAt: metrics.mitigationRecordedAt, mitigationRecordedBy: metrics.mitigationRecordedBy,
     ...(approvedResponseOperators && { responseOperatorsVerified }),
     ...(openingReceipts && { approvedOpening: measureApprovedNotice(opening, openingReceipts) }),
+    ...(openingTiming && { openingOrderReceipts: openingTiming }),
     ...(handoff && { handoff }), ...(metrics.noticeSequence && { noticeSequence: metrics.noticeSequence }),
     evidenceSha256: metrics.evidenceSha256,
   } };
@@ -828,6 +862,7 @@ export function verifyPilotReview(plan, {
     'The order acknowledgment is outside the recovery interval');
   const approvedOrder = approval?.approvedOrder;
   let openingFailure;
+  let orderReceiptWindow;
   if (approvedOrder) {
     assert.equal(partial.operationSha256, approvedOrder.operationSha256, 'Pilot evidence belongs to another approved order');
     assert.ok([affectedPartner.since, opening.at, partial.observedAt, accepted.observedAt, recovered.outcome.observedAt]
@@ -849,6 +884,13 @@ export function verifyPilotReview(plan, {
       }
       openingFailure = { path: paths.partner.path, observer: paths.partner.observer, operationSha256: failure.operationSha256,
         observedAt: failure.observedAt, probeSha256: hash(failure.evidence), ...(transportConfirmation && { transportConfirmation }) };
+    }
+    if (approval.requireOrderReceiptWindow) {
+      orderReceiptWindow = {
+        opening: openingOrderReceipts(approvedOrder, pilotPathCheck(firstCheck, paths.partner), incidentMetrics, paths.partner),
+        pending: verifyPilotOrderReceipts(approvedOrder, partial, 'Pending'),
+        recovery: verifyPilotOrderReceipts(approvedOrder, recovered, 'Recovery', waiting.at),
+      };
     }
   }
 
@@ -1007,9 +1049,12 @@ export function verifyPilotReview(plan, {
     const { incident: stillOpen, openingReceipts, response } = verifyPilotPendingIncident(pendingIncident,
       { initial, waiting, enrollment, approvedOrder, approvedDestinations: approval?.destinations,
         approvedResponseOperators: approval?.responseOperators, coordinatorBuild: approval?.coordinatorBuild, connectorReview,
-        evidenceClass, requireCurrentOwnership, requireNoticeSequence: approval?.requireNoticeSequence }, scope, now);
+        evidenceClass, requireCurrentOwnership, requireNoticeSequence: approval?.requireNoticeSequence,
+        requireOrderReceiptWindow: approval?.requireOrderReceiptWindow }, scope, now);
     assert.ok(stillOpen.at <= recovered.outcome.observedAt && stillOpen.at <= closure.at,
       'Capture the pending incident response before the order acknowledgment and recovery');
+    if (orderReceiptWindow) assert.ok(stillOpen.at <= orderReceiptWindow.recovery.application.receivedAt,
+      'The coordinator recorded the acknowledgment before the pending incident response');
     verifyRetainedIncidentResponse(stillOpen, incident);
     if (handoff) assert.deepEqual(response.handoff, handoff, 'Recovery changed the signed pending handoff acceptance');
     if (openingReceipts) {
@@ -1049,6 +1094,7 @@ export function verifyPilotReview(plan, {
       approvedAt: approval.approvedAt, approver: approval.approver, responseOperatorsVerified }),
     ...(approval?.responseOperators && { approvedResponseOperators: approval.responseOperators }),
     ...(approvedOrder && { approvedOrder, approvedOrderVerified: true }),
+    ...(orderReceiptWindow && { orderReceiptWindow }),
     ...(openingFailure && { openingFailure }),
     ...(approval?.coordinatorBuild && { coordinatorBuild: approval.coordinatorBuild, coordinatorBuildVerified: true }),
     ...(verifiedExportBuilds.length && { verifiedExportBuilds: verifiedExportBuilds.sort() }),

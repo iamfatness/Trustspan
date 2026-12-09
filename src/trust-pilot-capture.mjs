@@ -9,7 +9,7 @@ import { hash, requireShape, sha256 } from './release-state.mjs';
 import { verifyWorkflowCbomEvidence } from './trust-cbom-coverage.mjs';
 import { assertPilotDiscoveryContinuity, createPilotReviewBundle, pilotDestinationReceipts, pilotPathCheck, pilotWorkflowRoute,
   verifyPilotBaselineGraph, verifyPilotCheckpointOwnership, verifyPilotConnectorPaths, verifyPilotControlCheckpoint, verifyPilotEnrollment,
-  verifyPilotGraphEndpoints, verifyPilotPendingGraph, verifyPilotPendingIncident } from './trust-pilot-review.mjs';
+  verifyPilotGraphEndpoints, verifyPilotOrderReceipts, verifyPilotPendingGraph, verifyPilotPendingIncident } from './trust-pilot-review.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 import { assertPilotRoutingReady, verifyPilotRoutingPreflight } from './trust-pilot-routing.mjs';
 
@@ -75,6 +75,7 @@ function captureChecks(reviewed, scope) {
     if (approvedOrder) {
       assert.equal(partner.operationSha256, approvedOrder.operationSha256, 'Pending health refers to another approved order');
       assert.ok(partner.observedAt >= approvedOrder.from && health.at <= approvedOrder.to, 'Pending health is outside the approved order window');
+      if (reviewed.requireOrderReceiptWindow) verifyPilotOrderReceipts(approvedOrder, partner, 'Pending');
     }
     return health;
   }
@@ -301,6 +302,9 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
       'Wait for the approved assigned team to accept the recovery notice');
   }
   const closure = incident.events.at(-1);
+  if (reviewed.requireOrderReceiptWindow) {
+    verifyPilotOrderReceipts(reviewed.approvedOrder, pilotPathCheck(incident.checks.at(-1), enrollment.paths.partner), 'Recovery', waiting.at);
+  }
   const cbomEvidence = await request(settings + '/cbom?' + new URLSearchParams({ workflow: enrollment.workflow, format: 'evidence' }),
     'signed post-recovery workflow CBOM');
   const coverage = verifyWorkflowCbomEvidence(cbomEvidence, scope);
