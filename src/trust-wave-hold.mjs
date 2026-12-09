@@ -67,15 +67,23 @@ export function completionConsumerOutcomeHold(proofs, scopeForTarget) {
   return null;
 }
 
+export function completionHoldForRollout(rollout, scopeForTarget) {
+  if (!['held', 'awaiting-final-evidence'].includes(rollout.status) ||
+      !rollout.waves.every(wave => wave.status === 'verified')) return null;
+  const proofs = rollout.rotationLive ?? rollout.waveLive ?? [];
+  const hold = completionReceiptHold(proofs, scopeForTarget) ??
+    (rollout.requireConsumerOutcomes && completionConsumerOutcomeHold(proofs, scopeForTarget));
+  return hold?.reason === rollout.blockedReason ? hold : null;
+}
+
+export function completionHoldId({ waves, release, criterion, reason }) {
+  return hash({ waves: waves.map(wave => wave.release), release, criterion, reason });
+}
+
 export function measureWaveHold(rollout, waveScopes) {
   const current = rollout.waveEvidenceHold ?? rollout.consumerOutcomeHold;
-  const proofs = rollout.rotationLive ?? rollout.waveLive ?? [];
-  const scopeForTarget = target => waveScopes.get(target);
-  const completion = !current && ['held', 'awaiting-final-evidence'].includes(rollout.status) &&
-    rollout.waves.every(wave => wave.status === 'verified') &&
-    (completionReceiptHold(proofs, scopeForTarget) ??
-      (rollout.requireConsumerOutcomes && completionConsumerOutcomeHold(proofs, scopeForTarget)));
-  if (!current && (!completion || completion.reason !== rollout.blockedReason)) return null;
+  const completion = !current && completionHoldForRollout(rollout, target => waveScopes.get(target));
+  if (!current && !completion) return null;
   const proof = current?.proof ?? completion.proof;
   const waiting = rollout.waves.find(wave => current ? wave.id === current.release : wave.target === proof.target);
   const observed = rollout.waves.find(wave => wave.target === proof.target);

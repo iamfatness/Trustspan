@@ -7,7 +7,7 @@ import { openTransitionApproval, rolloutTransitionBlocker, rolloutTransitionWind
 import { transitionReport } from './trust-transitions.mjs';
 import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest, RotationApprovals, rotationExposures,
   rolloutProbeReceiptHoldReason, verifyRotationAuthorization, waveEvidenceHoldReason } from './trust-emergency.mjs';
-import { completionConsumerOutcomeHold, completionReceiptHold } from './trust-wave-hold.mjs';
+import { completionConsumerOutcomeHold, completionHoldForRollout, completionHoldId, completionReceiptHold } from './trust-wave-hold.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 const parsed = row => row ? JSON.parse(row.document) : null;
@@ -36,7 +36,9 @@ export class TrustRollouts {
       'CREATE TABLE IF NOT EXISTS trust_wave_dispatch_holds (release_id TEXT NOT NULL, operation_id TEXT NOT NULL,' +
       ' criterion TEXT NOT NULL, proof_target TEXT NOT NULL, at TEXT NOT NULL, document TEXT NOT NULL,' +
       ' PRIMARY KEY(release_id, operation_id, criterion, proof_target),' +
-      ' FOREIGN KEY(release_id) REFERENCES trust_rollout_members(release_id));'
+      ' FOREIGN KEY(release_id) REFERENCES trust_rollout_members(release_id));' +
+      'CREATE TABLE IF NOT EXISTS trust_rollout_completion_holds (rollout_id TEXT NOT NULL REFERENCES trust_rollouts(id),' +
+      ' id TEXT NOT NULL, at TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(rollout_id,id));'
     );
   }
 
@@ -654,8 +656,11 @@ export class TrustRollouts {
       'SELECT hold.document FROM trust_wave_dispatch_holds hold JOIN trust_rollout_members member ON member.release_id=hold.release_id' +
       ' WHERE member.rollout_id=? AND hold.at<=? ORDER BY hold.at,hold.release_id,hold.criterion,hold.proof_target'
     ).all(plan.id, new Date(now).toISOString()).map(parsed) : [];
+    const completionHolds = includeEvidence ? this.db.prepare(
+      'SELECT document FROM trust_rollout_completion_holds WHERE rollout_id=? AND at<=? ORDER BY at,id'
+    ).all(plan.id, new Date(now).toISOString()).map(parsed) : [];
     return includeEvidence ? { ...result, evidence, maxAgeSeconds, ...(consumerOutcomeHold && { consumerOutcomeHold }),
-      ...(dispatchHolds.length && { dispatchHolds }),
+      ...(dispatchHolds.length && { dispatchHolds }), ...(completionHolds.length && { completionHolds }),
       ...(waveEvidenceHold && { waveEvidenceHold }), ...(transitionHold && { transitionHold }),
       ...(dispatches && { waveDispatches: dispatches, recoveryDispatches: (plan.recoveries ?? []).map(wave => dispatch(wave.id)) }),
       promotionDecisions: plan.waves.map(wave => decision(wave.id)),
@@ -699,12 +704,28 @@ export class TrustRollouts {
     return { evidence, review: verifyTrustExport(evidence, 'trust-rollout', scope, waveScopes, now) };
   }
 
+  #recordCompletionHold(plan, current, actor) {
+    const hold = completionHoldForRollout(current, target => this.trust.scope(target));
+    if (!hold) return;
+    const wave = plan.waves.find(wave => wave.target === hold.proof.target);
+    const { proof, criterion, reason } = hold;
+    const waves = plan.waves.map(wave => ({ release: wave.id, sequence: this.store.read(wave.id).timeline.at(-1).sequence }));
+    const entry = { schemaVersion: 1, kind: 'trust-rollout-completion-hold', rollout: plan.id, at: proof.at,
+      actor, waves, release: wave.id, proposalSha256: wave.proposalSha256, criterion, reason, proof };
+    const document = seal(entry, this.trust.scope(plan.target).privateKey);
+    this.db.prepare('INSERT OR IGNORE INTO trust_rollout_completion_holds VALUES (?,?,?,?)')
+      .run(plan.id, completionHoldId(entry), entry.at, JSON.stringify(document));
+  }
+
   complete(id, principal, now = Date.now()) {
-    return this.trust.transaction(() => {
+    const result = this.trust.transaction(() => {
       const plan = this.read(id, principal);
-      const current = this.view(plan, true, now);
       if (this.db.prepare('SELECT 1 FROM trust_rollout_completions WHERE id=?').get(id)) return this.view(plan, false, now);
-      assert.equal(current.status, 'verified', 'Fresh post-cutover and retirement evidence is required to complete the rollout');
+      const current = this.view(plan, true, now);
+      if (current.status !== 'verified') {
+        this.#recordCompletionHold(plan, current, principal.id);
+        return null;
+      }
       const at = new Date(now).toISOString();
       const scope = this.trust.scope(plan.target);
       const evidence = seal({ schemaVersion: 1, kind: 'trust-rollout', at, ...current, completedBy: principal.id }, scope.privateKey);
@@ -712,5 +733,7 @@ export class TrustRollouts {
         .run(id, JSON.stringify(evidence), at, Number(current.retired));
       return this.view(plan, false, now);
     });
+    assert.ok(result, 'Fresh post-cutover and retirement evidence is required to complete the rollout');
+    return result;
   }
 }

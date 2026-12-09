@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { replay, verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { verifyIncidentDeploymentContext } from './trust-incident-deployments.mjs';
-import { hash, requireShape, sha256, validateApproval } from './release-state.mjs';
+import { hash, identifier, requireShape, sha256, validateApproval } from './release-state.mjs';
 import { pathChecks, summaryState, validateHttpsEndpointPin, validateRetiredCaControls, validateVantages, verifiedRetirement,
   verifyHttpsEndpointPin, verifyLdapsAnchorEnrollment, workflowProbeState } from './trust-vantages.mjs';
 import { matchOutcomeRule, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
@@ -26,7 +26,8 @@ import { verifyCbom } from './trust-cbom.mjs';
 import { consumerAssociation, consumerOutcomeBlocker, unknownConsumerImpact, verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
 import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest, rotationExposures,
   rolloutProbeReceiptHoldReason, verifyRotationAuthorization, waveEvidenceHoldReason } from './trust-emergency.mjs';
-import { completionConsumerOutcomeHold, completionReceiptHold, measureWaveHold, measureWavePaths, unresolvedWaveConsumers } from './trust-wave-hold.mjs';
+import { completionConsumerOutcomeHold, completionHoldId, completionReceiptHold, measureWaveHold, measureWavePaths,
+  unresolvedWaveConsumers } from './trust-wave-hold.mjs';
 import { validateTelemetryRules, verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
 import { graphSourceReceiptKind, verifyGraphImpact, verifyGraphSourceReceipt, verifyTargetGraphImpact } from './trust-graph.mjs';
 import { azureVersionClients, issuerClientState, issuerImpactCheck, issuerRenewalReceiptBlocker, verifiedIssuerRenewalCheck,
@@ -1273,7 +1274,52 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         unresolvedConsumers: unresolvedWaveConsumers(proof, coverageBinding, requireConsumerOutcomes, waveScopes.get(proof.target)) });
     }
   }
-  const dispatchHistory = dispatchHoldHistory.length ? { dispatchHoldHistory } : {};
+  const completionHoldHistory = [];
+  if (Object.hasOwn(payload, 'completionHolds')) {
+    assert.ok((scopedWaves || payload.emergency) && Array.isArray(payload.completionHolds),
+      'Recorded completion holds require scoped rollout evidence');
+    const recorded = new Set();
+    for (const document of payload.completionHolds) {
+      const { payload: entry } = openSignedEnvelope(document, 'trust-rollout-completion-hold', [scope.coordinator]);
+      requireShape(entry, ['schemaVersion', 'kind', 'rollout', 'at', 'actor', 'waves', 'release', 'proposalSha256', 'criterion', 'reason', 'proof']);
+      assert.equal(entry.schemaVersion, 1);
+      assert.equal(entry.rollout, payload.id);
+      assert.match(entry.actor, identifier);
+      assert.ok(Number.isFinite(Date.parse(entry.at)) && new Date(Date.parse(entry.at)).toISOString() === entry.at && entry.at <= payload.at,
+        'Recorded completion hold is outside the rollout evidence window');
+      assert.ok(Array.isArray(entry.waves) && entry.waves.length === payload.waves.length,
+        'Recorded completion hold must account for every wave');
+      const verifiedAt = new Map(entry.waves.map((checkpoint, position) => {
+        requireShape(checkpoint, ['release', 'sequence']);
+        const history = historicalWaves.get(checkpoint.release);
+        assert.equal(history?.position, position, 'Recorded completion hold belongs to a different wave');
+        const event = history.release.timeline.findLast(item => item.at < entry.at ||
+          item.at === entry.at && item.sequence <= checkpoint.sequence);
+        assert.ok(event?.status === 'verified' && event.sequence === checkpoint.sequence,
+          'Recorded completion hold requires a verified deployment in each wave');
+        return [checkpoint.release, event.at];
+      }));
+      assert.ok(verifiedAt.has(entry.release), 'Recorded completion hold is outside the attempted wave set');
+      const { wave } = historicalWaves.get(entry.release);
+      assert.equal(entry.proposalSha256, wave.proposalSha256, 'Recorded completion hold belongs to a different proposal');
+      verifyWaveProof(entry.proof, wave, entry.at, 'live', verifiedAt.get(entry.release));
+      const scopeForTarget = target => waveScopes.get(target);
+      const hold = completionReceiptHold([entry.proof], scopeForTarget) ??
+        (requireConsumerOutcomes && completionConsumerOutcomeHold([entry.proof], scopeForTarget));
+      assert.ok(hold && hold.reason === entry.reason && hold.criterion === entry.criterion,
+        'Recorded completion hold differs from signed live evidence');
+      const id = completionHoldId(entry);
+      assert.ok(!recorded.has(id), 'The rollout repeats a recorded completion hold');
+      recorded.add(id);
+      const binding = wave.rotation ?? wave.workflowBinding;
+      completionHoldHistory.push({ at: entry.at, actor: entry.actor, gate: 'completion', release: entry.release, target: wave.target,
+        destination: wave.target, lane: 'live', criterion: hold.criterion, reason: hold.reason, proofSha256: hash(entry.proof),
+        pairs: measureWavePaths(entry.proof, binding),
+        unresolvedConsumers: unresolvedWaveConsumers(entry.proof, binding, requireConsumerOutcomes, waveScopes.get(wave.target)) });
+    }
+  }
+  const holdHistory = { ...(dispatchHoldHistory.length && { dispatchHoldHistory }),
+    ...(completionHoldHistory.length && { completionHoldHistory }) };
   function verifyCompletionHold(proofs = []) {
     if (!released.every(release => release.status === 'verified')) return;
     const scopeForTarget = target => waveScopes.get(target);
@@ -1322,7 +1368,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     } else assert.equal(payload.retired, false, 'Emergency retirement is unverified');
     verifyCompletionHold(payload.rotationLive ?? []);
     return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at,
-      ...dispatchHistory, ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
+      ...holdHistory, ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
       ...(waveEvidenceHoldVerified && { waveEvidenceHoldVerified }),
       ...(hold && { hold }),
       ...(payload.blockedReason && { blockedReason: payload.blockedReason }),
@@ -1351,7 +1397,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.equal(payload.retired, payload.status === 'verified' && payload.retiredIdentity !== null);
     verifyCompletionHold(payload.waveLive ?? []);
     return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at,
-      ...dispatchHistory, ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
+      ...holdHistory, ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
       ...(waveEvidenceHoldVerified && { waveEvidenceHoldVerified }), ...(transitionHoldVerified && { transitionHoldVerified }),
       ...(hold && { hold }),
       ...(payload.blockedReason && { blockedReason: payload.blockedReason }),

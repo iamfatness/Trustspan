@@ -606,6 +606,8 @@ try {
   const emergencyOutcomeHolds = {};
   for (const [name, result, expected] of [['missing', null, 'unverified'], ['failed', 'failed', 'failed']]) {
     checkout(west, 'live', { result });
+    const preview = rollouts.reviewEvidence(plan.id, operator, now).review;
+    assert.equal(preview.completionHoldHistory?.length ?? 0, name === 'missing' ? 0 : 1);
     assert.throws(() => rollouts.complete(plan.id, operator, now), /Fresh post-cutover/);
     const { evidence, review } = rollouts.reviewEvidence(plan.id, operator, now);
     assert.equal(review.status, 'held');
@@ -613,6 +615,11 @@ try {
     assert.equal(review.hold.criterion, 'consumer-outcome');
     assert.equal(review.hold.target, west.id);
     assert.equal(review.hold.unresolvedConsumers[0].applicationOutcome, expected);
+    const recorded = review.completionHoldHistory.at(-1);
+    assert.equal(recorded.actor, operator.id);
+    assert.equal(recorded.proofSha256, review.hold.proofSha256);
+    assert.throws(() => rollouts.complete(plan.id, operator, ++now), /Fresh post-cutover/);
+    assert.deepEqual(rollouts.reviewEvidence(plan.id, operator, now).review.completionHoldHistory, review.completionHoldHistory);
     emergencyOutcomeHolds[name] = evidence;
   }
   checkoutWithEarlyReceipt(west, 'live', 'application');
@@ -624,6 +631,9 @@ try {
   const verifiedEmergency = verifyTrustExport(completed, 'trust-rollout', east.scope, scopes, now);
   assert.equal(verifiedEmergency.retired, true);
   assert.equal(verifiedEmergency.waveDispatchesVerified, 2);
+  assert.equal(verifiedEmergency.completionHoldHistory.length, 3);
+  assert.deepEqual(verifiedEmergency.completionHoldHistory.map(record => record.unresolvedConsumers[0].applicationOutcome),
+    ['unverified', 'failed', 'unverified']);
   const { payload: replacedProof } = openSignedEnvelope(completed, 'trust-rollout', [east.scope.coordinator]);
   assert.equal(replacedProof.recoveryDispatches[0], null);
   const { payload: dispatchProof } = openSignedEnvelope(replacedProof.waveDispatches[0], 'trust-wave-dispatch', [east.scope.coordinator]);
@@ -825,6 +835,17 @@ try {
   assert.equal(verified.waveTargetsVerified, 2);
   assert.equal(verified.waveDispatchesVerified, 2);
   assert.equal(verified.retired, true);
+  assert.equal(verified.completionHoldHistory.length, 2);
+  assert.deepEqual(verified.completionHoldHistory[0], wrongOrder.completionHoldHistory[0]);
+  const { payload: badHistory } = openSignedEnvelope(plannedCompletion, 'trust-rollout', [east.scope.coordinator]);
+  const { payload: badHold } = openSignedEnvelope(badHistory.completionHolds[0], 'trust-rollout-completion-hold', [east.scope.coordinator]);
+  badHistory.completionHolds[0] = seal({ ...badHold, reason: 'The replacement is still loading' }, east.scope.privateKey);
+  assert.throws(() => verifyTrustExport(seal(badHistory, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
+    /Recorded completion hold differs from signed live evidence/);
+  badHold.waves[0].sequence = 1;
+  badHistory.completionHolds[0] = seal(badHold, east.scope.privateKey);
+  assert.throws(() => verifyTrustExport(seal(badHistory, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
+    /Recorded completion hold requires a verified deployment in each wave/);
   const invalidStageReceipt = openSignedEnvelope(plannedCompletion, 'trust-rollout', [east.scope.coordinator]).payload;
   const exercise = invalidStageReceipt.waveLive[1].consumerProof[0].stages.exercised;
   exercise.receivedAt = at(1);
@@ -861,7 +882,8 @@ try {
     const input = { snapshot, sha256: digest(readFileSync(snapshot)), before: at() };
     const profiles = await Promise.all(fixture.map(async ({ scope }) =>
       verifyEvidenceRetention(await profileEvidenceRetention(input, scope, now), scope, now)));
-    for (const [family, expected] of [['rollout-promotion-decisions', 6], ['rollout-dispatch-decisions', 4], ['rollout-completions', 2]]) {
+    for (const [family, expected] of [['rollout-promotion-decisions', 6], ['rollout-dispatch-decisions', 4],
+      ['rollout-completions', 2], ['rollout-completion-holds', 5]]) {
       assert.equal(profiles[0].counts[family].all.records, expected);
       assert.ok(profiles[0].counts[family].all.bytes > 0);
       assert.deepEqual(profiles[1].counts[family].all, { records: 0, bytes: 0 });
