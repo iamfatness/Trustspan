@@ -603,7 +603,7 @@ try {
     '--snapshot', settled, '--sha256', settledProof.sha256, '--before', before], { encoding: 'utf8' });
   const report = JSON.parse(result);
   const profile = verifyEvidenceRetention(report, scope);
-  assert.equal(profile.profileVersion, 3);
+  assert.equal(profile.profileVersion, 5);
   assert.equal(profile.counts['workflow-checks'].all.records, 4);
   assert.deepEqual(profile.counts['advisory-decisions'].all, { records: 0, bytes: 0 });
   assert.equal(profile.counts['workflow-checks'].older.records, 3);
@@ -655,7 +655,7 @@ try {
     targets.get(targetId));
   const checkoutProfile = await verifyEvidenceRetentionSnapshot(checkoutLater, scope, settled);
   const returnsProfile = await verifyEvidenceRetentionSnapshot(returnsLater, scope, settled);
-  assert.equal(checkoutProfile.profileVersion, 4);
+  assert.equal(checkoutProfile.profileVersion, 6);
   assert.equal(checkoutProfile.workflowRevision, workflow.version);
   assert.equal(returnsProfile.workflowRevision, returnsWorkflow.version);
   assert.equal(checkoutProfile.counts['workflow-checks'].all.records, 3);
@@ -734,11 +734,12 @@ try {
   assert.equal(differentTables.storedPayloadBytesDelta, null);
   const versionTwo = openSignedEnvelope(earlierReport, 'trust-evidence-footprint', [scope.coordinator]).payload;
   versionTwo.profileVersion = 2;
-  for (const family of ['graph-settings', 'graph-latest-snapshots', 'graph-complete-snapshots']) delete versionTwo.counts[family];
+  for (const family of ['graph-settings', 'graph-latest-snapshots', 'graph-complete-snapshots', 'rollout-dispatch-holds']) delete versionTwo.counts[family];
   const previousProfile = seal(versionTwo, coordinator.privateKey);
   assert.equal((await verifyEvidenceRetentionSnapshot(previousProfile, scope, earlierBackup)).snapshotVerified, true);
   const mixedNew = compareEvidenceRetention(previousProfile, report, scope);
   assert.equal(mixedNew.countsDelta['graph-latest-snapshots'], null);
+  assert.equal(mixedNew.countsDelta['rollout-dispatch-holds'], null);
   assert.equal(mixedNew.storedPayloadBytesDelta, null);
   const versionOne = structuredClone(versionTwo);
   delete versionOne.profileVersion;

@@ -63,13 +63,23 @@ export class ReleaseStore {
 
   assertDispatch(state, now = Date.now()) {
     this.db.exec('BEGIN IMMEDIATE');
+    let denial;
     try {
-      this.#assertDispatch(state, now);
+      if (this.recordWorkflowDispatchHold) this.db.exec('SAVEPOINT dispatch_gate');
+      try {
+        this.#assertDispatch(state, now);
+      } catch (error) {
+        if (!this.recordWorkflowDispatchHold) throw error;
+        this.db.exec('ROLLBACK TO dispatch_gate');
+        if (!this.recordWorkflowDispatchHold(state, now, error)) throw error;
+        denial = error;
+      }
       this.db.exec('COMMIT');
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;
     }
+    if (denial) throw denial;
   }
 
   #assertDispatch(state, now) {

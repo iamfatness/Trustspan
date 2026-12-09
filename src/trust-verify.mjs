@@ -1025,6 +1025,9 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   }
   const hold = measureWaveHold(payload, waveScopes);
   const recoveries = payload.recoveries ?? [];
+  const historicalWaves = new Map(released.map((release, position) => [release.releaseId, {
+    release, wave: payload.waves[position], position, journal: payload.releaseExports[position],
+  }]));
   assert.equal(recoveries.length, payload.recoveryExports.length);
   assert.equal(recoveries.length, payload.recoveryDecisions.length);
   for (const [index, wave] of recoveries.entries()) {
@@ -1037,9 +1040,72 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.equal(recovered.status, wave.status);
     assert.ok(['rolled-back', 'expired'].includes(recovered.status));
     assert.equal(recovered.timeline.at(-1).at, wave.recoveredAt);
+    historicalWaves.set(recovered.releaseId, { release: recovered, wave, position: wave.position, journal: payload.recoveryExports[index] });
     verifyWave(wave, payload.recoveryDecisions[index], recovered);
     if (payload.dispatchEvidence) verifyDispatch(payload.recoveryDispatches[index], payload.recoveryDecisions[index], wave, recovered, payload.recoveryExports[index], enrolled);
   }
+  const dispatchHoldHistory = [];
+  if (Object.hasOwn(payload, 'dispatchHolds')) {
+    assert.ok(payload.dispatchEvidence && Array.isArray(payload.dispatchHolds), 'Recorded holds require signed rollout dispatch tracking');
+    const recorded = new Set();
+    for (const document of payload.dispatchHolds) {
+      const { payload: entry } = openSignedEnvelope(document, 'trust-wave-dispatch-hold', [scope.coordinator]);
+      requireShape(entry, ['schemaVersion', 'kind', 'at', 'rollout', 'release', 'proposalSha256', 'position', 'operationId', 'criterion', 'reason', 'proof']);
+      assert.equal(entry.schemaVersion, 1);
+      assert.equal(entry.rollout, payload.id);
+      const history = historicalWaves.get(entry.release);
+      assert.ok(history && history.position === entry.position && history.wave.proposalSha256 === entry.proposalSha256,
+        'The recorded dispatch hold is outside the signed rollout wave');
+      const { release, wave, position, journal } = history;
+      const promoted = release.timeline.find(event => event.action === 'promote');
+      assert.ok(promoted && entry.operationId === release.releaseId + '-' + promoted.sequence,
+        'The recorded dispatch hold belongs to a different deployment operation');
+      const resolved = release.timeline.find(event => event.sequence > promoted.sequence && ['receipt', 'withdraw'].includes(event.action));
+      assert.ok(Number.isFinite(Date.parse(entry.at)) && new Date(Date.parse(entry.at)).toISOString() === entry.at &&
+        promoted.at <= entry.at && entry.at <= payload.at && (!resolved || entry.at <= resolved.at),
+      'A recorded hold is outside the queued dispatch window');
+      if (payload.dispatchApprovalRequired) {
+        const enrolled = waveScopes.get(wave.target);
+        const { state } = replay(journal.events.slice(0, promoted.sequence), enrolled);
+        validateApproval(state, state.approval, enrolled, Date.parse(entry.at));
+      }
+      const { proof, criterion } = entry;
+      const affected = payload.waves.findIndex(item => item.target === proof.target);
+      assert.ok(affected >= 0 && affected <= position, 'Dispatch hold evidence is outside the pending wave and its predecessors');
+      const lane = affected < position ? 'live' : 'rehearsal';
+      const predecessor = released[affected];
+      const affectedWave = lane === 'live' ? payload.waves[affected] : wave;
+      if (lane === 'live') assert.ok(predecessor.status === 'verified' && predecessor.timeline.at(-1).at <= entry.at,
+        'The affected predecessor had not verified deployment when dispatch was held');
+      const since = lane === 'live' ? predecessor.timeline.at(-1).at : recoveries
+        .filter(item => item.position === position && item.replacedAt <= entry.at)
+        .reduce((latest, item) => item.recoveredAt > latest ? item.recoveredAt : latest, payload.since);
+      const transitionReason = verifyWaveProof(proof, affectedWave, entry.at, lane, since);
+      const binding = affectedWave.rotation ?? affectedWave.workflowBinding;
+      let reason;
+      if (criterion === 'latest-transition') {
+        assert.ok(requireLatestTransition && lane === 'live' && compliantRotationLive(proof, binding));
+        verifyConsumerOutcomes(proof);
+        reason = transitionReason;
+      } else if (criterion === 'consumer-outcome') {
+        assert.ok(requireConsumerOutcomes && (lane === 'live' ? compliantRotationLive(proof, binding) : proof.evidence.state === 'healthy'));
+        const blocker = consumerOutcomeBlocker(proof, waveScopes.get(proof.target));
+        reason = blocker && 'Rollout held: ' + proof.target + ' · ' + blocker;
+      } else {
+        assert.equal(criterion === 'preceding-live', lane === 'live', 'Dispatch hold criterion differs from its evidence lane');
+        assert.ok(criterion !== 'shadow-consumers' || scopedWaves && !payload.emergency,
+          'This rollout uses an emergency exception for rehearsal consumer exposures');
+        reason = waveEvidenceHoldReason(criterion, proof, binding);
+      }
+      assert.ok(reason && entry.reason === reason, 'Recorded dispatch hold does not match its signed proof');
+      const key = hash([entry.operationId, criterion, proof.target]);
+      assert.ok(!recorded.has(key), 'The rollout repeats a recorded dispatch hold');
+      recorded.add(key);
+      dispatchHoldHistory.push({ at: entry.at, release: entry.release, target: wave.target, operationId: entry.operationId,
+        affectedTarget: proof.target, criterion, reason });
+    }
+  }
+  const dispatchHistory = dispatchHoldHistory.length ? { dispatchHoldHistory } : {};
   if (payload.emergency) {
     const byRelease = rows => [...rows].sort((a, b) => a.release.localeCompare(b.release));
     assert.deepEqual(byRelease(payload.usedExceptions), byRelease(usedExceptions), 'Emergency exception summary differs from signed wave evidence');
@@ -1072,7 +1138,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       payload.rotationLive.forEach(verifyConsumerOutcomes);
     } else assert.equal(payload.retired, false, 'Emergency retirement is unverified');
     return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at,
-      ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
+      ...dispatchHistory, ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
       ...(waveEvidenceHoldVerified && { waveEvidenceHoldVerified }),
       ...(hold && { hold }),
       ...(payload.blockedReason && { blockedReason: payload.blockedReason }),
@@ -1100,7 +1166,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     }
     assert.equal(payload.retired, payload.status === 'verified' && payload.retiredIdentity !== null);
     return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at,
-      ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
+      ...dispatchHistory, ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
       ...(waveEvidenceHoldVerified && { waveEvidenceHoldVerified }), ...(transitionHoldVerified && { transitionHoldVerified }),
       ...(hold && { hold }),
       ...(payload.blockedReason && { blockedReason: payload.blockedReason }),

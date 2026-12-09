@@ -53,6 +53,7 @@ const topology = new TrustTopology(trust, () => null);
 const graph = new TrustGraph(trust, topology, store);
 const cbomFor = (ctx, now) => signCbom(inventoryCbom(trust, topology, ctx.id, now).bom, ctx.scope);
 store.checkWorkflowPromotion = (...args) => rollouts.assertPromotion(...args);
+store.recordWorkflowDispatchHold = (...args) => rollouts.recordDispatchHold(...args);
 store.checkWorkflowWithdrawal = state => rollouts.assertWithdrawal(state);
 const operator = { id: 'rotation-operator', role: 'operator', targets: [...targets.keys()] };
 const approver = { id: 'rotation-reviewer', role: 'approver', targets: operator.targets, approvalKeyId: evidenceKeyId(east.reviewer.publicKey) };
@@ -207,11 +208,19 @@ function exerciseLatestTransitionRollout() {
   update(east, regression);
   checkout(east, 'live', { group: 'X25519' });
   now = Date.parse(ends[1]) + 1;
+  const holdAt = at();
+  const preview = verifyTrustExport(rollouts.export(plan.id, operator, now), 'trust-rollout', east.scope, scopes, now);
+  assert.equal(preview.transitionHoldVerified, true);
+  assert.equal(preview.dispatchHoldHistory, undefined, 'A review does not record a dispatch attempt');
   assert.throws(() => store.assertDispatch(queued, now), /latest-observation-not-accepted/);
+  assert.throws(() => store.assertDispatch(queued, ++now), /latest-observation-not-accepted/);
   const dispatchHold = rollouts.export(plan.id, operator, now);
   const held = verifyTrustExport(dispatchHold, 'trust-rollout', east.scope, scopes, now);
   assert.equal(held.transitionHoldVerified, true);
   assert.equal(held.status, 'held');
+  assert.equal(held.dispatchHoldHistory.length, 1);
+  assert.equal(held.dispatchHoldHistory[0].at, holdAt);
+  assert.equal(held.dispatchHoldHistory[0].operationId, queued.intent.operationId);
   const { payload: hold } = openSignedEnvelope(dispatchHold, 'trust-rollout', [east.scope.coordinator]);
   assert.equal(hold.transitionHold.proof.evidence.state, 'healthy');
   const { report, health, approval } = hold.transitionHold.proof.transition;
@@ -243,7 +252,21 @@ function exerciseLatestTransitionRollout() {
   const done = verifyTrustExport(completed, 'trust-rollout', east.scope, scopes, now);
   assert.equal(done.transitionGateVerified, true);
   assert.equal(done.waveDispatchesVerified, 2);
+  assert.deepEqual(done.dispatchHoldHistory, held.dispatchHoldHistory);
+  assert.equal(done.dispatchHoldHistory[0].criterion, 'latest-transition');
   const { payload: changed } = openSignedEnvelope(completed, 'trust-rollout', [east.scope.coordinator]);
+  const [recorded] = changed.dispatchHolds;
+  const { payload: record } = openSignedEnvelope(recorded, 'trust-wave-dispatch-hold', [east.scope.coordinator]);
+  const falseOperation = seal({ ...record, operationId: record.operationId + '-changed' }, east.scope.privateKey);
+  const falseReason = seal({ ...record, reason: 'Incorrect hold reason' }, east.scope.privateKey);
+  for (const [dispatchHolds, expected] of [
+    [[falseOperation], /different deployment operation/],
+    [[falseReason], /does not match its signed proof/],
+    [[recorded, recorded], /repeats a recorded dispatch hold/],
+  ]) {
+    assert.throws(() => verifyTrustExport(seal({ ...changed, dispatchHolds }, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
+      expected);
+  }
   const { payload: dispatch } = openSignedEnvelope(changed.waveDispatches[1], 'trust-wave-dispatch', [east.scope.coordinator]);
   const { payload: laterReport } = openSignedEnvelope(dispatch.preceding[0].transition.report, 'trust-transition', [east.scope.coordinator]);
   laterReport.at = new Date(Date.parse(dispatch.at) + 1).toISOString();
@@ -586,6 +609,7 @@ try {
   const verifiedDispatchHold = verifyTrustExport(dispatchHold, 'trust-rollout', east.scope, scopes, now);
   assert.equal(verifiedDispatchHold.status, 'held');
   assert.equal(verifiedDispatchHold.consumerOutcomeHoldVerified, true);
+  assert.equal(verifiedDispatchHold.dispatchHoldHistory[0].criterion, 'consumer-outcome');
   const { hold: dispatchMetrics } = verifyRetirementMetrics(dispatchHold, east.scope, scopes, now);
   assert.equal(dispatchMetrics.criterion, 'consumer-outcome');
   assert.equal(dispatchMetrics.gate, 'dispatch');
@@ -636,6 +660,8 @@ try {
   assert.equal(rollouts.complete(planned.id, operator, now).status, 'complete');
   const plannedCompletion = rollouts.export(planned.id, operator, now);
   const verified = verifyTrustExport(plannedCompletion, 'trust-rollout', east.scope, scopes, now);
+  assert.deepEqual(verified.dispatchHoldHistory, verifiedDispatchHold.dispatchHoldHistory);
+  assert.equal(verified.dispatchHoldHistory[0].operationId, withdrawn.intent.operationId);
   assert.equal(verified.waveTargetsVerified, 2);
   assert.equal(verified.waveDispatchesVerified, 2);
   assert.equal(verified.retired, true);
@@ -669,6 +695,8 @@ try {
       assert.deepEqual(profiles[1].counts[family].all, { records: 0, bytes: 0 });
     }
     assert.equal(profiles[0].counts['rollout-completions'].older.records, 1);
+    assert.ok(profiles[0].counts['rollout-dispatch-holds'].older.records > 0);
+    assert.deepEqual(profiles[1].counts['rollout-dispatch-holds'].all, { records: 0, bytes: 0 });
   } finally {
     rmSync(join(footprintDir, 'rollout.sqlite'), { force: true });
     rmdirSync(footprintDir);
@@ -678,7 +706,7 @@ try {
   rotation.latestTransitionRollout = exerciseLatestTransitionRollout();
   verifyEmergencyRotation(rotation, source, { requireSignedCbom: true, requireScopedWaves: true,
     requireDispatchEvidence: true, requireQueuedWithdrawal: true, requireEmergencyDispatch: true, requireCaRetirementControls: true,
-    requireLatestTransitionRollout: true });
+    requireLatestTransitionRollout: true, requireRecordedDispatchHolds: true });
   if (process.env.TRUSTSPAN_ROTATION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ROTATION_EVIDENCE, JSON.stringify(rotation, null, 2) + '\n');
   console.log('Emergency and planned rotation verified destination gates, signed dispatch rechecks, post-cutover checks, and offline retirement.');
 } finally {
