@@ -24,7 +24,8 @@ import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest
   verifyRotationAuthorization } from './trust-emergency.mjs';
 import { validateTelemetryRules, verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
 import { graphSourceReceiptKind, verifyGraphImpact, verifyGraphSourceReceipt, verifyTargetGraphImpact } from './trust-graph.mjs';
-import { azureVersionClients, issuerClientState, issuerImpactCheck, verifyIssuerApproval } from './trust-issuer-actions.mjs';
+import { azureVersionClients, issuerClientState, issuerImpactCheck, verifiedIssuerRenewalCheck,
+  verifyIssuerApproval } from './trust-issuer-actions.mjs';
 import { verifyCertificateTransparencyReport } from './trust-certificate-transparency.mjs';
 import { keyPreparationSince, managedKeyClient, readyToRetire, retiresKey, verifyManagedKeyAction } from './trust-managed-key-actions.mjs';
 import { dnsChangeClient, verifyDnsChangeRecord } from './trust-dns-actions.mjs';
@@ -59,6 +60,25 @@ function renewalTiming({ at, approval, providerResult, proposal, observations })
     approvalToIssuerConfirmationMs: approvalAccepted <= issuerConfirmed ? issuerConfirmed - approvalAccepted : null,
     issuerToFirstRetainedProbeMs: sinceIssuer(firstRetainedProbeAt),
     issuerToLatestRequiredEvidenceMs: sinceIssuer(latestRequiredEvidenceAt), issuerToScheduleAdvancementMs: sinceIssuer(at) };
+}
+
+function renewalClientBlocker(check, probe, issuance) {
+  const { at, providerResult } = issuance;
+  if (verifiedIssuerRenewalCheck(check, issuance)) return null;
+  if (!check) return 'approved-scope-unavailable';
+  if (!probe) return 'probe-missing';
+  if (probe.observedAt <= providerResult.at || probe.observedAt > at) return 'probe-outside-issuance-window';
+  if (check.expiresAt <= at) return 'probe-stale';
+  if (probe.dns && probe.dns.status !== 'resolved') return 'probe-dns-unverified';
+  if (probe.trust !== 'accepted') return probe.trust === 'unknown' ? 'probe-trust-unverified' : 'probe-trust-failed';
+  if (probe.identitySha256 !== providerResult.fingerprint) return 'replacement-not-observed';
+  if (probe.operation !== 'passed') return 'probe-operation-' + probe.operation;
+  if (probe.retirement?.outcome === 'accepted') return 'retired-trust-still-accepted';
+  if (check.outcome?.status && check.outcome.status !== 'passed') return 'application-outcome-' + check.outcome.status;
+  if (check.outcome?.observedAt <= providerResult.at) return 'application-outcome-outside-issuance-window';
+  if (check.decisions?.length && (summarizeDecisions(check.decisions) !== 'healthy' ||
+      check.decisions.some(decision => decision.observedAt <= providerResult.at))) return 'verifier-decision-unverified';
+  return 'required-check-unverified';
 }
 
 function verifyRenewalScheduleWindow(schedule) {
@@ -288,16 +308,21 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       assert.match(prior.revision, sha256, 'Invalid renewal schedule revision');
       const status = replacementLifetimeLimitMet === false ? 'replacement-lifetime-exceeded' :
         verified.client === 'verified' ? 'client-verified' : 'issued-awaiting-client';
+      const unresolved = new Set(issuance.unresolved.map(hash));
       const clientChecks = proposal.impact.map(item => {
-        const check = issuerImpactCheck(item, issuance.observations);
+        const check = unresolved.has(hash(item)) ? null : issuerImpactCheck(item, issuance.observations);
+        const probe = check?.evidence ? openSignedEnvelope(check.evidence, 'workflow-check', scope.trust.evidenceKeys).payload : null;
         return { workflow: item.workflow, path: item.path, observer: item.vantage, supportGroup: item.owner,
           pathStatus: check?.status ?? 'unverified', observedAt: check?.observedAt ?? null,
           probeSha256: check?.evidence ? hash(check.evidence) : null,
+          operationSha256: probe?.operationSha256 ?? null,
+          observedIdentitySha256: probe?.identitySha256 ?? null,
           replacementObserved: Boolean(check?.evidence && check.identitySha256 === providerResult.fingerprint &&
             check.observedAt > providerResult.at && check.observedAt <= at && check.expiresAt > at),
-          applicationOutcome: check?.outcome?.status ?? null };
+          applicationOutcome: check?.outcome?.status ?? null, blocker: renewalClientBlocker(check, probe, issuance) };
       });
-      return { ...summary, status, client: verified.client, at, scheduleRevision: prior.revision, clientChecks };
+      return { ...summary, status, client: verified.client, at, scheduleRevision: prior.revision, clientChecks,
+        ...(clientChecks.length === 0 && { clientBlocker: 'approved-scope-unavailable' }) };
     }
     assert.equal(verified.client, 'verified', 'Renewal completion requires verified replacement use at schedule advancement');
     const { revision, ...value } = next;

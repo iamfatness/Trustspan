@@ -401,6 +401,10 @@ extendedKeyUsage = serverAuth
   assert.ok(outcomes.some(item => item.status === 'provider-applied'));
   const priorDeploy = actions.report(target, requested.proposal.id);
   assert.equal(priorDeploy.client, 'unverified');
+  const noProbeReview = verifyTrustExport(renewals.progress(target, job.id), 'certificate-renewal-progress', scope);
+  assert.equal(noProbeReview.clientChecks[0].blocker, 'probe-missing');
+  assert.equal(noProbeReview.clientChecks[0].observedIdentitySha256, null);
+  assert.equal(noProbeReview.clientChecks[0].operationSha256, null);
   assert.equal(renewals.view(target).jobs[0].replacementFingerprint, successorFingerprint);
   assert.equal(renewals.view(target).jobs[0].status, 'issued-awaiting-client');
   assert.equal(renewals.view(target).jobs[0].escalation, 'urgent');
@@ -430,7 +434,15 @@ extendedKeyUsage = serverAuth
   assert.equal(failedProgressReview.clientChecks.length, 1);
   assert.equal(failedProgressReview.clientChecks[0].replacementObserved, true);
   assert.equal(failedProgressReview.clientChecks[0].pathStatus, 'broken');
+  assert.equal(failedProgressReview.clientChecks[0].blocker, 'probe-operation-failed');
+  assert.equal(failedProgressReview.clientChecks[0].observedIdentitySha256, successorFingerprint);
   assert.equal(failedProgressReview.scheduleRevision, renewalPolicy.revision);
+  const staleAt = Date.parse(failedCheckout.observedAt) + workflow.maxAgeSeconds * 1000;
+  const staleProgress = renewals.progress(target, job.id, staleAt);
+  const staleReview = verifyTrustExport(staleProgress, 'certificate-renewal-progress', scope, new Map(), staleAt);
+  assert.equal(staleReview.clientChecks[0].blocker, 'probe-stale');
+  assert.equal(staleReview.clientChecks[0].replacementObserved, false);
+  assert.equal(staleReview.clientChecks[0].observedIdentitySha256, successorFingerprint);
   assert.equal(renewals.view(target).jobs[0].status, 'issued-awaiting-client');
   assert.throws(() => renewals.configure(target, operator, advance), /Verify the renewed leaf/);
   assert.throws(() => renewals.evidence(target, job.id), /no signed renewal completion record/);
@@ -472,6 +484,7 @@ extendedKeyUsage = serverAuth
   assert.equal(limitedProgressReview.client, 'verified');
   assert.equal(limitedProgressReview.maximumReplacementLifetimeHours, 12);
   assert.equal(limitedProgressReview.replacementLifetimeLimitMet, false);
+  assert.equal(limitedProgressReview.clientChecks[0].blocker, null);
   const { payload: progress } = openSignedEnvelope(limitedProgress, 'certificate-renewal-progress', [scope.coordinator]);
   assert.throws(() => verifyTrustExport(seal({ ...progress, issuerEvidence: failedProgress }, coordinator.privateKey),
     'certificate-renewal-progress', scope), /issuer-action-report/);
@@ -487,6 +500,7 @@ extendedKeyUsage = serverAuth
   const readyProgressReview = verifyTrustExport(readyProgress, 'certificate-renewal-progress', scope);
   assert.equal(readyProgressReview.status, 'client-verified');
   assert.equal(readyProgressReview.replacementLifetimeLimitMet, true);
+  assert.equal(readyProgressReview.clientChecks[0].blocker, null);
   const nextSchedule = renewals.configure(target, operator, { ...advance, revision: reviewedPolicy.revision });
   const completion = renewals.evidence(target, job.id);
   assert.throws(() => renewals.progress(target, job.id), /awaiting schedule advancement/);

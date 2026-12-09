@@ -1998,6 +1998,17 @@ export function issuerImpactCheck(item, observations) {
   return path && pathChecks(path).find(row => (row.vantage ?? null) === item.vantage);
 }
 
+function provedIssuerClientUse(check, issuance) {
+  const { proposal, providerResult } = issuance;
+  return check?.status === 'healthy' && !(check.observedAt <= providerResult.at) && Boolean(check.identitySha256) &&
+    check.identitySha256 !== proposal.fingerprint && !(check.outcome && check.outcome.observedAt <= providerResult.at) &&
+    !check.decisions?.some(decision => decision.observedAt <= providerResult.at);
+}
+
+export function verifiedIssuerRenewalCheck(check, issuance) {
+  return provedIssuerClientUse(check, issuance) && check.identitySha256 === issuance.providerResult.fingerprint;
+}
+
 export function issuerClientState(record, observations, unresolved) {
   if (record.status !== 'provider-applied' || unresolved.length || !record.proposal.impact.length) return 'unverified';
   if (record.proposal.action === 'disable-version') {
@@ -2005,10 +2016,8 @@ export function issuerClientState(record, observations, unresolved) {
   }
   return record.proposal.impact.every(item => {
     const check = issuerImpactCheck(item, observations);
-    if (check?.status !== 'healthy' || check.observedAt <= record.providerResult.at || !check.identitySha256 ||
-      check.identitySha256 === record.proposal.fingerprint || (check.outcome && check.outcome.observedAt <= record.providerResult.at) ||
-      check.decisions?.some(decision => decision.observedAt <= record.providerResult.at)) return false;
-    if (record.proposal.action === 'renew') return check.identitySha256 === record.providerResult.fingerprint;
+    if (record.proposal.action === 'renew') return verifiedIssuerRenewalCheck(check, record);
+    if (!provedIssuerClientUse(check, record)) return false;
     const retired = check.retirement?.identitySha256 === record.proposal.fingerprint && check.retirement.outcome === 'rejected';
     return retired && (!['aws-pca', ...leafRetirementProviders].includes(record.proposal.providerKind) && !record.proposal.replacementIssuedAt ||
       check.identitySha256 === record.proposal.replacementFingerprint);
