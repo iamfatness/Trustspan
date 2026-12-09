@@ -295,6 +295,16 @@ The signed fixture `federated-verifier-refresh.json` records a checkout blocked 
 node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition
 ```
 
+### Verify the installed HTTPS issuer refresh
+
+The `staging-federation-refresh.json` packet comes from an **owned staging** Helm install with a disposable HTTPS issuer and checkout gateway. The gateway first rejects a valid successor token while its cached key set lacks the successor. After the configured cache lifetime, it retrieves the replacement JWKS over HTTPS. The coordinator keeps the incident open after successor acceptance and after the ledger records the order. It closes after the gateway rejects the enrolled predecessor on that same operation. Signed health checkpoints preserve the healthy control path throughout.
+
+```sh
+node test/control/staging-federation-refresh.mjs verify /path/to/staging-federation-refresh.json "$(cat /path/to/SOURCE_COMMIT)"
+```
+
+The [support matrix](trust-observability-support.md) records the remaining customer qualification. See the [Phase 3 checkpoint](agenda.md#phase-checkpoints) for its pilot scope.
+
 ## Verify emergency rotation and supply-chain recovery
 
 The candidate evidence archive also includes `emergency-rotation.json` and `artifact-recovery.json`. An independent install runner reproduces both scenarios from the extracted CLI and verifies the installed and packaged reports against the source commit. Both are **fixture** evidence. The emergency drill uses two isolated targets, and artifact recovery uses local HTTPS and a file-backed deployment. The signed reports carry the hold, the affected paths and consumer state, the manual response, and the recovery evidence. The emergency drill also records an override expiring while its deployment is queued. The verifier checks the signed withdrawal, the replacement wave's scoped approval at dispatch, and the deployment operation for each destination.
