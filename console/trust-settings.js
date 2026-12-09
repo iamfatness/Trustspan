@@ -587,7 +587,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
               const name = item.nodes.find(candidate => candidate.id === gap.node)?.name ?? 'Path ' + gap.path.slice(0, 12);
               const row = node(list, 'li', '', 'trust-path');
               node(row, 'strong', name + ' · ' + (gap.vantage ?? 'Default observer'));
-              node(row, 'p', [gap.reason, gap.owner?.name && 'Support group ' + gap.owner.name].filter(Boolean).join(' · '), 'meta');
+              const ownerLabel = gap.ownerSource === 'workflow-fallback' ? 'Workflow support group ' : 'Support group ';
+              node(row, 'p', [gap.reason, gap.owner?.name && ownerLabel + gap.owner.name].filter(Boolean).join(' · '), 'meta');
             }
           }
         }

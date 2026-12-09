@@ -2095,6 +2095,7 @@ try {
       matches: [{ node: gateway, owner: tlsGraph.owner, ownerSource: 'workflow', route: [], confidence: 'confirmed' }] }],
     coverageWorkflows: [{ workflow: 'returns', name: 'Returns and partner refunds', owner: { name: 'Returns support' },
       nodes: [returnsGateway], gaps: [{ node: returnsGateway.id, path: coveragePath, vantage: 'west-client',
+        ...(ssh ? {} : { owner: { name: 'Partner returns support' }, ownerSource: 'path' }),
         reason: ssh ? 'No current verified SSH host observation' : 'No current accepted TLS observation' }] }],
     evidence: JSON.parse(readFileSync(await targetRecord.path(), 'utf8')) } });
   });
@@ -2111,6 +2112,7 @@ try {
   await returnsCoverage.press('Enter');
   await page.getByText('Partner returns gateway · west-client', { exact: true }).waitFor();
   await page.getByText('Workflow support group · Returns support', { exact: true }).waitFor();
+  await page.getByText('No current accepted TLS observation · Support group Partner returns support', { exact: true }).waitFor();
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 980 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

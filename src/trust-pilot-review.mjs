@@ -921,7 +921,8 @@ export function verifyPilotReview(plan, {
   let impactOriginsMatched = true;
   if (consumerImpact) {
     assert.ok(cbomCoverage, 'Pilot consumer impact requires verified CBOM coverage');
-    const impactExport = signed(consumerImpact, 'trust-graph-impact');
+    const verifiedImpact = verifyTrustExport(consumerImpact, 'trust-graph-impact', scope, new Map(), now);
+    const impactExport = openSignedEnvelope(consumerImpact, 'trust-graph-impact', [scope.coordinator]).payload;
     verifyExportBuild('certificate-impact', impactExport);
     const { graph: impactGraph, input, result } = impactExport;
     verifyScope(impactGraph);
@@ -973,6 +974,7 @@ export function verifyPilotReview(plan, {
       observer: paths.partner.observer, certificateSha256: result.subject.ref, action: input.action,
       probeSha256: partnerProbe.reference, ...(probeReceivedAt !== undefined && { probeReceivedAt }),
       ...(impactRoute.discovery && { discovery: impactRoute.discovery }),
+      ...(verifiedImpact.tlsCertificateCoverageGaps && { tlsCertificateCoverageGaps: verifiedImpact.tlsCertificateCoverageGaps }),
       matches: result.matches, alternatives: result.alternatives, gaps: result.gaps, truncated: impactGraph.truncated || result.truncated };
   }
 
