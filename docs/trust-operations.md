@@ -803,7 +803,14 @@ jq --slurpfile incident incident.json '.schemaVersion = 2 | .incident = $inciden
 node src/trust-graph-source-review.mjs --verify-lifecycle verification.json incident-lifecycle.json --require-incident
 ```
 
-The output binds the incident, affected paths, support groups, and signed probe and application receipts to the adapter exercise. Record the independently implemented adapter revision and reviewer findings with the packet. [Must-have features](must-have-features.md#p2--enterprise-qualification-and-scale) · [Trust Observability plan](trust-observability-plan.md)
+The output binds the incident, affected paths, support groups, and signed probe and application receipts to the adapter exercise. Give the reviewer the exact adapter artifact and their findings file. Use the team identifier agreed for the exercise. A reviewer who holds a separate enrolled approval key signs the packet and the digests of both files after recovery. The reviewer keeps the key on their own machine.
+
+```sh
+node src/trust-graph-source-review.mjs --approve-adapter-review verification.json incident-lifecycle.json adapter-team adapter.tar findings.txt approver.pem > adapter-review.json
+node src/trust-graph-source-review.mjs --verify-adapter-review verification.json incident-lifecycle.json adapter-team adapter.tar findings.txt adapter-review.json
+```
+
+The verification output identifies the enrolled reviewer, the signed environment class, the adapter and findings digests, and the exact incident lifecycle packet. Use the scope configuration obtained separately from the adapter team. [Must-have features](must-have-features.md#p2--enterprise-qualification-and-scale) · [Trust Observability plan](trust-observability-plan.md)
 
 ### Export the cryptographic inventory
 

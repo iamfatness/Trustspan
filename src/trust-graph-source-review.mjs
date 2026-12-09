@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { openSignedEnvelope } from './operator-evidence.mjs';
+import { digest, evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape } from './release-state.mjs';
 import { graphSourceObservationInRange, graphSourceReceiptKind, validateGraphSnapshot } from './trust-graph.mjs';
@@ -248,11 +248,58 @@ export function verifyGraphSourceLifecycle(packet, scope, now = Date.now()) {
   return result;
 }
 
+const adapterReviewKind = 'trust-graph-adapter-review';
+
+function adapterReviewClaim(lifecycle, { team, implementation, findings }, reviewedAt) {
+  assert.ok(lifecycle.incident, 'Adapter review requires signed workflow incident recovery');
+  assert.match(team, identifier, 'Supply the reviewed adapter team identifier');
+  assert.ok(implementation?.length && findings?.length, 'Supply the exact adapter artifact and review findings');
+  const { qualification, incident } = lifecycle;
+  return { schemaVersion: 1, kind: adapterReviewKind, lifecycleSha256: lifecycle.lifecycleSha256,
+    targetSha256: qualification.targetSha256, workflow: qualification.workflow, source: qualification.source,
+    evidenceClass: qualification.evidenceClass, incident: incident.id, team, implementationSha256: digest(implementation),
+    findingsSha256: digest(findings), reviewedAt };
+}
+
+function verifyAdapterReviewClaim(document, lifecycle, evidence, scope, now) {
+  const { payload, signer } = openSignedEnvelope(document, adapterReviewKind, scope.trust.approvalKeys);
+  assert.ok(signer !== lifecycle.qualification.sourceSigner && signer !== evidenceKeyId(scope.coordinator),
+    'Adapter review requires an independent approval key');
+  const expected = adapterReviewClaim(lifecycle, evidence, payload.reviewedAt);
+  assert.deepEqual(payload, expected, 'The adapter review differs from the lifecycle packet, team, implementation, or findings');
+  const reviewed = Date.parse(payload.reviewedAt);
+  assert.ok(Number.isFinite(reviewed) && payload.reviewedAt === new Date(reviewed).toISOString() &&
+    payload.reviewedAt >= lifecycle.incident.recoveredAt && reviewed <= now + 5_000,
+  'Record adapter review after verified workflow recovery');
+  return { ...payload, reviewer: signer, reviewSha256: hash(document) };
+}
+
+export function verifyGraphAdapterReview(document, packet, evidence, scope, now = Date.now()) {
+  return verifyAdapterReviewClaim(document, verifyGraphSourceLifecycle(packet, scope, now), evidence, scope, now);
+}
+
+export function approveGraphAdapterReview(packet, evidence, scope, signingKey, now = Date.now()) {
+  const lifecycle = verifyGraphSourceLifecycle(packet, scope, now);
+  const document = seal(adapterReviewClaim(lifecycle, evidence, new Date(now).toISOString()), signingKey);
+  verifyAdapterReviewClaim(document, lifecycle, evidence, scope, now);
+  return document;
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
     const [source, verification, baseline, expired, restored, option, receipt, submission, ...extra] = process.argv.slice(2);
-    if (source === '--verify-submission') {
+    if (source === '--approve-adapter-review' || source === '--verify-adapter-review') {
+      const [, scopeFile, packetFile, team, implementationFile, findingsFile, keyOrReview, ...rest] = process.argv.slice(2);
+      assert.ok(scopeFile && packetFile && team && implementationFile && findingsFile && keyOrReview && !rest.length,
+        'Supply verification.json, incident-lifecycle.json, team ID, adapter artifact, findings file, and approval key or signed review');
+      const scope = verificationScope(read(scopeFile));
+      const lifecycle = read(packetFile);
+      const evidence = { team, implementation: readFileSync(implementationFile), findings: readFileSync(findingsFile) };
+      const result = source === '--approve-adapter-review' ? approveGraphAdapterReview(lifecycle, evidence, scope, readFileSync(keyOrReview)) :
+        verifyGraphAdapterReview(read(keyOrReview), lifecycle, evidence, scope);
+      console.log(JSON.stringify(result));
+    } else if (source === '--verify-submission') {
       assert.ok(verification && baseline && expired && restored === undefined,
         'Usage: node src/trust-graph-source-review.mjs --verify-submission verification.json graph-report.json submitted.json');
       console.log(JSON.stringify(verifyGraphSourceSubmission(read(expired), read(baseline), verificationScope(read(verification)))));

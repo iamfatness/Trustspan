@@ -12,7 +12,8 @@ import { hash } from '../src/release-state.mjs';
 import { signDecision } from '../src/trust-decisions.mjs';
 import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
 import { TrustGraph, signGraphSnapshot, traverseGraph, validateGraphSnapshot, graphSourceReceiptKind } from '../src/trust-graph.mjs';
-import { verifyGraphSourceIngestion, verifyGraphSourceLifecycle, verifyGraphSourceRecovery } from '../src/trust-graph-source-review.mjs';
+import { approveGraphAdapterReview, verifyGraphAdapterReview, verifyGraphSourceIngestion, verifyGraphSourceLifecycle,
+  verifyGraphSourceRecovery } from '../src/trust-graph-source-review.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { TrustTopology } from '../src/trust-topology.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
@@ -606,12 +607,36 @@ assert.throws(() => verifyGraphSourceLifecycle({ ...adapterIncidentLifecycle, ba
 assert.throws(() => verifyGraphSourceLifecycle({ ...adapterIncidentLifecycle,
   qualification: { ...adapterIncidentLifecycle.qualification, impact: adapterQuery(60_011) } }, scope),
   /Capture the source expiry and refresh while the incident is open/);
+const adapterImplementation = readFileSync(new URL('../src/trust-graph.mjs', import.meta.url));
+const findings = 'The checkout incident remained open across the adapter refresh. The signed order acknowledgment verified recovery.\n';
+const reviewEvidence = { team: 'fixture-reviewers', implementation: adapterImplementation, findings: Buffer.from(findings) };
+const signedAdapterReview = approveGraphAdapterReview(adapterIncidentLifecycle, reviewEvidence, scope, approver.privateKey);
+const verifiedAdapterReview = verifyGraphAdapterReview(signedAdapterReview, adapterIncidentLifecycle, reviewEvidence, scope);
+assert.equal(verifiedAdapterReview.reviewer, evidenceKeyId(approver.publicKey));
+assert.equal(verifiedAdapterReview.incident, currentIncident.id);
+assert.equal(verifiedAdapterReview.evidenceClass, 'fixture');
+for (const evidence of [
+  { ...reviewEvidence, implementation: Buffer.from('another implementation') },
+  { ...reviewEvidence, findings: Buffer.from('different findings') },
+  { ...reviewEvidence, team: 'another-team' },
+]) assert.throws(() => verifyGraphAdapterReview(signedAdapterReview, adapterIncidentLifecycle, evidence, scope),
+  /differs from the lifecycle packet, team, implementation, or findings/);
+const relabeled = { ...adapterIncidentLifecycle,
+  qualification: { ...adapterIncidentLifecycle.qualification, evidenceClass: 'owned-staging' } };
+assert.throws(() => verifyGraphAdapterReview(signedAdapterReview, relabeled, reviewEvidence, scope), /differs from the lifecycle packet/);
+const adapterScope = { ...scope, trust: { ...scope.trust, approvalKeys: [createPublicKey(runtime.publicKey)] } };
+assert.throws(() => approveGraphAdapterReview(adapterIncidentLifecycle, reviewEvidence, adapterScope, runtime.privateKey),
+  /requires an independent approval key/);
+assert.throws(() => approveGraphAdapterReview(adapterIncidentLifecycle, reviewEvidence, scope, approver.privateKey, adapterStart + 60_008),
+  /after verified workflow recovery/);
 if (process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE) {
   const directory = process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE;
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, 'verification.json'), JSON.stringify(verification, null, 2) + '\n');
   writeFileSync(join(directory, 'lifecycle.json'), JSON.stringify(lifecycle, null, 2) + '\n');
   writeFileSync(join(directory, 'incident-lifecycle.json'), JSON.stringify(adapterIncidentLifecycle, null, 2) + '\n');
+  writeFileSync(join(directory, 'adapter-review.json'), JSON.stringify(signedAdapterReview, null, 2) + '\n');
+  writeFileSync(join(directory, 'findings.txt'), findings);
 }
 if (process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE) {
   const sourceRevision = process.env.GITHUB_SHA;
