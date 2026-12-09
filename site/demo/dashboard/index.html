@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/demo/console.css">
   <link rel="stylesheet" href="/demo/checkout.css?v=console">
   <link rel="stylesheet" href="/demo/workspace.css?v=certificate-lifecycle">
-  <script type="module" src="/demo/workspace.mjs?v=recorded-completion-holds"></script>
+  <script type="module" src="/demo/workspace.mjs?v=workflow-portfolio-review"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
@@ -138,6 +138,22 @@
           </div>
           <p id="partner-review-status" class="notice" role="status"></p>
           <dl class="incident-facts" id="partner-review-facts" hidden></dl>
+        </section>
+        <section class="incident-detail" aria-labelledby="portfolio-fixture-title">
+          <h2 id="portfolio-fixture-title">Signed workflow portfolio</h2>
+          <p>Compare two synthetic checkout workflows at each reporting cutoff. The review includes incidents already open at the start.</p>
+          <p id="portfolio-fixture-status" class="notice" role="status"></p>
+          <div id="portfolio-fixture-results" hidden>
+            <div class="trust-field">
+              <label for="portfolio-fixture-checkpoint">Portfolio checkpoint</label>
+              <select id="portfolio-fixture-checkpoint">
+                <option value="open">Both incidents open</option>
+                <option value="recovered">One checkout recovered</option>
+              </select>
+            </div>
+            <dl id="portfolio-fixture-facts" class="incident-facts" aria-live="polite"></dl>
+          </div>
+          <p><a href="/evidence/workflow-portfolio-review.json" download>Download both signed portfolio reviews</a></p>
         </section>
         <div class="demo-grid">
           <section class="incident-detail" aria-labelledby="graph-fixture-title">
