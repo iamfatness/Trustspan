@@ -39,7 +39,7 @@ node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approv
 | --- | --- |
 | Before the controlled failure | Confirm fresh signed coverage and a passing signed control application outcome. Capture workflow health and the signed dependency query from the workflow entry. Verify the approved connector origins, paths, support groups, and partner relationship before starting the failure. |
 | When the failure opens an incident | Use the approved failure reference in the signed partner-path probe. Confirm the opening notice reached the assigned support group. Record acknowledgment and mitigation in the incident. |
-| When the verifier accepts the order and the acknowledgment is still missing | Confirm the incident is still open and the control application still reports a fresh signed pass. Capture `pending.json` and the signed dependency trace `pending-graph.json` while trace coverage is Unknown. |
+| When the verifier accepts the order and the acknowledgment is still missing | Confirm the control application still reports a fresh signed pass. While the incident is open, capture workflow health, the dependency graph with Unknown trace coverage, and the signed incident response with the opening receipt, operator acknowledgment, and mitigation. |
 | After the same order is acknowledged | Verify recovery with fresh passing evidence from every required path. Confirm the recovery notice and export `incident.json`. Capture `graph.json` from the same workflow entry with the agreed internal observer gap shown in the post-recovery dependency trace. |
 
 Enroll the four HTTPS request targets before approving the order. Copy each enrolled observer key digest and endpoint fingerprint into the matching `enrollment.paths` entry under `httpsObserver`. Keep the partner hostname, port, and request target fixed through both the controlled trust failure and recovery. The reviewer confirms the approved pins across baseline, pending order, incident checkpoints, and the signed dependency and impact graphs. A complete review reports `httpsEndpointsVerified` when the approval and evidence include all four bindings. [Enroll an HTTPS request target](trust-operations.md#enroll-an-https-request-target)
@@ -67,7 +67,7 @@ node src/trust-pilot-capture.mjs pending capture-config.json pilot-baseline.json
 node src/trust-pilot-capture.mjs complete capture-config.json pilot-pending.json --require-live-evidence > pilot-bundle.json
 ~~~
 
-The command reads coordinator evidence. Baseline capture fails if the signed graph is incomplete or differs from the enrolled scope and checked connector origins. It carries the verified graph forward into the completed bundle. The operator controls when to perform the test order, acknowledge the incident, record mitigation, and publish the application acknowledgment. The independent reviewer runs `verify-bundle` with the separately trusted verification file.
+The command reads coordinator evidence. Baseline capture fails if the signed graph is incomplete or differs from the enrolled scope and checked connector origins. Pending capture fails until the approved opening destination has accepted delivery and the operator has recorded acknowledgment and mitigation. The completed bundle retains both signed checkpoints. The operator controls when to perform the test order and publish its application acknowledgment. The independent reviewer runs `verify-bundle` with the separately trusted verification file.
 
 For console locations and individual exports, use the [capture steps](trust-operations.md#capture-the-partner-order-pilot). The internal observer gap belongs in the post-recovery graph. Keep the required internal observation fresh until the incident actually closes.
 
@@ -105,13 +105,14 @@ For the full handoff, download the post-recovery **Workflow CBOM evidence** pack
 
 ```sh
 node src/trust-pilot-review.mjs create-bundle approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json \
-  --require-live-evidence --baseline-graph baseline-graph.json --incident-window pilot-incident-window.json \
+  --require-live-evidence --baseline-graph baseline-graph.json --pending-incident pending-incident.json \
+  --incident-window pilot-incident-window.json \
   --authorization pilot-authorization.pdf \
   --dynatrace dynatrace-result.json --servicenow servicenow-result.json \
   --cbom-evidence workflow-cbom-evidence.json --consumer-impact consumer-impact.json > pilot-bundle.json
 
 node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.json \
-  --require-live-evidence --require-baseline-graph > pilot-review.json
+  --require-live-evidence --require-baseline-graph --require-pending-response > pilot-review.json
 ```
 
-For individual exports, save the signed dependency query from the workflow entry before the failure as `baseline-graph.json`. The automated capture already includes it. The reviewer checks `baselineGraphVerified` and `completeBundleVerified` with the separately trusted verification file. The bundle contains the original signed exports, the reviewed authorization bytes, and both connector results. Share it through the approved partner channel. Both bundle commands require confirmed incident routing, scoped inventory, and a complete reverse impact query. Use `--require-live-evidence` to reject fixture or owned-staging enrollment when reviewing the customer pilot. A signed live-customer enrollment always requires the reviewed authorization, both connector preflights, the signed incident window and confirmed response at the approved destinations.
+For individual exports, save the signed dependency query from before the failure as `baseline-graph.json`. Export the still-open incident as `pending-incident.json` after the operator records both responses and before the application acknowledges the order. The automated capture includes both. The reviewer checks `baselineGraphVerified`, `pendingResponseVerified`, and `completeBundleVerified` with the separately trusted verification file. The bundle contains the original signed exports, the reviewed authorization bytes, and both connector results. Share it through the approved partner channel. Both bundle commands require confirmed incident routing, scoped inventory, and a complete reverse impact query. Use `--require-live-evidence` to reject fixture or owned-staging enrollment when reviewing the customer pilot. A signed live-customer enrollment always requires the reviewed authorization, both connector preflights, the signed incident window and confirmed response at the approved destinations.

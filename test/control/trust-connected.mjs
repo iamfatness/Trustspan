@@ -1480,7 +1480,7 @@ try {
   const baselineCapture = await runCapture('baseline');
   const baselineCaptureFile = files('pilot-baseline-capture.json', baselineCapture);
   const { baseline: baselineHealth, baselineGraph } = baselineCapture;
-  assert.equal(baselineCapture.schemaVersion, 2);
+  assert.equal(baselineCapture.schemaVersion, 3);
   assert.ok(verifyTrustExport(baselineGraph, 'trust-graph-impact', verifying));
   const wrongBaselineOrigin = editGraphImpact(baselineGraph, graph => {
     graph.connectorOriginSha256.dynatrace = hash('a different configured Dynatrace tenant');
@@ -1543,7 +1543,7 @@ try {
   assert.equal(partial.edge.to.ci.support.id, partnerOwner);
   const pendingCapture = await runCapture('pending', baselineCaptureFile);
   const pendingCaptureFile = files('pilot-pending-capture.json', pendingCapture);
-  const { pending: waitingForOrder, pendingGraph } = pendingCapture;
+  const { pending: waitingForOrder, pendingGraph, pendingIncident } = pendingCapture;
   assert.deepEqual(verifyHealth(waitingForOrder).incident, { id: incidentIdForPartner, open: true });
   assert.equal(verifyHealth(waitingForOrder).status, 'unverified');
   assert.equal(currentCheck(waitingForOrder, partnerPath).decisions[0].status, 'accepted');
@@ -1551,6 +1551,19 @@ try {
   const { payload: { graph: waitingGraph } } = openSignedEnvelope(pendingGraph, 'trust-graph-impact', [verifying.coordinator]);
   assert.equal(waitingGraph.traceCoverage.reason, 'sampled');
   assert.equal(pendingCapture.enrollmentSha256, hash(pilotEnrollment));
+  const { payload: openIncident } = openSignedEnvelope(pendingIncident, 'trust-incident', [verifying.coordinator]);
+  assert.ok(openIncident.events.at(-1).open);
+  for (const [action, message] of [['acknowledged', 'acknowledgment'], ['mitigation', 'mitigation']]) {
+    const incomplete = seal({ ...openIncident, actions: openIncident.actions.filter(item => item.type !== action) }, coordinator.privateKey);
+    await assert.rejects(capturePilot('pending', { origin: base, token: reviewerAccess, enrollment: pilotEnrollment,
+      authorization, preflights: pilotPreflights }, verifying, { prior: baselineCapture, fetcher: async url => {
+      if (url.pathname.endsWith('/health-export')) return Response.json(waitingForOrder);
+      if (url.pathname.endsWith('/graph')) return Response.json(waitingGraph);
+      if (url.pathname.endsWith('/graph-impact')) return Response.json({ evidence: pendingGraph });
+      assert.ok(url.pathname.endsWith('/incident-export'));
+      return Response.json(incomplete);
+    } }), new RegExp('requires a recorded ' + message + ' before recovery'));
+  }
   await assert.rejects(runCapture('complete', pendingCaptureFile), /Wait for verified recovery/);
   const observedAt = new Date().toISOString();
   const runtimeTelemetry = signTelemetry({ targetSha256: selected.targetSha256, workflow: partnerWorkflowId, version: partnerWorkflow.version,
@@ -1655,6 +1668,19 @@ try {
   assert.ok(automatedReview.verifiedExportBuilds.includes('baseline-dependencies'));
   assert.throws(() => verifyPilotReviewBundle({ ...automatedBundle, evidence: { ...automatedBundle.evidence,
     baselineGraph: automatedBundle.evidence.pendingGraph } }, verifying), /complete baseline dependency graph captured.*before the pilot failure/);
+  assert.equal(automatedReview.pendingResponseVerified, true);
+  assert.equal(automatedReview.evidenceSha256.pendingIncident, hash(pendingIncident));
+  assert.equal(automatedReview.pendingResponse.acknowledgedAt, measures.acknowledgedAt);
+  assert.equal(automatedReview.pendingResponse.mitigationRecordedAt, measures.mitigationRecordedAt);
+  assert.equal(automatedReview.pendingResponse.approvedOpening.primary.status, 'confirmed');
+  assert.ok(automatedReview.pendingResponse.capturedAt <= automatedReview.orderAcknowledgedAt);
+  assert.ok(automatedReview.verifiedExportBuilds.includes('pending-incident'));
+  assert.throws(() => verifyPilotReviewBundle({ ...automatedBundle, evidence: { ...automatedBundle.evidence,
+    pendingIncident: automatedBundle.evidence.recovery } }, verifying), /approved incident must remain open/);
+  const discardedAction = seal({ ...recoveredPartner, actions: recoveredPartner.actions.filter(item => item.type !== 'mitigation') },
+    coordinator.privateKey);
+  assert.throws(() => verifyPilotReviewBundle({ ...automatedBundle, evidence: { ...automatedBundle.evidence,
+    recovery: discardedAction } }, verifying), /Recovery omitted a signed pending incident response action/);
   assert.equal(automatedReview.cbomCoverage.workflowHealthBound, true);
   if (process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE) {
     mkdirSync(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE, { recursive: true });
