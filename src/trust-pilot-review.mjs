@@ -225,6 +225,7 @@ function openPilotEnrollment(document, scope) {
     ...(Object.hasOwn(payload, 'preflightNotBefore') ? ['preflightNotBefore'] : []),
     ...(Object.hasOwn(payload, 'partnerRelationship') ? ['partnerRelationship'] : []),
     ...(Object.hasOwn(payload, 'destinations') ? ['destinations'] : []),
+    ...(Object.hasOwn(payload, 'responseOperators') ? ['responseOperators'] : []),
     ...(Object.hasOwn(payload, 'approvedOrder') ? ['approvedOrder'] : []),
     ...(Object.hasOwn(payload, 'coordinatorBuild') ? ['coordinatorBuild'] : [])]);
   if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
@@ -264,6 +265,13 @@ function openPilotEnrollment(document, scope) {
       assert.notEqual(destinations.primary.endpointSha256, destinations.backup.endpointSha256, 'Choose a separate backup endpoint');
     }
   }
+  if (Object.hasOwn(payload, 'responseOperators')) {
+    const { responseOperators } = payload;
+    assert.ok(Array.isArray(responseOperators) && responseOperators.length &&
+      responseOperators.every(operator => typeof operator === 'string' && identifier.test(operator)) &&
+      new Set(responseOperators).size === responseOperators.length,
+    'Supply distinct coordinator principal IDs for the approved pilot response operators');
+  }
   validateEnrollment(payload.enrollment, scope);
   assert.equal(payload.enrollment.schemaVersion, 2, 'Signed enrollment requires the v2 pilot plan');
   assert.ok(['fixture', 'owned-staging', 'live-customer'].includes(payload.evidenceClass), 'Unknown pilot evidence class');
@@ -290,11 +298,13 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
     ...(Object.hasOwn(plan, 'preflightNotBefore') ? ['preflightNotBefore'] : []),
     ...(Object.hasOwn(plan, 'partnerRelationship') ? ['partnerRelationship'] : []),
     ...(Object.hasOwn(plan, 'destinations') ? ['destinations'] : []),
+    ...(Object.hasOwn(plan, 'responseOperators') ? ['responseOperators'] : []),
     ...(Object.hasOwn(plan, 'approvedOrder') ? ['approvedOrder'] : []),
     ...(Object.hasOwn(plan, 'coordinatorBuild') ? ['coordinatorBuild'] : [])]);
   if (plan.evidenceClass === 'live-customer') {
     assert.ok(plan.approvedOrder, 'Live pilot enrollment requires an approved test order and window');
     assert.ok(plan.approvedOrder.failureOperationSha256, 'Live pilot enrollment requires an approved failure operation');
+    assert.ok(Object.hasOwn(plan, 'responseOperators'), 'Live pilot approval requires approved response operators');
   }
   const document = seal({ ...plan, schemaVersion: 1, kind: 'trust-pilot-enrollment', approvedAt: new Date(now).toISOString() }, key);
   openPilotEnrollment(document, scope);
@@ -359,10 +369,12 @@ export function verifyPilotEnrollment(document, authorization, preflights, scope
   const connectorReview = verifyEnrollmentInputs(approval, authorization, preflights);
   if (approval.evidenceClass === 'live-customer') assertLivePilotInputs(approval, authorization, connectorReview);
   assertConnectorReadiness(connectorReview);
-  const { approver, approvedAt, approvedOrder, authorizationSha256, coordinatorBuild, destinations, evidenceClass, enrollment, workflowOwner } = approval;
+  const { approver, approvedAt, approvedOrder, authorizationSha256, coordinatorBuild, destinations, evidenceClass, enrollment,
+    responseOperators, workflowOwner } = approval;
   return { enrollmentVerified: true, evidenceClass, environment: scope.selected.environment, enrollment, workflowOwner,
     approver, approvedAt, authorizationSha256, enrollmentSha256: hash(document), connectorReview,
     ...(destinations && { approvedDestinations: destinations }), ...(approvedOrder && { approvedOrder }),
+    ...(responseOperators && { approvedResponseOperators: responseOperators }),
     ...(coordinatorBuild && { coordinatorBuild }) };
 }
 
@@ -381,7 +393,8 @@ export function pilotDestinationReceipts(incident, destinations, group) {
 }
 
 export function verifyPilotPendingIncident(document,
-  { initial, waiting, enrollment, approvedOrder, approvedDestinations, coordinatorBuild }, scope, now = Date.now()) {
+  { initial, waiting, enrollment, approvedOrder, approvedDestinations, approvedResponseOperators, coordinatorBuild }, scope,
+  now = Date.now()) {
   const metrics = verifyIncidentMetrics(document, scope, now);
   const { payload: incident } = openSignedEnvelope(document, 'trust-incident', [scope.coordinator]);
   const opening = incident.events[0];
@@ -406,12 +419,13 @@ export function verifyPilotPendingIncident(document,
       failure.observedAt >= initial.at && failure.observedAt >= approvedOrder.from && failure.observedAt <= opening.at,
     'Opening probe refers to another approved failure or falls outside its approved window');
   }
-  assertPilotIncidentResponse(metrics, { pending: true });
+  assertPilotIncidentResponse(metrics, { pending: true, approvedOperators: approvedResponseOperators });
   const openingReceipts = approvedDestinations && pilotDestinationReceipts(incident, approvedDestinations, enrollment.supportGroup).opening;
   if (approvedDestinations) assert.ok(openingReceipts.length, 'An approved destination must accept the opening notice before pending capture');
   return { incident, openingReceipts, response: {
     capturedAt: incident.at, acknowledgedAt: metrics.acknowledgedAt, acknowledgedBy: metrics.acknowledgedBy,
     mitigationRecordedAt: metrics.mitigationRecordedAt, mitigationRecordedBy: metrics.mitigationRecordedBy,
+    ...(approvedResponseOperators && { responseOperatorsVerified: true }),
     ...(openingReceipts && { approvedOpening: measureApprovedNotice(opening, openingReceipts) }), evidenceSha256: metrics.evidenceSha256,
   } };
 }
@@ -707,7 +721,7 @@ export function verifyPilotReview(plan, {
   if (pendingIncident) {
     const { incident: stillOpen, openingReceipts, response } = verifyPilotPendingIncident(pendingIncident,
       { initial, waiting, enrollment, approvedOrder, approvedDestinations: approval?.destinations,
-        coordinatorBuild: approval?.coordinatorBuild }, scope, now);
+        approvedResponseOperators: approval?.responseOperators, coordinatorBuild: approval?.coordinatorBuild }, scope, now);
     assert.ok(stillOpen.at <= recovered.outcome.observedAt && stillOpen.at <= closure.at,
       'Capture the pending incident response before the order acknowledgment and recovery');
     verifyRetainedIncidentResponse(stillOpen, incident);
@@ -726,7 +740,8 @@ export function verifyPilotReview(plan, {
       recovery: measureApprovedNotice(closure, destinationDeliveries.recovery),
     } }),
     ...(approval && { workflowOwner: approval.workflowOwner, authorizationSha256: approval.authorizationSha256,
-      approvedAt: approval.approvedAt, approver: approval.approver }),
+      approvedAt: approval.approvedAt, approver: approval.approver, responseOperatorsVerified: Boolean(approval.responseOperators) }),
+    ...(approval?.responseOperators && { approvedResponseOperators: approval.responseOperators }),
     ...(approvedOrder && { approvedOrder, approvedOrderVerified: true }),
     ...(openingFailure && { openingFailure }),
     ...(approval?.coordinatorBuild && { coordinatorBuild: approval.coordinatorBuild, coordinatorBuildVerified: true }),
@@ -766,10 +781,8 @@ export function verifyPilotReview(plan, {
       ...(approval && { enrollment: hash(plan) }),
       ...(cbomCoverage && { cbomInventory: hash(cbomEvidence.inventory), cbomHealth: hash(cbomEvidence.health) }),
       ...(certificateImpact && { consumerImpact: hash(consumerImpact) }) } };
-  if (live) {
-    assertPilotIncidentResponse(review.incidentMetrics);
-    assertPilotApprovedDestinations(review);
-  }
+  if (live || approval?.responseOperators) assertPilotIncidentResponse(review.incidentMetrics, { approvedOperators: approval.responseOperators });
+  if (live) assertPilotApprovedDestinations(review);
   return review;
 }
 

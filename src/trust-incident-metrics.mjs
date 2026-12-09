@@ -110,12 +110,16 @@ export function verifyIncidentMetrics(document, scope, now = Date.now(), { asOf 
 }
 
 export function assertPilotIncidentResponse({ openingNotice, recoveryNotice, acknowledgedAt, acknowledgedBy,
-  mitigationRecordedAt, mitigationRecordedBy, openingCutoffVerified }, { pending = false } = {}) {
+  mitigationRecordedAt, mitigationRecordedBy, openingCutoffVerified }, { pending = false, approvedOperators } = {}) {
   assert.equal(openingCutoffVerified, true, 'Pilot response verification requires a verified incident failure cutoff');
   assert.equal(openingNotice, 'confirmed', 'Pilot response verification requires a confirmed opening notice');
   if (!pending) assert.equal(recoveryNotice, 'confirmed', 'Pilot response verification requires a confirmed recovery notice');
   assert.ok(acknowledgedAt && acknowledgedBy, 'Pilot response verification requires a recorded acknowledgment before recovery');
   assert.ok(mitigationRecordedAt && mitigationRecordedBy, 'Pilot response verification requires a recorded mitigation before recovery');
+  if (approvedOperators) {
+    assert.ok(approvedOperators.includes(acknowledgedBy), 'Pilot acknowledgment was recorded by an unapproved operator');
+    assert.ok(approvedOperators.includes(mitigationRecordedBy), 'Pilot mitigation was recorded by an unapproved operator');
+  }
 }
 
 export function verifyRetainedIncidentResponse(pending, recovered) {
