@@ -3464,11 +3464,24 @@ try {
     assert.equal((await response.json()).disposition, 'applied');
   };
   await refreshAdapterCall(adapterVersion.version);
+  const scopeRows = await fetch(base + '/api/v1/trust-workflows', { headers: { authorization: 'Bearer ' + roles.operator } })
+    .then(response => response.json());
+  const scopeWorkflow = scopeRows.targets.find(row => row.target === selected.targetId).workflows.find(item => item.id === 'checkout');
+  const reviewCandidate = scopeWorkflow.graphPathReview.paths.find(path => path.id === optionalPathId);
+  assert.ok(reviewCandidate?.reviewable && !reviewCandidate.reviewed, JSON.stringify(reviewCandidate));
+  const optionalDescription = reviewCandidate.from.name + ' → ' + reviewCandidate.to.name;
   await page.unroute('**/api/v1/trust-workflows');
   await openView(page, 'Trust health');
-  await page.locator('summary').getByText('Checkout', { exact: true }).click();
-  const reviewPath = page.getByRole('checkbox', { name: 'Review as optional · Checkout gateway → Settlement archive' });
-  await reviewPath.waitFor();
+  const externalPathsHeading = page.getByRole('heading', { name: 'Additional paths from the trust graph', exact: true, includeHidden: true });
+  await externalPathsHeading.waitFor({ state: 'attached' });
+  const scopePanel = externalPathsHeading.locator('xpath=ancestor::details[1]');
+  await scopePanel.getByText(optionalDescription + ' · Review pending', { exact: true }).waitFor({ state: 'attached' });
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await scopePanel.getByRole('button', { name: 'Confirm required paths', includeHidden: true }).waitFor({ state: 'attached' });
+  if (!(await scopePanel.evaluate(details => details.open))) await scopePanel.locator(':scope > summary').click();
+  const reviewPath = scopePanel.getByRole('checkbox', { name: 'Review as optional · ' + optionalDescription });
+  assert.equal(await reviewPath.count(), 1, await scopePanel.locator('h4 ~ .trust-path').allTextContents());
   assert.equal(await reviewPath.isChecked(), false);
   await reviewPath.check();
   const reviewedPathResponse = confirmPaths();
@@ -3481,7 +3494,7 @@ try {
   assert.ok(!reviewedPath.paths.some(path => path.id === optionalPathId));
   await refreshAdapterCall(reviewedPath.version);
   await page.locator('#refresh-trust-health').click();
-  const reviewStatus = page.getByText('Checkout gateway → Settlement archive · Reviewed as optional', { exact: true });
+  const reviewStatus = page.getByText(optionalDescription + ' · Reviewed as optional', { exact: true });
   await reviewStatus.waitFor({ state: 'attached' });
   assert.equal(await reviewPath.count(), 0);
 
