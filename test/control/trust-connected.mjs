@@ -348,19 +348,31 @@ try {
   }
   await startCoordinator();
   const root = '/api/v1/trust-workflows/' + manifest.targetId;
-  function request(token, path, data) {
-    // Synchronous verifier commands can outlast the coordinator's idle keep-alive timeout.
+  async function request(token, path, data) {
     const options = { headers: { authorization: 'Bearer ' + token, connection: 'close' } };
     if (data !== undefined) {
       options.method = 'POST';
       options.body = JSON.stringify(data);
       options.headers['content-type'] = 'application/json';
     }
-    return fetch(base + path, options).catch(error => {
+    async function send() {
+      try {
+        return await fetch(base + path, options);
+      } catch (error) {
+        if (data === undefined && child.exitCode === null && error.cause?.code === 'UND_ERR_SOCKET') {
+          // A synchronous verifier can outlast the server's idle connection timeout.
+          return fetch(base + path, options);
+        }
+        throw error;
+      }
+    }
+    try {
+      return await send();
+    } catch (error) {
       const endpoint = path.split('?')[0];
       const exited = child.exitCode === null ? '' : ' (coordinator exited ' + child.exitCode + ')';
       throw new Error((options.method ?? 'GET') + ' ' + endpoint + ' could not reach the coordinator' + exited, { cause: error });
-    });
+    }
   }
   async function read(token, path, data) {
     const response = await request(token, path, data);
@@ -1335,6 +1347,13 @@ try {
   const enrollmentArgs = [...enrollmentCommand, enrollmentFile, pilotVerification];
   const authorizationArgs = ['--authorization', authorizationFile];
   const fullEnrollmentArgs = [...enrollmentArgs, ...authorizationArgs, ...preflightArgs];
+  const captureConfig = files('pilot-capture-config.json', { schemaVersion: 1, origin: base, tokenEnv: 'TRUSTSPAN_TEST_CAPTURE_TOKEN',
+    verification: pilotVerification, enrollment: enrollmentFile, authorization: authorizationFile,
+    dynatrace: dynatraceArgs[1], serviceNow: preflightArgs.at(-1) });
+  const runCapture = async (mode, ...args) => JSON.parse((await promisify(execFile)(process.execPath,
+    ['src/trust-pilot-capture.mjs', mode, captureConfig, ...args], {
+      env: { ...process.env, TRUSTSPAN_TEST_CAPTURE_TOKEN: reviewerAccess }, encoding: 'utf8',
+    })).stdout);
   const enrollmentReview = JSON.parse(execFileSync(process.execPath, fullEnrollmentArgs, { encoding: 'utf8' }));
   assert.equal(enrollmentReview.enrollmentVerified, true);
   assert.equal(enrollmentReview.evidenceClass, 'fixture');
@@ -1435,7 +1454,10 @@ try {
   await partnerApi('check', await probeGateway());
   await (await submitOrder(controlPath, 'control-partner'))();
   await (await submitOrder(partnerPath, 'original-partner'))();
-  const baselineHealth = await partnerApi('health-export');
+  await assert.rejects(runCapture('baseline', '--require-live-evidence'), /requires a signed live-customer enrollment/);
+  const baselineCapture = await runCapture('baseline');
+  const baselineCaptureFile = files('pilot-baseline-capture.json', baselineCapture);
+  const { baseline: baselineHealth } = baselineCapture;
   assert.equal(verifyHealth(baselineHealth).status, 'healthy');
   const scopedCbomAction = 'cbom?' + new URLSearchParams({ format: 'signed', workflow: partnerWorkflowId });
   const baselineCbomResponse = await setup(scopedCbomAction, 'operator');
@@ -1477,19 +1499,17 @@ try {
   });
   assert.deepEqual([...partial.edge.sources].sort(), ['manual', 'topology']);
   assert.equal(partial.edge.to.ci.support.id, partnerOwner);
-  const waitingForOrder = await partnerApi('health-export');
+  const pendingCapture = await runCapture('pending', baselineCaptureFile);
+  const pendingCaptureFile = files('pilot-pending-capture.json', pendingCapture);
+  const { pending: waitingForOrder, pendingGraph } = pendingCapture;
   assert.deepEqual(verifyHealth(waitingForOrder).incident, { id: incidentIdForPartner, open: true });
   assert.equal(verifyHealth(waitingForOrder).status, 'unverified');
   assert.equal(currentCheck(waitingForOrder, partnerPath).decisions[0].status, 'accepted');
   assert.equal(currentCheck(waitingForOrder, partnerPath).outcome.status, 'missing');
-  const waitingGraph = await (await setup('graph?workflow=' + partnerWorkflowId, 'operator')).json();
+  const { payload: { graph: waitingGraph } } = openSignedEnvelope(pendingGraph, 'trust-graph-impact', [verifying.coordinator]);
   assert.equal(waitingGraph.traceCoverage.reason, 'sampled');
-  const pendingGraphResponse = await setup('graph-impact?workflow=' + partnerWorkflowId, 'operator', {
-    revision: waitingGraph.revision, subject: waitingGraph.root, direction: 'dependencies', action: 'rotate',
-  });
-  assert.equal(pendingGraphResponse.status, 200);
-  const { evidence: pendingGraph } = await pendingGraphResponse.json();
-  verifyTrustExport(pendingGraph, 'trust-graph-impact', verifying);
+  assert.equal(pendingCapture.enrollmentSha256, hash(pilotEnrollment));
+  await assert.rejects(runCapture('complete', pendingCaptureFile), /Wait for verified recovery/);
   const observedAt = new Date().toISOString();
   const runtimeTelemetry = signTelemetry({ targetSha256: selected.targetSha256, workflow: partnerWorkflowId, version: partnerWorkflow.version,
     path: partnerPath.id, vantage: null, policy: partnerPolicy, lane: 'live', source: 'partner-events', profile: 'webhook',
@@ -1571,6 +1591,19 @@ try {
   const cbomEvidenceAction = 'cbom?' + new URLSearchParams({ format: 'evidence', workflow: partnerWorkflowId });
   const inventoryPacket = await read(reviewerAccess, cbomRoute + cbomEvidenceAction);
   const { inventory: signedCbom, health: missingObserver } = inventoryPacket;
+  const automatedBundle = await runCapture('complete', pendingCaptureFile);
+  const automatedReview = verifyPilotReviewBundle(automatedBundle, verifying);
+  assert.equal(automatedReview.completeBundleVerified, true);
+  assert.equal(automatedReview.evidenceClass, 'fixture');
+  assert.equal(automatedReview.pendingOrder.operationSha256, approvedOrder.operationSha256);
+  assert.equal(automatedReview.evidenceSha256.pending, hash(waitingForOrder));
+  assert.equal(automatedReview.evidenceSha256.baseline, hash(baselineHealth));
+  assert.equal(automatedReview.cbomCoverage.workflowHealthBound, true);
+  if (process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE) {
+    mkdirSync(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE, { recursive: true });
+    writeFileSync(join(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE, 'bundle.json'), JSON.stringify(automatedBundle) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE, 'verification.json'), JSON.stringify(verification) + '\n');
+  }
   assert.equal(verifyHealth(missingObserver).status, 'unverified');
   assert.equal(currentCheck(missingObserver, internalPath).locations[0].status, 'unverified');
   assert.equal(currentCheck(missingObserver, partnerPath).status, 'healthy');

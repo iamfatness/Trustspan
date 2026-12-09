@@ -42,7 +42,32 @@ node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approv
 | When the verifier accepts the order and the acknowledgment is still missing | Confirm the incident is still open and the control application still reports a fresh signed pass. Capture `pending.json` and the signed dependency trace `pending-graph.json` while trace coverage is Unknown. |
 | After the same order is acknowledged | Verify recovery with fresh passing evidence from every required path. Confirm the recovery notice and export `incident.json`. Capture `graph.json` from the same workflow entry with the agreed internal observer gap shown in the post-recovery dependency trace. |
 
-Use the [capture steps](trust-operations.md#capture-the-partner-order-pilot) for console locations. The internal observer gap belongs in the post-recovery graph. Keep the required internal observation fresh until the incident actually closes.
+The capture CLI uses the scoped reviewer token and the signed pilot approval. Create `capture-config.json` with paths relative to the config file.
+
+~~~json
+{
+  "schemaVersion": 1,
+  "origin": "https://trustspan.example",
+  "tokenEnv": "TRUSTSPAN_REVIEWER_TOKEN",
+  "verification": "verification.json",
+  "enrollment": "approved-pilot.json",
+  "authorization": "pilot-authorization.pdf",
+  "dynatrace": "dynatrace-result.json",
+  "serviceNow": "servicenow-result.json"
+}
+~~~
+
+Run each command at its corresponding checkpoint. After verified recovery, capture the final bundle when the agreed internal observer gap is visible and the other required evidence is still current.
+
+~~~sh
+node src/trust-pilot-capture.mjs baseline capture-config.json --require-live-evidence > pilot-baseline.json
+node src/trust-pilot-capture.mjs pending capture-config.json pilot-baseline.json --require-live-evidence > pilot-pending.json
+node src/trust-pilot-capture.mjs complete capture-config.json pilot-pending.json --require-live-evidence > pilot-bundle.json
+~~~
+
+The command reads coordinator evidence. The operator still controls when to perform the test order, acknowledge the incident, record mitigation, and publish the application acknowledgment. The completed bundle passes the existing offline review before the command emits it. The independent reviewer runs `verify-bundle` with the separately trusted verification file.
+
+For console locations and individual exports, use the [capture steps](trust-operations.md#capture-the-partner-order-pilot). The internal observer gap belongs in the post-recovery graph. Keep the required internal observation fresh until the incident actually closes.
 
 For a transport rejection, the coordinator waits for a second consecutive failed check before it opens the incident. Use a fresh reference for the first check and the approved failure reference for the confirming check.
 
