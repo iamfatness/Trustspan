@@ -13,19 +13,20 @@ try {
   database.exec('PRAGMA busy_timeout=5000');
   const trust = new TrustOperations(database, new Map([[target, scope]]));
   const manualPin = process.env.TRUSTSPAN_MANUAL_PIN_DRILL === '1';
-  const workflow = manualPin ? 'manual-pin-checkout' : 'federated-checkout';
-  const name = manualPin ? 'Manual pin checkout' : 'Federated checkout';
+  const webhook = process.env.TRUSTSPAN_WEBHOOK_DRILL === '1';
+  const workflow = manualPin ? 'manual-pin-checkout' : webhook ? 'partner-webhook' : 'federated-checkout';
+  const name = manualPin ? 'Manual pin checkout' : webhook ? 'Signed webhook checkout' : 'Federated checkout';
   const owner = { id: 'checkout-support', name: 'Checkout support' };
-  const entry = { id: manualPin ? 'pin-gateway' : 'federation-gateway',
-    name: manualPin ? 'Checkout gateway' : 'Federation gateway', ci: { id: workflow, owner, support: owner } };
+  const entry = { id: manualPin ? 'pin-gateway' : webhook ? 'webhook-gateway' : 'federation-gateway',
+    name: manualPin ? 'Checkout gateway' : webhook ? 'Webhook gateway' : 'Federation gateway', ci: { id: workflow, owner, support: owner } };
   const ingress = { id: 'entry:' + workflow, name: 'Checkout client', ci: entry.ci };
   const control = { id: 'control-ledger', name: 'Control ledger' };
   const edge = (from, to, source) => ({ id: hash({ from: from.id, to: to.id }), from, to, sources: [source] });
   const affected = edge(ingress, entry, 'configured-entry');
   const unaffected = edge(entry, control, 'manual');
   trust.discover(target, { workflows: [{ id: workflow, name, entry,
-    edges: manualPin ? [affected] : [affected, unaffected] }], services: [entry], unmatched: [] });
-  console.log(JSON.stringify({ workflow, affected: affected.id, ...(!manualPin && { control: unaffected.id }) }));
+    edges: manualPin || webhook ? [affected] : [affected, unaffected] }], services: [entry], unmatched: [] });
+  console.log(JSON.stringify({ workflow, affected: affected.id, ...(!manualPin && !webhook && { control: unaffected.id }) }));
 } finally {
   database.close();
 }

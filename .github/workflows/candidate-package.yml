@@ -380,6 +380,7 @@ jobs:
           TRUSTSPAN_PVC_RESTORE_EVIDENCE="$RUNNER_TEMP/installed-pvc-restore" \
           TRUSTSPAN_TRANSITION_EVIDENCE="$RUNNER_TEMP/evidence/staging-transition-outcome.json" \
           TRUSTSPAN_FEDERATION_EVIDENCE="$RUNNER_TEMP/evidence/staging-federation-refresh.json" \
+          TRUSTSPAN_WEBHOOK_STAGING_EVIDENCE="$RUNNER_TEMP/evidence/staging-webhook-runtime-recovery.json" \
           TRUSTSPAN_MANUAL_PIN_EVIDENCE="$RUNNER_TEMP/evidence/staging-manual-pin.json" \
             bash test/coordinator-install.sh "$RUNNER_TEMP/fresh-install"
       - name: Verify shorter renewal and native Linux deployments against isolated Vault PKI
@@ -486,6 +487,7 @@ jobs:
               node test/control/verify-federated-refresh.mjs /proof/installed-federated-verifier-refresh.json "$1" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact --require-federated-audience-impact --require-verifier-transition-outcomes --require-gateway-telemetry
               node test/control/verify-webhook-runtime.mjs /proof/webhook-runtime-recovery.json "$1"
               node test/control/verify-webhook-runtime.mjs /proof/installed-webhook-runtime-recovery.json "$1"
+              node test/control/verify-webhook-runtime.mjs /proof/staging-webhook-runtime-recovery.json "$1" --require-owned-staging
               node test/control/verify-graph-alternative.mjs /proof/graph-alternative.json "$1" --require-receipt-holds
               node test/control/verify-graph-alternative.mjs /proof/installed-graph-alternative.json "$1" --require-receipt-holds
               node test/control/https-trust-anchor.mjs --verify /proof/https-trust-anchor.json "$1" --require-rsa-inventory

@@ -65,6 +65,8 @@ const adapter = key();
 const transitionObserver = process.env.TRUSTSPAN_TRANSITION_EVIDENCE ? key() : null;
 const federationVerifier = process.env.TRUSTSPAN_FEDERATION_EVIDENCE ? key() : null;
 const federationTelemetry = federationVerifier && key();
+const webhookVerifier = process.env.TRUSTSPAN_WEBHOOK_STAGING_EVIDENCE ? key() : null;
+const webhookTelemetry = webhookVerifier && key();
 const manualPinKeys = process.env.TRUSTSPAN_MANUAL_PIN_EVIDENCE ?
   ['issuer', 'delivery', 'runtime'].map(role => ({ role, ...key() })) : [];
 const routing = JSON.parse(readFileSync('fixtures/staging-incident-routing.v1.json', 'utf8'));
@@ -76,6 +78,10 @@ write('application-signing.key', application.privateKey);
 write('receiver-signing.key', receiver.privateKey);
 write('receiver-verification.pem', receiver.publicKey);
 write('graph-adapter-signing.key', adapter.privateKey);
+if (webhookVerifier) {
+  write('webhook-verifier.key', webhookVerifier.privateKey);
+  write('webhook-telemetry.key', webhookTelemetry.privateKey);
+}
 if (federationVerifier) {
   write('federation-verifier.key', federationVerifier.privateKey);
   write('federation-telemetry.key', federationTelemetry.privateKey);
@@ -105,6 +111,7 @@ const config = { schemaVersion: 1, principals: ['reviewer', 'operator', 'collect
       targetSha256: target(manifest).targetSha256, maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60,
       evidenceKeys: [observer.publicKey, application.publicKey, adapter.publicKey,
         ...(transitionObserver ? [transitionObserver.publicKey] : []), ...(federationVerifier ? [federationVerifier.publicKey, federationTelemetry.publicKey] : []),
+        ...(webhookVerifier ? [webhookVerifier.publicKey, webhookTelemetry.publicKey] : []),
         ...manualPinKeys.map(pair => pair.publicKey), receiver.publicKey],
       approvalKeys: [signer.publicKey] }, mode: 'report', coordinatorKey: coordinator.publicKey,
     deploymentBinding: null } }] };
@@ -249,6 +256,22 @@ if [[ -n "${TRUSTSPAN_FEDERATION_EVIDENCE:-}" ]]; then
     curl "${curl_options[@]}" --fail --retry 8 --retry-delay 1 --retry-connrefused https://localhost:28794/health | jq -e '.status == "ready"'
     NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-federation-refresh.mjs capture "$state" "$GITHUB_SHA" > "$TRUSTSPAN_FEDERATION_EVIDENCE"
     chmod 644 "$TRUSTSPAN_FEDERATION_EVIDENCE"
+  )
+fi
+
+if [[ -n "${TRUSTSPAN_WEBHOOK_STAGING_EVIDENCE:-}" ]]; then
+  (
+    helm install coordinator-webhook "$chart_path" --kube-context "$context" --namespace "$ns" "${base_chart[@]}"
+    wait_for_deployment coordinator-webhook
+    "${kube[@]}" exec -i deployment/coordinator-webhook -- env TRUSTSPAN_WEBHOOK_DRILL=1 node --input-type=module \
+      < test/control/seed-federation-workflow.mjs > "$state/webhook-workflow.json"
+    "${kube[@]}" port-forward --address 127.0.0.1 deployment/coordinator-webhook 28796:8788 > "$state/webhook-forward.log" 2>&1 &
+    webhook_forward=$!
+    trap 'kill "$webhook_forward" 2>/dev/null || true; wait "$webhook_forward" 2>/dev/null || true' EXIT
+    curl "${curl_options[@]}" --fail --retry 8 --retry-delay 1 --retry-connrefused https://localhost:28796/health | jq -e '.status == "ready"'
+    NODE_EXTRA_CA_CERTS="$state/ca.pem" TRUSTSPAN_WEBHOOK_STAGING_STATE="$state" TRUSTSPAN_WEBHOOK_EVIDENCE="$TRUSTSPAN_WEBHOOK_STAGING_EVIDENCE" \
+      node test/trust-webhook-verifier.mjs
+    chmod 644 "$TRUSTSPAN_WEBHOOK_STAGING_EVIDENCE"
   )
 fi
 

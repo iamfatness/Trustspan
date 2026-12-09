@@ -7,7 +7,9 @@ import { createServer, request } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { digest, evidenceKeyId, openSignedEnvelope, seal, target } from '../src/operator-evidence.mjs';
+import { accessSessionKind } from '../src/release-identity.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
@@ -27,49 +29,88 @@ const policy = hash('Fixture webhook retirement policy');
 const telemetrySource = 'webhook-gateway-runtime';
 const manifest = { schemaVersion: 1, environment: 'stage', targetId: workflow, topology: 'operator-runner',
   profile: 'gateway-tls', policySha256: policy };
-const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: pem(coordinator.publicKey),
+const stage = process.env.TRUSTSPAN_WEBHOOK_STAGING_STATE;
+const read = name => readFileSync(join(stage, name), 'utf8');
+const verification = stage ? JSON.parse(read('config.json')).targets[0].verification : { manifest, mode: 'report', deploymentBinding: null,
+  coordinatorKey: pem(coordinator.publicKey),
   trust: { schemaVersion: 1, environment: 'stage', targetSha256: target(manifest).targetSha256,
     maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60, approvalKeys: [pem(operator.publicKey)],
     evidenceKeys: [observer, gateway, runtime, ledger].map(item => pem(item.publicKey)) } };
 const scope = { ...verificationScope(verification), privateKey: coordinator.privateKey };
 const io = mkdtempSync(join(tmpdir(), 'trustspan-webhook-'));
 const appPath = join(io, 'inbox.sqlite');
-const db = new DatabaseSync(':memory:');
+const db = stage ? null : new DatabaseSync(':memory:');
 let inbox = new DatabaseSync(appPath);
 let server;
 let clock = Date.now();
 let inboxUnavailable = false;
+const targetId = scope.selected.targetId;
+const observerKey = stage ? read('observer-signing.key') : observer.privateKey;
+const decisionKey = stage ? read('webhook-verifier.key') : gateway.privateKey;
+const runtimeKey = stage ? read('webhook-telemetry.key') : runtime.privateKey;
+const ledgerKey = stage ? read('application-signing.key') : ledger.privateKey;
+const tokens = stage && Object.fromEntries(['operator', 'reviewer', 'collector'].map(role => [role, read('fixture-' + role + '.token')]));
+const stageBase = '/trust-workflows/' + targetId;
+async function requestStage(role, route, input) {
+  const response = await fetch('https://localhost:28796/api/v1' + route, {
+    headers: { authorization: 'Bearer ' + tokens[role], ...(input && { 'content-type': 'application/json' }) },
+    ...(input && { method: 'POST', body: JSON.stringify(input) }), redirect: 'error', signal: AbortSignal.timeout(10_000),
+  });
+  const result = await response.json();
+  assert.ok(response.ok, result.error ?? route);
+  return result;
+}
+function advance(increment = 1) {
+  clock = stage ? Date.now() : clock + increment;
+  return clock;
+}
 
 try {
   inbox.exec('CREATE TABLE delivery (id TEXT PRIMARY KEY, operation TEXT NOT NULL UNIQUE, payload_sha256 TEXT NOT NULL, recorded INTEGER NOT NULL DEFAULT 0)');
-  const trust = new TrustOperations(db, new Map([[workflow, scope]]));
+  const trust = stage ? null : new TrustOperations(db, new Map([[targetId, scope]]));
+  const stageAction = (role, action, input) => requestStage(role, stageBase + '/' + workflow + '/' + action, input);
   const from = { id: 'entry:' + workflow, name: 'Partner webhook' };
   const owner = { id: 'order-ops', name: 'Order operations' };
   const orders = { id: 'orders', name: 'Order inbox', ci: { id: 'order-inbox', owner, support: owner } };
   const path = { id: hash({ from: from.id, to: orders.id }), from, to: orders, sources: ['configured-entry'] };
-  const discovery = trust.discover(workflow, { workflows: [{ id: workflow, name: 'Partner intake', entry: orders, edges: [path] }] }, clock);
-  const decision = { profile: 'signed-webhook', action: 'receive-order', source: 'order-webhook-verifier', signer: evidenceKeyId(gateway.publicKey),
+  const stageWorkflow = stage && JSON.parse(read('webhook-workflow.json'));
+  if (stageWorkflow) {
+    assert.equal(stageWorkflow.workflow, workflow);
+    path.id = stageWorkflow.affected;
+  }
+  const snapshotHash = stage ? (await requestStage('reviewer', stageBase)).snapshotHash :
+    hash(trust.discover(targetId, { workflows: [{ id: workflow, name: 'Partner intake', entry: orders, edges: [path] }] }, clock));
+  const decision = { profile: 'signed-webhook', action: 'receive-order', source: 'order-webhook-verifier', signer: evidenceKeyId(decisionKey),
     issuerSha256, audienceSha256, retiredCredentialSha256 };
   const outcome = { assertion: 'order-recorded', source: 'order-inbox', provenance: 'application' };
-  const { version } = trust.confirm(workflow, workflow, 'operator', { snapshot: hash(discovery), requiredPaths: [path.id],
+  const enrollment = { snapshot: snapshotHash, requiredPaths: [path.id],
     successCriterion: 'Record the authorized order', maxAgeSeconds: 60, decisions: { [path.id]: decision },
-    outcomes: { [path.id]: { ...outcome, signer: evidenceKeyId(ledger.publicKey) } },
-    telemetry: [{ source: telemetrySource, path: path.id, vantage: null, profile: 'webhook', signer: evidenceKeyId(runtime.publicKey),
+    outcomes: { [path.id]: { ...outcome, signer: evidenceKeyId(ledgerKey) } },
+    telemetry: [{ source: telemetrySource, path: path.id, vantage: null, profile: 'webhook', signer: evidenceKeyId(runtimeKey),
       heartbeatSeconds: 30, windowSeconds: 60, minSamples: 1, maxFailurePercent: 0, allowedAlgorithms: ['ed25519'], maxLifetimeSeconds: null }],
-  }, clock);
-  trust.monitor(workflow, workflow, 'operator', { version, policy }, clock);
+  };
+  const { version } = stage ? await stageAction('operator', 'confirm', enrollment) :
+    trust.confirm(targetId, workflow, 'operator', enrollment, clock);
+  if (stage) await stageAction('operator', 'monitor', { version, policy });
+  else trust.monitor(targetId, workflow, 'operator', { version, policy }, clock);
+  const observe = (action, document) => {
+    if (stage) return stageAction(action === 'telemetry' ? 'collector' : 'operator', action, document);
+    const method = { check: 'observe', verifier: 'observeDecision', outcome: 'observeOutcome', telemetry: 'observeTelemetry' }[action];
+    return trust[method](targetId, workflow, document, clock);
+  };
   const base = { targetSha256: scope.selected.targetSha256, workflow, version, path: path.id, policy, lane: 'live' };
   const config = { binding: { ...base, source: decision.source, action: decision.action }, endpointId, issuerSha256, maxSkewSeconds: 120,
     activeKeys: [active.publicKey], retiredKeys: [predecessor.publicKey], telemetrySource };
-  const options = { decisionKey: gateway.privateKey, telemetryKey: runtime.privateKey, now: () => clock,
+  const options = { decisionKey, telemetryKey: runtimeKey, now: () => clock,
     acceptDelivery({ deliverySha256, operationSha256, body }) {
       if (inboxUnavailable) throw new Error('Fixture inbox unavailable');
       return inbox.prepare('INSERT INTO delivery (id, operation, payload_sha256) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING')
         .run(deliverySha256, operationSha256, digest(body)).changes === 1 ? 'accepted' : 'duplicate';
     } };
-  assert.throws(() => createSignedWebhookVerifier(config, { ...options, telemetryKey: gateway.privateKey }), /must be distinct/);
+  assert.throws(() => createSignedWebhookVerifier(config, { ...options, telemetryKey: decisionKey }), /must be distinct/);
   const check = createSignedWebhookVerifier(config, options);
-  trust.observeTelemetry(workflow, workflow, check.telemetryHeartbeat(), clock);
+  advance();
+  await observe('telemetry', check.telemetryHeartbeat());
 
   // Verify an upstream v2a vector with its published key and exact body bytes.
   const vector = createSignedWebhookVerifier({ ...config, endpointId: 'ep_2fVZdC8Kx9TR4ZoCqHWt3NnLgRb',
@@ -93,8 +134,8 @@ try {
       const operationSha256 = req.headers['x-trustspan-operation'];
       const result = await check({ headers: req.headers, body: Buffer.concat(parts), operationSha256,
         purpose: req.url === '/retirement' ? 'retirement' : 'operation' });
-      trust.observeDecision(workflow, workflow, result.evidence, clock);
-      if (result.telemetry) trust.observeTelemetry(workflow, workflow, result.telemetry, clock);
+      await observe('verifier', result.evidence);
+      if (result.telemetry) await observe('telemetry', result.telemetry);
       res.writeHead(result.authorized ? 202 : result.duplicate ? 409 : 403).end();
     } catch (error) {
       res.writeHead(500).end(error.message);
@@ -124,15 +165,15 @@ try {
   });
   const submit = async (operation, expectedStatus, { id = 'msg_' + operation, keys = [active], endpoint = endpointId, skew = 0,
     route = '/orders', payload = body } = {}) => {
-    clock += 10;
+    advance(10);
     const operationSha256 = hash(operation);
     const timestamp = Math.floor(clock / 1000) + skew;
     const response = await send({ headers: headersFor({ id, timestamp, endpoint, keys }), operationSha256, route, payload });
     assert.equal(response.status, expectedStatus, response.detail);
     if (route !== '/retirement') {
-      trust.observe(workflow, workflow, seal({ ...base, schemaVersion: 1, kind: 'workflow-check', operationSha256,
-        observedAt: new Date(++clock).toISOString(), identitySha256: response.identity, trust: 'accepted',
-        operation: expectedStatus === 202 ? 'passed' : 'failed', detail: 'HTTPS order intake status ' + response.status }, observer.privateKey), clock);
+      await observe('check', seal({ ...base, schemaVersion: 1, kind: 'workflow-check', operationSha256,
+        observedAt: new Date(advance()).toISOString(), identitySha256: response.identity, trust: 'accepted',
+        operation: expectedStatus === 202 ? 'passed' : 'failed', detail: 'HTTPS order intake status ' + response.status }, observerKey));
     }
     return operationSha256;
   };
@@ -140,69 +181,81 @@ try {
     inbox.prepare('UPDATE delivery SET recorded=1 WHERE operation=? AND payload_sha256=?').run(operationSha256, digest(body));
     const recorded = Boolean(inbox.prepare('SELECT recorded FROM delivery WHERE operation=?').get(operationSha256)?.recorded);
     assert.equal(recorded, expected);
-    trust.observeOutcome(workflow, workflow, signWorkflowOutcome({ ...base, ...outcome, operationSha256,
-      eventSha256: hash({ operationSha256, event: 'ledger' }), observedAt: new Date(++clock).toISOString(),
-      result: recorded ? 'passed' : 'failed' }, ledger.privateKey), clock);
+    return observe('outcome', signWorkflowOutcome({ ...base, ...outcome, operationSha256,
+      eventSha256: hash({ operationSha256, event: 'ledger' }), observedAt: new Date(advance()).toISOString(),
+      result: recorded ? 'passed' : 'failed' }, ledgerKey));
   };
-  const health = () => trust.healthReport(workflow, workflow, clock);
-  const report = () => trust.runtimeReport(workflow, workflow, clock, { includeWindowReceipts: true }).evidence;
+  const health = () => stage ? stageAction('reviewer', 'health-export') : trust.healthReport(targetId, workflow, clock);
+  const report = async () => (stage ? await stageAction('reviewer', 'runtime-report?includeWindowReceipts=true') :
+    trust.runtimeReport(targetId, workflow, clock, { includeWindowReceipts: true })).evidence;
   const unpackHealth = document => openSignedEnvelope(document, 'workflow-health', [scope.coordinator]).payload;
   const baselineOperation = await submit('before', 202, { keys: [predecessor, active] });
   await submit('before', 403, { id: 'msg_retire_initial', keys: [predecessor], route: '/retirement' });
-  acknowledge(baselineOperation, true);
-  const baseline = health();
+  await acknowledge(baselineOperation, true);
+  const baseline = await health();
   assert.equal(unpackHealth(baseline).paths[0].status, 'healthy');
 
   inbox.close();
   inbox = new DatabaseSync(appPath);
-  clock += 2000;
+  if (stage) await delay(1100);
+  else clock += 2000;
   const replayOperation = await submit('repeat', 409, { id: 'msg_before' });
-  acknowledge(replayOperation, false);
+  await acknowledge(replayOperation, false);
   const wrongEndpoint = await submit('other_endpoint', 403, { endpoint: 'ep_other' });
-  acknowledge(wrongEndpoint, false);
+  await acknowledge(wrongEndpoint, false);
   const changed = await submit('changed_body', 403, { payload: Buffer.concat([body, Buffer.from(' ')]) });
-  acknowledge(changed, false);
+  await acknowledge(changed, false);
   const expired = await submit('expired', 403, { skew: -121 });
-  acknowledge(expired, false);
+  await acknowledge(expired, false);
   const future = await submit('future', 403, { skew: 121 });
-  acknowledge(future, false);
+  await acknowledge(future, false);
   const retired = await submit('retired', 403, { keys: [predecessor] });
-  acknowledge(retired, false);
+  await acknowledge(retired, false);
   inboxUnavailable = true;
   await submit('inbox_unavailable', 403);
   inboxUnavailable = false;
-  const degraded = report();
+  const degraded = await report();
   const result = verifyTrustExport(degraded, 'trust-runtime-report', scope, new Map(), clock);
   assert.deepEqual(result.operationLinks.filter(link => link.verifierResult === null).map(link => link.operationSha256),
     [hash('inbox_unavailable')]);
-  const { incident } = unpackHealth(health());
+  const { incident } = unpackHealth(await health());
   assert.ok(incident.open);
 
   const finalOperation = await submit('recovered', 202);
   await submit('recovered', 403, { id: 'msg_retire_expired', keys: [predecessor], route: '/retirement', skew: -121 });
-  const unverifiedRetirement = health();
+  const unverifiedRetirement = await health();
   assert.equal(unpackHealth(unverifiedRetirement).paths[0].decisions[1].status, 'unverified');
   await submit('recovered', 403, { id: 'msg_retire_final', keys: [predecessor], route: '/retirement' });
-  const pending = health();
+  const pending = await health();
   assert.equal(unpackHealth(pending).incident.open, true);
   assert.equal(unpackHealth(pending).paths[0].outcome.status, 'missing');
-  acknowledge(finalOperation, true);
-  const recovery = trust.exportIncident(workflow, workflow, incident.id, clock);
+  await acknowledge(finalOperation, true);
+  const recovery = stage ? await stageAction('reviewer', 'incident-export?id=' + incident.id) :
+    trust.exportIncident(targetId, workflow, incident.id, clock);
   assert.equal(verifyTrustExport(recovery, 'trust-incident', scope, new Map(), clock).recoveryVerified, true);
   assert.equal(inbox.prepare('SELECT COUNT(*) AS count FROM delivery').get().count, 2);
-  const recovered = report();
+  const recovered = await report();
   assert.ok(!JSON.stringify(openSignedEnvelope(recovered, 'trust-runtime-report', [scope.coordinator]).payload).includes('private-order-payload'));
 
   if (process.env.TRUSTSPAN_WEBHOOK_EVIDENCE) {
     const sourceRevision = process.env.GITHUB_SHA ?? 'd'.repeat(40);
-    const evidence = seal({ schemaVersion: 1, kind: 'webhook-runtime-recovery', evidenceClass: 'fixture', sourceRevision,
-      workflow, policy, version, path: path.id, telemetrySource, baseline, degraded, unverifiedRetirement, pending, recovery, recovered }, coordinator.privateKey);
-    writeFileSync(process.env.TRUSTSPAN_WEBHOOK_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');
+    const checkpoints = { schemaVersion: 1, workflow, policy, version, path: path.id, telemetrySource,
+      baseline, degraded, unverifiedRetirement, pending, recovery, recovered };
+    let packet;
+    if (stage) {
+      const session = await requestStage('reviewer', '/session/evidence?target=' + targetId);
+      assert.equal(verifyTrustExport(session, accessSessionKind, scope).coordinatorBuild?.sourceRevision, sourceRevision);
+      packet = { verification, session, checkpoints };
+    } else {
+      const evidence = seal({ ...checkpoints, kind: 'webhook-runtime-recovery', evidenceClass: 'fixture', sourceRevision }, coordinator.privateKey);
+      packet = { verification, evidence };
+    }
+    writeFileSync(process.env.TRUSTSPAN_WEBHOOK_EVIDENCE, JSON.stringify(packet, null, 2) + '\n');
   }
   console.log('Verified HTTPS webhook admission, durable duplicate denial, credential retirement, and signed order recovery.');
 } finally {
   if (server?.listening) await new Promise(resolve => server.close(resolve));
   inbox.close();
-  db.close();
+  db?.close();
   rmSync(io, { recursive: true, force: true });
 }
