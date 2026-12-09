@@ -151,6 +151,19 @@ node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.jso
 
 Set `requireNoticeSequence` on the signed approval for current builds. The completed review reports `noticeSequenceVerified` when the recovery preserves the signed pending notices and records the later recovery notice. The recovered incident must also retain each destination acceptance recorded in the pending export, including an acceptance outside the approved pilot routes. When an archived approval predates notice sequencing, its bundle remains replayable without the strict sequence flag. For an approved packaged install, add `--source-commit` with the full commit from the independently verified release manifest. Review requires the signed coordinator build to match that commit.
 
+### Retain approved webhook runtime
+
+When the partner path uses the native signed-webhook receiver, set `webhookRuntimeSource` to the enrolled runtime source ID in the signed pilot plan. The plan requires the order receipt window. The pending capture saves a report linking the same approved order and verifier event to the coordinator's receipt, while the application acknowledgment is still missing.
+
+As soon as the workflow reports verified recovery, save the recovered runtime report while the order is still within the source's decision window. Then use that saved checkpoint for completion after the required internal observer gap and recovery delivery are visible.
+
+```sh
+node src/trust-pilot-capture.mjs recovery capture-config.json pilot-pending.json --require-live-evidence --output pilot-recovery.json
+node src/trust-pilot-capture.mjs complete capture-config.json pilot-recovery.json --require-live-evidence --output pilot-bundle.json
+```
+
+For manual collection, supply both signed runtime reports with `--pending-webhook-runtime` and `--recovered-webhook-runtime` when building the bundle. Use `--require-webhook-runtime` when signing or independently verifying the review receipt to require this proof explicitly. Offline replay checks the same retained batch, scope, observer receipts, and signed application result. [Receiver setup](trust-operations.md#verify-incoming-signed-webhooks) · [Packaged scenario](candidate-package.md#verify-the-partner-outage-in-a-candidate-package)
+
 ### Retain the independent review
 
 A reviewer can sign a receipt after verifying the complete bundle offline. The receipt binds the bundle, trusted verification configuration, review requirements, outcome, and review time by digest. The reviewer uses a separate Ed25519 signing key. A second reviewer obtains its public key independently and recomputes the review from the original bundle and verification file.
