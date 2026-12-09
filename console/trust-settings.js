@@ -580,6 +580,21 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             }
           }
         }
+        if (report.retirementControls?.length) {
+          node(output, 'h4', 'Retired credential checks');
+          const statuses = { rejected: 'Rejection verified', 'still-accepted': 'Still accepted', unknown: 'Unknown' };
+          for (const group of report.retirementControls) {
+            const details = node(output, 'details', '', 'trust-draft');
+            node(details, 'summary', group.name);
+            const list = node(details, 'ul', '', 'trust-paths');
+            for (const check of group.checks) {
+              const row = node(list, 'li', '', 'trust-path');
+              node(row, 'strong', check.service + ' · ' + (check.vantage ?? 'Default observer') + ' · ' + statuses[check.status]);
+              node(row, 'p', [check.verifier, check.owner?.name, check.at && new Date(check.at).toLocaleString()]
+                .filter(Boolean).join(' · '), 'meta');
+            }
+          }
+        }
         const download = node(output, 'button', 'Download signed graph report', 'plain');
         download.type = 'button';
         download.addEventListener('click', () => downloadTrustRecord('trust-graph-' + graph.revision.slice(0, 12), report.evidence));

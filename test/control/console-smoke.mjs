@@ -2041,6 +2041,22 @@ try {
   const targetRecord = await targetDownload;
   assert.equal(verifyTrustExport(JSON.parse(readFileSync(await targetRecord.path(), 'utf8')), 'trust-target-graph-impact',
     verificationScope(verification)).affectedWorkflows, 1);
+  const retiredGrant = hash('fixture-retired-grant');
+  await page.getByLabel('Start at', { exact: true }).selectOption(hash({ kind: 'credential', ref: retiredGrant }));
+  await page.getByRole('button', { name: 'Trace trust relationships' }).click();
+  await page.getByRole('heading', { name: 'Retired credential checks' }).waitFor();
+  const retiredChecks = page.locator('h4:has-text("Retired credential checks") + details');
+  await retiredChecks.locator('summary').click();
+  for (const observer of ['east-client', 'west-client']) {
+    await retiredChecks.getByText('Checkout gateway · ' + observer + ' · Unknown', { exact: true }).waitFor();
+  }
+  const retiredDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed graph report' }).click();
+  const retiredReview = verifyTrustExport(JSON.parse(readFileSync(await (await retiredDownload).path(), 'utf8')), 'trust-target-graph-impact',
+    verificationScope(verification));
+  assert.deepEqual(retiredReview.retirementControls[0].checks.map(check => [check.path, check.vantage, check.status]), [
+    [edges[0].id, 'east-client', 'unknown'], [edges[0].id, 'west-client', 'unknown'],
+  ]);
   const tlsGraph = await fetch(graphUrl, { headers: { authorization: 'Bearer ' + roles.operator } }).then(response => response.json());
   const tlsSubject = { kind: 'algorithm', ref: 'server-public-key:rsa:2048', name: 'rsa:2048 · server-public-key',
     id: hash({ kind: 'algorithm', ref: 'server-public-key:rsa:2048' }) };

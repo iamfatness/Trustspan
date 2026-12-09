@@ -10,7 +10,7 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
 const supportedFlags = ['--require-cache-evidence', '--require-signature-impact', '--require-signature-cbom', '--require-signature-transition',
-  '--require-target-signature-coverage', '--require-federated-issuer-impact'];
+  '--require-target-signature-coverage', '--require-federated-issuer-impact', '--require-retired-credential-impact'];
 assert.ok(file && flags.every(flag => supportedFlags.includes(flag)),
   'Usage: node test/control/verify-federated-refresh.mjs evidence.json source-commit ' + supportedFlags.map(flag => '[' + flag + ']').join(' '));
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
@@ -280,11 +280,50 @@ if (issuerImpact) {
   assert.ok(binding.sources.some(source => source.kind === 'verifier' && source.path === gap.path && source.status === 'observed'));
   assert.ok(settlement.workflowDependencies.some(item => item.workflow === 'settlement' && item.confidence === 'confirmed'));
 }
+const retiredImpact = fixture.retiredCredentialImpact;
+if (flags.includes('--require-retired-credential-impact')) assert.ok(retiredImpact, 'Missing retired verifier credential impact');
+if (retiredImpact) {
+  const violation = verifyTrustExport(retiredImpact.stillAcceptedHealth, 'workflow-health', scope);
+  assert.equal(violation.status, 'policy-violation');
+  assert.ok(violation.incident.open);
+  const [stillAccepted] = paths(signed(retiredImpact.stillAcceptedHealth, 'workflow-health'));
+  assert.equal(stillAccepted.outcome.status, 'passed');
+  assert.equal(stillAccepted.decisions[0].status, 'accepted');
+  assert.equal(stillAccepted.decisions[1].status, 'policy-violation');
+  for (const { document, status, operation, at } of [
+    { document: retiredImpact.configured, status: 'unknown' },
+    { document: retiredImpact.waiting, status: 'unknown', at: awaitingRetirement.at },
+    { document: retiredImpact.rejected, status: 'rejected', operation: recovered, at: incident.at },
+    { document: retiredImpact.stillAccepted, status: 'still-accepted', operation: stillAccepted, at: violation.at },
+  ]) {
+    const result = verifyTrustExport(document, 'trust-target-graph-impact', scope);
+    const { records } = signed(document, 'trust-target-graph-impact');
+    assert.equal(result.matched, 2);
+    assert.equal(result.truncated, false);
+    if (at) assert.equal(result.at, at);
+    assert.equal(records[0].result.subject.ref, retiredCredentialSha256);
+    const [checkout, returns] = result.retirementControls;
+    assert.equal(checkout.workflow, fixture.workflow);
+    assert.equal(returns.workflow, 'returns');
+    const [check] = checkout.checks;
+    assert.equal(check.path, affected);
+    assert.equal(check.owner.id, 'payments');
+    assert.equal(check.status, status);
+    assert.equal(check.evidenceSha256, operation ? hash(operation.decisions[1].evidence) : null);
+    assert.equal(check.probeSha256, operation ? hash(operation.evidence) : null);
+    assert.equal(returns.checks[0].path, retiredImpact.returnsPath);
+    assert.equal(returns.checks[0].vantage, retiredImpact.returnsObserver);
+    assert.equal(returns.checks[0].owner.id, 'returns-operations');
+    assert.equal(returns.checks[0].status, 'unknown');
+    assert.equal(returns.checks[0].evidenceSha256, null);
+  }
+}
 console.log(JSON.stringify({ workflow: fixture.workflow, evidenceClass: fixture.evidenceClass, staleVerifierVerified: true,
   healthyControlVerified: true, businessRecoveryVerified: true, predecessorRejectionVerified: true,
   ...(includesCacheEvidence && { verifierCacheReceiptsVerified: 2 }),
   ...(includesSignatureImpact && { tokenSignatureImpactVerified: true }),
   ...(targetSignature && { targetSignatureCoverageVerified: true }),
   ...(issuerImpact && { federatedIssuerImpactVerified: true }),
+  ...(retiredImpact && { retiredCredentialImpactVerified: true }),
   ...(includesSignatureCbom && { tokenSignatureCbomVerified: true }),
   ...(includesSignatureTransition && { tokenSignatureTransitionVerified: true }) }));
