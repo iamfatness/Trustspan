@@ -16,11 +16,15 @@ const date = time => new Date(time).toISOString();
 const isoTime = value => Number.isFinite(Date.parse(value)) && value === date(Date.parse(value));
 
 function validateReadinessCriteria(criteria, purpose, selections) {
-  const requiresOutcome = criteria?.schemaVersion === 2;
+  const version = criteria?.schemaVersion;
+  assert.ok([1, 2, 3].includes(version), 'Unsupported transition criteria version');
   requireShape(criteria, ['schemaVersion', 'purpose', 'acceptedSelections', 'minimumAdoptionPercent', 'minimumAttemptsPerCohort',
-    ...(requiresOutcome ? ['requireApplicationOutcome'] : [])]);
-  assert.ok(criteria.schemaVersion === 1 || requiresOutcome, 'Unsupported transition criteria version');
-  if (requiresOutcome) assert.equal(criteria.requireApplicationOutcome, true, 'Version 2 criteria require signed application outcomes');
+    ...(version >= 2 ? ['requireApplicationOutcome'] : []), ...(version === 3 ? ['requireLatestAcceptedSelection'] : [])]);
+  if (version === 2) assert.equal(criteria.requireApplicationOutcome, true, 'Version 2 criteria require signed application outcomes');
+  if (version === 3) {
+    assert.equal(criteria.requireLatestAcceptedSelection, true, 'Version 3 criteria require the latest accepted selection');
+    assert.equal(typeof criteria.requireApplicationOutcome, 'boolean', 'Specify whether the latest selection requires a signed application outcome');
+  }
   assert.equal(criteria.purpose, purpose, 'Transition criteria specify another cryptographic purpose');
   const successors = [...selections.successor, ...selections.hybrid];
   assert.ok(Array.isArray(criteria.acceptedSelections) && criteria.acceptedSelections.length > 0 &&
@@ -33,9 +37,8 @@ function validateReadinessCriteria(criteria, purpose, selections) {
     'Choose a positive minimum attempt count');
 }
 
-function assessApplicationOutcome(cohort, acceptedSamples, paths, health, scope, lowerBound, assessedAt) {
+function assessApplicationOutcome(cohort, acceptedSamples, check, health, scope, lowerBound, assessedAt) {
   if (!health.requiredOutcomes?.[cohort.path]) return 'not-enrolled';
-  const check = paths.get(cohort.path).find(item => (item.vantage ?? null) === cohort.vantage);
   const probe = check?.evidence && hash(check.evidence);
   if (!probe || !acceptedSamples.some(sample => sample.observationSha256 === probe)) return 'unverified';
   const { outcome } = check;
@@ -45,11 +48,22 @@ function assessApplicationOutcome(cohort, acceptedSamples, paths, health, scope,
   return payload.result;
 }
 
+function reviewLatestSelection(cohort, acceptedSamples, check, assessedAt) {
+  const latest = cohort.samples.filter(sample => sample.at === cohort.latest);
+  if (!check?.evidence || !latest.length) return false;
+  const acceptedAtLatest = new Set(acceptedSamples.filter(sample => sample.at === cohort.latest)
+    .map(sample => sample.observationSha256));
+  // At a historical cutoff the signed transition contains the last pre-cutoff attempt.
+  if (check.observedAt > assessedAt) return latest.every(sample => acceptedAtLatest.has(sample.observationSha256));
+  return acceptedAtLatest.has(hash(check.evidence));
+}
+
 function reviewReadiness(report, health, criteria, assessedAt, scope) {
   validateReadinessCriteria(criteria, report.purpose, report.selections);
 
   const accepted = new Set(criteria.acceptedSelections);
-  const paths = criteria.requireApplicationOutcome && new Map(health.paths.map(item => [item.path.id, pathChecks(item)]));
+  const paths = (criteria.requireApplicationOutcome || criteria.requireLatestAcceptedSelection) &&
+    new Map(health.paths.map(item => [item.path.id, pathChecks(item)]));
   const freshnessCutoff = Date.parse(assessedAt) - report.maxAgeSeconds * 1000;
   const adoption = (successes, attempts) => ({
     attempts, successfulAcceptedAttempts: successes,
@@ -71,11 +85,15 @@ function reviewReadiness(report, health, criteria, assessedAt, scope) {
     if (current && !currentAccepted) reasons.push('no-current-accepted-selection');
     if (attempts < criteria.minimumAttemptsPerCohort) reasons.push('insufficient-attempts');
     if (attempts && !measures.meetsTarget) reasons.push('below-adoption-target');
-    const applicationOutcome = paths &&
-      assessApplicationOutcome(cohort, acceptedSamples, paths, health, scope, report.lowerBound, assessedAt);
+    const check = paths && paths.get(cohort.path).find(item => (item.vantage ?? null) === cohort.vantage);
+    const latestAccepted = criteria.requireLatestAcceptedSelection ?
+      reviewLatestSelection(cohort, acceptedSamples, check, assessedAt) : undefined;
+    if (latestAccepted === false && attempts) reasons.push('latest-observation-not-accepted');
+    const applicationOutcome = criteria.requireApplicationOutcome &&
+      assessApplicationOutcome(cohort, acceptedSamples, check, health, scope, report.lowerBound, assessedAt);
     if (applicationOutcome && applicationOutcome !== 'passed') reasons.push('application-outcome-' + applicationOutcome);
     return { path: cohort.path, observer: cohort.vantage, ...measures, currentAccepted,
-      ...(applicationOutcome && { applicationOutcome }), reasons };
+      ...(latestAccepted !== undefined && { latestAccepted }), ...(applicationOutcome && { applicationOutcome }), reasons };
   });
   const reasons = report.from === report.lowerBound ? [] : ['window-predates-monitoring'];
   const aggregate = adoption(cohorts.reduce((sum, item) => sum + item.successfulAcceptedAttempts, 0), report.totals.attempts);
