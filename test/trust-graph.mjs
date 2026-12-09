@@ -366,6 +366,49 @@ const omittedAlgorithm = editAlgorithmQuery(algorithmQueries[0], edited => {
 });
 assert.throws(() => verifyTrustExport(omittedAlgorithm, 'trust-graph-impact', scope, new Map(), start + 10),
   /Graph omitted a signed TLS algorithm observation/);
+const targetAt = start + 188_000;
+const returnsEndpoint = { hostname: 'returns.example.test', port: 443, requestTargetSha256: hash('/returns') };
+const returnsWithTls = trust.confirm(target, second.id, 'operator', { snapshot: hash(trust.snapshot(target)),
+  requiredPaths: [returnsPath.id], successCriterion: 'Accept the return request', maxAgeSeconds: 180,
+  vantages: { [returnsPath.id]: [{ id: 'west-client', signer: evidenceKeyId(observer.publicKey), endpoint: returnsEndpoint }] } }, targetAt);
+trust.monitor(target, second.id, 'operator', { version: returnsWithTls.version, policy }, targetAt);
+trust.observe(target, workflow.id, seal({ ...observation, observedAt: new Date(targetAt).toISOString() }, observer.privateKey), targetAt);
+function targetRsa(at) {
+  const graphView = graph.view(target, workflow.id, at);
+  const rsa = graphView.nodes.find(node => node.ref === 'server-public-key:rsa:2048');
+  return graph.report(target, workflow.id, { revision: graphView.revision, subject: rsa.id,
+    direction: 'consumers', action: 'change-policy', scope: 'target' }, at);
+}
+const missingTls = targetRsa(targetAt);
+const verifyTargetTls = report => verifyTrustExport(report.evidence, 'trust-target-graph-impact', scope);
+const verifiedMissingTls = verifyTargetTls(missingTls);
+assert.equal(verifiedMissingTls.scanned, 2);
+assert.equal(verifiedMissingTls.matched, 1);
+assert.equal(verifiedMissingTls.affectedWorkflows, 1);
+assert.equal(verifiedMissingTls.queryMeasurement.includedWorkflows, 2);
+const [unobservedReturns] = verifiedMissingTls.coverageWorkflows;
+assert.equal(unobservedReturns.workflow, second.id);
+assert.deepEqual(unobservedReturns.owner, owner);
+assert.deepEqual(unobservedReturns.gaps, [{ node: hash({ kind: 'service', ref: returns.id }), path: returnsPath.id,
+  vantage: 'west-client', at: null, evidenceSha256: null, reason: 'No current accepted TLS observation' }]);
+assert.deepEqual(missingTls.coverageWorkflows[0].gaps, unobservedReturns.gaps);
+const coverageRemoved = openSignedEnvelope(missingTls.evidence, 'trust-target-graph-impact', [scope.coordinator]).payload;
+coverageRemoved.coverageRecords = [];
+assert.throws(() => verifyTrustExport(seal(coverageRemoved, coordinator.privateKey), 'trust-target-graph-impact', scope),
+  /Query measurement differs from the signed graph scope/);
+const returnsProbe = { ...observation, workflow: second.id, version: returnsWithTls.version, path: returnsPath.id,
+  vantage: 'west-client', endpoint: returnsEndpoint };
+const returnsPartial = seal({ ...returnsProbe, observedAt: at(188_001), transport: { ...returnsProbe.transport, rsaBits: null } },
+  observer.privateKey);
+trust.observe(target, second.id, returnsPartial, targetAt + 1);
+const unknownRsaSize = targetRsa(targetAt + 1);
+assert.deepEqual(verifyTargetTls(unknownRsaSize).coverageWorkflows[0].gaps, [{ ...unobservedReturns.gaps[0],
+  at: at(188_001), evidenceSha256: hash(returnsPartial), reason: 'The signed probe did not identify the selected TLS algorithm' }]);
+trust.observe(target, second.id, seal({ ...returnsProbe, observedAt: at(188_002), transport: { ...returnsProbe.transport, rsaBits: 4096 } },
+  observer.privateKey), targetAt + 2);
+const observedDifferentTls = targetRsa(targetAt + 2);
+assert.deepEqual(verifyTargetTls(observedDifferentTls).coverageWorkflows, []);
+assert.equal(verifyTargetTls(observedDifferentTls).affectedWorkflows, 1);
 if (process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE) {
   const directory = process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE;
   mkdirSync(directory, { recursive: true });
@@ -387,6 +430,7 @@ if (process.env.TRUSTSPAN_GRAPH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_GR
   scope: 'Synthetic checkout service, queue, workload identity, federation verifier and partner graph',
   verification, study: study.evidence, acrossWorkflows: targetStudy.evidence, partialSource: after.evidence,
   algorithmQueries, incompleteTls: incompleteQuery.evidence,
+  missingTls: missingTls.evidence, unknownRsaSize: unknownRsaSize.evidence, observedDifferentTls: observedDifferentTls.evidence,
 }, null, 2) + '\n');
 db.close();
 console.log('Verified typed trust relationships, scoped authorities, cycle-safe impact, alternative keys, external coverage gaps, distinct TLS algorithm uses, and source refresh.');

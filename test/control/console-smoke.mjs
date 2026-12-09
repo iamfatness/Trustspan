@@ -2028,6 +2028,48 @@ try {
   const targetRecord = await targetDownload;
   assert.equal(verifyTrustExport(JSON.parse(readFileSync(await targetRecord.path(), 'utf8')), 'trust-target-graph-impact',
     verificationScope(verification)).affectedWorkflows, 1);
+  const tlsGraph = await fetch(graphUrl, { headers: { authorization: 'Bearer ' + roles.operator } }).then(response => response.json());
+  const tlsSubject = { kind: 'algorithm', ref: 'server-public-key:rsa:2048', name: 'rsa:2048 · server-public-key',
+    id: hash({ kind: 'algorithm', ref: 'server-public-key:rsa:2048' }) };
+  const gateway = tlsGraph.nodes.find(node => node.ref === entry.id);
+  const returnsGateway = { id: hash('browser returns gateway'), name: 'Partner returns gateway' };
+  const coveragePath = hash('browser returns path');
+  const tlsFixture = '**/graph?workflow=checkout';
+  const tlsResults = '**/graph-impact?workflow=checkout';
+  await page.route(tlsFixture, route => route.fulfill({ json: { ...tlsGraph, nodes: [...tlsGraph.nodes, tlsSubject] } }));
+  await page.route(tlsResults, async route => {
+    assert.equal(route.request().postDataJSON().subject, tlsSubject.id);
+    assert.equal(route.request().postDataJSON().scope, 'target');
+    return route.fulfill({ json: { scanned: 2, workflows: [{ name: 'Checkout', subject: tlsSubject, direction: 'consumers',
+      nodes: tlsGraph.nodes, edges: tlsGraph.edges, gaps: [], alternatives: [], rootAffected: true,
+      matches: [{ node: gateway, owner: tlsGraph.owner, ownerSource: 'workflow', route: [], confidence: 'confirmed' }] }],
+    coverageWorkflows: [{ workflow: 'returns', name: 'Returns and partner refunds', owner: { name: 'Returns support' },
+      nodes: [returnsGateway], gaps: [{ node: returnsGateway.id, path: coveragePath, vantage: 'west-client',
+        reason: 'No current accepted TLS observation' }] }], evidence: JSON.parse(readFileSync(await targetRecord.path(), 'utf8')) } });
+  });
+  await page.getByRole('button', { name: 'Reload graph' }).click();
+  await page.getByLabel('Start at', { exact: true }).selectOption(tlsSubject.id);
+  await page.getByLabel('Trace', { exact: true }).selectOption('consumers');
+  await page.getByLabel('Search scope', { exact: true }).selectOption('target');
+  await page.getByRole('button', { name: 'Trace trust relationships' }).click();
+  await page.getByText('2 workflows searched · 1 workflow entry reached', { exact: true }).waitFor();
+  const unknownTls = page.getByRole('heading', { name: 'Unknown TLS coverage' });
+  await unknownTls.waitFor();
+  const returnsCoverage = page.locator('summary').getByText('Returns and partner refunds', { exact: true });
+  await returnsCoverage.press('Enter');
+  await page.getByText('Partner returns gateway · west-client', { exact: true }).waitFor();
+  await page.getByText('Workflow support group · Returns support', { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await unknownTls.locator('..').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-target-tls-coverage-' + width + '.png'),
+    });
+  }
+  await page.getByLabel('Trace', { exact: true }).selectOption('dependencies');
+  assert.equal(await unknownTls.count(), 0);
+  await page.unroute(tlsFixture);
+  await page.unroute(tlsResults);
   const issuerFingerprint = hash('browser issuer leaf');
   const renewalLineage = 'checkout-gateway-production-certificate';
   const completedJobId = hash('browser completed renewal job');
