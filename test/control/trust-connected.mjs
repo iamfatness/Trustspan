@@ -3305,12 +3305,8 @@ try {
   await assertRemovalHeld('unavailable');
   const partialArchive = await assertRemovalHeld('partial');
   assert.equal(partialArchive.graph.reviewedGraphPathStates[0].status, 'unknown');
-  const forgery = structuredClone(openSignedEnvelope(partialArchive.evidence, 'trust-graph-impact', [verifying.coordinator]).payload);
-  forgery.graph.reviewedGraphPathStates[0].status = 'absent';
-  const { revision: ignoredRevision, at: graphAt, name: graphName, configuration: graphConfig,
-    evidenceSources: signedSources, documents: signedDocuments, consumerCoverageEvidence: consumerEvidence, ...projection } = forgery.graph;
-  forgery.graph.revision = hash(projection);
-  assert.throws(() => verifyTrustExport(seal(forgery, coordinator.privateKey), 'trust-graph-impact', verifying),
+  const forgedAbsence = editGraphImpact(partialArchive.evidence, graph => { graph.reviewedGraphPathStates[0].status = 'absent'; });
+  assert.throws(() => verifyTrustExport(forgedAbsence, 'trust-graph-impact', verifying),
     /Reviewed graph path states differ from signed graph coverage/);
 
   const absentScope = async () => {
