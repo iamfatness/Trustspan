@@ -30,7 +30,8 @@ import { incidentDestinationFingerprint } from '../../src/trust-notification-sta
 import { verifyCbomCoverage, verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { cbomReference } from '../../src/trust-cbom.mjs';
 import { signWindowsStores } from '../../src/trust-windows-store.mjs';
-import partnerScenario from '../../fixtures/partner-outage.v2.json' with { type: 'json' };
+import { pathChecks } from '../../src/trust-vantages.mjs';
+import partnerScenario from '../../fixtures/partner-outage.v3.json' with { type: 'json' };
 
 const partnerIngress = partnerScenario.paths.gateway[1];
 const dir = mkdtempSync(join(tmpdir(), 'trustspan-connected-'));
@@ -117,6 +118,7 @@ let revokedIssuerCertificate = false;
 const fixtureErrors = [];
 let fixture;
 let outsider;
+let partnerTls;
 let child;
 let childExit;
 let stderr = '';
@@ -142,7 +144,7 @@ try {
   const issuerCertificate = readFileSync(trusted.cert, 'utf8');
   const issuerSerial = new X509Certificate(issuerCertificate).serialNumber.match(/../g).join(':').toLowerCase();
   const outsidePolicy = fixtureCert('outside-policy');
-  fixture = createServer({ cert: readFileSync(trusted.cert), key: trusted.key }, async (req, res) => {
+  const fixtureRequest = async (req, res) => {
     try {
       const url = new URL(req.url, 'https://localhost');
       const send = value => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
@@ -291,10 +293,14 @@ try {
       fixtureErrors.push(error.message);
       res.writeHead(500).end();
     }
-  });
+  };
+  const trustedTls = { cert: readFileSync(trusted.cert), key: trusted.key };
+  fixture = createServer(trustedTls, fixtureRequest);
+  partnerTls = createServer(trustedTls, fixtureRequest);
   outsider = createServer({ cert: readFileSync(outsidePolicy.cert), key: outsidePolicy.key }, (_, res) => res.end(workflowResponse));
   const origin = 'https://localhost:' + await listen(fixture, 'localhost');
   const badOrigin = 'https://localhost:' + await listen(outsider, 'localhost');
+  const partnerOrigin = 'https://localhost:' + await listen(partnerTls, 'localhost');
   const reservation = createPortReservation();
   const port = await listen(reservation, '127.0.0.1');
   await new Promise(resolve => reservation.close(resolve));
@@ -1284,13 +1290,27 @@ try {
   const partnerOutcome = { assertion: partnerScenario.outcome.assertion, source: partnerScenario.outcome.source, provenance: 'application',
     signer: evidenceKeyId(application.publicKey) };
   const [internalVantage] = partnerScenario.observerLocations.internal;
+  const [partnerVantage] = partnerScenario.observerLocations.partner;
+  const pilotRoutePaths = { gateway: gatewayPath, partner: partnerPath, control: controlPath, internal: internalPath };
+  const pilotObservers = new Map(Object.entries(pilotRoutePaths).map(([role, path]) => {
+    const url = new URL(partnerScenario.requestTargets[role], role === 'partner' ? partnerOrigin : origin);
+    const id = partnerScenario.observerLocations[role][0];
+    const signer = evidenceKeyId((role === 'internal' ? internalObserver : observer).publicKey);
+    return [path.id, { url: url.href, location: { id, signer, endpoint: { hostname: url.hostname,
+      port: Number(url.port || 443), requestTargetSha256: digest(url.pathname + url.search) } } }];
+  }));
+  const pilotVantages = Object.fromEntries([...pilotObservers].map(([path, { location }]) => [path, [location]]));
+  const approvedPilotPaths = Object.fromEntries(Object.entries(pilotRoutePaths).map(([role, path]) => {
+    const { id, ...httpsObserver } = pilotObservers.get(path.id).location;
+    return [role === 'gateway' ? 'ingress' : role, { path: path.id, observer: id, httpsObserver }];
+  }));
   const partnerWorkflow = await api('/' + partnerWorkflowId + '/confirm', { snapshot: partnerDiscovery.snapshotHash,
     requiredPaths: [gatewayPath.id, partnerPath.id, controlPath.id, internalPath.id],
     successCriterion: partnerScenario.outcome.criterion,
-    maxAgeSeconds: partnerScenario.maxAgeSeconds, vantages: { [internalPath.id]: [{ id: internalVantage, signer: evidenceKeyId(internalObserver.publicKey) }] },
+    maxAgeSeconds: partnerScenario.maxAgeSeconds, vantages: pilotVantages,
     decisions: { [partnerPath.id]: partnerDecision, [controlPath.id]: partnerDecision },
     outcomes: { [partnerPath.id]: partnerOutcome, [controlPath.id]: partnerOutcome },
-    telemetry: [{ source: 'partner-events', profile: 'webhook', path: partnerPath.id, vantage: null, signer: evidenceKeyId(telemetrySigner.publicKey),
+    telemetry: [{ source: 'partner-events', profile: 'webhook', path: partnerPath.id, vantage: partnerVantage, signer: evidenceKeyId(telemetrySigner.publicKey),
       heartbeatSeconds: 30, windowSeconds: 60, minSamples: 1, maxFailurePercent: 0, allowedAlgorithms: [], maxLifetimeSeconds: null }] });
   const partnerPolicy = hash(partnerScenario.policyId);
   const { endpointSha256 } = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-review.mjs', 'destination-fingerprint',
@@ -1312,8 +1332,7 @@ try {
     ...(coordinatorBuild && { coordinatorBuild }),
     enrollment: { schemaVersion: 2, targetSha256: selected.targetSha256, workflow: partnerWorkflowId,
       version: partnerWorkflow.version, policy: partnerPolicy, supportGroup: partnerOwner, outcome: partnerOutcome.assertion,
-      controlOutcome: partnerOutcome, manualDependency: true, paths: { ingress: { path: gatewayPath.id, observer: null }, partner: { path: partnerPath.id, observer: null },
-        control: { path: controlPath.id, observer: null }, internal: { path: internalPath.id, observer: internalVantage } } },
+      controlOutcome: partnerOutcome, manualDependency: true, paths: approvedPilotPaths },
   };
   const authorization = canonicalJSON(partnerScenario);
   const authorizationFile = files('pilot-authorization.json', authorization);
@@ -1419,31 +1438,33 @@ try {
   const partnerApi = (action, input) => api('/' + partnerWorkflowId + '/' + action, input);
   await partnerApi('monitor', { version: partnerWorkflow.version, policy: partnerPolicy });
   const internalKey = files('internal-observer.pem', internalObserver.privateKey);
-  const partnerProbe = (path, endpoint, extra = {}) => runTrustProbe({ workflow: partnerWorkflowId, version: partnerWorkflow.version,
-    targetSha256: selected.targetSha256, path: path.id, policy: partnerPolicy, lane: 'live', url: endpoint,
-    expectedStatus: 200, expectedBodySha256, disallowedIdentities: [], caFile: trusted.cert, signingKeyFile, ...extra });
-  const probeInternal = () => partnerProbe(internalPath, origin + '/partner-orders/internal', { vantage: internalVantage, signingKeyFile: internalKey });
-  const probeGateway = () => partnerProbe(gatewayPath, origin + '/partner-orders/gateway');
+  const partnerProbe = (path, extra = {}) => {
+    const { url, location } = pilotObservers.get(path.id);
+    return runTrustProbe({ workflow: partnerWorkflowId, version: partnerWorkflow.version, targetSha256: selected.targetSha256,
+      path: path.id, policy: partnerPolicy, lane: 'live', url, vantage: location.id, bindEndpoint: true,
+      expectedStatus: 200, expectedBodySha256, disallowedIdentities: [], caFile: trusted.cert,
+      signingKeyFile: path === internalPath ? internalKey : signingKeyFile, ...extra });
+  };
+  const probeInternal = () => partnerProbe(internalPath);
+  const probeGateway = () => partnerProbe(gatewayPath);
   const verifyHealth = report => verifyTrustExport(report, 'workflow-health', verifying);
   const openHealth = report => openSignedEnvelope(report, 'workflow-health', [verifying.coordinator]).payload;
-  const currentCheck = (report, path) => openHealth(report).paths.find(item => item.path.id === path.id);
+  const observation = (snapshot, path) => pathChecks(snapshot.paths.find(item => item.path.id === path.id))[0];
+  const currentCheck = (report, path) => observation(openHealth(report), path);
   async function submitOrder(path, credentialId, operationSha256 = randomBytes(32).toString('hex')) {
-    const control = path === controlPath;
     const attempt = { credential: partnerCredential(credentialId) };
     partnerAttempts.set(operationSha256, attempt);
-    const observed = await partnerApi('check', await partnerProbe(path, origin + '/partner-orders' + (control ? '/control' : ''), { operationSha256 }));
+    const observed = await partnerApi('check', await partnerProbe(path, { operationSha256 }));
     assert.equal(observed.trust, 'accepted');
     assert.equal(observed.operation, 'passed');
     const shared = { targetSha256: selected.targetSha256, workflow: partnerWorkflowId, version: partnerWorkflow.version,
-      path: path.id, policy: partnerPolicy, lane: 'live', operationSha256 };
+      path: path.id, policy: partnerPolicy, lane: 'live', vantage: pilotObservers.get(path.id).location.id, operationSha256 };
     assert.ok(attempt.decision, 'The HTTPS order never reached the enrolled verifier');
     await partnerApi('verifier', signDecision({ ...shared, ...attempt.decision, profile: partnerDecision.profile,
       source: partnerDecision.source, action: partnerDecision.action, purpose: 'operation',
       eventSha256: hash({ operationSha256, kind: 'decision' }), observedAt: new Date().toISOString() }, verifier.privateKey));
     return async () => {
-      if (!attempt.acknowledged) await partnerProbe(internalPath, origin + '/partner-orders/internal', {
-        vantage: internalVantage, signingKeyFile: internalKey, operationSha256,
-      });
+      if (!attempt.acknowledged) await partnerProbe(internalPath, { operationSha256 });
       assert.ok(attempt.acknowledged, 'The fixture order has no business acknowledgment');
       await partnerApi('outcome', signWorkflowOutcome({ ...shared, assertion: partnerOutcome.assertion, source: partnerOutcome.source,
         provenance: partnerOutcome.provenance, eventSha256: hash({ operationSha256, kind: 'acknowledgment' }),
@@ -1458,6 +1479,11 @@ try {
   const baselineCapture = await runCapture('baseline');
   const baselineCaptureFile = files('pilot-baseline-capture.json', baselineCapture);
   const { baseline: baselineHealth } = baselineCapture;
+  const lookalike = await partnerProbe(partnerPath, { url: partnerOrigin + partnerScenario.requestTargets.gateway, correlateOutcome: true });
+  const { payload: lookalikeCheck } = openSignedEnvelope(lookalike, 'workflow-check', verifying.trust.evidenceKeys);
+  assert.equal(lookalikeCheck.trust, 'accepted');
+  assert.equal(lookalikeCheck.operation, 'passed');
+  await assert.rejects(partnerApi('check', lookalike), /enrolled HTTPS endpoint and request target/);
   assert.equal(verifyHealth(baselineHealth).status, 'healthy');
   const scopedCbomAction = 'cbom?' + new URLSearchParams({ format: 'signed', workflow: partnerWorkflowId });
   const baselineCbomResponse = await setup(scopedCbomAction, 'operator');
@@ -1465,17 +1491,19 @@ try {
   const baselineCbom = await baselineCbomResponse.json();
   const beforePartnerOutage = teamsReceipts.length;
   partnerRevoked = true;
+  partnerTls.setSecureContext({ cert: readFileSync(outsidePolicy.cert), key: outsidePolicy.key });
   await delay(5);
-  const firstRejection = await partnerProbe(partnerPath, badOrigin + '/partner-orders', { correlateOutcome: true });
+  const firstRejection = await partnerProbe(partnerPath, { correlateOutcome: true });
   assert.equal((await partnerApi('check', firstRejection)).trust, 'rejected');
   assert.equal(verifyHealth(await partnerApi('health-export')).incident, null);
   await delay(5);
-  const failureReceipt = await partnerProbe(partnerPath, badOrigin + '/partner-orders', { operationSha256: approvedOrder.failureOperationSha256 });
+  const failureReceipt = await partnerProbe(partnerPath, { operationSha256: approvedOrder.failureOperationSha256 });
   assert.equal((await partnerApi('check', failureReceipt)).trust, 'rejected');
   const transportFailed = await partnerApi('health-export');
   const incidentIdForPartner = verifyHealth(transportFailed).incident.id;
   assert.equal(verifyHealth(transportFailed).status, 'broken');
   assert.equal(currentCheck(transportFailed, controlPath).status, 'healthy');
+  partnerTls.setSecureContext(trustedTls);
   await submitOrder(partnerPath, 'original-partner');
   const deniedPartner = await partnerApi('health-export');
   assert.equal(currentCheck(deniedPartner, partnerPath).decisions[0].status, 'denied');
@@ -1512,7 +1540,7 @@ try {
   await assert.rejects(runCapture('complete', pendingCaptureFile), /Wait for verified recovery/);
   const observedAt = new Date().toISOString();
   const runtimeTelemetry = signTelemetry({ targetSha256: selected.targetSha256, workflow: partnerWorkflowId, version: partnerWorkflow.version,
-    path: partnerPath.id, vantage: null, policy: partnerPolicy, lane: 'live', source: 'partner-events', profile: 'webhook',
+    path: partnerPath.id, vantage: partnerVantage, policy: partnerPolicy, lane: 'live', source: 'partner-events', profile: 'webhook',
     observedAt, coverage: 'complete', batchSha256: hash({ workflow: partnerWorkflowId, observedAt }),
     events: [{ id: hash('partner order verifier telemetry'), at: observedAt, outcome: 'passed', reason: 'accepted',
       algorithm: null, lifetimeSeconds: null, operationSha256: approvedOrder.operationSha256 }],
@@ -1605,7 +1633,7 @@ try {
     writeFileSync(join(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE, 'verification.json'), JSON.stringify(verification) + '\n');
   }
   assert.equal(verifyHealth(missingObserver).status, 'unverified');
-  assert.equal(currentCheck(missingObserver, internalPath).locations[0].status, 'unverified');
+  assert.equal(currentCheck(missingObserver, internalPath).status, 'unverified');
   assert.equal(currentCheck(missingObserver, partnerPath).status, 'healthy');
   assert.equal(currentCheck(missingObserver, controlPath).status, 'healthy');
   const impactGraph = await (await setup('graph?workflow=' + partnerWorkflowId, 'operator')).json();
@@ -1745,7 +1773,7 @@ try {
   assert.equal(pilotReview.manualDependencyRecorded, true);
   assert.equal(pilotReview.internalObserverGap.status, 'stale');
   assert.equal(pilotReview.internalObserverGap.observer, internalVantage);
-  assert.equal(pilotReview.internalObserverGap.graphProbeSha256, hash(currentCheck(missingObserver, internalPath).locations[0].evidence));
+  assert.equal(pilotReview.internalObserverGap.graphProbeSha256, hash(currentCheck(missingObserver, internalPath).evidence));
   assert.ok(pilotReview.recoveryVerifiedAt < pilotReview.internalObserverGap.expiresAt);
   assert.ok(pilotReview.internalObserverGap.expiresAt <= pilotReview.internalObserverGap.graphAt);
   assert.equal(pilotReview.authorizationRecordVerified, true);
@@ -1757,6 +1785,11 @@ try {
   assert.equal(pilotReview.pathOwnership.partner.supportGroupId, partnerOwner);
   assert.equal(pilotReview.pathOwnership.partner.ownerId, ciId('trading-partner owner'));
   assert.equal(pilotReview.approvedOrderVerified, true);
+  assert.equal(pilotReview.httpsEndpointsVerified, true);
+  const wrongEndpointPlan = structuredClone(pilotPlan);
+  wrongEndpointPlan.enrollment.paths.partner.httpsObserver.endpoint.requestTargetSha256 = digest('/different-order-route');
+  const wrongEndpointApproval = approvePilotEnrollment(wrongEndpointPlan, approver.privateKey, verifying, Date.parse(approvedAt));
+  assert.throws(() => verifyPilotReview(wrongEndpointApproval, pilotSnapshots, verifying), /approved HTTPS observer and endpoint/);
   assert.deepEqual(pilotReview.approvedOrder, approvedOrder);
   assert.equal(pilotReview.openingFailure.operationSha256, approvedOrder.failureOperationSha256);
   assert.equal(pilotReview.openingFailure.probeSha256, hash(failureReceipt));
@@ -1767,7 +1800,7 @@ try {
   assert.equal(pilotReview.controlCoverage.applicationOutcomeVerified, true);
   const transportOnly = openHealth(baselineHealth);
   delete transportOnly.requiredOutcomes[controlPath.id];
-  delete transportOnly.paths.find(path => path.path.id === controlPath.id).outcome;
+  delete observation(transportOnly, controlPath).outcome;
   const transportOnlyBaseline = seal(transportOnly, coordinator.privateKey);
   assert.equal(verifyHealth(transportOnlyBaseline).status, 'healthy');
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, baseline: transportOnlyBaseline }, verifying),
@@ -1781,7 +1814,7 @@ try {
     /Signed control outcome requirement differs from the approved application outcome at baseline/);
   assert.equal(pilotReview.controlCoverage.checkpoints.length, pilotIncident.events.length + 2);
   assert.ok(pilotReview.controlCoverage.checkpoints.every(check => check.probeSha256 && check.outcomeSha256));
-  const controlOperation = openHealth(baselineHealth).paths.find(path => path.path.id === controlPath.id).operationSha256;
+  const controlOperation = currentCheck(baselineHealth, controlPath).operationSha256;
   const reusedFailure = approvePilotEnrollment({ ...pilotPlan, approvedOrder: { ...approvedOrder, failureOperationSha256: controlOperation } },
     approver.privateKey, verifying, Date.parse(approvedAt));
   assert.throws(() => verifyPilotReview(reusedFailure, pilotSnapshots, verifying), /Use a distinct control operation from the approved failure/);
@@ -1790,9 +1823,11 @@ try {
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, recovery: seal(missingMiddle, coordinator.privateKey) }, verifying),
     /signed evidence for every recorded checkpoint/);
   const failedMiddle = structuredClone(pilotIncident);
-  const failedControl = failedMiddle.checks[1].paths.find(path => path.path.id === controlPath.id);
+  const failedControlPath = failedMiddle.checks[1].paths.find(path => path.path.id === controlPath.id);
+  const failedControl = pathChecks(failedControlPath)[0];
   const signedOutcome = openSignedEnvelope(failedControl.outcome.evidence, 'workflow-outcome', verifying.trust.evidenceKeys).payload;
   failedControl.status = 'broken';
+  failedControlPath.status = 'broken';
   failedControl.outcome = { ...failedControl.outcome, status: 'failed',
     evidence: seal({ ...signedOutcome, result: 'failed' }, application.privateKey) };
   const failedControlPacket = seal(failedMiddle, coordinator.privateKey);
@@ -1800,16 +1835,15 @@ try {
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, recovery: failedControlPacket }, verifying),
     /Healthy control evidence is missing at incident-updated/);
   const pendingPayload = openHealth(waitingForOrder);
-  const pendingPartner = pendingPayload.paths.find(item => item.path.id === partnerPath.id);
+  const pendingPartner = observation(pendingPayload, partnerPath);
   const pendingDecision = pendingPartner.decisions.find(item => item.purpose === 'operation');
   assert.deepEqual(pilotReview.pendingOrder, { operationSha256: approvedOrder.operationSha256, checkpointAt: pendingPayload.at,
     transport: { observedAt: pendingPartner.observedAt, probeSha256: hash(pendingPartner.evidence) },
     verifier: { observedAt: pendingDecision.observedAt, decisionSha256: hash(pendingDecision.evidence) }, acknowledgment: 'missing' });
-  assert.equal(pilotReview.orderAcknowledgmentSha256, hash(pilotIncident.checks.at(-1).paths
-    .find(item => item.path.id === partnerPath.id).outcome.evidence));
+  assert.equal(pilotReview.orderAcknowledgmentSha256, hash(observation(pilotIncident.checks.at(-1), partnerPath).outcome.evidence));
   const pendingAfter = new Date(Date.parse(pendingPayload.at) + 1).toISOString();
   const futureVerifier = structuredClone(pendingPayload);
-  const decisionAfter = futureVerifier.paths.find(item => item.path.id === partnerPath.id).decisions[0];
+  const decisionAfter = observation(futureVerifier, partnerPath).decisions[0];
   decisionAfter.decision.observedAt = pendingAfter;
   decisionAfter.observedAt = pendingAfter;
   decisionAfter.expiresAt = new Date(Date.parse(pendingAfter) + pendingPayload.maxAgeSeconds * 1000).toISOString();
@@ -1819,9 +1853,10 @@ try {
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, pending: futureVerifierHealth }, verifying),
     /accepted verifier observation must fall between incident opening and the pending checkpoint/);
   const futureTransport = structuredClone(pendingPayload);
-  const probeAfter = futureTransport.paths.find(item => item.path.id === partnerPath.id);
+  const probeAfter = observation(futureTransport, partnerPath);
   const { payload: signedProbe } = openSignedEnvelope(probeAfter.evidence, 'workflow-check', verifying.trust.evidenceKeys);
   probeAfter.observedAt = pendingAfter;
+  probeAfter.expiresAt = new Date(Date.parse(pendingAfter) + pendingPayload.maxAgeSeconds * 1000).toISOString();
   probeAfter.evidence = seal({ ...signedProbe, observedAt: pendingAfter }, observer.privateKey);
   const futureTransportHealth = seal(futureTransport, coordinator.privateKey);
   assert.equal(verifyHealth(futureTransportHealth).status, 'unverified');
@@ -1829,7 +1864,7 @@ try {
     /pending transport observation must be current and fall between incident opening and the pending checkpoint/);
   const differentAcknowledgment = structuredClone(pendingPayload);
   differentAcknowledgment.requiredOutcomes[partnerPath.id].assertion = 'different-order-assertion';
-  differentAcknowledgment.paths.find(item => item.path.id === partnerPath.id).outcome.assertion = 'different-order-assertion';
+  observation(differentAcknowledgment, partnerPath).outcome.assertion = 'different-order-assertion';
   const differentAcknowledgmentHealth = seal(differentAcknowledgment, coordinator.privateKey);
   assert.equal(verifyHealth(differentAcknowledgmentHealth).status, 'unverified');
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, pending: differentAcknowledgmentHealth }, verifying),
@@ -1990,14 +2025,14 @@ try {
   assert.deepEqual(reviewWithCbom.cbomCoverage, coverage);
   assert.ok(reviewWithCbom.cbomCoverage.healthAt >= reviewWithCbom.recoveryVerifiedAt);
   const postRecoveryHealth = openHealth(missingObserver);
-  const postRecoveryControl = postRecoveryHealth.paths.find(path => path.path.id === controlPath.id);
+  const postRecoveryControl = observation(postRecoveryHealth, controlPath);
   assert.deepEqual(reviewWithCbom.controlCoverage.postRecovery, {
     checkpoint: 'post-recovery-cbom', at: postRecoveryHealth.at, observedAt: postRecoveryControl.observedAt,
     probeSha256: hash(postRecoveryControl.evidence), outcomeSha256: hash(postRecoveryControl.outcome.evidence),
   });
   const transportOnlyHandoff = structuredClone(postRecoveryHealth);
   delete transportOnlyHandoff.requiredOutcomes[controlPath.id];
-  delete transportOnlyHandoff.paths.find(path => path.path.id === controlPath.id).outcome;
+  delete observation(transportOnlyHandoff, controlPath).outcome;
   const transportHandoff = seal(transportOnlyHandoff, coordinator.privateKey);
   assert.equal(verifyHealth(transportHandoff).status, 'unverified');
   assert.deepEqual(verifyCbomCoverage(unboundCbom, transportHandoff, verifying).pairs, coverage.pairs);
@@ -2027,7 +2062,7 @@ try {
   assert.ok(reviewWithImpact.certificateImpact.matches.some(match => match.owner?.id === partnerOwner));
   assert.ok(reviewWithImpact.certificateImpact.gaps.some(gap => gap.vantage === internalVantage));
   assert.equal(reviewWithImpact.evidenceSha256.consumerImpact, hash(partnerConsumerImpact));
-  const partnerHealthProbe = openHealth(missingObserver).paths.find(item => item.path.id === partnerPath.id).evidence;
+  const partnerHealthProbe = currentCheck(missingObserver, partnerPath).evidence;
   assert.equal(reviewWithImpact.certificateImpact.probeSha256, hash(partnerHealthProbe));
   assert.throws(() => verifyPilotReview(pilotEnrollment, {
     ...pilotSnapshots, cbomEvidence: { inventory: signedCbom, health: missingObserver }, consumerImpact: dependencyGraph,
@@ -2219,8 +2254,7 @@ try {
   });
   assert.notEqual(reviewReverseImpact(laterProbe(observer.privateKey)).certificateImpact.probeSha256, hash(partnerHealthProbe));
   const differentObserver = laterProbe(internalObserver.privateKey);
-  assert.ok(verifyTrustExport(differentObserver, 'trust-graph-impact', verifying).rootAffected);
-  assert.throws(() => reviewReverseImpact(differentObserver), /Reverse impact requires the post-recovery partner probe/);
+  assert.throws(() => reviewReverseImpact(differentObserver), /enrolled HTTPS observer and endpoint/);
   if (process.env.TRUSTSPAN_PARTNER_BUNDLE_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_PARTNER_BUNDLE_EVIDENCE, JSON.stringify(bundle, null, 2) + '\n');
   }
@@ -2642,6 +2676,6 @@ try {
 } finally {
   if (child && child.exitCode === null && child.signalCode === null) child.kill();
   await childExit;
-  await Promise.all([fixture, outsider].filter(Boolean).map(server => new Promise(resolve => server.close(resolve))));
+  await Promise.all([fixture, outsider, partnerTls].filter(Boolean).map(server => new Promise(resolve => server.close(resolve))));
   rmSync(dir, { recursive: true, force: true });
 }

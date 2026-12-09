@@ -13,7 +13,7 @@ import { assertPilotIncidentResponse, verifyIncidentMetrics } from './trust-inci
 import { incidentWindowKind } from './trust-incident-window.mjs';
 import { incidentDestinationFingerprint, validateIncidentDestination } from './trust-notification-status.mjs';
 import { validateOutcomeRequirements } from './trust-outcomes.mjs';
-import { pathChecks } from './trust-vantages.mjs';
+import { pathChecks, validateHttpsEndpointPin, validateVantages } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 import { measureWorkflowCoverage } from './trust-workflow-coverage.mjs';
 
@@ -22,7 +22,23 @@ export function pilotPathCheck(snapshot, pair) {
   assert.ok(path, 'Pilot path is outside the signed workflow');
   const check = pathChecks(path).find(row => (row.vantage ?? null) === pair.observer);
   assert.ok(check, 'Pilot observer is outside the signed workflow');
+  if (pair.httpsObserver) {
+    verifyPilotHttpsLocation(snapshot.requiredLocations, pair);
+    if (check.evidence) assert.deepEqual(check.endpoint, pair.httpsObserver.endpoint,
+      'Signed pilot probe differs from the approved HTTPS endpoint');
+  }
   return { ...check, supportGroup: path.owner?.id ?? null, ownerSource: path.ownerSource, path: path.path };
+}
+
+function verifyPilotHttpsLocation(locations, pair) {
+  if (!pair.httpsObserver) return;
+  const location = locations?.[pair.path]?.find(item => item.id === pair.observer);
+  assert.deepEqual(location, { id: pair.observer, ...pair.httpsObserver },
+    'Pilot evidence differs from the approved HTTPS observer and endpoint');
+}
+
+export function verifyPilotGraphEndpoints(graph, enrollment) {
+  for (const pair of Object.values(enrollment.paths)) verifyPilotHttpsLocation(graph.requiredHttpsLocations, pair);
 }
 
 export function verifyPilotControlCheckpoint({ snapshot, at, checkpoint }, enrollment, orderOperation, failureOperation) {
@@ -115,12 +131,22 @@ function validateEnrollment(enrollment, scope) {
   assert.equal(typeof enrollment.manualDependency, 'boolean');
   const { paths } = enrollment;
   requireShape(paths, ['ingress', 'partner', 'control', 'internal']);
+  const httpsLocations = {};
   for (const pair of Object.values(paths)) {
-    requireShape(pair, ['path', 'observer']);
+    requireShape(pair, ['path', 'observer', ...(Object.hasOwn(pair, 'httpsObserver') ? ['httpsObserver'] : [])]);
     assert.match(pair.path, sha256);
     if (pair.observer !== null) assert.match(pair.observer, identifier);
+    if (Object.hasOwn(pair, 'httpsObserver')) {
+      requireShape(pair.httpsObserver, ['signer', 'endpoint']);
+      validateHttpsEndpointPin(pair.httpsObserver.endpoint);
+      httpsLocations[pair.path] = [{ id: pair.observer, ...pair.httpsObserver }];
+    }
   }
   assert.equal(new Set(Object.values(paths).map(pair => pair.path)).size, 4, 'Choose distinct pilot workflow paths');
+  if (Object.keys(httpsLocations).length) {
+    assert.equal(Object.keys(httpsLocations).length, 4, 'Approve HTTPS observers and endpoints for all four pilot paths');
+    validateVantages(httpsLocations, Object.values(paths).map(({ path }) => ({ id: path })), scope.trust.evidenceKeys);
+  }
   if (Object.hasOwn(enrollment, 'controlOutcome')) {
     validateOutcomeRequirements({ [paths.control.path]: enrollment.controlOutcome }, [{ id: paths.control.path }], scope.trust.evidenceKeys);
     assert.equal(enrollment.controlOutcome.provenance, 'application', 'The approved control outcome requires application provenance');
@@ -455,6 +481,7 @@ export function verifyPilotReview(plan, {
     'Supply a complete post-recovery dependency graph from the workflow entry');
   const service = (graph, ref) => graph.nodes.find(item => item.kind === 'service' && item.ref === ref);
   function verifyGraphRoute(graph) {
+    verifyPilotGraphEndpoints(graph, enrollment);
     const origins = connectorReview?.connectorOriginSha256;
     if (live) assert.ok(graph.connectorOriginSha256, 'The signed pilot graph is missing connector origin digests');
     const connectorOriginsMatched = Boolean(origins && graph.connectorOriginSha256);
@@ -553,6 +580,7 @@ export function verifyPilotReview(plan, {
     verifyScope(impactGraph);
     assert.ok(input.direction === 'consumers' && result.rootAffected, 'Supply a reverse impact query that reaches the pilot workflow');
     assert.equal(impactGraph.monitoringSince, graph.monitoringSince, 'Reverse impact belongs to another monitoring session');
+    verifyPilotGraphEndpoints(impactGraph, enrollment);
     assert.equal(impactGraph.maxAgeSeconds, graph.maxAgeSeconds, 'Reverse impact uses a different observer freshness window');
     const impactRoute = verifyGraphRoute(impactGraph);
     impactOriginsMatched = impactRoute.connectorOriginsMatched;
@@ -586,6 +614,7 @@ export function verifyPilotReview(plan, {
 
   const review = { targetSha256: enrollment.targetSha256, environment: scope.selected.environment, workflow: enrollment.workflow,
     evidenceClass: approval?.evidenceClass ?? null,
+    ...(approval && paths.partner.httpsObserver && { httpsEndpointsVerified: true }),
     ...(approval?.destinations && { approvedDestinations: approval.destinations,
       destinationDeliveries: pilotDestinationReceipts(incident, approval.destinations, enrollment.supportGroup) }),
     ...(approval && { workflowOwner: approval.workflowOwner, authorizationSha256: approval.authorizationSha256,

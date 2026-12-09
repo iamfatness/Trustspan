@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { canonicalJSON, openSignedEnvelope } from '../../src/operator-evidence.mjs';
+import { canonicalJSON, digest, openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
@@ -9,10 +9,12 @@ import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { verifyWorkflowCoverage } from '../../src/trust-workflow-coverage.mjs';
 import { assertPilotApprovedDestinations, createPilotReviewBundle, verifyPilotReview, verifyPilotReviewBundle } from '../../src/trust-pilot-review.mjs';
 import { assertPilotIncidentResponse, verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
+import { pathChecks } from '../../src/trust-vantages.mjs';
 import originalScenario from '../../fixtures/partner-outage.v1.json' with { type: 'json' };
 import connectorScenario from '../../fixtures/partner-outage.v2.json' with { type: 'json' };
+import endpointScenario from '../../fixtures/partner-outage.v3.json' with { type: 'json' };
 
-const scenarios = new Map([originalScenario, connectorScenario].map(scenario => [hash(scenario), scenario]));
+const scenarios = new Map([originalScenario, connectorScenario, endpointScenario].map(scenario => [hash(scenario), scenario]));
 
 function enrolledScenario(report, scope) {
   if (!report.scenarioBinding) return { scenario: originalScenario, binding: null };
@@ -73,7 +75,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     }
     return payload;
   });
-  const path = (snapshot, role) => snapshot.paths.find(item => item.path.id === manifest.paths[role]);
+  const path = (snapshot, role) => pathChecks(snapshot.paths.find(item => item.path.id === manifest.paths[role]))[0];
   const incidentSummary = verifyTrustExport(report.partnerRecovery, 'trust-incident', scope);
   const { payload: recovered } = openSignedEnvelope(report.partnerRecovery, 'trust-incident', [scope.coordinator]);
   assert.equal(recovered.workflow, manifest.workflow);
@@ -113,7 +115,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   assert.equal(gap.state, 'unverified');
   assert.equal(path(gap, 'partner').status, 'healthy');
   assert.equal(path(gap, 'control').status, 'healthy');
-  const [observer] = path(gap, 'internal').locations;
+  const observer = path(gap, 'internal');
   assert.equal(observer.vantage, manifest.internalVantage);
   assert.equal(observer.status, 'unverified');
   assert.ok(observer.evidence && Date.parse(observer.observedAt) + gap.maxAgeSeconds * 1000 <= Date.parse(gap.at),
@@ -209,11 +211,21 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   let pilotIncidentWindowVerified = false;
   let controlOutcomeVerified = false;
   let postRecoveryControlVerified = false;
+  let httpsEndpointsVerified = false;
   if (report.baselineHealth) {
     const enrollment = { schemaVersion: report.pendingGraph ? 2 : 1, targetSha256: scope.selected.targetSha256, workflow: manifest.workflow,
       version: manifest.version, policy: manifest.policy, supportGroup: manifest.supportGroup, outcome: manifest.outcome,
       manualDependency: true, paths: Object.fromEntries(Object.entries(manifest.paths).map(([role, path]) =>
         [role === 'gateway' ? 'ingress' : role, { path, observer: scenario.observerLocations[role][0] }])) };
+    if (scenario.requestTargets) {
+      const { payload: baseline } = openSignedEnvelope(report.baselineHealth, 'workflow-health', [scope.coordinator]);
+      for (const [role, target] of Object.entries(scenario.requestTargets)) {
+        const pair = enrollment.paths[role === 'gateway' ? 'ingress' : role];
+        const location = baseline.requiredLocations?.[pair.path]?.find(item => item.id === pair.observer);
+        assert.equal(location?.endpoint?.requestTargetSha256, digest(target), 'Baseline HTTPS endpoint differs from the fixture request target');
+        pair.httpsObserver = { signer: location.signer, endpoint: location.endpoint };
+      }
+    }
     const snapshots = { baseline: report.baselineHealth, pending: report.waitingForOrder, recovery: report.partnerRecovery,
       graph: report.dependencyGraph, pendingGraph: report.pendingGraph, incidentWindow: report.pilotIncidentWindow };
     const pilot = verifyPilotReview(report.pilotEnrollment ?? enrollment, { ...snapshots, preflights: report.pilotPreflights,
@@ -230,7 +242,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
         assert.equal(pilot.partnerRelationship.status, 'missing');
         partnerRelationshipVerified = true;
       }
-      if (scenario.schemaVersion === 2) {
+      if (scenario.schemaVersion >= 2) {
         assert.equal(pilot.connectorReview.smartscapeIngressVerified, true);
         assert.equal(pilot.connectorReview.ingressEntity, scenario.paths.gateway[1]);
         assert.equal(pilot.connectorReview.traceCoverage, 'unknown');
@@ -238,6 +250,10 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
           'Missing ServiceNow relationship must stay visible for review');
         connectorIngressVerified = true;
       }
+    }
+    if (scenario.requestTargets) {
+      assert.equal(pilot.httpsEndpointsVerified, true, 'Current partner fixture requires approved HTTPS endpoints');
+      httpsEndpointsVerified = true;
     }
     if (report.pilotPreflights?.serviceNow.cis) {
       assert.deepEqual(Object.keys(pilot.pathOwnership).sort(), ['control', 'ingress', 'internal', 'partner']);
@@ -268,8 +284,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     }
     controlOutcomeVerified = pilot.controlCoverage.applicationOutcomeVerified === true;
     if (controlOutcomeVerified && report.partnerConsumerImpact) {
-      const control = path(gap, 'control');
-      const check = control.locations?.find(item => item.vantage === pilot.controlCoverage.observer) ?? control;
+      const check = path(gap, 'control');
       assert.ok(check.evidence && check.outcome?.evidence, 'Missing signed control evidence at the post-recovery checkpoint');
       assert.deepEqual(pilot.controlCoverage.postRecovery, { checkpoint: 'post-recovery-cbom', at: gap.at,
         observedAt: check.observedAt, probeSha256: hash(check.evidence), outcomeSha256: hash(check.outcome.evidence) });
@@ -340,6 +355,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     ...(approvedOrderVerified && { approvedOrderVerified }),
     ...(approvedOpeningVerified && { approvedOpeningVerified }),
     ...(coordinatorBuildVerified && { coordinatorBuildVerified }),
+    ...(httpsEndpointsVerified && { httpsEndpointsVerified }),
     ...(signedEnrollmentVerified && { signedEnrollmentVerified, evidenceClass: scenario.evidenceClass }) };
 }
 
@@ -348,9 +364,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const pilotFlags = ['--require-pilot-evidence', '--require-pending-graph', '--require-signed-enrollment', '--require-incident-response',
     '--require-pilot-bundle', '--require-approved-destinations', '--require-pilot-ci-ownership', '--require-authorized-pilot-order',
     '--require-coordinator-build', '--require-pilot-incident-window', '--require-control-outcome', '--require-preflight-capture',
-    '--require-connector-origins', '--require-partner-relationship', '--require-pilot-export-builds', '--require-workflow-cbom', '--require-bound-cbom'];
+    '--require-connector-origins', '--require-partner-relationship', '--require-pilot-export-builds', '--require-workflow-cbom', '--require-bound-cbom',
+    '--require-bound-https-endpoints'];
   assert.ok(report && flags.every(flag => ['--require-binding', '--require-graph', ...pilotFlags].includes(flag)),
-    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window] [--require-control-outcome] [--require-preflight-capture] [--require-connector-origins] [--require-partner-relationship] [--require-pilot-export-builds] [--require-workflow-cbom] [--require-bound-cbom]');
+    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window] [--require-control-outcome] [--require-preflight-capture] [--require-connector-origins] [--require-partner-relationship] [--require-pilot-export-builds] [--require-workflow-cbom] [--require-bound-cbom] [--require-bound-https-endpoints]');
   const evidence = JSON.parse(readFileSync(report, 'utf8'));
   const requirePilotEvidence = flags.some(flag => pilotFlags.includes(flag));
   if (flags.includes('--require-graph') || requirePilotEvidence) {
@@ -360,6 +377,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const result = verifyPartnerOutage(evidence, source, flags.length > 0);
   if (flags.includes('--require-workflow-cbom')) assert.ok(result.workflowCbomVerified, 'Missing workflow-scoped CBOM');
   if (flags.includes('--require-bound-cbom')) assert.ok(result.boundCbomVerified, 'Missing CBOM bound to the signed workflow health');
+  if (flags.includes('--require-bound-https-endpoints')) assert.ok(result.httpsEndpointsVerified, 'Missing approved HTTPS endpoints for the pilot');
   const requireControlOutcome = flags.includes('--require-control-outcome');
   if (requireControlOutcome) {
     assert.ok(result.controlOutcomeVerified, 'Missing approved control application outcome');
@@ -425,7 +443,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     if (requireApprovedOrder) {
       assert.ok(result.approvedOrderVerified && bundleReview.approvedOrderVerified, 'Missing verified approval for the pilot order and window');
       assert.ok(result.approvedOpeningVerified && bundleReview.openingFailure, 'Missing signed probe for the approved opening failure');
-      if (scenario.schemaVersion === 2) assert.equal(bundleReview.connectorReview.smartscapeIngressVerified, true);
+      if (scenario.schemaVersion >= 2) assert.equal(bundleReview.connectorReview.smartscapeIngressVerified, true);
     }
     if (requireBuild) {
       assert.ok(result.coordinatorBuildVerified && bundleReview.coordinatorBuildVerified,
