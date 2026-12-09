@@ -4,7 +4,7 @@ import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { checkStream, hasHttpsEndpointPin, validateHttpsEndpointPin, verifyHttpsEndpointPin, verifyLdapsAnchorEnrollment } from './trust-vantages.mjs';
 import { ldapsOperation, validateLdapsEndpoint } from './trust-ldaps.mjs';
-import { evaluateDecision, matchDecisionRule, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
+import { evaluateDecision, matchDecisionRule, validateDecision, validateDecisionRequirements, verifierDecisionReasons } from './trust-decisions.mjs';
 import { sshKeyExchangeName, sshKeyExchangePurpose, sshOperation, validateSshEndpointPin, validateSshObservation } from './trust-ssh.mjs';
 
 const date = value => new Date(value).toISOString();
@@ -18,11 +18,17 @@ const purposes = ['tls-key-establishment', 'tls-certificate-signature', 'tls-ser
   tokenSignaturePurpose, ...Object.keys(profiles)];
 const sampleLimit = 1500;
 const receiptLimit = 250;
+const verifierOutcomesByResult = {
+  succeeded: verifierDecisionReasons.accepted,
+  failed: ['policy-violation', ...verifierDecisionReasons.denied],
+  inconclusive: ['missing-decision', ...verifierDecisionReasons.unverified],
+};
 
 export const transitionVerifierProfile = purpose => purpose === tokenSignaturePurpose ? 'federated-session' :
   Object.hasOwn(profiles, purpose) ? profiles[purpose] : null;
 
-function verifierSelection(purpose, event) {
+function verifierSelection(purpose, event, signedOutcomes = false) {
+  if (signedOutcomes && (event?.result === 'unverified' || event?.reason === 'invalid-signature')) return null;
   const value = purpose === tokenSignaturePurpose ? event?.tokenSignatureAlgorithm : event?.credentialSha256;
   return value?.toLowerCase() ?? null;
 }
@@ -68,10 +74,17 @@ function transportResult(check, selection) {
   return ['rejected', 'disallowed'].includes(check.trust) ? 'failed' : 'inconclusive';
 }
 
-function credentialResult(rule, decision, maxAgeSeconds) {
-  if (!decision) return 'inconclusive';
+function credentialOutcome(rule, decision, maxAgeSeconds) {
+  if (!decision) return { result: 'inconclusive', verifierOutcome: 'missing-decision' };
   const status = evaluateDecision(rule, decision, Date.parse(decision.observedAt), maxAgeSeconds);
-  return status === 'accepted' ? 'succeeded' : ['denied', 'policy-violation'].includes(status) ? 'failed' : 'inconclusive';
+  return { result: status === 'accepted' ? 'succeeded' : ['denied', 'policy-violation'].includes(status) ? 'failed' : 'inconclusive',
+    verifierOutcome: status === 'policy-violation' ? status : decision.reason };
+}
+
+function verifierOutcomeCounts(rows) {
+  const outcomes = {};
+  for (const { verifierOutcome } of rows) outcomes[verifierOutcome] = (outcomes[verifierOutcome] ?? 0) + 1;
+  return outcomes;
 }
 
 function classify(values, sample) {
@@ -142,22 +155,25 @@ export function transitionReport(trust, target, input, now = Date.now()) {
       const evidence = JSON.parse(row.document);
       const { payload: check } = openSignedEnvelope(evidence, 'workflow-check', scope.trust.evidenceKeys);
       const rule = workflow.decisions?.[check.path];
-      const verifier = profile ? trust.decisions.operationInWindow(check, rule, scope.trust.evidenceKeys, lowerBound, to) : null;
-      const selection = profile ? verifierSelection(input.purpose, verifier?.payload) : transportSelection(check, input.purpose);
-      const result = profile ? credentialResult(rule, verifier?.payload, workflow.maxAgeSeconds) : transportResult(check, selection);
+      const verifier = profile ? trust.decisions.operationInWindow(check, rule, scope.trust.evidenceKeys, lowerBound, to,
+        { includeUnverified: true }) : null;
+      const selection = profile ? verifierSelection(input.purpose, verifier?.payload, true) : transportSelection(check, input.purpose);
+      const outcome = profile ? credentialOutcome(rule, verifier?.payload, workflow.maxAgeSeconds) : { result: transportResult(check, selection) };
       const observationSha256 = hash(evidence);
       const verifierSha256 = verifier ? hash(verifier.evidence) : null;
       if (includeReceipts) probeReceipts[observationSha256] = evidence;
       if (includeReceipts && verifier) verifierReceipts[verifierSha256] = verifier.evidence;
-      cohorts[row.cohort].samples.push({ at: check.observedAt, selection: selection?.toLowerCase() ?? null, result, observationSha256,
-        ...(verifier && { verifierSha256, verifierAt: verifier.payload.observedAt }) });
+      cohorts[row.cohort].samples.push({ at: check.observedAt, selection: selection?.toLowerCase() ?? null, ...outcome, observationSha256,
+        ...(verifier && { verifierSha256, verifierAt: verifier.payload.observedAt, verifierReceivedAt: verifier.receivedAt }) });
     }
   }
+  const attempts = cohorts.flatMap(item => item.samples);
   const report = { workflow: { id: workflow.id, name: workflow.name, version: workflow.version }, environment: scope.selected.environment,
     audience: 'signed-probe-attempts', purpose: input.purpose, lane: input.lane, policy, from, to, lowerBound, selections: choices,
-    maxAgeSeconds: workflow.maxAgeSeconds, cohorts: cohorts.map(cohort => ({ ...cohort, ...summarize(cohort, choices, to, workflow.maxAgeSeconds) })),
+    maxAgeSeconds: workflow.maxAgeSeconds, cohorts: cohorts.map(cohort => ({ ...cohort, ...summarize(cohort, choices, to, workflow.maxAgeSeconds),
+      ...(profile && { verifierOutcomes: verifierOutcomeCounts(cohort.samples) }) })),
     ...(!profile && (sshOnly ? { sshPaths } : { excludedSshPaths: sshPaths })),
-    totals: counts(cohorts.flatMap(item => item.samples), choices) };
+    totals: counts(attempts, choices), ...(profile && { verifierOutcomes: verifierOutcomeCounts(attempts) }) };
   const decisionRules = profile && Object.fromEntries(Object.entries(workflow.decisions).filter(([, rule]) => rule.profile === profile));
   return { ...report, evidence: seal({ schemaVersion: 1, kind: 'trust-transition', targetSha256: scope.selected.targetSha256,
     at: date(now), ...report, ...(trust.coordinatorBuild && { coordinatorBuild: trust.coordinatorBuild }),
@@ -165,7 +181,7 @@ export function transitionReport(trust, target, input, now = Date.now()) {
   scope.privateKey) };
 }
 
-function verifyProbeReceipt(report, cohort, sample, scope, receipts) {
+function verifyProbeReceipt(report, cohort, sample, scope, receipts, signedOutcomes) {
   const proof = report.probeReceipts[sample.observationSha256];
   assert.ok(proof && hash(proof) === sample.observationSha256, 'Missing or mismatched transition probe receipt');
   const { payload, signer } = openSignedEnvelope(proof, 'workflow-check', scope.trust.evidenceKeys);
@@ -203,12 +219,15 @@ function verifyProbeReceipt(report, cohort, sample, scope, receipts) {
         assert.equal(event[field], payload[field], 'Verifier receipt belongs to another transition probe operation');
       }
       assert.equal(event.purpose, 'operation', 'Only operation receipts count in a credential transition');
-      assert.ok(event.result !== 'unverified' && event.observedAt === sample.verifierAt, 'Expected a terminal verifier decision in the observation window');
+      assert.ok((signedOutcomes || event.result !== 'unverified') && event.observedAt === sample.verifierAt,
+        'Verifier decision differs from the transition observation window');
       decision = event;
       receipts.decisions.add(sample.verifierSha256);
     }
-    assert.equal(sample.selection, verifierSelection(report.purpose, decision), 'Transition selection differs from the signed verifier receipt');
-    assert.equal(sample.result, credentialResult(rule, decision, report.maxAgeSeconds), 'Transition result differs from the signed verifier receipt');
+    const outcome = credentialOutcome(rule, decision, report.maxAgeSeconds);
+    assert.equal(sample.selection, verifierSelection(report.purpose, decision, signedOutcomes), 'Transition selection differs from the signed verifier receipt');
+    assert.equal(sample.result, outcome.result, 'Transition result differs from the signed verifier receipt');
+    if (signedOutcomes) assert.equal(sample.verifierOutcome, outcome.verifierOutcome, 'Transition outcome differs from the signed verifier receipt');
     return;
   }
   const selection = transportSelection(payload, report.purpose);
@@ -240,6 +259,8 @@ export function verifyTransition(report, scope) {
   const receipts = { decisions: new Set(), operations: new Set(), verifierKeys: new Set() };
   const includesReceipts = Object.hasOwn(report, 'probeReceipts');
   const profile = transitionVerifierProfile(report.purpose);
+  const signedOutcomes = Object.hasOwn(report, 'verifierOutcomes');
+  if (signedOutcomes) assert.ok(profile, 'Verifier outcome counts require a verifier transition purpose');
   const includesDecisions = includesReceipts && Boolean(profile);
   const observerKeys = includesReceipts ? new Set(scope.trust.evidenceKeys.map(evidenceKeyId)) : null;
   assert.equal(Object.hasOwn(report, 'decisionRules'), includesDecisions, 'Credential receipt exports require enrolled verifier rules');
@@ -306,12 +327,29 @@ export function verifyTransition(report, scope) {
         assert.ok(profile && isoTime(sample.verifierAt) && sample.verifierAt >= report.lowerBound && sample.verifierAt <= report.to);
         assert.match(sample.verifierSha256, sha256);
       }
-      if (includesReceipts) verifyProbeReceipt(report, cohort, sample, scope, receipts);
+      if (signedOutcomes) {
+        assert.ok(verifierOutcomesByResult[sample.result].includes(sample.verifierOutcome), 'Verifier outcome differs from the transition result');
+        assert.equal(sample.verifierOutcome === 'missing-decision', !Object.hasOwn(sample, 'verifierSha256'),
+          'Verifier outcome differs from receipt availability');
+        if (sample.result === 'inconclusive' || sample.verifierOutcome === 'invalid-signature') {
+          assert.equal(sample.selection, null, 'An unverified credential cannot supply a transition selection');
+        }
+        if (sample.verifierSha256) {
+          assert.ok(isoTime(sample.verifierReceivedAt) && sample.verifierReceivedAt <= report.to &&
+            Date.parse(sample.verifierAt) <= Date.parse(sample.verifierReceivedAt) + 5000,
+          'Verifier decision arrived outside the transition window');
+        }
+      } else assert.equal(sample.verifierOutcome, undefined, 'Unexpected verifier outcome outside an outcome report');
+      assert.equal(Object.hasOwn(sample, 'verifierReceivedAt'), signedOutcomes && Object.hasOwn(sample, 'verifierSha256'),
+        'Verifier receipt time is outside its transition evidence');
+      if (includesReceipts) verifyProbeReceipt(report, cohort, sample, scope, receipts, signedOutcomes);
     }
     if (cohort.samples.length) assert.ok(cohort.samples.some(sample => sample.at === cohort.latest),
       'Transition cohort latest observation differs from the sample manifest');
     assert.deepEqual({ counts: cohort.counts, coverage: cohort.coverage, freshness: cohort.freshness },
       summarize(cohort, report.selections, report.to, report.maxAgeSeconds), 'Transition cohort totals or freshness differ from the sample manifest');
+    assert.deepEqual(cohort.verifierOutcomes, signedOutcomes ? verifierOutcomeCounts(cohort.samples) : undefined,
+      'Transition cohort verifier outcomes differ from the sample manifest');
   }
   assert.equal(distinct.size, report.cohorts.length, 'Transition repeats a cohort');
   if (sshOnly) assert.deepEqual([...new Set(report.cohorts.map(cohort => cohort.path))].sort(), sshPaths,
@@ -319,7 +357,10 @@ export function verifyTransition(report, scope) {
   assert.ok(distinctSamples.size <= sampleLimit);
   if (includesReceipts) assert.equal(Object.keys(report.probeReceipts).length, distinctSamples.size, 'Unused transition probe receipts');
   if (includesDecisions) assert.equal(Object.keys(report.verifierReceipts).length, receipts.decisions.size, 'Unused transition verifier receipts');
-  assert.deepEqual(report.totals, counts(report.cohorts.flatMap(item => item.samples), report.selections), 'Transition totals differ from the sample manifest');
+  const attempts = report.cohorts.flatMap(item => item.samples);
+  assert.deepEqual(report.totals, counts(attempts, report.selections), 'Transition totals differ from the sample manifest');
+  if (signedOutcomes) assert.deepEqual(report.verifierOutcomes, verifierOutcomeCounts(attempts),
+    'Transition verifier outcomes differ from the sample manifest');
   return { kind: report.kind, workflow: report.workflow.id, purpose: report.purpose, lane: report.lane, totals: report.totals,
     cohorts: report.cohorts.length, stale: report.cohorts.filter(item => item.freshness === 'stale').length,
     truncated: report.cohorts.some(item => item.coverage === 'truncated'), at: report.at,
@@ -327,5 +368,6 @@ export function verifyTransition(report, scope) {
     ...(sshOnly && { sshPaths }),
     ...(report.coordinatorBuild && { coordinatorBuild: report.coordinatorBuild }),
     ...(includesReceipts && { probeReceiptsVerified: distinctSamples.size }),
-    ...(includesDecisions && { verifierReceiptsVerified: receipts.decisions.size }) };
+    ...(includesDecisions && { verifierReceiptsVerified: receipts.decisions.size }),
+    ...(signedOutcomes && { verifierOutcomes: report.verifierOutcomes }) };
 }

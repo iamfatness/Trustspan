@@ -427,7 +427,8 @@ try {
   const summary = verifyTrustExport(transition.evidence, 'trust-transition', scope, new Map(), clock);
   assert.deepEqual(summary.totals, { attempts: 8, legacy: 2, successor: 5, hybrid: 0, other: 0, unknown: 1,
     succeeded: 7, failed: 0, inconclusive: 1 });
-  assert.equal(summary.verifierReceiptsVerified, 7);
+  assert.equal(summary.verifierReceiptsVerified, 8);
+  assert.deepEqual(summary.verifierOutcomes, { authorized: 7, 'source-unavailable': 1 });
   const readiness = verifyApprovedTransitionCoverage(transition.evidence, signatureTransitionHealth, signatureTransitionApproval, scope, clock).readiness;
   assert.equal(readiness.status, 'hold');
   assert.equal(readiness.aggregate.meetsTarget, true);
@@ -497,6 +498,51 @@ try {
   assert.equal(retiredAcceptance.status, 'still-accepted');
   assert.equal(retiredAcceptance.evidenceSha256, hash(failedControl));
   assert.ok(health().incident.open);
+  const stillAcceptedHealth = snapshot();
+  const outcomeWindowStart = date();
+  observe('missing-verifier-decision', { ok: false }, 'Verifier result unavailable', enrollment);
+  const badSignature = await verdict(await issue(retired, {}, 'at+jwt', next.jwk.kid), 'unverified-signature-attempt', 'operation');
+  assert.equal(badSignature.payload.reason, 'invalid-signature');
+  trust.observeDecision(target, target, badSignature.evidence, clock);
+  observe('unverified-signature-attempt', { ok: false }, 'Authorization denied', enrollment);
+  const delayedOperation = 'late-verifier-receipt';
+  gatewayKeySet = createLocalJWKSet({ keys: [retired.jwk] });
+  const unavailable = await verdict(await issue(next), delayedOperation, 'operation');
+  assert.equal(unavailable.payload.reason, 'source-unavailable');
+  trust.observeDecision(target, target, unavailable.evidence, clock);
+  observe(delayedOperation, { ok: false }, 'Waiting on the verifier', enrollment);
+  gatewayKeySet = currentKeySet;
+  const arrived = await verdict(await issue(next), delayedOperation, 'operation');
+  assert.ok(arrived.authorized);
+  const historicalCutoff = date();
+  trust.observeDecision(target, target, arrived.evidence, ++clock);
+  const outcomeReport = (to, detailsPurpose = purpose, choices = selections) => transitionReport(trust, target, {
+    workflow: target, purpose: detailsPurpose, lane: 'live', policy, from: outcomeWindowStart, to, selections: choices, includeReceipts: true,
+  }, clock);
+  const historicalOutcomes = outcomeReport(historicalCutoff);
+  const currentOutcomes = outcomeReport(date());
+  const credentialOutcomes = outcomeReport(date(), 'federation-credential',
+    { legacy: [retiredCredentialSha256], successor: [successorCredentialSha256], hybrid: [] });
+  const checkedHistoricalOutcomes = verifyTrustExport(historicalOutcomes.evidence, 'trust-transition', scope, new Map(), clock);
+  const checkedCurrentOutcomes = verifyTrustExport(currentOutcomes.evidence, 'trust-transition', scope, new Map(), clock);
+  assert.deepEqual(checkedHistoricalOutcomes.verifierOutcomes, { 'source-unavailable': 1, 'invalid-signature': 1, 'missing-decision': 1 });
+  assert.deepEqual(checkedCurrentOutcomes.verifierOutcomes, { authorized: 1, 'invalid-signature': 1, 'missing-decision': 1 });
+  assert.equal(checkedHistoricalOutcomes.totals.inconclusive, 2);
+  assert.equal(checkedCurrentOutcomes.totals.succeeded, 1);
+  const credentialManifest = openSignedEnvelope(credentialOutcomes.evidence, 'trust-transition', [coordinator.publicKey]).payload;
+  assert.equal(credentialManifest.cohorts.find(cohort => cohort.path === path.id).samples.find(item =>
+    item.verifierOutcome === 'invalid-signature').selection, null);
+  assert.equal(verifyTrustExport(credentialOutcomes.evidence, 'trust-transition', scope, new Map(), clock).totals.unknown, 2);
+  const forgedWindow = openSignedEnvelope(historicalOutcomes.evidence, 'trust-transition', [coordinator.publicKey]).payload;
+  const forgedSample = forgedWindow.cohorts.find(cohort => cohort.path === path.id).samples.find(item => item.verifierOutcome === 'source-unavailable');
+  forgedSample.verifierReceivedAt = date();
+  assert.throws(() => verifyTrustExport(seal(forgedWindow, coordinator.privateKey), 'trust-transition', scope, new Map(), clock),
+    /Verifier decision arrived outside the transition window/);
+  const relabeled = openSignedEnvelope(historicalOutcomes.evidence, 'trust-transition', [coordinator.publicKey]).payload;
+  relabeled.cohorts.find(cohort => cohort.path === path.id).samples.find(item =>
+    item.verifierOutcome === 'source-unavailable').verifierOutcome = 'challenge-inconclusive';
+  assert.throws(() => verifyTrustExport(seal(relabeled, coordinator.privateKey), 'trust-transition', scope, new Map(), clock),
+    /Transition outcome differs from the signed verifier receipt/);
   if (process.env.TRUSTSPAN_FEDERATED_ACCESS_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_FEDERATED_ACCESS_EVIDENCE,
     JSON.stringify({ source: 'Local access token issuer and loopback checkout gateway', verification, verifiedAt: date(), report }, null, 2) + '\n');
   if (process.env.TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE) {
@@ -515,10 +561,12 @@ try {
         awaitingOutcome: awaitingIssuer.evidence, confirmed: resolvedIssuer.evidence, returnsPath: returnsPath.id, returnsObserver: returnsObserver.id,
         unpinned: unpinnedIssuer.evidence, differentiated: differentiatedIssuer.evidence, settlement: settlementIssuer.evidence },
       retiredCredentialImpact: { configured: configuredRetirement, waiting: waitingRetiredCredential,
-        rejected: rejectedRetiredCredential, stillAccepted: acceptedRetiredCredential, stillAcceptedHealth: snapshot(),
+        rejected: rejectedRetiredCredential, stillAccepted: acceptedRetiredCredential, stillAcceptedHealth,
         returnsPath: returnsPath.id, returnsObserver: returnsObserver.id },
       audienceImpact: { configured: initialAudience, stale: staleAudience, awaitingOutcome: awaitingAudience,
         rejected: rejectedAudience, rejectedHealth: rejectedAudienceHealth, rejectedAudienceSha256: hash(wrongAudience) },
+      verifierTransitionOutcomes: { historical: historicalOutcomes.evidence, current: currentOutcomes.evidence,
+        credential: credentialOutcomes.evidence, operationSha256: hash(delayedOperation), historicalCutoff, receiptAt: date() },
       staleCbom, recoveredCbom, recoveredHealth, signatureTransition: transition.evidence, signatureTransitionApproval, signatureTransitionHealth,
     }, coordinator.privateKey);
     writeFileSync(process.env.TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');

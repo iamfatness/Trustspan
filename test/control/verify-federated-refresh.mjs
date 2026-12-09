@@ -10,7 +10,8 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
 const supportedFlags = ['--require-cache-evidence', '--require-signature-impact', '--require-signature-cbom', '--require-signature-transition',
-  '--require-target-signature-coverage', '--require-federated-issuer-impact', '--require-retired-credential-impact', '--require-federated-audience-impact'];
+  '--require-target-signature-coverage', '--require-federated-issuer-impact', '--require-retired-credential-impact',
+  '--require-federated-audience-impact', '--require-verifier-transition-outcomes'];
 assert.ok(file && flags.every(flag => supportedFlags.includes(flag)),
   'Usage: node test/control/verify-federated-refresh.mjs evidence.json source-commit ' + supportedFlags.map(flag => '[' + flag + ']').join(' '));
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
@@ -211,7 +212,8 @@ if (includesSignatureTransition) {
   assert.deepEqual(review.selections, { legacy: ['rs256'], successor: ['es256'], hybrid: [] });
   assert.deepEqual(review.totals, { attempts: 8, legacy: 2, successor: 5, hybrid: 0, other: 0, unknown: 1,
     succeeded: 7, failed: 0, inconclusive: 1 });
-  assert.equal(review.verifierReceiptsVerified, 7);
+  assert.equal(review.verifierReceiptsVerified, review.verifierOutcomes ? 8 : 7);
+  if (review.verifierOutcomes) assert.deepEqual(review.verifierOutcomes, { authorized: 7, 'source-unavailable': 1 });
   assert.equal(review.readiness.aggregate.meetsTarget, true);
   assert.equal(review.readiness.status, 'hold');
   assert.deepEqual(review.readiness.cohorts.find(cohort => cohort.path === control).reasons, ['below-adoption-target']);
@@ -375,6 +377,47 @@ if (audienceImpact) {
   assert.equal(binding.evidenceSha256, hash(denial.evidence));
   assert.equal(binding.probeSha256, hash(rejected.evidence));
 }
+const verifierTransitionOutcomes = fixture.verifierTransitionOutcomes;
+if (flags.includes('--require-verifier-transition-outcomes')) assert.ok(verifierTransitionOutcomes, 'Missing verifier transition outcomes');
+if (verifierTransitionOutcomes) {
+  const { historical, current, credential, operationSha256, historicalCutoff, receiptAt } = verifierTransitionOutcomes;
+  assert.match(operationSha256, sha256);
+  assert.ok(historicalCutoff < receiptAt);
+  for (const [document, expectedOutcome, expectedSelections] of [
+    [historical, 'source-unavailable', { unknown: 3, successor: 0 }],
+    [current, 'authorized', { unknown: 2, successor: 1 }],
+    [credential, 'authorized', { unknown: 2, successor: 1 }],
+  ]) {
+    const review = verifyTrustExport(document, 'trust-transition', scope);
+    const report = signed(document, 'trust-transition');
+    assert.equal(report.workflow.id, fixture.workflow);
+    assert.equal(report.workflow.version, fixture.version);
+    assert.equal(report.policy, fixture.policy);
+    assert.equal(report.to, document === historical ? historicalCutoff : receiptAt);
+    assert.equal(review.totals.attempts, 3);
+    assert.equal(review.totals.failed, 1);
+    assert.equal(review.totals.unknown, expectedSelections.unknown);
+    assert.equal(review.totals.successor, expectedSelections.successor);
+    assert.deepEqual(review.verifierOutcomes, { [expectedOutcome]: 1, 'invalid-signature': 1, 'missing-decision': 1 });
+    assert.equal(review.verifierReceiptsVerified, 2);
+    const { samples } = report.cohorts.find(cohort => cohort.path === affected);
+    const missing = samples.find(sample => sample.verifierOutcome === 'missing-decision');
+    assert.equal(missing.selection, null);
+    assert.equal(missing.verifierSha256, undefined);
+    const invalid = samples.find(sample => sample.verifierOutcome === 'invalid-signature');
+    assert.equal(invalid.selection, null);
+    const invalidProof = openSignedEnvelope(report.verifierReceipts[invalid.verifierSha256], 'workflow-verifier', scope.trust.evidenceKeys);
+    assert.equal(invalidProof.payload.reason, 'invalid-signature');
+    const effect = samples.find(sample => sample.verifierOutcome === expectedOutcome);
+    const { payload: decision } = openSignedEnvelope(report.verifierReceipts[effect.verifierSha256], 'workflow-verifier', scope.trust.evidenceKeys);
+    assert.equal(decision.operationSha256, operationSha256);
+    assert.equal(decision.reason, expectedOutcome);
+    if (expectedOutcome === 'authorized') {
+      assert.equal(effect.verifierAt, historicalCutoff);
+      assert.equal(effect.verifierReceivedAt, receiptAt);
+    } else assert.ok(effect.verifierReceivedAt < historicalCutoff);
+  }
+}
 console.log(JSON.stringify({ workflow: fixture.workflow, evidenceClass: fixture.evidenceClass, staleVerifierVerified: true,
   healthyControlVerified: true, businessRecoveryVerified: true, predecessorRejectionVerified: true,
   ...(includesCacheEvidence && { verifierCacheReceiptsVerified: 2 }),
@@ -383,5 +426,6 @@ console.log(JSON.stringify({ workflow: fixture.workflow, evidenceClass: fixture.
   ...(issuerImpact && { federatedIssuerImpactVerified: true }),
   ...(retiredImpact && { retiredCredentialImpactVerified: true }),
   ...(audienceImpact && { federatedAudienceImpactVerified: true }),
+  ...(verifierTransitionOutcomes && { verifierTransitionOutcomesVerified: true }),
   ...(includesSignatureCbom && { tokenSignatureCbomVerified: true }),
   ...(includesSignatureTransition && { tokenSignatureTransitionVerified: true }) }));

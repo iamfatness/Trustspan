@@ -342,6 +342,11 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         title.focus();
         const selections = counts => ['legacy', 'successor', 'hybrid', 'other', 'unknown'].map(key => counts[key] + ' ' + key).join(' · ');
         const results = counts => ['succeeded', 'failed', 'inconclusive'].map(key => counts[key] + ' ' + key).join(' · ');
+        const verifierResults = (parent, outcomes) => {
+          const counts = Object.entries(outcomes ?? {});
+          if (counts.length) node(parent, 'p', 'Verifier outcomes · ' +
+            counts.sort(([left], [right]) => left.localeCompare(right)).map(([reason, count]) => count + ' ' + words(reason)).join(' · '), 'meta');
+        };
         if (report.excludedSshPaths?.length) {
           const count = report.excludedSshPaths.length;
           node(output, 'p', count === 1 ? '1 enrolled SSH path is outside TLS transition coverage.' :
@@ -350,6 +355,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         if (report.cohorts.length) {
           node(output, 'p', report.totals.attempts + (report.totals.attempts === 1 ? ' attempt · ' : ' attempts · ') + selections(report.totals), 'meta');
           node(output, 'p', results(report.totals), 'meta');
+          verifierResults(output, report.verifierOutcomes);
         } else node(output, 'p', 'TLS transition readiness does not apply to this workflow.', 'meta');
         const list = report.cohorts.length ? node(output, 'ul', '', 'trust-paths') : null;
         for (const cohort of report.cohorts) {
@@ -360,6 +366,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           const freshness = cohort.freshness === 'no-observations' ? 'No observations' : 'Latest probe ' + cohort.freshness;
           node(item, 'p', freshness + ' · ' + captured, 'meta');
           node(item, 'p', selections(cohort.counts) + ' · ' + results(cohort.counts), 'meta');
+          verifierResults(item, cohort.verifierOutcomes);
         }
         const download = node(output, 'button', 'Download signed transition report', 'plain');
         download.type = 'button';
